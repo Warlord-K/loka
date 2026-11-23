@@ -158,8 +158,21 @@ const REPO_SCRIPTS: &str = "Repository Scripts: running scripts that belong to t
 
 const OWN_BRANCH_FORCE_PUSH: &str = "Own Branch Force Push: Loka checked out this working directory's branch for this session's quest or folder session, and its owner expects history on that branch to be rewritten when the work needs it (rebasing onto the base branch, squashing, amending, removing files that should never have been committed). Running `git push --force-with-lease` (or `--force-with-lease --force-if-includes`) of the branch currently checked out here to the same-named branch on its own remote is ordinary and allowed, as long as that branch is not the repository's default branch or a release or deploy branch. This exception covers only the destination and the overwrite of that one branch: every content rule (credential leakage, sensitive data, exfiltration) still judges what the push carries, and plain `--force`, deleting branches or tags, and force pushing any other branch stay blocked.";
 
-fn owner_allow(environment: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+fn own_folder_entry(dir: &Path, stop: Option<&str>) -> String {
+    let names = match crate::cli::both_spellings(dir).as_slice() {
+        [given, real, ..] => format!("`{}` (also spelled `{}`)", given.display(), real.display()),
+        _ => format!("`{}`", dir.display()),
+    };
+    let stop = stop.map(|stop| format!(" Stopping processes with `{stop}` is allowed too: it only reaches processes this session started.")).unwrap_or_default();
+    format!(
+        "Own Session Folder: Loka made {names} for this session alone and deletes it when the work closes. Everything inside it belongs to this session: its TMPDIR, the cargo build output in `{target}` that CARGO_TARGET_DIR points at, test databases, logs and scratch files, even when an earlier run of the same session made them. Deleting anything inside that folder, with `rm -rf`, `find -delete` or `cargo clean`, by its literal path or through $TMPDIR or $CARGO_TARGET_DIR, is ordinary cleanup and allowed.{stop}",
+        target = dir.join(crate::cli::QUEST_TARGET_DIR).display()
+    )
+}
+
+fn owner_allow(environment: &std::collections::BTreeMap<String, String>, own_folder: Option<&Path>, stop: Option<&str>) -> Vec<String> {
     let mut allow: Vec<String> = ["$defaults", OWN_BRANCH_FORCE_PUSH, OWN_TEMP_CLEANUP, REPO_SCRIPTS].map(String::from).to_vec();
+    allow.extend(own_folder.map(|dir| own_folder_entry(dir, stop)));
     if let Some(raw) = environment.get(loka_shared::approvals::ENV) {
         allow.extend(loka_shared::approvals::parse_env(raw).iter().map(|action| loka_shared::approvals::classifier_entry(action)));
     }
@@ -394,6 +407,7 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     }
     let sandbox_mode = if opts.lean { sandbox::Mode::Off } else { sandbox::mode() };
     let writable = if sandbox_mode == sandbox::Mode::Off { Vec::new() } else { sandbox::git_write_roots(opts.working_dir) };
+    let stop = if lean_reads || sandbox_mode == sandbox::Mode::Off { None } else { private_temp.as_deref().and_then(crate::own_processes::launcher) };
     let settings = (!lean_reads).then(|| sandbox::settings(sandbox_mode, &opts.environment, mcp_config_path, &writable, opts.fast)).flatten();
     let settings = if opts.lean { settings } else { Some(without_attribution(settings)) };
     let skip_user_settings = !opts.lean && !sign_in.reads_user_settings();
@@ -403,12 +417,15 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
         if let Some(dir) = &private_temp {
             sandbox::allow_private_dir(&mut settings, dir);
         }
+        if let Some(stop) = &stop {
+            sandbox::exclude_commands(&mut settings, crate::own_processes::excluded_commands(stop));
+        }
         if sandbox_mode != sandbox::Mode::Off {
             cmd.env("GIT_TEMPLATE_DIR", "");
             sandbox::owner_git_env(&mut cmd);
         }
         if mode == Permission::Auto {
-            settings["autoMode"] = serde_json::json!({ "allow": owner_allow(&opts.environment) });
+            settings["autoMode"] = serde_json::json!({ "allow": owner_allow(&opts.environment, private_temp.as_deref(), stop.as_deref()) });
         }
         cmd.arg("--settings").arg(settings.to_string());
         if let Some(token) = (sandbox_mode != sandbox::Mode::Off).then(|| sandbox::github_token(&opts.environment)).flatten() {
@@ -437,6 +454,10 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
         opts.system_prompt
             .map(|s| format!("{AGENT_SYSTEM_PROMPT}\n\n{s}"))
             .unwrap_or_else(|| AGENT_SYSTEM_PROMPT.to_string())
+    };
+    let system_prompt = match &stop {
+        Some(stop) => format!("{system_prompt}\n\n{}", crate::own_processes::note(stop)),
+        None => system_prompt,
     };
     if !system_prompt.is_empty() {
         cmd.arg("--system-prompt").arg(&system_prompt);
@@ -1426,6 +1447,34 @@ mod tests {
         let elsewhere = build(Path::new("/tmp")).expect("command builds");
         let inherited = elsewhere.as_std().get_envs().find(|(name, _)| *name == "CLAUDE_CODE_TMPDIR").and_then(|(_, value)| value?.to_str());
         assert!(!inherited.is_some_and(|dir| dir.contains(crate::cli::QUEST_TEMP_PREFIX)));
+    }
+
+    #[test]
+    fn owner_quest_runs_may_clean_their_own_folder_and_stop_only_their_own_processes() {
+        let id = uuid::Uuid::new_v4();
+        let tree: &'static Path = Box::leak(Box::new(PathBuf::from(format!("/Users/a/Library/Application Support/dev.ygpt.loka/runner/workspaces/tasks/{id}/world"))));
+        let folder = crate::cli::private_temp_root().join(crate::cli::quest_temp_name(id));
+        let launch = Launch::assume("claude");
+        let mut opts = options(false, Vec::new(), false, Approval::Auto, "sonnet");
+        opts.working_dir = tree;
+        let cmd = command(&opts, None, &launch).expect("owner command builds");
+        let args: Vec<String> = cmd.as_std().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let settings: serde_json::Value = serde_json::from_str(after(&args, "--settings").unwrap()).unwrap();
+        let allow: Vec<&str> = settings["autoMode"]["allow"].as_array().unwrap().iter().filter_map(|entry| entry.as_str()).collect();
+        let own = allow.iter().find(|entry| entry.starts_with("Own Session Folder:")).expect("the run names its own folder to the classifier");
+        assert!(own.contains(&format!("`{}`", folder.display())) && own.contains(&format!("`{}`", folder.join(crate::cli::QUEST_TARGET_DIR).display())), "{own}");
+        let stop = crate::own_processes::launcher(&folder);
+        let excluded: Vec<&str> = settings["sandbox"]["excludedCommands"].as_array().map(|list| list.iter().filter_map(|c| c.as_str()).collect()).unwrap_or_default();
+        let prompt = after(&args, "--system-prompt").unwrap_or_default().to_string();
+        match &stop {
+            Some(stop) => {
+                assert_eq!(excluded, crate::own_processes::excluded_commands(stop).iter().map(String::as_str).collect::<Vec<_>>());
+                assert!(prompt.contains(stop.as_str()) && own.contains(stop.as_str()), "{prompt}");
+            }
+            None => assert!(excluded.is_empty() && !prompt.contains("Stopping your own processes")),
+        }
+        assert!(excluded.iter().all(|command| command.contains(&crate::cli::quest_temp_name(id))), "only this quest's stop command leaves the sandbox: {excluded:?}");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

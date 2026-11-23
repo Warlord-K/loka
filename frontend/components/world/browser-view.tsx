@@ -12,7 +12,7 @@ import { Shimmer } from "./shimmer";
 import { POPOVER_MOTION } from "./motion";
 import { BTN_GHOST, BTN_PRIMARY_SM, BTN_SECONDARY_SM, ICON_BTN, PILL_INFO, PILL_NEUTRAL } from "./styles";
 
-const MOVE_EVERY_MS = 33;
+const MOVE_EVERY_MS = 16;
 const DOUBLE_CLICK_MS = 400;
 
 export const HELP_DONE = "Done";
@@ -110,7 +110,7 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
   }, [reopen, send]);
 
   const live = view.phase === "live" || (view.phase === "idle" && view.frame !== null);
-  const driving = control && view.phase === "live" && !answered;
+  const driving = control && live && !answered;
 
   useEffect(() => {
     const el = stage.current;
@@ -125,17 +125,22 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
     return () => el.removeEventListener("wheel", onWheel);
   }, [driving, point, send]);
 
+  const grabKeys = useCallback(() => {
+    keyboard.current?.focus({ preventScroll: true });
+  }, []);
+
   useEffect(() => {
-    if (driving) keyboard.current?.focus({ preventScroll: true });
-  }, [driving]);
+    if (driving) grabKeys();
+  }, [driving, grabKeys]);
 
   const press = (e: React.PointerEvent<HTMLDivElement>, event: "mousePressed" | "mouseReleased") => {
     if (!driving) return;
     const at = point(e);
     if (!at) return;
     e.preventDefault();
+    grabKeys();
     if (event === "mousePressed") {
-      keyboard.current?.focus({ preventScroll: true });
+      requestAnimationFrame(grabKeys);
       e.currentTarget.setPointerCapture(e.pointerId);
       const last = lastPress.current;
       const again = e.timeStamp - last.at < DOUBLE_CLICK_MS && Math.abs(at.x - last.x) < 6 && Math.abs(at.y - last.y) < 6;
@@ -152,8 +157,8 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
     send({ type: "mouse", event: "mouseMoved", x: at.x, y: at.y, button: e.buttons & 1 ? "left" : "none", modifiers: modifiers(e) });
   };
 
-  const key = (e: React.KeyboardEvent<HTMLTextAreaElement>, kind: "down" | "up") => {
-    if (!driving || e.nativeEvent.isComposing || e.key === "Process") return;
+  const key = (e: React.KeyboardEvent<HTMLElement>, kind: "down" | "up") => {
+    if (!driving || e.target instanceof HTMLButtonElement || e.nativeEvent.isComposing || e.key === "Process") return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v") return;
     e.preventDefault();
     e.stopPropagation();
@@ -209,6 +214,7 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
     <motion.section
       {...POPOVER_MOTION}
       layout
+      layoutDependency={expanded}
       aria-label={title}
       data-find-skip=""
       className={cn(
@@ -229,7 +235,7 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
         <button
           type="button"
           aria-pressed={control}
-          disabled={view.phase !== "live" || Boolean(answered)}
+          disabled={!live || Boolean(answered)}
           onClick={() => setControl((on) => !on)}
           className={cn(BTN_SECONDARY_SM, control && "bg-w-invert text-w-oninvert hover:bg-w-invert")}
           title={control ? "Back to watching only" : "Click and type in this browser"}
@@ -264,10 +270,14 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
       <div
         ref={stage}
         role="application"
+        tabIndex={driving ? -1 : undefined}
         aria-label={driving ? `${agent.name}'s browser, you are in control` : `${agent.name}'s browser, watching only`}
         onPointerDown={(e) => press(e, "mousePressed")}
         onPointerUp={(e) => press(e, "mouseReleased")}
         onPointerMove={move}
+        onMouseDown={(e) => driving && e.preventDefault()}
+        onKeyDown={(e) => key(e, "down")}
+        onKeyUp={(e) => key(e, "up")}
         onContextMenu={(e) => driving && e.preventDefault()}
         className={cn(
           "relative aspect-video w-full select-none bg-w-sand outline-none",
@@ -283,8 +293,6 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
-          onKeyDown={(e) => key(e, "down")}
-          onKeyUp={(e) => key(e, "up")}
           onPaste={paste}
           onInput={typed}
           onCompositionEnd={typed}

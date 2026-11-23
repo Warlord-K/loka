@@ -21,6 +21,7 @@ mod key_proxy;
 mod mcp_hub;
 mod model_catalog;
 mod omp;
+mod own_processes;
 mod pr_actions;
 mod opencode;
 mod preflight;
@@ -58,6 +59,10 @@ fn main() -> anyhow::Result<()> {
         Some("apps") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
             std::process::exit(apps::gate(&args));
+        }
+        Some(own_processes::SUBCOMMAND) => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            std::process::exit(own_processes::gate(&args));
         }
         Some("screen") => {
             let args: Vec<String> = std::env::args().skip(2).collect();

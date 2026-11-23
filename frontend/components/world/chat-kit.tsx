@@ -3,7 +3,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowCounterClockwise, Brain, Check, CheckCircle, Copy, File as FileIcon, GitPullRequest, Lightning, Paperclip, PencilSimple, Play, Scroll, Terminal, TerminalWindow, Trash, WarningCircle, X } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, Brain, Check, Copy, File as FileIcon, GitPullRequest, Lightning, Paperclip, PencilSimple, Play, Terminal, TerminalWindow, Trash, X } from "@phosphor-icons/react";
 import { cn, safeDecode } from "@/lib/utils";
 import { useCopy } from "@/lib/copy";
 import { SCROLL_JUMP } from "@/lib/scroll";
@@ -23,6 +23,7 @@ import { defaultDevice, devicePickerShown, devicesLoading } from "@/lib/run-devi
 import { Shimmer } from "./shimmer";
 import { useLiveQuests } from "./live-quests";
 import { summaryText } from "@/lib/quest-board";
+import { QuestCardFrame } from "./quest-card-frame";
 
 function handleOf(name: string): string {
   return name.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
@@ -1262,23 +1263,7 @@ export function QuestCard({
           ? meta.watching ? "PR open, watching for reviews" : "ready for review"
           : "complete";
   return (
-    <div
-      className={cn(
-        "max-w-[min(92%,46rem)] rounded-lg border-2 border-w-ink p-3 shadow-[0_3px_0_rgb(var(--w-ink))]",
-        failed ? "bg-w-rose" : started ? "bg-w-card" : "bg-w-mint",
-      )}
-    >
-      <p className="flex items-center gap-2 text-w-xs font-medium text-w-muted">
-        {started ? <Lightning size={13} weight="fill" className="text-w-warn" /> : <Scroll size={13} weight="bold" />}
-        Quest {label}
-        {meta.verdict && (
-          <span className="ml-auto inline-flex items-center gap-1 normal-case tracking-normal">
-            {meta.verdict === "approve" ? <CheckCircle size={13} weight="fill" className="text-w-ok" /> : <WarningCircle size={13} weight="fill" className="text-w-alert" />}
-            Reviewer: {meta.verdict}
-          </span>
-        )}
-      </p>
-      <p className="mt-1 font-semibold">{meta.title}</p>
+    <QuestCardFrame title={meta.title} label={label} started={started} failed={failed} verdict={meta.verdict}>
       {started && !body && !live && (
         <p className="mt-0.5 text-w-sm text-w-text2">
           {taskId ? "Work started. Open the quest room to follow the crew." : "Work started. Open the session to follow along."}
@@ -1312,7 +1297,7 @@ export function QuestCard({
         )}
         {meta.session_id && <OpenWorkshop detail={{ sessionId: meta.session_id as string, taskId: (meta.task_id as string | undefined) ?? null }} label="Open workshop" className="px-2 py-0.5 text-w-xs" />}
       </div>
-    </div>
+    </QuestCardFrame>
   );
 }
 

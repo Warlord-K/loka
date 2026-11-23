@@ -16,7 +16,7 @@ pub const NOT_RUNNING: &str = "not_running";
 pub const CLOSED: &str = "closed";
 const LOOK_AGAIN: Duration = Duration::from_secs(3);
 const PING_EVERY: Duration = Duration::from_secs(25);
-const MAX_FPS: u32 = 10;
+const MAX_FPS: u32 = 30;
 const PASTE_MAX_CHARS: usize = 2000;
 
 #[derive(Debug, PartialEq)]
@@ -159,6 +159,7 @@ async fn watch(api: &RunnerApi, root: &Path, job: &TerminalJob, agent_id: Uuid) 
             continue;
         };
         let (mut browser_write, mut browser_read) = local.split();
+        let mut showing = false;
         loop {
             tokio::select! {
                 message = browser_read.next() => match message {
@@ -170,10 +171,12 @@ async fn watch(api: &RunnerApi, root: &Path, job: &TerminalJob, agent_id: Uuid) 
                             let _ = browser_write.send(Message::Text(json!({ "type": "ack", "seq": seq }).to_string().into())).await;
                         }
                         Some(FromBrowser::Page(page)) => send_frame(&mut viewer_write, &page).await?,
-                        Some(FromBrowser::Showing(false)) => {
+                        Some(FromBrowser::Showing(false)) if showing => {
+                            showing = false;
                             send_frame(&mut viewer_write, &TermFrame::Idle { reason: NOT_RUNNING.to_string() }).await?;
                         }
-                        Some(FromBrowser::Showing(true)) | None => {}
+                        Some(FromBrowser::Showing(true)) => showing = true,
+                        Some(FromBrowser::Showing(false)) | None => {}
                     },
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
                         send_frame(&mut viewer_write, &TermFrame::Idle { reason: CLOSED.to_string() }).await?;

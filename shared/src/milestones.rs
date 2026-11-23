@@ -836,6 +836,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reopened_quest_opens_the_milestones_its_closing_skipped() -> Result<()> {
+        let Ok(url) = std::env::var("MILESTONES_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
+        let tag = Uuid::new_v4().simple().to_string();
+        let user: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("reopen-{tag}@example.test"))
+            .fetch_one(&pool)
+            .await?;
+        crate::orgs::join_default_for_tests(&pool, user, None).await?;
+        let task: Uuid = sqlx::query_scalar("INSERT INTO agent_tasks (user_id, title, status) VALUES ($1, 'reopen', 'in_progress') RETURNING id")
+            .bind(user)
+            .fetch_one(&pool)
+            .await?;
+        let store = MilestoneStore::new(pool.clone());
+        let steps = store
+            .add(
+                task,
+                &[
+                    NewMilestone { title: "Finished".into(), kind: "work".into() },
+                    NewMilestone { title: "Open".into(), kind: "work".into() },
+                    NewMilestone { title: "Dropped".into(), kind: "work".into() },
+                ],
+            )
+            .await?;
+        store.update(steps[0].id, None, Some("done")).await?;
+        store.update(steps[2].id, None, Some("skipped")).await?;
+        sqlx::query("UPDATE agent_tasks SET status = 'done' WHERE id = $1").bind(task).execute(&pool).await?;
+        sqlx::query(
+            "UPDATE task_milestones SET status = 'skipped', detail = 'Quest closed'
+             WHERE task_id = $1 AND status IN ('pending', 'active')",
+        )
+        .bind(task)
+        .execute(&pool)
+        .await?;
+        let status = |id: Uuid| {
+            let store = store.clone();
+            async move { store.get(id).await.map(|m| m.expect("milestone").status) }
+        };
+        assert_eq!(status(steps[1].id).await?, "skipped", "closing the quest skips what was still open");
+
+        sqlx::query("UPDATE agent_tasks SET status = 'in_progress' WHERE id = $1").bind(task).execute(&pool).await?;
+        let reopened = store.get(steps[1].id).await?.expect("milestone");
+        assert_eq!((reopened.status.as_str(), reopened.detail.as_deref()), ("pending", None), "reopening the quest opens it again");
+        assert_eq!(status(steps[0].id).await?, "done");
+        assert_eq!(status(steps[2].id).await?, "skipped", "a step skipped on purpose stays skipped");
+        sqlx::query("DELETE FROM agent_tasks WHERE id = $1").bind(task).execute(&pool).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn merge_watch_lifecycle() -> Result<()> {
         let Ok(url) = std::env::var("MILESTONES_TEST_DATABASE_URL") else {
             return Ok(());

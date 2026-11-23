@@ -133,7 +133,7 @@ impl Server {
         }
         let mut out = listing(&store.for_task(task_id).await?);
         if !notes.is_empty() {
-            out.push_str(&format!(" Skipped: {}.", notes.join("; ")));
+            out.push_str(&format!(" Not changed: {}.", notes.join("; ")));
         }
         Ok(out)
     }

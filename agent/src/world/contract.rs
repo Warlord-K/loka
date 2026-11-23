@@ -1753,12 +1753,23 @@ async fn a_recovery_is_claimed_before_anything_queued_after_the_run_that_overflo
     fail_with(&rig.ctx, &record, &rig.session(&local).await?, &overflow(), &redactor).await?;
     let local_recovery = rig.recovery_of(&local).await?.expect("recovered");
     assert_eq!(local_recovery.0, "direct");
-    let order: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM session_runs WHERE session_id = $1 AND status = 'queued' ORDER BY created_at")
-        .bind(local.session)
-        .fetch_all(rig.ctx.db.pool())
-        .await?;
+    let order: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT q.id FROM session_runs q WHERE q.session_id = $1 AND q.status = 'queued' ORDER BY {}",
+        loka_shared::world::queue_place_sql("q")
+    ))
+    .bind(local.session)
+    .fetch_all(rig.ctx.db.pool())
+    .await?;
     assert_eq!(order.len(), 2);
     assert_ne!(order[0], local_later, "the local claim order puts the recovery first");
+    let (failed_at, recovered_at): (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT failed.created_at, recovery.created_at FROM session_runs failed, session_runs recovery WHERE failed.id = $1 AND recovery.id = $2",
+    )
+    .bind(local.run)
+    .bind(order[0])
+    .fetch_one(rig.ctx.db.pool())
+    .await?;
+    assert!(recovered_at > failed_at, "the recovery keeps its own creation time");
 
     let remote = rig.run_of("direct", "claude", "sonnet", true).await?;
     let remote_later = rig.queue_after(&remote, "and then this").await?;

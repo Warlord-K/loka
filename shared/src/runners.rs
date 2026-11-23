@@ -158,6 +158,7 @@ fn serving(sql: &str) -> String {
     sql.replace("__SERVES__", &serves_sql("a", "w"))
         .replace("__HOME__", RUNS_HERE)
         .replace("__URGENT__", &crate::world::urgent_run_sql("q"))
+        .replace("__QUEUE_PLACE__", &crate::world::queue_place_sql("q"))
         .replace("__FOLDER_FREE_Q__", &crate::world::folder_free_sql("q", "s"))
         .replace("__FOLDER_FREE_R__", &crate::world::folder_free_sql("r", "s"))
 }
@@ -1724,7 +1725,7 @@ impl RunnerStore {
                AND (q.not_before IS NULL OR q.not_before <= NOW())
                AND __FOLDER_FREE_Q__
                AND (cardinality($2::text[]) = 0 OR q.kind = ANY($2))
-             ORDER BY __URGENT__ DESC, q.created_at
+             ORDER BY __URGENT__ DESC, __QUEUE_PLACE__
              FOR UPDATE OF q, s SKIP LOCKED LIMIT 1"),
         )
         .bind(runner_id)

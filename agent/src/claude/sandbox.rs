@@ -419,6 +419,17 @@ pub fn open_for_owner(settings: &mut Value) {
     }
 }
 
+pub(crate) fn exclude_commands(settings: &mut Value, commands: Vec<String>) {
+    let sandbox = &mut settings["sandbox"];
+    if !sandbox.is_object() {
+        return;
+    }
+    match sandbox["excludedCommands"].as_array_mut() {
+        Some(excluded) => excluded.extend(commands.into_iter().map(Value::String)),
+        None => sandbox["excludedCommands"] = json!(commands),
+    }
+}
+
 pub(crate) fn allow_private_dir(settings: &mut Value, dir: &Path) {
     let paths: Vec<Value> = crate::cli::both_spellings(dir).into_iter().map(|path| Value::String(path.display().to_string())).collect();
     if let Some(write) = settings["sandbox"]["filesystem"]["allowWrite"].as_array_mut() {

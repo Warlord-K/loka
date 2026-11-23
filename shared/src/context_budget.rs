@@ -331,7 +331,7 @@ struct RunFacts {
     prompt: String,
     fork_from: Option<Uuid>,
     retry_cause: Option<String>,
-    created_at: chrono::DateTime<chrono::Utc>,
+    queue_place: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,12 +344,12 @@ pub struct Measured {
 impl WorldStore {
     async fn run_facts(&self, run_id: Uuid) -> Result<Option<RunFacts>> {
         let row = sqlx::query_as::<_, (Uuid, Uuid, Uuid, Option<Uuid>, String, String, Option<Uuid>, Option<String>, chrono::DateTime<chrono::Utc>)>(
-            "SELECT id, session_id, agent_id, task_id, kind, prompt, fork_from, retry_cause, created_at FROM session_runs WHERE id = $1",
+            "SELECT id, session_id, agent_id, task_id, kind, prompt, fork_from, retry_cause, COALESCE(queue_at, created_at) FROM session_runs WHERE id = $1",
         )
         .bind(run_id)
         .fetch_optional(self.pool())
         .await?;
-        Ok(row.map(|(id, session_id, agent_id, task_id, kind, prompt, fork_from, retry_cause, created_at)| RunFacts {
+        Ok(row.map(|(id, session_id, agent_id, task_id, kind, prompt, fork_from, retry_cause, queue_place)| RunFacts {
             id,
             session_id,
             agent_id,
@@ -358,7 +358,7 @@ impl WorldStore {
             prompt,
             fork_from,
             retry_cause,
-            created_at,
+            queue_place,
         }))
     }
 
@@ -799,11 +799,11 @@ impl WorldStore {
             .await?
             .is_some_and(|status| status != "archived");
         let restarted = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM session_runs WHERE session_id = $1 AND retry_cause = ANY($2) AND created_at >= $3)",
+            "SELECT EXISTS(SELECT 1 FROM session_runs WHERE session_id = $1 AND retry_cause = ANY($2) AND COALESCE(queue_at, created_at) >= $3)",
         )
         .bind(session.id)
         .bind(causes.iter().map(|cause| cause.to_string()).collect::<Vec<_>>())
-        .bind(run.created_at)
+        .bind(run.queue_place)
         .fetch_one(&mut *tx)
         .await?;
         if !open || restarted {
@@ -837,10 +837,10 @@ impl WorldStore {
         .id;
         crate::world::transfer_retry_clarification_resources(&mut tx, run.id, retry).await?;
         let note = json!({ "recovers": run.id, "budget": budget, "window": window(&session.backend, &session.model), "prompt_tokens": estimated_tokens(0, prompt.len() as i64) });
-        sqlx::query("UPDATE session_runs SET context_path = 'recovery', context_note = $2, created_at = $3 WHERE id = $1")
+        sqlx::query("UPDATE session_runs SET context_path = 'recovery', context_note = $2, queue_at = $3 WHERE id = $1")
             .bind(retry)
             .bind(&note)
-            .bind(run.created_at)
+            .bind(run.queue_place)
             .execute(&mut *tx)
             .await?;
         match restart {
@@ -1312,6 +1312,15 @@ mod tests {
         let (kind, fork_from, prompt, cause, path) = f.retry_of(retry).await?;
         assert_eq!((kind.as_str(), fork_from, cause.as_deref(), path.as_deref()), ("task", None, Some(RECOVERY_CAUSE), Some("recovery")));
         assert!(prompt.contains("[context recovered]") && prompt.contains("Build the blue widget.") && prompt.contains("Handle the empty state."));
+        let (failed_at, recovered_at, place): (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+            "SELECT failed.created_at, recovery.created_at, recovery.queue_at FROM session_runs failed, session_runs recovery WHERE failed.id = $1 AND recovery.id = $2",
+        )
+        .bind(followup)
+        .bind(retry)
+        .fetch_one(&f.pool)
+        .await?;
+        assert!(recovered_at > failed_at, "the recovery keeps its own creation time");
+        assert_eq!(place, Some(failed_at), "and takes the failed run's place in the queue");
         assert_eq!(f.path_of(followup).await?.1.expect("note")["recovered_by"], json!(retry.to_string()));
         assert_eq!(f.cli_of(session).await?, (None, 0));
         assert!(f.store.run_context(followup).await?.is_some_and(|line| line.contains(&retry.simple().to_string()[..8])), "run_log points at the recovery");

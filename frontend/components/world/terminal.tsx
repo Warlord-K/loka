@@ -238,6 +238,8 @@ export function TerminalPanel({
   const [quote, setQuote] = useState<{ pane: string; spot: { x: number; y: number } } | null>(null);
   const { drag, start: startDrag, end: endDrag } = useDrag();
   const [renaming, setRenaming] = useState<string | null>(null);
+  const renamingRef = useRef(renaming);
+  renamingRef.current = renaming;
   const [typedNote, setTypedNoteState] = useState<string | null>(null);
   const onNoteRef = useRef(onNote);
   onNoteRef.current = onNote;
@@ -464,6 +466,7 @@ export function TerminalPanel({
     let timer = 0;
     let tries = 0;
     const attempt = () => {
+      if (renamingRef.current) return;
       const shell = shells.current.get(focus);
       if (shell?.host.isConnected) return shell.focus();
       tries += 1;

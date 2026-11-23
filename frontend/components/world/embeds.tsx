@@ -26,6 +26,7 @@ import { Shimmer } from "./shimmer";
 import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
 import { OpenWorkshop } from "./workbench/open-workshop";
 import { OPEN_TERMINAL_EVENT } from "./run-command";
+import { EMBED_CARD_CLASS, plainReportExcerpt, ReportEmbedContent } from "./report-embed-content";
 
 const REF_SOURCE = "ch\\d{1,18}|[0-9a-fA-F][0-9a-fA-F-]{5,35}";
 const ID_SOURCE = "[0-9a-fA-F][0-9a-fA-F-]{5,35}";
@@ -207,8 +208,7 @@ export function useChannelNames(): Map<string, string> {
 
 const CHIP =
   "inline-flex max-w-[min(22rem,80vw)] items-center gap-1 rounded-md border-2 border-w-ink bg-w-sand px-1.5 py-px align-middle text-w-xs font-semibold text-w-warn no-underline shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,background-color] duration-100 hover:bg-w-field active:translate-y-px";
-const CARD =
-  "my-1 flex w-full max-w-lg flex-col gap-1 rounded-lg border-2 border-l-[6px] border-w-ink bg-w-card px-3 py-2 text-left no-underline shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,background-color] duration-100 hover:bg-w-field active:translate-y-px";
+const CARD = EMBED_CARD_CLASS;
 
 function Shell({
   card,
@@ -581,16 +581,6 @@ function reportBrief(ref: string): Promise<ReportBrief | null> {
   return pending;
 }
 
-function plainExcerpt(text: string): string {
-  return text
-    .replace(/```[\s\S]*?(```|$)/g, " ")
-    .replace(/^#+\s.*$/gm, " ")
-    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t: string, a?: string) => a ?? t)
-    .replace(/[*`>|#]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 const itemCache = new Map<string, Promise<CanvasItem | null>>();
 if (typeof window !== "undefined") window.addEventListener(REPORTS_STALE, () => itemCache.clear());
 
@@ -678,6 +668,10 @@ function ReportEmbed({ refId, item, workspace = false, label, card }: { refId: s
     );
   }
   if (canvas && item) return <CanvasItemEmbed report={report} itemId={item} label={label} card={card} />;
+  const time = `${dayLabel(report.updated_at)} ${messageTime(report.updated_at)}`;
+  if (!canvas && card) {
+    return <ReportEmbedContent title={report.title} excerpt={report.excerpt} folder={report.folder} time={time} onOpen={() => openReport(report.id)} />;
+  }
   const what = canvas
     ? [`Workspace · ${report.item_count} ${report.item_count === 1 ? "item" : "items"}`, report.open_marks ? `${report.open_marks} open ${report.open_marks === 1 ? "mark" : "marks"}` : null]
     : ["Report"];
@@ -686,11 +680,11 @@ function ReportEmbed({ refId, item, workspace = false, label, card }: { refId: s
       card={card}
       icon={canvas ? <FlowArrow size={12} weight="bold" /> : icon}
       label={label || report.title}
-      byline={[...what, report.folder || null, `${dayLabel(report.updated_at)} ${messageTime(report.updated_at)}`].filter(Boolean).join(" · ")}
+      byline={[...what, report.folder || null, time].filter(Boolean).join(" · ")}
       body={
         <>
           <span className="block font-semibold">{report.title}</span>
-          <span className="block text-w-text2">{plainExcerpt(report.excerpt)}</span>
+          <span className="block text-w-text2">{plainReportExcerpt(report.excerpt)}</span>
         </>
       }
       onClick={() => openReport(report.id)}

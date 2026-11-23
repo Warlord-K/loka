@@ -609,6 +609,10 @@ pub fn inbox_ready_sql(alias: &str) -> String {
     )
 }
 
+pub fn queue_place_sql(alias: &str) -> String {
+    format!("COALESCE({alias}.queue_at, {alias}.created_at)")
+}
+
 pub fn urgent_run_sql(alias: &str) -> String {
     format!("EXISTS (SELECT 1 FROM agent_tasks ut WHERE ut.id = {alias}.task_id AND ut.pace = 'urgent')")
 }
@@ -3916,6 +3920,38 @@ impl WorldStore {
         .bind(id_or_prefix.trim().to_lowercase())
         .fetch_optional(&self.pool)
         .await?)
+    }
+
+    pub async fn find_quest_session_for(&self, caller: Uuid, owner: Option<Uuid>, quest_prefix: &str) -> Result<Option<(Uuid, Option<AgentSession>)>> {
+        let prefix = quest_prefix.trim().to_lowercase();
+        if prefix.is_empty() {
+            return Ok(None);
+        }
+        let quests = sqlx::query_scalar::<_, Uuid>(
+            "SELECT t.id FROM agent_tasks t
+             WHERE t.id::text LIKE $3 || '%'
+               AND (t.assigned_agent_id = $1
+                 OR $2::uuid IS NOT NULL AND EXISTS (SELECT 1 FROM agent_profiles p WHERE p.id = t.assigned_agent_id AND p.owner_user_id = $2))
+             LIMIT 2",
+        )
+        .bind(caller)
+        .bind(owner)
+        .bind(&prefix)
+        .fetch_all(&self.pool)
+        .await?;
+        let [quest] = quests[..] else {
+            return Ok(None);
+        };
+        let session = sqlx::query_as::<_, AgentSession>(
+            "SELECT s.* FROM agent_sessions s
+             WHERE s.task_id = $1 AND s.role = 'task' AND s.status <> 'archived'
+               AND s.attempt_state IS DISTINCT FROM 'lost'
+             ORDER BY (s.attempt_state = 'won') DESC NULLS LAST, s.updated_at DESC LIMIT 1",
+        )
+        .bind(quest)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(Some((quest, session)))
     }
 
     pub async fn start_direct(
@@ -7445,8 +7481,9 @@ impl WorldStore {
                  AND (q.not_before IS NULL OR q.not_before <= NOW())
                  AND {folder_free}
                  AND (NOT {writes} OR pg_try_advisory_xact_lock({folder_lock}))
-               ORDER BY {urgent} DESC, q.created_at FOR UPDATE OF s SKIP LOCKED LIMIT 1",
+               ORDER BY {urgent} DESC, {place} FOR UPDATE OF s SKIP LOCKED LIMIT 1",
             urgent = urgent_run_sql("q"),
+            place = queue_place_sql("q"),
             folder_free = folder_free_sql("q", "s"),
             writes = writes_folder_sql("q", "s"),
             folder_lock = folder_lock_sql("s.runner_id", "s.working_dir"),

@@ -6,7 +6,7 @@ use loka_shared::milestones::{self, MilestoneStore, NewMilestone};
 use loka_shared::powers;
 use loka_shared::pr_actions;
 use loka_shared::runners::{AgentMove, AssignRunnerError, RunnerStore};
-use loka_shared::world::{AgentUpdate, HandleRename, NewAgent, NewEvent, NewMessage, RenameHandleError, ReviewerChoice, SessionBrief, WorldAgent, WorldStore};
+use loka_shared::world::{AgentSession, AgentUpdate, HandleRename, NewAgent, NewEvent, NewMessage, RenameHandleError, ReviewerChoice, SessionBrief, WorldAgent, WorldStore};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
@@ -163,6 +163,11 @@ fn quest_diff_session(sessions: &[SessionBrief]) -> Result<Uuid> {
 
 fn tool_allowed(read_only: bool, name: &str) -> bool {
     !read_only || matches!(name, "show_media" | "get_upload" | "ask_to_use_apps" | "ask_for_browser_help") || QUEST_CHANNEL_TOOLS.iter().chain(QUEST_MESSAGE_TOOLS).any(|(tool, _)| *tool == name) || quest::QUEST_TOOLS.contains(&name) || rooms::QUEST_TOOLS.contains(&name) || READ_ONLY_TOOLS.contains(&name) || super::reports_tools::READ_TOOLS.contains(&name) || super::reports_tools::QUEST_WRITE_TOOLS.contains(&name) || super::canvas_tools::CANVAS_TOOLS.contains(&name) || super::practice_tools::READ_TOOLS.contains(&name) || super::teams_tools::READ_TOOLS.contains(&name)
+}
+
+fn session_key(key: &str) -> &str {
+    let key = key.trim();
+    ["session:", "quest:"].iter().find_map(|tag| key.strip_prefix(tag)).unwrap_or(key).trim()
 }
 
 fn question_tool_allowed(name: &str) -> bool {
@@ -553,6 +558,19 @@ impl Server {
         }
     }
 
+    async fn session_or_quest_session(&self, key: &str) -> Result<AgentSession> {
+        let key = session_key(key);
+        let (scope, owner) = self.session_scope();
+        if let Some(session) = self.store.find_session_for(scope, owner, key).await? {
+            return Ok(session);
+        }
+        match self.store.find_quest_session_for(self.caller.id, owner, key).await? {
+            Some((_, Some(session))) => Ok(session),
+            Some((quest, None)) => bail!("that quest has no open session to message. Resume it with start_task on task_id {quest}, which continues it in a fresh session on the same branch"),
+            None => bail!("no such session or quest of yours; use my_sessions"),
+        }
+    }
+
     fn can(&self, power: &str) -> bool {
         (self.trusted_device() || !OWNER_DEVICE_POWERS.contains(&power)) && self.caller.has_power(power)
     }
@@ -753,7 +771,7 @@ impl Server {
             tool("set_time_limit", "Give a quest more (or less) time per run, or reset it to the standard limit by leaving minutes empty. Runs already going pick it up within a minute, counted from when they started. Your own quests always; other agents' quests of the person you work for need the oversee power. Set it before a long run, not after one timed out, and resume a timed-out quest with start_task on the same task_id.", json!({ "task": s("Task id or its first 8 characters"), "time_limit_minutes": { "type": "integer", "description": "5 to 1440; empty resets to the standard limit" } }), &["task"]),
             tool("world_usage", "Look at how the agents of the person you work for spend money and time: cost, tokens and run counts per agent and model, how often runs failed or timed out and why, the costliest quests, per-kind breakdowns (main turns, quests, reviews, asides), and each agent's spend today against its daily budget (only your person sets budgets). Use it when asked about cost, to spot agents on models that are too big for their work, or to explain repeated failures. Pair it with model prices (from the person or your own research) to recommend cheaper models.", json!({ "days": { "type": "integer", "description": "How many days back, 1 to 90, default 7" }, "agent": s("Only this agent, optional") }), &[]),
             tool("my_sessions", "List your executor sessions (task and review sessions): id, task, status, last report.", json!({}), &[]),
-            tool("message_session", "Send a follow-up to one of your task sessions: more instructions, a question, or a fix. If it is working right now, the message is steered into the running work within seconds; otherwise it resumes with its own context. Replies arrive as a session.replied event. To decide a question a helper asked you, pass answers with the question id (same as answer_question).", json!({ "session": s("Session id or its first 8 characters"), "text": s("What to tell it"), "interrupt": { "type": "boolean", "description": "Stop the step it is running right now (a stuck command, wrong direction) before it reads this. Default false" }, "answers": s("Question id from my_sessions, optional: the text is your decision on it") }), &["session", "text"]),
+            tool("message_session", "Send a follow-up to one of your task sessions: more instructions, a question, or a fix. If it is working right now, the message is steered into the running work within seconds; otherwise it resumes with its own context. Replies arrive as a session.replied event. To decide a question a helper asked you, pass answers with the question id (same as answer_question).", json!({ "session": s("Session id or its first 8 characters, or the id of one of your quests to reach its open session"), "text": s("What to tell it"), "interrupt": { "type": "boolean", "description": "Stop the step it is running right now (a stuck command, wrong direction) before it reads this. Default false" }, "answers": s("Question id from my_sessions, optional: the text is your decision on it") }), &["session", "text"]),
             tool("request_review", "Have an independent reviewer check a task session's work. By default it uses your default reviewer (set_reviewer), else your own model. Name another agent to borrow its model, or pass cli and model directly. The verdict arrives as a review.finished event.", json!({ "session": s("Task session id or its first 8 characters"), "reviewer": s("Agent name or slug whose model reviews, optional"), "cli": s(&format!("Reviewer CLI: {clis}, optional, defaults to the task session's")), "model": s("Reviewer model, optional, e.g. fable, opus, gpt-5.5"), "focus": s("What to look at closely, optional") }), &["session"]),
             tool("set_reviewer", "Choose the default CLI and model for the independent reviewer of your quests (or another agent's) (and of request_review). Reviews always run in a fresh session, so any installed CLI works. Leave model empty to go back to reviewing with your own model. This does not turn reviews on; start_task's review flag still decides per quest.", json!({ "cli": s(&format!("{clis}, optional, defaults to the quest's CLI")), "model": s("Model the reviewer uses, e.g. fable, opus, gpt-5.5; empty clears"), "agent": s("Another agent of your person to set it for, optional; needs manage_agents") }), &[]),
             tool("devices", "List the devices (desktop runners) the person you work for has connected, plus the cloud server. Shows which CLIs each one has, whether it is online, which agents live on it, the folders shared from it for start_folder_session, and where you run now.", json!({}), &[]),
@@ -2220,12 +2238,7 @@ impl Server {
                 self.answer_question(need("answers")?, need("text")?, Vec::new()).await
             }
             "message_session" => {
-                let (scope, owner) = self.session_scope();
-                let session = self
-                    .store
-                    .find_session_for(scope, owner, need("session")?)
-                    .await?
-                    .ok_or_else(|| anyhow!("no such session; use my_sessions"))?;
+                let session = self.session_or_quest_session(need("session")?).await?;
                 let interrupt = args.get("interrupt").and_then(Value::as_bool).unwrap_or(false);
                 let run = self.store.start_followup(&session, need("text")?, &self.caller.name, interrupt).await?;
                 Ok(format!("Sent. Session {} will reply as a session.replied event (run {}).", &session.id.to_string()[..8], &run.id.to_string()[..8]))
@@ -3716,6 +3729,91 @@ mod tests {
         assert!(reopened.contains("a run is queued") && reopened.contains("<!-- actions"), "{reopened}");
         let unknown = server.start_task_preflight(json!({ "task_id": "00000000" })).await;
         assert!(unknown.contains("no run would be queued"), "{unknown}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_key_may_carry_its_ref_tag() {
+        assert_eq!(session_key(" quest:abcd1234 "), "abcd1234");
+        assert_eq!(session_key("session:abcd1234"), "abcd1234");
+        assert_eq!(session_key("abcd1234"), "abcd1234");
+    }
+
+    #[tokio::test]
+    async fn an_agent_messages_its_own_quest_by_the_quest_id() -> Result<()> {
+        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let db = Database::connect(&url).await?;
+        let store = WorldStore::new(db.pool().clone());
+        let pool = db.pool().clone();
+        let tag = Uuid::new_v4().simple().to_string();
+        let mut people = Vec::new();
+        for name in ["ana", "bo"] {
+            people.push(
+                sqlx::query_scalar::<_, Uuid>("INSERT INTO users (email, name, world_role) VALUES ($1, $2, 'write') RETURNING id")
+                    .bind(format!("{name}-{tag}@test.dev"))
+                    .bind(name)
+                    .fetch_one(&pool)
+                    .await?,
+            );
+        }
+        let (ana, bo) = (people[0], people[1]);
+        let mut agents = Vec::new();
+        for (name, owner) in [("Own", ana), ("Sibling", ana), ("Stranger", bo)] {
+            agents.push(
+                sqlx::query_scalar::<_, Uuid>("INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, $2, 'claude', 'opus', $3) RETURNING id")
+                    .bind(format!("{}-{tag}", name.to_lowercase()))
+                    .bind(name)
+                    .bind(owner)
+                    .fetch_one(&pool)
+                    .await?,
+            );
+        }
+        let (own, sibling, stranger) = (agents[0], agents[1], agents[2]);
+        let mut quests = Vec::new();
+        for (assignee, owner, session_status) in [(own, ana, "active"), (sibling, ana, "active"), (stranger, bo, "active"), (own, ana, "archived")] {
+            let quest: Uuid = sqlx::query_scalar("INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id) VALUES ($1, 'Fix it', 'in_progress', $2) RETURNING id")
+                .bind(owner)
+                .bind(assignee)
+                .fetch_one(&pool)
+                .await?;
+            sqlx::query("INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, status, task_id) VALUES ($1, 'task', 'claude', 'opus', 'c1', $2, $3)")
+                .bind(assignee)
+                .bind(session_status)
+                .bind(quest)
+                .execute(&pool)
+                .await?;
+            quests.push(quest);
+        }
+        let (mine, siblings, strangers, ended) = (quests[0], quests[1], quests[2], quests[3]);
+        sqlx::query("UPDATE agent_profiles SET revoked_powers = ARRAY['oversee'] WHERE id = $1").bind(own).execute(&pool).await?;
+        let server = Server::new(store.clone(), db.clone(), store.get_agent(own).await?.expect("agent"));
+        async fn send(server: &Server, key: String) -> Result<String> {
+            let args = json!({ "session": key, "text": "Also cover the empty state." });
+            Box::pin(server.call("message_session", &args)).await
+        }
+
+        let sent = send(&server, format!("quest:{mine}")).await?;
+        assert!(sent.starts_with("Sent."), "{sent}");
+        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_runs WHERE task_id = $1 AND kind = 'followup' AND status = 'queued'")
+            .bind(mine)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(queued, 1, "the follow-up reaches the quest's own session");
+        for other in [siblings, strangers] {
+            let refused = send(&server, other.to_string()[..8].to_string()).await.expect_err("another agent's quest needs oversee").to_string();
+            assert!(refused.contains("no such session or quest of yours"), "{refused}");
+        }
+        let resume = send(&server, ended.to_string()).await.expect_err("an ended session is not messaged").to_string();
+        assert!(resume.contains("start_task") && resume.contains(&ended.to_string()), "{resume}");
+
+        sqlx::query("UPDATE agent_profiles SET revoked_powers = '{}' WHERE id = $1").bind(own).execute(&pool).await?;
+        let overseer = Server::new(store.clone(), db.clone(), store.get_agent(own).await?.expect("agent"));
+        let sent = send(&overseer, siblings.to_string()).await?;
+        assert!(sent.starts_with("Sent."), "oversee reaches quests of the same person's agents: {sent}");
+        let refused = send(&overseer, strangers.to_string()).await.expect_err("never another person's quest").to_string();
+        assert!(refused.contains("no such session or quest of yours"), "{refused}");
         Ok(())
     }
 
