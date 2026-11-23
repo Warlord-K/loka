@@ -84,6 +84,11 @@ fn origin_text(url: &Url) -> String {
     url.origin().ascii_serialization()
 }
 
+fn api_sibling(site_host: &str) -> Option<String> {
+    let (label, rest) = site_host.split_once('.')?;
+    rest.contains('.').then(|| format!("{label}-api.{rest}"))
+}
+
 pub(crate) fn api_origin(raw: &str, site: &str) -> Option<String> {
     let url = Url::parse(raw.trim()).ok()?;
     if !bare_origin(&url) {
@@ -92,7 +97,7 @@ pub(crate) fn api_origin(raw: &str, site: &str) -> Option<String> {
     let host = url.host_str()?.to_ascii_lowercase();
     if url.scheme() == "https" {
         let pro = host_of(site)?;
-        if host == pro || host.ends_with(&format!(".{pro}")) {
+        if host == pro || host.ends_with(&format!(".{pro}")) || Some(&host) == api_sibling(&pro).as_ref() {
             return Some(origin_text(&url));
         }
         return None;
@@ -172,6 +177,7 @@ pub(crate) fn arrival(method: &str, target: &str, state: &str, site: &str) -> Ar
 
 const PAGE_DONE: &str = "Loka on your Mac is taking it from here. You can close this tab.";
 const PAGE_WRONG: &str = "This link does not match the upgrade Loka started on this Mac. Go back to Loka and try again.";
+const PAGE_UNREADABLE: &str = "Loka on your Mac could not read this link. Go back to Loka and try again, or update Loka first.";
 const PAGE_MISSING: &str = "Nothing here.";
 
 pub(crate) fn http_page(status: u16, text: &str) -> Vec<u8> {
@@ -193,7 +199,8 @@ pub(crate) fn http_page(status: u16, text: &str) -> Vec<u8> {
 pub(crate) fn reply_for(arrival: &Arrival) -> Vec<u8> {
     match arrival {
         Arrival::Ticket(_) => http_page(200, PAGE_DONE),
-        Arrival::WrongState | Arrival::Invalid => http_page(400, PAGE_WRONG),
+        Arrival::WrongState => http_page(400, PAGE_WRONG),
+        Arrival::Invalid => http_page(400, PAGE_UNREADABLE),
         Arrival::NotOurs => http_page(404, PAGE_MISSING),
     }
 }
@@ -331,9 +338,14 @@ mod tests {
         assert_eq!(api_origin("https://loka.ygpt.dev", PRO_SITE).as_deref(), Some("https://loka.ygpt.dev"));
         assert_eq!(api_origin("https://api.loka.ygpt.dev/", PRO_SITE).as_deref(), Some("https://api.loka.ygpt.dev"));
         assert_eq!(api_origin("https://API.Loka.ygpt.dev:8443", PRO_SITE).as_deref(), Some("https://api.loka.ygpt.dev:8443"));
+        assert_eq!(api_origin("https://loka-api.ygpt.dev", PRO_SITE).as_deref(), Some("https://loka-api.ygpt.dev"));
         for bad in [
             "http://loka.ygpt.dev",
             "https://evilloka.ygpt.dev",
+            "https://evil-api.ygpt.dev",
+            "https://loka-api.evil.example",
+            "http://loka-api.ygpt.dev",
+            "https://loka-api.ygpt.dev/api",
             "https://loka.ygpt.dev.evil.example",
             "https://user:pw@loka.ygpt.dev",
             "https://loka.ygpt.dev/api",
