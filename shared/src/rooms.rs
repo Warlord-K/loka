@@ -340,10 +340,10 @@ impl WorldStore {
         Ok(sqlx::query_scalar::<_, Uuid>(&format!(
             "SELECT m.id FROM agent_messages m
              LEFT JOIN agent_messages q ON q.id::text = COALESCE(m.meta->>'answers_question', m.meta->>'answers')
-             LEFT JOIN agent_tasks source ON source.id::text = m.meta->>'task_id'
+             LEFT JOIN agent_tasks source ON source.id = world_uuid(m.meta->>'task_id')
              LEFT JOIN agent_tasks parent ON parent.id = source.parent_task_id
              LEFT JOIN agent_profiles parent_lead ON parent_lead.id = parent.assigned_agent_id
-             LEFT JOIN agent_tasks question_source ON question_source.id::text = q.meta->>'task_id'
+             LEFT JOIN agent_tasks question_source ON question_source.id = world_uuid(q.meta->>'task_id')
              LEFT JOIN agent_tasks question_parent ON question_parent.id = question_source.parent_task_id
              LEFT JOIN agent_profiles question_parent_lead ON question_parent_lead.id = question_parent.assigned_agent_id
              LEFT JOIN agent_tasks part ON part.id::text = {origin}
@@ -427,10 +427,39 @@ impl WorldStore {
         after_message: Option<DateTime<Utc>>,
         focus: Option<Uuid>,
     ) -> Result<QuestRoom> {
+        self.quest_room_with_scope(task_id, since, agents, viewer, after_seq, after_message, focus, None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn quest_room_for(
+        &self,
+        task_id: Uuid,
+        since: DateTime<Utc>,
+        agents: &[Uuid],
+        viewer: &crate::access::Viewer,
+        after_seq: Option<i64>,
+        after_message: Option<DateTime<Utc>>,
+        focus: Option<Uuid>,
+    ) -> Result<QuestRoom> {
+        self.quest_room_with_scope(task_id, since, agents, viewer.user, after_seq, after_message, focus, Some(viewer)).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn quest_room_with_scope(
+        &self,
+        task_id: Uuid,
+        since: DateTime<Utc>,
+        agents: &[Uuid],
+        viewer: Uuid,
+        after_seq: Option<i64>,
+        after_message: Option<DateTime<Utc>>,
+        focus: Option<Uuid>,
+        scope: Option<&crate::access::Viewer>,
+    ) -> Result<QuestRoom> {
         let room = self.room_asking(task_id).await?;
         let task_id = room.as_ref().map(|room| room.room).unwrap_or(task_id);
         let mut task_ids = vec![task_id];
-        if room.is_some_and(|room| room.mode() == crate::quest_questions::Asking::Crew) {
+        if room.as_ref().is_some_and(|room| room.mode() == crate::quest_questions::Asking::Crew) {
             task_ids.extend(sqlx::query_scalar::<_, Uuid>("SELECT id FROM agent_tasks WHERE parent_task_id = $1 ORDER BY created_at, id")
                 .bind(task_id)
                 .fetch_all(self.pool())
@@ -443,11 +472,7 @@ impl WorldStore {
             .filter(|s| agents.contains(&s.agent_id))
             .collect();
         let session_ids: Vec<Uuid> = sessions.iter().map(|s| s.id).collect();
-        let mut runs = Vec::new();
-        for session in &sessions {
-            runs.extend(self.list_runs_page(session.id, None, ROOM_RUNS_PER_SESSION, true).await?);
-        }
-        runs.sort_by_key(|r| r.run.created_at);
+        let runs = self.list_room_runs(&session_ids, ROOM_RUNS_PER_SESSION).await?;
         let cursor = sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(seq) FROM world_events")
             .fetch_one(self.pool())
             .await?
@@ -475,7 +500,7 @@ impl WorldStore {
             "WITH eligible AS (
              SELECT m.*, s.role AS session_role FROM agent_messages m
              LEFT JOIN agent_sessions s ON s.id = m.session_id
-             LEFT JOIN agent_tasks source ON source.id::text = m.meta->>'task_id'
+             LEFT JOIN agent_tasks source ON source.id = world_uuid(m.meta->>'task_id')
              LEFT JOIN agent_tasks parent ON parent.id = source.parent_task_id
              LEFT JOIN agent_profiles parent_lead ON parent_lead.id = parent.assigned_agent_id
              WHERE m.meta ? 'room_only' AND {canonical} = $1
@@ -531,7 +556,7 @@ impl WorldStore {
             "WITH passed_questions AS (
                SELECT q.id
                FROM agent_messages q
-               LEFT JOIN agent_tasks question_source ON question_source.id::text = q.meta->>'task_id'
+               LEFT JOIN agent_tasks question_source ON question_source.id = world_uuid(q.meta->>'task_id')
                LEFT JOIN agent_tasks question_parent ON question_parent.id = question_source.parent_task_id
                LEFT JOIN agent_profiles question_parent_lead ON question_parent_lead.id = question_parent.assigned_agent_id
                WHERE q.meta->>'task_id' = ANY($5) AND q.meta ? 'room_only' AND q.kind = 'question'
@@ -585,8 +610,16 @@ impl WorldStore {
         .fetch_all(self.pool())
         .await?;
         needs_you_messages.dedup_by_key(|message| message.id);
-        let members = self.room_members(task_id).await?;
-        let asking = match self.room_asking(task_id).await? {
+        let (members, decisions) = match scope {
+            Some(viewer) => tokio::try_join!(self.room_members_for(task_id, agents), self.decision_summary_for(task_id, viewer))?,
+            None => tokio::try_join!(self.room_members(task_id), self.decision_summary(task_id))?,
+        };
+        let room = if room.as_ref().is_some_and(|room| room.quest != room.room) {
+            self.room_asking(task_id).await?
+        } else {
+            room
+        };
+        let asking = match room {
             Some(room) => Some(RoomAskingView {
                 mode: room.mode().as_str().to_string(),
                 crew_size: room.crew_size,
@@ -596,7 +629,6 @@ impl WorldStore {
             }),
             None => None,
         };
-        let decisions = self.decision_summary(task_id).await?;
         Ok(QuestRoom { task_id, sessions, runs, events, messages, needs_you_messages, cursor, members, asking, decisions })
     }
 

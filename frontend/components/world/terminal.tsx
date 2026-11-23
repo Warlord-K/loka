@@ -1466,9 +1466,8 @@ function PaneView({ id, panes, shells, states, focus, many, drag, workshop, read
     const here = slot.current;
     if (!here || !shell) return;
     here.appendChild(shell.host);
-    const timer = window.setTimeout(() => shell.fit(), 0);
+    shell.scheduleFit();
     return () => {
-      window.clearTimeout(timer);
       if (shell.host.parentElement === here) here.removeChild(shell.host);
     };
   }, [shell]);

@@ -39,6 +39,7 @@ type Draft = { mode: "file" | "folder" | "rename"; dir: string; path?: string; v
 
 export function FileTree({
   sessionKey,
+  rootEntries,
   changes,
   active,
   refresh,
@@ -51,6 +52,7 @@ export function FileTree({
   onError,
 }: {
   sessionKey: string;
+  rootEntries?: WbEntry[];
   changes: WbChange[];
   active: string | null;
   refresh: { nonce: number; paths: string[] };
@@ -62,12 +64,12 @@ export function FileTree({
   onDeleted: (path: string) => void;
   onError: (message: string) => void;
 }) {
-  const [dirs, setDirs] = useState<Record<string, WbEntry[]>>({});
+  const [dirs, setDirs] = useState<Record<string, WbEntry[]>>((): Record<string, WbEntry[]> => (rootEntries === undefined ? {} : { "": rootEntries }));
   const [showChanges, setShowChanges] = useState(true);
   const [showFiles, setShowFiles] = useState(true);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [selectedDir, setSelectedDir] = useState("");
-  const loaded = useRef(new Set<string>());
+  const loaded = useRef(new Set<string>(rootEntries === undefined ? [] : [""]));
   const open = useMemo(() => new Set(expanded), [expanded]);
 
   const load = useCallback(
@@ -90,10 +92,11 @@ export function FileTree({
   );
 
   useEffect(() => {
-    loaded.current = new Set();
-    setDirs({});
-    void load("");
-  }, [load]);
+    const seeded = rootEntries !== undefined;
+    loaded.current = seeded ? new Set([""]) : new Set();
+    setDirs(seeded ? { "": rootEntries } : {});
+    if (!seeded) void load("");
+  }, [load, rootEntries]);
 
   useEffect(() => {
     for (const dir of expanded) if (!loaded.current.has(dir)) void load(dir);

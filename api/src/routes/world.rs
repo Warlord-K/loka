@@ -72,14 +72,13 @@ fn disk_full(e: &anyhow::Error) -> bool {
 }
 
 async fn view(state: &AppState, agent: WorldAgent) -> Result<AgentView, StatusCode> {
-    let (cost_usd, tokens) = state.world.agent_cost(agent.id).await.map_err(internal)?;
-    let pending_switch = state
-        .runners
-        .in_place_switch(agent.id)
-        .await
-        .map_err(internal)?
-        .map(|(cli, model)| json!({ "cli": cli, "model": model }));
-    Ok(AgentView { agent, cost_usd, tokens, pending_switch })
+    let (cost, switch) = tokio::try_join!(state.world.agent_cost(agent.id), state.runners.in_place_switch(agent.id)).map_err(internal)?;
+    Ok(agent_view(agent, cost, switch))
+}
+
+fn agent_view(agent: WorldAgent, (cost_usd, tokens): (f64, i64), switch: Option<(String, String)>) -> AgentView {
+    let pending_switch = switch.map(|(cli, model)| json!({ "cli": cli, "model": model }));
+    AgentView { agent, cost_usd, tokens, pending_switch }
 }
 
 pub(crate) async fn load(state: &AppState, id: Uuid) -> Result<WorldAgent, StatusCode> {
@@ -118,12 +117,14 @@ pub async fn get_agent(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<AgentDetail>, StatusCode> {
-    let (agent, main_session, schedules) = tokio::try_join!(
+    let (agent, main_session, schedules, cost, switch) = tokio::try_join!(
         load(&state, id),
         async { state.world.main_session(id).await.map_err(internal) },
         async { state.world.list_agent_schedules(id).await.map_err(internal) },
+        async { state.world.agent_cost(id).await.map_err(internal) },
+        async { state.runners.in_place_switch(id).await.map_err(internal) },
     )?;
-    Ok(Json(AgentDetail { agent: view(&state, agent).await?, main_session, schedules }))
+    Ok(Json(AgentDetail { agent: agent_view(agent, cost, switch), main_session, schedules }))
 }
 
 #[derive(Deserialize)]
@@ -548,17 +549,11 @@ pub async fn list_messages(
     Query(q): Query<MessagePage>,
 ) -> Result<Json<Vec<AgentMessage>>, StatusCode> {
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
-    let mut rows = state
+    let (mut rows, owner) = state
         .world
-        .list_messages_page(id, user.0, limit, q.after, q.before)
+        .messages_page_with_owner(id, user.0, limit, q.after, q.before)
         .await
         .map_err(internal)?;
-    let owner = state
-        .world
-        .get_agent(id)
-        .await
-        .map_err(internal)?
-        .and_then(|agent| agent.owner_user_id);
     if owner != Some(user.0) {
         rows.retain(|m| {
             m.meta.get("kind").and_then(Value::as_str) != Some("shell")
@@ -1087,6 +1082,8 @@ pub async fn resolve_message_link(
 pub struct SearchQuery {
     q: String,
     limit: Option<i64>,
+    #[serde(default)]
+    skip_agents: bool,
 }
 
 pub async fn search(
@@ -1095,7 +1092,15 @@ pub async fn search(
     Query(q): Query<SearchQuery>,
 ) -> Result<Json<loka_shared::search::SearchResults>, StatusCode> {
     let query: String = q.q.chars().take(200).collect();
-    Ok(Json(state.world.search(viewer.user, viewer.role, viewer.org(), &query, q.limit.unwrap_or(8)).await.map_err(internal)?))
+    let results = if q.skip_agents {
+        state
+            .world
+            .search_without_agents(viewer.user, viewer.role, viewer.org(), &query, q.limit.unwrap_or(8))
+            .await
+    } else {
+        state.world.search(viewer.user, viewer.role, viewer.org(), &query, q.limit.unwrap_or(8)).await
+    };
+    Ok(Json(results.map_err(internal)?))
 }
 
 #[derive(Deserialize)]
@@ -2165,7 +2170,14 @@ pub async fn stream(
             match store.events_since_in(org, cursor, 500).await {
                 Ok(events) if events.is_empty() => {}
                 Ok(events) => {
-                    let current = match store.role_in_org(viewer, Some(org)).await {
+                    let room_ids: Vec<Uuid> = events.iter().filter_map(loka_shared::rooms::scoped_room).collect();
+                    let part_ids: Vec<Uuid> = events.iter().filter_map(loka_shared::rooms::scoped_part).collect();
+                    let (role, channels, owned) = tokio::join!(
+                        store.role_in_org(viewer, Some(org)),
+                        store.hidden_channels_among(Some(viewer), None, &events),
+                        store.owned_agent_ids(viewer),
+                    );
+                    let current = match role {
                         Ok(Some(role)) => {
                             member_checked = tokio::time::Instant::now();
                             Viewer { role: role.ladder(), org_role: Some(role), ..scope.clone() }
@@ -2177,44 +2189,16 @@ pub async fn stream(
                             continue;
                         }
                     };
-                    let hidden = match store.hidden_agents(&current).await {
-                        Ok(hidden) => hidden,
+                    let (hidden, open_rooms, open_parts) = tokio::join!(
+                        store.hidden_agents(&current),
+                        store.open_rooms(&room_ids, &current),
+                        store.open_tasks(&part_ids, &current),
+                    );
+                    let scoped = channels.and_then(|channels| Ok((channels, owned?, hidden?, open_rooms?, open_parts?)));
+                    let (channels, owned, hidden, open_rooms, open_parts) = match scoped {
+                        Ok(scoped) => scoped,
                         Err(e) => {
-                            warn!(error = %e, "world stream agent scope failed");
-                            tokio::time::sleep(Duration::from_secs(2)).await;
-                            continue;
-                        }
-                    };
-                    let channels = match store.hidden_channels_among(Some(viewer), None, &events).await {
-                        Ok(channels) => channels,
-                        Err(e) => {
-                            warn!(error = %e, "world stream channel scope failed");
-                            tokio::time::sleep(Duration::from_secs(2)).await;
-                            continue;
-                        }
-                    };
-                    let owned = match store.owned_agent_ids(viewer).await {
-                        Ok(owned) => owned,
-                        Err(e) => {
-                            warn!(error = %e, "world stream owner scope failed");
-                            tokio::time::sleep(Duration::from_secs(2)).await;
-                            continue;
-                        }
-                    };
-                    let room_ids: Vec<Uuid> = events.iter().filter_map(loka_shared::rooms::scoped_room).collect();
-                    let part_ids: Vec<Uuid> = events.iter().filter_map(loka_shared::rooms::scoped_part).collect();
-                    let open_rooms = match store.open_rooms(&room_ids, &current).await {
-                        Ok(rooms) => rooms,
-                        Err(e) => {
-                            warn!(error = %e, "world stream room scope failed");
-                            tokio::time::sleep(Duration::from_secs(2)).await;
-                            continue;
-                        }
-                    };
-                    let open_parts = match store.open_tasks(&part_ids, &current).await {
-                        Ok(tasks) => tasks,
-                        Err(e) => {
-                            warn!(error = %e, "world stream part scope failed");
+                            warn!(error = %e, "world stream scope failed");
                             tokio::time::sleep(Duration::from_secs(2)).await;
                             continue;
                         }
@@ -2913,7 +2897,8 @@ pub async fn list_session_briefs(
     let agents = state.world.list_agents_in(viewer.org).await.map_err(internal)?;
     let usable: Vec<Uuid> = agents.iter().filter(|a| access::can_use(&viewer, a)).map(|a| a.id).collect();
     let managed: Vec<Uuid> = agents.iter().filter(|a| access::can_manage(&viewer, a)).map(|a| a.id).collect();
-    let rows = state.world.session_briefs(q.agent_id, q.id, limit).await.map_err(internal)?;
+    let scope = loka_shared::world::SessionScope { usable: &usable, managed: &managed };
+    let rows = state.world.session_briefs_within(q.agent_id, q.id, Some(scope), limit).await.map_err(internal)?;
     Ok(Json(
         rows.into_iter()
             .filter(|s| usable.contains(&s.agent_id) && (managed.contains(&s.agent_id) || !loka_shared::guests::CHAT_SESSIONS.contains(&s.role.as_str())))
@@ -3222,6 +3207,21 @@ pub async fn notifications(
     Query(q): Query<BellQuery>,
 ) -> Result<Json<loka_shared::world::Notifications>, StatusCode> {
     Ok(Json(state.world.notifications(user.0, viewer.org, 60, q.cleared).await.map_err(internal)?))
+}
+
+#[derive(Deserialize)]
+pub struct AwayQuery {
+    since: DateTime<Utc>,
+}
+
+pub async fn away_summary(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Extension(viewer): Extension<Viewer>,
+    Query(q): Query<AwayQuery>,
+) -> Result<Json<loka_shared::away::AwaySummary>, StatusCode> {
+    let since = q.since.max(Utc::now() - chrono::Duration::days(7));
+    Ok(Json(state.world.away_summary(user.0, viewer.org(), since).await.map_err(internal)?))
 }
 
 #[derive(Deserialize)]
@@ -3687,22 +3687,21 @@ pub async fn list_quests(
     Extension(role): Extension<Role>,
     Extension(viewer): Extension<Viewer>,
 ) -> Result<Json<Vec<loka_shared::world::TaskBrief>>, StatusCode> {
-    let hidden = state.world.hidden_agents(&viewer).await.map_err(internal)?;
-    let tasks = state.world.quests(user.0, viewer.org(), 300).await.map_err(internal)?;
+    let (hidden, tasks) = tokio::try_join!(state.world.hidden_agents(&viewer), state.world.quests(user.0, viewer.org(), 300)).map_err(internal)?;
     let mut tasks: Vec<_> = tasks
         .into_iter()
         .filter(|t| t.assigned_agent_id.map_or(role >= Role::Write, |a| !hidden.contains(&a)))
         .collect();
     let ids: Vec<Uuid> = tasks.iter().map(|t| t.id).collect();
-    let mut milestones = MilestoneStore::new(state.world.pool().clone())
-        .for_tasks(&ids)
-        .await
-        .map_err(internal)?;
-    let mut decisions = state.world.decision_summaries_for(&ids, &viewer).await.map_err(internal)?;
+    let milestone_store = MilestoneStore::new(state.world.pool().clone());
+    let (milestones, mut decisions) =
+        tokio::try_join!(milestone_store.for_tasks(&ids), state.world.decision_summaries_for(&ids, &viewer)).map_err(internal)?;
+    let mut by_task: std::collections::HashMap<Uuid, Vec<_>> = std::collections::HashMap::new();
+    for milestone in milestones {
+        by_task.entry(milestone.task_id).or_default().push(milestone);
+    }
     for task in &mut tasks {
-        let (mine, rest): (Vec<_>, Vec<_>) = milestones.into_iter().partition(|m| m.task_id == task.id);
-        task.milestones = mine;
-        milestones = rest;
+        task.milestones = by_task.remove(&task.id).unwrap_or_default();
         task.decisions = decisions.remove(&task.id);
     }
     Ok(Json(tasks))
@@ -3805,14 +3804,12 @@ pub async fn quest_room(
         Some(focus) if state.world.sees_message_as(focus, &viewer).await.map_err(internal)? => Some(focus),
         _ => None,
     };
-    let mut room = state.world.quest_room(canonical, since, &usable, user.0, q.after, q.since, focus).await.map_err(internal)?;
+    let mut room = state.world.quest_room_for(canonical, since, &usable, &viewer, q.after, q.since, focus).await.map_err(internal)?;
     let mut message_scope = room.messages.clone();
     message_scope.extend(room.needs_you_messages.iter().cloned());
     let open_messages = state.world.open_room_messages(&message_scope, &viewer).await.map_err(internal)?;
     room.messages.retain(|message| open_messages.contains(&message.id));
     room.needs_you_messages.retain(|message| open_messages.contains(&message.id));
-    room.decisions = state.world.decision_summary_for(canonical, &viewer).await.map_err(internal)?;
-    room.members = state.world.room_members_for(canonical, &usable).await.map_err(internal)?;
     let mut room_parts = state.world.quest_parts(canonical).await.map_err(internal)?;
     if viewer.role != Role::Admin && room_task.user_id != viewer.user {
         room_parts.retain(|part| part.assigned_agent_id.is_some_and(|agent| usable.contains(&agent)));

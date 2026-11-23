@@ -36,8 +36,8 @@ pub async fn start(
     }
     let _ = ensure_assistant(State(state.clone()), Extension(user.clone()), None).await?;
     let agent = state.world.main_agent_for(user.0).await.map_err(internal)?.ok_or(StatusCode::CONFLICT)?;
-    let tools = mac_tools(&state, user.0, &agent).await?.filter(|tools| !ob::tools_ready(tools));
-    let step = if tools.is_some() { Step::Tools } else { Step::Cli };
+    let tools = mac_tools(&state, user.0, &agent).await?.filter(|tools| ob::ready_clis(tools).is_empty());
+    let step = if tools.is_some() { Step::Tools } else { Step::Goal };
     let begun = Onboarding { step, agent_id: agent.id, cli: None, changed: Vec::new(), goal: None };
     if state.world.begin_onboarding(user.0, &begun).await.map_err(internal)? {
         let person = state.world.user_display_name(user.0).await.map_err(internal)?;
@@ -46,12 +46,16 @@ pub async fn start(
             None => "Hi there!".to_string(),
         };
         let intro = format!(
-            "{hello} I am {name}, your main agent. I remember what we work on, keep watch on the repos, threads and checks you point me at, and bring you only the decisions that are yours.\n\nLet us set me up with a few quick questions. Tap an answer or type your own.",
+            "{hello} I am {name}, your main agent. I remember what we work on, hand work to coding agents I can watch over, and bring you only the decisions that are yours.",
             name = agent.name,
         );
         match tools {
             Some(tools) => say(&state, &agent, &format!("{intro}\n\n{}", ob::tools_report(&tools)), choices(ob::tools_choices(&tools)), Step::Tools).await?,
-            None => ask_cli(&state, user.0, &agent, &format!("{intro}\n\nFirst up.")).await?,
+            None => {
+                settle_default_cli(&state, &user, &agent).await?;
+                let mut begun = begun;
+                ask_goal(&state, &user, &agent, &mut begun, &intro).await?;
+            }
         }
     }
     Ok(Json(Started { pending: true, agent_id: Some(agent.id) }))
@@ -107,10 +111,10 @@ pub async fn answer(state: &AppState, user: &UserId, agent_id: Uuid, text: &str)
                     say(state, &agent, &format!("{lead} {}", ob::tools_report(&tools)), choices(ob::tools_choices(&tools)), Step::Tools).await?;
                 }
                 _ => {
-                    progress.step = Step::Cli;
-                    state.world.set_onboarding(user.0, &progress).await.map_err(internal)?;
-                    let lead = if ready { "Everything I need is ready." } else { "Okay, we can finish the rest later." };
-                    ask_cli(state, user.0, &agent, lead).await?;
+                    settle_default_cli(state, user, &agent).await?;
+                    let agent = load(state, agent_id).await?;
+                    let lead = if ready { "Everything I need is ready." } else { "That is enough to start; the rest can wait." };
+                    ask_goal(state, user, &agent, &mut progress, lead).await?;
                 }
             }
         }
@@ -216,21 +220,21 @@ async fn offer_scan(state: &AppState, user: &UserId, agent: &WorldAgent, progres
             state.world.set_onboarding(user.0, progress).await.map_err(internal)?;
             if let Err(why) = state.world.post_setup_request(user.0, &agent, true).await.map_err(internal)? {
                 state.world.post_setup_note(&agent, &why).await.map_err(internal)?;
-                return ask_goal(state, user, &agent, progress).await;
+                return ask_goal(state, user, &agent, progress, "").await;
             }
             Ok(())
         }
         Err(_) => {
             let note = "Tip: once your Mac is connected, ask me to suggest a setup from how you already use Claude Code, Codex, Cursor and omp.";
             state.world.post_setup_note(&agent, note).await.map_err(internal)?;
-            ask_goal(state, user, &agent, progress).await
+            ask_goal(state, user, &agent, progress, "").await
         }
     }
 }
 
 async fn scan_answer(state: &AppState, user: &UserId, agent: &WorldAgent, progress: &mut Onboarding, text: &str) -> Result<(), StatusCode> {
     if loka_shared::setup_scan::is_decline(text) || ob::is_skip(text) || ob::wants_starter(text) == Some(false) {
-        return ask_goal(state, user, agent, progress).await;
+        return ask_goal(state, user, agent, progress, "").await;
     }
     let yes = matches!(ob::wants_starter(text), Some(true)) || text.trim().eq_ignore_ascii_case(loka_shared::setup_scan::LOOK);
     if !yes {
@@ -251,7 +255,7 @@ async fn scan_answer(state: &AppState, user: &UserId, agent: &WorldAgent, progre
         Err(why) => why,
     };
     state.world.post_setup_note(agent, &note).await.map_err(internal)?;
-    ask_goal(state, user, agent, progress).await
+    ask_goal(state, user, agent, progress, "").await
 }
 
 pub async fn after_scan(state: &AppState, user: &UserId, agent_id: Uuid) -> Result<(), StatusCode> {
@@ -262,14 +266,29 @@ pub async fn after_scan(state: &AppState, user: &UserId, agent_id: Uuid) -> Resu
         return Ok(());
     }
     let agent = load(state, agent_id).await?;
-    ask_goal(state, user, &agent, &mut progress).await
+    ask_goal(state, user, &agent, &mut progress, "").await
 }
 
-async fn ask_goal(state: &AppState, user: &UserId, agent: &WorldAgent, progress: &mut Onboarding) -> Result<(), StatusCode> {
+async fn ask_goal(state: &AppState, user: &UserId, agent: &WorldAgent, progress: &mut Onboarding, lead: &str) -> Result<(), StatusCode> {
     progress.step = Step::Goal;
     state.world.set_onboarding(user.0, progress).await.map_err(internal)?;
-    let body = "Last question, and the one that matters most: tell me about your work. What do you do, and where does your day go? For example:\n- Do you work in one GitHub repository, or across your organization's repos?\n- Do you spend a lot of your day in email, your calendar or documents?\n- Do you read a lot of articles, papers or newsletters?\n- Are you on call, or keeping an eye on alerts and incidents?\n- Do you plan work in Linear, Notion or Slack?\n\nA few sentences is plenty. I will come back with a proposed setup that fits how you work, the agents, connections and routines, for you to approve, and you can watch every step as I put it together.";
-    say(state, agent, body, choices(vec![ob::GOAL_LATER.to_string()]), Step::Goal).await
+    let lead = if lead.is_empty() { String::new() } else { format!("{lead}\n\n") };
+    let body = format!("{lead}{}", ob::GOAL_QUESTION);
+    say(state, agent, &body, choices(vec![ob::GOAL_DEMO.to_string(), ob::GOAL_LATER.to_string()]), Step::Goal).await
+}
+
+async fn settle_default_cli(state: &AppState, user: &UserId, agent: &WorldAgent) -> Result<(), StatusCode> {
+    let clis = available_clis(state, user.0, agent).await?;
+    let Some(cli) = clis.first().filter(|_| !clis.contains(&agent.cli)) else {
+        return Ok(());
+    };
+    let (default, _) = models_for(state, user.0, cli).await?;
+    if default.is_empty() {
+        return Ok(());
+    }
+    let update = AgentUpdate { cli: Some(cli.clone()), model: Some(default), ..Default::default() };
+    let _ = apply(state, user, agent.id, update).await?;
+    Ok(())
 }
 
 async fn goal_answer(state: &AppState, user: &UserId, agent: &WorldAgent, progress: &mut Onboarding, text: &str) -> Result<(), StatusCode> {
@@ -342,14 +361,8 @@ async fn finish(state: &AppState, user: &UserId, before: &WorldAgent, progress: 
         )
     } else {
         match goal {
-            Some(_) if has_device => format!(
-                "All set. I am {}, thinking with {} {}. Now the real work: I am putting together a proposed setup for how you work. You can watch it come together step by step, and nothing is added or installed until you approve it.",
-                agent.name, agent.cli, agent.model
-            ),
-            Some(_) => format!(
-                "All set. I am {}, thinking with {} {}.{device} As soon as I can, I will put together a proposed setup for how you work, for you to approve.",
-                agent.name, agent.cli, agent.model
-            ),
+            Some(_) if has_device => "On it.".to_string(),
+            Some(_) => format!("Got it.{device} I will pick this up as soon as I can."),
             None => format!(
                 "All set. I am {}, thinking with {} {}.{extra}{device} Tell me what you are working on{}.",
                 agent.name,
@@ -469,12 +482,6 @@ async fn mac_tools(state: &AppState, user: Uuid, agent: &WorldAgent) -> Result<O
         .filter(|runner| runner.platform == "macos")
         .and_then(|runner| runner.capabilities.get("tools").cloned())
         .filter(|tools| tools.as_object().is_some_and(|tools| !tools.is_empty())))
-}
-
-async fn ask_cli(state: &AppState, user: Uuid, agent: &WorldAgent, lead: &str) -> Result<(), StatusCode> {
-    let clis = available_clis(state, user, agent).await?;
-    let body = format!("{lead} Which CLI should I think with? Here I can run {}.", or_list(&clis));
-    say(state, agent, &body, choices(clis), Step::Cli).await
 }
 
 async fn available_clis(state: &AppState, user: Uuid, agent: &WorldAgent) -> Result<Vec<String>, StatusCode> {

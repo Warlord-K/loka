@@ -183,6 +183,18 @@ impl Database {
         Ok(task)
     }
 
+    pub async fn get_tasks(&self, ids: &[Uuid]) -> Result<Vec<AgentTask>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(sqlx::query_as::<_, AgentTask>(
+            "SELECT * FROM agent_tasks WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn list_tasks_for_user(&self, user_id: Uuid) -> Result<Vec<AgentTask>> {
         if self.shared_workspace {
             let tasks = sqlx::query_as::<_, AgentTask>(

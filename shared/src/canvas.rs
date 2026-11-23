@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use sqlx::FromRow;
 use uuid::Uuid;
 
-use crate::reports::{Report, ReportActor};
+use crate::access::Role;
+use crate::reports::{Report, ReportActor, ReportEventOptions};
 use crate::world::{NewEvent, WorldStore};
 
 pub const MAX_ITEMS: usize = 400;
@@ -1067,33 +1068,73 @@ fn mime_fits(kind: &str, mime: &str) -> bool {
     }
 }
 
+#[derive(Debug, FromRow)]
+pub struct CanvasPresenceTarget {
+    pub id: Uuid,
+    pub owner_user_id: Uuid,
+    pub org_id: Option<Uuid>,
+    pub visibility: String,
+    pub kind: String,
+    pub name: String,
+    pub image: Option<String>,
+    pub members: Vec<Uuid>,
+    pub member: bool,
+}
+
+impl CanvasPresenceTarget {
+    pub fn can_read(&self, viewer: Uuid, role: Role, org: Uuid) -> bool {
+        self.org_id == Some(org) && (self.owner_user_id == viewer || self.visibility == "public" || role == Role::Admin || self.member)
+    }
+}
+
+async fn canvas_presence_target_on<C>(conn: &mut C, report: Uuid, user: Uuid) -> Result<Option<CanvasPresenceTarget>>
+where
+    for<'c> &'c mut C: sqlx::PgExecutor<'c>,
+{
+    Ok(sqlx::query_as::<_, CanvasPresenceTarget>(
+        "SELECT r.id, r.owner_user_id, r.org_id, r.visibility, r.kind, COALESCE(u.name, u.email) AS name, u.image,
+                ARRAY(SELECT wm.user_id FROM world_report_members wm WHERE wm.report_id = r.id ORDER BY wm.created_at, wm.user_id) AS members,
+                EXISTS(SELECT 1 FROM world_report_members wm WHERE wm.report_id = r.id AND wm.user_id = $2 AND wm.role IN ('view', 'edit')) AS member
+         FROM world_reports r JOIN users u ON u.id = $2 WHERE r.id = $1",
+    )
+    .bind(report)
+    .bind(user)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+async fn send_canvas_presence_on<C>(conn: &mut C, target: &CanvasPresenceTarget, user: Uuid, presence: Presence) -> Result<()>
+where
+    for<'c> &'c mut C: sqlx::PgExecutor<'c>,
+{
+    let mut event = presence_event(target, user, &presence);
+    event.payload["image"] = json!(target.image);
+    crate::signals::send(&mut *conn, event, target.org_id).await
+}
+
 pub async fn canvas_presence_on<C>(conn: &mut C, report: &Report, user: Uuid, presence: Presence) -> Result<()>
 where
     for<'c> &'c mut C: sqlx::PgExecutor<'c>,
 {
-    let name = crate::world::display_name_on(&mut *conn, user).await?.unwrap_or_else(|| "Someone".to_string());
-    let members = crate::reports::report_member_ids(&mut *conn, report.id).await?;
-    let image: Option<String> = sqlx::query_scalar("SELECT image FROM users WHERE id = $1").bind(user).fetch_optional(&mut *conn).await?.flatten();
-    let mut event = presence_event(report, user, &name, &presence, &members);
-    event.payload["image"] = json!(image);
-    crate::signals::send(&mut *conn, event, report.org_id).await
+    let target = canvas_presence_target_on(&mut *conn, report.id, user).await?.ok_or_else(|| anyhow!("workspace not found"))?;
+    send_canvas_presence_on(&mut *conn, &target, user, presence).await
 }
 
-pub fn presence_event(report: &Report, user: Uuid, name: &str, presence: &Presence, members: &[Uuid]) -> NewEvent {
+pub fn presence_event(target: &CanvasPresenceTarget, user: Uuid, presence: &Presence) -> NewEvent {
     NewEvent::new(PRESENCE_EVENT).actor(Some(user)).payload(json!({
-        "report_id": report.id,
-        "org_id": report.org_id,
-        "owner_user_id": report.owner_user_id,
-        "visibility": report.visibility,
+        "report_id": target.id,
+        "org_id": target.org_id,
+        "owner_user_id": target.owner_user_id,
+        "visibility": target.visibility,
         "user_id": user,
-        "name": name,
+        "name": target.name,
         "x": presence.x,
         "y": presence.y,
         "item_id": presence.item,
         "leaving": presence.leaving,
         "tab": presence.tab,
         "here": presence.here,
-        "members": members,
+        "members": target.members,
         "quiet": true,
     }))
 }
@@ -1274,13 +1315,25 @@ impl WorldStore {
         .await?;
         tx.commit().await?;
         let activity = planned.and_then(|ops| activity_of(&ops, &before, &added));
-        self.report_event_with("report.updated", &report, by, merged || !reshapes, activity.as_ref()).await?;
+        self.report_event_with(
+            "report.updated",
+            &report,
+            by,
+            merged || !reshapes,
+            ReportEventOptions { activity: activity.as_ref(), canvas_change: true },
+        )
+        .await?;
         Ok(Some((report, added)))
     }
 
-    pub async fn canvas_presence(&self, report: &Report, user: Uuid, presence: Presence) -> Result<()> {
+    pub async fn canvas_presence_target(&self, report: Uuid, user: Uuid) -> Result<Option<CanvasPresenceTarget>> {
         let mut conn = self.pool().acquire().await?;
-        canvas_presence_on(&mut *conn, report, user, presence).await
+        canvas_presence_target_on(&mut *conn, report, user).await
+    }
+
+    pub async fn canvas_presence(&self, target: &CanvasPresenceTarget, user: Uuid, presence: Presence) -> Result<()> {
+        let mut conn = self.pool().acquire().await?;
+        send_canvas_presence_on(&mut *conn, target, user, presence).await
     }
 
     pub async fn describe_refs(&self, viewer: Uuid, org: Uuid, targets: &[String]) -> Result<HashMap<String, String>> {
@@ -1742,7 +1795,9 @@ mod tests {
             }
         };
         assert_eq!(latest("report.created").await?["report_kind"], json!("canvas"));
-        assert_eq!(latest("report.updated").await?["activity"], json!({ "verb": "connect", "items": ["a", "b"] }));
+        let updated = latest("report.updated").await?;
+        assert_eq!(updated["activity"], json!({ "verb": "connect", "items": ["a", "b"] }));
+        assert_eq!(updated["canvas_change"], json!(true));
         let (again, _) = store.change_canvas(report.id, by, parse_ops(&json!({ "op": "update", "items": [{ "id": "a", "locked": true }] }))?).await?.unwrap();
         assert_eq!(again.revision, 2);
         let (by_person, _) = store.change_canvas(report.id, ReportActor::User(owner), parse_ops(&json!({ "op": "add", "items": [{ "id": "s", "kind": "sticky", "text": "hmm" }] }))?).await?.unwrap();

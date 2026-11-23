@@ -13,6 +13,47 @@ export async function applyLatest<T>(read: () => T | Promise<T>, current: () => 
   if (current()) apply(value);
 }
 
+export interface TrailingLoader {
+  request: () => void;
+  stop: () => void;
+}
+
+export function createTrailingLoader<T>(read: () => Promise<T>, apply: (value: T) => void, fail: () => void): TrailingLoader {
+  let active = true;
+  let running = false;
+  let queued = false;
+
+  const run = () => {
+    if (!active) return;
+    if (running) {
+      queued = true;
+      return;
+    }
+    running = true;
+    void read()
+      .then((value) => {
+        if (active) apply(value);
+      })
+      .catch(() => {
+        if (active) fail();
+      })
+      .finally(() => {
+        running = false;
+        if (!active || !queued) return;
+        queued = false;
+        run();
+      });
+  };
+
+  return {
+    request: run,
+    stop: () => {
+      active = false;
+      queued = false;
+    },
+  };
+}
+
 const RECHECK_FIRST_MS = 20_000;
 const RECHECK_CAP_MS = 60_000;
 const RECHECK_LIMIT = 24;

@@ -56,6 +56,7 @@ interface Doc {
   loading: boolean;
   error: string | null;
   base: string | null | undefined;
+  baseSource: string | undefined;
   language: string;
   rev: number;
 }
@@ -182,6 +183,7 @@ function fresh(path: string): Doc {
     loading: true,
     error: null,
     base: undefined,
+    baseSource: undefined,
     language: languageFor(path).name,
     rev: 0,
   };
@@ -195,6 +197,7 @@ export const EditorPane = forwardRef<
     tabs: Tab[];
     active: string | null;
     changes: WbChange[];
+    changesReady: boolean;
     refresh: { nonce: number; paths: string[] };
     split: boolean;
     onSplitChange: (split: boolean) => void;
@@ -207,7 +210,7 @@ export const EditorPane = forwardRef<
     onError: (message: string) => void;
   }
 >(function EditorPane(props, ref) {
-  const { sessionKey, base, tabs, active, changes, refresh, split, onSplitChange, onActivate, onClose, onModeChange, onError } = props;
+  const { sessionKey, base, tabs, active, changes, changesReady, refresh, split, onSplitChange, onActivate, onClose, onModeChange, onError } = props;
   const docs = useRef(new Map<string, Doc>());
   const [, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((v) => v + 1), []);
@@ -220,6 +223,8 @@ export const EditorPane = forwardRef<
   activeRef.current = active;
   const propsRef = useRef(props);
   propsRef.current = props;
+  const sessionRef = useRef(sessionKey);
+  sessionRef.current = sessionKey;
 
   const reportDirty = useCallback(() => {
     propsRef.current.onDirtyChange([...docs.current.values()].filter((d) => d.dirty).map((d) => d.path));
@@ -307,6 +312,7 @@ export const EditorPane = forwardRef<
     async (doc: Doc, quiet = false) => {
       try {
         const file = await wb.read(sessionKey, doc.path);
+        if (sessionRef.current !== sessionKey || docs.current.get(doc.path) !== doc) return;
         doc.loading = false;
         doc.binary = file.binary;
         doc.tooLarge = file.too_large;
@@ -333,6 +339,7 @@ export const EditorPane = forwardRef<
         afterChange(doc);
         bump();
       } catch (error) {
+        if (sessionRef.current !== sessionKey || docs.current.get(doc.path) !== doc) return;
         doc.loading = false;
         const message = error instanceof Error ? error.message : "Could not open it.";
         if (/gone/i.test(message)) {
@@ -347,18 +354,55 @@ export const EditorPane = forwardRef<
     [sessionKey, bump, makeState, afterChange],
   );
 
+  const fetchingBase = useRef(new WeakMap<Doc, { token: symbol; source: string }>());
+  const ensureBase = useCallback(
+    async (doc: Doc) => {
+      const source = changes.find((c) => c.path === doc.path)?.old_path ?? doc.path;
+      const sourceKey = JSON.stringify([base, source]);
+      const current = fetchingBase.current.get(doc);
+      if (doc.baseSource === sourceKey && (doc.base !== undefined || current?.source === sourceKey)) return;
+      const hadBase = doc.base !== undefined;
+      doc.base = undefined;
+      doc.baseSource = sourceKey;
+      const request = Symbol();
+      fetchingBase.current.set(doc, { token: request, source: sourceKey });
+      if (hadBase) bump();
+      let changed = false;
+      try {
+        const result = await wb.base(sessionKey, source, base);
+        if (fetchingBase.current.get(doc)?.token === request && sessionRef.current === sessionKey && docs.current.get(doc.path) === doc) {
+          doc.base = result.exists && result.text !== null ? result.text : null;
+          changed = true;
+        }
+      } catch {
+        if (fetchingBase.current.get(doc)?.token === request && sessionRef.current === sessionKey && docs.current.get(doc.path) === doc) {
+          doc.base = null;
+          changed = true;
+        }
+      }
+      if (fetchingBase.current.get(doc)?.token === request) fetchingBase.current.delete(doc);
+      if (changed) bump();
+    },
+    [changes, sessionKey, base, bump],
+  );
+  const ensureBaseRef = useRef(ensureBase);
+  ensureBaseRef.current = ensureBase;
+
   useEffect(() => {
     const open = new Set(tabs.map((tab) => tab.path));
     for (const path of [...docs.current.keys()]) if (!open.has(path)) docs.current.delete(path);
-    for (const tab of tabs) {
-      if (!docs.current.has(tab.path)) {
-        const doc = fresh(tab.path);
+    const tab = tabs.find((item) => item.path === active);
+    if (tab) {
+      let doc = docs.current.get(tab.path);
+      if (!doc) {
+        doc = fresh(tab.path);
         docs.current.set(tab.path, doc);
         void load(doc);
       }
+      if (tab.mode === "diff" && changesReady) void ensureBase(doc);
     }
     reportDirty();
-  }, [tabs, load, reportDirty]);
+  }, [tabs, active, changesReady, load, ensureBase, reportDirty]);
 
   useEffect(() => {
     if (!refresh.nonce) return;
@@ -368,17 +412,22 @@ export const EditorPane = forwardRef<
       if (doc.dirty) {
         wb.read(sessionKey, doc.path)
           .then((file) => {
+            if (sessionRef.current !== sessionKey || docs.current.get(doc.path) !== doc) return;
             if (file.sha !== doc.sha) {
               doc.diskChanged = true;
               bump();
             }
           })
           .catch(() => {
+            if (sessionRef.current !== sessionKey || docs.current.get(doc.path) !== doc) return;
             doc.diskChanged = true;
             bump();
           });
       } else void load(doc, true);
       doc.base = undefined;
+      doc.baseSource = undefined;
+      fetchingBase.current.delete(doc);
+      if (doc.path === activeRef.current && propsRef.current.tabs.find((tab) => tab.path === doc.path)?.mode === "diff" && propsRef.current.changesReady) void ensureBaseRef.current(doc);
     }
   }, [refresh, sessionKey, load, bump]);
 
@@ -417,31 +466,6 @@ export const EditorPane = forwardRef<
       requestAnimationFrame(() => v.focus());
     }
   }, [active, mode, hasState, activeRev, reportCursor]);
-
-  const fetchingBase = useRef(new Set<string>());
-  const ensureBase = useCallback(
-    async (doc: Doc) => {
-      if (doc.base !== undefined || fetchingBase.current.has(doc.path)) return;
-      fetchingBase.current.add(doc.path);
-      const source = changes.find((c) => c.path === doc.path)?.old_path ?? doc.path;
-      try {
-        const result = await wb.base(sessionKey, source, base);
-        doc.base = result.exists && result.text !== null ? result.text : null;
-      } catch {
-        doc.base = null;
-      }
-      fetchingBase.current.delete(doc.path);
-      bump();
-    },
-    [changes, sessionKey, base, bump],
-  );
-
-  const baseMissing = activeDoc?.base === undefined;
-  const activeLoading = activeDoc?.loading ?? true;
-  useEffect(() => {
-    const doc = active ? docs.current.get(active) : undefined;
-    if (mode === "diff" && doc && !doc.loading) void ensureBase(doc);
-  }, [active, mode, baseMissing, activeLoading, ensureBase]);
 
   const baseText = activeDoc?.base;
   const docReady = !!activeDoc?.state && !activeDoc.loading;

@@ -62,7 +62,7 @@ export function WorldSplash({ exit = false }: { exit?: boolean }) {
   return (
     <motion.div
       initial={false}
-      exit={exit ? { opacity: 0, transition: { duration: 0.4, ease: [0.22, 1, 0.36, 1] } } : undefined}
+      exit={exit ? { opacity: 0, pointerEvents: "none", transition: { duration: 0.14, ease: [0.22, 1, 0.36, 1] } } : undefined}
       className="fixed inset-0 z-[70] overflow-hidden text-w-strong"
       style={SKY}
       role="status"

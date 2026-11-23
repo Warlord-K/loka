@@ -312,8 +312,8 @@ test("controlled detail readers use the guarded API facade", () => {
   assert.deepEqual(detailBoundaryViolations(thread, null, registrations), []);
   assert.deepEqual(detailBoundaryViolations(world, null, collections, ["loadChatUnread"]), []);
   assert.match(world, /const questRoomOpen = [^;]+;[\s\S]+sideHostRef\.current = [^;]+questRoomOpen;/);
-  assert.match(world, /if \(reports \|\| listsOpen \|\| terminalWindowed \|\| academyHost \|\| questRoomOpen \|\| !side\.auto\) return;/);
-  assert.match(world, /\[reports, listsOpen, terminalWindowed, academyHost, questRoomOpen, side\.auto, side\.id\]/);
+  assert.match(world, /if \(reports \|\| listsOpen \|\| terminalWindowed \|\| academyHost \|\| questRoomOpen \|\| browserOpen \|\| !side\.auto\) return;/);
+  assert.match(world, /\[reports, listsOpen, terminalWindowed, academyHost, questRoomOpen, browserOpen, side\.auto, side\.id\]/);
 });
 
 test("room message links and search hits share the guarded quest opener", () => {
@@ -908,6 +908,15 @@ test("workspace collections page fully and expose one feedback state", () => {
   assert.match(source, /!query\.trim\(\) && all === null && !listError \?[\s\S]*: !query\.trim\(\) && listError \?[\s\S]*: query\.trim\(\) && searchError \?[\s\S]*: query\.trim\(\) && searchPending \?/);
   assert.match(source, /query\.trim\(\) \? searchSettled : all !== null[\s\S]*shown\.length === 0/);
   assert.match(source, /!selected && query\.trim\(\) \?[\s\S]*searchError \?[\s\S]*searchPending \?[\s\S]*: !selected && all === null && !listError \?[\s\S]*: !selected && all === null && listError \?/);
+});
+
+test("report link catalogs load on demand and visible report switches resolve first", () => {
+  const source = readFileSync(new URL("../components/world/reports-ui.tsx", import.meta.url), "utf8");
+  assert.match(source, /const linkCandidatesNeeded = collection === "reports"[\s\S]*editing \|\| \(revision\?\.body \?\? detail\?\.report\.body \?\? ""\)\.includes\("\[\["\)[\s\S]*detail\?\.report\.kind === "canvas"/);
+  assert.match(source, /if \(!linkCandidatesNeeded\) \{[\s\S]*linkRequests\.begin\(\)[\s\S]*return;[\s\S]*loadLinkCandidates\(\)/);
+  assert.match(source, /clearCollection\(target\);[\s\S]*if \(linkCandidatesNeededRef\.current\) loadLinkCandidates\(\)/);
+  assert.match(source, /const initialDetail = selection\.detail && selection\.id === selection\.detail\.report\.id[\s\S]*selection\.detail\.report\.kind === "doc"[\s\S]*useState<ReportDetail \| null>\(\(\) => initialDetail\)/);
+  assert.match(source, /const replacingReport = !editing && collection === "reports"[\s\S]*selection\.id !== detail\.report\.id[\s\S]*loaded: selection\.loaded \?\? Boolean\(selection\.id && !replacingReport\)/);
 });
 
 test("missing workspace wiki links navigate to a report draft", () => {

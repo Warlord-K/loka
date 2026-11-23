@@ -3,6 +3,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{FromRow, Postgres, Transaction};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::world::{emit_in, NewEvent, WorldAgent, WorldStore};
@@ -56,6 +57,26 @@ pub struct TeamDetail {
     pub open_quests: i64,
     pub cost_today_usd: f64,
     pub cost_week_usd: f64,
+}
+
+#[derive(FromRow)]
+struct TeamQuestRow {
+    team_id: Uuid,
+    id: Uuid,
+    title: String,
+    status: String,
+    assigned_agent_id: Option<Uuid>,
+    pr_url: Option<String>,
+    updated_at: Option<DateTime<Utc>>,
+    parent_task_id: Option<Uuid>,
+    open_quests: i64,
+}
+
+#[derive(FromRow)]
+struct TeamCost {
+    team_id: Uuid,
+    today: f64,
+    week: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -289,32 +310,77 @@ impl WorldStore {
     }
 
     pub async fn team_detail(&self, team: Team) -> Result<TeamDetail> {
-        let members = self.team_members(team.id).await?;
-        let quests = sqlx::query_as::<_, TeamQuest>(
-            "SELECT id, title, status, assigned_agent_id, pr_url, updated_at, parent_task_id FROM agent_tasks
-             WHERE team_id = $1
-             ORDER BY (status IN ('done', 'cancelled', 'failed')), updated_at DESC NULLS LAST LIMIT 30",
+        Ok(self.team_details(vec![team]).await?.pop().expect("one team detail"))
+    }
+
+    pub async fn team_details(&self, teams: Vec<Team>) -> Result<Vec<TeamDetail>> {
+        if teams.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = teams.iter().map(|team| team.id).collect::<Vec<_>>();
+        let member_sql = format!("{MEMBER_SELECT} WHERE m.team_id = ANY($1) ORDER BY m.team_id, m.member_kind, m.added_at");
+        let members = sqlx::query_as::<_, TeamMember>(&member_sql)
+            .bind(&ids)
+            .fetch_all(self.pool());
+        let quest_rows = sqlx::query_as::<_, TeamQuestRow>(
+            "SELECT team_id, id, title, status, assigned_agent_id, pr_url, updated_at, parent_task_id, open_quests
+             FROM (
+               SELECT team_id, id, title, status, assigned_agent_id, pr_url, updated_at, parent_task_id,
+                      COUNT(*) FILTER (WHERE status NOT IN ('done', 'cancelled', 'failed')) OVER (PARTITION BY team_id) AS open_quests,
+                      ROW_NUMBER() OVER (PARTITION BY team_id ORDER BY (status IN ('done', 'cancelled', 'failed')), updated_at DESC NULLS LAST) AS position
+               FROM agent_tasks WHERE team_id = ANY($1)
+             ) quests
+             WHERE position <= 30
+             ORDER BY team_id, position",
         )
-        .bind(team.id)
-        .fetch_all(self.pool())
-        .await?;
-        let open_quests = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM agent_tasks WHERE team_id = $1 AND status NOT IN ('done', 'cancelled', 'failed')",
+        .bind(&ids)
+        .fetch_all(self.pool());
+        let costs = sqlx::query_as::<_, TeamCost>(
+            "SELECT ids.team_id,
+                    COALESCE(SUM(r.cost_usd) FILTER (WHERE r.started_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'), 0)::float8 AS today,
+                    COALESCE(SUM(r.cost_usd), 0)::float8 AS week
+             FROM UNNEST($1::uuid[]) AS ids(team_id)
+             LEFT JOIN agent_team_members m ON m.team_id = ids.team_id AND m.member_kind = 'agent'
+             LEFT JOIN session_runs r ON r.agent_id = m.member_id AND r.started_at > NOW() - INTERVAL '7 days'
+             GROUP BY ids.team_id",
         )
-        .bind(team.id)
-        .fetch_one(self.pool())
-        .await?;
-        let (today, week): (f64, f64) = sqlx::query_as(
-            "SELECT COALESCE(SUM(r.cost_usd) FILTER (WHERE r.started_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'), 0)::float8,
-                    COALESCE(SUM(r.cost_usd), 0)::float8
-             FROM session_runs r
-             WHERE r.started_at > NOW() - INTERVAL '7 days'
-               AND r.agent_id IN (SELECT member_id FROM agent_team_members WHERE team_id = $1 AND member_kind = 'agent')",
-        )
-        .bind(team.id)
-        .fetch_one(self.pool())
-        .await?;
-        Ok(TeamDetail { team, members, quests, open_quests, cost_today_usd: today, cost_week_usd: week })
+        .bind(&ids)
+        .fetch_all(self.pool());
+        let (members, quest_rows, costs) = tokio::try_join!(members, quest_rows, costs)?;
+        let mut members_by_team = HashMap::<Uuid, Vec<TeamMember>>::new();
+        for member in members {
+            members_by_team.entry(member.team_id).or_default().push(member);
+        }
+        let mut quests_by_team = HashMap::<Uuid, Vec<TeamQuest>>::new();
+        let mut open_by_team = HashMap::<Uuid, i64>::new();
+        for row in quest_rows {
+            open_by_team.insert(row.team_id, row.open_quests);
+            quests_by_team.entry(row.team_id).or_default().push(TeamQuest {
+                id: row.id,
+                title: row.title,
+                status: row.status,
+                assigned_agent_id: row.assigned_agent_id,
+                pr_url: row.pr_url,
+                updated_at: row.updated_at,
+                parent_task_id: row.parent_task_id,
+            });
+        }
+        let mut costs_by_team = costs.into_iter().map(|cost| (cost.team_id, (cost.today, cost.week))).collect::<HashMap<_, _>>();
+        Ok(teams
+            .into_iter()
+            .map(|team| {
+                let id = team.id;
+                let (today, week) = costs_by_team.remove(&id).unwrap_or_default();
+                TeamDetail {
+                    team,
+                    members: members_by_team.remove(&id).unwrap_or_default(),
+                    quests: quests_by_team.remove(&id).unwrap_or_default(),
+                    open_quests: open_by_team.remove(&id).unwrap_or_default(),
+                    cost_today_usd: today,
+                    cost_week_usd: week,
+                }
+            })
+            .collect())
     }
 
     async fn owned_agents(&self, owner: Uuid, ids: &[Uuid]) -> Result<()> {
@@ -995,6 +1061,65 @@ mod tests {
             .create_team(owner, NewTeam { name: format!("One {}", &Uuid::new_v4().simple().to_string()[..6]), agents: vec![member], ..Default::default() })
             .await?;
         assert!(store.is_member(team.channel_id.unwrap(), "agent", member).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn team_details_batch_members_quests_counts_and_costs() -> Result<()> {
+        let Ok(url) = std::env::var("TEAMS_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let pool = PgPoolOptions::new().max_connections(1).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("{}@batch-teams.test", Uuid::new_v4()))
+            .fetch_one(&pool)
+            .await?;
+        crate::orgs::join_default_for_tests(&pool, owner, None).await?;
+        let lead = agent(&pool, owner, "Batch", &[]).await?;
+        let populated = store
+            .create_team(owner, NewTeam { name: format!("Populated {}", Uuid::new_v4()), lead: Some(lead), ..Default::default() })
+            .await?;
+        let empty = store.create_team(owner, NewTeam { name: format!("Empty {}", Uuid::new_v4()), ..Default::default() }).await?;
+        sqlx::query(
+            "INSERT INTO agent_tasks (user_id, title, status, team_id, updated_at, org_id)
+             SELECT $1, 'batch-' || n, CASE WHEN n = 32 THEN 'done' ELSE 'todo' END, $2, NOW() - n * INTERVAL '1 minute', world_active_org($1)
+             FROM generate_series(1, 32) n",
+        )
+        .bind(owner)
+        .bind(populated.id)
+        .execute(&pool)
+        .await?;
+        let session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model) VALUES ($1, 'task', 'claude', 'sonnet') RETURNING id",
+        )
+        .bind(lead)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt, cost_usd, started_at) VALUES
+               ($1, $2, 'task', 'completed', 'today', 1.25, NOW()),
+               ($1, $2, 'task', 'completed', 'week', 2.5, NOW() - INTERVAL '2 days'),
+               ($1, $2, 'task', 'completed', 'old', 100, NOW() - INTERVAL '8 days')",
+        )
+        .bind(session)
+        .bind(lead)
+        .execute(&pool)
+        .await?;
+
+        let details = store.team_details(vec![empty.clone(), populated.clone()]).await?;
+        assert_eq!(details.iter().map(|detail| detail.team.id).collect::<Vec<_>>(), vec![empty.id, populated.id]);
+        assert!(details[0].members.is_empty());
+        assert!(details[0].quests.is_empty());
+        assert_eq!(details[0].open_quests, 0);
+        assert_eq!(details[0].cost_week_usd, 0.0);
+        assert_eq!(details[1].members.iter().map(|member| member.member_id).collect::<Vec<_>>(), vec![lead]);
+        assert_eq!(details[1].quests.len(), 30);
+        assert_eq!(details[1].quests.first().unwrap().title, "batch-1");
+        assert_eq!(details[1].quests.last().unwrap().title, "batch-30");
+        assert_eq!(details[1].open_quests, 31);
+        assert_eq!(details[1].cost_today_usd, 1.25);
+        assert_eq!(details[1].cost_week_usd, 3.75);
         Ok(())
     }
 

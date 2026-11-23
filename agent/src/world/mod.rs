@@ -5,6 +5,7 @@ pub mod mcp;
 pub(crate) mod prompts;
 mod loka_tools;
 mod music_tools;
+mod browser_tools;
 mod quests;
 mod reports_tools;
 mod canvas_tools;

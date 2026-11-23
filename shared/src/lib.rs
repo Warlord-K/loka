@@ -1,5 +1,6 @@
 pub mod academy;
 pub mod approvals;
+pub mod away;
 pub mod quotes;
 pub mod features;
 pub mod parts;

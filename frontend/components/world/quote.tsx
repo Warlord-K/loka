@@ -53,12 +53,7 @@ function squash(text: string) {
   return text.replace(/\n{3,}/g, "\n\n").trim();
 }
 
-function contextFor(root: HTMLElement, range: Range): string | undefined {
-  const whole = squash(root.innerText ?? root.textContent ?? "");
-  if (whole.length <= CONTEXT_MAX) return whole;
-  const start = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
-  const block = start?.closest(BLOCKS);
-  if (!block || !root.contains(block)) return whole.slice(0, CONTEXT_MAX);
+function nearbyContext(root: HTMLElement, block: Element): string {
   let heading: string | null = null;
   const headings = Array.from(root.querySelectorAll("h1, h2, h3, h4, h5, h6"));
   for (const h of headings) {
@@ -69,6 +64,16 @@ function contextFor(root: HTMLElement, range: Range): string | undefined {
     .map((el) => squash((el as HTMLElement).innerText ?? el.textContent ?? ""));
   const text = [heading && heading !== parts[1] ? `Section: ${heading}` : null, ...parts].filter(Boolean).join("\n\n");
   return text.slice(0, CONTEXT_MAX);
+}
+
+function contextFor(root: HTMLElement, range: Range): string | undefined {
+  const start = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+  const block = start?.closest(BLOCKS);
+  if (root.dataset.quote?.startsWith("report:") && block && root.contains(block) && (root.textContent?.length ?? 0) > CONTEXT_MAX) return nearbyContext(root, block);
+  const whole = squash(root.innerText ?? root.textContent ?? "");
+  if (whole.length <= CONTEXT_MAX) return whole;
+  if (!block || !root.contains(block)) return whole.slice(0, CONTEXT_MAX);
+  return nearbyContext(root, block);
 }
 
 function editable(node: Node | null) {

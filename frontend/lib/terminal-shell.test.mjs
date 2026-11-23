@@ -38,6 +38,7 @@ class MockTerminal {
     this.cols = 80;
     this.rows = 24;
     this.textarea = element();
+    this.selection = "";
   }
 
   loadAddon() {}
@@ -48,16 +49,28 @@ class MockTerminal {
   focus() {}
   dispose() {}
   hasSelection() {
-    return false;
+    return this.selection.length > 0;
   }
   getSelection() {
-    return "";
+    return this.selection;
   }
-  onSelectionChange() {
+  onSelectionChange(callback) {
+    this.onSelected = callback;
     return { dispose() {} };
   }
-  onScroll() {
+  select(selection) {
+    this.selection = selection;
+    this.onSelected?.();
+  }
+  trimSelection() {
+    this.selection = "";
+  }
+  onScroll(callback) {
+    this.onScrolled = callback;
     return { dispose() {} };
+  }
+  scroll() {
+    this.onScrolled?.();
   }
   onData(callback) {
     this.onInput = callback;
@@ -66,8 +79,14 @@ class MockTerminal {
   input(data) {
     this.onInput?.(data);
   }
-  onResize() {
+  onResize(callback) {
+    this.onSized = callback;
     return { dispose() {} };
+  }
+  resize(cols, rows) {
+    this.cols = cols;
+    this.rows = rows;
+    this.onSized?.({ cols, rows });
   }
   onTitleChange() {
     return { dispose() {} };
@@ -75,18 +94,32 @@ class MockTerminal {
 }
 
 class MockFitAddon {
-  fit() {}
+  static instances = [];
+
+  constructor() {
+    this.fits = 0;
+    MockFitAddon.instances.push(this);
+  }
+
+  fit() {
+    this.fits += 1;
+  }
 }
 
 class MockWebSocket {
   static OPEN = 1;
+  static instances = [];
 
   constructor(url) {
     this.url = url;
     this.readyState = MockWebSocket.OPEN;
+    this.sent = [];
+    MockWebSocket.instances.push(this);
   }
 
-  send() {}
+  send(data) {
+    this.sent.push(JSON.parse(data));
+  }
   close() {
     this.readyState = 3;
   }
@@ -115,9 +148,26 @@ globalThis.document = {
   body: element(),
   createElement: element,
 };
+const resizeObservers = [];
+const frames = new Map();
+let nextFrame = 0;
+globalThis.window = globalThis;
+globalThis.requestAnimationFrame = (run) => {
+  const id = ++nextFrame;
+  frames.set(id, run);
+  return id;
+};
+globalThis.cancelAnimationFrame = (id) => frames.delete(id);
 globalThis.ResizeObserver = class {
+  constructor(run) {
+    this.run = run;
+    resizeObservers.push(this);
+  }
   observe() {}
   disconnect() {}
+  resize() {
+    this.run([]);
+  }
 };
 globalThis.WebSocket = MockWebSocket;
 
@@ -158,7 +208,7 @@ const hooks = registerHooks({
 const { Shell } = await import("../components/world/terminal-shell.ts");
 hooks.deregister();
 
-function shell(id) {
+function shell(id, onSelection = () => {}) {
   const native = [];
   const instance = new Shell(
     id,
@@ -166,7 +216,7 @@ function shell(id) {
       changed() {},
       shortcut() {},
       focused() {},
-      selection() {},
+      selection: onSelection,
       native: (_pane, value) => native.push(value),
     },
     "web",
@@ -175,6 +225,10 @@ function shell(id) {
 }
 
 function resetMocks() {
+  MockWebSocket.instances = [];
+  MockFitAddon.instances = [];
+  resizeObservers.length = 0;
+  frames.clear();
   mocks.wb.termClose = async () => {};
   mocks.wb.termRelease = () => {};
   mocks.wb.termResize = async () => {};
@@ -187,6 +241,71 @@ function resetMocks() {
     return "typed";
   };
 }
+
+test("resize observations fit once per frame", async () => {
+  resetMocks();
+  const { instance } = shell("resize-pane");
+  await Promise.resolve();
+  const fitter = MockFitAddon.instances[0];
+  const before = fitter.fits;
+  const observer = resizeObservers[0];
+  observer.resize();
+  observer.resize();
+  observer.resize();
+  assert.equal(frames.size, 1);
+  const [[id, run]] = frames;
+  frames.delete(id);
+  run();
+  assert.equal(fitter.fits, before + 1);
+  instance.dispose();
+});
+
+test("scrolling without a selection does not update the quote", () => {
+  resetMocks();
+  const selections = [];
+  const { instance } = shell("scroll-pane", (...args) => selections.push(args));
+  instance.term.scroll();
+  assert.equal(selections.length, 0);
+  instance.term.select("picked output");
+  assert.equal(selections.length, 1);
+  instance.term.scroll();
+  assert.equal(selections.length, 2);
+  instance.term.trimSelection();
+  instance.term.scroll();
+  assert.equal(selections.length, 3);
+  instance.term.scroll();
+  assert.equal(selections.length, 3);
+  instance.dispose();
+});
+
+test("unchanged terminal sizes are sent once per connection", async () => {
+  resetMocks();
+  const nativeSizes = [];
+  mocks.wb.termResize = async (id, cols, rows) => nativeSizes.push([id, cols, rows]);
+  const local = shell("local-size-pane").instance;
+  await local.openLocal(async () => ({ id: "local-size", exited: false }), null, "this Mac");
+  local.term.resize(80, 24);
+  local.term.resize(81, 24);
+  assert.deepEqual(nativeSizes, [
+    ["local-size", 80, 24],
+    ["local-size", 81, 24],
+  ]);
+  local.dispose();
+
+  mocks.worldApi.openTerminal = async () => ({ session_id: "remote-size", socket: "ws://remote-size" });
+  const remote = shell("remote-size-pane").instance;
+  await remote.openRemote("Build Mac");
+  const socket = MockWebSocket.instances.at(-1);
+  socket.onopen();
+  socket.onmessage({ data: JSON.stringify({ type: "status", state: "live" }) });
+  remote.term.resize(80, 24);
+  remote.term.resize(82, 24);
+  assert.deepEqual(socket.sent, [
+    { type: "resize", cols: 80, rows: 24 },
+    { type: "resize", cols: 82, rows: 24 },
+  ]);
+  remote.dispose();
+});
 
 test("a fresh native open adopts the returned shell id", async () => {
   resetMocks();

@@ -85,9 +85,10 @@ function pendingText(context: AgentContext): string | null {
   return null;
 }
 
-export function ContextMeter({ context, className }: { context: AgentContext | null; className?: string }) {
+export function ContextMeter({ context, className, quietBelow }: { context: AgentContext | null; className?: string; quietBelow?: number }) {
   if (!context) return null;
   const busy = pendingText(context);
+  if (!busy && quietBelow !== undefined && (contextRatio(context) ?? 0) < quietBelow) return null;
   if (busy) {
     return (
       <span className={cn("inline-flex shrink-0 items-center", className)} title={`Context: ${busy.toLowerCase()}`}>

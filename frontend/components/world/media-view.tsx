@@ -122,17 +122,45 @@ function uploadType(src: string): Promise<string> {
   return probe;
 }
 
-export function UploadMedia({ src, alt, className }: { src: string; alt: string; className?: string }) {
-  const [mime, setMime] = useState<string | null>(() => uploadTypes.get(src) ?? null);
+export function UploadMedia({ src, alt, className, deferProbe = false }: { src: string; alt: string; className?: string; deferProbe?: boolean }) {
+  const cached = uploadTypes.get(src);
+  const [resolved, setResolved] = useState<{ src: string; mime: string } | null>(() => (cached === undefined ? null : { src, mime: cached }));
+  const [nearSrc, setNearSrc] = useState<string | null>(() => (deferProbe ? null : src));
+  const placeholder = useRef<HTMLSpanElement>(null);
+  const mime = cached ?? (resolved?.src === src ? resolved.mime : null);
+  const deferred = deferProbe && nearSrc !== src && (mime === null || isVideo(mime));
   useEffect(() => {
+    if (!deferred) return;
+    const node = placeholder.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setNearSrc(src);
+      return;
+    }
     let live = true;
-    if (!uploadTypes.has(src)) void uploadType(src).then((found) => live && setMime(found));
-    else setMime(uploadTypes.get(src) ?? "");
+    const root = node.closest<HTMLElement>("[data-report-reader]");
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!live || !entries.some((entry) => entry.isIntersecting)) return;
+        setNearSrc(src);
+        observer.disconnect();
+      },
+      { root, rootMargin: "320px 0px" },
+    );
+    observer.observe(node);
+    return () => {
+      live = false;
+      observer.disconnect();
+    };
+  }, [deferred, src]);
+  useEffect(() => {
+    if (mime !== null || deferred) return;
+    let live = true;
+    void uploadType(src).then((found) => live && setResolved({ src, mime: found }));
     return () => {
       live = false;
     };
-  }, [src]);
-  if (mime === null) return <span aria-hidden className={cn("inline-block h-40 w-64 rounded-lg border-2 border-w-line bg-w-sand", className)} />;
+  }, [deferred, mime, src]);
+  if (deferred || mime === null) return <span ref={placeholder} aria-hidden className={cn("inline-block h-40 w-64 rounded-lg border-2 border-w-line bg-w-sand", className)} />;
   if (isVideo(mime)) return <video src={src} controls preload="metadata" playsInline aria-label={alt || "Video"} className={cn("bg-black", className)} />;
   return <ZoomImage src={src} alt={alt} className={className} />;
 }

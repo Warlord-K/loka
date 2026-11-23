@@ -1,5 +1,6 @@
 const nextConfig = {
   output: 'standalone',
+  allowedDevOrigins: ['127.0.0.1'],
   distDir: process.env.NEXT_DIST_DIR || '.next',
   agentRules: false,
   typescript: { ignoreBuildErrors: true },

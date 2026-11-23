@@ -451,7 +451,21 @@ pub async fn serve() -> Result<()> {
     let aside_env = std::env::var("WORLD_ASIDE_SESSION").unwrap_or_default();
     let aside_session = aside_env.parse::<Uuid>().ok();
     let aside = aside_env == "1" || aside_session.is_some();
-    let server = Server::new(store, db, caller).in_quick(quick).in_aside(aside, aside_session).delivering(Delivery::from_env());
+    let task_session = std::env::var("WORLD_TASK_SESSION").ok().and_then(|id| id.parse::<Uuid>().ok());
+    let quest = match task_session {
+        Some(session) => store.get_session(session).await?.and_then(|s| s.task_id),
+        None => None,
+    };
+    let asking = match quest {
+        Some(task) => store.room_asking(task).await?.is_some_and(|room| room.mode().asks()),
+        None => false,
+    };
+    let server = Server::new(store, db, caller)
+        .in_quest(quest, quest.and(task_session))
+        .in_quick(quick)
+        .in_aside(aside, aside_session)
+        .delivering(Delivery::from_env());
+    let server = if task_session.is_some() { server.read_only().asking(asking) } else { server };
 
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
@@ -537,6 +551,7 @@ fn with_quest_options(mut properties: Value) -> Value {
         map.insert("asking".into(), json!({ "type": "string", "enum": ["off", "ask_agent", "crew"], "description": "Leave it out to use your setting. ask_agent: the quest's sessions may ask you questions instead of guessing. crew: you split the quest into 2 to crew_size parts (create_task part_of), each run by a helper session that can ask you; never start the parent itself. off: no asking" }));
         map.insert("crew_size".into(), json!({ "type": "integer", "description": "With asking crew: most helpers, 2 to 4, default 3" }));
         map.insert("crew_variants".into(), json!({ "type": "array", "items": { "type": "object", "properties": { "cli": { "type": "string" }, "model": { "type": "string" } } }, "description": "With asking crew: optional {cli, model} per helper in order, up to crew_size; an empty entry lets Loka pick a mix" }));
+        map.insert("executor".into(), json!({ "type": "object", "properties": { "cli": { "type": "string" }, "model": { "type": "string" } }, "required": ["model"], "description": "Optional {cli, model} that does this quest instead of you, for example a different coding CLI that suits the work better; one attempt, not with attempts or attempt_variants" }));
         map.insert("attempt_variants".into(), json!({ "type": "array", "items": { "type": "object", "properties": { "cli": { "type": "string" }, "model": { "type": "string" } }, "required": ["model"] }, "description": "Optional per-attempt {cli, model}, in attempt order; missing ones use your own" }));
     }
     properties
@@ -884,6 +899,7 @@ impl Server {
         }
         if self.caller.owner_user_id.is_some() {
             tools.extend(super::music_tools::tools(tool));
+            tools.extend(super::browser_tools::tools(tool));
             tools.extend(super::reports_tools::tools(tool));
             tools.extend(super::canvas_tools::tools(tool));
             tools.extend(super::practice_tools::tools(tool));
@@ -2048,6 +2064,7 @@ impl Server {
                 super::items_tools::call(&self.store, &self.caller, name, args).await
             }
             n if super::music_tools::MUSIC_TOOLS.contains(&n) => super::music_tools::call(&self.store, &self.caller, name, args).await,
+            n if super::browser_tools::BROWSER_TOOLS.contains(&n) => super::browser_tools::call(&self.store, &self.caller, name, args).await,
             n if super::reports_tools::REPORT_TOOLS.contains(&n) => super::reports_tools::call(&self.store, &self.caller, self.quest, name, args).await,
             n if super::canvas_tools::CANVAS_TOOLS.contains(&n) => super::canvas_tools::call(&self.store, &self.caller, self.quest, name, args).await,
             n if super::practice_tools::PRACTICE_TOOLS.contains(&n) => super::practice_tools::call(&self.store, &self.caller, self.quest, name, args).await,
@@ -3517,6 +3534,12 @@ fn time_limit_arg(args: &Value) -> Result<Option<i64>> {
             .map_err(|_| anyhow!("time_limit_minutes must be a whole number of minutes")),
         _ => bail!("time_limit_minutes must be a whole number of minutes"),
     }
+}
+
+pub fn task_config_json_for(agent_id: Uuid, task_session: Uuid, delivery: Delivery) -> Option<String> {
+    let mut config: Value = serde_json::from_str(&config_json_for(agent_id, None, None, delivery)?).ok()?;
+    config.pointer_mut("/mcpServers/world/env")?.as_object_mut()?.insert("WORLD_TASK_SESSION".into(), json!(task_session.to_string()));
+    Some(config.to_string())
 }
 
 pub fn config_json_for(agent_id: Uuid, quick: Option<Uuid>, aside: Option<Uuid>, delivery: Delivery) -> Option<String> {

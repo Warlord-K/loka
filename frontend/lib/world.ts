@@ -1,8 +1,10 @@
 import type { Accessory, Trade, LokaLook, Resident, LokaShopStyle } from "@/components/world/types";
 import { gearAccessories, hash, lookFor, pick, text } from "./looks";
+import type { AwaySummary } from "./away";
 import type { Asking, DecisionStatus, DecisionSummary, MixSlot, Party, QuestionMeta, RoomAsking, RoomMember, RoomMessageKind } from "./quest-board";
 
 export { lookFor };
+export type { AwaySummary };
 
 export type BackendModels = { models: string[]; default_model: string; labels?: Record<string, string>; default?: boolean };
 
@@ -287,6 +289,7 @@ export interface MessageMeta {
   title?: string;
   status?: string;
   pr_url?: string | null;
+  outputs?: string[];
   verdict?: string | null;
   error?: string | null;
   cause?: string | null;
@@ -1200,8 +1203,11 @@ export interface TerminalOpened {
 }
 
 export const worldApi = {
-  search: (q: string, signal?: AbortSignal) =>
-    fetch(`/api/world/search?q=${encodeURIComponent(q)}&limit=8`, { cache: "no-store", signal }).then((r) => json<SearchResults>(r)),
+  search: (q: string, signal?: AbortSignal, options: { skipAgents?: boolean } = {}) => {
+    const query = new URLSearchParams({ q, limit: "8" });
+    if (options.skipAgents) query.set("skip_agents", "true");
+    return fetch(`/api/world/search?${query}`, { cache: "no-store", signal }).then((r) => json<SearchResults>(r));
+  },
   agents: () => fetch("/api/world/agents", { cache: "no-store" }).then((r) => json<WorldAgent[]>(r)),
   agent: (id: string) => fetch(`/api/world/agents/${id}`, { cache: "no-store" }).then((r) => json<WorldAgent>(r)),
   readiness: () => fetch("/api/world/readiness", { cache: "no-store" }).then((r) => json<Readiness>(r)),
@@ -1287,8 +1293,11 @@ export const worldApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ body: `!${command}`, share_output: true, run_on: runOn }),
     }).then((r) => json<AgentMessage>(r)),
-  messages: (id: string) =>
-    fetch(`/api/world/agents/${id}/messages?limit=200`, { cache: "no-store" }).then((r) => json<AgentMessage[]>(r)),
+  messages: (id: string, after?: string) => {
+    const query = new URLSearchParams({ limit: "200" });
+    if (after) query.set("after", after);
+    return fetch(`/api/world/agents/${id}/messages?${query}`, { cache: "no-store" }).then((r) => json<AgentMessage[]>(r));
+  },
   messagesBefore: (id: string, before: string) =>
     fetch(`/api/world/agents/${id}/messages?limit=200&before=${encodeURIComponent(before)}`, { cache: "no-store" }).then((r) => json<AgentMessage[]>(r)),
   send: (id: string, body: string, attachments: string[] = [], options?: TurnOptions, answers?: string, spoken?: boolean, taskId?: string, replyTo?: string, quote?: { text: string; label?: string; source?: string; context?: string } | null, changes?: string) =>
@@ -1588,11 +1597,11 @@ export const worldApi = {
     }),
   channels: () => fetch("/api/world/channels", { cache: "no-store" }).then((r) => json<ChannelSummary[]>(r)),
   channel: (id: string) => fetch(`/api/world/channels/${id}`, { cache: "no-store" }).then((r) => json<ChannelDetail>(r)),
-  createChannel: (name: string, topic: string) =>
+  createChannel: (name: string, topic: string, agents?: string[]) =>
     fetch("/api/world/channels", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name, topic }),
+      body: JSON.stringify({ name, topic, agents }),
     }).then((r) => json<ChannelDetail>(r)),
   openDm: (userId: string) =>
     fetch("/api/world/dms", {
@@ -1789,6 +1798,7 @@ export const worldApi = {
       body: JSON.stringify(patch),
     }).then((r) => json<WorldItem>(r)),
   todos: () => fetch("/api/world/todos", { cache: "no-store" }).then((r) => json<Todo[]>(r)),
+  away: (since: string) => fetch(`/api/world/away?since=${encodeURIComponent(since)}`, { cache: "no-store" }).then((r) => json<AwaySummary>(r)),
   todo: (id: string) => fetch(`/api/world/todos/${id}`, { cache: "no-store" }).then((r) => json<Todo>(r)),
   addTodo: (body: { text: string; priority?: number; due_at?: string; nudge_at?: string; repeat_nudge?: boolean }) =>
     fetch("/api/world/todos", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => json<Todo>(r)),

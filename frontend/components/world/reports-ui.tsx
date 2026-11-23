@@ -2,7 +2,7 @@
 
 import { quoteProps } from "./quote";
 import { SOLO } from "@/lib/edition";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { applyLatest, latestOnly } from "@/lib/latest";
 import { guardedDetailLoader, mergeReportCandidates, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
@@ -52,6 +52,7 @@ import { AnimatePresence } from "framer-motion";
 import { attemptFromItem, keptInReport, subjectLabel } from "@/lib/practice";
 import { openAcademy } from "@/lib/loka";
 import { PRACTICE_THIS_HINT, usePracticeThis } from "./practice-this";
+import { fixedRefresh, type FixedRefresh } from "@/lib/fixed-refresh";
 
 const ReportCanvas = dynamic(() => import("./report-canvas"), {
   ssr: false,
@@ -93,6 +94,8 @@ const DRAFT_FIELDS: DraftField[] = ["title", "body", "folder", "tags"];
 const FIELD_NAMES: Record<DraftField, string> = { title: "title", body: "text", folder: "folder", tags: "tags" };
 const SAVE_TRIES = 3;
 const MAX_TAGS = 12;
+const WORKSPACE_DETAIL_REFRESH_MS = 90;
+const WORKSPACE_LIST_REFRESH_MS = 350;
 
 const words = (text: string) => text.split(/\s+/).filter(Boolean).join(" ");
 
@@ -148,6 +151,7 @@ const reportCache: Record<ReportCollection, ReportBrief[] | null> = { reports: n
 const PROSE = "text-w-md leading-[1.75] text-w-text [&_li]:my-1 [&_p]:my-3 [&_blockquote]:my-4 [&_ul]:my-3 [&_ol]:my-3";
 const TOOL_BTN = cn("inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-w-sm text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong", EASE, FOCUS, "focus-visible:ring-offset-0");
 const TOOL_ICON = cn("grid h-8 w-8 place-items-center rounded-lg text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong", EASE, FOCUS, "focus-visible:ring-offset-0");
+const assumeLinkExists = () => true;
 
 function folderTree(reports: ReportBrief[]): FolderNode[] {
   const root: FolderNode = { name: "", path: "", count: 0, children: [] };
@@ -461,11 +465,18 @@ export function ReportsPanel({
   const handles = useAgentHandles(agents);
   const everyone = useEveryone();
   const collection = selection.collection ?? (selection.detail ? reportCollection(selection.detail.report) : "reports");
+  const initialDetail = selection.detail && selection.id === selection.detail.report.id && selection.detail.report.kind === "doc" && !selection.detail.report.practice && !selection.draft
+    ? selection.detail
+    : null;
   const [lists, setLists] = useState<Record<ReportCollection, ReportBrief[] | null>>(() => ({ ...reportCache }));
   const all = lists[collection];
   const setCollection = useCallback((target: ReportCollection, reports: ReportBrief[]) => {
     reportCache[target] = reports;
     setLists((current) => ({ ...current, [target]: reports }));
+  }, []);
+  const clearCollection = useCallback((target: ReportCollection) => {
+    reportCache[target] = null;
+    setLists((current) => current[target] === null ? current : { ...current, [target]: null });
   }, []);
   const setAll = useCallback((reports: ReportBrief[]) => {
     setCollection(collection, reports);
@@ -487,14 +498,15 @@ export function ReportsPanel({
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
   const [openFolders, setOpenFolders] = useState<Set<string>>(new Set());
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(() => initialDetail?.report.id ?? null);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
-  const [focus, setFocus] = useState<ReportSelection | null>(null);
+  const [focus, setFocus] = useState<ReportSelection | null>(() => initialDetail ? selection : null);
   const selectionRequests = useRef(latestOnly()).current;
   const actionRequests = useRef(latestOnly()).current;
   const listRequests = useRef(latestOnly()).current;
   const linkRequests = useRef(latestOnly()).current;
+  const linkCandidatesFresh = useRef(new Set<ReportCollection>());
   const searchRequests = useRef(latestOnly()).current;
   const readerCurrentRef = useRef<() => boolean>(() => false);
   const detailLoader = useRef(guardedDetailLoader()).current;
@@ -506,7 +518,7 @@ export function ReportsPanel({
     revisionListLoader.invalidate();
     revisionLoader.invalidate();
   }, [detailLoader, revisionListLoader, revisionLoader]);
-  const [detail, setDetail] = useState<ReportDetail | null>(null);
+  const [detail, setDetail] = useState<ReportDetail | null>(() => initialDetail);
   const meRef = useRef(meId);
   meRef.current = meId;
   const deletedRef = useRef(new Set<string>());
@@ -582,6 +594,11 @@ export function ReportsPanel({
   const workspaceCreationRef = useRef<Parameters<typeof reportsApi.create>[0] | null>(null);
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const editing = mode === "edit";
+  const linkCandidatesNeeded = collection === "reports"
+    ? editing || (revision?.body ?? detail?.report.body ?? "").includes("[[")
+    : detail?.report.kind === "canvas";
+  const linkCandidatesNeededRef = useRef(linkCandidatesNeeded);
+  linkCandidatesNeededRef.current = linkCandidatesNeeded;
   const dirty = useMemo(() => {
     if (!draft) return false;
     if (!detail || selected === null) return Boolean(draft.title.trim() || draft.body.trim());
@@ -636,25 +653,35 @@ export function ReportsPanel({
     const current = listRequests.begin();
     setListError(false);
     loadSearch(0);
-    readReportCollection({ kind: collection === "workspaces" ? "canvas" : "doc" }, current)
-      .then((reports) => reports && current() && setAll(reports.filter((report) => reportCollection(report) === collection)))
-      .catch(() => current() && setListError(true));
+    return readReportCollection({ kind: collection === "workspaces" ? "canvas" : "doc" }, current)
+      .then((reports) => {
+        reports && current() && setAll(reports.filter((report) => reportCollection(report) === collection));
+      })
+      .catch(() => {
+        if (current()) setListError(true);
+      });
   }, [collection, listRequests, loadSearch, setAll]);
 
   const loadLinkCandidates = useCallback(() => {
     const target: ReportCollection = collection === "workspaces" ? "reports" : "workspaces";
+    if (linkCandidatesFresh.current.has(target)) return;
+    clearCollection(target);
     const kind = target === "workspaces" ? "canvas" : "doc";
     const current = linkRequests.begin();
     readReportCollection({ kind }, current)
-      .then((reports) => reports && current() && setCollection(target, reports.filter((report) => reportCollection(report) === target)))
+      .then((reports) => {
+        if (!reports || !current()) return;
+        linkCandidatesFresh.current.add(target);
+        setCollection(target, reports.filter((report) => reportCollection(report) === target));
+      })
       .catch(() => undefined);
-  }, [collection, linkRequests, setCollection]);
+  }, [clearCollection, collection, linkRequests, setCollection]);
 
   const loadDetail = useCallback((id: string, current: () => boolean = () => true) => {
-    if (selectedRef.current !== id || !current()) return;
+    if (selectedRef.current !== id || !current()) return Promise.resolve();
     setPanelFailure((failure) => failure?.kind === "detail" && failure.id === id ? null : failure);
     const intent = detailLoader.begin(() => selectedRef.current === id && readerCurrentRef.current() && current());
-    navigationDetails
+    return navigationDetails
       .report(intent, id)
       .then((d) => {
         if (!d || !intent.current()) return;
@@ -677,11 +704,17 @@ export function ReportsPanel({
       });
   }, [collection, detailLoader]);
 
-  useEffect(() => loadAll(), [loadAll]);
   useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+  useEffect(() => {
+    if (!linkCandidatesNeeded) {
+      linkRequests.begin();
+      return;
+    }
     loadLinkCandidates();
     return () => void linkRequests.begin();
-  }, [linkRequests, loadLinkCandidates]);
+  }, [linkCandidatesNeeded, linkRequests, loadLinkCandidates]);
 
   useEffect(() => {
     return loadSearch(220);
@@ -697,7 +730,7 @@ export function ReportsPanel({
     setScope({ kind: "all" });
   }, [collection]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setRevision(null);
     setRevisions(null);
     setTocOpen(false);
@@ -706,11 +739,40 @@ export function ReportsPanel({
 
   const editingRef = useRef(editing);
   editingRef.current = editing;
+  const workspaceDetailRefresh = useRef<FixedRefresh | null>(null);
+  const workspaceListRefresh = useRef<FixedRefresh | null>(null);
+  useEffect(() => {
+    const detailRefresh = fixedRefresh(async () => {
+      const current = selectedRef.current;
+      if (!current || editingRef.current || !readerCurrentRef.current()) return;
+      await loadDetail(current);
+    }, WORKSPACE_DETAIL_REFRESH_MS);
+    const listRefresh = fixedRefresh(() => loadAll(), WORKSPACE_LIST_REFRESH_MS);
+    workspaceDetailRefresh.current = detailRefresh;
+    workspaceListRefresh.current = listRefresh;
+    return () => {
+      detailRefresh.cancel();
+      listRefresh.cancel();
+      if (workspaceDetailRefresh.current === detailRefresh) workspaceDetailRefresh.current = null;
+      if (workspaceListRefresh.current === listRefresh) workspaceListRefresh.current = null;
+    };
+  }, [loadAll, loadDetail]);
   useEffect(() => {
     const onStale = (e: Event) => {
-      loadAll();
-      loadLinkCandidates();
-      const event = (e as CustomEvent<{ report_id?: string; collection_only?: boolean; event_type?: string } | undefined>).detail;
+      const event = (e as CustomEvent<{ report_id?: string; collection_only?: boolean; event_type?: string; canvas_change?: boolean } | undefined>).detail;
+      const canvasChange = event?.canvas_change === true || event?.event_type?.startsWith("canvas.mark") === true;
+      if (canvasChange) {
+        if (collection !== "workspaces") return;
+        workspaceListRefresh.current?.request();
+        const current = selectedRef.current;
+        if (current && (!event?.report_id || event.report_id === current) && !editingRef.current) workspaceDetailRefresh.current?.request();
+        return;
+      }
+      void loadAll();
+      const target: ReportCollection = collection === "workspaces" ? "reports" : "workspaces";
+      linkCandidatesFresh.current.delete(target);
+      clearCollection(target);
+      if (linkCandidatesNeededRef.current) loadLinkCandidates();
       if (event?.event_type === "report.deleted" && event.report_id) deletedRef.current.add(event.report_id);
       if (event?.collection_only) return;
       const id = event?.report_id;
@@ -719,7 +781,7 @@ export function ReportsPanel({
     };
     window.addEventListener(REPORTS_STALE, onStale);
     return () => window.removeEventListener(REPORTS_STALE, onStale);
-  }, [loadAll, loadDetail, loadLinkCandidates]);
+  }, [clearCollection, collection, loadAll, loadDetail, loadLinkCandidates]);
 
   useEffect(() => {
     if (mode !== "history" || !selected) return;
@@ -811,7 +873,7 @@ export function ReportsPanel({
         setDetail((d) => (d && d.report.id === saved.id ? { ...d, report: { ...d.report, ...saved } } : d));
         setError(null);
         setSaveState("saved");
-        loadAll();
+        void loadAll();
         window.dispatchEvent(new CustomEvent(REPORTS_STALE, { detail: { report_id: saved.id, from_editor: true } }));
         return true;
       })
@@ -934,14 +996,20 @@ export function ReportsPanel({
     if (hitQuery !== query.trim() || hitScope !== scopeKey) return [];
     return (hits ?? []).filter((r) => (everyone || r.owner_user_id === meId || r.shared) && inScope(r, scope));
   }, [everyone, hitQuery, hitScope, hits, meId, query, scope, scopeKey, visible]);
-  const headings = useMemo(() => (detail ? headingsOf(withoutTitle(revision?.body ?? detail.report.body, revision?.title ?? detail.report.title)) : []), [detail, revision]);
+  const report = detail?.report;
+  const body = revision?.body ?? report?.body ?? "";
+  const readerTitle = revision?.title ?? report?.title ?? "";
+  const readerBody = useMemo(() => withoutTitle(body, readerTitle), [body, readerTitle]);
+  const headings = useMemo(() => readerBody ? headingsOf(readerBody) : [], [readerBody]);
   const linkedReports = useMemo(() => {
     return mergeReportCandidates(lists.reports, lists.workspaces, detail?.backlinks, detail?.outlinks);
   }, [detail, lists]);
   const known = useMemo(() => {
+    if (lists.reports === null || lists.workspaces === null) return undefined;
     const titles = new Set(linkedReports.flatMap((r) => [r.title.toLowerCase(), r.slug]));
     return (title: string) => titles.has(title.toLowerCase());
-  }, [linkedReports]);
+  }, [linkedReports, lists.reports, lists.workspaces]);
+  const readerMarkdown = useMemo(() => readerBody.includes("[[") ? wikify(readerBody, known) : readerBody, [known, readerBody]);
 
   const author = (agentId: string | null, userId: string | null) => {
     const agent = agentId ? agents.find((a) => a.id === agentId) : undefined;
@@ -998,7 +1066,8 @@ export function ReportsPanel({
   const selectRef = useRef(select);
   selectRef.current = select;
   const requestSelection = (selection: ReportSelection, request?: NavigationRequest) => {
-    const next = { collection, ...selection, loaded: Boolean(selection.id) };
+    const replacingReport = !editing && collection === "reports" && Boolean(detail && selection.id && selection.id !== detail.report.id);
+    const next = { collection, ...selection, loaded: selection.loaded ?? Boolean(selection.id && !replacingReport) };
     return onNavigate ? onNavigate(next, request) : void select(next.id, next);
   };
   const openLibrary = () => requestSelection({ id: null, workspace: false });
@@ -1123,7 +1192,7 @@ export function ReportsPanel({
       const saved = await reportsApi.create(workspaceCreationRef.current);
       workspaceCreationRef.current = null;
       const savedDetail = { report: saved, backlinks: [], outlinks: [], can_edit: true, marks: [] };
-      loadAll();
+      void loadAll();
       window.dispatchEvent(new CustomEvent(REPORTS_STALE, { detail: { report_id: saved.id } }));
       if (navigation && !navigation.current()) return;
       if (onNavigate) requestSelection({ id: saved.id, detail: savedDetail, workspace: true, collection: "workspaces" }, navigation);
@@ -1206,7 +1275,7 @@ export function ReportsPanel({
     try {
       const saved = await reportsApi.create({ title: submission.title, body: submission.body, folder: submission.folder, tags: tagList });
       const savedDetail = { report: saved, backlinks: [], outlinks: [], can_edit: true, marks: [] };
-      loadAll();
+      void loadAll();
       window.dispatchEvent(new CustomEvent(REPORTS_STALE, { detail: { report_id: saved.id } }));
       if (editorRef.current !== editor || selectedRef.current !== null || !draftRef.current) return;
       const savedDraft = draftOf(saved);
@@ -1247,7 +1316,7 @@ export function ReportsPanel({
     await reportsApi.update(id, change).catch(() => {
       if (current()) setError("That change did not save. Try again.");
     });
-    loadAll();
+    void loadAll();
     if (current()) loadDetail(id, current);
   };
 
@@ -1262,7 +1331,7 @@ export function ReportsPanel({
       if (current()) setError("Could not delete this report. Try again.");
       return;
     }
-    loadAll();
+    void loadAll();
     window.dispatchEvent(new CustomEvent(REPORTS_STALE, { detail: { report_id: id, collection_only: true } }));
     if (!current()) return;
     const selection = selectionRequests.begin();
@@ -1284,7 +1353,7 @@ export function ReportsPanel({
       if (current()) setError(`Could not restore revision ${n}. Try again.`);
       return;
     }
-    loadAll();
+    void loadAll();
     if (!current()) return;
     clearRevision();
     modeRef.current = "read";
@@ -1446,7 +1515,7 @@ export function ReportsPanel({
         ) : !query.trim() && listError ? (
           <li role="alert" className="space-y-2 px-2.5 py-2 text-w-sm text-w-muted">
             <p>{all === null ? "Could not open the library." : "Could not refresh the library."}</p>
-            <button type="button" onClick={loadAll} className={BTN_SECONDARY_SM}>Try again</button>
+            <button type="button" onClick={() => void loadAll()} className={BTN_SECONDARY_SM}>Try again</button>
           </li>
         ) : query.trim() && searchError ? (
           <li role="alert" className="space-y-2 px-2.5 py-2 text-w-sm text-w-muted">
@@ -1516,8 +1585,6 @@ export function ReportsPanel({
     </div>
   );
 
-  const report = detail?.report;
-  const body = revision?.body ?? report?.body ?? "";
   const reportAuthor = report?.author_agent_id ? agents.find((a) => a.id === report.author_agent_id) : undefined;
   const liveCard = (source: string, index: number) => (
     <ReportCard source={source} stateKey={`report:${report?.id ?? "none"}:${revision ? `r${revision.revision}` : "live"}:${index}`} report={report && !revision ? report : null} author={reportAuthor} handles={handles} onOpenAgent={onOpenAgent} />
@@ -1926,7 +1993,7 @@ export function ReportsPanel({
             <RunCommandContext.Provider value={reportRunner}>
               <LocalPathContext.Provider value={reportAuthor && meId && reportAuthor.owner_user_id === meId ? reportAuthor : null}>
                 <div {...quoteProps(`report:${report.id}`, `Report "${revision ? revision.title : report.title}"`)}>
-                  <RichText text={wikify(withoutTitle(body, revision ? revision.title : report.title), known)} handles={handles} onOpenAgent={onOpenAgent} onWiki={openWiki} renderUi={liveCard} prose />
+                  <RichText text={readerMarkdown} handles={handles} onOpenAgent={onOpenAgent} onWiki={openWiki} renderUi={liveCard} prose />
                 </div>
               </LocalPathContext.Provider>
             </RunCommandContext.Provider>
@@ -2091,7 +2158,7 @@ export function ReportsPanel({
           </div>
         </div>
         {!libraryShut && !workspaceMode && <PaneResizer pane={libraryPane} edge="right" label="Resize the library" className="hidden @2xl:block" />}
-        <div ref={readerRef} className={cn("min-h-0 flex-1 @container/reader", report?.kind === "canvas" && mode === "read" ? "overflow-hidden" : "overflow-y-auto", !readerOpen && !libraryEmpty && "hidden @2xl:block")}>
+        <div ref={readerRef} data-report-reader className={cn("min-h-0 flex-1 @container/reader", report?.kind === "canvas" && mode === "read" ? "overflow-hidden" : "overflow-y-auto", !readerOpen && !libraryEmpty && "hidden @2xl:block")}>
           {mode === "edit" ? (
             editor
           ) : lessonRedirect ? (
@@ -2109,7 +2176,7 @@ export function ReportsPanel({
               onOpenAgent={onOpenAgent}
               onChanged={() => {
                 loadDetail(report.id);
-                loadAll();
+                void loadAll();
               }}
             />
           ) : detail && report?.kind === "canvas" && mode !== "history" ? (
@@ -2120,23 +2187,23 @@ export function ReportsPanel({
               agents={agents}
               meId={meId}
               handles={handles}
-              known={known}
+              known={known ?? assumeLinkExists}
               onWiki={openWiki}
               onOpenAgent={onOpenAgent}
               onChanged={() => {
-                loadDetail(report.id);
-                loadAll();
+                workspaceDetailRefresh.current?.request();
+                workspaceListRefresh.current?.request();
               }}
               onRename={async (title) => {
                 await reportsApi.update(report.id, { title });
                 loadDetail(report.id);
-                loadAll();
+                void loadAll();
               }}
               folders={folders}
               onMoveFolder={async (folder) => {
                 await reportsApi.update(report.id, { folder });
                 loadDetail(report.id);
-                loadAll();
+                void loadAll();
               }}
               onHistory={() => {
                 setHistoryOpen(true);

@@ -2,10 +2,19 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
   "description": "Loka desktop window",
-  "windows": [
+  "webviews": [
     "main"
   ],
   "permissions": [
+    "allow-browser-open",
+    "allow-browser-place",
+    "allow-browser-hide",
+    "allow-browser-go",
+    "allow-browser-step",
+    "allow-browser-close",
+    "allow-browser-page",
+    "allow-browser-grants",
+    "allow-browser-grant",
     "allow-desktop-status",
     "allow-pair-device",
     "allow-pause-runner",

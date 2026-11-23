@@ -2,6 +2,15 @@ fn main() {
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(
             tauri_build::AppManifest::new().commands(&[
+                "browser_open",
+                "browser_place",
+                "browser_hide",
+                "browser_go",
+                "browser_step",
+                "browser_close",
+                "browser_page",
+                "browser_grants",
+                "browser_grant",
                 "desktop_status",
                 "pair_device",
                 "pause_runner",

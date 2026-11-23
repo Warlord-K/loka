@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { latestOnly } from "@/lib/latest";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createTrailingLoader, type TrailingLoader } from "@/lib/latest";
 
 export interface TeamMember {
   team_id: string;
@@ -52,6 +52,7 @@ export interface TeamDraft {
 }
 
 export const TEAMS_CHANGED = "world:teams-changed";
+const NO_TEAMS: Team[] = [];
 
 export class TeamRequestError extends Error {
   constructor(message: string, readonly status: number) {
@@ -117,34 +118,60 @@ export const teamsApi = {
   },
 };
 
-export function useTeams(enabled = true) {
-  const [teams, setTeams] = useState<Team[]>([]);
-  const [teamLists] = useState(latestOnly);
+export function useTeams(scope: string | null) {
+  const [snapshot, setSnapshot] = useState<{ scope: string | null; teams: Team[] }>({ scope: null, teams: [] });
+  const loader = useRef<TrailingLoader | null>(null);
   const load = useCallback(() => {
-    if (!enabled) return;
-    const isLatest = teamLists.begin();
-    teamsApi
-      .list()
-      .then((list) => {
-        if (isLatest()) setTeams(list);
-      })
-      .catch(() => {});
-  }, [enabled, teamLists]);
+    loader.current?.request();
+  }, []);
   useEffect(() => {
-    load();
-    const onEvent = (e: Event) => {
-      const type = (e as CustomEvent<{ type?: string; task_id?: string | null }>).detail?.type ?? "";
-      if (type.startsWith("team.") || type === "task.finished" || type === "task.assigned" || type === "task.merged" || type === "task.cancelled") load();
+    setSnapshot({ scope, teams: [] });
+    if (!scope) return;
+    let timer: number | null = null;
+    let permissionsRevision = 0;
+    const current = createTrailingLoader(
+      () => {
+        const revision = permissionsRevision;
+        return teamsApi.list().then((teams) => ({ revision, teams }));
+      },
+      (next) => {
+        if (next.revision === permissionsRevision) setSnapshot({ scope, teams: next.teams });
+      },
+      () => {},
+    );
+    loader.current = current;
+    const schedule = () => {
+      if (timer !== null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        current.request();
+      }, 50);
     };
+    const onEvent = (event: Event) => {
+      const type = (event as CustomEvent<{ type?: string }>).detail?.type ?? "";
+      if (type.startsWith("team.")) {
+        permissionsRevision += 1;
+        schedule();
+      } else if (type === "task.finished" || type === "task.assigned" || type === "task.merged" || type === "task.cancelled") {
+        schedule();
+      }
+    };
+    const permissionsChanged = () => {
+      permissionsRevision += 1;
+      schedule();
+    };
+    current.request();
     window.addEventListener("world-event", onEvent);
-    window.addEventListener(TEAMS_CHANGED, load);
-    window.addEventListener("world-reconnected", load);
+    window.addEventListener(TEAMS_CHANGED, permissionsChanged);
+    window.addEventListener("world-reconnected", permissionsChanged);
     return () => {
-      teamLists.begin();
-      window.removeEventListener("world-reconnected", load);
+      current.stop();
+      if (loader.current === current) loader.current = null;
+      if (timer !== null) window.clearTimeout(timer);
       window.removeEventListener("world-event", onEvent);
-      window.removeEventListener(TEAMS_CHANGED, load);
+      window.removeEventListener(TEAMS_CHANGED, permissionsChanged);
+      window.removeEventListener("world-reconnected", permissionsChanged);
     };
-  }, [load, teamLists]);
-  return { teams, reload: load };
+  }, [scope]);
+  return { teams: snapshot.scope === scope ? snapshot.teams : NO_TEAMS, reload: load };
 }

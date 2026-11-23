@@ -453,8 +453,12 @@ impl RunnerCoordinator {
     }
 
     async fn talk_rules_text(&self, agent: &WorldAgent) -> Result<String> {
-        let rules = self.store.rules_for(agent.owner_user_id, agent.org_id).await?;
-        let skills = self.store.skills_for(agent.id).await?;
+        let (rules, skills, teams, before_big_work) = tokio::try_join!(
+            self.store.rules_for(agent.owner_user_id, agent.org_id),
+            self.store.skills_for(agent.id),
+            async { Ok::<_, anyhow::Error>(self.store.teams_of_agent(agent.id).await.unwrap_or_default()) },
+            self.store.agent_before_big_work(agent),
+        )?;
         let skills_index = if skills.is_empty() {
             String::new()
         } else {
@@ -467,10 +471,9 @@ impl RunnerCoordinator {
                     .join("\n")
             )
         };
-        let teams = self.store.teams_of_agent(agent.id).await.unwrap_or_default();
         Ok([
             prompts::rules(&rules, "talk", &self.owner_name),
-            prompts::before_big_work(self.store.agent_before_big_work(agent).await?).to_string(),
+            prompts::before_big_work(before_big_work).to_string(),
             prompts::teams(&teams, agent.id, "talk"),
             skills_index,
         ]
@@ -1875,9 +1878,7 @@ impl RunnerCoordinator {
             .get_session(task_session_id)
             .await?
             .ok_or_else(|| anyhow!("task session disappeared"))?;
-        let wants_changes = verdict
-            .as_ref()
-            .is_some_and(|verdict| verdict.verdict == "changes" && !verdict.findings.is_empty());
+        let wants_changes = verdict.as_ref().is_some_and(crate::prompts::Verdict::wants_fix);
         if wants_changes && task_session.review_rounds < self.max_review_rounds {
             let fix_queued = sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(
@@ -1907,7 +1908,7 @@ impl RunnerCoordinator {
                 .clone()
                 .ok_or_else(|| anyhow!("task has no quest folder"))?;
             let prompt = with_rules(
-                prompts::task(&task, &workspace, Some(&findings)),
+                prompts::review_fix(&task, &workspace, &findings, round),
                 &self.work_rules(agent).await?,
             );
             let run = self.store
@@ -2530,11 +2531,7 @@ impl RunnerCoordinator {
             _ => error,
         };
         let diagnosis = diagnosis.filter(|_| error.is_some());
-        let changes_requested = verdict
-            .as_ref()
-            .and_then(|value| value.get("verdict"))
-            .and_then(Value::as_str)
-            == Some("changes");
+        let changes_requested = crate::prompts::requests_changes(verdict.as_ref());
         let reconciled = crate::quests::reconcile_quest(
             &self.store,
             &self.db,
@@ -2570,6 +2567,7 @@ impl RunnerCoordinator {
                 .unwrap_or_else(|| "A quest".into());
             let summary = report.get("summary").and_then(Value::as_str).unwrap_or("");
             let main = self.store.main_session(agent.id).await?;
+            let outputs = crate::quests::quest_outputs(&self.store, task_id, &report).await;
             let has_card = sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(
                    SELECT 1 FROM agent_messages
@@ -2609,7 +2607,8 @@ impl RunnerCoordinator {
                             "timing": wrap.timing,
                             "cause": diagnosis.as_ref().map(|d| d.cause.as_str()),
                             "reason": diagnosis.as_ref().map(|d| d.reason.as_str()),
-                            "synthesized": parsed.synthesized
+                            "synthesized": parsed.synthesized,
+                            "outputs": outputs
                         }),
                     })
                     .await?;
@@ -3103,24 +3102,10 @@ impl RunnerCoordinator {
     }
 
     async fn referenced_tasks(&self, items: &[InboxItem]) -> Vec<AgentTask> {
-        let mut tasks = Vec::new();
-        for item in items {
-            let Some(id) = item
-                .payload
-                .get("task_id")
-                .and_then(Value::as_str)
-                .and_then(|value| value.parse::<Uuid>().ok())
-            else {
-                continue;
-            };
-            if tasks.iter().any(|task: &AgentTask| task.id == id) {
-                continue;
-            }
-            if let Ok(Some(task)) = self.db.get_task(id).await {
-                tasks.push(task);
-            }
-        }
-        tasks
+        self.db
+            .get_tasks(&loka_shared::quests::referenced_task_ids(items))
+            .await
+            .unwrap_or_default()
     }
 
     async fn run_uploads(&self, run_id: Uuid) -> Result<(Vec<RunnerImage>, Vec<RunnerFile>, Option<String>)> {

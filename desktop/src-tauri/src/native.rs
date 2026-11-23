@@ -155,6 +155,15 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            crate::browser::browser_open,
+            crate::browser::browser_place,
+            crate::browser::browser_hide,
+            crate::browser::browser_go,
+            crate::browser::browser_step,
+            crate::browser::browser_close,
+            crate::browser::browser_page,
+            crate::browser::browser_grants,
+            crate::browser::browser_grant,
             desktop_status,
             pair_device,
             pause_runner,

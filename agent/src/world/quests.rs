@@ -88,6 +88,30 @@ pub async fn reconcile_quest(
     }
 }
 
+pub async fn quest_outputs(store: &WorldStore, task_id: Uuid, report: &Value) -> Vec<String> {
+    let mut outputs = prompts::report_outputs(report);
+    let written: Vec<Uuid> = match sqlx::query_scalar("SELECT id FROM world_reports WHERE task_id = $1 ORDER BY created_at")
+        .bind(task_id)
+        .fetch_all(store.pool())
+        .await
+    {
+        Ok(ids) => ids,
+        Err(error) => {
+            tracing::warn!(%error, %task_id, "could not list the reports a quest wrote");
+            Vec::new()
+        }
+    };
+    for id in written {
+        let short = format!("report:{}", &id.to_string()[..8]);
+        let full = format!("report:{id}");
+        if !outputs.iter().any(|o| o == &full || o == &short || full.starts_with(o.as_str()) && o.starts_with("report:")) {
+            outputs.push(full);
+        }
+    }
+    outputs.truncate(prompts::OUTPUTS_MAX);
+    outputs
+}
+
 pub async fn apply_choice(store: &WorldStore, task_id: Uuid, choice: &QuestChoice) -> Result<()> {
     let valid = choice.validate().map_err(|e| anyhow!(e))?;
     store.set_quest_options(task_id, &valid).await
@@ -378,7 +402,7 @@ fn base_task_prompt(
     handoff: Option<&str>,
     brief: Option<&str>,
 ) -> String {
-    let mut prompt = if options.quick() { prompts::quick_task(task, dir) } else { prompts::task(task, dir, None) };
+    let mut prompt = if options.quick() { prompts::quick_task(task, dir) } else { prompts::task(task, dir) };
     for part in context {
         if !part.is_empty() {
             prompt.push_str(&format!("\n\n{part}"));
@@ -526,9 +550,10 @@ pub async fn open_sessions(
     let recent = if launch_eligible { prompts::recent_feature_exposures(store, agent).await } else { Vec::new() };
     let mut opened = Vec::new();
     let mut choice = None;
+    let executor = options.single_variant();
     for dir in dirs {
-        let backend = main.backend.clone();
-        let model = main.model.clone();
+        let backend = executor.as_ref().and_then(|value| value.cli.clone()).unwrap_or_else(|| main.backend.clone());
+        let model = executor.as_ref().map(|value| value.model.clone()).unwrap_or_else(|| main.model.clone());
         let too_large = match (backend == main.backend, choice) {
             (false, _) => None,
             (true, Some(known)) => Some(known),

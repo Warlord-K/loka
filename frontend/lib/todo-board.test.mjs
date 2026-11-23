@@ -1,11 +1,52 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createTrailingLoader } from "./latest.ts";
 import { MOVE_FAILED, moveFailureNote, placeOpenTodo } from "./todo-board.ts";
 
 const card = (id, priority = 2) => ({ id, priority });
 const lanes = () => ({
   todo: [card("a", 0), card("b"), card("c", 3)],
   progress: [card("d"), card("e")],
+});
+
+test("bursts of stale events run one trailing read while snapshots keep advancing", async () => {
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const third = Promise.withResolvers();
+  const reads = [first, second, third];
+  const shown = [];
+  let calls = 0;
+  const loader = createTrailingLoader(() => reads[calls++].promise, (value) => shown.push(value), () => {});
+  loader.request();
+  for (let i = 0; i < 100; i++) loader.request();
+  assert.equal(calls, 1);
+  first.resolve("old");
+  await first.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 2);
+  assert.deepEqual(shown, ["old"]);
+  for (let i = 0; i < 100; i++) loader.request();
+  second.resolve("current");
+  await second.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(shown, ["old", "current"]);
+  assert.equal(calls, 3);
+  third.resolve("latest");
+  await third.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(shown, ["old", "current", "latest"]);
+});
+
+test("a stopped to-do loader ignores a late response", async () => {
+  const read = Promise.withResolvers();
+  const shown = [];
+  const loader = createTrailingLoader(() => read.promise, (value) => shown.push(value), () => shown.push("failed"));
+  loader.request();
+  loader.stop();
+  read.resolve("late");
+  await read.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(shown, []);
 });
 
 test("dropping above a higher-priority card places it there and raises it just enough", () => {

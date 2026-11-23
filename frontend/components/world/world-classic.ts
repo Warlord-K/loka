@@ -23,7 +23,7 @@ import { CIVIC, parseOpens, type CivicId } from "./places";
 import { makeCivic } from "./places-art";
 import { areaName, civicIn, linksOf, type Edge, type Link } from "./districts";
 import { makeArch, makeBanner, makeCampfire, makeLantern, makeWaySign } from "./regions-art";
-import { context, makeCanvas, rect, rgbOf, rng, shade } from "./pixels";
+import { context, makeCanvas, paintGrass, rect, rgbOf, rng, shade } from "./pixels";
 
 export const T = 16;
 export const MAP_W = 56;
@@ -1022,41 +1022,15 @@ function findSpots(
   };
 }
 
-const GRASS_TONES = ["#72bb60", "#6ab45a", "#63ad55"];
-
 function tileAt(tiles: Uint8Array, x: number, y: number, g: Geo): number {
   if (x < 0 || y < 0 || x >= g.w || y >= g.h) return GRASS;
   return tiles[y * g.w + x];
 }
 
-const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-
-function paintGrass(ctx: CanvasRenderingContext2D, g: Geo): void {
-  const w = g.w * T;
-  const h = g.h * T;
-  const img = ctx.createImageData(w, h);
-  const d = img.data;
-  const tones = GRASS_TONES.map(rgbOf);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const n =
-        Math.sin(x * 0.041) + Math.cos(y * 0.047) + Math.sin((x + y) * 0.019) + Math.sin(x * 0.013 - y * 0.017) * 0.9;
-      const v = n + ((BAYER[(y & 3) * 4 + (x & 3)] - 7.5) / 16) * 0.7;
-      const tone = tones[v > 1.1 ? 0 : v < -1.1 ? 2 : 1];
-      const i = (y * w + x) * 4;
-      d[i] = tone[0];
-      d[i + 1] = tone[1];
-      d[i + 2] = tone[2];
-      d[i + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-}
-
 function paintGround(tiles: Uint8Array, reserved: Uint8Array, r: () => number, g: Geo): HTMLCanvasElement {
   const c = makeCanvas(g.w * T, g.h * T);
   const ctx = context(c);
-  paintGrass(ctx, g);
+  paintGrass(ctx, g.w * T, g.h * T);
   const at = (x: number, y: number) => tileAt(tiles, x, y, g);
   for (let y = 0; y < g.h; y++) {
     for (let x = 0; x < g.w; x++) {

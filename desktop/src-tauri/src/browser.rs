@@ -1,0 +1,659 @@
+use std::sync::OnceLock;
+
+use serde::Serialize;
+use tauri::webview::{Cookie, NewWindowResponse, PageLoadEvent, WebviewBuilder};
+use tauri::WebviewWindow;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Position, Rect, Size, Url, Webview, WebviewUrl};
+
+pub const LABEL: &str = "loka-browser";
+pub const EVENT: &str = "loka:browser";
+const HIDDEN_AT: f64 = -20_000.0;
+const PROFILE_MAX: usize = 40;
+const WARM_PROFILES: usize = 2;
+pub const PANES: u8 = 4;
+const COMMAND_SCHEME: &str = "loka-command";
+const KEYS_SCRIPT: &str = "document.addEventListener('keydown', function (event) { if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && String(event.key).toLowerCase() === 'k') { event.preventDefault(); event.stopPropagation(); window.location.href = 'loka-command://palette'; } }, true);";
+
+pub fn command_of(url: &Url) -> Option<&'static str> {
+    (url.scheme() == COMMAND_SCHEME).then(|| match url.host_str() {
+        Some("palette") => "palette",
+        _ => "",
+    })
+}
+
+const EXPORT_LABEL: &str = "loka-browser-export";
+const GRANTS_FILE: &str = "grants.json";
+const GRANT_EXT: &str = "grant";
+const BROWSER_DIR: &str = "browser";
+const RESYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+static RUNNER_ROOT: OnceLock<std::sync::Mutex<Option<PathBuf>>> = OnceLock::new();
+
+pub type Grants = BTreeMap<String, String>;
+
+#[derive(Serialize, PartialEq, Debug)]
+pub struct GrantCookie {
+    name: String,
+    value: String,
+    domain: String,
+    path: String,
+    expires: f64,
+    #[serde(rename = "httpOnly")]
+    http_only: bool,
+    secure: bool,
+    #[serde(rename = "sameSite", skip_serializing_if = "Option::is_none")]
+    same_site: Option<&'static str>,
+}
+
+pub fn grant_cookie(cookie: &Cookie<'_>) -> Option<GrantCookie> {
+    let domain = cookie.domain()?.to_string();
+    let expires = cookie.expires_datetime().map(|at| at.unix_timestamp() as f64).unwrap_or(-1.0);
+    let same_site = cookie.same_site().map(|site| match site {
+        tauri::webview::cookie::SameSite::Strict => "Strict",
+        tauri::webview::cookie::SameSite::Lax => "Lax",
+        tauri::webview::cookie::SameSite::None => "None",
+    });
+    Some(GrantCookie {
+        name: cookie.name().to_string(),
+        value: cookie.value().to_string(),
+        domain,
+        path: cookie.path().unwrap_or("/").to_string(),
+        expires,
+        http_only: cookie.http_only().unwrap_or(false),
+        secure: cookie.secure().unwrap_or(false),
+        same_site,
+    })
+}
+
+fn grants_dir(root: &Path) -> PathBuf {
+    root.join(BROWSER_DIR)
+}
+
+pub fn grant_file(root: &Path, agent: &uuid::Uuid) -> PathBuf {
+    grants_dir(root).join(format!("{agent}.{GRANT_EXT}"))
+}
+
+fn read_grants(root: &Path) -> Grants {
+    std::fs::read_to_string(grants_dir(root).join(GRANTS_FILE)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let dir = path.parent().ok_or("No folder for the grant.")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let temporary = dir.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary).map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&temporary, path).map_err(|e| e.to_string())
+}
+
+fn remember_root(root: &Path) {
+    if let Ok(mut slot) = RUNNER_ROOT.get_or_init(Default::default).lock() {
+        *slot = Some(root.to_path_buf());
+    }
+}
+
+fn known_root() -> Option<PathBuf> {
+    RUNNER_ROOT.get().and_then(|slot| slot.lock().ok().and_then(|root| root.clone()))
+}
+
+async fn profile_cookies(app: &AppHandle, profile: &str) -> Result<Vec<GrantCookie>, String> {
+    let cookies = match (0..PANES).find_map(|pane| app.get_webview(&view_label(pane, profile))) {
+        Some(view) => view.cookies().map_err(|e| e.to_string())?,
+        None => {
+            let window = app.get_window("main").ok_or("The Loka window is not open.")?;
+            if let Some(stale) = app.get_webview(EXPORT_LABEL) {
+                let _ = stale.close();
+            }
+            let blank: Url = "about:blank".parse().map_err(|_| "Bad blank page.".to_string())?;
+            let mut builder = WebviewBuilder::new(EXPORT_LABEL, WebviewUrl::External(blank));
+            if separate_profiles() {
+                builder = builder.data_store_identifier(store_id(profile));
+            }
+            let view = window
+                .add_child(builder, LogicalPosition::new(HIDDEN_AT, HIDDEN_AT), LogicalSize::new(1.0, 1.0))
+                .map_err(|e| e.to_string())?;
+            let found = view.cookies().map_err(|e| e.to_string());
+            let _ = view.close();
+            found?
+        }
+    };
+    Ok(cookies.iter().filter_map(grant_cookie).collect())
+}
+
+async fn write_grants_for(app: &AppHandle, root: &Path, grants: &Grants, only_profile: Option<&str>) -> Result<(), String> {
+    let mut exported: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for (agent, profile) in grants {
+        if only_profile.is_some_and(|only| only != profile) {
+            continue;
+        }
+        let Ok(agent) = agent.parse::<uuid::Uuid>() else { continue };
+        if !exported.contains_key(profile) {
+            let cookies = profile_cookies(app, profile).await?;
+            exported.insert(profile.clone(), serde_json::to_vec(&cookies).map_err(|e| e.to_string())?);
+        }
+        write_private(&grant_file(root, &agent), &exported[profile])?;
+    }
+    Ok(())
+}
+
+pub fn resync_soon(app: &AppHandle, profile: &str) {
+    let Some(root) = known_root() else { return };
+    if !read_grants(&root).values().any(|p| p == profile) {
+        return;
+    }
+    let app = app.clone();
+    let profile = profile.to_string();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(RESYNC_AFTER).await;
+        let grants = read_grants(&root);
+        let _ = write_grants_for(&app, &root, &grants, Some(&profile)).await;
+    });
+}
+
+#[tauri::command]
+pub async fn browser_grants(window: WebviewWindow) -> Result<Grants, String> {
+    let root = crate::folders::guarded_root(&window).await?;
+    remember_root(&root);
+    Ok(read_grants(&root))
+}
+
+#[tauri::command]
+pub async fn browser_grant(app: AppHandle, window: WebviewWindow, agent_id: String, profile: Option<String>) -> Result<Grants, String> {
+    let root = crate::folders::guarded_root(&window).await?;
+    remember_root(&root);
+    let agent = agent_id.parse::<uuid::Uuid>().map_err(|_| "Unknown agent.".to_string())?;
+    let mut grants = read_grants(&root);
+    match profile {
+        Some(profile) => {
+            let profile = clean_profile(&profile)?;
+            grants.insert(agent.to_string(), profile.clone());
+            write_private(&grants_dir(&root).join(GRANTS_FILE), &serde_json::to_vec_pretty(&grants).map_err(|e| e.to_string())?)?;
+            let only: Grants = std::iter::once((agent.to_string(), profile)).collect();
+            write_grants_for(&app, &root, &only, None).await?;
+        }
+        None => {
+            grants.remove(&agent.to_string());
+            write_private(&grants_dir(&root).join(GRANTS_FILE), &serde_json::to_vec_pretty(&grants).map_err(|e| e.to_string())?)?;
+            let _ = std::fs::remove_file(grant_file(&root, &agent));
+        }
+    }
+    Ok(grants)
+}
+
+#[derive(Clone, Serialize)]
+struct PageState {
+    url: String,
+    loading: bool,
+    profile: String,
+    pane: u8,
+}
+
+pub fn store_id(profile: &str) -> [u8; 16] {
+    let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+    for byte in format!("loka-browser:{profile}").bytes() {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000000001000000000000000000013B);
+    }
+    hash.to_be_bytes()
+}
+
+pub fn clean_profile(profile: &str) -> Result<String, String> {
+    let name = profile.trim();
+    if name.is_empty() || name.chars().count() > PROFILE_MAX || name.chars().any(char::is_control) {
+        return Err("Pick a profile name of 1 to 40 characters.".into());
+    }
+    Ok(name.to_string())
+}
+
+pub fn browsable(raw: &str) -> Result<Url, String> {
+    let text = raw.trim();
+    let with_scheme = if text.contains("://") { text.to_string() } else { format!("https://{text}") };
+    let url = Url::parse(&with_scheme).map_err(|_| "That is not a web address.".to_string())?;
+    match url.scheme() {
+        "http" | "https" if url.host_str().is_some() => Ok(url),
+        _ => Err("Only http and https pages open here.".into()),
+    }
+}
+
+fn separate_profiles() -> bool {
+    static MAJOR: OnceLock<u32> = OnceLock::new();
+    *MAJOR.get_or_init(|| {
+        std::process::Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .and_then(|v| v.trim().split('.').next().and_then(|m| m.parse().ok()))
+            .unwrap_or(0)
+    }) >= 14
+}
+
+#[derive(Default)]
+struct BrowserState {
+    active: Option<String>,
+    recent: Vec<String>,
+    visible: bool,
+}
+
+impl BrowserState {
+    fn activate(&mut self, profile: &str) -> (Option<String>, Option<String>) {
+        let previous = self.active.replace(profile.to_string());
+        self.visible = true;
+        self.recent.retain(|name| name != profile);
+        self.recent.push(profile.to_string());
+        let evicted = (self.recent.len() > WARM_PROFILES).then(|| self.recent.remove(0));
+        (previous, evicted)
+    }
+
+    fn fail(&mut self, profile: &str, forget: bool) {
+        if forget {
+            self.recent.retain(|name| name != profile);
+        }
+        if self.active.as_deref() == Some(profile) {
+            if forget {
+                self.active = None;
+            }
+            self.visible = false;
+        }
+    }
+
+    fn reveal(&mut self) {
+        if self.active.is_some() {
+            self.visible = true;
+        }
+    }
+}
+
+type Panes = BTreeMap<u8, BrowserState>;
+
+static BROWSERS: OnceLock<std::sync::Mutex<Panes>> = OnceLock::new();
+
+pub fn pane_of(pane: Option<u8>) -> Result<u8, String> {
+    let pane = pane.unwrap_or(0);
+    if pane < PANES { Ok(pane) } else { Err("The browser shows at most four pages side by side.".into()) }
+}
+
+fn with_pane<T>(pane: u8, f: impl FnOnce(&mut BrowserState) -> T) -> Option<T> {
+    let mut panes = BROWSERS.get_or_init(Default::default).lock().ok()?;
+    Some(f(panes.entry(pane).or_default()))
+}
+
+fn profile_label(profile: &str) -> String {
+    format!("{LABEL}-{:032x}", u128::from_be_bytes(store_id(profile)))
+}
+
+pub fn view_label(pane: u8, profile: &str) -> String {
+    match pane {
+        0 => profile_label(profile),
+        _ => format!("{LABEL}-{pane}-{:032x}", u128::from_be_bytes(store_id(profile))),
+    }
+}
+
+fn activate_profile(pane: u8, profile: &str) -> (Option<String>, Option<String>) {
+    with_pane(pane, |state| state.activate(profile)).unwrap_or((None, None))
+}
+
+fn fail_activation(pane: u8, profile: &str, forget: bool) {
+    with_pane(pane, |state| state.fail(profile, forget));
+}
+
+fn open_profile(pane: u8) -> Option<String> {
+    BROWSERS.get().and_then(|panes| panes.lock().ok().and_then(|panes| panes.get(&pane).and_then(|state| state.active.clone())))
+}
+
+fn current(app: &AppHandle, pane: u8) -> Option<Webview> {
+    open_profile(pane).and_then(|profile| app.get_webview(&view_label(pane, &profile)))
+}
+
+fn visible_profile(pane: u8) -> Option<String> {
+    BROWSERS.get().and_then(|panes| {
+        panes.lock().ok().and_then(|panes| panes.get(&pane).and_then(|state| if state.visible { state.active.clone() } else { None }))
+    })
+}
+
+fn announce(app: &AppHandle, url: &Url, loading: bool, profile: &str, pane: u8) {
+    let Some(main) = app.get_webview("main") else { return };
+    let Ok(detail) = serde_json::to_string(&PageState { url: url.to_string(), loading, profile: profile.to_string(), pane }) else { return };
+    let _ = main.eval(format!("window.dispatchEvent(new CustomEvent('{EVENT}', {{ detail: {detail} }}))"));
+}
+
+fn title_inset(app: &AppHandle, viewport: f64) -> f64 {
+    let Some(main) = app.get_webview("main") else { return 0.0 };
+    let scale = main.window().scale_factor().unwrap_or(1.0);
+    let Ok(size) = main.size() else { return 0.0 };
+    let full = f64::from(size.height) / scale;
+    if viewport > 0.0 && full > viewport { full - viewport } else { 0.0 }
+}
+
+fn place(view: &Webview, x: f64, y: f64, width: f64, height: f64, viewport: f64) -> Result<(), String> {
+    let y = y + title_inset(view.app_handle(), viewport);
+    view
+        .set_bounds(Rect { position: Position::Logical(LogicalPosition::new(x, y)), size: Size::Logical(LogicalSize::new(width.max(1.0), height.max(1.0))) })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn browser_open(
+    app: AppHandle,
+    profile: String,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    viewport: f64,
+    resume: Option<bool>,
+    pane: Option<u8>,
+) -> Result<(), String> {
+    let pane = pane_of(pane)?;
+    let profile = clean_profile(&profile)?;
+    let target = browsable(&url)?;
+    let window = app.get_window("main").ok_or("The Loka window is not open.")?;
+    let label = view_label(pane, &profile);
+    let (previous, evicted) = activate_profile(pane, &profile);
+    if let Some(previous) = previous.filter(|name| name != &profile) {
+        if let Some(view) = app.get_webview(&view_label(pane, &previous)) {
+            let _ = view.hide();
+        }
+    }
+    if let Some(evicted) = evicted {
+        if let Some(view) = app.get_webview(&view_label(pane, &evicted)) {
+            let _ = view.close();
+        }
+    }
+    if let Some(view) = app.get_webview(&label) {
+        let result = (|| {
+            let resuming = resume.unwrap_or(false);
+            if !resuming {
+                view.navigate(target).map_err(|e| e.to_string())?;
+            }
+            place(&view, x, y, width, height, viewport)?;
+            view.show().map_err(|e| e.to_string())?;
+            if resuming {
+                if let Ok(url) = view.url() {
+                    announce(&app, &url, false, &profile, pane);
+                }
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = view.hide();
+            fail_activation(pane, &profile, false);
+        }
+        return result;
+    }
+    let loaded = profile.clone();
+    let command_profile = profile.clone();
+    let new_window_profile = profile.clone();
+    let commands = app.clone();
+    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(target))
+        .initialization_script(KEYS_SCRIPT)
+        .on_navigation(move |url| match command_of(url) {
+            Some("palette") => {
+                let main = (visible_profile(pane).as_deref() == Some(command_profile.as_str())).then(|| commands.get_webview("main")).flatten();
+                if let Some(main) = main {
+                    let _ = main.set_focus();
+                    let _ = main.eval("window.dispatchEvent(new CustomEvent('world:desktop-command',{detail:'palette'}))");
+                }
+                false
+            }
+            Some(_) => false,
+            None => true,
+        })
+        .on_page_load(move |view, payload| {
+            let loading = matches!(payload.event(), PageLoadEvent::Started);
+            if visible_profile(pane).as_deref() == Some(loaded.as_str()) {
+                announce(view.app_handle(), payload.url(), loading, &loaded, pane);
+            }
+            if !loading {
+                resync_soon(view.app_handle(), &loaded);
+            }
+        })
+        .on_new_window(move |url, _| {
+            if visible_profile(pane).as_deref() == Some(new_window_profile.as_str()) && matches!(url.scheme(), "http" | "https") {
+                let _ = open::that(url.as_str());
+            }
+            NewWindowResponse::Deny
+        });
+    if separate_profiles() {
+        builder = builder.data_store_identifier(store_id(&profile));
+    }
+    let inset = title_inset(&app, viewport);
+    if let Err(error) = window
+        .add_child(builder, LogicalPosition::new(x, y + inset), LogicalSize::new(width.max(1.0), height.max(1.0)))
+    {
+        fail_activation(pane, &profile, true);
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn browser_place(app: AppHandle, x: f64, y: f64, width: f64, height: f64, viewport: f64, reveal: Option<bool>, pane: Option<u8>) -> Result<(), String> {
+    let pane = pane_of(pane)?;
+    match current(&app, pane) {
+        Some(view) => {
+            place(&view, x, y, width, height, viewport)?;
+            if reveal.unwrap_or(true) && visible_profile(pane).is_none() {
+                view.show().map_err(|e| e.to_string())?;
+                with_pane(pane, BrowserState::reveal);
+            }
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
+fn chosen_panes(pane: Option<u8>) -> Result<Vec<u8>, String> {
+    match pane {
+        Some(pane) => Ok(vec![pane_of(Some(pane))?]),
+        None => Ok((0..PANES).collect()),
+    }
+}
+
+#[tauri::command]
+pub fn browser_hide(app: AppHandle, pane: Option<u8>) -> Result<(), String> {
+    let mut hid = false;
+    for pane in chosen_panes(pane)? {
+        with_pane(pane, |state| state.visible = false);
+        if let Some(view) = current(&app, pane) {
+            view.hide().map_err(|e| e.to_string())?;
+            hid = true;
+        }
+    }
+    if hid {
+        if let Some(main) = app.get_webview("main") {
+            let _ = main.set_focus();
+        }
+    }
+    Ok(())
+}
+
+fn ready_view(app: &AppHandle, pane: Option<u8>, profile: Option<String>) -> Result<Webview, String> {
+    let pane = pane_of(pane)?;
+    if profile.is_some_and(|profile| open_profile(pane).as_deref() != Some(profile.as_str())) {
+        return Err("The browser is switching profiles.".into());
+    }
+    current(app, pane).ok_or_else(|| "The browser is not open.".into())
+}
+
+#[tauri::command]
+pub fn browser_go(app: AppHandle, url: String, profile: Option<String>, pane: Option<u8>) -> Result<(), String> {
+    let target = browsable(&url)?;
+    ready_view(&app, pane, profile)?.navigate(target).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn browser_step(app: AppHandle, step: String, profile: Option<String>, pane: Option<u8>) -> Result<(), String> {
+    let script = match step.as_str() {
+        "back" => "history.back()",
+        "forward" => "history.forward()",
+        "reload" => "location.reload()",
+        _ => return Err("Unknown browser step.".into()),
+    };
+    ready_view(&app, pane, profile)?.eval(script).map_err(|e| e.to_string())
+}
+
+const PAGE_TEXT: usize = 12_000;
+const PAGE_READ_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const PAGE_SCRIPT: &str = "(() => { const cap = (v, n) => String(v || '').replace(/\\s+\\n/g, '\\n').slice(0, n); let picked = ''; try { picked = String(window.getSelection ? window.getSelection() : ''); } catch (e) {} return JSON.stringify({ title: cap(document.title, 300), selection: cap(picked, 4000), text: cap(document.body ? document.body.innerText : '', 12000) }); })()";
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct PageRead {
+    url: String,
+    title: String,
+    selection: String,
+    text: String,
+}
+
+pub fn page_read(url: &str, raw: &str) -> PageRead {
+    let decoded: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+    let inner = match decoded {
+        serde_json::Value::String(text) => serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
+        other => other,
+    };
+    let field = |key: &str, max: usize| inner.get(key).and_then(serde_json::Value::as_str).unwrap_or("").trim().chars().take(max).collect::<String>();
+    PageRead { url: url.to_string(), title: field("title", 300), selection: field("selection", 4000), text: field("text", PAGE_TEXT) }
+}
+
+#[tauri::command]
+pub async fn browser_page(app: AppHandle, profile: Option<String>, pane: Option<u8>) -> Result<PageRead, String> {
+    let view = ready_view(&app, pane, profile)?;
+    let url = view.url().map_err(|e| e.to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("Open a web page first.".into());
+    }
+    let (sender, receiver) = tokio::sync::oneshot::channel::<String>();
+    let sender = std::sync::Mutex::new(Some(sender));
+    view.eval_with_callback(PAGE_SCRIPT, move |result| {
+        if let Some(sender) = sender.lock().ok().and_then(|mut slot| slot.take()) {
+            let _ = sender.send(result);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    let raw = tokio::time::timeout(PAGE_READ_WAIT, receiver).await.map_err(|_| "The page did not answer in time.".to_string())?.map_err(|_| "The page did not answer.".to_string())?;
+    Ok(page_read(url.as_str(), &raw))
+}
+
+#[tauri::command]
+pub fn browser_close(app: AppHandle, pane: Option<u8>) -> Result<(), String> {
+    for pane in chosen_panes(pane)? {
+        let profiles = with_pane(pane, |state| {
+            state.active = None;
+            state.visible = false;
+            std::mem::take(&mut state.recent)
+        })
+        .unwrap_or_default();
+        for profile in profiles {
+            if let Some(view) = app.get_webview(&view_label(pane, &profile)) {
+                view.close().map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_profile_has_its_own_stable_store() {
+        assert_eq!(store_id("Personal"), store_id("Personal"));
+        assert_ne!(store_id("Personal"), store_id("Work"));
+        assert_eq!(store_id("Personal"), [237, 26, 159, 15, 81, 112, 123, 248, 30, 180, 0, 21, 239, 97, 215, 33], "changing the store id would lose every profile's logins");
+    }
+
+    #[test]
+    fn each_profile_has_its_own_stable_view() {
+        assert_eq!(profile_label("Personal"), profile_label("Personal"));
+        assert_ne!(profile_label("Personal"), profile_label("Work"));
+        assert_ne!(profile_label("Personal"), LABEL);
+        assert_ne!(profile_label("Personal"), EXPORT_LABEL);
+    }
+
+    #[test]
+    fn a_page_read_takes_double_encoded_results_and_caps_them() {
+        let inner = serde_json::json!({ "title": " Docs ", "selection": "picked", "text": "x".repeat(PAGE_TEXT + 50) }).to_string();
+        let read = page_read("https://a.b/", &serde_json::to_string(&inner).unwrap());
+        assert_eq!(read.title, "Docs");
+        assert_eq!(read.selection, "picked");
+        assert_eq!(read.text.chars().count(), PAGE_TEXT);
+        assert_eq!(page_read("https://a.b/", &inner).title, "Docs");
+        assert_eq!(page_read("https://a.b/", "not json"), PageRead { url: "https://a.b/".into(), title: String::new(), selection: String::new(), text: String::new() });
+    }
+
+    #[test]
+    fn each_pane_has_its_own_views_and_the_first_keeps_the_old_names() {
+        assert_eq!(view_label(0, "Personal"), profile_label("Personal"));
+        let labels: std::collections::BTreeSet<String> = (0..PANES).map(|pane| view_label(pane, "Personal")).collect();
+        assert_eq!(labels.len(), usize::from(PANES));
+        assert_ne!(view_label(1, "Personal"), view_label(1, "Work"));
+        assert_eq!(pane_of(None), Ok(0));
+        assert_eq!(pane_of(Some(3)), Ok(3));
+        assert!(pane_of(Some(PANES)).is_err());
+    }
+
+    #[test]
+    fn warm_profiles_are_recent_and_bounded() {
+        let mut state = BrowserState::default();
+        assert_eq!(state.activate("Personal"), (None, None));
+        assert_eq!(state.activate("Work"), (Some("Personal".into()), None));
+        assert_eq!(state.activate("Personal"), (Some("Work".into()), None));
+        assert_eq!(state.activate("Client"), (Some("Personal".into()), Some("Work".into())));
+        assert_eq!(state.recent, ["Personal", "Client"]);
+        assert_eq!(state.active.as_deref(), Some("Client"));
+        assert!(state.visible);
+    }
+
+    #[test]
+    fn a_warm_view_error_keeps_the_view_available_to_hide() {
+        let mut state = BrowserState::default();
+        state.activate("Personal");
+        state.fail("Personal", false);
+        assert_eq!(state.active.as_deref(), Some("Personal"));
+        assert_eq!(state.recent, ["Personal"]);
+        assert!(!state.visible);
+    }
+
+    #[test]
+    fn legacy_place_reveals_the_active_view() {
+        let mut state = BrowserState::default();
+        state.activate("Personal");
+        state.visible = false;
+        state.reveal();
+        assert_eq!(state.active.as_deref(), Some("Personal"));
+        assert!(state.visible);
+    }
+
+    #[test]
+    fn only_real_web_pages_open() {
+        assert_eq!(browsable("example.com").unwrap().as_str(), "https://example.com/");
+        assert_eq!(browsable(" http://localhost:3000/x ").unwrap().as_str(), "http://localhost:3000/x");
+        assert!(browsable("file:///etc/passwd").is_err());
+        assert!(browsable("javascript:alert(1)").is_err());
+        assert!(browsable("tauri://localhost").is_err());
+    }
+
+    #[test]
+    fn only_the_palette_command_is_honoured() {
+        assert_eq!(command_of(&Url::parse("loka-command://palette").unwrap()), Some("palette"));
+        assert_eq!(command_of(&Url::parse("loka-command://quit").unwrap()), Some(""));
+        assert_eq!(command_of(&Url::parse("https://palette.example").unwrap()), None);
+    }
+
+    #[test]
+    fn profile_names_are_short_and_plain() {
+        assert_eq!(clean_profile("  Work  ").unwrap(), "Work");
+        assert!(clean_profile("").is_err());
+        assert!(clean_profile(&"x".repeat(41)).is_err());
+        assert!(clean_profile("a\nb").is_err());
+    }
+}

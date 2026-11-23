@@ -1011,12 +1011,26 @@ pub fn asking_block(agent: &str, decisions: Option<&str>) -> String {
     block
 }
 
-pub fn task(task: &AgentTask, working_dir: &str, feedback: Option<&str>) -> String {
-    task_from(TASK, task, working_dir, feedback)
+pub fn task(task: &AgentTask, working_dir: &str) -> String {
+    task_from(TASK, task, working_dir)
+}
+
+pub fn review_fix(task: &AgentTask, working_dir: &str, findings: &str, round: i32) -> String {
+    let description = task.description.as_deref().unwrap_or("");
+    let repo_line = repo_line(task.repo.as_deref());
+    let delivery = task
+        .repo
+        .as_ref()
+        .map(|_| "Do not push branches or open pull requests; the runtime handles that after a done report.")
+        .unwrap_or("");
+    format!(
+        "[review round {round}] Continue the existing task session. Inspect the work already in the quest folder before changing it. Preserve correct work and unrelated edits. Fix every high and medium finding below; low ones are optional. Follow the repository's CLAUDE.md or AGENTS.md.\n\nTask: {}\n{description}\n\nQuest folder: {working_dir}\n{repo_line}\n\nReviewer findings:\n{findings}\n\nWork through the findings without checking in between steps. Permissions, credentials, destructive or irreversible steps and spending past a budget still require your person. If one finding is blocked, finish independent fixes and report the exact blocker and remaining work. {delivery} Use the TMPDIR and CARGO_TARGET_DIR already set for this quest, and if you commit, use only the signing key already configured in the session. Rerun the focused checks affected by your fixes and any repository-required gates. Reuse current passing evidence when your fixes could not affect it.\n\nEnd your final message with a report block:\n<!-- report\n{{\"status\": \"done\" | \"blocked\", \"summary\": \"What you fixed in 2-4 sentences\", \"decisions\": [\"Decision and the reason for it\"], \"followups\": [\"Anything left undone\"], \"pr_title\": \"Conventional-commit style PR title\", \"pr_body\": \"PR description: 2 to 3 plain sentences about the change only, in your own voice, never naming a person in the third person\", \"pr_url\": \"Only if you already pushed and opened the PR yourself: its GitHub URL\", \"commit_message\": \"Conventional-commit style message\", \"checks\": [{{\"check\": \"What must be true\", \"how\": \"The exact command or steps\", \"result\": \"pass\" | \"fail\" | \"not run, and why\"}}], \"findings\": \"Optional markdown write-up for research or analysis quests\", \"repo_notes\": [\"Optional short, durable fact about this repository\"]}}\nreport -->",
+        task.title,
+    )
 }
 
 pub fn quick_task(task: &AgentTask, working_dir: &str) -> String {
-    task_from(QUICK_TASK, task, working_dir, None)
+    task_from(QUICK_TASK, task, working_dir)
 }
 
 const NO_REPO_LINE: &str = "No repository is set on this quest, so this quest folder is an empty folder, not a git checkout: nothing in it is committed, pushed or opened as a pull request for you. If the work changes a GitHub repository, clone it into this folder (`git clone https://github.com/owner/name`), work on a new branch there, push it with `git push --no-track origin HEAD`, open the pull request with `gh pr create` and put its link in the report's \"pr_url\", and list \"set the repo on the quest\" in followups. If the work is not code, carry on in this folder.";
@@ -1028,16 +1042,12 @@ fn repo_line(repo: Option<&str>) -> String {
     }
 }
 
-fn task_from(template: &str, task: &AgentTask, working_dir: &str, feedback: Option<&str>) -> String {
+fn task_from(template: &str, task: &AgentTask, working_dir: &str) -> String {
     let repo_line = repo_line(task.repo.as_deref());
-    let feedback = feedback
-        .map(|f| format!("\nThe independent reviewer asked for changes. Address every finding:\n{f}\n"))
-        .unwrap_or_default();
     template.replace("{title}", &task.title)
         .replace("{description}", task.description.as_deref().unwrap_or(""))
         .replace("{working_dir}", working_dir)
         .replace("{repo_line}", &repo_line)
-        .replace("{feedback}", &feedback)
 }
 
 pub fn review(task: &AgentTask, base_branch: &str) -> String {
@@ -1458,10 +1468,46 @@ pub const SYNTHESIZED_SUMMARY_MAX: usize = 1_500;
 
 pub const SYNTHESIZED_ERROR: &str = "It ended without the report block even after two reminders. Its work is saved as a pull request when it changed anything, and its last message is saved as the report.";
 
+pub const OUTPUTS_MAX: usize = 8;
+const OUTPUT_MAX_CHARS: usize = 400;
+
+pub fn report_outputs(report: &Value) -> Vec<String> {
+    let items = match report.get("outputs") {
+        Some(Value::Array(items)) => items.clone(),
+        Some(Value::String(one)) => vec![Value::String(one.clone())],
+        _ => return Vec::new(),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let text = match &item {
+            Value::String(text) => text.clone(),
+            Value::Object(o) => ["ref", "path", "url", "report", "value"]
+                .iter()
+                .find_map(|k| o.get(*k).and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_default(),
+            _ => continue,
+        };
+        let text = text.trim().trim_matches('`').trim().to_string();
+        let shown = text.starts_with("report:")
+            || text.starts_with("quest:")
+            || text.starts_with("https://")
+            || text.starts_with("http://")
+            || text.starts_with('/')
+            || text.starts_with("~/");
+        if shown && text.chars().count() <= OUTPUT_MAX_CHARS && !text.contains('\n') && !out.contains(&text) {
+            out.push(text);
+        }
+        if out.len() == OUTPUTS_MAX {
+            break;
+        }
+    }
+    out
+}
+
 pub fn executor_checks(output: Option<&str>) -> String {
     let checks = output.and_then(parse_report).map(|r| r.checks).unwrap_or_default();
     if checks.is_empty() {
-        return "\nThe author listed no checks. Work out yourself what would prove the task is done, and run those checks.".to_string();
+        return "\nThe author listed no checks. Choose focused verification for the changed and risky paths, plus any repository-required gates.".to_string();
     }
     let lines: Vec<String> = checks
         .iter()
@@ -1482,7 +1528,7 @@ pub fn executor_checks(output: Option<&str>) -> String {
         })
         .collect();
     format!(
-        "\nThe author agreed these checks prove the task is done and says they pass. Do not take their word for it: rerun every check you can, and say in the summary which ones you ran and what happened. A check that fails, could not be run for a reason the author controls, or misses part of the task is a finding.\n{}",
+        "\nThe author reported the checks below. Treat their exact results as evidence to assess, then independently run the focused checks most likely to expose a substantive problem. Prioritize missing, failed or stale coverage and paths at risk from the change. Rerun broad checks when the change or repository instructions require them. Say in the summary what you ran and what happened. A relevant check that fails, could not be run for a reason the author controls, or leaves a substantive part of the task unverified is a finding.\n{}",
         lines.join("\n")
     )
 }
@@ -1894,6 +1940,22 @@ pub fn contract_open(kind: &str, session: &loka_shared::world::AgentSession, out
     }
 }
 
+impl Verdict {
+    pub fn wants_fix(&self) -> bool {
+        self.verdict == "changes" && self.findings.iter().any(blocking_finding)
+    }
+}
+
+fn blocking_finding(finding: &Value) -> bool {
+    !matches!(finding.get("severity").and_then(Value::as_str).map(str::trim), Some(s) if s.eq_ignore_ascii_case("low"))
+}
+
+pub fn requests_changes(verdict: Option<&Value>) -> bool {
+    let Some(verdict) = verdict else { return false };
+    verdict.get("verdict").and_then(Value::as_str) == Some("changes")
+        && verdict.get("findings").and_then(Value::as_array).is_some_and(|findings| findings.iter().any(blocking_finding))
+}
+
 pub fn needs_verdict(output: &str) -> bool {
     readable_verdict(output).is_none() && parse_verdict(output).is_none_or(|verdict| verdict.verdict != "pick")
 }
@@ -2115,6 +2177,8 @@ fn onboarding_finished(p: &Value) -> String {
     let flag = |k: &str| p.get(k).and_then(Value::as_bool) == Some(true);
     let picked = if flag("skipped") {
         format!("They skipped the questions, so you kept your defaults ({} {}).", s("cli"), s("model"))
+    } else if !s("goal").is_empty() && !flag("renamed") && !flag("persona_changed") {
+        format!("You run {} {} by default.", s("cli"), s("model"))
     } else {
         let mut parts = vec![format!("you now run {} {}", s("cli"), s("model"))];
         if flag("renamed") {
@@ -2133,7 +2197,7 @@ fn onboarding_finished(p: &Value) -> String {
     let goal = s("goal");
     if !goal.is_empty() {
         return format!(
-            "[event] onboarding.finished: {} just finished first-time setup.\nsource: onboarding\nThe app asked which CLI, model, name and persona to use. {picked}{device}\nThen they described what they want:\n> {}\nThey expect a proposed setup they can approve. Follow features onboarding in this reply. If material facts are missing, apply their Before big work setting first; otherwise install the playbooks and create the setup quest with milestones and the right plan_first choice. Reply with one friendly line, the numbered plan and quest card. Do not repeat answered setup questions.",
+            "[event] onboarding.finished: {} just signed up.\nsource: onboarding\nThis is their first impression of Loka. {picked}{device}\nThe app asked what they want done first, and they answered:\n> {}\nIf they asked for something concrete, do it now: start a quest for it in this reply (answer directly only when it needs no tools at all), and reply with one friendly line saying what you started. Ask the quest to finish with a result they can open: a report, a file path, a link or a pull request. Only when they described their work or their day instead of asking for something, follow features onboarding: install the playbooks and create the setup quest, then reply with one friendly line, the numbered plan and the quest card. Never ask setup questions, and do not mention your CLI, model or persona unless they ask.",
             sender(p),
             goal.replace('\n', "\n> "),
         );
@@ -2254,6 +2318,20 @@ fn answered_quote(p: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn task_and_review_prompts_keep_verification_focused() {
+        assert!(!TASK.contains("{feedback}") && !QUICK_TASK.contains("{feedback}"));
+        assert!(TASK.contains("smallest useful set of focused checks"));
+        assert!(REVIEW.contains("failed checks and evidence that may be stale"));
+        let output = r#"<!-- report
+{"status":"done","checks":[{"check":"typecheck","how":"cargo check","result":"pass"},{"check":"user path","how":"open app","result":"not run, no display"}]}
+report -->"#;
+        let checks = executor_checks(Some(output));
+        assert!(checks.contains("[author says: pass]") && checks.contains("[author says: not run, no display]"));
+        assert!(checks.contains("missing, failed or stale coverage"));
+        assert!(!checks.contains("rerun every check"));
+    }
 
     #[test]
     fn instructions_reach_every_new_session_and_a_resumed_one_only_when_they_change() {
@@ -2852,6 +2930,14 @@ mod tests {
     }
 
     #[test]
+    fn report_outputs_keep_only_things_a_person_can_open() {
+        let report = serde_json::json!({ "outputs": ["report:abc12345", " `/Users/ana/collatz/REPORT.md` ", "~/notes", "https://example.com/x", "see the chart", {"path": "/tmp/out.csv"}, "report:abc12345", 7] });
+        assert_eq!(report_outputs(&report), vec!["report:abc12345", "/Users/ana/collatz/REPORT.md", "~/notes", "https://example.com/x", "/tmp/out.csv"]);
+        assert!(report_outputs(&serde_json::json!({ "summary": "no outputs" })).is_empty());
+        assert_eq!(report_outputs(&serde_json::json!({ "outputs": "report:one" })), vec!["report:one"]);
+    }
+
+    #[test]
     fn renders_onboarding_finished() {
         let done = render_item(&inbox(1, "onboarding.finished", serde_json::json!({ "author": "Ada", "from_owner": true, "cli": "omp", "model": "fal/kimi-k3", "name": "Wren", "renamed": true, "has_device": true })), &[]);
         assert!(done.starts_with("[event] onboarding.finished: Ada [your owner, verified] just went"));
@@ -2860,6 +2946,7 @@ mod tests {
         assert!(skipped.contains("Ada [not your owner]") && skipped.contains("kept your defaults (claude sonnet)") && skipped.contains("no execution device"));
         let goal = render_item(&inbox(3, "onboarding.finished", serde_json::json!({ "author": "Ada", "from_owner": true, "cli": "claude", "model": "opus", "has_device": true, "goal": "Contribute to astral-sh/uv\nmostly the resolver" })), &[]);
         assert!(goal.contains("source: onboarding") && goal.contains("> Contribute to astral-sh/uv\n> mostly the resolver") && goal.contains("features onboarding") && !goal.contains("one concrete first step"));
+        assert!(goal.contains("do it now: start a quest") && goal.contains("Never ask setup questions"));
     }
 
     #[test]
@@ -3233,6 +3320,19 @@ mod tests {
         assert_eq!(with_next(Value::Null, &[]), Value::Null);
         assert_eq!(with_next(serde_json::json!({ "thread_user_id": "u" }), &["Go".to_string()]), serde_json::json!({ "thread_user_id": "u", "next": ["Go"] }));
         assert!(clean_next(&["x".repeat(61)]).is_empty());
+    }
+
+    #[test]
+    fn only_high_or_medium_findings_start_a_fix_round() {
+        let verdict = |findings: Value| Verdict { verdict: "changes".into(), findings: findings.as_array().cloned().unwrap_or_default() };
+        assert!(!verdict(json!([{"severity": "low", "issue": "naming"}])).wants_fix());
+        assert!(verdict(json!([{"severity": "low"}, {"severity": "Medium"}])).wants_fix());
+        assert!(verdict(json!([{"issue": "no severity given"}])).wants_fix());
+        assert!(!verdict(json!([])).wants_fix());
+        assert!(!Verdict { verdict: "approve".into(), findings: vec![json!({"severity": "high"})] }.wants_fix());
+        assert!(!requests_changes(Some(&json!({"verdict": "changes", "findings": [{"severity": "low"}]}))));
+        assert!(requests_changes(Some(&json!({"verdict": "changes", "findings": [{"severity": "high"}]}))));
+        assert!(!requests_changes(None));
     }
 
     #[test]

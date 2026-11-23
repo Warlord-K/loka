@@ -61,6 +61,33 @@ export function rgbOf(color: string): [number, number, number] {
   return parse(color);
 }
 
+const GRASS_TONES = [rgbOf("#72bb60"), rgbOf("#6ab45a"), rgbOf("#63ad55")];
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+export function paintGrass(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+  const sinX = new Float64Array(w);
+  const cosY = new Float64Array(h);
+  const sinXY = new Float64Array(w + h - 1);
+  for (let x = 0; x < w; x++) sinX[x] = Math.sin(x * 0.041);
+  for (let y = 0; y < h; y++) cosY[y] = Math.cos(y * 0.047);
+  for (let xy = 0; xy < sinXY.length; xy++) sinXY[xy] = Math.sin(xy * 0.019);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const n = sinX[x] + cosY[y] + sinXY[x + y] + Math.sin(x * 0.013 - y * 0.017) * 0.9;
+      const v = n + ((BAYER[(y & 3) * 4 + (x & 3)] - 7.5) / 16) * 0.7;
+      const tone = GRASS_TONES[v > 1.1 ? 0 : v < -1.1 ? 2 : 1];
+      const i = (y * w + x) * 4;
+      d[i] = tone[0];
+      d[i + 1] = tone[1];
+      d[i + 2] = tone[2];
+      d[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
 export function rng(seed: number): () => number {
   let a = seed >>> 0;
   return () => {

@@ -374,7 +374,11 @@ pub struct QuestChoice {
     pub crew_size: Option<i64>,
     #[serde(default)]
     pub crew_variants: Option<Vec<Value>>,
+    #[serde(default)]
+    pub executor: Option<Value>,
 }
+
+pub const EXECUTOR_ALONE: &str = "executor runs the quest once on that CLI and model; for several tries use attempts with attempt_variants instead";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ValidChoice {
@@ -462,11 +466,16 @@ impl QuestChoice {
             Some(Value::Array(items)) => Some(items.clone()),
             Some(_) => return Err(crate::quest_questions::CREW_VARIANTS_ERROR.into()),
         };
-        Ok(Self { plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants })
+        let executor = args.get("executor").filter(|v| !v.is_null()).cloned();
+        Ok(Self { plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants, executor })
     }
 
     pub fn validate(&self) -> std::result::Result<ValidChoice, String> {
-        let variants = match &self.attempt_variants {
+        if self.executor.is_some() && (self.attempt_variants.is_some() || self.attempts.is_some_and(|n| n > 1)) {
+            return Err(EXECUTOR_ALONE.into());
+        }
+        let executor = self.executor.clone().map(|e| vec![e]);
+        let variants = match executor.as_ref().or(self.attempt_variants.as_ref()) {
             None => None,
             Some(items) => {
                 let mut out = Vec::new();
@@ -486,7 +495,7 @@ impl QuestChoice {
             }
         };
         let count = variants.as_ref().map(Vec::len).unwrap_or(0) as i64;
-        let attempts = match (self.attempts, count) {
+        let attempts = match (self.attempts.or(self.executor.as_ref().map(|_| 1)), count) {
             (Some(n), _) if !(1..=MAX_ATTEMPTS as i64).contains(&n) => {
                 return Err(format!("attempts must be 1 to {MAX_ATTEMPTS}"))
             }
@@ -614,6 +623,19 @@ pub fn inbox_task_ids(items: &[crate::world::InboxItem]) -> Vec<Uuid> {
         .filter(|item| item.payload.get("subscribed").and_then(Value::as_bool) != Some(true))
         .filter_map(|item| item.payload.get("task_id").and_then(Value::as_str)?.parse().ok())
         .collect()
+}
+
+pub fn referenced_task_ids(items: &[crate::world::InboxItem]) -> Vec<Uuid> {
+    let mut ids = Vec::new();
+    for id in items
+        .iter()
+        .filter_map(|item| item.payload.get("task_id").and_then(Value::as_str)?.parse().ok())
+    {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4468,6 +4490,19 @@ mod tests {
     }
 
     #[test]
+    fn referenced_tasks_keep_first_seen_order_and_skip_bad_ids() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let items = [
+            inbox("message", json!({ "task_id": a })),
+            inbox("message", json!({ "task_id": "invalid" })),
+            inbox("message", json!({ "task_id": b })),
+            inbox("message", json!({ "task_id": a })),
+            inbox("message", json!({})),
+        ];
+        assert_eq!(referenced_task_ids(&items), vec![a, b]);
+    }
+
+    #[test]
     fn waiting_plans_note_names_each_plan_and_the_tool() {
         assert_eq!(waiting_plans_note(&[]), "");
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
@@ -4505,6 +4540,11 @@ mod tests {
         assert_eq!(ok.variants.as_ref().unwrap()[1], ReviewerChoice { cli: None, model: "opus".into() });
         let inferred = QuestChoice { attempt_variants: Some(vec![json!("opus")]), ..Default::default() }.validate().unwrap();
         assert_eq!(inferred.attempts, Some(2));
+        let executor = QuestChoice::from_args(&json!({ "executor": {"cli": "codex", "model": "gpt-5.5"} })).unwrap().validate().unwrap();
+        assert_eq!(executor.attempts, Some(1));
+        assert_eq!(executor.variants.unwrap(), vec![ReviewerChoice { cli: Some("codex".into()), model: "gpt-5.5".into() }]);
+        assert_eq!(QuestChoice::from_args(&json!({ "executor": {"model": "opus"}, "attempts": 2 })).unwrap().validate(), Err(EXECUTOR_ALONE.into()));
+        assert_eq!(QuestChoice::from_args(&json!({ "executor": {"model": "opus"}, "attempt_variants": ["a"] })).unwrap().validate(), Err(EXECUTOR_ALONE.into()));
         assert!(QuestChoice { attempts: Some(4), ..Default::default() }.validate().is_err());
         assert!(QuestChoice { attempts: Some(0), ..Default::default() }.validate().is_err());
         assert!(QuestChoice { attempts: Some(2), attempt_variants: Some(vec![json!("a"), json!("b"), json!("c")]), ..Default::default() }.validate().is_err());

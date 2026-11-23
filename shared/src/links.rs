@@ -198,12 +198,12 @@ impl WorldStore {
                      FROM agent_messages m
                      LEFT JOIN agent_profiles a ON a.id = m.author_agent_id
                      LEFT JOIN users u ON u.id = m.author_user_id
-                     LEFT JOIN agent_tasks source ON source.id::text = m.meta->>'task_id'
+                     LEFT JOIN agent_tasks source ON source.id = world_uuid(m.meta->>'task_id')
                      LEFT JOIN agent_tasks parent ON parent.id = source.parent_task_id
                      LEFT JOIN agent_profiles parent_lead ON parent_lead.id = parent.assigned_agent_id
                      LEFT JOIN agent_tasks room ON room.id = {canonical}
                      LEFT JOIN agent_messages q ON q.id::text = COALESCE(m.meta->>'answers_question', m.meta->>'answers')
-                     LEFT JOIN agent_tasks question_source ON question_source.id::text = q.meta->>'task_id'
+                     LEFT JOIN agent_tasks question_source ON question_source.id = world_uuid(q.meta->>'task_id')
                      LEFT JOIN agent_tasks question_parent ON question_parent.id = question_source.parent_task_id
                      LEFT JOIN agent_profiles question_parent_lead ON question_parent_lead.id = question_parent.assigned_agent_id
                      LEFT JOIN agent_tasks part ON part.id::text = {origin}
@@ -303,13 +303,13 @@ impl WorldStore {
         Ok(sqlx::query_scalar::<_, bool>(&format!(
             "SELECT EXISTS (
                SELECT 1 FROM agent_messages m
-               LEFT JOIN agent_tasks source ON source.id::text = m.meta->>'task_id'
+               LEFT JOIN agent_tasks source ON source.id = world_uuid(m.meta->>'task_id')
                LEFT JOIN agent_tasks parent ON parent.id = source.parent_task_id
                LEFT JOIN agent_profiles parent_lead ON parent_lead.id = parent.assigned_agent_id
                LEFT JOIN agent_tasks room ON room.id = {canonical}
                LEFT JOIN agent_profiles lead ON lead.id = room.assigned_agent_id
                LEFT JOIN agent_messages q ON q.id::text = COALESCE(m.meta->>'answers_question', m.meta->>'answers')
-               LEFT JOIN agent_tasks question_source ON question_source.id::text = q.meta->>'task_id'
+               LEFT JOIN agent_tasks question_source ON question_source.id = world_uuid(q.meta->>'task_id')
                LEFT JOIN agent_tasks question_parent ON question_parent.id = question_source.parent_task_id
                LEFT JOIN agent_profiles question_parent_lead ON question_parent_lead.id = question_parent.assigned_agent_id
                LEFT JOIN agent_tasks part ON part.id::text = {origin}
@@ -370,12 +370,12 @@ impl WorldStore {
                LEFT JOIN agent_profiles a ON a.id = m.author_agent_id
                LEFT JOIN users u ON u.id = m.author_user_id
                LEFT JOIN agent_profiles t ON t.id = m.agent_id
-               LEFT JOIN agent_tasks source ON source.id::text = m.meta->>'task_id'
+               LEFT JOIN agent_tasks source ON source.id = world_uuid(m.meta->>'task_id')
                LEFT JOIN agent_tasks parent ON parent.id = source.parent_task_id
                LEFT JOIN agent_profiles parent_lead ON parent_lead.id = parent.assigned_agent_id
                LEFT JOIN agent_tasks room ON room.id = {canonical}
                LEFT JOIN agent_messages q ON q.id::text = COALESCE(m.meta->>'answers_question', m.meta->>'answers')
-               LEFT JOIN agent_tasks question_source ON question_source.id::text = q.meta->>'task_id'
+               LEFT JOIN agent_tasks question_source ON question_source.id = world_uuid(q.meta->>'task_id')
                LEFT JOIN agent_tasks question_parent ON question_parent.id = question_source.parent_task_id
                LEFT JOIN agent_profiles question_parent_lead ON question_parent_lead.id = question_parent.assigned_agent_id
                LEFT JOIN agent_tasks part ON part.id::text = {origin}

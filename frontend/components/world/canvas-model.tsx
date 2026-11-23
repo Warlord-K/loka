@@ -13,9 +13,11 @@ export default function CanvasModel({ src, label }: { src: string; label: string
     let stopped = false;
     let cleanup = () => {};
     (async () => {
-      const THREE = await import("three");
-      const { GLTFLoader } = await import("three/examples/jsm/loaders/GLTFLoader.js");
-      const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
+      const [THREE, { GLTFLoader }, { OrbitControls }] = await Promise.all([
+        import("three"),
+        import("three/examples/jsm/loaders/GLTFLoader.js"),
+        import("three/examples/jsm/controls/OrbitControls.js"),
+      ]);
       if (stopped) return;
       const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -33,21 +35,63 @@ export default function CanvasModel({ src, label }: { src: string; label: string
       controls.enableDamping = !still;
       controls.autoRotate = !still;
       controls.autoRotateSpeed = 1.2;
-      let frame = 0;
+      let frame: number | null = null;
+      let loaded = false;
+      let onScreen = typeof IntersectionObserver === "undefined";
+      const active = () => loaded && onScreen && document.visibilityState === "visible";
+      const render = () => {
+        if (active()) renderer.render(scene, camera);
+      };
       const loop = () => {
+        frame = null;
+        if (still || !active()) return;
         controls.update();
         renderer.render(scene, camera);
         frame = requestAnimationFrame(loop);
       };
+      const start = () => {
+        if (still) {
+          render();
+        } else if (frame === null && active()) {
+          frame = requestAnimationFrame(loop);
+        }
+      };
+      const stop = () => {
+        if (frame === null) return;
+        cancelAnimationFrame(frame);
+        frame = null;
+      };
+      const onVisibility = () => {
+        if (document.visibilityState === "visible") start();
+        else stop();
+      };
+      const visibility =
+        typeof IntersectionObserver === "undefined"
+          ? null
+          : new IntersectionObserver((entries) => {
+              onScreen = entries.some((entry) => entry.isIntersecting);
+              if (onScreen) start();
+              else stop();
+            });
+      visibility?.observe(el);
+      document.addEventListener("visibilitychange", onVisibility);
+      const onControlsChange = () => {
+        if (still) render();
+      };
+      controls.addEventListener("change", onControlsChange);
       const resize = new ResizeObserver(() => {
         renderer.setSize(el.clientWidth, el.clientHeight);
         camera.aspect = el.clientWidth / Math.max(1, el.clientHeight);
         camera.updateProjectionMatrix();
+        render();
       });
       resize.observe(el);
       cleanup = () => {
-        cancelAnimationFrame(frame);
+        stop();
+        document.removeEventListener("visibilitychange", onVisibility);
+        visibility?.disconnect();
         resize.disconnect();
+        controls.removeEventListener("change", onControlsChange);
         controls.dispose();
         renderer.dispose();
         renderer.domElement.remove();
@@ -66,8 +110,10 @@ export default function CanvasModel({ src, label }: { src: string; label: string
           camera.far = size * 100;
           camera.updateProjectionMatrix();
           controls.target.set(0, 0, 0);
+          loaded = true;
+          controls.update();
           setState("ready");
-          loop();
+          start();
         },
         undefined,
         () => !stopped && setState("failed"),

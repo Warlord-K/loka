@@ -21,6 +21,8 @@ mod loka_tools;
 
 #[path = "world/music_tools.rs"]
 mod music_tools;
+#[path = "world/browser_tools.rs"]
+mod browser_tools;
 
 #[path = "world/reports_tools.rs"]
 mod reports_tools;

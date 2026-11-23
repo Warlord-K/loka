@@ -46,6 +46,16 @@ export interface ThreadItem {
 }
 
 const NO_CANDIDATES: MentionCandidate[] = [];
+const THREAD_EVENT_SETTLE_MS = 50;
+
+type ThreadRefreshScope = {
+  key: string;
+  timer: number | null;
+  itemsRunning: boolean;
+  itemsQueued: boolean;
+  workingRunning: boolean;
+  workingQueued: boolean;
+};
 
 export function RepliesButton({
   count,
@@ -167,36 +177,114 @@ export function ThreadPanel({
   refreshRef.current = refreshOn;
 
   const reads = useRef(guardedDetailLoader()).current;
-  const refresh = useCallback(() => {
+  const refreshScope = useRef<ThreadRefreshScope | null>(null);
+  const scopeKeyRef = useRef("");
+  scopeKeyRef.current = `${draftKey}\u0000${focus?.id ?? ""}\u0000${focus?.nonce ?? ""}`;
+  const refresh = useCallback((delay = 0) => {
     if (!visibleRef.current) return;
-    const currentDraft = draftKeyRef.current;
-    const currentFocus = focusNonceRef.current;
-    const intent = reads.begin(() => visibleRef.current && draftKeyRef.current === currentDraft && focusNonceRef.current === currentFocus);
-    void Promise.all([loadRef.current(intent), workingRef.current?.().catch(() => null) ?? Promise.resolve(null)])
-      .then(([next, open]) => {
+    let scope = refreshScope.current;
+    if (!scope || scope.key !== scopeKeyRef.current) {
+      if (scope?.timer != null) window.clearTimeout(scope.timer);
+      scope = {
+        key: scopeKeyRef.current,
+        timer: null,
+        itemsRunning: false,
+        itemsQueued: false,
+        workingRunning: false,
+        workingQueued: false,
+      };
+      refreshScope.current = scope;
+    }
+    const active = () => refreshScope.current === scope && visibleRef.current && scope.key === scopeKeyRef.current;
+    const loadItems = () => {
+      if (!active()) return;
+      if (scope.itemsRunning) {
+        scope.itemsQueued = true;
+        return;
+      }
+      scope.itemsRunning = true;
+      const currentDraft = draftKeyRef.current;
+      const currentFocus = focusNonceRef.current;
+      const intent = reads.begin(() => active() && draftKeyRef.current === currentDraft && focusNonceRef.current === currentFocus);
+      void loadRef.current(intent).then((next) => {
         if (!intent.current() || !next) return;
         setItems(next);
-        setRunOpen(open);
         setFailed(false);
-      })
-      .catch(() => { if (intent.current()) setFailed(true); });
+      }).catch(() => {
+        if (intent.current()) setFailed(true);
+      }).finally(() => {
+        if (!active()) return;
+        scope.itemsRunning = false;
+        if (!scope.itemsQueued) return;
+        scope.itemsQueued = false;
+        loadItems();
+      });
+    };
+    const loadWorking = () => {
+      if (!active()) return;
+      const current = workingRef.current;
+      if (!current) {
+        setRunOpen(null);
+        return;
+      }
+      if (scope.workingRunning) {
+        scope.workingQueued = true;
+        return;
+      }
+      scope.workingRunning = true;
+      void current().catch(() => null).then((open) => {
+        if (active()) setRunOpen(open);
+      }).finally(() => {
+        if (!active()) return;
+        scope.workingRunning = false;
+        if (!scope.workingQueued) return;
+        scope.workingQueued = false;
+        loadWorking();
+      });
+    };
+    const run = () => {
+      loadItems();
+      loadWorking();
+    };
+    if (delay > 0) {
+      if (scope.timer !== null) return;
+      scope.timer = window.setTimeout(() => {
+        if (!active()) return;
+        scope.timer = null;
+        run();
+      }, delay);
+      return;
+    }
+    if (scope.timer !== null) {
+      window.clearTimeout(scope.timer);
+      scope.timer = null;
+    }
+    run();
   }, [reads]);
 
   useEffect(() => {
     setItems(null);
-  }, [draftKey, focus?.nonce]);
+  }, [draftKey, focus?.id, focus?.nonce]);
   useEffect(() => {
     if (!visible) {
       reads.invalidate();
+      const scope = refreshScope.current;
+      if (scope?.timer != null) window.clearTimeout(scope.timer);
+      refreshScope.current = null;
       return;
     }
     refresh();
-    return () => reads.invalidate();
-  }, [draftKey, focus?.nonce, reads, refresh, visible]);
+    return () => {
+      reads.invalidate();
+      const scope = refreshScope.current;
+      if (scope?.timer != null) window.clearTimeout(scope.timer);
+      refreshScope.current = null;
+    };
+  }, [draftKey, focus?.id, focus?.nonce, reads, refresh, visible]);
 
   useEffect(() => {
     const onEvent = (e: Event) => {
-      if (refreshRef.current((e as CustomEvent<WorldEvent>).detail)) refresh();
+      if (refreshRef.current((e as CustomEvent<WorldEvent>).detail)) refresh(THREAD_EVENT_SETTLE_MS);
     };
     window.addEventListener("world-event", onEvent);
     return () => window.removeEventListener("world-event", onEvent);

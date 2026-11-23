@@ -4,6 +4,7 @@ use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const COMMAND: &str = "agent-browser";
@@ -373,6 +374,14 @@ impl Place {
 
     fn active_file(&self) -> PathBuf {
         self.file("active")
+    }
+
+    fn grant_file(&self) -> PathBuf {
+        self.file("grant")
+    }
+
+    fn granted_file(&self) -> PathBuf {
+        self.file("granted")
     }
 
     fn host_session(&self) -> String {
@@ -1223,7 +1232,66 @@ fn launch_host(place: &Place, binary: &Path, home: &Path) -> Result<Launched, Re
     Ok(launched)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct GrantedCookie {
+    name: String,
+    domain: String,
+    #[serde(default)]
+    path: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Granted {
+    hash: String,
+    cookies: Vec<GrantedCookie>,
+}
+
+fn grant_hash(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf29ce484222325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3));
+    format!("{hash:016x}-{}", text.len())
+}
+
+fn granted_cookies(text: &str) -> Vec<GrantedCookie> {
+    serde_json::from_str::<Vec<GrantedCookie>>(text).unwrap_or_default()
+}
+
+fn sync_grant(place: &Place, browser: &dyn Browser) {
+    let grant = std::fs::read_to_string(place.grant_file()).ok();
+    let applied: Option<Granted> = std::fs::read_to_string(place.granted_file()).ok().and_then(|text| serde_json::from_str(&text).ok());
+    let hash = grant.as_deref().map(grant_hash);
+    if hash.is_some() && hash.as_deref() == applied.as_ref().map(|a| a.hash.as_str()) {
+        return;
+    }
+    let keep = grant.as_deref().map(granted_cookies).unwrap_or_default();
+    for gone in applied.iter().flat_map(|a| a.cookies.iter()).filter(|c| !keep.contains(c)) {
+        let path = if gone.path.is_empty() { "/" } else { gone.path.as_str() };
+        browser.drive(Session::Host, &["cookies", "set", &gone.name, "", "--domain", &gone.domain, "--path", path, "--expires", "1"]);
+    }
+    match (grant, hash) {
+        (Some(_), Some(hash)) => {
+            let file = place.grant_file();
+            let Some(file) = file.to_str() else { return };
+            if browser.drive(Session::Host, &["cookies", "set", "--curl", file]).is_some() {
+                let record = Granted { hash, cookies: keep };
+                if let Ok(text) = serde_json::to_string(&record) {
+                    let _ = write_atomic(&place.granted_file(), &text);
+                }
+            }
+        }
+        _ => {
+            let _ = std::fs::remove_file(place.granted_file());
+        }
+    }
+}
+
 fn ensure_host(place: &Place, binary: &Path, home: &Path, fresh: &[Pin], reach: Reach) -> Result<Launch, Refusal> {
+    let launch = ensure_host_running(place, binary, home, fresh, reach)?;
+    let browser = RealBrowser { binary: binary.to_path_buf(), home: home.to_path_buf(), place: place.clone(), launch: Some(launch.clone()) };
+    sync_grant(place, &browser);
+    Ok(launch)
+}
+
+fn ensure_host_running(place: &Place, binary: &Path, home: &Path, fresh: &[Pin], reach: Reach) -> Result<Launch, Refusal> {
     let browser = |launched: &Launched| RealBrowser { binary: binary.to_path_buf(), home: home.to_path_buf(), place: place.clone(), launch: Some(launched.launch()) };
     match current_launch(place) {
         Some(running) if pinned_in(running.rules.as_deref(), fresh, reach) => Ok(running.launch()),
@@ -2907,6 +2975,50 @@ mod tests {
                 _ => None,
             }
         }
+    }
+
+    struct CookieBrowser {
+        calls: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Browser for CookieBrowser {
+        fn drive(&self, session: Session, args: &[&str]) -> Option<String> {
+            self.calls.borrow_mut().push(format!("{session:?} {}", args.join(" ")));
+            Some(String::new())
+        }
+
+        fn exec(&self, _run: Uuid, _args: &[String]) -> Result<Answer, Refusal> {
+            Err(Refusal::Usage("not used".into()))
+        }
+    }
+
+    #[test]
+    fn a_granted_profile_reaches_the_agent_chrome_once_and_leaves_when_revoked() {
+        let root = std::env::temp_dir().join(format!("loka-grant-{}", Uuid::new_v4()));
+        let place = Place::of(&root, Uuid::new_v4());
+        std::fs::create_dir_all(place.dir()).unwrap();
+        let browser = CookieBrowser { calls: Default::default() };
+        let two = r#"[{"name":"sid","value":"a","domain":".shop.example","path":"/"},{"name":"pref","value":"b","domain":"news.example","path":"/"}]"#;
+        std::fs::write(place.grant_file(), two).unwrap();
+        sync_grant(&place, &browser);
+        sync_grant(&place, &browser);
+        let imports = browser.calls.borrow().iter().filter(|c| c.contains("cookies set --curl")).count();
+        assert_eq!(imports, 1, "an unchanged grant is imported once");
+
+        std::fs::write(place.grant_file(), r#"[{"name":"sid","value":"c","domain":".shop.example","path":"/"}]"#).unwrap();
+        browser.calls.borrow_mut().clear();
+        sync_grant(&place, &browser);
+        let calls = browser.calls.borrow().clone();
+        assert!(calls.iter().any(|c| c == "Host cookies set pref  --domain news.example --path / --expires 1"), "a cookie no longer granted is expired: {calls:?}");
+        assert!(!calls.iter().any(|c| c.starts_with("Host cookies set sid ")), "a cookie still granted is not expired");
+        assert!(calls.iter().any(|c| c.contains("cookies set --curl")), "the changed grant is imported");
+
+        std::fs::remove_file(place.grant_file()).unwrap();
+        browser.calls.borrow_mut().clear();
+        sync_grant(&place, &browser);
+        assert_eq!(browser.calls.borrow().clone(), vec!["Host cookies set sid  --domain .shop.example --path / --expires 1".to_string()], "revoking expires what was imported");
+        assert!(!place.granted_file().exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     impl Browser for FakeBrowser {

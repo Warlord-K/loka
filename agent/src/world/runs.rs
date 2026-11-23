@@ -153,7 +153,7 @@ pub async fn start_task(
     let rules = work_rules(ctx, agent.id).await;
     let opened = super::quests::open_sessions(
         &ctx.store,
-        super::quests::QuestStart { agent, main, task: &task, brief, review, reviewer, rules: &rules, options: &options, world_tools: false },
+        super::quests::QuestStart { agent, main, task: &task, brief, review, reviewer, rules: &rules, options: &options, world_tools: true },
         &dirs,
         continuation,
     )
@@ -406,6 +406,10 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
     } else if quick {
         let mut servers = kit.map(|kit| kit.servers).unwrap_or_default();
         servers.extend(super::kit::world_server_for(agent.id, Some(session.id), None, delivery));
+        servers
+    } else if matches!(run.kind.as_str(), "task" | "followup") && session.task_id.is_some() && !aside {
+        let mut servers = kit.map(|kit| kit.servers).unwrap_or_default();
+        servers.extend(super::kit::world_server_for_task(agent.id, session.id, delivery));
         servers
     } else {
         kit.map(|kit| kit.servers).unwrap_or_default()
@@ -689,7 +693,7 @@ async fn start_best_of_attempts(
             reviewer: None,
             rules: &rules,
             options: &options,
-            world_tools: false,
+            world_tools: true,
         },
         &dirs,
         &current,
@@ -1476,7 +1480,7 @@ async fn settle_review(
     ctx.store.set_session_status(review.id, "completed", Some(&tail(output, 2000))).await?;
     let verdict = prompts::readable_verdict(output);
     let verdict_value = review_verdict_value(output);
-    let wants_changes = verdict.as_ref().is_some_and(|v| v.verdict == "changes" && !v.findings.is_empty());
+    let wants_changes = verdict.as_ref().is_some_and(prompts::Verdict::wants_fix);
     if wants_changes && task_session.review_rounds < ctx.max_review_rounds {
         let round = ctx.store.bump_review_round(task_session.id).await?;
         let task = ctx
@@ -1486,7 +1490,7 @@ async fn settle_review(
             .ok_or_else(|| anyhow!("task missing"))?;
         let findings = serde_json::to_string_pretty(&verdict_value).unwrap_or_default();
         let wd = task_session.working_dir.clone().unwrap_or_default();
-        let prompt = with_rules(prompts::task(&task, &wd, Some(&findings)), &work_rules(ctx, agent.id).await);
+        let prompt = with_rules(prompts::review_fix(&task, &wd, &findings, round), &work_rules(ctx, agent.id).await);
         let run = ctx.store
             .create_run(NewRun {
                 session_id: task_session.id,
@@ -1586,7 +1590,7 @@ async fn finalize(
                 .await?;
         }
     }
-    let changes_requested = verdict.as_ref().and_then(|v| v.get("verdict")).and_then(Value::as_str) == Some("changes");
+    let changes_requested = prompts::requests_changes(verdict.as_ref());
     let reconciled = super::quests::reconcile_quest(
         &ctx.store,
         &ctx.db,
@@ -1644,6 +1648,7 @@ async fn finalize(
         let title = ctx.db.get_task(task_id).await.ok().flatten().map(|t| t.title).unwrap_or_else(|| "A quest".into());
         let summary = report.get("summary").and_then(Value::as_str).unwrap_or("").to_string();
         let main = ctx.store.main_session(agent.id).await?;
+        let outputs = super::quests::quest_outputs(&ctx.store, task_id, &report).await;
         ctx.store
             .insert_message(loka_shared::world::NewMessage {
                 agent_id: agent.id,
@@ -1668,6 +1673,7 @@ async fn finalize(
                     "cause": diagnosis.as_ref().map(|d| d.cause.as_str()),
                     "reason": diagnosis.as_ref().map(|d| d.reason.as_str()),
                     "synthesized": parsed.synthesized,
+                    "outputs": outputs,
                 }),
             })
             .await?;

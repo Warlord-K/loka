@@ -266,6 +266,29 @@ const AUTHOR: &str = "COALESCE(au.name, u.name, split_part(u.email, '@', 1), 'sy
 
 impl WorldStore {
     pub async fn search(&self, user: Uuid, role: Role, org: Uuid, query: &str, limit: i64) -> Result<SearchResults> {
+        self.search_inner(user, role, org, query, limit, false).await
+    }
+
+    pub async fn search_without_agents(
+        &self,
+        user: Uuid,
+        role: Role,
+        org: Uuid,
+        query: &str,
+        limit: i64,
+    ) -> Result<SearchResults> {
+        self.search_inner(user, role, org, query, limit, true).await
+    }
+
+    async fn search_inner(
+        &self,
+        user: Uuid,
+        role: Role,
+        org: Uuid,
+        query: &str,
+        limit: i64,
+        skip_agents: bool,
+    ) -> Result<SearchResults> {
         let query = query.trim();
         if query.chars().count() < 2 {
             return Ok(SearchResults::default());
@@ -281,6 +304,9 @@ impl WorldStore {
         let pool = self.pool();
 
         let agents = async {
+            if skip_agents {
+                return Ok(Vec::new());
+            }
             sqlx::query_as::<_, AgentHit>(
                 "SELECT a.id, a.name, a.slug, a.avatar_emoji, a.expertise, a.tags
              FROM agent_profiles a
@@ -1014,6 +1040,13 @@ mod tests {
 
         let mine = store.search(alice, Role::Write, crate::orgs::DEFAULT_ORG, &word, 20).await?;
         assert_eq!(mine.agents.len(), 2);
+        let mine_without_agents = store
+            .search_without_agents(alice, Role::Write, crate::orgs::DEFAULT_ORG, &word, 20)
+            .await?;
+        assert!(mine_without_agents.agents.is_empty());
+        let mut expected_without_agents = serde_json::to_value(&mine)?;
+        expected_without_agents["agents"] = json!([]);
+        assert_eq!(serde_json::to_value(&mine_without_agents)?, expected_without_agents);
         assert_eq!(mine.messages.iter().filter(|m| m.kind == "agent").count(), 2);
         assert_eq!(mine.messages.iter().filter(|m| m.kind == "channel").count(), 2);
         assert!(mine.messages.iter().any(|m| m.reference.starts_with("ch")));

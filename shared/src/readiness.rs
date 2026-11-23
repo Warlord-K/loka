@@ -599,6 +599,7 @@ pub enum SigningNotice {
     Sent,
     AlreadySent,
     NoMainAgent,
+    NoRepoWork,
     NothingToSay,
 }
 
@@ -623,6 +624,16 @@ impl WorldStore {
         else {
             return Ok(SigningNotice::NoMainAgent);
         };
+        let repo_work: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM agent_tasks t JOIN agent_profiles a ON a.id = t.assigned_agent_id
+                            WHERE a.owner_user_id = $1 AND t.repo IS NOT NULL)",
+        )
+        .bind(runner.owner_user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !repo_work {
+            return Ok(SigningNotice::NoRepoWork);
+        }
         let Some(message_id) = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO agent_messages (agent_id, author_kind, body, meta)
              SELECT $1, 'agent', $3, jsonb_build_object('signing_notice', $2::text)
@@ -908,6 +919,12 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         sqlx::query("UPDATE users SET main_agent_id = $2 WHERE id = $1").bind(owner).bind(main).execute(&pool).await?;
+        assert_eq!(store.tell_signing_problem(&mac).await?, SigningNotice::NoRepoWork, "signing waits until there is repository work");
+        sqlx::query("INSERT INTO agent_tasks (title, description, status, assigned_agent_id, user_id, repo) VALUES ('Fix login', '', 'in_progress', $1, $2, 'acme/castle')")
+            .bind(main)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
         assert_eq!(store.tell_signing_problem(&mac).await?, SigningNotice::Sent);
         assert_eq!(store.tell_signing_problem(&mac).await?, SigningNotice::AlreadySent, "once per Mac");
         let body: String = sqlx::query_scalar("SELECT body FROM agent_messages WHERE agent_id = $1 AND meta->>'signing_notice' LIKE '%:unset'")

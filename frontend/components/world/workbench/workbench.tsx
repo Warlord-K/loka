@@ -344,6 +344,7 @@ export function Workbench({
   closeRequest: RefObject<(() => boolean) | null>;
 }) {
   const [session, setSession] = useState<SessionBrief | null>(null);
+  const [sessionFor, setSessionFor] = useState<OpenWorkshopDetail | null>(null);
   const [choices, setChoices] = useState<SessionBrief[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [info, setInfo] = useState<WbOpen | null>(null);
@@ -369,6 +370,10 @@ export function Workbench({
   const diffRetriedFor = useRef<OpenWorkshopDetail | DirectDiffRequest | null>(null);
   const pendingDiffSession = useRef<string | null>(null);
   const pendingDiffToken = useRef<OpenWorkshopDetail | DirectDiffRequest | null>(null);
+  const currentRequest = useRef(request);
+  currentRequest.current = request;
+  const currentSession = useRef(session);
+  currentSession.current = session;
 
   const say = useCallback((text: string) => setToast(text), []);
   useEffect(() => {
@@ -386,7 +391,9 @@ export function Workbench({
 
   useEffect(() => setDirectDiff(null), [request]);
 
-  const reloadSession = useCallback(async () => {
+  const requestedSessionId = typeof request === "string" ? request : request.sessionId ?? null;
+
+  const reloadSession = useCallback(async (onChoices?: (sessions: SessionBrief[]) => void) => {
     const wantId = typeof request === "string" ? request : request.sessionId ?? null;
     const wantTask = typeof request === "object" ? request.taskId ?? null : null;
     const wantAgent = typeof request === "object" ? request.agentId ?? null : null;
@@ -396,27 +403,55 @@ export function Workbench({
     const tasks = list.filter((s) => s.role === "task");
     const live = tasks.filter((s) => s.running);
     if (live.length > 1) {
-      setChoices(live);
+      onChoices?.(live);
       return undefined;
     }
     return live[0] ?? tasks[0] ?? null;
   }, [request]);
 
+  const refreshSelectedSession = useCallback(
+    async (expectedId: string, keepSelection: boolean) => {
+      const expectedRequest = request;
+      const found = await reloadSession();
+      if (!found || currentRequest.current !== expectedRequest || currentSession.current?.id !== expectedId || (keepSelection && found.id !== expectedId)) return;
+      setSession(found);
+    },
+    [reloadSession, request],
+  );
+
   useEffect(() => {
     let gone = false;
-    reloadSession()
+    if (!requestedSessionId && sessionFor !== null && sessionFor !== request) {
+      setSession(null);
+      setSessionFor(null);
+      setInfo(null);
+      setInfoFor(null);
+    }
+    setProblem(null);
+    setChoices(null);
+    reloadSession((next) => {
+      if (!gone) setChoices(next);
+    })
       .then((found) => {
         if (gone) return;
-        if (found) setSession(found);
-        else if (found === null) setProblem((p) => p ?? "That quest has no session yet.");
+        if (found) {
+          setSession(found);
+          setSessionFor(request);
+        } else if (found === null) {
+          setProblem((p) => p ?? "That quest has no session yet.");
+        }
       })
-      .catch(() => !gone && setProblem("Could not load the session."));
+      .catch(() => {
+        if (gone) return;
+        setProblem("Could not load the session.");
+      });
     return () => {
       gone = true;
     };
-  }, [reloadSession]);
+  }, [reloadSession, requestedSessionId]);
 
-  const key = session ? sessionKeyFor(session) : null;
+  const sessionIsTarget = requestedSessionId ? session?.id === requestedSessionId : sessionFor === request;
+  const key = session && sessionIsTarget ? sessionKeyFor(session) : null;
 
   useEffect(() => {
     changeLoads.current += 1;
@@ -434,7 +469,7 @@ export function Workbench({
 
   useEffect(() => {
     if (!session || !key) {
-      if (session && !key) setProblem("This session has no folder.");
+      if (session && sessionIsTarget && !key) setProblem("This session has no folder.");
       return;
     }
     let gone = false;
@@ -443,7 +478,7 @@ export function Workbench({
     setInfoFor(null);
     wb.open(key, session.base_branch ?? null)
       .then((opened) => {
-        if (gone) return;
+        if (gone || !opened) return;
         setInfo(opened);
         setInfoFor(session.id);
         if (restored.current !== session.id) {
@@ -466,7 +501,7 @@ export function Workbench({
     } catch {}
   }, [layout, session]);
 
-  const wkey = infoFor === session?.id ? info?.key ?? null : null;
+  const wkey = sessionIsTarget && infoFor === session?.id ? info?.key ?? null : null;
   const loadChanges = useCallback(async () => {
     if (!wkey) return;
     const load = ++changeLoads.current;
@@ -503,16 +538,22 @@ export function Workbench({
   }, [loadChanges, changeRetry, directDiff]);
 
   useEffect(() => {
-    if (!wkey) return;
+    const sessionId = session?.id;
+    if (!wkey || !sessionId) return;
+    let active = true;
     let timer: number | null = null;
     void wb
       .watch(wkey, (paths) => {
+        if (!active) return;
         setRefresh((prev) => ({ nonce: prev.nonce + 1, paths }));
         if (timer !== null) window.clearTimeout(timer);
-        timer = window.setTimeout(() => void loadChanges(), 250);
+        timer = window.setTimeout(() => {
+          if (active) void loadChanges();
+        }, 250);
       })
       .catch(() => {});
     return () => {
+      active = false;
       if (timer !== null) window.clearTimeout(timer);
       void wb.unwatch(wkey).catch(() => {});
     };
@@ -523,13 +564,13 @@ export function Workbench({
       const detail = (event as CustomEvent<{ type: string; agent_id?: string | null }>).detail;
       if (!session || detail.agent_id !== session.agent_id) return;
       if (/^(run|session|review|task)\./.test(detail.type)) {
-        void reloadSession().then((found) => found && found.id === session.id && setSession(found));
+        void refreshSelectedSession(session.id, true);
         void loadChanges();
       }
     };
     window.addEventListener("world-event", onEvent);
     return () => window.removeEventListener("world-event", onEvent);
-  }, [session, reloadSession, loadChanges]);
+  }, [session, refreshSelectedSession, loadChanges]);
 
   const patch = useCallback((next: Partial<Layout> | ((l: Layout) => Partial<Layout>)) => {
     setLayout((l) => ({ ...l, ...(typeof next === "function" ? next(l) : next) }));
@@ -640,7 +681,7 @@ export function Workbench({
   }, [changes, changesLoadedFor, changesLoadedForToken, openChange, request, requestedDiff, requestedDiffToken, session?.id]);
 
   useEffect(() => {
-    if (!session || !info) return;
+    if (!session || !info || !wkey) return;
     setOpenWorkshop({
       sessionId: session.id,
       agentId: session.agent_id,
@@ -649,17 +690,20 @@ export function Workbench({
       openDiff: () => setDirectDiff({ sessionId: session.id, nonce: ++directDiffNonce.current }),
     });
     return () => setOpenWorkshop(null);
-  }, [session, info, agent?.runner_id]);
+  }, [session, info, wkey, agent?.runner_id]);
 
   useEffect(() => {
-    if (!info || typeof request !== "object" || !request.file) return;
+    if (!info || !wkey || typeof request !== "object" || !request.file) return;
     const wanted = typeof request === "object" ? request.sessionId : null;
     if (wanted && session && wanted !== session.id) return;
     const file = request.file;
     const line = request.line ?? null;
     openFile(file);
-    if (line) window.setTimeout(() => editor.current?.reveal(file, line, 1), 120);
-  }, [request, info, session, openFile]);
+    const reveal = line ? window.setTimeout(() => editor.current?.reveal(file, line, 1), 120) : null;
+    return () => {
+      if (reveal !== null) window.clearTimeout(reveal);
+    };
+  }, [request, info, wkey, session, openFile]);
 
   const step = useCallback(
     (direction: 1 | -1) => {
@@ -786,6 +830,7 @@ export function Workbench({
           onPick={(s) => {
             setChoices(null);
             setSession(s);
+            setSessionFor(request);
           }}
           onClose={onClose}
         />
@@ -828,7 +873,9 @@ export function Workbench({
           <>
             <div style={compact ? undefined : { width: layout.left }} className={cn(compact ? "absolute inset-y-0 left-0 z-30 w-[min(20rem,85vw)] shadow-[4px_0_0_#0b070d]" : "min-w-[10rem] shrink-0")}>
               <FileTree
+                key={session.id}
                 sessionKey={wkey}
+                rootEntries={info.root_entries}
                 changes={changes}
                 active={layout.active}
                 refresh={refresh}
@@ -857,12 +904,14 @@ export function Workbench({
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="min-h-0 flex-1">
             <EditorPane
+              key={session.id}
               ref={editor}
               sessionKey={wkey}
               base={info.base}
               tabs={layout.tabs}
               active={layout.active}
               changes={changes}
+              changesReady={changesLoadedFor === session.id}
               refresh={refresh}
               split={layout.split}
               onSplitChange={(split) => patch({ split })}
@@ -1009,7 +1058,7 @@ export function Workbench({
                     key={session.id}
                     session={session}
                     agents={agents}
-                    onSessionRefresh={() => void reloadSession().then((found) => found && setSession(found))}
+                    onSessionRefresh={() => void refreshSelectedSession(session.id, false)}
                     onOpenAgent={onOpenAgent}
                     workshop={false}
                   />

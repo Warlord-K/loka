@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, type ReactNode } from "react";
-import { ChatsCircle, Quotes } from "@phosphor-icons/react";
+import { BookOpenText, ChatsCircle, Quotes } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { messageTime } from "@/lib/world";
 import { CopyButton, DeleteButton, EditButton, MessageStamp, RewindButton } from "./chat-kit";
@@ -82,11 +82,12 @@ export interface MessageActions {
   onEdit?: () => void;
   onRewind?: () => void;
   onDelete?: () => void;
+  onSaveReport?: () => void;
 }
 
 export function MessageToolbar({ actions, className }: { actions: MessageActions; className?: string }) {
-  const { copy, link, onQuote, onReply, onEdit, onRewind, onDelete } = actions;
-  if (!copy?.trim() && !link && !onQuote && !onReply && !onEdit && !onRewind && !onDelete) return null;
+  const { copy, link, onQuote, onReply, onEdit, onRewind, onDelete, onSaveReport } = actions;
+  if (!copy?.trim() && !link && !onQuote && !onReply && !onEdit && !onRewind && !onDelete && !onSaveReport) return null;
   return (
     <div
       className={cn(
@@ -99,6 +100,11 @@ export function MessageToolbar({ actions, className }: { actions: MessageActions
       {onQuote && <QuoteButton onClick={onQuote} />}
       {copy !== undefined && <CopyButton text={copy} />}
       {link && <LinkButton reference={link} />}
+      {onSaveReport && (
+        <button type="button" onClick={onSaveReport} aria-label="Save as report" title="Save as report" className="rounded-md p-0.5 text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong">
+          <BookOpenText size={12} weight="bold" />
+        </button>
+      )}
       {onEdit && <EditButton onClick={onEdit} />}
       {onRewind && <RewindButton onClick={onRewind} />}
       {onDelete && <DeleteButton onClick={onDelete} />}

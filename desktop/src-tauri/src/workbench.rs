@@ -1,19 +1,19 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::WalkBuilder;
 use notify::{RecursiveMode, Watcher};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tauri::ipc::Channel;
 use tauri::{Manager, WebviewWindow};
 
@@ -21,8 +21,13 @@ use crate::native::{require_trusted, workspaces_root};
 
 const READ_CAP: u64 = 5 * 1024 * 1024;
 const SCROLLBACK: usize = 256 * 1024;
+const TERM_OUTPUT_CHUNK: usize = 32 * 1024;
+const TERM_PENDING_MAX: usize = 256 * 1024;
+const TERM_OUTPUT_COALESCE: Duration = Duration::from_millis(3);
+const TERM_EXIT_DRAIN: Duration = Duration::from_millis(50);
 const FIND_CAP: usize = 500;
 const FILES_CAP: usize = 50_000;
+const OPEN_ROOT_ENTRIES_CAP: usize = 2_000;
 pub const TERMS_PER_KEY: usize = 8;
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -62,18 +67,18 @@ impl Workbench {
     pub fn attach_term(&self, key: &str, root: &Path, cols: u16, rows: u16, id: Option<String>, sink: Sink<TermEvent>) -> Result<TermInfo, String> {
         let mut terms = self.terms.lock().map_err(err)?;
         if let Some(term) = id.as_ref().and_then(|id| terms.get_mut(id)).filter(|term| term.key == key) {
-            let mut buffers = term.shared.lock().map_err(err)?;
+            let mut buffers = term.shared.state.lock().map_err(err)?;
             buffers.pending.clear();
             buffers.carry.clear();
             let replay = ring_text(&buffers.ring);
-            if !replay.is_empty() {
-                sink.send(TermEvent::Data { data: replay });
-            }
-            if let Some(code) = buffers.exit {
+            send_terminal_data(&sink, replay);
+            let finished = buffers.exit_sent;
+            if let Some(code) = buffers.exit.filter(|_| buffers.exit_sent) {
                 sink.send(TermEvent::Exit { code });
             }
-            buffers.channel = Some(sink);
+            buffers.channel = (!finished).then_some(sink);
             drop(buffers);
+            term.shared.ready.notify_all();
             let _ = term.master.resize(PtySize { rows: rows.max(2), cols: cols.max(10), pixel_width: 0, pixel_height: 0 });
             let id = id.unwrap_or_default();
             let term = &terms[&id];
@@ -120,9 +125,10 @@ impl Workbench {
         let mut terms = self.terms.lock().map_err(err)?;
         if let Some(mut term) = terms.remove(id) {
             let _ = term.killer.kill();
-            if let Ok(mut buffers) = term.shared.lock() {
+            if let Ok(mut buffers) = term.shared.state.lock() {
                 buffers.channel = None;
             }
+            term.shared.ready.notify_all();
         }
         Ok(())
     }
@@ -137,6 +143,8 @@ pub struct OpenInfo {
     branch: Option<String>,
     base: Option<String>,
     head: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root_entries: Option<Vec<Entry>>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -352,6 +360,9 @@ fn detect_base(root: &Path, base: Option<&str>) -> Option<String> {
 pub fn open_info(workspaces: &Path, key: &str, base: Option<&str>) -> Result<OpenInfo, String> {
     let (key, root) = resolve_session(workspaces, key)?;
     let git_repo = is_git(&root);
+    let root_entries = list_dir_entries(&root, "", Some(OPEN_ROOT_ENTRIES_CAP))
+        .ok()
+        .and_then(|(entries, complete)| complete.then_some(entries));
     Ok(OpenInfo {
         name: root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         root: root.to_string_lossy().to_string(),
@@ -359,11 +370,16 @@ pub fn open_info(workspaces: &Path, key: &str, base: Option<&str>) -> Result<Ope
         branch: git_repo.then(|| git_line(&root, &["rev-parse", "--abbrev-ref", "HEAD"])).flatten(),
         head: git_repo.then(|| git_line(&root, &["rev-parse", "--short", "HEAD"])).flatten(),
         base: git_repo.then(|| detect_base(&root, base)).flatten(),
+        root_entries,
         key,
     })
 }
 
 pub fn list_dir(root: &Path, dir: &str) -> Result<Vec<Entry>, String> {
+    list_dir_entries(root, dir, None).map(|(entries, _)| entries)
+}
+
+fn list_dir_entries(root: &Path, dir: &str, cap: Option<usize>) -> Result<(Vec<Entry>, bool), String> {
     let target = resolve_in(root, dir, false)?;
     if !target.is_dir() {
         return Err("Not a folder.".into());
@@ -387,16 +403,25 @@ pub fn list_dir(root: &Path, dir: &str) -> Result<Vec<Entry>, String> {
             continue;
         }
         let is_symlink = item.path_is_symlink();
-        let is_dir = fs::metadata(item.path()).is_ok_and(|meta| meta.is_dir());
+        let is_dir = if is_symlink {
+            fs::metadata(item.path()).is_ok_and(|meta| meta.is_dir())
+        } else {
+            item.file_type()
+                .map(|kind| kind.is_dir())
+                .unwrap_or_else(|| fs::metadata(item.path()).is_ok_and(|meta| meta.is_dir()))
+        };
         entries.push(Entry {
             path: relative(root, item.path()),
             name,
             is_dir,
             is_symlink,
         });
+        if cap.is_some_and(|cap| entries.len() > cap) {
+            return Ok((entries, false));
+        }
     }
-    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    Ok(entries)
+    entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
+    Ok((entries, true))
 }
 
 pub fn all_files(root: &Path) -> Vec<String> {
@@ -420,7 +445,14 @@ pub fn all_files(root: &Path) -> Vec<String> {
 }
 
 fn sha_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let hash = digest(&SHA256, bytes);
+    let mut hex = String::with_capacity(hash.as_ref().len() * 2);
+    for &byte in hash.as_ref() {
+        hex.push(HEX[(byte >> 4) as usize] as char);
+        hex.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    hex
 }
 
 fn looks_binary(bytes: &[u8]) -> bool {
@@ -437,11 +469,15 @@ pub fn read_file(root: &Path, path: &str) -> Result<FileText, String> {
         return Ok(FileText { text: None, sha: String::new(), size: meta.len(), binary: false, too_large: true });
     }
     let bytes = fs::read(&target).map_err(err)?;
-    let binary = looks_binary(&bytes);
+    let size = bytes.len() as u64;
+    let sha = sha_hex(&bytes);
+    let has_nul = bytes.iter().take(8000).any(|byte| *byte == 0);
+    let text = if has_nul { None } else { String::from_utf8(bytes).ok() };
+    let binary = text.is_none();
     Ok(FileText {
-        sha: sha_hex(&bytes),
-        size: bytes.len() as u64,
-        text: (!binary).then(|| String::from_utf8_lossy(&bytes).to_string()),
+        sha,
+        size,
+        text,
         binary,
         too_large: false,
     })
@@ -723,12 +759,21 @@ fn start_watch(root: PathBuf, channel: Sink<WatchBatch>) -> Result<notify::Recom
 }
 
 struct TermBuffers {
-    ring: Vec<u8>,
-    pending: Vec<u8>,
+    ring: VecDeque<u8>,
+    pending: VecDeque<u8>,
     carry: Vec<u8>,
     channel: Option<Sink<TermEvent>>,
     exit: Option<Option<u32>>,
+    exit_at: Option<Instant>,
     exit_sent: bool,
+    reader_done: bool,
+    last_read: Instant,
+}
+
+struct TermShared {
+    state: Mutex<TermBuffers>,
+    ready: Condvar,
+    reader_chunk: AtomicBool,
 }
 
 struct Term {
@@ -737,7 +782,7 @@ struct Term {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
-    shared: Arc<Mutex<TermBuffers>>,
+    shared: Arc<TermShared>,
     alive: Arc<AtomicBool>,
 }
 
@@ -747,28 +792,57 @@ fn decode(carry: &mut Vec<u8>, mut bytes: Vec<u8>) -> String {
         joined.append(&mut bytes);
         bytes = joined;
     }
-    match std::str::from_utf8(&bytes) {
-        Ok(text) => text.to_string(),
-        Err(error) if error.error_len().is_none() => {
-            let valid = error.valid_up_to();
-            *carry = bytes[valid..].to_vec();
-            String::from_utf8_lossy(&bytes[..valid]).to_string()
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => {
+            let incomplete = error.utf8_error().error_len().is_none();
+            let valid = error.utf8_error().valid_up_to();
+            let bytes = error.into_bytes();
+            if incomplete {
+                *carry = bytes[valid..].to_vec();
+                String::from_utf8_lossy(&bytes[..valid]).into_owned()
+            } else {
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
         }
-        Err(_) => String::from_utf8_lossy(&bytes).to_string(),
     }
 }
 
-fn push_ring(ring: &mut Vec<u8>, bytes: &[u8]) {
-    ring.extend_from_slice(bytes);
+fn push_ring(ring: &mut VecDeque<u8>, bytes: &[u8]) {
+    ring.extend(bytes.iter().copied());
     if ring.len() > SCROLLBACK {
         let cut = ring.len() - SCROLLBACK;
         ring.drain(..cut);
     }
 }
 
-fn ring_text(ring: &[u8]) -> String {
-    let start = ring.iter().position(|b| b & 0b1100_0000 != 0b1000_0000).unwrap_or(ring.len());
-    String::from_utf8_lossy(&ring[start..]).to_string()
+fn ring_text(ring: &VecDeque<u8>) -> String {
+    let bytes = ring.iter().copied().collect::<Vec<_>>();
+    let start = bytes.iter().position(|b| b & 0b1100_0000 != 0b1000_0000).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[start..]).to_string()
+}
+
+fn terminal_chunks(text: &str) -> impl Iterator<Item = &str> {
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        if start == text.len() {
+            return None;
+        }
+        let mut end = (start + TERM_OUTPUT_CHUNK).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let chunk = &text[start..end];
+        start = end;
+        Some(chunk)
+    })
+}
+
+fn send_terminal_data(channel: &Sink<TermEvent>, text: String) -> bool {
+    if text.len() <= TERM_OUTPUT_CHUNK {
+        return channel.send(TermEvent::Data { data: text });
+    }
+    terminal_chunks(&text).all(|chunk| channel.send(TermEvent::Data { data: chunk.to_string() }))
 }
 
 pub(crate) fn login_shell() -> String {
@@ -825,14 +899,21 @@ fn spawn_term(key: &str, root: &Path, cols: u16, rows: u16, index: usize, channe
     let killer = child.clone_killer();
     let mut reader = pair.master.try_clone_reader().map_err(err)?;
     let writer = pair.master.take_writer().map_err(err)?;
-    let shared = Arc::new(Mutex::new(TermBuffers {
-        ring: Vec::new(),
-        pending: Vec::new(),
-        carry: Vec::new(),
-        channel: Some(channel),
-        exit: None,
-        exit_sent: false,
-    }));
+    let shared = Arc::new(TermShared {
+        state: Mutex::new(TermBuffers {
+            ring: VecDeque::new(),
+            pending: VecDeque::new(),
+            carry: Vec::new(),
+            channel: Some(channel),
+            exit: None,
+            exit_at: None,
+            exit_sent: false,
+            reader_done: false,
+            last_read: Instant::now(),
+        }),
+        ready: Condvar::new(),
+        reader_chunk: AtomicBool::new(false),
+    });
     let alive = Arc::new(AtomicBool::new(true));
     {
         let shared = shared.clone();
@@ -840,12 +921,28 @@ fn spawn_term(key: &str, root: &Path, cols: u16, rows: u16, index: usize, channe
             let mut buffer = [0u8; 32 * 1024];
             loop {
                 match reader.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if let Ok(mut state) = shared.lock() {
-                            push_ring(&mut state.ring, &buffer[..n]);
-                            state.pending.extend_from_slice(&buffer[..n]);
+                    Ok(0) | Err(_) => {
+                        if let Ok(mut state) = shared.state.lock() {
+                            state.reader_done = true;
+                            shared.ready.notify_all();
                         }
+                        break;
+                    }
+                    Ok(n) => {
+                        shared.reader_chunk.store(true, Ordering::SeqCst);
+                        shared.ready.notify_all();
+                        let Ok(mut state) = shared.state.lock() else { return };
+                        while state.channel.is_some() && state.pending.len() + n > TERM_PENDING_MAX {
+                            let Ok(next) = shared.ready.wait(state) else { return };
+                            state = next;
+                        }
+                        push_ring(&mut state.ring, &buffer[..n]);
+                        if state.channel.is_some() {
+                            state.pending.extend(buffer[..n].iter().copied());
+                        }
+                        state.last_read = Instant::now();
+                        shared.reader_chunk.store(false, Ordering::SeqCst);
+                        shared.ready.notify_all();
                     }
                 }
             }
@@ -855,38 +952,75 @@ fn spawn_term(key: &str, root: &Path, cols: u16, rows: u16, index: usize, channe
         let shared = shared.clone();
         std::thread::spawn(move || {
             let code = child.wait().ok().map(|status| status.exit_code());
-            std::thread::sleep(Duration::from_millis(50));
-            if let Ok(mut state) = shared.lock() {
+            if let Ok(mut state) = shared.state.lock() {
                 state.exit = Some(code);
+                state.exit_at = Some(Instant::now());
+                shared.ready.notify_all();
             }
         });
     }
     {
         let shared = shared.clone();
         let alive = alive.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(8));
-            let Ok(mut state) = shared.lock() else { return };
-            if !state.pending.is_empty() {
-                let bytes = std::mem::take(&mut state.pending);
-                let text = {
-                    let carry = &mut state.carry;
-                    decode(carry, bytes)
-                };
-                if let Some(channel) = state.channel.as_ref() {
-                    if !text.is_empty() && !channel.send(TermEvent::Data { data: text }) {
+        std::thread::spawn(move || {
+            let mut last_sent: Option<Instant> = None;
+            loop {
+                let Ok(mut state) = shared.state.lock() else { return };
+                while state.pending.is_empty() && state.exit.is_none() {
+                    let Ok(next) = shared.ready.wait(state) else { return };
+                    state = next;
+                }
+                if state.channel.is_none() {
+                    state.pending.clear();
+                    state.carry.clear();
+                    if state.exit.is_none() {
+                        continue;
+                    }
+                }
+                if !state.pending.is_empty() {
+                    let since = last_sent.map(|at| at.elapsed()).unwrap_or(TERM_OUTPUT_COALESCE);
+                    if state.pending.len() < TERM_OUTPUT_CHUNK && state.exit.is_none() && since < TERM_OUTPUT_COALESCE {
+                        let Ok((next, _)) = shared.ready.wait_timeout(state, TERM_OUTPUT_COALESCE - since) else { return };
+                        drop(next);
+                        continue;
+                    }
+                    let end = state.pending.len().min(TERM_OUTPUT_CHUNK);
+                    let bytes = state.pending.drain(..end).collect();
+                    let text = decode(&mut state.carry, bytes);
+                    let had_text = !text.is_empty();
+                    let published = state.channel.as_ref().is_some_and(|channel| had_text && send_terminal_data(channel, text));
+                    if had_text && state.channel.is_some() && !published {
                         state.channel = None;
                     }
-                }
-                continue;
-            }
-            if let Some(code) = state.exit {
-                if !state.exit_sent {
-                    if let Some(channel) = state.channel.as_ref() {
-                        channel.send(TermEvent::Exit { code });
+                    if published {
+                        last_sent = Some(Instant::now());
                     }
-                    state.exit_sent = true;
+                    shared.ready.notify_all();
+                    continue;
                 }
+                if !state.reader_done {
+                    if shared.reader_chunk.load(Ordering::SeqCst) {
+                        let Ok(next) = shared.ready.wait(state) else { return };
+                        drop(next);
+                        continue;
+                    }
+                    let since = state.last_read.max(state.exit_at.unwrap_or(state.last_read)).elapsed();
+                    if since < TERM_EXIT_DRAIN {
+                        let Ok((next, _)) = shared.ready.wait_timeout(state, TERM_EXIT_DRAIN - since) else { return };
+                        drop(next);
+                        continue;
+                    }
+                }
+                let code = state.exit;
+                state.exit_sent = true;
+                if let (Some(code), Some(channel)) = (code, state.channel.as_ref()) {
+                    channel.send(TermEvent::Exit { code });
+                }
+                state.channel = None;
+                state.pending.clear();
+                state.carry.clear();
+                shared.ready.notify_all();
+                drop(state);
                 alive.store(false, Ordering::SeqCst);
                 return;
             }
@@ -1144,6 +1278,38 @@ mod tests {
     }
 
     #[test]
+    fn opening_includes_the_root_listing() {
+        let (_t, ws, repo) = setup();
+        let expected = list_dir(&repo, "").unwrap();
+        let opened = open_info(&ws, "tasks/t1/app", None).unwrap();
+        assert_eq!(opened.root_entries, Some(expected));
+        let (partial, complete) = list_dir_entries(&repo, "", Some(1)).unwrap();
+        assert!(!complete);
+        assert_eq!(partial.len(), 2);
+    }
+
+    #[test]
+    fn reads_utf8_and_binary_without_changing_the_digest() {
+        let (_t, _ws, repo) = setup();
+        fs::write(repo.join("utf8.txt"), "héllo\n").unwrap();
+        let utf8 = read_file(&repo, "utf8.txt").unwrap();
+        assert_eq!(utf8.text.as_deref(), Some("héllo\n"));
+        assert!(!utf8.binary);
+        assert_eq!(
+            sha_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+
+        fs::write(repo.join("nul.bin"), b"valid\0utf8").unwrap();
+        let nul = read_file(&repo, "nul.bin").unwrap();
+        assert!(nul.binary && nul.text.is_none());
+
+        fs::write(repo.join("invalid.bin"), [0xff, 0xfe]).unwrap();
+        let invalid = read_file(&repo, "invalid.bin").unwrap();
+        assert!(invalid.binary && invalid.text.is_none());
+    }
+
+    #[test]
     fn writes_detect_conflicts() {
         let (_t, _ws, repo) = setup();
         let opened = read_file(&repo, "a.txt").unwrap();
@@ -1203,8 +1369,14 @@ mod tests {
         fs::write(repo.join("trace.log"), "x").unwrap();
         fs::write(repo.join("src").join("note.log"), "x").unwrap();
         fs::write(repo.join(".env.example"), "x").unwrap();
-        let names = list_dir(&repo, "").unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
-        assert_eq!(names, vec!["src", ".env.example", ".gitignore", "a.txt", "gone.txt", "move.txt"]);
+        std::os::unix::fs::symlink(repo.join("src"), repo.join("Link")).unwrap();
+        let entries = list_dir(&repo, "").unwrap();
+        assert_eq!(
+            entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(),
+            vec!["Link", "src", ".env.example", ".gitignore", "a.txt", "gone.txt", "move.txt"]
+        );
+        let link = entries.iter().find(|entry| entry.name == "Link").unwrap();
+        assert!(link.is_dir && link.is_symlink);
         let nested = list_dir(&repo, "src").unwrap();
         assert_eq!(nested.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["src/lib.rs"]);
         let files = all_files(&repo);
@@ -1262,8 +1434,53 @@ mod tests {
         assert!(wait_for(&seen, &repo.file_name().unwrap().to_string_lossy()));
         assert!(wait_for(&seen, "\"exit\""));
         assert!(seen.lock().unwrap().iter().any(|json| json.contains("\"code\":3")));
-        let replay = ring_text(&term.shared.lock().unwrap().ring);
+        let replay = ring_text(&term.shared.state.lock().unwrap().ring);
         assert!(replay.contains("wb-ok"));
+        let _ = term.killer.kill();
+    }
+
+    #[test]
+    fn terminal_streams_large_output_in_order_before_exit() {
+        let (_t, _ws, repo) = setup();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let received = events.clone();
+        let channel = Sink::new(move |event| {
+            std::thread::sleep(Duration::from_millis(1));
+            received.lock().unwrap().push((Instant::now(), event));
+            true
+        });
+        let mut term = spawn_term("tasks/t1/app", &repo, 80, 24, 0, channel).unwrap();
+        let started = Instant::now();
+        term.writer
+            .write_all("awk 'BEGIN { for (i=0; i<60000; i++) print \"flood-é-line\"; print \"tail-Ω\" }'; exit 4\n".as_bytes())
+            .unwrap();
+        term.writer.flush().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline && !events.lock().unwrap().iter().any(|(_, event)| matches!(event, TermEvent::Exit { .. })) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let events = events.lock().unwrap();
+        assert!(matches!(events.last(), Some((_, TermEvent::Exit { code: Some(4) }))), "{events:?}");
+        let chunks = events
+            .iter()
+            .filter_map(|(_, event)| match event {
+                TermEvent::Data { data } => Some(data.as_str()),
+                TermEvent::Exit { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(chunks.len() > 1);
+        assert!(chunks.len() < 128, "{} output events", chunks.len());
+        assert!(chunks.iter().all(|chunk| chunk.len() <= TERM_OUTPUT_CHUNK));
+        let output = chunks.concat();
+        assert_eq!(output.matches("flood-é-line\r\n").count(), 60000);
+        assert!(output.contains("tail-Ω\r\n"));
+        eprintln!(
+            "terminal flood: {} data events, {} max bytes, {:.2} ms first event, {:.2} ms through exit",
+            chunks.len(),
+            chunks.iter().map(|chunk| chunk.len()).max().unwrap_or(0),
+            events.first().map(|(at, _)| at.duration_since(started).as_secs_f64() * 1000.0).unwrap_or(0.0),
+            events.last().map(|(at, _)| at.duration_since(started).as_secs_f64() * 1000.0).unwrap_or(0.0),
+        );
         let _ = term.killer.kill();
     }
 
@@ -1289,9 +1506,13 @@ mod tests {
         let first = decode(&mut carry, bytes[..2].to_vec());
         let second = decode(&mut carry, bytes[2..].to_vec());
         assert_eq!(format!("{first}{second}"), "héllo");
-        let mut ring = Vec::new();
+        let mut ring = VecDeque::new();
         push_ring(&mut ring, &vec![b'a'; SCROLLBACK + 10]);
         assert_eq!(ring.len(), SCROLLBACK);
-        assert_eq!(ring_text(&[0x80, b'o', b'k']), "ok");
+        assert_eq!(ring_text(&VecDeque::from([0x80, b'o', b'k'])), "ok");
+        let text = format!("{}Ω", "a".repeat(TERM_OUTPUT_CHUNK - 1));
+        let chunks = terminal_chunks(&text).collect::<Vec<_>>();
+        assert_eq!(chunks.concat(), text);
+        assert!(chunks.iter().all(|chunk| chunk.len() <= TERM_OUTPUT_CHUNK));
     }
 }

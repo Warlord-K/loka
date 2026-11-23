@@ -35,9 +35,17 @@ pub fn world_server(agent_id: Uuid, delivery: super::tool_catalog::Delivery) -> 
     world_server_for(agent_id, None, None, delivery)
 }
 
+pub fn world_server_for_task(agent_id: Uuid, task_session: Uuid, delivery: super::tool_catalog::Delivery) -> Map<String, Value> {
+    world_server_from(super::mcp::task_config_json_for(agent_id, task_session, delivery))
+}
+
 pub fn world_server_for(agent_id: Uuid, quick: Option<Uuid>, aside: Option<Uuid>, delivery: super::tool_catalog::Delivery) -> Map<String, Value> {
+    world_server_from(super::mcp::config_json_for(agent_id, quick, aside, delivery))
+}
+
+fn world_server_from(config: Option<String>) -> Map<String, Value> {
     let mut servers = Map::new();
-    if let Some(mut world) = super::mcp::config_json_for(agent_id, quick, aside, delivery)
+    if let Some(mut world) = config
         .and_then(|j| serde_json::from_str::<Value>(&j).ok())
         .and_then(|v| v.pointer("/mcpServers/world").cloned())
     {

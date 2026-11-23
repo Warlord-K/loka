@@ -11,6 +11,8 @@ import { codeLocalPaths, LocalPathContext, parseLocalPath, PathLink } from "./lo
 import { causeLabel, dayLabel, draftDecision, messageTime, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type BackendModels, type MessageMeta, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
 import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS } from "./styles";
 import { WCombobox, WSelect } from "./controls";
+import { isDesktopApp } from "@/lib/desktop";
+import { openBrowser } from "./in-app-browser";
 import { OpenWorkshop } from "./workbench/open-workshop";
 import { textOf } from "./message-links";
 import { LinkedText, ReviewDiff } from "./review-draft";
@@ -30,7 +32,11 @@ function handleOf(name: string): string {
 }
 
 export function useAgentHandles(agents: WorldAgent[]): Map<string, WorldAgent> {
+  const signature = agents.map((a) => `${a.id}\u0000${a.slug}\u0000${a.name}`).join("\u0001");
+  const latest = useRef(agents);
+  latest.current = agents;
   return useMemo(() => {
+    const agents = latest.current;
     const seen = new Map<string, WorldAgent | null>();
     for (const agent of agents) {
       for (const value of [agent.slug, agent.name]) {
@@ -43,7 +49,7 @@ export function useAgentHandles(agents: WorldAgent[]): Map<string, WorldAgent> {
     const out = new Map<string, WorldAgent>();
     for (const [k, v] of seen) if (v) out.set(k, v);
     return out;
-  }, [agents]);
+  }, [signature]);
 }
 
 export function usePersonHandles(people: Person[]): Map<string, Person> {
@@ -308,7 +314,8 @@ export function RichText({
   const pathAgent = useContext(LocalPathContext);
   const pathRef = useRef(pathAgent);
   pathRef.current = pathAgent;
-  const markdown = linkMentions(text, handles, channels, people, prose, !!pathAgent);
+  const hasPaths = !!pathAgent;
+  const markdown = useMemo(() => linkMentions(text, handles, channels, people, prose, hasPaths), [text, handles, channels, people, prose, hasPaths]);
   const markdownRef = useRef(markdown);
   markdownRef.current = markdown;
   const components: Components = useMemo(
@@ -369,7 +376,18 @@ export function RichText({
         }
         if (href && PR.test(href)) return <PrChip url={href} />;
         return (
-          <a href={href} target="_blank" rel="noopener noreferrer" className="break-words text-w-link underline decoration-w-teal/50 hover:decoration-w-link">
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              if (!href || !/^https?:\/\//i.test(href) || !isDesktopApp() || e.metaKey || e.ctrlKey || e.shiftKey) return;
+              e.preventDefault();
+              openBrowser(href);
+            }}
+            title={isDesktopApp() ? "Opens in the Loka browser. Cmd-click for your default browser" : undefined}
+            className="break-words text-w-link underline decoration-w-teal/50 hover:decoration-w-link"
+          >
             {children}
           </a>
         );
@@ -419,7 +437,7 @@ export function RichText({
         typeof src !== "string" ? null : localImage(src) ? (
           <span className="my-1 inline-block">
             {src.startsWith("/api/world/uploads/") ? (
-              <UploadMedia src={src} alt={alt ?? ""} className="max-h-72 max-w-full rounded-lg border-2 border-w-ink" />
+              <UploadMedia src={src} alt={alt ?? ""} className="max-h-72 max-w-full rounded-lg border-2 border-w-ink" deferProbe={prose} />
             ) : (
               <ZoomImage src={src} alt={alt ?? ""} className="max-h-72 rounded-lg border-2 border-w-ink" />
             )}
@@ -433,17 +451,21 @@ export function RichText({
     }),
     [prose],
   );
-  return (
-    <div className={cn("break-words [overflow-wrap:anywhere]", className)}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={components}
-        urlTransform={(url) => (url === "#everyone" || url.startsWith("#agent-") || url.startsWith("#person-") || url.startsWith("#wiki-") || allowedEmbedUrl(url) ? url : defaultUrlTransform(url))}
-      >
+  const rendered = useMemo(
+    () => (
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components} urlTransform={keepWorldUrls}>
         {markdown}
       </ReactMarkdown>
-    </div>
+    ),
+    [markdown, components],
   );
+  return <div className={cn("break-words [overflow-wrap:anywhere]", className)}>{rendered}</div>;
+}
+
+const REMARK_PLUGINS = [remarkGfm];
+
+function keepWorldUrls(url: string): string {
+  return url === "#everyone" || url.startsWith("#agent-") || url.startsWith("#person-") || url.startsWith("#wiki-") || allowedEmbedUrl(url) ? url : defaultUrlTransform(url);
 }
 
 function localImage(src: string) {
@@ -640,19 +662,55 @@ function gapOf(box: HTMLElement): number {
   return box.scrollHeight - box.clientHeight - box.scrollTop;
 }
 
-function firstVisible(box: HTMLElement): { el: Element; top: number } | null {
-  const top = box.getBoundingClientRect().top;
+function directChild(scope: Element, descendant: Element | null): Element | null {
+  let child = descendant;
+  while (child?.parentElement && child.parentElement !== scope) child = child.parentElement;
+  return child?.parentElement === scope ? child : null;
+}
+
+function visibleChild(scope: Element, top: number, near: Element | null): Element | null {
+  let candidate = directChild(scope, near);
+  if (!candidate) {
+    return Array.from(scope.children).find((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.height > 0 && rect.bottom > top;
+    }) ?? null;
+  }
+  let rect = candidate.getBoundingClientRect();
+  if (rect.height <= 0) return visibleChild(scope, top, null);
+  if (rect.bottom <= top) {
+    for (candidate = candidate.nextElementSibling; candidate; candidate = candidate.nextElementSibling) {
+      rect = candidate.getBoundingClientRect();
+      if (rect.height > 0 && rect.bottom > top) return candidate;
+    }
+    return null;
+  }
+  for (let previous = candidate.previousElementSibling; previous; previous = previous.previousElementSibling) {
+    rect = previous.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    if (rect.bottom <= top) break;
+    candidate = previous;
+  }
+  return candidate;
+}
+
+function firstVisible(box: HTMLElement, previous?: Element | null): { el: Element; top: number } | null {
+  const boxRect = box.getBoundingClientRect();
+  const top = boxRect.top;
+  let near = previous ?? null;
+  if (!near && boxRect.width > 0 && boxRect.height > 0) {
+    const hit = document.elementFromPoint(boxRect.left + boxRect.width / 2, Math.min(boxRect.bottom - 1, top + 1));
+    if (hit && box.contains(hit)) near = hit;
+  }
   let found: { el: Element; top: number } | null = null;
   let scope: Element = box;
   for (let depth = 0; depth < 4; depth++) {
-    const next = Array.from(scope.children).find((el) => {
-      const rect = el.getBoundingClientRect();
-      return rect.height > 0 && rect.bottom > top;
-    });
+    const next = visibleChild(scope, top, near);
     if (!next) break;
     const rect = next.getBoundingClientRect();
     found = { el: next, top: rect.top - top };
     if (rect.top >= top || next.children.length === 0) break;
+    if (!next.contains(near)) near = null;
     scope = next;
   }
   return found;
@@ -693,8 +751,9 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     const release = () => {
       intent();
       if (box.scrollTop <= 0) return;
+      if (!pinned.current && anchor.current && box.contains(anchor.current.el)) return;
       pinned.current = false;
-      anchor.current = firstVisible(box);
+      anchor.current = firstVisible(box, anchor.current?.el);
     };
     const onWheel = (e: WheelEvent) => {
       intent();
@@ -734,33 +793,51 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
         lastTop = box.scrollTop;
         return;
       }
-      anchor.current = pinned.current ? null : firstVisible(box);
+      anchor.current = pinned.current ? null : firstVisible(box, anchor.current?.el);
       setAway(!pinned.current && gap > box.clientHeight * 1.5);
       if (pinned.current) setUnseen(false);
     };
     const settle = () => {
       if (pinned.current) {
         if (!editingIn(box)) toBottom(box);
-      } else if (anchor.current?.el.isConnected) {
+      } else if (anchor.current && box.contains(anchor.current.el)) {
         const top = box.getBoundingClientRect().top;
         const now = anchor.current.el.getBoundingClientRect().top - top;
         const shift = now - anchor.current.top;
         if (Math.abs(shift) >= 1) box.scrollTop += shift;
-        anchor.current = firstVisible(box);
       } else {
         anchor.current = firstVisible(box);
       }
       lastTop = box.scrollTop;
     };
-    const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(settle);
+    let settleFrame = 0;
+    const scheduleSettle = () => {
+      if (settleFrame) return;
+      settleFrame = requestAnimationFrame(() => {
+        settleFrame = 0;
+        settle();
+      });
+    };
+    const settleResize = () => {
+      cancelAnimationFrame(settleFrame);
+      settleFrame = 0;
+      settle();
+    };
+    const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(settleResize);
     const watch = (node: Node) => {
-      if (node instanceof Element) resized?.observe(node);
+      if (node instanceof Element) resized?.observe(node, { box: "border-box" });
+    };
+    const unwatch = (node: Node) => {
+      if (node instanceof Element) resized?.unobserve(node);
     };
     resized?.observe(box);
     Array.from(box.children).forEach(watch);
     const mutated = new MutationObserver((records) => {
-      for (const r of records) r.addedNodes.forEach(watch);
-      settle();
+      for (const r of records) {
+        r.addedNodes.forEach(watch);
+        r.removedNodes.forEach(unwatch);
+      }
+      scheduleSettle();
     });
     mutated.observe(box, { childList: true });
     box.addEventListener("scroll", onScroll, { passive: true });
@@ -770,8 +847,8 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     box.addEventListener("keydown", onKey);
     box.addEventListener("pointerdown", onPointerDown);
     box.addEventListener(SCROLL_JUMP, intent);
-    box.addEventListener("animationend", settle);
-    box.addEventListener("transitionend", settle);
+    box.addEventListener("animationend", scheduleSettle);
+    box.addEventListener("transitionend", scheduleSettle);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerUp);
     attached.current = {
@@ -784,10 +861,11 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
         box.removeEventListener("keydown", onKey);
         box.removeEventListener("pointerdown", onPointerDown);
         box.removeEventListener(SCROLL_JUMP, intent);
-        box.removeEventListener("animationend", settle);
-        box.removeEventListener("transitionend", settle);
+        box.removeEventListener("animationend", scheduleSettle);
+        box.removeEventListener("transitionend", scheduleSettle);
         window.removeEventListener("pointerup", onPointerUp);
         window.removeEventListener("pointercancel", onPointerUp);
+        cancelAnimationFrame(settleFrame);
         mutated.disconnect();
         resized?.disconnect();
       },
@@ -830,7 +908,7 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     if (!box) return;
     toBottom(box);
     requestAnimationFrame(() => {
-      if (pinned.current) toBottom(box);
+      if (pinned.current && scrollBox(endRef.current) === box) toBottom(box);
     });
   };
   return { unseen, away, jump, stick };
@@ -1257,6 +1335,8 @@ export function QuestCard({
 }) {
   const failed = meta.status === "failed" || Boolean(meta.error);
   const started = meta.status === "started";
+  const outputs = (Array.isArray(meta.outputs) ? meta.outputs : []).filter((o): o is string => typeof o === "string" && o.trim() !== "");
+  const reviewable = !started && !failed && Boolean(meta.pr_url);
   const taskId = typeof meta.task_id === "string" ? meta.task_id : null;
   const label = failed
     ? "needs attention"
@@ -1275,6 +1355,12 @@ export function QuestCard({
         </p>
       )}
       {live}
+      {outputs.length > 0 && (
+        <div className="mt-1.5 rounded-lg border-2 border-w-line bg-w-card/60 px-2.5 py-2">
+          <p className="text-w-xs font-semibold text-w-text2">{outputs.length > 1 ? "Results" : "Result"}</p>
+          <RichText text={outputs.join("\n\n")} handles={handles} onOpenAgent={onOpenAgent} className="mt-0.5 text-w-base text-w-text" />
+        </div>
+      )}
       {taskId && <QuestDecisionSummary taskId={taskId} handles={handles} />}
       {meta.watching && <p className="mt-0.5 text-w-sm text-w-text2">The PR is checked every 30 minutes. Review comments go back to the quest, and it finishes once the PR merges.</p>}
       {body && <RichText text={body} handles={handles} onOpenAgent={onOpenAgent} className="mt-1 text-w-base text-w-text" />}
@@ -1300,7 +1386,13 @@ export function QuestCard({
             {started ? "Open the session" : "See the session"}
           </button>
         )}
-        {meta.session_id && <OpenWorkshop detail={{ sessionId: meta.session_id as string, taskId: (meta.task_id as string | undefined) ?? null }} label="Open workshop" className="px-2 py-0.5 text-w-xs" />}
+        {meta.session_id && (
+          <OpenWorkshop
+            detail={{ sessionId: meta.session_id as string, taskId: (meta.task_id as string | undefined) ?? null, diff: reviewable }}
+            label={reviewable ? "Review changes" : "Open workshop"}
+            className="px-2 py-0.5 text-w-xs"
+          />
+        )}
       </div>
     </QuestCardFrame>
   );

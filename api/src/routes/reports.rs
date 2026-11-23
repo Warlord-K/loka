@@ -159,15 +159,25 @@ pub async fn get(
 ) -> Result<Json<ReportDetail>, StatusCode> {
     let (mut report, member_role) = readable_as(&state, user.0, role, id).await?;
     let org = report.org_id.unwrap_or_default();
-    let backlinks = state.world.report_backlinks(user.0, org, id).await.map_err(internal)?;
-    let outlinks = state.world.report_outlinks(user.0, org, &report).await.map_err(internal)?;
+    let (backlinks, outlinks, marks, lesson, owner) = tokio::try_join!(
+        state.world.report_backlinks(user.0, org, id),
+        state.world.report_outlinks(user.0, org, &report),
+        async {
+            if report.kind == "canvas" {
+                state.world.canvas_marks(id).await
+            } else {
+                Ok(Vec::new())
+            }
+        },
+        state.world.live_lesson(&report),
+        state.world.user_card(report.owner_user_id),
+    )
+    .map_err(internal)?;
     report.links.retain(|link| outlinks.iter().any(|o| o.id == *link));
     let can_edit = role >= Role::Write && reports::can_edit(&report, user.0, role, org, member_role);
     let can_manage = role >= Role::Write && reports::can_manage(&report, user.0, role, org);
     let access = reports::access_of(&report, user.0, role, member_role);
-    let marks = if report.kind == "canvas" { state.world.canvas_marks(id).await.map_err(internal)? } else { Vec::new() };
-    let lesson = state.world.live_lesson(&report).await.map_err(internal)?;
-    let owner = state.world.user_card(report.owner_user_id).await.map_err(internal)?.map(|(id, name, image)| ReportOwner { id, name, image });
+    let owner = owner.map(|(id, name, image)| ReportOwner { id, name, image });
     Ok(Json(ReportDetail { report, backlinks, outlinks, can_edit, marks, lesson, access, member_role, can_manage, owner }))
 }
 
@@ -290,8 +300,12 @@ pub async fn presence(
 ) -> Result<StatusCode, (StatusCode, String)> {
     static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(Uuid, Uuid), std::time::Instant>>> = std::sync::OnceLock::new();
     let body = body.checked().map_err(invalid)?;
-    let report = readable(&state, user.0, role, id).await.map_err(status)?;
-    if report.kind != "canvas" {
+    let org = org_of(&state, user.0).await.map_err(status)?;
+    let target = state.world.canvas_presence_target(id, user.0).await.map_err(|e| status(internal(e)))?.ok_or((StatusCode::NOT_FOUND, String::new()))?;
+    if !target.can_read(user.0, role, org) {
+        return Err((StatusCode::NOT_FOUND, String::new()));
+    }
+    if target.kind != "canvas" {
         return Err((StatusCode::BAD_REQUEST, "only workspaces show who is looking".into()));
     }
     if let Some(tab) = body.tab.clone() {
@@ -304,7 +318,7 @@ pub async fn presence(
     }
     let allowed = presence_allowed(&mut SEEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()), (user.0, id), std::time::Instant::now(), body.leaving);
     if allowed {
-        state.world.canvas_presence(&report, user.0, body).await.map_err(|e| status(internal(e)))?;
+        state.world.canvas_presence(&target, user.0, body).await.map_err(|e| status(internal(e)))?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

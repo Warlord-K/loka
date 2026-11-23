@@ -14,7 +14,7 @@ import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, ITEM_CARD, MODAL, PILL_INFO, 
 import { BoardColumn } from "./board-kit";
 import { StatusIcon } from "./quest-ui";
 import { MOVE_FAILED, moveFailureNote, placeOpenTodo } from "@/lib/todo-board";
-import { latestOnly } from "@/lib/latest";
+import { createTrailingLoader, latestOnly, type TrailingLoader } from "@/lib/latest";
 import { AgentFace } from "./channel-ui";
 import { Shimmer } from "./work-ui";
 import { GHOST_ICON_BTN } from "./settings-shell";
@@ -676,16 +676,11 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
   const boardRef = useRef<HTMLElement>(null);
   const [now, setNow] = useState(() => Date.now());
   const pendingRef = useRef(pending);
+  const loader = useRef<TrailingLoader | null>(null);
   pendingRef.current = pending;
 
   const load = useCallback(() => {
-    worldApi
-      .todos()
-      .then((t) => {
-        setTodos(t);
-        setLoaded(true);
-      })
-      .catch(() => setLoaded(true));
+    loader.current?.request();
   }, []);
 
   const focusedNonce = useRef(0);
@@ -709,10 +704,17 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
   };
 
   useEffect(() => {
-    load();
+    const current = createTrailingLoader(worldApi.todos, (next) => {
+      setTodos(next);
+      setLoaded(true);
+    }, () => setLoaded(true));
+    loader.current = current;
+    current.request();
     window.addEventListener("world:todos-stale", load);
     const tick = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => {
+      current.stop();
+      if (loader.current === current) loader.current = null;
       window.removeEventListener("world:todos-stale", load);
       window.clearInterval(tick);
     };

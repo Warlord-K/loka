@@ -39,6 +39,9 @@ fn shared_column() -> String {
     format!("(r.owner_user_id <> $1 AND {}) AS shared", member_sql("r", "$1"))
 }
 
+const REPORT_LOOKUP: &str = "AND (r.id::text LIKE $2 OR lower(r.title) = lower($3) OR r.slug = lower($3))
+  ORDER BY (r.owner_user_id = $1) DESC, (lower(r.title) = lower($3)) DESC, r.updated_at DESC LIMIT 1";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MemberRole {
@@ -258,7 +261,13 @@ fn normalized_brief(mut report: ReportBrief) -> ReportBrief {
     report
 }
 
-fn report_event_value(kind: &str, report: &Report, by: ReportActor, quiet: bool, activity: Option<&crate::canvas::Activity>, members: &[Uuid]) -> NewEvent {
+#[derive(Default)]
+pub(crate) struct ReportEventOptions<'a> {
+    pub activity: Option<&'a crate::canvas::Activity>,
+    pub canvas_change: bool,
+}
+
+fn report_event_value(kind: &str, report: &Report, by: ReportActor, quiet: bool, options: ReportEventOptions<'_>, members: &[Uuid]) -> NewEvent {
     let mut payload = json!({
         "report_id": report.id,
         "org_id": report.org_id,
@@ -272,8 +281,11 @@ fn report_event_value(kind: &str, report: &Report, by: ReportActor, quiet: bool,
         "quiet": quiet,
         "members": members,
     });
-    if let Some(activity) = activity {
+    if let Some(activity) = options.activity {
         payload["activity"] = json!(activity);
+    }
+    if options.canvas_change {
+        payload["canvas_change"] = json!(true);
     }
     let mut event = NewEvent::new(kind).actor(by.user()).task(report.task_id).payload(payload);
     if let Some(agent) = by.agent() {
@@ -506,6 +518,16 @@ fn ref_key(key: &str) -> String {
     key.split('|').next().unwrap_or(key).trim().to_string()
 }
 
+fn report_lookup_key(key: &str) -> Option<(String, Option<String>)> {
+    let key = ref_key(key);
+    if key.is_empty() {
+        return None;
+    }
+    let hex = key.replace('-', "");
+    let id_prefix = (hex.len() >= 6 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("{}%", key.to_lowercase()));
+    Some((key, id_prefix))
+}
+
 fn slug_base(title: &str) -> String {
     let s: String = slug::slugify(title).chars().take(60).collect();
     let s = s.trim_matches('-').to_string();
@@ -710,7 +732,7 @@ impl WorldStore {
         new.body = canvas.summary();
         let report = self.insert_report_in(&mut tx, new, Some(canvas), None, Some(report_id), Some(org)).await?;
         self.relink_mentions_in(&mut tx, report.owner_user_id, report.org_id, report.id, &report.title).await?;
-        crate::world::emit_in(&mut tx, &report_event_value("report.created", &report, by, false, None, &[]), None).await?;
+        crate::world::emit_in(&mut tx, &report_event_value("report.created", &report, by, false, ReportEventOptions::default(), &[]), None).await?;
         tx.commit().await?;
         Ok(report)
     }
@@ -843,17 +865,11 @@ impl WorldStore {
     }
 
     pub async fn find_report(&self, viewer: Uuid, org: Uuid, key: &str) -> Result<Option<Report>> {
-        let key = ref_key(key);
-        if key.is_empty() {
-            return Ok(None);
-        }
-        let hex = key.replace('-', "");
-        let id_prefix = (hex.len() >= 6 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("{}%", key.to_lowercase()));
+        let Some((key, id_prefix)) = report_lookup_key(key) else { return Ok(None) };
         Ok(sqlx::query_as::<_, Report>(&format!(
             "SELECT r.* FROM world_reports r
              WHERE {visible}
-               AND (r.id::text LIKE $2 OR lower(r.title) = lower($3) OR r.slug = lower($3))
-             ORDER BY (r.owner_user_id = $1) DESC, (lower(r.title) = lower($3)) DESC, r.updated_at DESC LIMIT 1",
+               {REPORT_LOOKUP}",
             visible = visible("$4"),
         ))
         .bind(viewer)
@@ -911,10 +927,17 @@ impl WorldStore {
     }
 
     pub async fn find_report_brief(&self, viewer: Uuid, org: Uuid, key: &str) -> Result<Option<ReportBrief>> {
-        let Some(report) = self.find_report(viewer, org, key).await? else { return Ok(None) };
-        Ok(sqlx::query_as::<_, ReportBrief>(&format!("SELECT {BRIEF_COLUMNS}, {shared} FROM world_reports r WHERE {visible} AND r.id = $2", visible = visible("$3"), shared = shared_column()))
+        let Some((key, id_prefix)) = report_lookup_key(key) else { return Ok(None) };
+        Ok(sqlx::query_as::<_, ReportBrief>(&format!(
+            "SELECT {BRIEF_COLUMNS}, {shared} FROM world_reports r
+             WHERE {visible}
+               {REPORT_LOOKUP}",
+            visible = visible("$4"),
+            shared = shared_column(),
+        ))
             .bind(viewer)
-            .bind(report.id)
+            .bind(id_prefix)
+            .bind(&key)
             .bind(org)
             .fetch_optional(self.pool())
             .await?
@@ -938,6 +961,9 @@ impl WorldStore {
     }
 
     pub async fn report_outlinks(&self, viewer: Uuid, org: Uuid, report: &Report) -> Result<Vec<ReportBrief>> {
+        if report.links.is_empty() {
+            return Ok(Vec::new());
+        }
         Ok(sqlx::query_as::<_, ReportBrief>(&format!(
             "SELECT {BRIEF_COLUMNS}, {shared} FROM world_reports r WHERE {visible} AND r.id = ANY($2) ORDER BY r.title",
             visible = visible("$3"),
@@ -1165,18 +1191,18 @@ impl WorldStore {
             sqlx::query("UPDATE world_items SET status = 'archived', updated_at = NOW() WHERE id = $1 AND kind = 'challenge'").bind(late).execute(self.pool()).await?;
         }
         if let Some(r) = &report {
-            self.emit(report_event_value("report.deleted", r, by, true, None, &members), None).await?;
+            self.emit(report_event_value("report.deleted", r, by, true, ReportEventOptions::default(), &members), None).await?;
         }
         Ok(report)
     }
 
     pub(crate) async fn report_event(&self, kind: &str, report: &Report, by: ReportActor, quiet: bool) -> Result<()> {
-        self.report_event_with(kind, report, by, quiet, None).await
+        self.report_event_with(kind, report, by, quiet, ReportEventOptions::default()).await
     }
 
-    pub(crate) async fn report_event_with(&self, kind: &str, report: &Report, by: ReportActor, quiet: bool, activity: Option<&crate::canvas::Activity>) -> Result<()> {
+    pub(crate) async fn report_event_with(&self, kind: &str, report: &Report, by: ReportActor, quiet: bool, options: ReportEventOptions<'_>) -> Result<()> {
         let members = report_member_ids(self.pool(), report.id).await?;
-        self.emit(report_event_value(kind, report, by, quiet, activity, &members), None).await?;
+        self.emit(report_event_value(kind, report, by, quiet, options, &members), None).await?;
         Ok(())
     }
 
@@ -1538,10 +1564,16 @@ mod tests {
         assert_eq!(back.iter().map(|b| b.id).collect::<Vec<_>>(), vec![index.id]);
         assert!(store.report_backlinks(other, crate::orgs::DEFAULT_ORG, plan.id).await?.is_empty());
         assert!(store.find_report(other, crate::orgs::DEFAULT_ORG, "Cache plan").await?.is_none());
+        assert!(store.find_report_brief(other, crate::orgs::DEFAULT_ORG, "Cache plan").await?.is_none());
         assert_eq!(store.find_report(owner, crate::orgs::DEFAULT_ORG, "cache-plan").await?.unwrap().id, plan.id);
-        assert_eq!(store.find_report(owner, crate::orgs::DEFAULT_ORG, &format!("report:{}", &plan.id.to_string()[..8])).await?.unwrap().id, plan.id);
+        let id_key = format!("report:{}", &plan.id.to_string()[..8]);
+        assert_eq!(store.find_report(owner, crate::orgs::DEFAULT_ORG, &id_key).await?.unwrap().id, plan.id);
+        assert_eq!(store.find_report_brief(owner, crate::orgs::DEFAULT_ORG, &id_key).await?.unwrap().id, plan.id);
         let dup = store.create_report(new("Cache plan", "Second")).await?;
         assert_eq!(dup.slug, "cache-plan-2");
+        let found = store.find_report(owner, crate::orgs::DEFAULT_ORG, "Cache plan").await?.unwrap();
+        let brief = store.find_report_brief(owner, crate::orgs::DEFAULT_ORG, "Cache plan").await?.unwrap();
+        assert_eq!(brief.id, found.id);
 
         let p1 = store.update_report(plan.id, by, &ReportPatch { append: Some("More".into()), ..Default::default() }).await?.unwrap();
         assert_eq!(p1.revision, 2);
@@ -1681,6 +1713,9 @@ mod tests {
         assert!(can_read(&board, viewer, Role::Read, org, viewer_role) && !can_edit(&board, viewer, Role::Write, org, viewer_role));
         assert!(can_edit(&board, editor, Role::Write, org, editor_role) && !can_manage(&board, editor, Role::Write, org));
         assert_eq!(store.find_report(editor, org, &board.id.to_string()).await?.map(|r| r.id), Some(board.id));
+        let shared_brief = store.find_report_brief(editor, org, &board.id.to_string()).await?.unwrap();
+        assert_eq!((shared_brief.id, shared_brief.shared), (board.id, true));
+        assert!(store.find_report_brief(stranger, org, &board.id.to_string()).await?.is_none());
         let listed = store.list_reports(editor, org, &ReportFilter { kind: Some("canvas".into()), ..Default::default() }).await?;
         assert!(listed.iter().any(|r| r.id == board.id && r.shared));
         let own = store.list_reports(owner, org, &ReportFilter { kind: Some("canvas".into()), ..Default::default() }).await?;

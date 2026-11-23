@@ -21,6 +21,20 @@ export interface BrowserHelpAsk {
   url?: string | null;
 }
 
+export type WheelInput = {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  modifiers: number;
+};
+
+export function coalesceWheel(pending: WheelInput | null, next: WheelInput): { flush: WheelInput | null; pending: WheelInput } {
+  if (!pending) return { flush: null, pending: next };
+  if (pending.modifiers !== next.modifiers) return { flush: pending, pending: next };
+  return { flush: null, pending: { ...next, dx: pending.dx + next.dx, dy: pending.dy + next.dy } };
+}
+
 export interface WatchRequest {
   agentId: string;
   questId?: string | null;

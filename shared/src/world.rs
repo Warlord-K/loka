@@ -736,7 +736,7 @@ impl CarryOn {
 
 pub fn urgent_inbox_sql(alias: &str) -> String {
     format!(
-        "EXISTS (SELECT 1 FROM agent_inbox ui JOIN agent_tasks ut ON ut.id::text = ui.payload->>'task_id'
+        "EXISTS (SELECT 1 FROM agent_inbox ui JOIN agent_tasks ut ON ut.id = world_uuid(ui.payload->>'task_id')
            WHERE ui.agent_id = {alias}.id AND ui.status = 'pending' AND ut.pace = 'urgent')"
     )
 }
@@ -2004,6 +2004,12 @@ pub struct RunEvent {
     pub tool: Option<String>,
     pub body: String,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SessionScope<'a> {
+    pub usable: &'a [Uuid],
+    pub managed: &'a [Uuid],
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
@@ -3887,6 +3893,13 @@ impl WorldStore {
     }
 
     pub async fn session_briefs(&self, agent_id: Option<Uuid>, session_id: Option<Uuid>, limit: i64) -> Result<Vec<SessionBrief>> {
+        self.session_briefs_within(agent_id, session_id, None, limit).await
+    }
+
+    pub async fn session_briefs_within(&self, agent_id: Option<Uuid>, session_id: Option<Uuid>, scope: Option<SessionScope<'_>>, limit: i64) -> Result<Vec<SessionBrief>> {
+        let usable = scope.map(|s| s.usable.to_vec());
+        let managed = scope.map(|s| s.managed.to_vec());
+        let chat_roles: Vec<String> = crate::guests::CHAT_SESSIONS.iter().map(|r| r.to_string()).collect();
         Ok(sqlx::query_as::<_, SessionBrief>(
             "SELECT s.id, s.agent_id, s.role, s.backend, s.model, s.status, s.task_id, t.title AS task_title,
                     COALESCE(s.title, t.title) AS title, s.summary,
@@ -3898,11 +3911,16 @@ impl WorldStore {
              FROM agent_sessions s LEFT JOIN agent_tasks t ON t.id = s.task_id
              WHERE ($1::uuid IS NULL OR s.agent_id = $1)
                AND ($2::uuid IS NULL OR s.id = $2)
+               AND ($4::uuid[] IS NULL OR s.agent_id = ANY($4))
+               AND ($5::uuid[] IS NULL OR s.agent_id = ANY($5) OR s.role <> ALL($6::text[]))
              ORDER BY s.updated_at DESC LIMIT $3",
         )
         .bind(agent_id)
         .bind(session_id)
         .bind(limit)
+        .bind(usable)
+        .bind(managed)
+        .bind(chat_roles)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -5701,12 +5719,22 @@ impl WorldStore {
         let stuck = sqlx::query_as::<_, (Uuid, Uuid, Uuid, Uuid, String, bool, Option<String>)>(
             "SELECT t.id, r.agent_id, r.id, r.session_id, r.kind, r.started_at IS NOT NULL, r.error
              FROM (
-               SELECT DISTINCT ON (t.id) t.id, t.assigned_agent_id, r.id AS run_id
+               SELECT t.id, t.assigned_agent_id, newest.id AS run_id
                FROM agent_tasks t
-               JOIN session_runs r ON r.kind IN ('task', 'followup', 'review', 'publish')
-                 AND (r.task_id = t.id OR r.session_id IN (SELECT id FROM agent_sessions WHERE task_id = t.id))
+               CROSS JOIN LATERAL (
+                 SELECT work.id FROM (
+                   (SELECT r.id, r.created_at FROM session_runs r
+                    WHERE r.task_id = t.id AND r.kind IN ('task', 'followup', 'review', 'publish')
+                    ORDER BY r.created_at DESC LIMIT 1)
+                   UNION ALL
+                   (SELECT r.id, r.created_at FROM agent_sessions qs
+                    JOIN session_runs r ON r.session_id = qs.id
+                    WHERE qs.task_id = t.id AND r.kind IN ('task', 'followup', 'review', 'publish')
+                    ORDER BY r.created_at DESC LIMIT 1)
+                 ) work
+                 ORDER BY work.created_at DESC LIMIT 1
+               ) newest
                WHERE t.status = 'in_progress'
-               ORDER BY t.id, r.created_at DESC
              ) t
              JOIN session_runs r ON r.id = t.run_id AND r.status = 'cancelled' AND r.agent_id = t.assigned_agent_id AND r.carries_on IS NULL
              JOIN agent_sessions s ON s.id = r.session_id AND s.status <> 'archived'
@@ -5886,7 +5914,7 @@ impl WorldStore {
 
     pub async fn quests(&self, viewer: Uuid, org: Uuid, limit: i64) -> Result<Vec<TaskBrief>> {
         Ok(sqlx::query_as::<_, TaskBrief>(&format!(
-            "SELECT id, title, status, repo, pr_url, assigned_agent_id, assignee_user_id, result_content, updated_at, user_id,
+            "SELECT id, title, status, repo, pr_url, assigned_agent_id, assignee_user_id, left(result_content, 600) AS result_content, updated_at, user_id,
                     plan_first, attempts, pace, {} AS plan_waiting
              FROM agent_tasks
              WHERE org_id = $3 AND (assigned_agent_id IS NOT NULL
@@ -7643,24 +7671,47 @@ impl WorldStore {
         limit: i64,
         light: bool,
     ) -> Result<Vec<SessionRunView>> {
+        self.list_runs_pages(&[session_id], before, limit, light).await
+    }
+
+    pub(crate) async fn list_room_runs(&self, session_ids: &[Uuid], limit: i64) -> Result<Vec<SessionRunView>> {
+        self.list_runs_pages(session_ids, None, limit, true).await
+    }
+
+    async fn list_runs_pages(
+        &self,
+        session_ids: &[Uuid],
+        before: Option<DateTime<Utc>>,
+        limit: i64,
+        light: bool,
+    ) -> Result<Vec<SessionRunView>> {
+        if session_ids.is_empty() {
+            return Ok(Vec::new());
+        }
         let runs = sqlx::query_as::<_, SessionRun>(
-            "SELECT * FROM (
+            "SELECT page.*
+             FROM unnest($1::uuid[]) WITH ORDINALITY AS requested(session_id, ordinal)
+             CROSS JOIN LATERAL (
                SELECT id, session_id, agent_id, task_id, kind, status, fork_from,
                       CASE WHEN $4 THEN '' ELSE prompt END AS prompt,
                       CASE WHEN $4 THEN NULL ELSE output END AS output, error,
                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
                       created_at, started_at, finished_at, request
                FROM session_runs
-               WHERE session_id = $1 AND ($2::timestamptz IS NULL OR created_at < $2)
+               WHERE session_id = requested.session_id AND ($2::timestamptz IS NULL OR created_at < $2)
                ORDER BY created_at DESC LIMIT $3
-             ) page ORDER BY created_at",
+             ) page
+             ORDER BY page.created_at, requested.ordinal",
         )
-        .bind(session_id)
+        .bind(session_ids)
         .bind(before)
         .bind(limit.max(1))
         .bind(light)
         .fetch_all(&self.pool)
         .await?;
+        if runs.is_empty() {
+            return Ok(Vec::new());
+        }
         let ids: Vec<Uuid> = runs.iter().map(|run| run.id).collect();
         let states = sqlx::query_as::<_, (Uuid, bool, Option<String>, Option<Uuid>, bool, Option<String>)>(
             "SELECT r.id,
@@ -7709,9 +7760,8 @@ impl WorldStore {
              FROM session_runs r
              JOIN agent_sessions s ON s.id = r.session_id
              LEFT JOIN agent_tasks t ON t.id = r.task_id
-             WHERE r.session_id = $1 AND r.id = ANY($2)",
+             WHERE r.id = ANY($1)",
         )
-        .bind(session_id)
         .bind(&ids)
         .fetch_all(&self.pool)
         .await?
@@ -8502,6 +8552,17 @@ impl WorldStore {
         after: Option<DateTime<Utc>>,
         before: Option<DateTime<Utc>>,
     ) -> Result<Vec<AgentMessage>> {
+        Ok(self.messages_page_with_owner(agent_id, viewer, limit, after, before).await?.0)
+    }
+
+    pub async fn messages_page_with_owner(
+        &self,
+        agent_id: Uuid,
+        viewer: Uuid,
+        limit: i64,
+        after: Option<DateTime<Utc>>,
+        before: Option<DateTime<Utc>>,
+    ) -> Result<(Vec<AgentMessage>, Option<Uuid>)> {
         let order = if after.is_some() { "ASC" } else { "DESC" };
         let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_user_id FROM agent_profiles WHERE id = $1")
             .bind(agent_id)
@@ -8543,7 +8604,7 @@ impl WorldStore {
             rows.reverse();
         }
         self.fill_reply_authors(&mut rows, viewer, owner == Some(viewer)).await?;
-        Ok(rows)
+        Ok((rows, owner))
     }
 
     async fn fill_reply_authors(&self, rows: &mut [AgentMessage], viewer: Uuid, viewer_owns_agent: bool) -> Result<()> {

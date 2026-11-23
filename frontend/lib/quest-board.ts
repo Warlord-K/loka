@@ -585,6 +585,10 @@ export function roomEventMatches(scope: RoomScope, event: Pick<RoomEvent, "task_
   return (!!event.task_id && scope.taskIds.has(event.task_id)) || (!!event.session_id && scope.sessionIds.has(event.session_id));
 }
 
+export function roomEventNeedsRefresh(event: Pick<RoomEvent, "type">): boolean {
+  return event.type !== "agent.progress" && event.type !== "agent.status" && event.type !== "run.activity";
+}
+
 export interface RoomLive<M extends BoardMessage = BoardMessage> {
   messages: M[];
   members: RoomMember[] | null | undefined;

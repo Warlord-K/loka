@@ -267,16 +267,19 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
 async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result<()> {
     let turn_started = Instant::now();
     let (main, handoff) = ensure_main_session(ctx, agent).await?;
-    let tasks = referenced_tasks(ctx, items).await;
-    let rules = ctx.store.rules_for(agent.owner_user_id, agent.org_id).await?;
-    let kit = super::kit::for_agent(ctx, agent.id).await?;
-    let provider_keys = ctx.store.provider_keys_for_agent(agent.id).await?;
-    let environment = ctx.store.secrets_for_agent(agent.id).await?;
-    let omp = ctx.store.resolved_omp_config(agent.id, &main.backend).await?;
-    let teams = ctx.store.teams_of_agent(agent.id).await.unwrap_or_default();
+    let (tasks, rules, kit, provider_keys, environment, omp, teams, before_big_work) = tokio::try_join!(
+        async { Ok::<_, anyhow::Error>(referenced_tasks(ctx, items).await) },
+        ctx.store.rules_for(agent.owner_user_id, agent.org_id),
+        super::kit::for_agent(ctx, agent.id),
+        ctx.store.provider_keys_for_agent(agent.id),
+        ctx.store.secrets_for_agent(agent.id),
+        ctx.store.resolved_omp_config(agent.id, &main.backend),
+        async { Ok::<_, anyhow::Error>(ctx.store.teams_of_agent(agent.id).await.unwrap_or_default()) },
+        ctx.store.agent_before_big_work(agent),
+    )?;
     let rules_text = [
         prompts::rules(&rules, "talk", &ctx.owner),
-        prompts::before_big_work(ctx.store.agent_before_big_work(agent).await?).to_string(),
+        prompts::before_big_work(before_big_work).to_string(),
         prompts::teams(&teams, agent.id, "talk"),
         kit.skills_index.clone(),
     ]
@@ -1242,23 +1245,10 @@ async fn recent_work(ctx: &Ctx, agent: &WorldAgent) -> String {
 }
 
 async fn referenced_tasks(ctx: &Ctx, items: &[InboxItem]) -> Vec<AgentTask> {
-    let mut tasks = Vec::new();
-    for item in items {
-        if let Some(id) = item
-            .payload
-            .get("task_id")
-            .and_then(Value::as_str)
-            .and_then(|s| s.parse::<Uuid>().ok())
-        {
-            if tasks.iter().any(|t: &AgentTask| t.id == id) {
-                continue;
-            }
-            if let Ok(Some(t)) = ctx.db.get_task(id).await {
-                tasks.push(t);
-            }
-        }
-    }
-    tasks
+    ctx.db
+        .get_tasks(&loka_shared::quests::referenced_task_ids(items))
+        .await
+        .unwrap_or_default()
 }
 
 fn truncate(text: &str, max: usize) -> String {

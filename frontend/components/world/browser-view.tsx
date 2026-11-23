@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { ArrowsIn, ArrowsOut, Check, Cursor, Eye, PushPin, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, WorldApiError, type WorldAgent } from "@/lib/world";
-import { endedLine, idleLine, keyFrame, mouseButton, modifiers, pagePoint, pageToReopen, siteLabel, startView, viewKey, viewLive, viewReducer, viewTitle, WATCH_BROWSER_EVENT, watchBrowser, withView, type BrowserHelpAsk, type ViewState, type WatchRequest } from "@/lib/browser-view";
+import { coalesceWheel, endedLine, idleLine, keyFrame, mouseButton, modifiers, pagePoint, pageToReopen, siteLabel, startView, viewKey, viewLive, viewReducer, viewTitle, WATCH_BROWSER_EVENT, watchBrowser, withView, type BrowserHelpAsk, type ViewState, type WatchRequest, type WheelInput } from "@/lib/browser-view";
 import { BROWSER_ENDED, BROWSER_REST_MS, EMBED_DRAG, browserTarget, embedDragData, pinTargetId, pinToWorkspace, tileProblem, watchPinTargets } from "@/lib/canvas-embeds";
 import { MeaningIcon } from "@/lib/meaning-icons";
 import { AgentFace } from "./channel-ui";
@@ -47,23 +47,59 @@ export function useBrowserStream(agentId: string, questId: string | null, hidden
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
   const held = useRef<Incoming | null>(null);
+  const pending = useRef<Incoming | null>(null);
+  const frame = useRef(0);
+  const shownFrame = useRef(false);
+
+  const cancelFrame = useCallback((hold: boolean) => {
+    if (frame.current) cancelAnimationFrame(frame.current);
+    frame.current = 0;
+    if (hold && pending.current && !held.current) held.current = pending.current;
+    pending.current = null;
+  }, []);
+
+  const flushFrame = useCallback((includeHeld = false) => {
+    if (frame.current) cancelAnimationFrame(frame.current);
+    frame.current = 0;
+    const newest = includeHeld ? (held.current ?? pending.current) : pending.current;
+    pending.current = null;
+    if (includeHeld) held.current = null;
+    if (!newest) return;
+    if (hiddenRef.current && !includeHeld) held.current = newest;
+    else {
+      shownFrame.current = true;
+      dispatch(newest);
+    }
+  }, []);
+
+  const queueFrame = useCallback((message: Incoming) => {
+    pending.current = message;
+    if (frame.current) return;
+    frame.current = requestAnimationFrame(() => flushFrame());
+  }, [flushFrame]);
 
   useEffect(() => {
     if (hidden) {
+      cancelFrame(true);
       const timer = window.setTimeout(() => setResting(true), BROWSER_REST_MS);
       return () => window.clearTimeout(timer);
     }
     setResting(false);
     const newest = held.current;
     held.current = null;
-    if (newest) dispatch(newest);
-  }, [hidden]);
+    if (newest) {
+      shownFrame.current = true;
+      dispatch(newest);
+    }
+  }, [hidden, cancelFrame]);
 
   useEffect(() => {
     if (resting) return;
     let gone = false;
+    cancelFrame(false);
     dispatch({ type: "reset" });
     held.current = null;
+    shownFrame.current = false;
     setProblem(null);
     void worldApi
       .openBrowserView(agentId, questId)
@@ -78,17 +114,31 @@ export function useBrowserStream(agentId: string, questId: string | null, hidden
           if (gone) return;
           try {
             const message = JSON.parse(String(event.data)) as Incoming;
-            if (hiddenRef.current && message.type === "frame") {
-              held.current = message;
+            if (message.type === "frame") {
+              if (typeof message.data !== "string" || !message.data) return;
+              if (hiddenRef.current) held.current = message;
+              else {
+                held.current = null;
+                if (!shownFrame.current) {
+                  shownFrame.current = true;
+                  dispatch(message);
+                } else {
+                  queueFrame(message);
+                }
+              }
               return;
             }
+            if (message.type === "status" || message.type === "page" || message.type === "idle" || message.type === "error" || message.type === "bye" || message.type === "closed") flushFrame(true);
             dispatch(message);
           } catch {
             void 0;
           }
         };
         ws.onclose = () => {
-          if (!gone) dispatch({ type: "closed", reason: "closed" });
+          if (!gone) {
+            flushFrame(true);
+            dispatch({ type: "closed", reason: "closed" });
+          }
         };
       })
       .catch((error: unknown) => {
@@ -97,6 +147,7 @@ export function useBrowserStream(agentId: string, questId: string | null, hidden
       });
     return () => {
       gone = true;
+      cancelFrame(false);
       const ws = socket.current;
       socket.current = null;
       if (ws) {
@@ -108,7 +159,7 @@ export function useBrowserStream(agentId: string, questId: string | null, hidden
         ws.close();
       }
     };
-  }, [agentId, questId, attempt, resting]);
+  }, [agentId, questId, attempt, resting, cancelFrame, flushFrame, queueFrame]);
 
   const send = useCallback((frame: Record<string, unknown>) => {
     const ws = socket.current;
@@ -144,6 +195,8 @@ export function BrowserStage({
   const keyboard = useRef<HTMLTextAreaElement | null>(null);
   const lastMove = useRef(0);
   const lastPress = useRef({ at: 0, x: 0, y: 0, clicks: 0 });
+  const pendingWheel = useRef<WheelInput | null>(null);
+  const wheelFrame = useRef<number | null>(null);
   const frameSize = useRef({ width: 0, height: 0 });
   frameSize.current = { width: view.frame?.width ?? 0, height: view.frame?.height ?? 0 };
   const live = viewLive(view);
@@ -154,6 +207,37 @@ export function BrowserStage({
     return pagePoint({ x: e.clientX, y: e.clientY }, box, frameSize.current);
   }, []);
 
+  const sendWheel = useCallback(() => {
+    if (wheelFrame.current !== null) cancelAnimationFrame(wheelFrame.current);
+    wheelFrame.current = null;
+    const pending = pendingWheel.current;
+    pendingWheel.current = null;
+    if (pending) send({ type: "mouse", event: "mouseWheel", ...pending });
+  }, [send]);
+
+  const dropWheel = useCallback(() => {
+    if (wheelFrame.current !== null) cancelAnimationFrame(wheelFrame.current);
+    wheelFrame.current = null;
+    pendingWheel.current = null;
+  }, []);
+
+  const queueWheel = useCallback(
+    (next: WheelInput) => {
+      const merged = coalesceWheel(pendingWheel.current, next);
+      if (merged.flush) send({ type: "mouse", event: "mouseWheel", ...merged.flush });
+      pendingWheel.current = merged.pending;
+      if (wheelFrame.current === null) {
+        wheelFrame.current = requestAnimationFrame(() => {
+          wheelFrame.current = null;
+          const pending = pendingWheel.current;
+          pendingWheel.current = null;
+          if (pending) send({ type: "mouse", event: "mouseWheel", ...pending });
+        });
+      }
+    },
+    [send],
+  );
+
   useEffect(() => {
     const el = stage.current;
     if (!el || !driving) return;
@@ -161,11 +245,14 @@ export function BrowserStage({
       const at = point(e);
       if (!at) return;
       e.preventDefault();
-      send({ type: "mouse", event: "mouseWheel", x: at.x, y: at.y, dx: e.deltaX, dy: e.deltaY, modifiers: modifiers(e) });
+      queueWheel({ x: at.x, y: at.y, dx: e.deltaX, dy: e.deltaY, modifiers: modifiers(e) });
     };
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [driving, point, send]);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      dropWheel();
+    };
+  }, [driving, dropWheel, point, queueWheel]);
 
   const grabKeys = useCallback(() => {
     keyboard.current?.focus({ preventScroll: true });
@@ -181,6 +268,7 @@ export function BrowserStage({
     if (!at) return;
     e.preventDefault();
     grabKeys();
+    sendWheel();
     if (event === "mousePressed") {
       requestAnimationFrame(grabKeys);
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -204,6 +292,7 @@ export function BrowserStage({
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v") return;
     e.preventDefault();
     e.stopPropagation();
+    sendWheel();
     send(keyFrame(kind, e));
   };
 
@@ -212,6 +301,7 @@ export function BrowserStage({
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
+    sendWheel();
     send({ type: "paste", text });
   };
 
@@ -220,7 +310,10 @@ export function BrowserStage({
     if ("isComposing" in e.nativeEvent && e.nativeEvent.isComposing) return;
     const text = field.value;
     field.value = "";
-    if (driving && text) send({ type: "paste", text });
+    if (driving && text) {
+      sendWheel();
+      send({ type: "paste", text });
+    }
   };
 
   return (

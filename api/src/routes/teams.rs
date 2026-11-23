@@ -46,11 +46,7 @@ pub async fn list(
     Extension(user): Extension<UserId>,
 ) -> Result<Json<Vec<TeamDetail>>, (StatusCode, String)> {
     let teams = state.world.teams_visible_to(user.0, false).await.map_err(internal)?;
-    let mut out = Vec::with_capacity(teams.len());
-    for team in teams {
-        out.push(state.world.team_detail(team).await.map_err(internal)?);
-    }
-    Ok(Json(out))
+    Ok(Json(state.world.team_details(teams).await.map_err(internal)?))
 }
 
 pub async fn get(

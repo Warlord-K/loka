@@ -1304,7 +1304,7 @@ impl WorldStore {
              FROM picked p
              JOIN agent_messages q ON q.id::text = p.question AND q.kind = 'question'
              JOIN agent_profiles a ON a.id = q.agent_id AND a.owner_user_id = $2
-             LEFT JOIN agent_tasks source ON source.id::text = q.meta->>'task_id'
+             LEFT JOIN agent_tasks source ON source.id = world_uuid(q.meta->>'task_id')
              LEFT JOIN agent_tasks parent ON parent.id = source.parent_task_id
              LEFT JOIN agent_profiles parent_lead ON parent_lead.id = parent.assigned_agent_id
              LEFT JOIN agent_tasks room ON room.id = {canonical}"
@@ -1330,7 +1330,7 @@ impl WorldStore {
         let Some(row) = sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<Uuid>)>(
             "SELECT q.body, q.decision_status, t.title, (q.meta->>'task_id')::uuid FROM agent_messages q
              JOIN agent_profiles a ON a.id = q.agent_id AND a.owner_user_id = $2
-             LEFT JOIN agent_tasks t ON t.id::text = q.meta->>'task_id'
+             LEFT JOIN agent_tasks t ON t.id = world_uuid(q.meta->>'task_id')
              WHERE q.id = $1 AND q.kind = 'question' FOR UPDATE OF q",
         )
         .bind(question_id)

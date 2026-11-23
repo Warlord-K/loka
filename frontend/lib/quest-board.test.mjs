@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { sessionAwaitsPlan } from "./quest-status.ts";
-import { acknowledgeRoomSettlements, applyRoomEvent, applyRoomSettlements, boardQuests, buildBoard, cleanVariants, decisionTarget, mixProblem, questionRecipient, resolveMix, roomAsk, roomEventMatches, roomEventSettlement, roomMentionHandles, roomScope, threadOf, crewCardSpec, crewOf, crewStats, mergeRoomMessages, pairQuote, summaryText } from "./quest-board.ts";
+import { acknowledgeRoomSettlements, applyRoomEvent, applyRoomSettlements, boardQuests, buildBoard, cleanVariants, decisionTarget, mixProblem, questionRecipient, resolveMix, roomAsk, roomEventMatches, roomEventNeedsRefresh, roomEventSettlement, roomMentionHandles, roomScope, threadOf, crewCardSpec, crewOf, crewStats, mergeRoomMessages, pairQuote, summaryText } from "./quest-board.ts";
 import { qk } from "./query-keys.ts";
 
 const TASK = "task-1";
@@ -333,6 +333,15 @@ test("a canonical crew room keeps part sessions live without widening unrelated 
   assert.equal(roomScope("part-1", null, members, [], sessions).canonicalTaskId, "parent");
   const beforePartSession = roomScope("parent", "parent", members, [], []);
   assert.equal(roomEventMatches(beforePartSession, { task_id: "parent" }), true);
+});
+
+test("room snapshots ignore live progress events but reconcile state changes", () => {
+  assert.equal(roomEventNeedsRefresh({ type: "agent.progress" }), false);
+  assert.equal(roomEventNeedsRefresh({ type: "agent.status" }), false);
+  assert.equal(roomEventNeedsRefresh({ type: "run.activity" }), false);
+  assert.equal(roomEventNeedsRefresh({ type: "message.created" }), true);
+  assert.equal(roomEventNeedsRefresh({ type: "room.member_added" }), true);
+  assert.equal(roomEventNeedsRefresh({ type: "run.completed" }), true);
 });
 
 test("quoting a pair keeps the question and who decided it", () => {

@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BookmarkSimple, Lightning, Phone, Plus, User, X } from "@phosphor-icons/react";
-import { cn } from "@/lib/utils";
+import { createRetainedCache } from "@/lib/agent-chat";
 import type { NavigationRequest } from "@/lib/exact-world-navigation";
+import { cn } from "@/lib/utils";
 import { QUICK_KEEP, QUICK_SKIP, WorldApiError, worldApi, type AgentMessage, type QuickBrief, type QuickChat, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { runtimeName } from "@/lib/model-names";
 import { latestOnly, startRechecks } from "@/lib/latest";
@@ -23,7 +24,7 @@ import { AgentStatus, Shimmer } from "./work-ui";
 import { LocalPathContext } from "./local-path";
 import { RunCommandContext, useRunCommand, type RunCommand } from "./run-command";
 
-const CHATS = new Map<string, QuickChat>();
+const CHATS = createRetainedCache<QuickChat>(8, 6 * 1024 * 1024);
 let LIST: QuickBrief[] | null = null;
 
 export const QUICK_CHAT_EVENT = "world:open-quick";

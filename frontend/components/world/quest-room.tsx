@@ -24,7 +24,7 @@ import { useCopy } from "@/lib/copy";
 import { githubLine, githubLink, isGithubEvent } from "./github-ui";
 import { guardedDetailLoader } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
-import { acknowledgeRoomSettlements, applyRoomEvent, applyRoomSettlements, buildBoard, crewOf, crewStats, decisionTarget, kindOf, mergeRoomMessages, pairQuote, roomEventMatches, roomEventSettlement, roomMentionHandles, roomScope, ROOM_EVENTS, threadOf, type Asking, type DecisionStatus, type DecisionSummary, type RoomMember, type Thread } from "@/lib/quest-board";
+import { acknowledgeRoomSettlements, applyRoomEvent, applyRoomSettlements, buildBoard, crewOf, crewStats, decisionTarget, kindOf, mergeRoomMessages, pairQuote, roomEventMatches, roomEventNeedsRefresh, roomEventSettlement, roomMentionHandles, roomScope, ROOM_EVENTS, threadOf, type Asking, type DecisionStatus, type DecisionSummary, type RoomMember, type Thread } from "@/lib/quest-board";
 import { roomApi, roomServes } from "@/lib/quest-room-api";
 import { scrollWithin } from "@/lib/scroll";
 import { AddMember, CrewCard, DecisionsList, MembersBar, NeedsYouStrip, QuestionThread } from "./quest-board-ui";
@@ -225,6 +225,9 @@ function duration(run: SessionRun): string {
   return `${Math.floor(secs / 3600)}h ${Math.round((secs % 3600) / 60)}m`;
 }
 
+const LIVE_STEPS_MS = 15_000;
+const WATCHED_KINDS = new Set(["task", "followup", "review"]);
+
 function RunCard({
   run,
   session,
@@ -246,7 +249,7 @@ function RunCard({
   onWithdraw?: () => void;
   withdrawing: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => runIsLive(run) && WATCHED_KINDS.has(run.kind));
   const [text, setText] = useState<{ prompt: string; output: string | null } | null>(null);
   const [events, setEvents] = useState<RunEvent[] | undefined>(undefined);
   const lastId = useRef<number | undefined>(undefined);
@@ -601,6 +604,8 @@ export function QuestRoom({
   const loading = useRef<number | null>(null);
   const again = useRef(false);
   const pending = useRef<number | null>(null);
+  const catchUp = useRef<number | null>(null);
+  const refreshRef = useRef<() => void>(() => {});
   const goneRef = useRef(false);
   const activeTask = useRef(taskId);
   activeTask.current = taskId;
@@ -656,12 +661,18 @@ export function QuestRoom({
       again.current = false;
       if (pending.current !== null) window.clearTimeout(pending.current);
       pending.current = null;
+      if (catchUp.current !== null) window.clearTimeout(catchUp.current);
+      catchUp.current = null;
     }
     setTick((n) => n + 1);
   }, []);
 
   const refresh = useCallback(() => {
     if (activeTask.current !== taskId || goneRef.current) return;
+    if (pending.current !== null) window.clearTimeout(pending.current);
+    pending.current = null;
+    if (catchUp.current !== null) window.clearTimeout(catchUp.current);
+    catchUp.current = null;
     if (loading.current !== null) {
       again.current = true;
       return;
@@ -718,10 +729,16 @@ export function QuestRoom({
         loading.current = null;
         if (again.current && !goneRef.current) {
           again.current = false;
-          window.setTimeout(refresh, 400);
+          if (pending.current === null) {
+            pending.current = window.setTimeout(() => {
+              pending.current = null;
+              refreshRef.current();
+            }, 100);
+          }
         }
       });
   }, [taskId, clearUnavailableRoom, detailLoader]);
+  refreshRef.current = refresh;
 
   const settleClarification = useCallback((identity: QuestCardIdentity) => {
     settledCards.current.add(questCardKey(identity));
@@ -741,15 +758,14 @@ export function QuestRoom({
   initialRef.current = initial;
 
   const refreshSoon = useCallback(() => {
-    if (goneRef.current || pending.current !== null) return;
+    if (activeTask.current !== taskId || goneRef.current || pending.current !== null) return;
+    if (catchUp.current !== null) window.clearTimeout(catchUp.current);
+    catchUp.current = null;
     pending.current = window.setTimeout(() => {
       pending.current = null;
-      refresh();
-    }, 700);
-  }, [refresh]);
-  useEffect(() => () => {
-    if (pending.current !== null) window.clearTimeout(pending.current);
-  }, []);
+      refreshRef.current();
+    }, 100);
+  }, [taskId]);
 
   const settleQuestion = useCallback((questionId: string, status: DecisionStatus) => {
     localSettlements.current.set(questionId, status);
@@ -775,9 +791,10 @@ export function QuestRoom({
   );
   const match = useCallback(
     (event: WorldEvent) =>
-      roomEventMatches(scope, event) ||
-      questEventTaskId(event) === taskId ||
-      (!serves && !event.task_id && !event.session_id && event.agent_id === task?.assigned_agent_id && (event.type === "message.created" || event.type.startsWith("run.") || event.type.startsWith("session."))),
+      roomEventNeedsRefresh(event) &&
+      (roomEventMatches(scope, event) ||
+        questEventTaskId(event) === taskId ||
+        (!serves && !event.task_id && !event.session_id && event.agent_id === task?.assigned_agent_id && (event.type === "message.created" || event.type.startsWith("run.") || event.type.startsWith("session.")))),
     [scope, taskId, serves, task?.assigned_agent_id],
   );
   useWorldRefresh(refreshSoon, match);
@@ -790,11 +807,19 @@ export function QuestRoom({
     detailLoader.invalidate();
     loading.current = null;
     again.current = false;
+    if (pending.current !== null) window.clearTimeout(pending.current);
+    pending.current = null;
+    if (catchUp.current !== null) window.clearTimeout(catchUp.current);
+    catchUp.current = null;
     goneRef.current = false;
     setGone(false);
     setFailed(null);
     if (initialRef.current?.task.id === taskId) {
       applyPage(initialRef.current);
+      catchUp.current = window.setTimeout(() => {
+        catchUp.current = null;
+        refreshRef.current();
+      }, 2500);
     } else {
       setTask(null);
       setSessions([]);
@@ -810,14 +835,18 @@ export function QuestRoom({
       setAsking(null);
       setClarification(null);
       setAnswerCard(null);
+      refreshRef.current();
     }
-    refresh();
     return () => {
       detailLoader.invalidate();
       loading.current = null;
       again.current = false;
+      if (pending.current !== null) window.clearTimeout(pending.current);
+      pending.current = null;
+      if (catchUp.current !== null) window.clearTimeout(catchUp.current);
+      catchUp.current = null;
     };
-  }, [taskId, initialRequest, applyPage, detailLoader, refresh]);
+  }, [taskId, initialRequest, applyPage, detailLoader]);
 
   useEffect(() => {
     const onEvent = (ev: Event) => {
@@ -845,19 +874,24 @@ export function QuestRoom({
     return () => window.removeEventListener("world-event", onEvent);
   }, [sessions]);
 
-  const [progress, setProgress] = useState<Progress | null>(null);
+  const [progress, setProgress] = useState<(Progress & { runId: string }) | null>(null);
   const progressTick = useRef(0);
+  const liveRunId = liveRun?.id ?? null;
+  const liveRunSessionId = liveRun?.session_id ?? null;
+  const liveRunKind = liveRun?.kind ?? null;
   useEffect(() => {
-    if (!liveRun) {
+    if (!liveRunId || !liveRunSessionId || !liveRunKind) {
       setProgress(null);
       return;
     }
+    setProgress((current) => current?.runId === liveRunId ? current : null);
     const onEvent = (ev: Event) => {
       const e = (ev as CustomEvent<WorldEvent>).detail;
-      if (e.run_id ? e.run_id !== liveRun.id : e.session_id !== liveRun.session_id) return;
+      if (e.run_id ? e.run_id !== liveRunId : e.session_id !== liveRunSessionId) return;
       const p = e.payload ?? {};
-      if (e.type === "agent.progress" && typeof p.text === "string" && p.text.trim() && (!p.run_kind || p.run_kind === liveRun.kind)) {
-        setProgress({ text: p.text.trim(), at: Date.now() });
+      const stepText = (e.type === "agent.progress" || e.type === "run.activity") && typeof p.text === "string" ? p.text.trim() : "";
+      if (stepText && (!p.run_kind || p.run_kind === liveRunKind)) {
+        setProgress({ runId: liveRunId, text: stepText, at: Date.now() });
         if (Date.now() - progressTick.current > 3000) {
           progressTick.current = Date.now();
           setTick((n) => n + 1);
@@ -865,8 +899,14 @@ export function QuestRoom({
       }
     };
     window.addEventListener("world-event", onEvent);
-    return () => window.removeEventListener("world-event", onEvent);
-  }, [liveRun]);
+    const poll = window.setInterval(() => {
+      if (!document.hidden) setTick((n) => n + 1);
+    }, LIVE_STEPS_MS);
+    return () => {
+      window.removeEventListener("world-event", onEvent);
+      window.clearInterval(poll);
+    };
+  }, [liveRunId, liveRunSessionId, liveRunKind]);
 
   const stopReason = useMemo(() => {
     if (task?.status !== "failed") return null;
@@ -1134,7 +1174,7 @@ export function QuestRoom({
     if (!liveRun) return null;
     const who = byId.get(liveRun.agent_id)?.name ?? "The agent";
     if (liveRun.status === "queued") return liveRun.waiting_for === "disk" ? `${who} is waiting for disk space on its device` : `${who} is waiting for a free slot`;
-    return progress?.text ?? `${who} is ${liveRun.kind === "review" ? "reviewing" : "working"}`;
+    return (progress?.runId === liveRun.id ? progress.text : null) ?? `${who} is ${liveRun.kind === "review" ? "reviewing" : "working"}`;
   }, [liveRun, progress, byId]);
 
   const cost = sessions.reduce((n, s) => n + s.cost_usd, 0);
@@ -1236,7 +1276,7 @@ export function QuestRoom({
               agent={byId.get(entry.run.agent_id)}
               handles={handles}
               onOpenAgent={onOpenAgent}
-              progress={entry.run.id === liveRun?.id ? progress : null}
+              progress={entry.run.id === liveRunId && progress?.runId === liveRunId ? progress : null}
               tick={runIsLive(entry.run) ? tick : -1}
               onWithdraw={entry.run.status === "queued" && entry.run.kind !== "turn" ? () => void withdraw(entry.run) : undefined}
               withdrawing={withdrawing === entry.run.id}
@@ -1387,9 +1427,10 @@ export function QuestRoom({
         <section aria-label="Brief">
           {railHeading("Brief")}
           <details className="group/brief">
-            <summary className="cursor-pointer list-none text-w-sm leading-relaxed text-w-text2 group-open/brief:hidden">
-              <span className="line-clamp-3">{task.description}</span>
-              <span className="mt-1 inline-block text-w-xs font-medium text-w-link">Read the brief</span>
+            <summary className="cursor-pointer list-none text-w-sm leading-relaxed text-w-text2">
+              <span className="line-clamp-3 group-open/brief:hidden">{task.description}</span>
+              <span className="mt-1 inline-block text-w-xs font-medium text-w-link group-open/brief:hidden">Read the brief</span>
+              <span className="mt-1 hidden text-w-xs font-medium text-w-link group-open/brief:inline-block">Close the brief</span>
             </summary>
                 <div className="group/code relative mt-1">
                   <div className="max-h-40 overflow-y-auto rounded-md bg-w-field/60 p-2 pr-10 text-w-sm text-w-text">
@@ -1510,7 +1551,7 @@ export function QuestRoom({
           </div>
         )}
 
-        {resumable && (
+        {resumable && task?.status !== "done" && (
           <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border-2 border-w-line bg-w-card/70 px-2.5 py-1.5">
             <span className="min-w-0 flex-1 text-w-sm">
               {resumeNote ?? (task?.resume?.mode === "fresh" ? "Its session is gone. Resuming opens a fresh one on the same branch and hands over the last report." : "Resuming carries on in the same session and quest folder.")}

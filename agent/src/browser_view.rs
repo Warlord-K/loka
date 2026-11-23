@@ -4,6 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
@@ -18,6 +19,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(3);
 const PING_EVERY: Duration = Duration::from_secs(25);
 const MAX_FPS: u32 = 30;
 const PASTE_MAX_CHARS: usize = 2000;
+const VIEWER_OUTPUT_FRAMES: usize = 8;
 
 #[derive(Debug, PartialEq)]
 enum FromBrowser {
@@ -87,6 +89,11 @@ enum FromViewer {
     Nothing,
 }
 
+enum ViewerOutput {
+    Frame { frame: TermFrame, ack: Option<(u64, u64)> },
+    Ping,
+}
+
 fn from_viewer(message: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>) -> FromViewer {
     match message {
         Some(Ok(Message::Text(text))) => match serde_json::from_str::<TermFrame>(text.as_str()) {
@@ -97,6 +104,51 @@ fn from_viewer(message: Option<Result<Message, tokio_tungstenite::tungstenite::E
         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => FromViewer::Gone,
         Some(Ok(_)) => FromViewer::Nothing,
     }
+}
+
+async fn write_viewer<W>(
+    mut write: W,
+    mut output: mpsc::Receiver<ViewerOutput>,
+    acknowledgements: mpsc::UnboundedSender<(u64, u64)>,
+) -> Result<()>
+where
+    W: futures_util::Sink<Message> + Unpin,
+    W::Error: std::error::Error + Send + Sync + 'static,
+{
+    while let Some(message) = output.recv().await {
+        match message {
+            ViewerOutput::Frame { frame, ack } => {
+                send_frame(&mut write, &frame).await?;
+                if let Some(ack) = ack {
+                    let _ = acknowledgements.send(ack);
+                }
+            }
+            ViewerOutput::Ping => write.send(Message::Ping(Vec::new().into())).await?,
+        }
+    }
+    Ok(())
+}
+
+async fn queue_viewer(output: &mpsc::Sender<ViewerOutput>, frame: TermFrame, ack: Option<(u64, u64)>) -> Result<()> {
+    output.send(ViewerOutput::Frame { frame, ack }).await.context("viewer output closed")
+}
+
+async fn write_browser_input<W>(write: &mut W, frame: &TermFrame)
+where
+    W: futures_util::Sink<Message> + Unpin,
+{
+    for message in to_browser(frame) {
+        if write.send(Message::Text(message.to_string().into())).await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn write_browser_ack<W>(write: &mut W, seq: u64)
+where
+    W: futures_util::Sink<Message> + Unpin,
+{
+    let _ = write.send(Message::Text(json!({ "type": "ack", "seq": seq }).to_string().into())).await;
 }
 
 async fn find_port(root: &Path, job: &TerminalJob, agent_id: Uuid, own: bool) -> Option<u16> {
@@ -121,11 +173,16 @@ pub async fn run_session(api: &RunnerApi, root: &Path, job: TerminalJob) -> Resu
 }
 
 async fn watch(api: &RunnerApi, root: &Path, job: &TerminalJob, agent_id: Uuid) -> Result<()> {
-    let (mut viewer_write, mut viewer_read) = connect_api(api, job.id).await?.split();
+    let (viewer_write, mut viewer_read) = connect_api(api, job.id).await?.split();
+    let (viewer_tx, viewer_rx) = mpsc::channel(VIEWER_OUTPUT_FRAMES);
+    let (ack_tx, mut ack_rx) = mpsc::unbounded_channel();
+    let mut viewer_output = tokio::task::JoinSet::new();
+    viewer_output.spawn(write_viewer(viewer_write, viewer_rx, ack_tx));
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
     let mut told: Option<&str> = None;
     let mut own = false;
+    let mut epoch = 0u64;
     'session: loop {
         let local = match find_port(root, job, agent_id, own).await {
             Some(port) => tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/?pacing=ack&maxFps={MAX_FPS}")).await.ok(),
@@ -134,7 +191,7 @@ async fn watch(api: &RunnerApi, root: &Path, job: &TerminalJob, agent_id: Uuid) 
         let Some((local, _)) = local else {
             let reason = told.unwrap_or(NOT_RUNNING);
             if told.is_none() {
-                send_frame(&mut viewer_write, &TermFrame::Idle { reason: reason.to_string() }).await?;
+                queue_viewer(&viewer_tx, TermFrame::Idle { reason: reason.to_string() }, None).await?;
                 told = Some(reason);
             }
             let wait = tokio::time::sleep(LOOK_AGAIN);
@@ -146,18 +203,21 @@ async fn watch(api: &RunnerApi, root: &Path, job: &TerminalJob, agent_id: Uuid) 
                         FromViewer::Gone => break 'session,
                         FromViewer::Input(TermFrame::Open { url }) => {
                             match open_page(root.to_path_buf(), agent_id, job.id, url).await {
-                                Some(message) => send_frame(&mut viewer_write, &TermFrame::Error { message }).await?,
+                                Some(message) => queue_viewer(&viewer_tx, TermFrame::Error { message }, None).await?,
                                 None => own = true,
                             }
                             break;
                         }
                         _ => {}
                     },
-                    _ = ping.tick() => viewer_write.send(Message::Ping(Vec::new().into())).await?,
+                    _ = ping.tick() => viewer_tx.send(ViewerOutput::Ping).await.context("viewer output closed")?,
+                    result = viewer_output.join_next() => return result.context("viewer output stopped")?.context("viewer output failed")?,
                 }
             }
             continue;
         };
+        epoch = epoch.wrapping_add(1);
+        let local_epoch = epoch;
         let (mut browser_write, mut browser_read) = local.split();
         let mut showing = false;
         loop {
@@ -166,20 +226,21 @@ async fn watch(api: &RunnerApi, root: &Path, job: &TerminalJob, agent_id: Uuid) 
                     Some(Ok(Message::Text(text))) => match from_browser(text.as_str()) {
                         Some(FromBrowser::Frame { frame, seq }) => {
                             if frame.runner_output_fits() {
-                                send_frame(&mut viewer_write, &frame).await?;
+                                queue_viewer(&viewer_tx, frame, Some((local_epoch, seq))).await?;
+                            } else {
+                                write_browser_ack(&mut browser_write, seq).await;
                             }
-                            let _ = browser_write.send(Message::Text(json!({ "type": "ack", "seq": seq }).to_string().into())).await;
                         }
-                        Some(FromBrowser::Page(page)) => send_frame(&mut viewer_write, &page).await?,
+                        Some(FromBrowser::Page(page)) => queue_viewer(&viewer_tx, page, None).await?,
                         Some(FromBrowser::Showing(false)) if showing => {
                             showing = false;
-                            send_frame(&mut viewer_write, &TermFrame::Idle { reason: NOT_RUNNING.to_string() }).await?;
+                            queue_viewer(&viewer_tx, TermFrame::Idle { reason: NOT_RUNNING.to_string() }, None).await?;
                         }
                         Some(FromBrowser::Showing(true)) => showing = true,
                         Some(FromBrowser::Showing(false)) | None => {}
                     },
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
-                        send_frame(&mut viewer_write, &TermFrame::Idle { reason: CLOSED.to_string() }).await?;
+                        queue_viewer(&viewer_tx, TermFrame::Idle { reason: CLOSED.to_string() }, None).await?;
                         told = Some(CLOSED);
                         break;
                     }
@@ -189,7 +250,7 @@ async fn watch(api: &RunnerApi, root: &Path, job: &TerminalJob, agent_id: Uuid) 
                     FromViewer::Gone => break 'session,
                     FromViewer::Input(TermFrame::Open { url }) => {
                         match open_page(root.to_path_buf(), agent_id, job.id, url).await {
-                            Some(message) => send_frame(&mut viewer_write, &TermFrame::Error { message }).await?,
+                            Some(message) => queue_viewer(&viewer_tx, TermFrame::Error { message }, None).await?,
                             None if !own => {
                                 own = true;
                                 continue 'session;
@@ -198,15 +259,17 @@ async fn watch(api: &RunnerApi, root: &Path, job: &TerminalJob, agent_id: Uuid) 
                         }
                     }
                     FromViewer::Input(frame) => {
-                        for message in to_browser(&frame) {
-                            if browser_write.send(Message::Text(message.to_string().into())).await.is_err() {
-                                break;
-                            }
-                        }
+                        write_browser_input(&mut browser_write, &frame).await;
                     }
                     FromViewer::Nothing => {}
                 },
-                _ = ping.tick() => viewer_write.send(Message::Ping(Vec::new().into())).await?,
+                Some((ack_epoch, seq)) = ack_rx.recv() => {
+                    if ack_epoch == local_epoch {
+                        write_browser_ack(&mut browser_write, seq).await;
+                    }
+                },
+                _ = ping.tick() => viewer_tx.send(ViewerOutput::Ping).await.context("viewer output closed")?,
+                result = viewer_output.join_next() => return result.context("viewer output stopped")?.context("viewer output failed")?,
             }
         }
     }
@@ -253,5 +316,55 @@ mod tests {
         assert_eq!(to_browser(&TermFrame::Paste { text: "x".repeat(5000) }).len(), PASTE_MAX_CHARS);
         assert!(to_browser(&TermFrame::In { data: "ls\r".into() }).is_empty());
         assert!(to_browser(&TermFrame::Open { url: "https://example.com".into() }).is_empty());
+    }
+
+    #[tokio::test]
+    async fn stalled_viewer_does_not_block_control_and_acks_after_delivery() {
+        let (delivered_tx, mut delivered_rx) = mpsc::unbounded_channel();
+        let sink = futures_util::sink::unfold(delivered_tx, |delivered, message| async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            delivered.send(message).unwrap();
+            Ok::<_, std::convert::Infallible>(delivered)
+        });
+        let (viewer_tx, viewer_rx) = mpsc::channel(VIEWER_OUTPUT_FRAMES);
+        let (ack_tx, mut ack_rx) = mpsc::unbounded_channel();
+        let writer = tokio::spawn(write_viewer(Box::pin(sink), viewer_rx, ack_tx));
+        let frame = TermFrame::Frame { seq: 41, data: "AAAA".into(), width: 1280, height: 720 };
+        let key = TermFrame::Key {
+            event: "keyDown".into(),
+            key: "a".into(),
+            code: Some("KeyA".into()),
+            text: Some("a".into()),
+            key_code: Some(65),
+            modifiers: 0,
+        };
+        let (browser_tx, mut browser_rx) = mpsc::unbounded_channel();
+        let browser_sink = futures_util::sink::unfold(browser_tx, |browser, message| async move {
+            browser.send(message).unwrap();
+            Ok::<_, std::convert::Infallible>(browser)
+        });
+        let mut browser_write = Box::pin(browser_sink);
+        let started = tokio::time::Instant::now();
+
+        queue_viewer(&viewer_tx, frame.clone(), Some((7, 41))).await.unwrap();
+        tokio::time::timeout(Duration::from_millis(50), write_browser_input(&mut browser_write, &key)).await.unwrap();
+        let Message::Text(input) = tokio::time::timeout(Duration::from_millis(50), browser_rx.recv()).await.unwrap().unwrap() else {
+            panic!("unexpected browser input")
+        };
+        assert_eq!(serde_json::from_str::<Value>(input.as_str()).unwrap()["type"], "input_keyboard");
+        assert!(ack_rx.try_recv().is_err());
+
+        let ack = tokio::time::timeout(Duration::from_millis(500), ack_rx.recv()).await.unwrap().unwrap();
+        assert_eq!(ack, (7, 41));
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        write_browser_ack(&mut browser_write, ack.1).await;
+        let Message::Text(ack) = browser_rx.recv().await.unwrap() else { panic!("unexpected browser acknowledgement") };
+        assert_eq!(serde_json::from_str::<Value>(ack.as_str()).unwrap(), json!({ "type": "ack", "seq": 41 }));
+        let delivered = delivered_rx.recv().await.unwrap();
+        let Message::Text(text) = delivered else { panic!("unexpected viewer message") };
+        assert_eq!(serde_json::from_str::<TermFrame>(text.as_str()).unwrap(), frame);
+
+        drop(viewer_tx);
+        writer.await.unwrap().unwrap();
     }
 }

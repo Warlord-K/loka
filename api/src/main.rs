@@ -272,6 +272,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/world/uploads/{id}", get(routes::world::get_upload))
         .route("/world/notifications", get(routes::world::notifications))
+        .route("/world/away", get(routes::world::away_summary))
         .route("/world/notifications/seen", post(routes::world::notifications_seen))
         .route("/world/notifications/clear", post(routes::world::notifications_clear))
         .route(

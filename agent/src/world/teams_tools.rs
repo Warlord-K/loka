@@ -174,10 +174,7 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, name: &str, args: &Va
             if teams.is_empty() {
                 return Ok("Your person has no teams yet.".into());
             }
-            let mut out = Vec::new();
-            for team in teams {
-                out.push(describe(&store.team_detail(team).await?));
-            }
+            let out = store.team_details(teams).await?.iter().map(describe).collect::<Vec<_>>();
             Ok(out.join("\n"))
         }
         "create_team" => {

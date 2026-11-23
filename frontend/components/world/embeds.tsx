@@ -582,16 +582,26 @@ function reportBrief(ref: string): Promise<ReportBrief | null> {
 }
 
 const itemCache = new Map<string, Promise<CanvasItem | null>>();
-if (typeof window !== "undefined") window.addEventListener(REPORTS_STALE, () => itemCache.clear());
+const itemLoads = new Map<string, Promise<CanvasItem[]>>();
+if (typeof window !== "undefined")
+  window.addEventListener(REPORTS_STALE, () => {
+    itemCache.clear();
+    itemLoads.clear();
+  });
 
 function canvasItem(report: string, item: string): Promise<CanvasItem | null> {
   const key = `${report}#${item}`;
   const hit = itemCache.get(key);
   if (hit) return hit;
-  const pending = reportsApi
-    .get(report)
-    .then((d) => d.report.canvas?.items.find((i) => i.id === item) ?? null)
-    .catch(() => null);
+  let load = itemLoads.get(report);
+  if (!load) {
+    const request = reportsApi.get(report).then((d) => d.report.canvas?.items ?? []);
+    load = request.finally(() => {
+      if (itemLoads.get(report) === load) itemLoads.delete(report);
+    });
+    itemLoads.set(report, load);
+  }
+  const pending = load.then((items) => items.find((candidate) => candidate.id === item) ?? null).catch(() => null);
   itemCache.set(key, pending);
   return pending;
 }

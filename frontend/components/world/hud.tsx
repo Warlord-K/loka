@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { Bell, BellRinging, BookOpenText, ChatsTeardrop, ClockCounterClockwise, CrownSimple, Hammer, Keyboard, Lightning, Microphone, Newspaper, Notepad, Palette, Scroll, SquaresFour, TerminalWindow, X, type Icon } from "@phosphor-icons/react";
+import { Bell, Globe, BellRinging, BookOpenText, ChatsTeardrop, ClockCounterClockwise, CrownSimple, Hammer, Keyboard, Lightning, Microphone, Newspaper, Notepad, Palette, Scroll, SquaresFour, TerminalWindow, X, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import type { Progress } from "@/lib/loka";
 import { AgentAvatar, usePortrait, type Portrait } from "./channel-ui";
@@ -265,4 +265,4 @@ export function Toasts({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: num
   );
 }
 
-export const SLOT_ICONS = { Quick: Lightning, Quests: Scroll, Chat: ChatsTeardrop, History: ClockCounterClockwise, Workshop: Hammer, Main: CrownSimple, Talk: Microphone, Lists: Notepad, Reports: BookOpenText, Terminal: TerminalWindow, Workspace: SquaresFour };
+export const SLOT_ICONS = { Quick: Lightning, Quests: Scroll, Chat: ChatsTeardrop, History: ClockCounterClockwise, Workshop: Hammer, Main: CrownSimple, Talk: Microphone, Lists: Notepad, Reports: BookOpenText, Terminal: TerminalWindow, Workspace: SquaresFour, Browser: Globe };

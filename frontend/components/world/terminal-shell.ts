@@ -12,6 +12,8 @@ import { wb, type TermEvent, type WbTerm } from "./workbench/bridge";
 import { loadTerminalFont, readTerminal, reducedMotion, selectionSpot, TERMINAL_FONTS, terminalFontSize, terminalTheme, typeCommand } from "./terminal-surface";
 
 function b64ToBytes(data: string): Uint8Array {
+  const fromBase64 = (Uint8Array as typeof Uint8Array & { fromBase64?: (value: string) => Uint8Array }).fromBase64;
+  if (fromBase64) return fromBase64(data);
   const raw = atob(data);
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
@@ -79,6 +81,8 @@ export class Shell {
   private pendingNativeId: string | null = null;
   private localOpening: Promise<WbTerm> | null = null;
   private localOpener: LocalOpener | null = null;
+  private fitFrame: number | null = null;
+  private sentSize: { target: string | WebSocket; cols: number; rows: number } | null = null;
   private protectedCloseNative: string | null = null;
   private closing: Promise<ShellCloseResult> | null = null;
   private generation = 0;
@@ -131,16 +135,22 @@ export class Shell {
     const onFocus = () => this.events.focused(this.id);
     textarea?.addEventListener("focus", onFocus);
     this.cleanups.push(() => textarea?.removeEventListener("focus", onFocus));
+    let placedSelection = false;
     const place = () => {
       const picked = this.term.hasSelection() && this.term.getSelection().trim();
+      placedSelection = !!picked;
       this.events.selection(this.id, picked ? selectionSpot(this.term, this.host.querySelector(".xterm-screen")) : null);
     };
     const selecting = this.term.onSelectionChange(place);
-    const scrolling = this.term.onScroll(place);
+    const scrolling = this.term.onScroll(() => {
+      if (this.term.hasSelection() || placedSelection) place();
+    });
     const input = this.term.onData((data) => this.send(data));
     const resized = this.term.onResize(({ cols, rows }) => this.sendSize(cols, rows));
     const titled = this.term.onTitleChange((title) => {
-      this.title = title.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80);
+      const next = title.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80);
+      if (next === this.title) return;
+      this.title = next;
       this.events.changed(this.id);
     });
     this.cleanups.push(() => {
@@ -150,9 +160,15 @@ export class Shell {
       input.dispose();
       resized.dispose();
     });
-    const observer = new ResizeObserver(() => this.fit());
+    const observer = new ResizeObserver(() => this.scheduleFit());
     observer.observe(this.host);
-    this.cleanups.push(() => observer.disconnect());
+    this.cleanups.push(() => {
+      observer.disconnect();
+      if (this.fitFrame !== null) {
+        window.cancelAnimationFrame(this.fitFrame);
+        this.fitFrame = null;
+      }
+    });
   }
 
   get state(): ShellState {
@@ -176,6 +192,10 @@ export class Shell {
   }
 
   fit() {
+    if (this.fitFrame !== null) {
+      window.cancelAnimationFrame(this.fitFrame);
+      this.fitFrame = null;
+    }
     if (this.disposed || !this.host.isConnected || this.host.clientWidth === 0 || this.host.clientHeight === 0) return;
     const size = Math.max(2, Math.round(terminalFontSize() * this.scale * 100) / 100);
     if (this.term.options.fontSize !== size) this.term.options.fontSize = size;
@@ -185,6 +205,14 @@ export class Shell {
     } catch {
       return;
     }
+  }
+
+  scheduleFit() {
+    if (this.disposed || this.fitFrame !== null) return;
+    this.fitFrame = window.requestAnimationFrame(() => {
+      this.fitFrame = null;
+      this.fit();
+    });
   }
 
   focus() {
@@ -228,10 +256,19 @@ export class Shell {
 
   private sendSize(cols: number, rows: number) {
     if (this.nativeId) {
-      void wb.termResize(this.nativeId, cols, rows).catch(() => {});
+      const sent = { target: this.nativeId, cols, rows };
+      if (this.sentSize?.target === sent.target && this.sentSize.cols === cols && this.sentSize.rows === rows) return;
+      this.sentSize = sent;
+      void wb.termResize(this.nativeId, cols, rows).catch(() => {
+        if (this.sentSize === sent) this.sentSize = null;
+      });
       return;
     }
-    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: "resize", cols, rows }));
+    const socket = this.socket;
+    if (socket?.readyState !== WebSocket.OPEN) return;
+    if (this.sentSize?.target === socket && this.sentSize.cols === cols && this.sentSize.rows === rows) return;
+    socket.send(JSON.stringify({ type: "resize", cols, rows }));
+    this.sentSize = { target: socket, cols, rows };
   }
 
   private detach() {
@@ -241,6 +278,7 @@ export class Shell {
     if (this.remoteSessionId && this.socket?.readyState !== WebSocket.OPEN) void worldApi.closeTerminal(this.remoteSessionId).catch(() => {});
     this.socket?.close();
     this.socket = null;
+    this.sentSize = null;
     this.remoteSessionId = null;
     this.nativeId = null;
     this.pendingNativeId = null;

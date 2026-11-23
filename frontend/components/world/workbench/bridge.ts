@@ -8,6 +8,7 @@ export interface WbOpen {
   branch: string | null;
   base: string | null;
   head: string | null;
+  root_entries?: WbEntry[];
 }
 
 export interface WbEntry {

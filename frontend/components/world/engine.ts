@@ -289,6 +289,8 @@ export class LokaEngine {
   private marker: { x: number; y: number; t: number } | null = null;
   private raf = 0;
   private last = 0;
+  private hidden = false;
+  private destroyed = false;
   private t = 0;
   private peacockSprite = makePeacock();
   private shadow = makeCanvas(12, 4);
@@ -367,6 +369,7 @@ export class LokaEngine {
   }
 
   destroy(): void {
+    this.destroyed = true;
     cancelAnimationFrame(this.raf);
     for (const fn of this.cleanup) fn();
   }
@@ -416,6 +419,16 @@ export class LokaEngine {
   folkSay(id: string, text: string): void {
     const c = this.world.critters.find((x) => x.id === id);
     if (c) c.say = { text: shortSay(text), until: this.t + 6 };
+  }
+
+  setHidden(hidden: boolean): void {
+    if (hidden === this.hidden || this.destroyed) return;
+    this.hidden = hidden;
+    cancelAnimationFrame(this.raf);
+    if (hidden) return;
+    this.last = performance.now();
+    this.due = 0;
+    this.raf = requestAnimationFrame(this.loop);
   }
 
   setPaused(paused: boolean): void {
@@ -696,12 +709,14 @@ export class LokaEngine {
     this.hudScale = (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16;
     this.w = Math.max(1, Math.round(box.width * dpr));
     this.h = Math.max(1, Math.round(box.height * dpr));
-    this.canvas.width = this.w;
-    this.canvas.height = this.h;
+    if (this.canvas.width !== this.w) this.canvas.width = this.w;
+    if (this.canvas.height !== this.h) this.canvas.height = this.h;
     const css = Math.max(2, Math.floor(Math.min(box.width / (T * 20), box.height / (T * 12))));
     this.P = newArt ? snapScale(box.width, box.height, dpr) : Math.max(1, Math.round(css * dpr));
-    this.light.width = Math.ceil(this.w / 4);
-    this.light.height = Math.ceil(this.h / 4);
+    const lightW = Math.ceil(this.w / 4);
+    const lightH = Math.ceil(this.h / 4);
+    if (this.light.width !== lightW) this.light.width = lightW;
+    if (this.light.height !== lightH) this.light.height = lightH;
     this.ctx.imageSmoothingEnabled = false;
   }
 

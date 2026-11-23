@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { keyFrame, MAX_VIEWS, pageToReopen, modifiers, mouseButton, pagePoint, startView, viewKey, viewReducer, viewTitle, withView } from "./browser-view.ts";
+import { coalesceWheel, keyFrame, MAX_VIEWS, pageToReopen, modifiers, mouseButton, pagePoint, startView, viewKey, viewReducer, viewTitle, withView } from "./browser-view.ts";
 
 const run = (...messages) => messages.reduce(viewReducer, startView());
 
@@ -41,6 +41,16 @@ test("clicks map onto the page through the letterboxed picture", () => {
   assert.deepEqual(pagePoint({ x: 500, y: 450 }, box, frame), { x: 800, y: 400 });
   assert.equal(pagePoint({ x: 500, y: 100 }, box, frame), null);
   assert.equal(pagePoint({ x: 500, y: 450 }, box, { width: 0, height: 0 }), null);
+});
+
+test("wheel input combines within a frame and keeps modifier boundaries ordered", () => {
+  const first = { x: 10, y: 20, dx: 2, dy: 3, modifiers: 0 };
+  const combined = coalesceWheel(first, { x: 30, y: 40, dx: -1, dy: 5, modifiers: 0 });
+  assert.equal(combined.flush, null);
+  assert.deepEqual(combined.pending, { x: 30, y: 40, dx: 1, dy: 8, modifiers: 0 });
+  const boundary = coalesceWheel(combined.pending, { x: 50, y: 60, dx: 4, dy: 6, modifiers: 8 });
+  assert.deepEqual(boundary.flush, combined.pending);
+  assert.deepEqual(boundary.pending, { x: 50, y: 60, dx: 4, dy: 6, modifiers: 8 });
 });
 
 test("keys carry text only when they type something", () => {

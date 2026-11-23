@@ -16,7 +16,7 @@ import {
   ReactFlowProvider,
   applyNodeChanges,
   useReactFlow,
-  useViewport,
+  useStore,
   type Edge,
   type Node,
   type NodeChange,
@@ -331,9 +331,42 @@ function ItemView({ data, selected }: NodeProps<ItemNode>) {
   );
 }
 
+function MarkPopover({ marks }: { marks: CanvasMark[] }) {
+  const { resolve, removeMark, canEdit } = useCtx();
+  const zoom = useStore((state) => state.transform[2]);
+  return (
+    <div className="absolute left-0 top-1 z-10 origin-top-left" style={{ transform: `scale(${1 / zoom})` }}>
+      <motion.div {...POPOVER_MOTION} className="nowheel w-72 origin-top-left space-y-2 rounded-lg border-2 border-w-ink bg-w-paper p-3 shadow-[0_3px_0_rgb(var(--w-ink))]">
+        {marks.map((m) => (
+          <div key={m.id} className="space-y-1 border-b border-w-line pb-2 last:border-0 last:pb-0">
+            <p className={cn("whitespace-pre-wrap text-w-sm leading-snug", m.status === "open" ? "text-w-strong" : "text-w-muted line-through")}>{m.body}</p>
+            {m.reply && (
+              <p className="flex gap-1 text-w-xs text-w-text2">
+                <MeaningIcon.reply size={11} weight="bold" className="mt-0.5 shrink-0 text-[rgb(var(--w-chart-3))]" aria-hidden />
+                {m.reply}
+              </p>
+            )}
+            {canEdit && (
+              <div className="-ml-2.5 flex items-center gap-3">
+                <button type="button" onClick={() => resolve(m, m.status === "open")} className={cn(BTN_GHOST, "h-11 text-w-xs sm:h-7")}>
+                  {m.status === "open" ? <Check size={12} weight="bold" /> : <ClockCounterClockwise size={12} />}
+                  {m.status === "open" ? "Resolve" : "Reopen"}
+                </button>
+                <button type="button" onClick={() => removeMark(m)} aria-label={m.kind === "sticky" ? "Delete this sticky note" : "Delete this mark"} className={cn(BTN_DANGER_GHOST, "h-11 text-w-xs sm:h-7")}>
+                  <Trash size={12} weight="bold" aria-hidden />
+                  Delete
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+      </motion.div>
+    </div>
+  );
+}
+
 function MarkView({ data }: NodeProps<MarkNode>) {
-  const { openMark, setOpenMark, resolve, removeMark, canEdit } = useCtx();
-  const { zoom } = useViewport();
+  const { openMark, setOpenMark } = useCtx();
   const marks = data.marks;
   const open = marks.filter((m) => m.status === "open");
   const shown = marks.some((m) => m.id === openMark);
@@ -352,42 +385,26 @@ function MarkView({ data }: NodeProps<MarkNode>) {
       >
         {open.length > 1 ? <span className="text-w-2xs font-bold">{open.length}</span> : open.length ? <MapPin size={14} weight="fill" /> : <Check size={13} weight="bold" />}
       </button>
-      <div className="absolute left-0 top-1 z-10 origin-top-left" style={{ transform: `scale(${1 / zoom})` }}>
-        <AnimatePresence>
-          {shown && (
-            <motion.div {...POPOVER_MOTION} className="nowheel w-72 origin-top-left space-y-2 rounded-lg border-2 border-w-ink bg-w-paper p-3 shadow-[0_3px_0_rgb(var(--w-ink))]">
-              {marks.map((m) => (
-                <div key={m.id} className="space-y-1 border-b border-w-line pb-2 last:border-0 last:pb-0">
-                  <p className={cn("whitespace-pre-wrap text-w-sm leading-snug", m.status === "open" ? "text-w-strong" : "text-w-muted line-through")}>{m.body}</p>
-                  {m.reply && (
-                    <p className="flex gap-1 text-w-xs text-w-text2">
-                      <MeaningIcon.reply size={11} weight="bold" className="mt-0.5 shrink-0 text-[rgb(var(--w-chart-3))]" aria-hidden />
-                      {m.reply}
-                    </p>
-                  )}
-                  {canEdit && (
-                    <div className="-ml-2.5 flex items-center gap-3">
-                      <button type="button" onClick={() => resolve(m, m.status === "open")} className={cn(BTN_GHOST, "h-11 text-w-xs sm:h-7")}>
-                        {m.status === "open" ? <Check size={12} weight="bold" /> : <ClockCounterClockwise size={12} />}
-                        {m.status === "open" ? "Resolve" : "Reopen"}
-                      </button>
-                      <button type="button" onClick={() => removeMark(m)} aria-label={m.kind === "sticky" ? "Delete this sticky note" : "Delete this mark"} className={cn(BTN_DANGER_GHOST, "h-11 text-w-xs sm:h-7")}>
-                        <Trash size={12} weight="bold" aria-hidden />
-                        Delete
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+      <AnimatePresence>{shown && <MarkPopover marks={marks} />}</AnimatePresence>
     </div>
   );
 }
 
 const nodeTypes = { item: ItemView, mark: MarkView };
+
+function StrokePreview({ stroke }: { stroke: [number, number][] }) {
+  const zoom = useStore((state) => state.transform[2]);
+  return (
+    <svg className="pointer-events-none absolute inset-0 h-full w-full text-[rgb(var(--w-chart-5))]">
+      <polyline points={stroke.map(([x, y]) => `${x},${y}`).join(" ")} fill="none" stroke="currentColor" strokeWidth={3 * zoom} strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function ZoomPercent() {
+  const zoom = useStore((state) => state.transform[2]);
+  return <span className="min-w-11 select-none text-center text-w-xs font-medium tabular-nums text-w-text2">{Math.round(zoom * 100)}%</span>;
+}
 
 function sides(from: CanvasItem | undefined, to: CanvasItem | undefined): [string, string] {
   if (!from || !to) return ["r", "l"];
@@ -459,7 +476,6 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
   const report = detail.report;
   const canEdit = detail.can_edit;
   const flow = useReactFlow<CanvasNode, Edge>();
-  const { zoom } = useViewport();
   const wrap = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderButton = useRef<HTMLButtonElement>(null);
@@ -649,8 +665,10 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
   }, [doc.items, doc.edges, canEdit]);
 
   const onNodesChange = useCallback((changes: NodeChange<CanvasNode>[]) => {
+    const selectionChanged = changes.some((change) => change.type !== "position" && change.type !== "dimensions");
     setNodes((list) => {
       const next = applyNodeChanges(changes, list);
+      if (!selectionChanged) return next;
       selected.current = new Set(next.filter((n) => n.type === "item" && n.selected).map((n) => n.id));
       setSingle(selected.current.size === 1 ? [...selected.current][0] : null);
       const many = selected.current.size > 0 ? [...selected.current] : [];
@@ -908,7 +926,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
   }, [focus, nodes.length, doc.items, flow]);
   const focusItem = (id: string | null) => {
     const item = doc.items.find((i) => i.id === id);
-    if (item) void flow.setCenter(item.x + item.w / 2, item.y + item.h / 2, { zoom: Math.max(zoom, 0.8), duration: reduced() ? 0 : 260 });
+    if (item) void flow.setCenter(item.x + item.w / 2, item.y + item.h / 2, { zoom: Math.max(flow.getZoom(), 0.8), duration: reduced() ? 0 : 260 });
   };
 
   const penDown = (e: ReactPointerEvent) => {
@@ -1082,11 +1100,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
 
         {tool === "pen" && (
           <div className="absolute inset-0 z-10 cursor-crosshair touch-none" onPointerDown={penDown} onPointerMove={penMove} onPointerUp={penUp} onPointerCancel={penUp}>
-            {stroke && (
-              <svg className="pointer-events-none absolute inset-0 h-full w-full text-[rgb(var(--w-chart-5))]">
-                <polyline points={stroke.screen.map(([x, y]) => `${x},${y}`).join(" ")} fill="none" stroke="currentColor" strokeWidth={3 * zoom} strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            )}
+            {stroke && <StrokePreview stroke={stroke.screen} />}
           </div>
         )}
 
@@ -1406,7 +1420,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
         <div className="absolute bottom-16 right-3 z-20 flex items-center gap-0.5 @3xl/board:bottom-3 rounded-lg border-2 border-w-ink bg-w-paper/95 p-0.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
           <ClusterButton icon={MapTrifold} label="Minimap" active={minimap} onClick={() => setMinimap((v) => !v)} />
           <ClusterButton icon={Minus} label="Zoom out" onClick={() => void flow.zoomOut({ duration: reduced() ? 0 : 180 })} />
-          <span className="min-w-11 select-none text-center text-w-xs font-medium tabular-nums text-w-text2">{Math.round(zoom * 100)}%</span>
+          <ZoomPercent />
           <ClusterButton icon={Plus} label="Zoom in" onClick={() => void flow.zoomIn({ duration: reduced() ? 0 : 180 })} />
           <ClusterButton icon={CornersOut} label="Fit to view" onClick={fit} />
         </div>

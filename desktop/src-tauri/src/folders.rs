@@ -209,7 +209,7 @@ fn views(folders: Vec<SharedFolder>) -> Vec<FolderView> {
     folders.into_iter().map(view).collect()
 }
 
-async fn guarded_root(window: &WebviewWindow) -> Result<PathBuf, String> {
+pub(crate) async fn guarded_root(window: &WebviewWindow) -> Result<PathBuf, String> {
     require_trusted(window)?;
     Ok(runner_root_of(&workspaces_root(window)?))
 }
