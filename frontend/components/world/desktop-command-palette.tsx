@@ -566,8 +566,8 @@ export function DesktopCommandPalette({
           void tell();
         } else if (selected === TELL && pending) e.preventDefault();
       }}
-      overlayClassName="fixed inset-0 z-[80] bg-w-scrim/55 backdrop-blur-[2px] data-[state=open]:animate-w-scrim-in data-[state=closed]:animate-w-scrim-out motion-reduce:!animate-none"
-      contentClassName="fixed inset-x-0 top-[12vh] z-[81] mx-auto w-[calc(100%-1.5rem)] max-w-xl origin-center data-[state=open]:animate-w-modal-in data-[state=closed]:animate-w-modal-out motion-reduce:!animate-none overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none"
+      overlayClassName="fixed inset-0 z-[80] bg-w-scrim/55 backdrop-blur-[2px] data-[state=open]:animate-w-fade-quick motion-reduce:!animate-none"
+      contentClassName="fixed inset-x-0 top-[12vh] z-[81] mx-auto w-[calc(100%-1.5rem)] max-w-xl data-[state=open]:animate-w-fade-quick motion-reduce:!animate-none overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none"
     >
         <div className="flex items-center gap-2 border-b-2 border-dashed border-w-line2 px-3">
           <MagnifyingGlass size={18} weight="bold" className="text-w-muted" />

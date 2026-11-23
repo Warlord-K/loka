@@ -1,21 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alarm, BellRinging, CalendarBlank, CheckSquare, Clock, Copy, LinkSimple, Plus, Quotes, Square, X, Check } from "@phosphor-icons/react";
+import * as PopoverPrimitive from "@radix-ui/react-popover";
+import { Alarm, BellRinging, CalendarBlank, CaretRight, CheckSquare, CircleHalf, Clock, Copy, Flag, LinkSimple, Notepad, Plus, Quotes, Square, UserCircle, X, Check, type Icon } from "@phosphor-icons/react";
 import { MAIN_TARGET, sendQuote } from "./quote";
 import { AnimatePresence, motion } from "framer-motion";
-import { MODAL_MOTION, scrimMotion } from "./motion";
+import { MODAL_MOTION, scrimMotion, CARD_LAYOUT } from "./motion";
 import { cn } from "@/lib/utils";
 import { useNow } from "@/lib/clock";
 import { ProposalPanel, ProposalStrip } from "./todo-actions";
 import { matchesQuery, worldApi, type Todo, type WorldAgent } from "@/lib/world";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, ITEM_CARD, MODAL, PILL_INFO, BTN_DANGER_GHOST, BTN_SECONDARY, PIXEL } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, ITEM_CARD, MODAL, PILL_INFO, BTN_DANGER_GHOST, BTN_SECONDARY, PIXEL, FOCUS } from "./styles";
 import { BoardColumn } from "./board-kit";
+import { StatusIcon } from "./quest-ui";
 import { MOVE_FAILED, moveFailureNote, placeOpenTodo } from "@/lib/todo-board";
 import { latestOnly } from "@/lib/latest";
 import { AgentFace } from "./channel-ui";
 import { Shimmer } from "./work-ui";
-import { CLOSE_BTN } from "./settings-shell";
+import { GHOST_ICON_BTN } from "./settings-shell";
+import { MENU, WSelect } from "./controls";
 import { MeaningIcon } from "@/lib/meaning-icons";
 import { RichText, useAgentHandles } from "./chat-kit";
 
@@ -42,7 +45,8 @@ type MoveStep = "up" | "down" | "left" | "right";
 const MOVE_KEYS: Record<string, MoveStep> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 const SAVE_FAILED = "Could not save that change, so it is back as it was.";
 const todoCache: { list: Todo[] | null } = { list: null };
-const COLUMN_DOT: Record<string, string> = { todo: "bg-w-muted", progress: "bg-w-teal", done: "bg-w-ok", cancelled: "bg-w-faint" };
+const COLUMN_STATUS: Record<string, string> = { todo: "todo", progress: "in_progress", done: "done", cancelled: "cancelled" };
+const columnMark = (column: string, size = 12) => <StatusIcon status={COLUMN_STATUS[column] ?? "todo"} size={size} />;
 
 export function ageLabel(ms: number): string {
   const m = Math.max(0, Math.floor(ms / 60000));
@@ -216,7 +220,8 @@ function TodoCard({
     onDragOverCard();
   };
   return (
-    <li
+    <motion.li layout="position" layoutId={`todo-card-${todo.id}`} transition={CARD_LAYOUT} className="list-none">
+    <div
       draggable
       tabIndex={0}
       data-todo-id={todo.id}
@@ -245,14 +250,14 @@ function TodoCard({
       }}
       className={cn(
         ITEM_CARD,
-        "group relative flex cursor-pointer items-start gap-2.5 px-3 py-2.5 text-w-sm outline-none focus-visible:ring-2 focus-visible:ring-w-teal",
+        "group relative flex cursor-pointer items-start gap-3 px-3.5 py-3 text-w-base outline-none focus-visible:ring-2 focus-visible:ring-w-teal",
         dragging && "opacity-40",
         (pending || closed) && "opacity-65",
         over && "before:absolute before:-top-1.5 before:inset-x-1 before:h-0.5 before:rounded-md before:bg-w-teal",
       )}
     >
       {closed ? (
-        <CheckSquare size={17} weight="fill" className={cn("mt-px shrink-0", todo.status === "done" ? "text-w-ok" : "text-w-faint")} />
+        <CheckSquare size={19} weight="fill" className={cn("mt-px shrink-0", todo.status === "done" ? "text-w-ok" : "text-w-faint")} />
       ) : (
         <button
           type="button"
@@ -263,12 +268,12 @@ function TodoCard({
           aria-label={pending ? `Undo ${todo.text}` : `Done: ${todo.text}`}
           className="mt-px shrink-0 rounded transition-colors"
         >
-          {pending ? <CheckSquare size={17} weight="fill" className="text-w-ok" /> : <Square size={17} weight="regular" className="text-w-muted hover:text-w-ok" />}
+          {pending ? <CheckSquare size={19} weight="fill" className="text-w-ok" /> : <Square size={19} weight="regular" className="text-w-muted hover:text-w-ok" />}
         </button>
       )}
       <span className="min-w-0 flex-1">
-        <span className={cn("line-clamp-3 break-words font-medium leading-snug text-w-strong", (pending || closed) && "font-normal text-w-muted line-through")}>{todo.text}</span>
-        <span className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-w-2xs text-w-muted">
+        <span className={cn("line-clamp-4 break-words font-medium leading-snug text-w-strong", (pending || closed) && "font-normal text-w-muted line-through")}>{todo.text}</span>
+        <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-w-xs text-w-muted">
           <button
             type="button"
             onClick={(e) => {
@@ -313,7 +318,8 @@ function TodoCard({
         </span>
         <ProposalStrip todo={todo} agents={agents} onDecided={onDecided} onOpen={onOpen} />
       </span>
-    </li>
+    </div>
+    </motion.li>
   );
 }
 
@@ -422,12 +428,24 @@ function TodoDetail({
   const fromMinutes = (m: number) => setTimer(new Date(Date.now() + m * 60_000));
   const timer = isTimerTodo(todo);
   const age = now - new Date(todo.added_at).getTime();
-  const seg = "flex-1 rounded-md px-2 py-1 text-w-xs font-semibold transition-colors";
+  const columnLabel = COLUMNS.find((c) => c.id === column)?.label ?? "To do";
+  const close = () => {
+    save();
+    onClose();
+  };
+  const field = (Glyph: Icon, label: string, value: React.ReactNode) => (
+    <div className="grid min-h-10 grid-cols-[8.5rem_minmax(0,1fr)] items-center gap-3">
+      <span className="flex items-center gap-2 text-w-sm text-w-muted">
+        <Glyph size={16} weight="duotone" className="shrink-0" />
+        {label}
+      </span>
+      <div className="flex min-w-0 items-center">{value}</div>
+    </div>
+  );
   return (
-    <motion.div {...scrimMotion(1)} className="absolute inset-0 z-40 grid place-items-center bg-w-scrim/40 p-3" onMouseDown={(e) => {
+    <motion.div {...scrimMotion(1)} className="fixed inset-0 z-40 grid place-items-center bg-w-scrim/40 p-3 sm:p-6" onMouseDown={(e) => {
         if (e.target !== e.currentTarget) return;
-        save();
-        onClose();
+        close();
       }}>
       <motion.div
         {...MODAL_MOTION}
@@ -435,202 +453,198 @@ function TodoDetail({
         tabIndex={-1}
         role="dialog"
         aria-label="To-do"
-        className={cn(MODAL, "flex max-h-full max-w-lg flex-col gap-3 p-4 outline-none")}
+        className={cn(MODAL, "flex h-full max-w-[80rem] flex-col overflow-hidden p-0 outline-none @container")}
       >
-        <div className="flex items-center justify-between gap-2">
-          <p className={cn(PIXEL, "text-w-xl leading-none text-w-strong")}>To-do</p>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard.writeText(text).then(() => {
-                  setCopied(true);
-                  window.setTimeout(() => setCopied(false), 1500);
-                });
-              }}
-              className={BTN_SECONDARY}
-            >
-              {copied ? <Check size={15} weight="bold" className="text-w-ok" /> : <Copy size={15} weight="bold" />}
-              {copied ? "Copied" : "Copy"}
-            </button>
-            <button
-              type="button"
-              title="Quote this to-do in a message to your main agent"
-              onClick={() => {
-                save();
-                onClose();
-                sendQuote(MAIN_TARGET, { text: (text.trim() || todo.text).slice(0, 2000), label: "To-do", source: `todo:${todo.id}` });
-              }}
-              className={BTN_SECONDARY}
-            >
-              <Quotes size={15} weight="bold" />
-              Ask about it
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                save();
-                onClose();
-              }}
-              aria-label="Close"
-              className={CLOSE_BTN}
-            >
-              <X size={16} weight="bold" />
-            </button>
-          </div>
+        <div className="flex h-14 shrink-0 items-center gap-3 border-b-2 border-w-line px-4">
+          <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-2 text-w-sm">
+            <span className="flex items-center gap-1.5 text-w-muted">
+              <Notepad size={16} weight="duotone" />
+              To-dos
+            </span>
+            <CaretRight size={12} weight="bold" className="shrink-0 text-w-faint" />
+            <span className="flex min-w-0 items-center gap-1.5 font-semibold text-w-strong">
+              {columnMark(column)}
+              <span className="truncate">{columnLabel}</span>
+            </span>
+          </nav>
+          <button
+            type="button"
+            title="Quote this to-do in a message to your main agent"
+            onClick={() => {
+              close();
+              sendQuote(MAIN_TARGET, { text: (text.trim() || todo.text).slice(0, 2000), label: "To-do", source: `todo:${todo.id}` });
+            }}
+            className={cn("inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-w-sm font-medium text-w-muted transition-colors duration-150 ease-w-press hover:bg-w-sand hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0")}
+          >
+            <Quotes size={16} weight="bold" />
+            Ask about it
+          </button>
+          <button
+            type="button"
+            title={copied ? "Copied" : "Copy the text"}
+            aria-label={copied ? "Copied" : "Copy the text"}
+            onClick={() => {
+              void navigator.clipboard.writeText(text).then(() => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1500);
+              });
+            }}
+            className={GHOST_ICON_BTN}
+          >
+            {copied ? <Check size={16} weight="bold" className="text-w-ok" /> : <Copy size={16} weight="bold" />}
+          </button>
+          <span aria-hidden className="h-6 w-0.5 rounded-full bg-w-line" />
+          <button type="button" onClick={close} aria-label="Close" title="Close (Esc)" className={GHOST_ICON_BTN}>
+            <X size={18} weight="bold" />
+          </button>
         </div>
-        <textarea
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onBlur={save}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault();
-              save();
-            }
-          }}
-          aria-label="To-do text"
-          rows={Math.min(10, Math.max(3, Math.ceil(text.length / 60)))}
-          className="w-full shrink-0 resize-y rounded-lg border-2 border-w-line bg-w-field px-2.5 py-2 text-w-base leading-relaxed outline-none focus:border-w-ink"
-        />
-        <div>
-          <p className="mb-1 text-w-xs font-semibold text-w-muted">Preview and links</p>
-          <div role="region" aria-label="To-do preview and links" className="rounded-lg border-2 border-w-line bg-w-card px-2.5 py-2">
-            <RichText
-              text={text}
-              handles={handles}
-              onOpenAgent={(id) => window.dispatchEvent(new CustomEvent("world:open-agent", { detail: { id } }))}
-              className="select-text break-words text-w-base leading-relaxed"
-            />
-          </div>
-        </div>
-        <ProposalPanel todo={todo} agents={agents} onDecided={onDecided} />
-        <div>
-          <p className="mb-1 text-w-xs font-semibold text-w-muted">Status</p>
-          <div className="flex gap-1 rounded-lg border-2 border-w-line bg-w-field p-1">
-            {COLUMNS.map((c) => (
-              <button key={c.id} type="button" aria-pressed={column === c.id} onClick={() => onMove(c.id)} className={cn(seg, column === c.id ? "bg-w-invert text-w-oninvert" : "text-w-text2 hover:bg-w-sand")}>
-                {c.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div>
-          <p className="mb-1 text-w-xs font-semibold text-w-muted">Priority</p>
-          <div className="flex gap-1 rounded-lg border-2 border-w-line bg-w-field p-1">
-            {PRIORITY.map((p, i) => (
-              <button
-                key={p.label}
-                type="button"
-                aria-pressed={todo.priority === i}
-                onClick={() => onPatch({ priority: i }, { priority: i })}
-                className={cn(seg, "flex items-center justify-center gap-1.5", todo.priority === i ? "bg-w-invert text-w-oninvert" : "text-w-text2 hover:bg-w-sand")}
-              >
-                <span className={cn("h-2 w-2 rounded-full", p.dot)} />
-                {p.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        {todo.status === "open" && (
-          <div>
-            <div className="mb-1 flex items-baseline justify-between gap-2">
-              <p className="text-w-xs font-semibold text-w-muted">Timer</p>
-              <span className="text-w-xs text-w-text2">
-                {todo.nudge_at ? (
-                  <span className="flex items-center gap-1">
-                    {timer ? "Pings you once" : "Next reminder"} <TimerChip todo={todo} now={now} />
-                  </span>
-                ) : (
-                  "No timer"
-                )}
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto max-w-5xl px-6 pb-12 pt-8 @3xl:px-12">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex h-7 items-center gap-1.5 rounded-md border-2 border-w-line px-2 text-w-xs font-semibold text-w-text2">
+                <CheckSquare size={13} weight="bold" />
+                To-do
               </span>
+              {todo.source?.suggested && <span className={PILL_INFO}>Suggested</span>}
             </div>
-            <div className="flex flex-wrap gap-1">
-              {TIMER_PRESETS.map((m) => (
-                <button key={m} type="button" onClick={() => fromMinutes(m)} className={BTN_SECONDARY_SM}>
-                  {m < 60 ? `${m}m` : `${m / 60}h`}
-                </button>
+            <textarea
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onBlur={save}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  save();
+                }
+              }}
+              aria-label="To-do text"
+              rows={Math.min(8, Math.max(1, Math.ceil(text.length / 64)))}
+              className="-mx-2 mt-3 w-[calc(100%+1rem)] resize-none rounded-lg bg-transparent px-2 py-1 text-w-xl font-semibold leading-snug text-w-strong outline-none transition-colors hover:bg-w-sand/50 focus:bg-w-sand/60"
+            />
+            <div className="mt-6 grid gap-x-12 gap-y-1 @3xl:grid-cols-2">
+              {field(CircleHalf, "Status", (
+                <WSelect
+                  size="sm"
+                  ariaLabel="Status"
+                  value={column}
+                  onChange={(v) => onMove(v as Column)}
+                  className="w-auto min-w-[9rem]"
+                  options={COLUMNS.map((c) => ({ value: c.id, label: c.label, icon: columnMark(c.id) }))}
+                />
               ))}
-              <button type="button" onClick={() => setTimer(tomorrowMorning())} className={BTN_SECONDARY_SM}>
-                Tomorrow 9am
-              </button>
-              {todo.nudge_at && (
-                <button
-                  type="button"
-                  onClick={() => onPatch({ nudge_at: null, repeat_nudge: true }, { nudge_at: null, repeat_nudge: true })}
-                  className={cn(BTN_DANGER_GHOST, "h-8 text-w-xs")}
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <form
-                className="flex items-center gap-1.5"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const parsed = parseQuickTimer(`x ${custom.trim()}`);
-                  const minutes = parsed.minutes ?? (Number(custom) > 0 ? Math.round(Number(custom)) : null);
-                  if (!minutes) {
-                    setTimerError("Try 45m, 2h or 1h30m.");
-                    return;
-                  }
-                  setCustom("");
-                  fromMinutes(minutes);
-                }}
-              >
-                <input
-                  value={custom}
-                  onChange={(e) => setCustom(e.target.value)}
-                  placeholder="In 45m, 2h, 1h30m"
-                  aria-label="Custom timer length"
-                  className="h-8 w-40 rounded-lg border-2 border-w-line bg-w-field px-2.5 text-w-sm outline-none transition-colors focus:border-w-ink"
+              {field(UserCircle, "Added by", (
+                <span className="flex min-w-0 items-center gap-2 text-w-sm text-w-text">
+                  {agent && <AgentFace agent={agent} size={20} />}
+                  <span className="truncate">{agent ? agent.name : "You"}</span>
+                  <span className="shrink-0 text-w-muted">· {ageLabel(age)} ago</span>
+                </span>
+              ))}
+              {field(Flag, "Priority", (
+                <WSelect
+                  size="sm"
+                  ariaLabel="Priority"
+                  value={String(todo.priority)}
+                  onChange={(v) => onPatch({ priority: Number(v) }, { priority: Number(v) })}
+                  className="w-auto min-w-[9rem]"
+                  options={PRIORITY.map((p, i) => ({ value: String(i), label: p.label, icon: <PriorityMark level={i} /> }))}
                 />
-                <button type="submit" className={BTN_SECONDARY_SM}>
-                  Set
-                </button>
-              </form>
-              <form
-                className="flex items-center gap-1.5"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const when = new Date(at);
-                  if (Number.isNaN(when.getTime())) {
-                    setTimerError("Pick a date and time.");
-                    return;
-                  }
-                  setTimer(when);
-                }}
-              >
-                <input
-                  type="datetime-local"
-                  value={at}
-                  onChange={(e) => setAt(e.target.value)}
-                  aria-label="Timer date and time"
-                  className="h-8 rounded-lg border-2 border-w-line bg-w-field px-2.5 text-w-sm outline-none transition-colors focus:border-w-ink"
-                />
-                <button type="submit" className={BTN_SECONDARY_SM}>
-                  Set
-                </button>
-              </form>
+              ))}
+              {todo.status === "open" ? field(Alarm, "Timer", (
+                <PopoverPrimitive.Root>
+                  <PopoverPrimitive.Trigger asChild>
+                    <button type="button" className="flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-w-sm text-w-text transition-colors hover:bg-w-sand">
+                      {todo.nudge_at ? (
+                        <>
+                          <span className="truncate text-w-muted">{timer ? "Pings once" : "Reminder"}</span>
+                          <TimerChip todo={todo} now={now} />
+                        </>
+                      ) : (
+                        <span className="text-w-faint">Set a timer</span>
+                      )}
+                    </button>
+                  </PopoverPrimitive.Trigger>
+                  <PopoverPrimitive.Portal>
+                    <PopoverPrimitive.Content side="bottom" align="start" sideOffset={6} collisionPadding={12} className={cn(MENU, "w-80 space-y-2.5 p-3")}>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {TIMER_PRESETS.map((m) => (
+                          <button key={m} type="button" onClick={() => fromMinutes(m)} className={cn(BTN_SECONDARY_SM, "w-full justify-center")}>
+                            {m < 60 ? `${m}m` : `${m / 60}h`}
+                          </button>
+                        ))}
+                        <button type="button" title="Tomorrow at 9am" onClick={() => setTimer(tomorrowMorning())} className={cn(BTN_SECONDARY_SM, "w-full justify-center")}>
+                          Tomorrow
+                        </button>
+                      </div>
+                      <form
+                        className="flex items-center gap-1.5"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const parsed = parseQuickTimer(`x ${custom.trim()}`);
+                          const minutes = parsed.minutes ?? (Number(custom) > 0 ? Math.round(Number(custom)) : null);
+                          if (!minutes) {
+                            setTimerError("Try 45m, 2h or 1h30m.");
+                            return;
+                          }
+                          setCustom("");
+                          fromMinutes(minutes);
+                        }}
+                      >
+                        <input value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="In 45m, 2h, 1h30m" aria-label="Custom timer length" className="h-8 min-w-0 flex-1 rounded-lg border-2 border-w-line bg-w-field px-2.5 text-w-xs outline-none transition-colors focus:border-w-ink" />
+                        <button type="submit" className={BTN_SECONDARY_SM}>Set</button>
+                      </form>
+                      <form
+                        className="flex items-center gap-1.5"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const when = new Date(at);
+                          if (Number.isNaN(when.getTime())) {
+                            setTimerError("Pick a date and time.");
+                            return;
+                          }
+                          setTimer(when);
+                        }}
+                      >
+                        <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} aria-label="Timer date and time" className="h-8 min-w-0 flex-1 rounded-lg border-2 border-w-line bg-w-field px-2.5 text-w-xs outline-none transition-colors focus:border-w-ink" />
+                        <button type="submit" className={BTN_SECONDARY_SM}>Set</button>
+                      </form>
+                      {timerError && <p className="text-w-xs text-w-danger">{timerError}</p>}
+                      {todo.nudge_at && (
+                        <button
+                          type="button"
+                          onClick={() => onPatch({ nudge_at: null, repeat_nudge: true }, { nudge_at: null, repeat_nudge: true })}
+                          className={cn(BTN_DANGER_GHOST, "h-8 w-full text-w-xs")}
+                        >
+                          Clear the timer
+                        </button>
+                      )}
+                    </PopoverPrimitive.Content>
+                  </PopoverPrimitive.Portal>
+                </PopoverPrimitive.Root>
+              )) : null}
+              {todo.due_at ? field(CalendarBlank, "Due", <span className="text-w-sm text-w-text">{shortTime(todo.due_at)}</span>) : null}
+              {todo.started_at ? field(Clock, "Started", <span className="text-w-sm text-w-text">{shortTime(todo.started_at)}</span>) : null}
+              {todo.nudge_count > 0 ? field(BellRinging, "Pinged", <span className="text-w-sm text-w-text">{todo.nudge_count}x</span>) : null}
+              {todo.source?.url ? field(LinkSimple, "Source", (
+                <a href={todo.source.url} target="_blank" rel="noopener noreferrer" className="truncate text-w-sm text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">
+                  {todo.source.label || "Open the source"}
+                </a>
+              )) : null}
             </div>
-            {timerError && <p className="mt-1 text-w-xs text-w-danger">{timerError}</p>}
+            <div className="mt-8 border-t-2 border-w-line pt-6">
+              <p className="mb-2 text-w-xs font-semibold text-w-muted">Preview and links</p>
+              <div role="region" aria-label="To-do preview and links">
+                <RichText
+                  text={text}
+                  handles={handles}
+                  onOpenAgent={(id) => window.dispatchEvent(new CustomEvent("world:open-agent", { detail: { id } }))}
+                  className="select-text break-words text-w-base leading-relaxed text-w-text"
+                />
+              </div>
+            </div>
+            <div className="mt-6">
+              <ProposalPanel todo={todo} agents={agents} onDecided={onDecided} />
+            </div>
           </div>
-        )}
-        <div className="flex flex-wrap gap-x-3 gap-y-1 border-t-2 border-dashed border-w-line pt-2 text-w-xs text-w-muted">
-          <span>
-            {todo.source?.suggested ? "Suggested" : "Added"} {ageLabel(age)} ago by {agent ? agent.name : "you"}
-          </span>
-          {todo.started_at && <span>Started {shortTime(todo.started_at)}</span>}
-          {todo.due_at && <span>Due {shortTime(todo.due_at)}</span>}
-          {todo.nudge_count > 0 && <span>Pinged {todo.nudge_count}x</span>}
-          {todo.source?.url && (
-            <a href={todo.source.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-0.5 text-w-link underline-offset-2 hover:underline">
-              <LinkSimple size={11} weight="bold" />
-              {todo.source.label || "Source"}
-            </a>
-          )}
         </div>
       </motion.div>
     </motion.div>
@@ -872,21 +886,20 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
 
   return (
     <section ref={boardRef} className="relative flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto pb-1 sm:snap-none">
+      <div className="flex min-h-0 flex-1 snap-x snap-mandatory items-start gap-3 overflow-x-auto pb-1 sm:snap-none">
         {COLUMNS.map((col) => {
           const items = filter ? byColumn[col.id].filter((t) => matchesQuery(filter, t.text, t.source?.label, by(t.added_by_agent)?.name)) : byColumn[col.id];
           const closed = col.id === "done" || col.id === "cancelled";
           return (
             <BoardColumn
               key={col.id}
+              fill
               {...dragProps(col.id)}
               label={col.label}
               count={items.length}
-              icon={<span className={cn("h-2 w-2 shrink-0 rounded-full", COLUMN_DOT[col.id])} />}
+              icon={columnMark(col.id)}
               over={over?.column === col.id}
-              compact={col.id === "cancelled" && items.length === 0 && over?.column !== col.id}
               empty={closed ? (col.id === "done" ? "Tick things off or drop them here" : "Drop things you will not do here") : null}
-              className="min-h-[14rem]"
             >
                 {items.map((t) => (
                   <TodoCard
@@ -941,7 +954,7 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
               Object.values(pending).forEach((t) => window.clearTimeout(t));
               setPending({});
             }}
-            className="font-semibold text-w-honey hover:underline"
+            className="font-semibold text-w-honey underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-honey/30 hover:decoration-w-honey"
           >
             Undo
           </button>

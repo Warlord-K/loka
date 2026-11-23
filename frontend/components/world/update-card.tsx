@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowsClockwise, X } from "@phosphor-icons/react";
-import { cn } from "@/lib/utils";
+import { cn, steadyPercent } from "@/lib/utils";
 import { desktopApi, isDesktopApp, UPDATE_EVENT, type UpdateParts, type UpdateView } from "@/lib/desktop";
 import { POPOVER_MOTION } from "./motion";
 import { Switch } from "./settings-shell";
@@ -245,7 +245,7 @@ export function UpdateCard() {
                 {!parts && view?.state === "checking" && <Shimmer className="text-w-sm font-semibold">Checking for updates</Shimmer>}
                 {!parts && view?.state === "downloading" && (
                   <Shimmer className="text-w-sm font-semibold">
-                    {`Downloading ${version}${view.progress != null ? ` (${Math.round(view.progress * 100)}%)` : ""}`}
+                    {`Downloading ${version}${view.progress != null ? ` (${steadyPercent(view.progress * 100)})` : ""}`}
                   </Shimmer>
                 )}
                 {!parts && view?.state === "installing" && (

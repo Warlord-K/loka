@@ -1,19 +1,29 @@
 "use client";
 
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { ListEmpty } from "./settings-shell";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { useStoreApi } from "@xyflow/react";
-import { ArrowSquareOut, Browser, Flag, Monitor, Pause, TerminalWindow, Trash, X, type Icon as PhosphorIcon } from "@phosphor-icons/react";
+import { ArrowSquareOut, ArrowsInLineVertical, ArrowsOutLineVertical, Browser, Flag, Monitor, Pause, TerminalWindow, Trash, X, type Icon as PhosphorIcon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { worldApi, type QuestRoomPage, type RunnerView, type TaskBrief, type WorldEvent } from "@/lib/world";
+import { worldApi, type QuestRoomPage, type RunnerView, type TaskBrief, type WorldAgent, type WorldEvent } from "@/lib/world";
+import { viewTitle, watchBrowser } from "@/lib/browser-view";
+import { MeaningIcon } from "@/lib/meaning-icons";
 import { desktopApi, isDesktopApp } from "@/lib/desktop";
 import type { CanvasItem } from "@/lib/reports";
 import {
   EMBEDS,
   PLACEABLE_EMBEDS,
+  barHeight,
   bodyMode,
+  browserTarget,
+  collapseKey,
   currentStep,
+  parseBrowserTarget,
+  readCollapsed,
+  toggleCollapsed,
+  writeCollapsed,
   embedSlots,
   screenScale,
   stagePlan,
@@ -39,6 +49,8 @@ import { milestoneProgress } from "./milestones-ui";
 import { Shimmer } from "./shimmer";
 import { EASE, FOCUS } from "./styles";
 import { useLiveQuests } from "./live-quests";
+import { BrowserTile } from "./browser-view";
+import type { TerminalTitle } from "./terminal";
 
 const TerminalPanel = dynamic(() => import("./terminal").then((m) => m.TerminalPanel), {
   ssr: false,
@@ -51,9 +63,17 @@ export type EmbedHost = {
   meId: string | null;
   canEdit: boolean;
   remove: (item: CanvasItem) => void;
+  ownerName: string | null;
+  agentName: (id: string) => string | null;
+  collapsed: ReadonlySet<string>;
+  toggleCollapsed: (id: string) => void;
 };
 
 type ViewProps = { item: CanvasItem; embed: CanvasEmbed; host: EmbedHost; fontScale: number };
+
+type TileTitle = { main: string | null; sub: string | null };
+
+type Heading = { main: string; sub: string | null };
 
 type EmbedView = {
   icon: PhosphorIcon;
@@ -62,6 +82,9 @@ type EmbedView = {
   openLabel?: string;
   open?: (embed: CanvasEmbed) => void;
   ownerOnly?: string;
+  Guest?: ComponentType<ViewProps>;
+  collapsible?: boolean;
+  heading?: (item: CanvasItem, embed: CanvasEmbed, host: EmbedHost, live: TileTitle | null) => Heading;
   releaseGone?: (reportId: string, present: ReadonlySet<string>) => void;
   Body: ComponentType<ViewProps>;
 };
@@ -88,13 +111,20 @@ const TerminalBody = memo(function TerminalBody({ item, embed, host, fontScale }
   const startsShell = startsShellBySelf(item.by);
   const source = useMemo(() => (device ? { kind: "embed" as const, key, device, shell, startsShell } : null), [key, device, shell, startsShell]);
   const [fresh, setFresh] = useState(0);
+  const titles = useContext(StageCtx)?.titles;
+  const onTitle = useCallback((title: TerminalTitle) => titles?.set(key, { main: title.device, sub: title.shell }), [titles, key]);
   if (!source) return <Note dark>This terminal points at a device Loka cannot read.</Note>;
   return (
     <div className="nowheel nodrag h-full w-full cursor-auto">
-      <TerminalPanel key={fresh} meId={host.meId} onClose={() => setFresh((n) => n + 1)} source={source} fontScale={fontScale} />
+      <TerminalPanel key={fresh} meId={host.meId} onClose={() => setFresh((n) => n + 1)} source={source} fontScale={fontScale} onTitle={onTitle} />
     </div>
   );
 });
+
+function terminalHeading(item: CanvasItem, _embed: CanvasEmbed, _host: EmbedHost, live: TileTitle | null): Heading {
+  const fallback = item.caption?.replace(/^Terminal on\s+/i, "").trim() || EMBEDS.terminal.label;
+  return { main: live?.main || fallback, sub: live?.sub || null };
+}
 
 function openQuest(id: string, agentId: string | null) {
   window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: id, agentId } }));
@@ -221,8 +251,42 @@ function QuestBody({ embed }: ViewProps) {
   );
 }
 
-function BrowserBody() {
-  return <Note>Watching an agent&apos;s browser in a workspace is not available yet.</Note>;
+function browserName(embed: CanvasEmbed, host: EmbedHost): string | null {
+  const target = parseBrowserTarget(embed.target);
+  return target ? host.agentName(target.agent) : null;
+}
+
+function browserHeading(item: CanvasItem, embed: CanvasEmbed, host: EmbedHost): Heading {
+  const quest = parseBrowserTarget(embed.target)?.quest ?? null;
+  return { main: viewTitle(browserName(embed, host) ?? "Agent", { questId: quest, questTitle: item.caption ?? null }), sub: null };
+}
+
+function BrowserBody({ embed, host }: ViewProps) {
+  const target = parseBrowserTarget(embed.target);
+  const [ref, onScreen] = useOnScreen<HTMLDivElement>();
+  const pageVisible = usePageVisible();
+  if (!target) return <Note>This browser tile points at an agent Loka cannot read.</Note>;
+  return (
+    <div ref={ref} className="h-full w-full">
+      <BrowserTile agentId={target.agent} questId={target.quest} name={host.agentName(target.agent) ?? "The agent"} hidden={!(onScreen && pageVisible)} />
+    </div>
+  );
+}
+
+function BrowserGuest({ item, embed, host }: ViewProps) {
+  const target = parseBrowserTarget(embed.target);
+  const name = browserName(embed, host) ?? "An agent";
+  const quest = target?.quest ? item.caption?.trim() || "One of its quests" : null;
+  return (
+    <div className="grid h-full w-full place-items-center bg-w-card p-4 text-center">
+      <div className="flex max-w-[22rem] flex-col items-center gap-1.5">
+        <Browser size={28} weight="duotone" className="text-w-muted" aria-hidden />
+        <p className="text-w-sm font-semibold text-w-strong">{`${name}'s browser`}</p>
+        {quest && <p className="line-clamp-2 text-w-sm text-w-text2">{quest}</p>}
+        <p className="text-w-xs text-w-muted">{`Only ${host.ownerName ?? "the workspace owner"} can watch this browser`}</p>
+      </div>
+    </div>
+  );
 }
 
 export const EMBED_VIEWS: Record<EmbedKind, EmbedView> = {
@@ -232,6 +296,8 @@ export const EMBED_VIEWS: Record<EmbedKind, EmbedView> = {
     openLabel: "Open the terminal panel",
     open: () => window.dispatchEvent(new CustomEvent("world:open-terminal")),
     ownerOnly: "This terminal runs on a device of the workspace owner, so only they can watch it.",
+    collapsible: true,
+    heading: terminalHeading,
     releaseGone: (reportId, present) => void import("./terminal").then((m) => m.releaseEmbedTerminals(reportId, present)),
     Body: TerminalBody,
   },
@@ -242,7 +308,19 @@ export const EMBED_VIEWS: Record<EmbedKind, EmbedView> = {
     open: (embed) => openQuest(embed.target, null),
     Body: QuestBody,
   },
-  browser: { icon: Browser, Body: BrowserBody },
+  browser: {
+    icon: Browser,
+    openLabel: "Watch in a window",
+    open: (embed) => {
+      const target = parseBrowserTarget(embed.target);
+      if (target) watchBrowser({ agentId: target.agent, questId: target.quest });
+    },
+    ownerOnly: "Only the workspace owner can watch this browser.",
+    Guest: BrowserGuest,
+    collapsible: true,
+    heading: browserHeading,
+    Body: BrowserBody,
+  },
 };
 
 function usePageVisible(): boolean {
@@ -270,7 +348,29 @@ function useOnScreen<T extends Element>(): [(node: T | null) => void, boolean] {
   return [setNode, seen];
 }
 
-type Stage = { start: (key: string) => void; slots: EmbedSlots<HTMLDivElement> };
+type TitleStore = { get: (key: string) => TileTitle | null; set: (key: string, title: TileTitle) => void; watch: (fn: () => void) => () => void };
+
+function titleStore(): TitleStore {
+  const titles = new Map<string, TileTitle>();
+  const listeners = new Set<() => void>();
+  return {
+    get: (key) => titles.get(key) ?? null,
+    set: (key, title) => {
+      const known = titles.get(key);
+      if (known && known.main === title.main && known.sub === title.sub) return;
+      titles.set(key, title);
+      listeners.forEach((fn) => fn());
+    },
+    watch: (fn) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+  };
+}
+
+type Stage = { start: (key: string) => void; refocus: (key: string) => void; slots: EmbedSlots<HTMLDivElement>; titles: TitleStore };
 
 const StageCtx = createContext<Stage | null>(null);
 
@@ -297,11 +397,16 @@ function useSettledScale(ms: number): number {
 
 export function EmbedStage({ items, host, children }: { items: CanvasItem[]; host: EmbedHost; children: ReactNode }) {
   const holder = useRef<HTMLDivElement>(null);
+  const [focused] = useState(() => new WeakMap<HTMLElement, HTMLElement>());
+  const [titles] = useState(titleStore);
   const [slots] = useState(() =>
     embedSlots<HTMLDivElement>(
       () => {
         const made = document.createElement("div");
         made.className = "absolute inset-0";
+        made.addEventListener("focusin", (e) => {
+          if (e.target instanceof HTMLElement) focused.set(made, e.target);
+        });
         return made;
       },
       (made) => holder.current?.appendChild(made),
@@ -334,7 +439,16 @@ export function EmbedStage({ items, host, children }: { items: CanvasItem[]; hos
   }, [owner, host.reportId, present]);
   useEffect(() => () => slots.clear(), [slots]);
   const start = useCallback((key: string) => setStarted((prev) => (prev.has(key) ? prev : new Set(prev).add(key))), []);
-  const stage = useMemo<Stage>(() => ({ start, slots }), [start, slots]);
+  const refocus = useCallback(
+    (key: string) =>
+      window.requestAnimationFrame(() => {
+        const node = slots.node(key);
+        const last = focused.get(node);
+        if (last && last.isConnected && node.contains(last)) last.focus({ preventScroll: true });
+      }),
+    [slots, focused],
+  );
+  const stage = useMemo<Stage>(() => ({ start, refocus, slots, titles }), [start, refocus, slots, titles]);
   const keepKeys = plan.keep.join("\n");
   const kept = useMemo(
     () =>
@@ -355,18 +469,24 @@ export function EmbedStage({ items, host, children }: { items: CanvasItem[]; hos
   );
 }
 
-function EmbedSlot({ slotKey, live, dark }: { slotKey: string; live: boolean; dark: boolean }) {
+function EmbedSlot({ slotKey, live, dark, refocus }: { slotKey: string; live: boolean; dark: boolean; refocus: MutableRefObject<boolean> }) {
   const stage = useContext(StageCtx);
   const slot = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (live) stage?.start(slotKey);
   }, [live, stage, slotKey]);
   const slots = stage?.slots;
+  const focusAgain = stage?.refocus;
   useLayoutEffect(() => {
     const here = slot.current;
     if (!slots || !here) return;
-    return slots.attach(slotKey, here);
-  }, [slots, slotKey]);
+    const release = slots.attach(slotKey, here);
+    if (refocus.current) {
+      refocus.current = false;
+      focusAgain?.(slotKey);
+    }
+    return release;
+  }, [slots, slotKey, focusAgain, refocus]);
   if (!stage) return <Note dark={dark}>Reload the workspace to watch this.</Note>;
   return <div ref={slot} className={cn("relative h-full w-full overflow-hidden", dark ? "bg-w-term-bg" : "bg-w-card")} />;
 }
@@ -382,17 +502,42 @@ export function EmbedItem({ item, host }: { item: CanvasItem; host: EmbedHost })
   const mode = embed ? bodyMode(embed.kind, run.live) : "paused";
   const Icon = view?.icon ?? Monitor;
   const label = embed ? EMBEDS[embed.kind].label : "Embed";
-  const title = (!view?.bodyTitled && item.caption) || label;
+  const key = embedKey(host, item);
+  const stage = useContext(StageCtx);
+  const titles = stage?.titles;
+  const watchTitles = useCallback((fn: () => void) => titles?.watch(fn) ?? (() => {}), [titles]);
+  const liveTitle = useSyncExternalStore(watchTitles, () => titles?.get(key) ?? null, () => null);
+  const heading = (embed && view?.heading?.(item, embed, host, liveTitle)) || { main: (!view?.bodyTitled && item.caption) || label, sub: null };
   const blocked = view?.ownerOnly && host.meId !== host.ownerId ? view.ownerOnly : null;
+  const collapsed = !!view?.collapsible && host.collapsed.has(item.id);
+  const refocus = useRef(false);
   const remove = () => host.remove(item);
+  const toggle = () => {
+    refocus.current = collapsed;
+    host.toggleCollapsed(item.id);
+  };
+  const full = heading.sub ? `${heading.main}, ${heading.sub}` : heading.main;
   return (
     <div ref={ref} className={cn("flex h-full w-full flex-col overflow-hidden rounded-lg border-2 border-w-ink shadow-[0_3px_0_rgb(var(--w-ink))]", view?.dark ? "bg-w-term-bg" : "bg-w-card")}>
-      <div className="flex h-8 shrink-0 items-center gap-1.5 border-b-2 border-w-ink bg-w-paper px-2">
+      <div className={cn("flex h-8 shrink-0 items-center gap-1.5 bg-w-paper px-2", !collapsed && "border-b-2 border-w-ink")}>
         <Icon size={14} weight="duotone" className="shrink-0 text-w-text2" aria-hidden />
-        <span className="min-w-0 flex-1 truncate text-w-xs font-semibold text-w-strong" title={title}>
-          {title}
+        <span className="flex min-w-0 flex-1 items-baseline gap-1.5 truncate text-w-xs" title={full}>
+          <span className="truncate font-semibold text-w-strong">{heading.main}</span>
+          {heading.sub && <span className="truncate text-w-muted">{heading.sub}</span>}
         </span>
-        {!run.live && embed && <Pause size={12} weight="bold" className="shrink-0 text-w-faint" aria-label="Paused while out of view" />}
+        {!run.live && embed && !collapsed && <Pause size={12} weight="bold" className="shrink-0 text-w-faint" aria-label="Paused while out of view" />}
+        {view?.collapsible && (
+          <button
+            type="button"
+            onClick={toggle}
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? "Expand" : "Collapse to a bar"}
+            title={collapsed ? "Expand" : "Collapse to a bar, it keeps running"}
+            className={cn("nodrag grid h-6 w-6 place-items-center rounded text-w-muted hover:bg-w-sand hover:text-w-strong", EASE, FOCUS)}
+          >
+            {collapsed ? <ArrowsOutLineVertical size={13} weight="bold" /> : <ArrowsInLineVertical size={13} weight="bold" />}
+          </button>
+        )}
         {embed && view?.open && !blocked && (
           <button type="button" onClick={() => view.open?.(embed)} aria-label={view.openLabel} title={view.openLabel} className={cn("nodrag grid h-6 w-6 place-items-center rounded text-w-muted hover:bg-w-sand hover:text-w-strong", EASE, FOCUS)}>
             <ArrowSquareOut size={13} weight="bold" />
@@ -404,21 +549,54 @@ export function EmbedItem({ item, host }: { item: CanvasItem; host: EmbedHost })
           </button>
         )}
       </div>
+      {!collapsed && (
       <div className="relative min-h-0 flex-1">
         {!embed || !view ? (
           <Note>This embed is from a newer Loka. Reload to see it.</Note>
         ) : blocked ? (
-          <Note dark={view.dark}>{blocked}</Note>
+          view.Guest ? <view.Guest item={item} embed={embed} host={host} fontScale={1} /> : <Note dark={view.dark}>{blocked}</Note>
         ) : mode === "kept" ? (
-          <EmbedSlot slotKey={embedKey(host, item)} live={run.live} dark={!!view.dark} />
+          <EmbedSlot slotKey={key} live={run.live} dark={!!view.dark} refocus={refocus} />
         ) : mode === "shown" ? (
           <view.Body key={run.round} item={item} embed={embed} host={host} fontScale={1} />
         ) : (
           <Note dark={view.dark}>Paused while out of view</Note>
         )}
       </div>
+      )}
     </div>
   );
+}
+
+export function embedBarHeight(): number {
+  if (typeof window === "undefined") return barHeight(16);
+  return barHeight(parseFloat(window.getComputedStyle(document.documentElement).fontSize));
+}
+
+export function useCollapsedEmbeds(reportId: string): [ReadonlySet<string>, (id: string) => void] {
+  const storageKey = collapseKey(reportId);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    try {
+      setCollapsed(readCollapsed(window.localStorage.getItem(storageKey)));
+    } catch {
+      setCollapsed(new Set());
+    }
+  }, [storageKey]);
+  const toggle = useCallback(
+    (id: string) =>
+      setCollapsed((prev) => {
+        const next = toggleCollapsed(prev, id);
+        try {
+          window.localStorage.setItem(storageKey, writeCollapsed(next));
+        } catch {
+          void 0;
+        }
+        return next;
+      }),
+    [storageKey],
+  );
+  return [collapsed, toggle];
 }
 
 type Device = { id: string; name: string; here: boolean };
@@ -454,11 +632,22 @@ function questRank(q: TaskBrief): number {
 
 const ROW = cn("flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left hover:bg-w-sand", EASE, FOCUS);
 
-export function EmbedPicker({ meId, onPick, onClose }: { meId: string | null; onPick: (drop: EmbedDrop) => void; onClose: () => void }) {
-  const [kind, setKind] = useState<EmbedKind>("terminal");
+function browserChoices(agents: readonly WorldAgent[], meId: string | null, quests: readonly TaskBrief[] | undefined) {
+  return agents
+    .filter((a) => !a.archived_at && meId !== null && a.owner_user_id === meId)
+    .flatMap((a) => [
+      { key: a.id, agent: a, quest: null as TaskBrief | null },
+      ...(quests ?? []).filter((q) => q.assigned_agent_id === a.id && q.status === "in_progress").slice(0, 3).map((q) => ({ key: `${a.id}/${q.id}`, agent: a, quest: q as TaskBrief | null })),
+    ]);
+}
+
+export function EmbedPicker({ meId, agents = [], ownsBoard = true, onPick, onClose }: { meId: string | null; agents?: readonly WorldAgent[]; ownsBoard?: boolean; onPick: (drop: EmbedDrop) => void; onClose: () => void }) {
+  const kinds = ownsBoard ? PLACEABLE_EMBEDS : PLACEABLE_EMBEDS.filter((k) => k === "quest");
+  const [kind, setKind] = useState<EmbedKind>(ownsBoard ? "terminal" : "quest");
   const [query, setQuery] = useState("");
   const devices = useMyDevices(meId);
-  const quests = useLiveQuests(kind === "quest");
+  const quests = useLiveQuests(kind === "quest" || kind === "browser");
+  const browsers = kind === "browser" ? browserChoices(agents, meId, quests) : [];
   const words = query.trim().toLowerCase();
   const shownQuests = (quests ?? [])
     .filter((q) => !words || q.title.toLowerCase().includes(words) || q.id.startsWith(words))
@@ -468,7 +657,7 @@ export function EmbedPicker({ meId, onPick, onClose }: { meId: string | null; on
     <div className="flex max-h-[min(26rem,60vh)] flex-col overflow-hidden rounded-lg border-2 border-w-ink bg-w-paper shadow-[0_3px_0_rgb(var(--w-ink))]">
       <div className="flex items-center gap-1 border-b-2 border-w-line p-2">
         <div role="tablist" aria-label="What to place" className="flex flex-1 items-center gap-1">
-          {PLACEABLE_EMBEDS.map((k) => (
+          {kinds.map((k) => (
             <button
               key={k}
               type="button"
@@ -508,14 +697,40 @@ export function EmbedPicker({ meId, onPick, onClose }: { meId: string | null; on
           />
         </div>
       )}
-      <ul className="nowheel min-h-0 flex-1 overflow-y-auto p-1" aria-label={kind === "terminal" ? "Your devices" : "Quests"}>
+      <ul className="nowheel min-h-0 flex-1 overflow-y-auto p-1" aria-label={kind === "terminal" ? "Your devices" : kind === "browser" ? "Your agents" : "Quests"}>
+        {kind === "browser" &&
+          (browsers.length === 0 ? (
+            <li className="px-2 py-3 text-w-sm text-w-muted">You have no agents whose browser you can watch.</li>
+          ) : (
+            browsers.map((b) => (
+              <li key={b.key}>
+                <button
+                  type="button"
+                  onClick={() => onPick({ embed: { kind: "browser", target: browserTarget(b.agent.id, b.quest?.id ?? null) }, ...(b.quest ? { caption: b.quest.title } : {}) })}
+                  className={cn(ROW, b.quest && "pl-7")}
+                >
+                  {b.quest ? (
+                    <span className="mt-0.5 shrink-0">
+                      <StatusIcon status={b.quest.status} size={14} />
+                    </span>
+                  ) : (
+                    <MeaningIcon.agent size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-text2" />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-w-sm text-w-text">{b.quest ? b.quest.title : `${b.agent.name}'s browser`}</span>
+                    <span className="block text-w-xs text-w-muted">{b.quest ? `${b.agent.name}'s browser for this quest` : "Whatever it browses, live"}</span>
+                  </span>
+                </button>
+              </li>
+            ))
+          ))}
         {kind === "terminal" &&
           (devices === null ? (
             <li className="px-2 py-3 text-w-sm text-w-muted">
               <Shimmer>Looking for devices</Shimmer>
             </li>
           ) : devices.length === 0 ? (
-            <li className="px-2 py-3 text-w-sm text-w-muted">No devices are online. Pair or wake one in Devices.</li>
+            <ListEmpty as="li">No devices are online. Pair or wake one in Devices.</ListEmpty>
           ) : (
             devices.map((d) => (
               <li key={d.id}>
@@ -535,7 +750,7 @@ export function EmbedPicker({ meId, onPick, onClose }: { meId: string | null; on
               <Shimmer>Loading quests</Shimmer>
             </li>
           ) : shownQuests.length === 0 ? (
-            <li className="px-2 py-3 text-w-sm text-w-muted">{words ? "No quest matches." : "No quests yet."}</li>
+            <ListEmpty as="li" search={!!words}>{words ? "No quest matches." : "No quests yet."}</ListEmpty>
           ) : (
             shownQuests.map((q) => (
               <li key={q.id}>

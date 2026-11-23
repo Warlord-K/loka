@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Microphone, MicrophoneSlash, PhoneDisconnect, SpeakerHigh, X } from "@phosphor-icons/react";
-import { cn } from "@/lib/utils";
+import { cn, steadyPercent } from "@/lib/utils";
 import { worldApi, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { listen, micProblem, MODEL_PROBLEM, SOUND_BLOCKED, speech, voiceFor, type Vad } from "./speech";
 import { Shimmer } from "./work-ui";
@@ -20,14 +20,8 @@ import { NOTICE_MOTION } from "./motion";
 type Phase = "starting" | "connecting" | "listening" | "hearing" | "transcribing" | "thinking" | "speaking" | "error";
 type Engine = "live" | "device";
 
-const ENGINE_KEY = "world-voice-engine";
-
 export function engineChoice(): Engine {
-  try {
-    return window.localStorage.getItem(ENGINE_KEY) === "device" ? "device" : "live";
-  } catch {
-    return "live";
-  }
+  return "live";
 }
 
 const PILL_FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-w-teal";
@@ -115,9 +109,6 @@ export function VoiceMode({
     setEnded(false);
     setUnheard(false);
     setLines([]);
-    try {
-      window.localStorage.setItem(ENGINE_KEY, next);
-    } catch {}
   }, []);
 
   useEffect(() => {
@@ -278,7 +269,7 @@ export function VoiceMode({
   const elapsed = callClock(clock.seconds);
   const statusText = ended
     ? problem ? `Call ended. ${problem}` : "Call ended"
-    : silent ? NOT_HEARD : problem ?? note ?? (muted ? "Muted" : loading !== null ? `Setting up on-device voice (${loading}%)` : LABEL[phase]);
+    : silent ? NOT_HEARD : problem ?? note ?? (muted ? "Muted" : loading !== null ? `Setting up on-device voice (${steadyPercent(loading)})` : LABEL[phase]);
   const statusLive = !ended && !silent && !problem && !note && !muted && (loading !== null || LIVE_PHASES.has(phase));
   const hear = () => (engine === "live" ? liveRef.current?.hear() : speech().hear());
   const latest = lines[lines.length - 1];

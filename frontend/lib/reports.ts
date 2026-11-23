@@ -23,6 +23,7 @@ export interface ReportBrief {
   item_count: number;
   practice?: { subject: string; coach_agent_id?: string | null } | null;
   challenge_id?: string | null;
+  shared?: boolean;
 }
 
 export type ReportKind = "doc" | "canvas";
@@ -91,6 +92,15 @@ export interface Report extends Omit<ReportBrief, "excerpt" | "size" | "open_mar
   body: string;
   links: string[];
   canvas: CanvasDoc | null;
+  channel_id?: string | null;
+}
+
+export type MemberRole = "view" | "edit";
+
+export interface ReportOwner {
+  id: string;
+  name: string | null;
+  image: string | null;
 }
 
 export interface ReportDetail {
@@ -100,6 +110,32 @@ export interface ReportDetail {
   can_edit: boolean;
   marks: CanvasMark[];
   lesson?: string | null;
+  access?: "owner" | "admin" | "member" | "org";
+  member_role?: MemberRole | null;
+  can_manage?: boolean;
+  owner?: ReportOwner | null;
+}
+
+export interface ReportMember {
+  user_id: string;
+  name: string | null;
+  image: string | null;
+  role: MemberRole;
+  added_by: string | null;
+  created_at: string;
+}
+
+export interface ReportMembers {
+  members: ReportMember[];
+  can_manage: boolean;
+}
+
+export interface HereRow {
+  user_id: string;
+  name: string | null;
+  image?: string | null;
+  tabs?: unknown;
+  last_seen?: string | null;
 }
 
 export interface RevisionBrief {
@@ -127,6 +163,7 @@ export interface ReportPatch {
   pinned?: boolean;
   visibility?: "private" | "public";
   base_updated_at?: string;
+  channel_id?: string | null;
 }
 
 export class ReportError extends Error {
@@ -203,8 +240,15 @@ export const reportsApi = {
   changeCanvas: (id: string, ops: CanvasOp[], opts?: SendOptions) => send(`/api/world/reports/${id}/canvas`, "POST", { ops }, opts).then((r) => json<Report>(r)),
   addMark: (id: string, mark: { item_id?: string | null; x: number; y: number; kind: "pin" | "sticky"; body: string }) =>
     send(`/api/world/reports/${id}/marks`, "POST", mark).then((r) => json<CanvasMark>(r)),
-  presence: (id: string, at: { x?: number; y?: number; item?: string | null; leaving?: boolean }, opts?: SendOptions) =>
+  presence: (id: string, at: { x?: number; y?: number; item?: string | null; leaving?: boolean; here?: boolean; tab?: string }, opts?: SendOptions) =>
     send(`/api/world/reports/${id}/presence`, "POST", at, opts).then(() => undefined, () => undefined),
+  here: (id: string) => fetch(`/api/world/reports/${id}/presence`, { cache: "no-store" }).then((r) => json<{ here: HereRow[] }>(r)),
+  members: (id: string) => fetch(`/api/world/reports/${id}/members`, { cache: "no-store" }).then((r) => json<ReportMembers>(r)),
+  setMember: (id: string, userId: string, role: MemberRole) => send(`/api/world/reports/${id}/members/${userId}`, "PUT", { role }).then((r) => json<ReportMember>(r)),
+  removeMember: async (id: string, userId: string) => {
+    const res = await send(`/api/world/reports/${id}/members/${userId}`, "DELETE");
+    if (!res.ok) throw new ReportError(res.status, (await res.text().catch(() => "")) || res.statusText);
+  },
   setMark: (id: string, mark: string, resolved: boolean, reply?: string) =>
     send(`/api/world/reports/${id}/marks/${mark}`, "PATCH", { resolved, reply }).then((r) => json<CanvasMark>(r)),
   removeMark: async (id: string, mark: string, opts?: SendOptions) => {
@@ -305,3 +349,4 @@ export function wikify(body: string, known?: (title: string) => boolean): string
 export function folderParts(folder: string): string[] {
   return folder ? folder.split("/") : [];
 }
+

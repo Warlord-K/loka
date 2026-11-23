@@ -7,7 +7,7 @@ import { escapeTaken } from "@/lib/escape";
 import { cn } from "@/lib/utils";
 import { desktopApi, isDesktopApp, type SharedFolder } from "@/lib/desktop";
 import { worldApi, type RunnerView, type SessionBrief, type WorldAgent } from "@/lib/world";
-import { BTN_PRIMARY, BTN_SECONDARY, FOCUS, ITEM_CARD, PANEL } from "./styles";
+import { BTN_PRIMARY, BTN_SECONDARY, FOCUS, ITEM_CARD, WINDOW } from "./styles";
 import { AgentFace } from "./channel-ui";
 import { requestWorkshop, workbenchSupport } from "./workbench/bridge";
 import { Shimmer } from "./work-ui";
@@ -156,7 +156,6 @@ export function FolderWorkshop({
       return;
     }
     requestWorkshop(detail);
-    onClose();
   };
 
   const start = async () => {
@@ -201,7 +200,7 @@ export function FolderWorkshop({
   const nativeAdd = desktop && !!local?.runner && macs.some((m) => m.id === local.runner) && !needsUpdate;
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Workshop" className={cn(PANEL, "@container pointer-events-auto relative flex h-full w-full flex-col overflow-hidden")}>
+    <div role="dialog" aria-modal="true" aria-label="Workshop" className={cn(WINDOW, "@container pointer-events-auto relative flex h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
         title="Workshop"
         subtitle="Quick questions and edits in a folder on your Mac. No quest, branch or review"

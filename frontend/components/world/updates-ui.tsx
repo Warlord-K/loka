@@ -1,5 +1,6 @@
 "use client";
 
+import { steadyPercent } from "@/lib/utils";
 import { useEffect, useState } from "react";
 import { desktopApi, isDesktopApp, UPDATE_EVENT, type UpdateView } from "@/lib/desktop";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM } from "./styles";
@@ -46,7 +47,7 @@ function Status({ view }: { view: UpdateView }) {
     case "checking":
       return <Shimmer>Checking for updates</Shimmer>;
     case "downloading":
-      return <Shimmer>{`Downloading ${next}${view.progress != null ? ` (${Math.round(view.progress * 100)}%)` : ""}`}</Shimmer>;
+      return <Shimmer>{`Downloading ${next}${view.progress != null ? ` (${steadyPercent(view.progress * 100)})` : ""}`}</Shimmer>;
     case "installing":
       return <Shimmer>{`Installing ${next} and restarting`}</Shimmer>;
     case "waiting":

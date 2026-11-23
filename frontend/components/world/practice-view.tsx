@@ -1,5 +1,6 @@
 "use client";
 
+import { ListEmpty } from "./settings-shell";
 import { openAcademy } from "@/lib/loka";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
@@ -596,7 +597,7 @@ export function PracticeView({
         ) : locked ? (
           <p className="text-w-sm text-w-text2">Only the person practising can see the attempts in this practice workspace.</p>
         ) : readOnly ? (
-          <p className="text-w-sm text-w-text2">No attempts yet.</p>
+          <ListEmpty className="px-0">No attempts yet. Draw on the pad and press Ready.</ListEmpty>
         ) : (
           <div className="space-y-1.5">
             <p className="flex items-center gap-1.5 text-w-sm font-semibold text-w-strong">

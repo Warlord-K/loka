@@ -1,11 +1,50 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { ChatsCircle, Quotes } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { messageTime } from "@/lib/world";
 import { CopyButton, DeleteButton, EditButton, MessageStamp, RewindButton } from "./chat-kit";
 import { HIGHLIGHT, LinkButton } from "./message-links";
+
+export const MSG_IN = "origin-bottom-left motion-safe:animate-w-msg-in motion-reduce:animate-w-fade";
+export const MSG_OUT = "origin-bottom-right motion-safe:animate-w-msg-in motion-reduce:animate-w-fade";
+export const MSG_SEND = "origin-bottom-right motion-safe:animate-w-msg-send motion-reduce:animate-w-fade";
+
+const SETTLE_MS = 700;
+const FRESH_MS = 1600;
+const BURST = 3;
+
+interface Arrivals {
+  scope: string | null;
+  known: Set<string>;
+  last: string | null;
+  since: number;
+  fresh: Map<string, number>;
+}
+
+export function useFreshMessages(scope: string | null | undefined, ids: readonly string[], quiet?: (id: string) => boolean) {
+  const ref = useRef<Arrivals | null>(null);
+  const now = typeof performance === "undefined" ? 0 : performance.now();
+  const key = scope ?? null;
+  let s = ref.current;
+  if (!s || s.scope !== key) {
+    s = { scope: key, known: new Set(ids), last: ids[ids.length - 1] ?? null, since: now, fresh: new Map() };
+    ref.current = s;
+  } else {
+    const lastAt = s.last ? ids.lastIndexOf(s.last) : -1;
+    const added = ids.filter((id, i) => !s!.known.has(id) && i > lastAt);
+    const burst = added.length > BURST || now - s.since < SETTLE_MS;
+    for (const id of ids) s.known.add(id);
+    if (!burst) for (const id of added) if (!quiet?.(id)) s.fresh.set(id, now);
+    if (ids.length) s.last = ids[ids.length - 1];
+  }
+  const fresh = s.fresh;
+  return (id: string) => {
+    const at = fresh.get(id);
+    return at !== undefined && now - at < FRESH_MS;
+  };
+}
 
 export function ReplyButton({ onClick }: { onClick: () => void }) {
   return (
@@ -51,7 +90,7 @@ export function MessageToolbar({ actions, className }: { actions: MessageActions
   return (
     <div
       className={cn(
-        "pointer-events-none absolute -top-4 right-4 z-10 flex origin-bottom-right translate-y-1 scale-95 items-center gap-0.5 rounded-lg border-2 border-w-line2 bg-w-paper p-0.5 opacity-0 shadow-[0_4px_12px_rgb(var(--w-ink)/0.18)] transition-[opacity,transform] duration-150 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:scale-100 group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100 motion-reduce:transform-none",
+        "pointer-events-none absolute -top-4 right-4 z-10 flex origin-bottom-right translate-y-1 scale-95 items-center gap-0.5 rounded-lg border-2 border-w-line2 bg-w-paper p-0.5 opacity-0 shadow-[0_4px_12px_rgb(var(--w-ink)/0.18)] transition-[opacity,transform] duration-150 ease-w-out group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:scale-100 group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100 motion-reduce:transform-none",
         "[&>button]:grid [&>button]:h-7 [&>button]:w-7 [&>button]:place-items-center [&>button]:p-0 [&>button]:opacity-100 [&>button]:transition-colors [&_svg]:h-[0.9375rem] [&_svg]:w-[0.9375rem]",
         className,
       )}
@@ -115,6 +154,7 @@ export function MessageRow({
   highlighted,
   flat,
   hover = true,
+  fresh,
   className,
   children,
 }: {
@@ -128,6 +168,7 @@ export function MessageRow({
   highlighted?: boolean;
   flat?: boolean;
   hover?: boolean;
+  fresh?: "in" | "out" | false;
   className?: string;
   children: ReactNode;
 }) {
@@ -136,6 +177,8 @@ export function MessageRow({
       data-message-id={id}
       className={cn(
         "group relative flex select-text gap-3 px-4 text-w-base leading-relaxed transition-colors",
+        fresh === "in" && MSG_IN,
+        fresh === "out" && MSG_OUT,
         hover && "hover:bg-w-sand/50",
         flat ? "py-1.5" : first ? "mt-3 pb-1 pt-1.5" : "py-0.5",
         highlighted && HIGHLIGHT,

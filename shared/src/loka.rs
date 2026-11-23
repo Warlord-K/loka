@@ -137,6 +137,9 @@ pub fn hidden_from(event: &WorldEvent, viewer: Uuid) -> bool {
     if event.event_type.starts_with("team.") && crate::event_scope::addressed_to(event, viewer) {
         return false;
     }
+    if crate::event_scope::board_member(event, viewer) {
+        return false;
+    }
     let public = event.payload.get("visibility").and_then(Value::as_str) == Some("public");
     if PRIVATE_PREFIXES.iter().any(|p| event.event_type.starts_with(p)) {
         return !((event.event_type.starts_with("region.") || event.event_type.starts_with("report.") || event.event_type.starts_with("presence.")) && public);

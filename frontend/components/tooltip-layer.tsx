@@ -177,7 +177,7 @@ export function TooltipLayer() {
         "pointer-events-none fixed z-[200] w-max max-w-[calc(100vw-16px)] overflow-hidden rounded-lg bg-w-invert px-2.5 py-1.5 text-w-xs font-medium leading-snug text-w-oninvert shadow-[0_8px_24px_-8px_rgb(0_0_0/0.5)] ring-1 ring-black/10",
         "whitespace-nowrap",
         "data-[side=top]:-translate-y-full",
-        "opacity-0 [scale:0.96] transition-[opacity,scale] duration-150 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)]",
+        "opacity-0 [scale:0.96] transition-[opacity,scale] duration-150 ease-w-out",
         "data-[open=true]:opacity-100 data-[open=true]:[scale:1]",
         "data-[open=false]:duration-100",
         "data-[glide=true]:transition-[opacity,scale,left,top] data-[glide=true]:duration-200",

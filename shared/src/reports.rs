@@ -17,7 +17,67 @@ const MERGE_SECS: i64 = 300;
 const QUIET_CHARS: usize = 600;
 const WORKSPACE_REQUEST_NAMESPACE: Uuid = Uuid::from_u128(0x84571a4a_41b4_4f35_98c5_7d63f2cc13af);
 pub const STALE_REPORT: &str = "Someone saved a newer version of this report while you were editing.";
-const VISIBLE: &str = "(r.org_id = $9 AND (r.owner_user_id = $1 OR r.visibility = 'public'))";
+pub const MEMBER_NOT_IN_ORG: &str = "Only people in this workspace's organization can join it.";
+pub const MEMBER_IS_OWNER: &str = "The owner already has this workspace.";
+pub const MEMBER_PRACTICE: &str = "Practice pads stay private to the person practicing.";
+pub const MEMBER_ROLE: &str = "role is view or edit";
+pub const CHANNEL_UNREADABLE: &str = "The workspace owner cannot read that channel.";
+
+pub fn member_sql(alias: &str, viewer: &str) -> String {
+    format!("EXISTS (SELECT 1 FROM world_report_members wm WHERE wm.report_id = {alias}.id AND wm.user_id = {viewer})")
+}
+
+pub fn reader_sql(alias: &str, viewer: &str) -> String {
+    format!("({alias}.owner_user_id = {viewer} OR {alias}.visibility = 'public' OR {})", member_sql(alias, viewer))
+}
+
+fn visible(org: &str) -> String {
+    format!("(r.org_id = {org} AND {})", reader_sql("r", "$1"))
+}
+
+fn shared_column() -> String {
+    format!("(r.owner_user_id <> $1 AND {}) AS shared", member_sql("r", "$1"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemberRole {
+    View,
+    Edit,
+}
+
+impl MemberRole {
+    pub fn parse(role: &str) -> Option<MemberRole> {
+        match role {
+            "view" => Some(MemberRole::View),
+            "edit" => Some(MemberRole::Edit),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MemberRole::View => "view",
+            MemberRole::Edit => "edit",
+        }
+    }
+}
+
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct ReportMember {
+    pub user_id: Uuid,
+    pub name: Option<String>,
+    pub image: Option<String>,
+    pub role: String,
+    pub added_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug)]
+pub enum MemberChange {
+    Saved(ReportMember),
+    Refused(&'static str),
+}
 pub(crate) const BRIEF_COLUMNS: &str = "r.id, r.owner_user_id, r.author_agent_id, r.author_user_id, r.title, r.slug, r.tags, r.folder, r.pinned,
   r.visibility, r.revision, r.task_id, r.created_at, r.updated_at, left(r.body, 280) AS excerpt, octet_length(r.body) AS size, r.kind,
   (SELECT COUNT(*) FROM world_canvas_marks m WHERE m.report_id = r.id AND m.status = 'open') AS open_marks,
@@ -52,6 +112,9 @@ pub struct Report {
     #[sqlx(default)]
     #[serde(default)]
     pub challenge_id: Option<Uuid>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub channel_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -78,6 +141,8 @@ pub struct ReportBrief {
     pub practice: Option<serde_json::Value>,
     #[sqlx(default)]
     pub challenge_id: Option<Uuid>,
+    #[sqlx(default)]
+    pub shared: bool,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -151,8 +216,14 @@ pub struct ReportPatch {
     pub pinned: Option<bool>,
     pub visibility: Option<String>,
     pub base_updated_at: Option<DateTime<Utc>>,
+    #[serde(default, deserialize_with = "present")]
+    pub channel_id: Option<Option<Uuid>>,
     #[serde(skip)]
     pub canvas: Option<serde_json::Value>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(value: D) -> std::result::Result<Option<Option<Uuid>>, D::Error> {
+    Option::<Uuid>::deserialize(value).map(Some)
 }
 
 #[derive(Debug)]
@@ -187,7 +258,7 @@ fn normalized_brief(mut report: ReportBrief) -> ReportBrief {
     report
 }
 
-fn report_event_value(kind: &str, report: &Report, by: ReportActor, quiet: bool, activity: Option<&crate::canvas::Activity>) -> NewEvent {
+fn report_event_value(kind: &str, report: &Report, by: ReportActor, quiet: bool, activity: Option<&crate::canvas::Activity>, members: &[Uuid]) -> NewEvent {
     let mut payload = json!({
         "report_id": report.id,
         "org_id": report.org_id,
@@ -199,6 +270,7 @@ fn report_event_value(kind: &str, report: &Report, by: ReportActor, quiet: bool,
         "report_kind": report.kind,
         "author_agent_id": by.agent(),
         "quiet": quiet,
+        "members": members,
     });
     if let Some(activity) = activity {
         payload["activity"] = json!(activity);
@@ -229,12 +301,28 @@ pub struct ReportFilter {
     pub kind: Option<String>,
 }
 
-pub fn can_read(report: &Report, viewer: Uuid, role: Role, org: Uuid) -> bool {
-    report.org_id == Some(org) && (report.owner_user_id == viewer || report.visibility == "public" || role == Role::Admin)
+pub fn can_read(report: &Report, viewer: Uuid, role: Role, org: Uuid, member: Option<MemberRole>) -> bool {
+    report.org_id == Some(org) && (report.owner_user_id == viewer || report.visibility == "public" || role == Role::Admin || member.is_some())
 }
 
-pub fn can_edit(report: &Report, viewer: Uuid, role: Role, org: Uuid) -> bool {
+pub fn can_edit(report: &Report, viewer: Uuid, role: Role, org: Uuid, member: Option<MemberRole>) -> bool {
+    can_manage(report, viewer, role, org) || (report.org_id == Some(org) && member == Some(MemberRole::Edit))
+}
+
+pub fn can_manage(report: &Report, viewer: Uuid, role: Role, org: Uuid) -> bool {
     report.org_id == Some(org) && (report.owner_user_id == viewer || role == Role::Admin)
+}
+
+pub fn access_of(report: &Report, viewer: Uuid, role: Role, member: Option<MemberRole>) -> &'static str {
+    if report.owner_user_id == viewer {
+        "owner"
+    } else if role == Role::Admin {
+        "admin"
+    } else if member.is_some() {
+        "member"
+    } else {
+        "org"
+    }
 }
 
 pub fn clean_title(title: &str) -> Result<String> {
@@ -470,11 +558,12 @@ impl WorldStore {
         if titles.is_empty() && refs.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(sqlx::query_scalar(
+        Ok(sqlx::query_scalar(&format!(
             "SELECT DISTINCT r.id FROM world_reports r
-             WHERE r.org_id = $5 AND (r.owner_user_id = $1 OR r.visibility = 'public') AND r.id IS DISTINCT FROM $4
+             WHERE r.org_id = $5 AND {reader} AND r.id IS DISTINCT FROM $4
                AND (lower(r.title) = ANY($2) OR r.slug = ANY($2) OR r.id::text LIKE ANY($3))",
-        )
+            reader = reader_sql("r", "$1"),
+        ))
         .bind(owner)
         .bind(&titles)
         .bind(&refs)
@@ -538,7 +627,7 @@ impl WorldStore {
         let mut new = new;
         let mut canvas = canvas.cloned();
         if let Some(c) = canvas.as_mut() {
-            Self::check_canvas_uploads(tx, new.owner_user_id, org, c, &crate::canvas::Canvas::default()).await?;
+            Self::check_canvas_uploads(tx, &[new.owner_user_id], org, c, &crate::canvas::Canvas::default()).await?;
             Self::check_canvas_embeds(tx, new.owner_user_id, org, c, &crate::canvas::Canvas::default()).await?;
             new.body = c.summary();
         }
@@ -621,7 +710,7 @@ impl WorldStore {
         new.body = canvas.summary();
         let report = self.insert_report_in(&mut tx, new, Some(canvas), None, Some(report_id), Some(org)).await?;
         self.relink_mentions_in(&mut tx, report.owner_user_id, report.org_id, report.id, &report.title).await?;
-        crate::world::emit_in(&mut tx, &report_event_value("report.created", &report, by, false, None), None).await?;
+        crate::world::emit_in(&mut tx, &report_event_value("report.created", &report, by, false, None, &[]), None).await?;
         tx.commit().await?;
         Ok(report)
     }
@@ -765,7 +854,7 @@ impl WorldStore {
              WHERE {visible}
                AND (r.id::text LIKE $2 OR lower(r.title) = lower($3) OR r.slug = lower($3))
              ORDER BY (r.owner_user_id = $1) DESC, (lower(r.title) = lower($3)) DESC, r.updated_at DESC LIMIT 1",
-            visible = VISIBLE.replace("$9", "$4"),
+            visible = visible("$4"),
         ))
         .bind(viewer)
         .bind(id_prefix)
@@ -793,7 +882,7 @@ impl WorldStore {
             None => None,
         };
         Ok(sqlx::query_as::<_, ReportBrief>(&format!(
-            "SELECT {BRIEF_COLUMNS} FROM world_reports r
+            "SELECT {BRIEF_COLUMNS}, {shared} FROM world_reports r
              WHERE {visible}
                AND ($2::text IS NULL OR r.title ILIKE $2 OR r.body ILIKE $2 OR array_to_string(r.tags, ' ') ILIKE $2)
                AND ($3::text IS NULL OR r.folder = $3 OR r.folder LIKE $3 || '/%' OR $3 = '')
@@ -802,7 +891,8 @@ impl WorldStore {
                AND ($8::text IS NULL OR r.kind = $8)
              ORDER BY ($2::text IS NOT NULL AND r.title ILIKE $2) DESC, r.pinned DESC, r.updated_at DESC, r.id DESC
              LIMIT $5 OFFSET $9",
-            visible = VISIBLE.replace("$9", "$6"),
+            visible = visible("$6"),
+            shared = shared_column(),
         ))
         .bind(viewer)
         .bind(query)
@@ -822,7 +912,7 @@ impl WorldStore {
 
     pub async fn find_report_brief(&self, viewer: Uuid, org: Uuid, key: &str) -> Result<Option<ReportBrief>> {
         let Some(report) = self.find_report(viewer, org, key).await? else { return Ok(None) };
-        Ok(sqlx::query_as::<_, ReportBrief>(&format!("SELECT {BRIEF_COLUMNS} FROM world_reports r WHERE {visible} AND r.id = $2", visible = VISIBLE.replace("$9", "$3")))
+        Ok(sqlx::query_as::<_, ReportBrief>(&format!("SELECT {BRIEF_COLUMNS}, {shared} FROM world_reports r WHERE {visible} AND r.id = $2", visible = visible("$3"), shared = shared_column()))
             .bind(viewer)
             .bind(report.id)
             .bind(org)
@@ -833,8 +923,9 @@ impl WorldStore {
 
     pub async fn report_backlinks(&self, viewer: Uuid, org: Uuid, id: Uuid) -> Result<Vec<ReportBrief>> {
         Ok(sqlx::query_as::<_, ReportBrief>(&format!(
-            "SELECT {BRIEF_COLUMNS} FROM world_reports r WHERE {visible} AND r.links @> ARRAY[$2] ORDER BY r.updated_at DESC LIMIT 100",
-            visible = VISIBLE.replace("$9", "$3"),
+            "SELECT {BRIEF_COLUMNS}, {shared} FROM world_reports r WHERE {visible} AND r.links @> ARRAY[$2] ORDER BY r.updated_at DESC LIMIT 100",
+            visible = visible("$3"),
+            shared = shared_column(),
         ))
         .bind(viewer)
         .bind(id)
@@ -848,8 +939,9 @@ impl WorldStore {
 
     pub async fn report_outlinks(&self, viewer: Uuid, org: Uuid, report: &Report) -> Result<Vec<ReportBrief>> {
         Ok(sqlx::query_as::<_, ReportBrief>(&format!(
-            "SELECT {BRIEF_COLUMNS} FROM world_reports r WHERE {visible} AND r.id = ANY($2) ORDER BY r.title",
-            visible = VISIBLE.replace("$9", "$3"),
+            "SELECT {BRIEF_COLUMNS}, {shared} FROM world_reports r WHERE {visible} AND r.id = ANY($2) ORDER BY r.title",
+            visible = visible("$3"),
+            shared = shared_column(),
         ))
         .bind(viewer)
         .bind(&report.links)
@@ -906,7 +998,7 @@ impl WorldStore {
                 let canvas = crate::canvas::Canvas::parse(Some(value))?;
                 canvas.validate()?;
                 let before = crate::canvas::Canvas::parse(current.canvas.as_ref())?;
-                Self::check_canvas_uploads(&mut tx, current.owner_user_id, current.org_id, &canvas, &before).await?;
+                Self::check_canvas_uploads(&mut tx, &[current.owner_user_id], current.org_id, &canvas, &before).await?;
                 Some((canvas.summary(), canvas.to_value()))
             }
             _ => None,
@@ -936,8 +1028,9 @@ impl WorldStore {
             Some(_) => bail!("visibility is private or public"),
         };
         let pinned = patch.pinned.unwrap_or(current.pinned);
+        let channel = patch.channel_id.unwrap_or(current.channel_id);
         let content_changed = canvas_changed || title != current.title || body != current.body || folder != current.folder || tags != current.tags;
-        if !content_changed && visibility == current.visibility && pinned == current.pinned {
+        if !content_changed && visibility == current.visibility && pinned == current.pinned && channel == current.channel_id {
             tx.rollback().await?;
             return Ok(Some(current));
         }
@@ -951,7 +1044,8 @@ impl WorldStore {
         };
         let report = sqlx::query_as::<_, Report>(
             "UPDATE world_reports SET title = $2, slug = $3, body = $4, folder = $5, tags = $6, visibility = $7, pinned = $8,
-               links = $9, revision = $10, updated_at = CASE WHEN $11 THEN NOW() ELSE updated_at END, canvas = COALESCE($12, canvas)
+               links = $9, revision = $10, updated_at = CASE WHEN $11 THEN NOW() ELSE updated_at END, canvas = COALESCE($12, canvas),
+               channel_id = $13
              WHERE id = $1 RETURNING *",
         )
         .bind(id)
@@ -966,6 +1060,7 @@ impl WorldStore {
         .bind(revision)
         .bind(content_changed)
         .bind(&canvas)
+        .bind(channel)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -1060,6 +1155,7 @@ impl WorldStore {
             sqlx::query("SELECT id FROM world_items WHERE id = $1 FOR UPDATE").bind(lesson).execute(&mut *tx).await?;
             sqlx::query("UPDATE world_items SET status = 'archived', updated_at = NOW() WHERE id = $1 AND kind = 'challenge'").bind(lesson).execute(&mut *tx).await?;
         }
+        let members = report_member_ids(&mut *tx, id).await?;
         let report = sqlx::query_as::<_, Report>("DELETE FROM world_reports WHERE id = $1 RETURNING *").bind(id).fetch_optional(&mut *tx).await?;
         if report.is_some() {
             sqlx::query("UPDATE world_reports SET links = array_remove(links, $1) WHERE links @> ARRAY[$1]").bind(id).execute(&mut *tx).await?;
@@ -1069,7 +1165,7 @@ impl WorldStore {
             sqlx::query("UPDATE world_items SET status = 'archived', updated_at = NOW() WHERE id = $1 AND kind = 'challenge'").bind(late).execute(self.pool()).await?;
         }
         if let Some(r) = &report {
-            self.report_event("report.deleted", r, by, true).await?;
+            self.emit(report_event_value("report.deleted", r, by, true, None, &members), None).await?;
         }
         Ok(report)
     }
@@ -1079,9 +1175,145 @@ impl WorldStore {
     }
 
     pub(crate) async fn report_event_with(&self, kind: &str, report: &Report, by: ReportActor, quiet: bool, activity: Option<&crate::canvas::Activity>) -> Result<()> {
-        self.emit(report_event_value(kind, report, by, quiet, activity), None).await?;
+        let members = report_member_ids(self.pool(), report.id).await?;
+        self.emit(report_event_value(kind, report, by, quiet, activity, &members), None).await?;
         Ok(())
     }
+
+    pub async fn report_member_role(&self, report: Uuid, user: Uuid) -> Result<Option<MemberRole>> {
+        let role: Option<String> = sqlx::query_scalar("SELECT role FROM world_report_members WHERE report_id = $1 AND user_id = $2")
+            .bind(report)
+            .bind(user)
+            .fetch_optional(self.pool())
+            .await?;
+        Ok(role.as_deref().and_then(MemberRole::parse))
+    }
+
+    pub async fn report_members(&self, report: Uuid) -> Result<Vec<ReportMember>> {
+        Ok(sqlx::query_as::<_, ReportMember>(MEMBER_SELECT).bind(report).bind(None::<Uuid>).fetch_all(self.pool()).await?)
+    }
+
+    pub async fn report_member_ids(&self, report: Uuid) -> Result<Vec<Uuid>> {
+        report_member_ids(self.pool(), report).await
+    }
+
+    pub async fn set_report_member(&self, report: &Report, user: Uuid, role: MemberRole, by: Uuid) -> Result<MemberChange> {
+        if user == report.owner_user_id {
+            return Ok(MemberChange::Refused(MEMBER_IS_OWNER));
+        }
+        if report.practice.is_some() {
+            return Ok(MemberChange::Refused(MEMBER_PRACTICE));
+        }
+        let Some(org) = report.org_id else {
+            return Ok(MemberChange::Refused(MEMBER_NOT_IN_ORG));
+        };
+        let mut tx = self.pool().begin().await?;
+        let in_org: Option<i32> = sqlx::query_scalar("SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR KEY SHARE")
+            .bind(org)
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if in_org.is_none() {
+            return Ok(MemberChange::Refused(MEMBER_NOT_IN_ORG));
+        }
+        let before: Option<String> = sqlx::query_scalar("SELECT role FROM world_report_members WHERE report_id = $1 AND user_id = $2 FOR UPDATE")
+            .bind(report.id)
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO world_report_members (report_id, user_id, role, added_by) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (report_id, user_id) DO UPDATE SET role = EXCLUDED.role",
+        )
+        .bind(report.id)
+        .bind(user)
+        .bind(role.as_str())
+        .bind(by)
+        .execute(&mut *tx)
+        .await?;
+        let member = sqlx::query_as::<_, ReportMember>(MEMBER_SELECT).bind(report.id).bind(Some(user)).fetch_one(&mut *tx).await?;
+        if before.is_none() {
+            let members = report_member_ids(&mut *tx, report.id).await?;
+            let by_name: Option<String> = sqlx::query_scalar("SELECT COALESCE(name, split_part(email, '@', 1)) FROM users WHERE id = $1")
+                .bind(by)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
+            let by_name = by_name.unwrap_or_else(|| "Someone".into());
+            crate::world::emit_in(&mut tx, &shared_event(report, user, role, (by, &by_name), &members), None).await?;
+        }
+        tx.commit().await?;
+        Ok(MemberChange::Saved(member))
+    }
+
+    pub async fn remove_report_member(&self, report: &Report, user: Uuid, by: Uuid) -> Result<bool> {
+        let mut tx = self.pool().begin().await?;
+        let removed = sqlx::query("DELETE FROM world_report_members WHERE report_id = $1 AND user_id = $2")
+            .bind(report.id)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            > 0;
+        if removed {
+            crate::world::emit_in(&mut tx, &unshared_event(report, user, by), None).await?;
+        }
+        tx.commit().await?;
+        Ok(removed)
+    }
+
+    pub async fn user_card(&self, user: Uuid) -> Result<Option<(Uuid, Option<String>, Option<String>)>> {
+        Ok(sqlx::query_as("SELECT id, COALESCE(name, split_part(email, '@', 1)), image FROM users WHERE id = $1").bind(user).fetch_optional(self.pool()).await?)
+    }
+
+    pub async fn channel_readable_by(&self, channel: Uuid, user: Uuid, org: Option<Uuid>) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM channels c WHERE c.id = $1 AND c.org_id IS NOT DISTINCT FROM $3
+               AND (c.kind = 'channel' OR EXISTS (SELECT 1 FROM channel_members m WHERE m.channel_id = c.id AND m.member_kind = 'user' AND m.member_id = $2)))",
+        )
+        .bind(channel)
+        .bind(user)
+        .bind(org)
+        .fetch_one(self.pool())
+        .await?)
+    }
+}
+
+const MEMBER_SELECT: &str = "SELECT m.user_id, COALESCE(u.name, split_part(u.email, '@', 1)) AS name, u.image, m.role, m.added_by, m.created_at
+     FROM world_report_members m JOIN users u ON u.id = m.user_id
+     WHERE m.report_id = $1 AND ($2::uuid IS NULL OR m.user_id = $2)
+     ORDER BY m.created_at, m.user_id";
+
+pub(crate) async fn report_member_ids(db: impl sqlx::PgExecutor<'_>, report: Uuid) -> Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT user_id FROM world_report_members WHERE report_id = $1 ORDER BY created_at, user_id").bind(report).fetch_all(db).await?)
+}
+
+fn shared_event(report: &Report, user: Uuid, role: MemberRole, (by, by_name): (Uuid, &str), members: &[Uuid]) -> NewEvent {
+    NewEvent::new("report.shared").actor(Some(by)).payload(json!({
+        "report_id": report.id,
+        "org_id": report.org_id,
+        "title": report.title,
+        "report_kind": report.kind,
+        "role": role.as_str(),
+        "user_id": user,
+        "by_user_id": by,
+        "by_name": by_name,
+        "owner_user_id": report.owner_user_id,
+        "members": members,
+        "audience": [user],
+    }))
+}
+
+fn unshared_event(report: &Report, user: Uuid, by: Uuid) -> NewEvent {
+    NewEvent::new("report.unshared").actor(Some(by)).payload(json!({
+        "report_id": report.id,
+        "org_id": report.org_id,
+        "user_id": user,
+        "by_user_id": by,
+        "owner_user_id": report.owner_user_id,
+        "audience": [user],
+        "quiet": true,
+    }))
 }
 
 #[cfg(test)]
@@ -1326,7 +1558,7 @@ mod tests {
         assert_eq!(listed.len(), 3);
         let hits = store.list_reports(owner, crate::orgs::DEFAULT_ORG, &ReportFilter { query: Some("Start at".into()), ..Default::default() }).await?;
         assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), vec![index.id]);
-        assert!(store.list_reports(other, crate::orgs::DEFAULT_ORG, &ReportFilter::default()).await?.is_empty());
+        assert!(store.list_reports(other, crate::orgs::DEFAULT_ORG, &ReportFilter::default()).await?.iter().all(|r| ![plan.id, index.id, dup.id].contains(&r.id)));
 
         store.delete_report(plan.id, by).await?;
         assert_eq!(store.get_report(index.id).await?.unwrap().links, vec![dup.id]);
@@ -1337,6 +1569,176 @@ mod tests {
         assert!(events >= 6);
         sqlx::query("DELETE FROM world_events WHERE type LIKE 'report.%' AND payload->>'owner_user_id' = $1").bind(owner.to_string()).execute(&pool).await?;
         sqlx::query("DELETE FROM users WHERE id = ANY($1)").bind(vec![owner, other]).execute(&pool).await?;
+        Ok(())
+    }
+
+    #[test]
+    fn members_read_and_edit_members_edit_but_only_owners_manage() {
+        let (owner, member, stranger) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let org = Uuid::new_v4();
+        let report: Report = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(), "owner_user_id": owner, "author_agent_id": null, "author_user_id": owner, "title": "Board", "slug": "board",
+            "body": "", "tags": [], "folder": "", "pinned": false, "visibility": "private", "links": [], "revision": 1, "task_id": null,
+            "created_at": Utc::now(), "updated_at": Utc::now(), "org_id": org, "kind": "canvas", "canvas": null, "practice": null
+        }))
+        .unwrap();
+        assert!(can_read(&report, member, Role::Write, org, Some(MemberRole::View)));
+        assert!(!can_read(&report, stranger, Role::Write, org, None));
+        assert!(!can_read(&report, member, Role::Write, Uuid::new_v4(), Some(MemberRole::Edit)), "membership never crosses orgs");
+        assert!(can_edit(&report, member, Role::Write, org, Some(MemberRole::Edit)));
+        assert!(!can_edit(&report, member, Role::Write, org, Some(MemberRole::View)));
+        assert!(!can_manage(&report, member, Role::Write, org));
+        assert!(can_manage(&report, stranger, Role::Admin, org));
+        assert_eq!(access_of(&report, owner, Role::Write, None), "owner");
+        assert_eq!(access_of(&report, member, Role::Write, Some(MemberRole::View)), "member");
+        assert_eq!(access_of(&report, stranger, Role::Admin, None), "admin");
+        assert_eq!(access_of(&report, stranger, Role::Write, None), "org");
+        assert_eq!(report.channel_id, None);
+        let patch: ReportPatch = serde_json::from_value(serde_json::json!({ "channel_id": null })).unwrap();
+        assert_eq!(patch.channel_id, Some(None), "an explicit null detaches the channel");
+        let patch: ReportPatch = serde_json::from_value(serde_json::json!({ "title": "x" })).unwrap();
+        assert_eq!(patch.channel_id, None, "a missing channel_id leaves it alone");
+    }
+
+    #[tokio::test]
+    async fn workspace_members_read_edit_and_leave() -> Result<()> {
+        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let org = crate::orgs::DEFAULT_ORG;
+        let mut people = Vec::new();
+        for name in ["Owner", "Editor", "Viewer", "Stranger", "Outsider"] {
+            let user: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, $2) RETURNING id")
+                .bind(format!("members-{}@example.com", Uuid::new_v4()))
+                .bind(name)
+                .fetch_one(&pool)
+                .await?;
+            if name != "Outsider" {
+                sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT (org_id, user_id) DO NOTHING").bind(org).bind(user).execute(&pool).await?;
+                sqlx::query("UPDATE users SET active_org_id = $2 WHERE id = $1").bind(user).bind(org).execute(&pool).await?;
+            }
+            people.push(user);
+        }
+        let (owner, editor, viewer, stranger, outsider) = (people[0], people[1], people[2], people[3], people[4]);
+        let as_viewer = |user, role| crate::access::Viewer { user, org: Some(org), role, org_role: None, instance_admin: false };
+        let task: Uuid = sqlx::query_scalar("INSERT INTO agent_tasks (user_id, title, org_id) VALUES ($1, 'Shared quest', $2) RETURNING id").bind(owner).bind(org).fetch_one(&pool).await?;
+        let upload: Uuid = sqlx::query_scalar("INSERT INTO world_uploads (mime, size, bytes, uploaded_by, org_id) VALUES ('image/png', 1, '\\x00', $1, $2) RETURNING id")
+            .bind(owner)
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+        let editor_upload: Uuid = sqlx::query_scalar("INSERT INTO world_uploads (mime, size, bytes, uploaded_by, org_id) VALUES ('image/png', 1, '\\x00', $1, $2) RETURNING id")
+            .bind(editor)
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+        let new = |title: &str, body: String, task_id: Option<Uuid>| NewReport {
+            owner_user_id: owner,
+            by: ReportActor::User(owner),
+            title: title.into(),
+            body,
+            folder: None,
+            tags: vec![],
+            visibility: None,
+            pinned: false,
+            task_id,
+        };
+        let board = store.create_canvas(new("Shared board", String::new(), Some(task)), crate::canvas::Canvas::default()).await?;
+        let doc = store.create_report(new("Shared notes", format!("![shot](/api/world/uploads/{upload})"), None)).await?;
+        assert_eq!((board.org_id, board.visibility.as_str()), (Some(org), "private"));
+        assert!(store.find_report(editor, org, &board.id.to_string()).await?.is_none());
+        assert!(store.upload_for_viewer(upload, &as_viewer(viewer, Role::Read)).await?.is_none());
+        assert!(!store.open_rooms(&[task], &as_viewer(editor, Role::Write)).await?.contains(&task));
+
+        assert!(matches!(store.set_report_member(&board, owner, MemberRole::Edit, owner).await?, MemberChange::Refused(MEMBER_IS_OWNER)));
+        assert!(matches!(store.set_report_member(&board, outsider, MemberRole::Edit, owner).await?, MemberChange::Refused(MEMBER_NOT_IN_ORG)));
+        let MemberChange::Saved(saved) = store.set_report_member(&board, editor, MemberRole::Edit, owner).await? else { panic!("the editor joins") };
+        assert_eq!((saved.user_id, saved.role.as_str(), saved.name.as_deref(), saved.added_by), (editor, "edit", Some("Editor"), Some(owner)));
+        assert!(matches!(store.set_report_member(&board, viewer, MemberRole::Edit, owner).await?, MemberChange::Saved(_)));
+        assert!(matches!(store.set_report_member(&board, viewer, MemberRole::View, owner).await?, MemberChange::Saved(_)));
+        assert!(matches!(store.set_report_member(&doc, viewer, MemberRole::View, owner).await?, MemberChange::Saved(_)));
+        let roles: Vec<(Uuid, String)> = store.report_members(board.id).await?.into_iter().map(|m| (m.user_id, m.role)).collect();
+        assert_eq!(roles, vec![(editor, "edit".to_string()), (viewer, "view".to_string())]);
+        let shares: Vec<crate::world::WorldEvent> = sqlx::query_as("SELECT * FROM world_events WHERE type = 'report.shared' AND payload->>'report_id' = $1 ORDER BY seq")
+            .bind(board.id.to_string())
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(shares.len(), 2, "a role change never shares again");
+        assert_eq!(
+            (shares[1].payload["user_id"].clone(), shares[1].payload["by_name"].clone(), shares[1].payload["role"].clone()),
+            (serde_json::json!(viewer), serde_json::json!("Owner"), serde_json::json!("edit"))
+        );
+        assert!(!crate::loka::hidden_from(&shares[1], viewer) && crate::loka::hidden_from(&shares[1], editor), "only the added person hears the share");
+        let bell: Vec<String> = sqlx::query_scalar("SELECT kind FROM world_notifications WHERE user_id = $1 AND ref = $2").bind(viewer).bind(board.id.to_string()).fetch_all(&pool).await?;
+        assert_eq!(bell, vec!["share".to_string()]);
+
+        let editor_role = store.report_member_role(board.id, editor).await?;
+        let viewer_role = store.report_member_role(board.id, viewer).await?;
+        assert_eq!((editor_role, viewer_role), (Some(MemberRole::Edit), Some(MemberRole::View)));
+        assert_eq!(store.report_member_role(board.id, stranger).await?, None);
+        assert!(can_read(&board, viewer, Role::Read, org, viewer_role) && !can_edit(&board, viewer, Role::Write, org, viewer_role));
+        assert!(can_edit(&board, editor, Role::Write, org, editor_role) && !can_manage(&board, editor, Role::Write, org));
+        assert_eq!(store.find_report(editor, org, &board.id.to_string()).await?.map(|r| r.id), Some(board.id));
+        let listed = store.list_reports(editor, org, &ReportFilter { kind: Some("canvas".into()), ..Default::default() }).await?;
+        assert!(listed.iter().any(|r| r.id == board.id && r.shared));
+        let own = store.list_reports(owner, org, &ReportFilter { kind: Some("canvas".into()), ..Default::default() }).await?;
+        assert!(own.iter().any(|r| r.id == board.id && !r.shared));
+        assert!(store.list_reports(stranger, org, &ReportFilter::default()).await?.iter().all(|r| r.id != board.id && r.id != doc.id));
+        assert!(store.upload_for_viewer(upload, &as_viewer(viewer, Role::Read)).await?.is_some(), "a member reads the pictures of a shared report");
+        assert!(store.upload_for_viewer(upload, &as_viewer(stranger, Role::Read)).await?.is_none());
+        assert!(store.describe_refs(viewer, org, &[format!("report:{}", board.id)]).await?.contains_key(&format!("report:{}", board.id)));
+        assert!(store.describe_refs(stranger, org, &[format!("report:{}", board.id)]).await?.is_empty());
+
+        let ops = crate::canvas::parse_ops(&serde_json::json!({ "op": "add", "items": [{ "id": "n", "kind": "note", "text": "From the editor" }, { "id": "i", "kind": "image", "upload_id": editor_upload }] }))?;
+        let (edited, _) = store.change_canvas(board.id, ReportActor::User(editor), ops).await?.expect("the board");
+        assert_eq!(crate::canvas::Canvas::parse(edited.canvas.as_ref())?.items.len(), 2);
+        let terminal = crate::canvas::parse_ops(&serde_json::json!({ "op": "add", "items": [{ "id": "t", "kind": "embed", "embed": { "kind": "terminal", "target": Uuid::new_v4().to_string() } }] }))?;
+        let refused = store.change_canvas(board.id, ReportActor::User(editor), terminal).await.expect_err("editors never place device tiles");
+        assert!(refused.to_string().contains("Only the workspace owner"));
+        let updated: crate::world::WorldEvent = sqlx::query_as("SELECT * FROM world_events WHERE type = 'report.updated' AND payload->>'report_id' = $1 ORDER BY seq DESC LIMIT 1")
+            .bind(board.id.to_string())
+            .fetch_one(&pool)
+            .await?;
+        assert!(!crate::loka::hidden_from(&updated, editor) && !crate::loka::hidden_from(&updated, viewer));
+        assert!(crate::loka::hidden_from(&updated, stranger));
+
+        assert!(store.open_rooms(&[task], &as_viewer(editor, Role::Write)).await?.contains(&task));
+        assert!(store.open_rooms(&[task], &as_viewer(viewer, Role::Read)).await?.contains(&task));
+        assert!(!store.open_rooms(&[task], &as_viewer(stranger, Role::Write)).await?.contains(&task));
+        assert!(store.room_board_editor(task, editor).await? && !store.room_board_editor(task, viewer).await?);
+        let mut conn = pool.acquire().await?;
+        let reach = crate::rooms::room_reach(&mut conn, task).await?;
+        assert!(reach.people.contains(&editor) && reach.people.contains(&viewer) && !reach.people.contains(&stranger));
+        drop(conn);
+
+        assert!(store.remove_report_member(&board, editor, owner).await?);
+        assert!(!store.remove_report_member(&board, editor, owner).await?);
+        assert_eq!(store.report_member_role(board.id, editor).await?, None);
+        assert!(!can_read(&board, editor, Role::Write, org, None), "the API answers 404 from here on");
+        assert!(store.find_report(editor, org, &board.id.to_string()).await?.is_none());
+        assert!(!store.open_rooms(&[task], &as_viewer(editor, Role::Write)).await?.contains(&task));
+        let unshared: crate::world::WorldEvent = sqlx::query_as("SELECT * FROM world_events WHERE type = 'report.unshared' AND payload->>'report_id' = $1 ORDER BY seq DESC LIMIT 1")
+            .bind(board.id.to_string())
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(unshared.payload["quiet"], serde_json::json!(true));
+        assert!(!crate::loka::hidden_from(&unshared, editor));
+        store.update_report(board.id, ReportActor::User(owner), &ReportPatch { title: Some("Renamed board".into()), ..Default::default() }).await?;
+        let renamed: crate::world::WorldEvent = sqlx::query_as("SELECT * FROM world_events WHERE type = 'report.updated' AND payload->>'report_id' = $1 ORDER BY seq DESC LIMIT 1")
+            .bind(board.id.to_string())
+            .fetch_one(&pool)
+            .await?;
+        assert!(crate::loka::hidden_from(&renamed, editor) && !crate::loka::hidden_from(&renamed, viewer), "a removed member stops getting events");
+
+        sqlx::query("DELETE FROM org_members WHERE org_id = $1 AND user_id = $2").bind(org).bind(viewer).execute(&pool).await?;
+        assert!(store.report_members(doc.id).await?.is_empty(), "leaving the org leaves its workspaces");
+
+        sqlx::query("DELETE FROM world_events WHERE payload->>'owner_user_id' = $1").bind(owner.to_string()).execute(&pool).await?;
+        sqlx::query("DELETE FROM agent_tasks WHERE id = $1").bind(task).execute(&pool).await?;
+        sqlx::query("DELETE FROM world_uploads WHERE id = ANY($1)").bind(vec![upload, editor_upload]).execute(&pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)").bind(&people).execute(&pool).await?;
         Ok(())
     }
 }

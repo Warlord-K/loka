@@ -3,7 +3,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowCounterClockwise, Brain, Check, Copy, File as FileIcon, GitPullRequest, Lightning, Paperclip, PencilSimple, Play, Terminal, TerminalWindow, Trash, X } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, ArrowDown, Brain, Check, Copy, File as FileIcon, GitPullRequest, Lightning, Paperclip, PencilSimple, Play, Terminal, TerminalWindow, Trash, X } from "@phosphor-icons/react";
 import { cn, safeDecode } from "@/lib/utils";
 import { useCopy } from "@/lib/copy";
 import { SCROLL_JUMP } from "@/lib/scroll";
@@ -16,7 +16,7 @@ import { textOf } from "./message-links";
 import { LinkedText, ReviewDiff } from "./review-draft";
 import { allowedEmbedUrl, embedFromHref, EmbedView, linkEmbeds, useChannelNames } from "./embeds";
 import { headingSlug } from "@/lib/reports";
-import { isMedia, MediaGrid, mediaUrl, ZoomImage } from "./media-view";
+import { isMedia, MediaGrid, mediaUrl, UploadMedia, ZoomImage } from "./media-view";
 import { cliName, modelName } from "@/lib/model-names";
 import { RunCommandContext, TerminalTargetContext, openInTerminal, useAppRunner, useOwnDevices } from "./run-command";
 import { defaultDevice, devicePickerShown, devicesLoading } from "@/lib/run-device";
@@ -418,7 +418,11 @@ export function RichText({
       img: ({ src, alt }) =>
         typeof src !== "string" ? null : localImage(src) ? (
           <span className="my-1 inline-block">
-            <ZoomImage src={src} alt={alt ?? ""} className="max-h-72 rounded-lg border-2 border-w-ink" />
+            {src.startsWith("/api/world/uploads/") ? (
+              <UploadMedia src={src} alt={alt ?? ""} className="max-h-72 max-w-full rounded-lg border-2 border-w-ink" />
+            ) : (
+              <ZoomImage src={src} alt={alt ?? ""} className="max-h-72 rounded-lg border-2 border-w-ink" />
+            )}
           </span>
         ) : (
           <a href={src} target="_blank" rel="noopener noreferrer" className="underline">
@@ -840,8 +844,9 @@ export function NewMessagesPill({ show, away = false, onClick }: { show: boolean
       <button
         type="button"
         onClick={onClick}
-        className={cn(BTN_PRIMARY_SM, "pointer-events-auto animate-[fade-in-up_180ms_ease-out_both] motion-reduce:animate-none")}
+        className={cn(BTN_PRIMARY_SM, "pointer-events-auto origin-bottom motion-safe:animate-w-msg-in motion-reduce:animate-w-fade")}
       >
+        <ArrowDown size={14} weight="bold" />
         {show ? "New messages" : "Jump to latest"}
       </button>
       </div>
@@ -1440,11 +1445,13 @@ export function TurnControls({
   options,
   onChange,
   onAgentUpdated,
+  compact = false,
 }: {
   agent: WorldAgent;
   options: TurnOptions;
   onChange: (patch: TurnOptions) => void;
   onAgentUpdated?: (agent: WorldAgent) => void;
+  compact?: boolean;
 }) {
   const [backends, setBackends] = useState<Record<string, BackendModels>>({});
   const [switching, setSwitching] = useState(false);
@@ -1477,8 +1484,8 @@ export function TurnControls({
     }
   };
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-w-line px-2.5 py-2 text-w-xs text-w-muted">
-      {onAgentUpdated && clis.length > 1 && (
+    <div className={cn("flex items-center gap-2 border-b border-w-line px-2.5 py-2 text-w-xs text-w-muted", compact ? "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : "flex-wrap")}>
+      {onAgentUpdated && clis.length > 1 && !compact && (
         <span className="flex" title="Switching CLI moves memory to a new session">
           <WSelect
             size="sm"
@@ -1493,7 +1500,7 @@ export function TurnControls({
         </span>
       )}
       {switchError && <span className="text-w-danger">{switchError}</span>}
-      <div className="w-48 max-w-full">
+      <div className={cn("max-w-full shrink-0", compact ? "w-36" : "w-48")}>
         <WCombobox
           ariaLabel="Model for this message"
           value={options.model ?? ""}

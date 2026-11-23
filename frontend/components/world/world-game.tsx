@@ -1,9 +1,10 @@
 "use client";
 
+import { TabUnderline } from "./glide";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { ArrowRight, Archive, CaretDown, ArrowLeft, CaretRight, Waveform, ChatCircleDots, TerminalWindow, ClockCounterClockwise, GitFork, GearSix, MoonStars, Scroll, Sun, SunHorizon, Clock, Sword, Ear, Lightning, Pause, Play, Plus, X, House, PawPrint, Tree, MapPin, Info, Star, User as UserIcon, UsersThree, UsersFour } from "@phosphor-icons/react";
+import { ArrowRight, Archive, CaretDown, ArrowLeft, CaretRight, Waveform, ChatCircleDots, TerminalWindow, ClockCounterClockwise, GitFork, GearSix, MoonStars, Scroll, Sun, SunHorizon, Clock, Sword, Ear, Lightning, Pause, Play, Plus, X, House, PawPrint, Tree, MapPin, Info, Star, User as UserIcon, UsersThree, UsersFour, MusicNotes, SpeakerHigh, MapTrifold, SidebarSimple, ArrowsIn, ArrowsOut, BellSimple } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { RelativeTime } from "./relative-time";
 import { pollWhileVisible } from "@/lib/visible-poll";
@@ -42,9 +43,9 @@ import { applyNavigationDestination, conversationIsForeground, conversationIsFor
 import { navigationCollections, navigationDetails } from "@/lib/navigation-details";
 import { OPEN_ACADEMY, type AcademyTarget } from "@/lib/loka";
 import { questNeedsYou } from "@/lib/quest-status";
-import { EMPTY_STORE, OPEN_WORKSPACE, layoutFor, layoutKey as workspaceLayoutKey, readStore, remember, type WorkspaceLayout, type WorkspaceStore } from "@/lib/workspace-layout";
+import { EMPTY_STORE, OPEN_WORKSPACE, layoutFor, layoutKey as workspaceLayoutKey, opensAsWorkspace, readStore, remember, type WorkspaceLayout, type WorkspaceStore } from "@/lib/workspace-layout";
 import { validFeatureItem } from "@/lib/feature-links";
-import { targetKey, LokaEngine, type Target, type TimeOfDay } from "./engine";
+import { targetKey, LokaEngine, PLAYER_LOOK, type Target, type TimeOfDay } from "./engine";
 import { arrivalFor, buildWorld, HEARTH, type World } from "./world";
 import { buildWorld as buildClassicWorld } from "./world-classic";
 import { buildRegionWorld, lookOfNpc, mapItemOf } from "./regions";
@@ -53,28 +54,30 @@ import { areaName, districtOf, districtRegion } from "./districts";
 import { campusRoom, classDoor, hallRoom, skillSlug, type CampusData } from "./campus";
 import { LokaFailure, lokaApi, playerLookWith, readVisited, saveVisited, useCosmetics, useSharedProgress, useWorldEvent } from "./loka-client";
 import { AcademySheet, NpcTalkSheet, OfferCard, TravelSheet, type LokaSheet } from "./loka-ui";
-import { Minimap, MinimapChip, readMinimapShown, saveMinimapShown } from "./minimap";
-import { MusicButton, MusicDock } from "./music-ui";
+import { Minimap, readMinimapShown, saveMinimapShown } from "./minimap";
+import { MusicDock } from "./music-ui";
 import { buildRoom } from "./interior";
 import { civicRoom, houseRoom, parseOpens, type CivicContext, type CivicId, type PlaceAction, type PlaceRoom } from "./places";
 import { notesName, PlaceSheetView, type PlaceSheet } from "./places-ui";
 import type { MapItem } from "./types";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
-import { BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, FOCUS, HUD_GROUP, HUD_SEG, HUD_SEG_ON, INPUT, ITEM_CARD, PANEL, PILL_INFO, PILL_NEUTRAL, PILL_WARN, PIXEL, SCRIM, SECTION_TITLE, TAB, TABS, TAB_COUNT, TAB_OFF, TAB_ON } from "./styles";
+import { BAR_CHIP, BAR_ICON, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, FOCUS, HUD_GROUP, INPUT, ITEM_CARD, PANEL, PILL_INFO, PILL_NEUTRAL, PILL_WARN, PIXEL, SCRIM, SECTION_TITLE, TAB, TABS, TAB_COUNT, TAB_OFF, TAB_ON, WINDOW } from "./styles";
 import { Keycap } from "./keycap";
 import { WorldSplash } from "./world-splash";
-import { EASE_SMOOTH, MODAL_MOTION, POPOVER_MOTION, SCRIM_MOTION, scrimMotion } from "./motion";
-import { WCombobox, WSelect } from "./controls";
+import { EASE_SMOOTH, MODAL_MOTION, POPOVER_MOTION, VIEW_MOTION, SCRIM_MOTION, SIDE_CONTENT_MOTION, SIDE_PANE_MOTION, scrimMotion } from "./motion";
+import { MENU, WCombobox, WSelect } from "./controls";
 import { expectSpokenReply, speech, takeSpokenReply, voiceFor, VOICES } from "./speech";
-import { SpeakerToggle, SpeechPill, SpokenMark, useHoldToTalk, useSpeechStatus, VoiceField } from "./voice-ui";
+import { SpeechPill, SpokenMark, useHoldToTalk, useSpeechStatus, VoiceField } from "./voice-ui";
 import { HistoryPanel, NotificationsPanel, QuestBoard, type SessionFocus } from "./panels";
 import { ProSheet } from "./pro-sheet";
+import { LokaMark } from "./loka-mark";
 import { openQuickChat, QUICK_CHAT_EVENT, QuickChatWindow } from "./quick-chat";
 import { ListsPanel } from "./items-ui";
 import { TeamsView } from "./teams-ui";
-import { StarterTeamCard } from "./starter-team-ui";
+import { StarterTeamCard, prefetchStarterPlan } from "./starter-team-ui";
 import { TEAMS_CHANGED, TeamRequestError, teamsApi, useTeams, type Team } from "@/lib/teams";
 import { newerSeq, resyncHead, streamUrl } from "@/lib/stream-resume";
+import { sharedWithMe } from "@/lib/report-sharing";
 import { REPORTS_STALE, ReportError, reportCollection, reportsApi, type ReportCollection, type ReportDetail } from "@/lib/reports";
 import { ATTEMPT_ID, ATTEMPT_ITEM, openPractice, practiceApi, PRACTICE_VOICE } from "@/lib/practice";
 import { OPEN_CHANGELOG, primeChangelog, unseenChangelog } from "@/lib/changelog";
@@ -97,7 +100,7 @@ import { DesktopCommandPalette } from "./desktop-command-palette";
 import { LocalPathContext } from "./local-path";
 import type { OpenWorkshopDetail } from "./workbench/bridge";
 import { useRecentAgentTabs } from "./desktop-recent-tabs";
-import { SearchChip, TopSearch } from "./top-search";
+import { TopSearch } from "./top-search";
 import { pinClippedScroll } from "@/lib/scroll";
 import { escapeTaken, takeEscape } from "@/lib/escape";
 import { installTextScaleKeys } from "@/lib/text-scale";
@@ -130,13 +133,13 @@ import { BrowserHelpButton, BrowserViews, WatchBrowserButton } from "./browser-v
 import { MAIN_TARGET, QUOTE_EVENT, QuoteSelection, QuotedBlock, QuotePreview, quoteProps, sendQuote, useQuote, type MessageQuote } from "./quote";
 import { RepliesButton, ThreadPanel, type ThreadItem } from "./thread-panel";
 import { RUN_END_EVENTS } from "@/lib/thread-wait";
-import { MessageAuthor, MessageRow, MessageToolbar, type MessageActions } from "./message-row";
+import { MSG_IN, MSG_OUT, MSG_SEND, MessageAuthor, MessageRow, MessageToolbar, useFreshMessages, type MessageActions } from "./message-row";
 import { AgentStatus, JobList, LiveJobLine, Shimmer, STATUS_LABEL, StatusMark } from "./work-ui";
 import { TYPING_EVENT } from "./typing";
 import { SEEN_EVENT } from "./seen";
 import { ShellRunCard } from "./shell-run";
 import { useDraft } from "./drafts";
-import { ChangelogPanel, CreateAgentDialog, FolderWorkshop, preloadPanels, QuestRoom, ReportsPanel, TerminalPanel, UiCard, YouPanel } from "./lazy";
+import { ChangelogPanel, CreateAgentDialog, FolderWorkshop, preloadPanels, QuestRoom, ReportsPanel, TerminalPanel, UiCard, WorkspaceRail, YouPanel } from "./lazy";
 import type { TerminalCloser, TerminalCommand, TerminalPlace, TerminalReader, TerminalRequest } from "./terminal";
 import type { TerminalPaletteCommand } from "./desktop-command-palette";
 import { DOCK_SIZE, deviceChoices, layoutKey, loadLayout, publishTerminals, runningTerminals, savedSummaries, terminalSummaries, watchTerminals, type TerminalSummary } from "@/lib/terminal-layout";
@@ -151,7 +154,8 @@ import { AssigneeBadge, assigneeName, paceLabel, SelectionBar, StatusIcon, statu
 import type { Accessory, Trade } from "./types";
 import { LookFields } from "./look-fields";
 import { declaredAccessories, unknownAccessories } from "@/lib/looks";
-import { atLeast, BellButton, Hotbar, HOTBAR_ICONS, PlayerCard, Toasts, type BeforeBigWork, type Me, type Toast } from "./hud";
+import { atLeast, BellButton, SLOT_ICONS, ProfileMenu, Toasts, type BeforeBigWork, type Me, type ProfileAction, type Slot, type Toast } from "./hud";
+import { AppHeader, AppRail, MoreMenu, SHELL_LEFT, SHELL_TOP, TalkButton } from "./app-rail";
 import { CLOSE_BTN, CloseButton, EmptyState, GHOST_ICON_BTN, InfoNote, SettingsGroup, WindowHeader } from "./settings-shell";
 import { AgentAvatar, AgentFace, PersonAvatar, startsGroup, usePortrait } from "./channel-ui";
 import { FindBar } from "./find-bar";
@@ -179,6 +183,7 @@ type NavigationTarget =
   | { kind: "message"; ref: string }
   | (ExactWorldLink & { item?: WorldItem });
 
+
 type AgentMessageFocus = { agentId: string; nonce: number; surface: "chat" | "agent"; message?: AgentMessage; thread?: { root: string; reply: string } };
 
 type ResolvedNavigation =
@@ -191,12 +196,13 @@ type ResolvedNavigation =
 const Workbench = dynamic(() => import("./workbench/workbench").then((m) => m.Workbench), {
   ssr: false,
   loading: () => (
-    <div className="fixed inset-0 z-[70] grid place-items-center bg-[#140d18] text-[#9c8a9a]">
+    <div className="fixed inset-0 z-[70] grid place-items-center bg-w-term-bg text-w-muted">
       <p className="font-[family-name:var(--font-pixel)] text-w-lg">Opening the workshop...</p>
     </div>
   ),
 });
 
+const IMMERSIVE_KEY = "world.immersive";
 const TIMES: { id: TimeOfDay; label: string; Icon: typeof Sun }[] = [
   { id: "clock", label: "Follow this computer's clock", Icon: Clock },
   { id: "day", label: "Day", Icon: Sun },
@@ -258,14 +264,17 @@ const QUEST_TIME_LIMITS = [
   { value: "1440", label: "24 hours" },
 ];
 
-function LiveLine({ agent, progress }: { agent: WorldAgent; progress: string | null }) {
-  const text = agent.status === "thinking" ? progress || agent.status_detail || "Thinking" : null;
-  if (!text) return null;
+function TypingBubble({ agent, text }: { agent: WorldAgent; text: string }) {
   return (
-    <div className="flex animate-job-in items-start gap-2 text-w-sm" aria-live="polite">
-      <span key={text} className="line-clamp-2 animate-fade-in">
-        <Shimmer>{text}</Shimmer>
+    <div className={cn("mt-3 flex items-end gap-3", MSG_IN)} role="status" aria-live="polite">
+      <span className="w-9 shrink-0">
+        <AgentFace agent={agent} size={36} />
       </span>
+      <div className="min-w-0 max-w-[min(85%,40rem)] rounded-2xl rounded-bl-md border-2 border-w-line bg-w-card px-3.5 py-2 text-w-sm shadow-[0_1px_0_rgb(var(--w-line2))] transition-[width] duration-300">
+        <span key={text} className="line-clamp-2 animate-fade-in">
+          <Shimmer>{text}</Shimmer>
+        </span>
+      </div>
     </div>
   );
 }
@@ -283,6 +292,8 @@ function bellWorthy(ev: WorldEvent, me: string | undefined): boolean {
     case "todo.nudge":
     case "timer.done":
       return true;
+    case "report.shared":
+      return !!me && p.user_id === me;
     case "task.finished":
       return typeof p.error === "string" && p.error !== "";
     case "agent.budget":
@@ -430,19 +441,25 @@ function describe(e: WorldEvent, names: Map<string, string>): string | null {
   }
 }
 
-function stageInset(place: TerminalPlace): CSSProperties {
+function stageInset(place: TerminalPlace | null, bare: boolean, rail = true): CSSProperties {
+  const top = bare ? "0rem" : SHELL_TOP;
+  const left = bare || !rail ? "0rem" : SHELL_LEFT;
+  const base: CSSProperties = { top, left };
+  if (!place) return base;
   const size = `${place.size * 100}`;
-  if (place.dock === "bottom") return { bottom: `${size}vh` };
-  if (place.dock === "left") return { left: `${size}vw` };
-  if (place.dock === "right") return { right: `${size}vw` };
-  return {};
+  if (place.dock === "bottom") return { ...base, bottom: `${size}vh` };
+  if (place.dock === "left") return { ...base, left: `calc(${left} + ${size}vw)` };
+  if (place.dock === "right") return { ...base, right: `${size}vw` };
+  return base;
 }
 
-function dockBox(place: TerminalPlace): CSSProperties {
+function dockBox(place: TerminalPlace, bare: boolean, rail = true): CSSProperties {
   const size = `${place.size * 100}`;
-  if (place.dock === "bottom") return { left: 0, right: 0, bottom: 0, height: `${size}vh` };
-  if (place.dock === "left") return { top: 0, bottom: 0, left: 0, width: `${size}vw` };
-  return { top: 0, bottom: 0, right: 0, width: `${size}vw` };
+  const top = bare ? 0 : SHELL_TOP;
+  const left = bare || !rail ? 0 : SHELL_LEFT;
+  if (place.dock === "bottom") return { left, right: 0, bottom: 0, height: `${size}vh` };
+  if (place.dock === "left") return { top, bottom: 0, left, width: `${size}vw` };
+  return { top, bottom: 0, right: 0, width: `${size}vw` };
 }
 
 function DockResizer({ place, onSize }: { place: TerminalPlace; onSize: (size: number) => void }) {
@@ -672,6 +689,7 @@ function AgentDialog({
   const [asking, setAsking] = useState(false);
   const [outgoing, setOutgoing] = useState<{ text: string; files: number; status?: string } | null>(null);
   const [waiting, setWaiting] = useState<{ after: string | undefined } | null>(null);
+  const lastSent = useRef<{ text: string; at: number } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
   useEscape(embedded || !active ? NOOP : onClose);
@@ -849,6 +867,7 @@ function AgentDialog({
     if (pinned) setQuote(null);
     const known = new Set(messagesRef.current.map((m) => m.id));
     if (talking) {
+      lastSent.current = { text, at: Date.now() };
       setOutgoing({ text, files: files.ready.length });
       setWaiting({ after: lastAgentId });
       setInput("");
@@ -894,6 +913,7 @@ function AgentDialog({
     if (busy) return;
     setBusy(true);
     setError(null);
+    lastSent.current = { text, at: Date.now() };
     setOutgoing({ text, files: 0 });
     setWaiting({ after: lastAgentId });
     follow.stick();
@@ -937,6 +957,16 @@ function AgentDialog({
     const isAside = m.session_role === "aside" || (m.session_id ? asides.has(m.session_id) : false);
     return tab === "aside" ? isAside : !isAside;
   });
+  const fresh = useFreshMessages(
+    `${agent.id}:${tab}`,
+    visible.map((m) => m.id),
+    (id) => {
+      const sentNow = lastSent.current;
+      if (!sentNow || Date.now() - sentNow.at > 60_000) return false;
+      const m = visible.find((x) => x.id === id);
+      return !!m && m.author_kind === "user" && m.body.trim() === sentNow.text;
+    },
+  );
   const answeredSet = answeredAsks(visible, agent.owner_user_id);
   const cardAnswers = new Map<string, string>();
   for (const m of visible) if (m.author_kind === "user" && m.author_user_id === agent.owner_user_id && m.meta?.answers && !cardAnswers.has(m.meta.answers)) cardAnswers.set(m.meta.answers, m.body);
@@ -951,6 +981,16 @@ function AgentDialog({
   const lastVisible = visible[visible.length - 1];
   const lastAgentId = [...messages].reverse().find((m) => m.agent_id === agent.id && m.author_kind === "agent")?.id;
   const asidePending = tab === "aside" && (asking || lastVisible?.author_kind === "user") && lastVisible?.author_kind !== "agent";
+  const liveText =
+    tab === "talk"
+      ? agent.status === "thinking"
+        ? progress || agent.status_detail || "Thinking"
+        : waiting && !outgoing
+          ? `${agent.name} got your message`
+          : null
+      : asidePending
+        ? `${agent.name} is thinking it over on the side`
+        : null;
 
   useEffect(() => {
     if (lastVisible?.author_kind === "agent") setAsking(false);
@@ -975,18 +1015,18 @@ function AgentDialog({
       role={embedded ? "region" : "dialog"}
       aria-modal={embedded ? undefined : true}
       aria-label={`Talk to ${agent.name}`}
-      className={cn(!embedded && PANEL, "pointer-events-auto relative flex h-full w-full min-w-0 flex-col overflow-hidden @container")}
+      className={cn(!embedded && WINDOW, "pointer-events-auto relative flex h-full w-full min-w-0 flex-col overflow-hidden @container")}
     >
-      <div className={cn("shrink-0 border-b-2 border-dashed border-w-line2", embedded ? "px-3 py-3 @lg:px-5" : "px-4 py-4 @lg:px-5")}>
-        <div className="flex items-center gap-3">
+      <div className={cn("shrink-0 border-b-2 border-dashed border-w-line2", compact ? "px-3 py-1.5" : embedded ? "px-3 py-3 @lg:px-5" : "px-4 py-4 @lg:px-5")}>
+        <div className={cn("flex items-center", compact ? "gap-2" : "gap-3")}>
           {embedded && !compact && (
             <button type="button" onClick={onClose} aria-label="Back to chats" className={cn(GHOST_ICON_BTN, "sm:hidden")}>
               <ArrowLeft size={18} weight="bold" />
             </button>
           )}
-          <AgentFace agent={agent} size={embedded ? "2.75rem" : "3.5rem"} soft rounded="rounded-xl" />
+          {!compact && <AgentFace agent={agent} size={embedded ? "2.75rem" : "3.5rem"} soft rounded="rounded-xl" />}
           <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 items-center gap-2">
+            <div className={cn("flex min-w-0 items-center gap-2", compact && "sr-only")}>
               <h2 className={cn("truncate font-semibold leading-tight text-w-strong", embedded ? "text-w-lg" : "text-w-xl")}>{agent.name}</h2>
               {isMain && (
                 <span className={cn(PILL_WARN, "shrink-0")}>
@@ -1001,7 +1041,7 @@ function AgentDialog({
                 </span>
               )}
             </div>
-            <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-w-xs text-w-muted">
+            <p className={cn("flex min-w-0 items-center gap-1.5 text-w-xs text-w-muted", !compact && "mt-0.5")}>
               <AgentStatus agent={agent} />
               <span aria-hidden className="hidden @lg:inline">·</span>
               <span className="hidden shrink-0 @lg:inline">{runtimeName(agent.cli, agent.model)}</span>
@@ -1009,18 +1049,18 @@ function AgentDialog({
               <span className="hidden max-w-40 truncate @2xl:inline" title={`Runs on ${agent.runner_name ?? "the cloud"}`}>
                 {agent.runner_name ?? "Cloud"}
               </span>
-              {(context || usage) && (
-                <span className="ml-auto flex shrink-0 items-center gap-3">
-                  <ContextMeter context={context} className="hidden @md:inline-flex" />
-                  {usage && <span className="hidden tabular-nums @3xl:inline">{usage}</span>}
-                </span>
-              )}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {(context || usage) && (
+              <span className="mr-2 hidden h-10 items-center gap-3 text-w-xs leading-none text-w-muted @md:flex">
+                <ContextMeter context={context} />
+                {usage && <span className="hidden tabular-nums @3xl:inline">{usage}</span>}
+              </span>
+            )}
             {access.use && (
-              <button type="button" onClick={onVoice} aria-label="Voice chat" title="Voice chat, hands free" className={cn(CHUNKY, "grid h-10 w-10 place-items-center bg-w-teal text-w-strong hover:bg-w-teal2")}>
-                <Waveform size={17} weight="bold" />
+              <button type="button" onClick={onVoice} aria-label="Voice chat" title="Voice chat, hands free" className={cn(CHUNKY, "grid place-items-center bg-w-teal text-w-strong hover:bg-w-teal2", compact ? "h-8 w-8" : "h-10 w-10")}>
+                <Waveform size={compact ? 15 : 17} weight="bold" />
               </button>
             )}
             {!compact && (
@@ -1063,7 +1103,7 @@ function AgentDialog({
                 {forking ? "Forking" : forkArmed ? "Fork a private copy?" : null}
               </button>
             )}
-            {!embedded && <CloseButton onClose={onClose} className="ml-1" />}
+            {!embedded && <CloseButton onClose={onClose} className="ml-1 group-data-[app-rail]/app:hidden" />}
           </div>
         </div>
         <AnimatePresence initial={false}>
@@ -1106,6 +1146,7 @@ function AgentDialog({
       </div>
 
       <div className={TABS} role="tablist">
+        <TabUnderline />
         {(
           [
             ["talk", "Talk", ChatCircleDots],
@@ -1136,15 +1177,16 @@ function AgentDialog({
                 type="button"
                 onClick={() => (id === "quick" ? openQuickChat({ agentId: agent.id }) : onHistory())}
                 title={id === "quick" ? `A side chat with ${agent.name}'s memory` : `Every session and run of ${agent.name}`}
+                aria-label={label}
                 className={cn(TAB, TAB_OFF)}
               >
                 <Icon size={14} weight="bold" />
-                {label}
+                {!compact && label}
               </button>
             ) : (
-              <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => onNavigate(() => setTab(id))} className={cn(TAB, tab === id ? TAB_ON : TAB_OFF)}>
+              <button key={id} type="button" role="tab" aria-selected={tab === id} aria-label={label} title={compact && tab !== id ? label : undefined} onClick={() => onNavigate(() => setTab(id))} className={cn(TAB, tab === id ? TAB_ON : TAB_OFF)}>
                 <Icon size={14} weight="bold" />
-                {label}
+                {(!compact || tab === id) && label}
               </button>
             ),
           )}
@@ -1313,7 +1355,7 @@ function AgentDialog({
                 return (
                   <Fragment key={m.id}>
                   {divider}
-                  <div className="my-1 @lg:ml-12">
+                  <div className={cn("my-1 @lg:ml-12", fresh(m.id) && MSG_IN)}>
                   <AgentRelay
                     direction={sent ? "to" : "from"}
                     other={agents.find((a) => a.id === otherId) ?? null}
@@ -1341,7 +1383,7 @@ function AgentDialog({
                   {divider}
                   <div
                     data-message-id={m.id}
-                    className={cn("group relative flex select-text flex-col items-end text-w-base leading-relaxed", first ? "mt-3" : "mt-1", highlighted === m.id && HIGHLIGHT)}
+                    className={cn("group relative flex select-text flex-col items-end text-w-base leading-relaxed", first ? "mt-3" : "mt-1", fresh(m.id) && MSG_OUT, highlighted === m.id && HIGHLIGHT)}
                   >
                     {first && (
                       <p className="mb-1 flex flex-wrap items-baseline justify-end gap-x-2 text-w-sm">
@@ -1382,6 +1424,7 @@ function AgentDialog({
                   highlighted={highlighted === m.id}
                   editing={editing === m.id}
                   hover={!pendingAsk}
+                  fresh={fresh(m.id) && "in"}
                   className={cn(
                     "-mx-4 @lg:-mx-5 @lg:px-5",
                     pendingAsk && "bg-w-lemon/50 before:absolute before:inset-y-0 before:left-0 before:w-[3px] before:bg-w-gold",
@@ -1485,21 +1528,17 @@ function AgentDialog({
               );
             })}
             {tab === "talk" && outgoing && (
-              <div className="mt-3 flex animate-[fade-in-up_180ms_ease-out_both] flex-col items-end text-w-base leading-relaxed opacity-60 motion-reduce:animate-none">
+              <div className={cn("mt-3 flex flex-col items-end text-w-base leading-relaxed", MSG_SEND)}>
                 <p className="mb-1 flex items-baseline gap-2 text-w-sm">
                   <Shimmer className="text-w-2xs">{outgoing.status ?? "Sending"}</Shimmer>
                   <span className="font-semibold text-w-strong">You</span>
                 </p>
-                <div className="min-w-0 max-w-[min(85%,56rem)] rounded-2xl rounded-tr-md border-2 border-w-line2 bg-w-teal/15 px-3.5 py-2">
+                <div className="min-w-0 max-w-[min(85%,56rem)] rounded-2xl rounded-tr-md border-2 border-w-line2 bg-w-teal/15 px-3.5 py-2 transition-opacity duration-300">
                   <RichText text={outgoing.text || (outgoing.files ? `${outgoing.files} image${outgoing.files > 1 ? "s" : ""}` : "")} handles={handles} onOpenAgent={onOpenAgent} className="text-w-text" />
                 </div>
               </div>
             )}
-            {tab === "talk" && <LiveLine agent={agent} progress={progress} />}
-            {tab === "talk" && waiting && agent.status !== "thinking" && (
-              <LiveLine agent={{ ...agent, status: "thinking", status_detail: null }} progress={outgoing ? outgoing.status ?? "Sending" : `${agent.name} got your message`} />
-            )}
-            {asidePending && <LiveLine agent={{ ...agent, status: "thinking", status_detail: null }} progress={`${agent.name} is thinking it over on the side`} />}
+            {liveText && <TypingBubble key="live" agent={agent} text={liveText} />}
             <NewMessagesPill show={follow.unseen} away={follow.away} onClick={follow.jump} />
             <div ref={endRef} />
           </div>
@@ -1528,7 +1567,7 @@ function AgentDialog({
       {(tab === "talk" || tab === "aside") && (
         <div className="shrink-0 px-3 pb-3 pt-1 @lg:px-5 @lg:pb-4" {...(tab === "talk" ? files.dropProps : {})}>
         <div className="rounded-xl border-2 border-w-line2 bg-w-card transition-colors focus-within:border-w-teal focus-within:ring-2 focus-within:ring-w-teal/25">
-        {tab === "talk" && <TurnControls agent={agent} options={turn.options} onChange={turn.update} onAgentUpdated={access.manage ? onAgentUpdated : undefined} />}
+        {tab === "talk" && <TurnControls compact={compact} agent={agent} options={turn.options} onChange={turn.update} onAgentUpdated={access.manage ? onAgentUpdated : undefined} />}
         {tab === "aside" && <AsideControls agent={agent} choice={asideChoice.choice} onChange={asideChoice.update} />}
         {quote && (tab === "talk" || tab === "aside") && <QuotePreview quote={quote} onClear={() => setQuote(null)} />}
         {attach && !quote && tab === "talk" && (
@@ -2054,6 +2093,9 @@ function Board({
     return focusedTeam ? [...otherTeams, focusedTeam] : otherTeams;
   }, [focusedTeam, teamFocus, teams]);
   const startingOut = ownAgents <= 1 && !effectiveTeams.some((t) => t.owner_user_id === viewer?.id);
+  useEffect(() => {
+    if (canCreate) prefetchStarterPlan();
+  }, [canCreate]);
   const teamGroups = useMemo(() => {
     const ids = new Set(agents.map((a) => a.id));
     const placed = new Set<string>();
@@ -2073,7 +2115,7 @@ function Board({
   const partialCost = agents.some((a) => !(a.cost_usd > 0));
   const usage = formatUsage(total, tokens, partialCost);
   return (
-    <div role="dialog" aria-modal="true" aria-label="Quest board" className={cn(PANEL, "@container pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
+    <div role="dialog" aria-modal="true" aria-label="Quest board" className={cn(WINDOW, "@container pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
         title="Quest board"
         subtitle={`${agents.length} ${agents.length === 1 ? "agent" : "agents"}, ${agents.filter((a) => a.jobs?.length).length} on a quest${usage ? ` · ${usage} so far` : ""}`}
@@ -2088,6 +2130,7 @@ function Board({
         }
       />
       <div className={TABS} role="tablist">
+        <TabUnderline />
         {(
           [
             ["quests", "Quests", Sword, 0],
@@ -2261,7 +2304,7 @@ function SelfAvatar({ id, name }: { id: string; name: string }) {
 
 const MESSAGE_CACHE = new Map<string, AgentMessage[]>();
 
-const HUD_FADE = "transition-[opacity,visibility] duration-200 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none";
+const HUD_FADE = "transition-[opacity,visibility] duration-200 ease-w-out motion-reduce:transition-none";
 
 function PlotDialog({ hasAssistant, canCreate, onCreate, onAsk, onClose }: { hasAssistant: boolean; canCreate: boolean; onCreate: () => void; onAsk: () => void; onClose: () => void }) {
   useEscape(onClose);
@@ -2328,6 +2371,39 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
     [agents],
   );
   const [started, setStarted] = useState(false);
+  const [immersive, setImmersiveState] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(IMMERSIVE_KEY) === "1") setImmersiveState(true);
+    } catch {}
+  }, []);
+  const setImmersive = useCallback((on: boolean) => {
+    setImmersiveState(on);
+    setPinned(false);
+    try {
+      window.localStorage.setItem(IMMERSIVE_KEY, on ? "1" : "0");
+    } catch {}
+  }, []);
+  const windowOpenRef = useRef(false);
+  const overlayRef = useRef(false);
+  const immersiveRef = useRef(immersive);
+  immersiveRef.current = immersive;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const toggle = e.code === "Backslash" || e.key === "\\";
+      if (!toggle || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      if (windowOpenRef.current || overlayRef.current) return;
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable || t.closest(".cm-editor, .xterm"))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (immersiveRef.current) setPinned((v) => !v);
+      else setImmersive(true);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [setImmersive]);
   const [callMe, setCallMe] = useState("");
   const [naming, setNaming] = useState(false);
   const [nameProblem, setNameProblem] = useState<string | null>(null);
@@ -2925,7 +3001,10 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
   const workspaceLayout = layoutFor(workspaceStore, reportsId);
   const changeWorkspace = useCallback((change: Partial<WorkspaceLayout>) => rememberWorkspace(reportsId, change), [rememberWorkspace, reportsId]);
   const [workspaceFocus, setWorkspaceFocus] = useState<{ id: string; nonce: number } | null>(null);
-  const inWorkspace = Boolean(reports?.workspace && reports.id);
+  const [workspaceDetail, setWorkspaceDetail] = useState<ReportDetail | null>(null);
+  const railDetail = workspaceDetail && workspaceDetail.report.id === reportsId ? workspaceDetail : null;
+  const inWorkspace = Boolean(reports?.workspace && reports.id) && !railDetail?.report.practice;
+  const railOpen = inWorkspace && workspaceLayout.chat;
   useEffect(() => {
     if (inWorkspace && workspaceLayout.chat && !side.open && mainId) setSide({ id: mainId, open: true, auto: true });
   }, [inWorkspace, workspaceLayout.chat, side.open, mainId, setSide]);
@@ -2936,6 +3015,7 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
   const assistant = agents.find((a) => a.id === mainId) ?? null;
   const assistantLook = useMemo(() => (assistant ? residentFor(assistant).look : null), [assistant]);
   const assistantPortrait = usePortrait(assistantLook, 4);
+  const playerPortrait = usePortrait(PLAYER_LOOK, 4);
   const recent = useRecentAgentTabs(me?.id, agents, Boolean(me?.id && rosterOwner === me.id));
 
   const [sheet, setSheet] = useForegroundState<PlaceSheet | null>(null);
@@ -3349,7 +3429,20 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
       }
       if (ev.type.startsWith("item.")) void loadItems();
       if (ev.type.startsWith("todo.")) window.dispatchEvent(new Event("world:todos-stale"));
-      if (ev.type.startsWith("report.") || ev.type.startsWith("canvas.")) window.dispatchEvent(new CustomEvent(REPORTS_STALE, { detail: ev.payload }));
+      if (ev.type.startsWith("report.") || ev.type.startsWith("canvas.")) window.dispatchEvent(new CustomEvent(REPORTS_STALE, { detail: { ...ev.payload, event_type: ev.type } }));
+      if (ev.type === "report.shared" && sharedWithMe(ev.payload, meRef.current?.id ?? null)) {
+        const id = String(ev.payload.report_id ?? "");
+        const canvas = ev.payload.report_kind !== "doc";
+        const by = typeof ev.payload.by_name === "string" && ev.payload.by_name.trim() ? ev.payload.by_name.trim() : null;
+        const title = String(ev.payload.title ?? "");
+        pushToast({
+          id: ev.seq,
+          kind: "report.shared",
+          bell: true,
+          text: by ? `${by} shared ${canvas ? "a workspace" : "a report"} with you: ${title}` : `Shared with you: ${title}`,
+          onClick: () => void navigateRef.current(canvas ? { kind: "report", id, workspace: true } : { kind: "report", id }),
+        });
+      }
       if (ev.type === "report.created" && ev.agent_id && !ev.payload.quiet && ev.payload.owner_user_id === meRef.current?.id) {
         const id = String(ev.payload.report_id ?? "");
         const noun = ev.payload.report_kind === "canvas" ? "workspace" : "report";
@@ -3642,6 +3735,7 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
     }, request);
   }, [cancelPendingNavigation, clearMessageFocus, commitForeground]);
 
+  const keyboardOpen = useRef(false);
   const closePanelsForNavigation = useCallback((keepConversations = false, navigation?: NavigationRequest) => {
     commitForeground(() => {
       closeCoveringPanels(navigation);
@@ -3860,8 +3954,9 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
           params.delete("workspace");
           const rest = params.toString();
           if (rest !== before) window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
-          if (destination.workspace !== undefined) rememberWorkspaceRef.current(destination.id, { workspace: destination.workspace });
-          const workspace = destination.workspace ?? layoutFor(workspaceStoreRef.current, destination.id).workspace;
+          const workspace = destination.workspace ?? opensAsWorkspace(workspaceStoreRef.current, destination.id, destination.collection === "workspaces" && !destination.detail?.report.practice);
+          if (destination.workspace !== undefined) rememberWorkspaceRef.current(destination.id, destination.workspace ? { workspace: true, chat: true, rail: "room" } : { workspace: false });
+          else if (workspace) rememberWorkspaceRef.current(destination.id, { workspace: true });
           setReports({ id: destination.id, item: destination.item, detail: destination.detail, request: request.request, workspace, collection: destination.collection, draft: destination.draft });
         },
         academy: (destination) => {
@@ -4350,6 +4445,10 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
         });
       } else if (k === "m") commitForeground(() => setMapShown((o) => !o));
       else return;
+      keyboardOpen.current = true;
+      window.setTimeout(() => {
+        keyboardOpen.current = false;
+      }, 500);
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
@@ -4384,6 +4483,8 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
     : lowerWindow === "agent" ? `agent:${dialogAgent?.id}`
     : lowerWindow ?? "none";
   const windowKey = reports ? "reports" : baseWindowKey;
+  windowOpenRef.current = windowOpen;
+  overlayRef.current = paletteOpen || Boolean(workbench);
   const openSlug = baseWindowKey.startsWith("agent:") ? dialogAgent?.slug ?? null : null;
   const previousSlug = useRef<string | null>(null);
   useEffect(() => {
@@ -4573,13 +4674,24 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
   const summonRef = useRef(summonAssistant);
   summonRef.current = summonAssistant;
 
-  const begin = () => {
+  const welcomed = () => {
     try {
       window.localStorage.setItem(WELCOMED_KEY, "1");
     } catch {}
+  };
+  const begin = () => {
+    welcomed();
+    setImmersive(true);
     engineRef.current?.begin();
     canvasRef.current?.focus();
   };
+  const enterLoka = (then?: () => void) => {
+    welcomed();
+    engineRef.current?.begin();
+    then?.();
+  };
+  const welcomeMain = mainId ? agents.find((a) => a.id === mainId) ?? null : null;
+  const openWelcomeMain = () => enterLoka(welcomeMain ? () => openAgent(welcomeMain.id) : undefined);
 
   const startNamed = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -4592,7 +4704,7 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
       setNameProblem("Use letters or numbers, up to 40 characters.");
       return;
     }
-    begin();
+    openWelcomeMain();
   };
 
   const focusAgent = focus?.kind === "resident" ? agents.find((a) => a.id === focus.id) : null;
@@ -4712,27 +4824,138 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
   const conversationUncovered = !proOpen && !paletteOpen && !shortcutsOpen && !notesOpen;
   const conversationTop = !conversationUncovered ? "covered" : workbench ? "workbench" : windowKey;
   const conversationForeground: ConversationForeground = { documentVisible, top: conversationTop, wide };
+  const blurOnEscape = (e: React.KeyboardEvent) => {
+    const el = e.target as HTMLElement;
+    if (e.key === "Escape" && el.matches("input, textarea, select, [contenteditable='true']")) {
+      takeEscape(e);
+      el.blur();
+    }
+  };
+  const sideClass = cn(WINDOW, "pointer-events-auto hidden shrink-0 origin-right flex-col overflow-hidden will-change-transform group-data-[app]/app:border-l-2 group-data-[app]/app:border-w-line lg:flex", sidePane.custom ? "w-[var(--pane-w)]" : "w-[24rem] xl:w-[28rem] 2xl:w-[32rem]");
+  const railToggle = (
+    <button
+      type="button"
+      onClick={() => {
+        cancelPendingNavigation();
+        showSideChat(side.id, !workspaceLayout.chat);
+      }}
+      aria-pressed={workspaceLayout.chat}
+      aria-label={workspaceLayout.chat ? "Hide the room" : "Show the room"}
+      title={workspaceLayout.chat ? "Hide the room" : "Show the board's conversation"}
+      className={cn(CHUNKY, "hidden h-10 items-center gap-1.5 px-3.5 text-w-sm font-semibold lg:inline-flex", workspaceLayout.chat ? "bg-w-lemon" : "bg-w-card hover:bg-w-sand")}
+    >
+      <ChatCircleDots size={14} weight="bold" /> Room
+    </button>
+  );
+  const railAgent = inWorkspace ? chatAgents.find((a) => a.id === side.id) ?? chatAgents.find((a) => a.id === mainId) ?? chatAgents[0] ?? null : null;
+  const railChat = railAgent ? (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center gap-2 border-b-2 border-dashed border-w-line2 px-3 py-1.5">
+        <AgentFace agent={railAgent} size={20} />
+        <WSelect
+          size="sm"
+          ariaLabel="Agent to talk to"
+          value={railAgent.id}
+          onChange={(id) => {
+            cancelPendingNavigation();
+            setSide({ id, open: true, auto: side.auto });
+          }}
+          className="min-w-0 flex-1 font-semibold"
+          options={chatAgents.map((a) => ({ value: a.id, label: a.name, hint: a.id === mainId ? "main" : undefined }))}
+        />
+      </div>
+      <div className="min-h-0 flex-1">
+        {renderAgentDialog(railAgent, {
+          key: `side:${railAgent.id}`,
+          embedded: true,
+          compact: true,
+          surface: "side",
+          foreground: { ...conversationForeground, sideMounted: true },
+          onClose: () => {
+            cancelPendingNavigation();
+            showSideChat(railAgent.id, false);
+          },
+          onOpenAgent: openAgent,
+        })}
+      </div>
+    </div>
+  ) : null;
+  const renderRailChannel = (channelId: string) => (
+    <ChatPanel
+      key={`room:${channelId}`}
+      compact
+      meId={me?.id ?? null}
+      agents={agents}
+      canPost={canWrite}
+      initialChannel={channelId}
+      initialAgent={null}
+      talkable={chatAgents}
+      mainId={mainId}
+      renderAgent={(agent, nav) =>
+        renderAgentDialog(agent, { key: `room:${agent.id}`, embedded: true, foreground: nav.foreground, surface: "chat", onClose: nav.back, onOpenAgent: nav.open })
+      }
+      foreground={{ ...conversationForeground, top: windowKey === "reports" ? "chat" : conversationForeground.top }}
+      onClose={() => showSideChat(side.id, false)}
+      onOpenAgent={openAgent}
+      onUnreadChange={() => {
+        loadChatUnread();
+        loadNotes();
+      }}
+      agentUnread={notes.by_agent}
+    />
+  );
+  const withRail = (panel: React.ReactNode) => (
+    <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1">{panel}</div>
+      <AnimatePresence initial={false}>
+      {railOpen && (
+        <motion.div key="rail" {...SIDE_PANE_MOTION} className="hidden min-h-0 shrink-0 justify-end overflow-hidden lg:flex">
+        <PaneResizer pane={sidePane} edge="left" label="Resize the room" className="mx-1.5 hidden group-data-[app]/app:mx-0 lg:block" />
+        <motion.aside {...SIDE_CONTENT_MOTION} style={sidePane.style} aria-label="Workspace room" onKeyDown={blurOnEscape} className={sideClass}>
+          <WorkspaceRail
+            detail={railDetail}
+            tab={workspaceLayout.rail}
+            onTab={(rail) => changeWorkspace({ rail })}
+            agents={agents}
+            meId={me?.id ?? null}
+            privateChat={railChat}
+            renderChannel={renderRailChannel}
+            onOpenAgent={openAgent}
+            onOpenSession={(sessionId, agentId) => {
+              commitForeground(() => {
+                setHistory(agentId);
+                setHistoryFocus({ sessionId });
+              });
+            }}
+            onOpenQuest={(id) => void navigate({ kind: "quest", id })}
+            onClose={() => {
+              cancelPendingNavigation();
+              showSideChat(side.id, false);
+            }}
+          />
+        </motion.aside>
+        </motion.div>
+      )}
+      </AnimatePresence>
+    </div>
+  );
   const withSide = (panel: React.ReactNode, active = true) => (
     <div className="flex min-h-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1">{panel}</div>
-      {active && sideAgent && <PaneResizer pane={sidePane} edge="left" label="Resize the agent chat" className="mx-1.5 hidden lg:block" />}
+      <AnimatePresence initial={false}>
       {active && sideAgent && (
-        <aside
+        <motion.div key="side" {...SIDE_PANE_MOTION} className="hidden min-h-0 shrink-0 justify-end overflow-hidden lg:flex">
+        <PaneResizer pane={sidePane} edge="left" label="Resize the agent chat" className="mx-1.5 hidden group-data-[app]/app:mx-0 lg:block" />
+        <motion.aside
+          {...SIDE_CONTENT_MOTION}
           style={sidePane.style}
           aria-label={`Talk to ${sideAgent.name}`}
-          onKeyDown={(e) => {
-            const el = e.target as HTMLElement;
-            if (e.key === "Escape" && el.matches("input, textarea, select, [contenteditable='true']")) {
-              takeEscape(e);
-              el.blur();
-            }
-          }}
-          className={cn(PANEL, "pointer-events-auto hidden shrink-0 animate-w-slide-left flex-col overflow-hidden motion-reduce:animate-none lg:flex", sidePane.custom ? "w-[var(--pane-w)]" : "w-[24rem] xl:w-[28rem] 2xl:w-[32rem]")}
+          onKeyDown={blurOnEscape}
+          className={sideClass}
         >
-          <div className="flex items-center gap-2 border-b-2 border-dashed border-w-line2 bg-w-sand px-3 py-2">
-            <AgentFace agent={sideAgent} size={24} />
+          <div className="flex h-14 shrink-0 items-center gap-2.5 border-b-2 border-dashed border-w-line2 pl-4 pr-3">
+            <AgentFace agent={sideAgent} size={28} />
             <WSelect
-              size="sm"
               ariaLabel="Agent to talk to"
               value={sideAgent.id}
               onChange={(id) => {
@@ -4742,12 +4965,14 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
               className="min-w-0 flex-1 font-semibold"
               options={chatAgents.map((a) => ({ value: a.id, label: a.name, hint: a.id === mainId ? "main" : undefined }))}
             />
-            <button type="button" onClick={() => {
-              cancelPendingNavigation();
-              showSideChat(sideAgent.id, false);
-            }} aria-label="Hide agent chat" title="Hide agent chat" className={cn(CHUNKY, "bg-w-card p-1.5 hover:bg-w-paper")}>
-              <X size={14} weight="bold" />
-            </button>
+            <CloseButton
+              label="Hide agent chat"
+              title="Hide agent chat"
+              onClose={() => {
+                cancelPendingNavigation();
+                showSideChat(sideAgent.id, false);
+              }}
+            />
           </div>
           <div className="min-h-0 flex-1">
             {renderAgentDialog(sideAgent, {
@@ -4764,12 +4989,15 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
               attach: terminalFront ? terminalAttach : undefined,
             })}
           </div>
-        </aside>
+        </motion.aside>
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
   );
 
   const workshopFeature = useFeature("workshop");
+  const callReady = useFeature("live_voice")?.state === "ready";
   useEffect(() => {
     if (!canWrite) return;
     let stopped = false;
@@ -5032,15 +5260,135 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
 
 
   const questIdentity = me?.id ?? null;
+  const closeWindow = () => {
+    if (windowKey === "board") closeBoard();
+    else if (windowKey === "quick") commitForeground(() => setQuick(false));
+    else if (windowKey === "history") commitForeground(() => {
+      setHistory(false);
+      setHistoryFocus(null);
+    });
+    else if (windowKey === "chat") closeChat();
+    else if (windowKey === "lists") closeLists();
+    else if (windowKey === "reports") void closeReports();
+    else if (windowKey === "changelog") commitForeground(() => setChangelogOpen(false));
+    else if (windowKey === "workshop") commitForeground(() => setFolderShop(false));
+    else if (windowKey === "you") commitForeground(() => setYouOpen(false));
+    else if (windowKey === "create") commitForeground(() => setCreatingAgent(false));
+    else if (windowKey.startsWith("loka:")) commitForeground(() => setLoka(null));
+    else if (windowKey === "sheet") commitForeground(() => setSheet(null));
+    else if (terminalFront) terminalCloser.current?.("outside");
+    else closeDialog();
+  };
+  const railActive = windowKey === "board" || windowKey === "history" ? "Q"
+    : windowKey === "chat" ? "C"
+    : windowKey === "lists" ? "L"
+    : windowKey === "reports" ? (reports?.collection === "workspaces" ? "B" : "R")
+    : mainId && windowKey === `agent:${mainId}` ? "P"
+    : windowKey === "quick" ? "K"
+    : windowKey === "workshop" ? "O"
+    : windowKey === "terminal" ? "T"
+    : null;
+  const bare = immersive && started && !windowOpen;
+  const viewMotion = menu ? VIEW_MOTION : MODAL_MOTION;
+  const clearStage = () => {
+    closePanelsForNavigation();
+    commitForeground(() => {
+      setLoka(null);
+      setSheet(null);
+      if (!terminalDockedRef.current) moveTerminal("cover");
+    });
+  };
+  const openPalette = () => showAuxiliary(() => {
+    setPaletteQuery("");
+    setPaletteOpen(true);
+  });
+  const profileAction = (action: ProfileAction) => {
+    if (action === "status") openSection("page:profile");
+    else if (action === "settings") openSettings();
+    else if (action === "appearance") openSection("page:appearance");
+    else if (action === "shortcuts") openSection("page:shortcuts");
+    else if (action === "progress") void navigate({ kind: "academy", target: { tab: "progress" } });
+    else navigateSurface(() => setChangelogOpen(true));
+  };
+  const orgPill = (
+    <span className="flex h-9 items-center gap-2 px-1 text-w-strong">
+      <LokaMark className="h-6 w-6 shrink-0" />
+      <span className={cn(PIXEL, "text-w-lg leading-none")}>Loka</span>
+    </span>
+  );
+  const bellButton = <BellButton unread={notes.unread} onClick={openNotes} />;
+  const stopExploring = () => {
+    setImmersive(false);
+    engineRef.current?.rest();
+    setStarted(false);
+  };
+  const exitButton = (
+    <button
+      type="button"
+      onClick={stopExploring}
+      aria-label="Stop exploring"
+      title="Stop exploring"
+      className={cn(BAR_CHIP, "flex h-9 shrink-0 items-center gap-1.5 px-2.5 text-w-sm font-semibold text-w-text")}
+    >
+      <ArrowsIn size={16} weight="bold" />
+      Exit
+    </button>
+  );
+  const profileMenu = <ProfileMenu me={me} progress={record} onAction={profileAction} />;
+  const dockSlots: Slot[] = [
+    { key: "Q", label: "Quests", group: 0, icon: SLOT_ICONS.Quests, badge: agents.reduce((n, a) => n + (a.jobs?.length ?? 0), 0), onClick: () => navigateSurface(() => setBoard("quests")) },
+    { key: "C", label: "Chat", group: 0, icon: SLOT_ICONS.Chat, badge: chatUnread, onClick: () => navigateSurface(() => { raiseLayer("chat"); setChatOpen(true); }) },
+    ...(canWrite
+      ? [{ key: "L", label: "Lists", group: 0, icon: SLOT_ICONS.Lists, badge: items.filter((i) => i.kind === "timer" && i.status === "active").length, onClick: () => navigateSurface(() => setListsOpen(true)) }]
+      : []),
+    { key: "R", label: "Reports", group: 0, icon: SLOT_ICONS.Reports, onClick: () => void navigate({ kind: "report", id: null, loaded: true }) },
+    { key: "B", label: "Workspaces", hint: "Shared boards with your chat and channels beside them", group: 0, icon: SLOT_ICONS.Workspace, onClick: () => window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE)) },
+    ...(canWrite ? [{ key: "P", label: assistant ? assistant.name : "Main agent", hint: assistant ? `${assistant.name}, your main agent` : "Summon your main agent", group: 1, icon: SLOT_ICONS.Main, image: assistant ? assistantPortrait : undefined, tone: "gold" as const, onClick: () => void summonAssistant() }] : []),
+    ...(canWrite ? [{ key: "K", label: "Quick chat", hint: "A side chat with an agent's memory", group: 1, icon: SLOT_ICONS.Quick, onClick: () => navigateSurface(() => setQuick({})) }] : []),
+    ...(canWrite ? [{ key: "O", label: "Workshop", group: 2, icon: SLOT_ICONS.Workshop, onClick: () => navigateSurface(() => setFolderShop(true)) }] : []),
+    ...(canWrite && terminalFeature?.state !== "unavailable" ? [{ key: "T", label: "Terminal", hint: !terminalOpen && terminalsRunning ? `Terminal, ${terminalsRunning} still running` : undefined, group: 2, icon: SLOT_ICONS.Terminal, badge: terminalOpen ? 0 : terminalsRunning, badgeLabel: "running", onClick: () => openTerminal() }] : []),
+    ...(canWrite
+      ? [
+          {
+            key: "V",
+            label: callReady ? "Call" : talk.state === "listening" ? "Listening" : "Talk",
+            hint: callReady ? "Call your agent" : "Hold to talk, tap for voice chat",
+            group: 3,
+            icon: SLOT_ICONS.Talk,
+            tone: talk.state === "listening" ? ("live" as const) : ("plain" as const),
+            onClick: () => openVoice(),
+            ...(callReady ? {} : { onPress: () => {
+              talkPressedAt.current = Date.now();
+              talkNavigation.current = cancelPendingNavigation();
+              talk.start();
+            },
+            onRelease: () => {
+              const pressedAt = talkPressedAt.current;
+              talkPressedAt.current = 0;
+              const tap = pressedAt > 0 && Date.now() - pressedAt < 300;
+              void talk.stop();
+              if (tap) openVoice();
+            },
+            onCancel: () => {
+              talkPressedAt.current = 0;
+              talkNavigation.current = null;
+              talk.cancel();
+            } }),
+          },
+        ]
+      : []),
+  ];
+
+  const talkSlot = dockSlots.find((slot) => slot.group === 3) ?? null;
   return (
     <MotionConfig reducedMotion="user">
     <LiveQuestsProvider identity={questIdentity}>
     <>
     {terminalDocked && (
       <div
-        style={dockBox(terminalPlace)}
+        style={dockBox(terminalPlace, bare, canRead)}
         className={cn(
-          "fixed flex bg-w-term-bg",
+          "fixed z-10 flex bg-w-term-bg",
           terminalPlace.dock === "bottom" && "border-t border-w-term-line",
           terminalPlace.dock === "left" && "border-r border-w-term-line",
           terminalPlace.dock === "right" && "border-l border-w-term-line",
@@ -5050,7 +5398,109 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
         <TerminalSlot node={terminalNode} holder={terminalHolder} />
       </div>
     )}
-    <div ref={rootRef} style={terminalDocked ? stageInset(terminalPlace) : undefined} className="fixed inset-0 overflow-clip bg-[#17361f] text-w-text select-none">
+    <div aria-hidden className="fixed inset-0 bg-w-paper">
+      <div className="absolute inset-0 bg-w-sand/50" />
+    </div>
+    <div className="pointer-events-none fixed inset-0 z-20 text-w-text [&>*]:pointer-events-auto">
+      <AppHeader
+        hidden={bare && !pinned}
+        floating={bare}
+        org={orgPill} search={<TopSearch onSearch={openPalette} />}>
+        <AnimatePresence initial={false}>{bare && <motion.div key="exit-explore" {...POPOVER_MOTION} className="origin-right">{exitButton}</motion.div>}</AnimatePresence>
+        {worldLink?.kind === "place" && linkedPlaceName && (
+          <div className={cn(HUD_GROUP, "h-9 shadow-[0_2px_0_rgb(var(--w-ink))]")} role="group" aria-label={`Linked place ${linkedPlaceName}`}>
+            <button type="button" onClick={() => openWorldLink("place", worldLink.id)} className="flex max-w-[12rem] items-center gap-1.5 px-2 text-w-sm font-semibold hover:bg-w-field">
+              <MapPin size={14} weight="fill" />
+              <span className="truncate">{linkedPlaceName}</span>
+            </button>
+            <WorldLinkButton kind="place" id={worldLink.id} label={linkedPlaceName} className="grid w-8 place-items-center rounded-none p-0 hover:bg-w-field" />
+            <button type="button" aria-label={`Close ${linkedPlaceName} link`} onClick={clearWorldLink} className="grid w-8 place-items-center hover:bg-w-field">
+              <X size={13} weight="bold" />
+            </button>
+          </div>
+        )}
+        {talkSlot && <TalkButton slot={talkSlot} />}
+        {canWrite && <DesktopStatusButton key={me?.id ?? "guest"} controlPlane={controlPlane} onOpen={openDevices} />}
+        <MoreMenu
+          times={TIMES.map(({ id, label, Icon }) => ({ id, label, icon: Icon }))}
+          time={time}
+          onTime={(id) => setTime(id as TimeOfDay)}
+          toggles={[
+            { id: "music", label: "Music player", icon: MusicNotes, on: musicOpen, onToggle: () => commitForeground(() => setMusicOpen((v) => !v)) },
+            ...(canWrite ? [{ id: "voice", label: "Spoken replies", icon: SpeakerHigh, on: voiceReplies, onToggle: toggleVoiceReplies }] : []),
+            { id: "map", label: "Map", icon: MapTrifold, on: Boolean(mapShown), onToggle: () => commitForeground(() => setMapShown((o) => !o)) },
+          ]}
+        />
+        <span aria-hidden className="mx-1 h-5 w-0.5 shrink-0 rounded-full bg-w-line2" />
+        {bellButton}
+        <button type="button" onClick={() => profileAction("settings")} aria-label="Settings" title="Settings (Y)" className={BAR_ICON}>
+          <GearSix size={17} weight="bold" />
+        </button>
+        {profileMenu}
+      </AppHeader>
+      {canRead && (
+        <AppRail
+          slots={dockSlots.filter((slot) => slot.group !== 3).map((slot) => ({
+            ...slot,
+            onClick: () => {
+              if (windowOpen && railActive === slot.key && !(slot.key === "B" && inWorkspace)) return;
+              clearStage();
+              slot.onClick?.();
+            },
+          }))}
+          hidden={bare && !pinned}
+          floating={bare}
+          active={windowOpen ? railActive : null}
+          home={!windowOpen}
+          onHome={() => {
+            if (windowOpen) clearStage();
+            else setImmersive(true);
+            canvasRef.current?.focus();
+          }}
+        />
+      )}
+    </div>
+    <div
+      ref={rootRef}
+      style={stageInset(terminalDocked ? terminalPlace : null, bare, canRead)}
+      className={cn(
+        "fixed inset-0 overflow-clip bg-[#17361f] text-w-text select-none",
+        bare ? "z-10 rounded-none" : canRead ? "z-30 rounded-tl-2xl border-l-2 border-t-2 border-w-line" : "z-30 border-t-2 border-w-line",
+      )}
+    >
+      {started && !windowOpen && (
+        <div
+          style={{ transform: bare && pinned ? `translate(${SHELL_LEFT}, ${SHELL_TOP})` : "translate(0px, 0px)" }}
+          className={cn("absolute left-3 top-3 z-30 flex items-center gap-1.5 transition-[transform,opacity,visibility] duration-300 ease-w-drawer motion-reduce:transition-none", hudHide)}
+        >
+          <button
+            type="button"
+            onClick={() => (bare ? setPinned((v) => !v) : setImmersive(true))}
+            aria-pressed={bare ? pinned : undefined}
+            aria-label={!bare ? "Explore full screen" : pinned ? "Hide the sidebar and top bar" : "Show the sidebar and top bar"}
+            title={!bare ? "Explore full screen (Cmd \\)" : pinned ? "Hide menu (Cmd \\)" : "Show menu (Cmd \\)"}
+            className={cn(BAR_CHIP, "flex h-9 items-center gap-1.5 px-2.5 text-w-sm font-semibold text-w-text")}
+          >
+            <span className="grid">
+              <ArrowsOut size={16} weight="bold" className={cn("col-start-1 row-start-1 transition-opacity duration-150", bare ? "opacity-0" : "opacity-100")} />
+              <SidebarSimple size={16} weight={pinned ? "fill" : "bold"} className={cn("col-start-1 row-start-1 transition-opacity duration-150", bare ? "opacity-100" : "opacity-0")} />
+            </span>
+            <span className="grid">
+              {(["Full screen", "Menu", "Hide menu"] as const).map((label) => (
+                <span key={label} className={cn("col-start-1 row-start-1 transition-opacity duration-150", label === (!bare ? "Full screen" : pinned ? "Hide menu" : "Menu") ? "opacity-100" : "opacity-0")}>{label}</span>
+              ))}
+            </span>
+          </button>
+          <AnimatePresence initial={false}>
+            {bare && !pinned && (
+              <motion.div key="bare-tools" {...POPOVER_MOTION} className="flex origin-left items-center gap-1.5">
+                {exitButton}
+                {bellButton}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
       <canvas
         ref={canvasRef}
         tabIndex={0}
@@ -5058,77 +5508,15 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
         className={cn(PIXEL, "absolute inset-0 h-full w-full touch-none outline-none")}
       />
 
-      <div className="pointer-events-none absolute inset-x-0 top-20 z-30 flex justify-center px-4 sm:top-24">
+      <div style={{ transform: bare && pinned ? `translateY(${SHELL_TOP})` : "translateY(0px)" }} className="pointer-events-none absolute inset-x-0 top-3 z-30 flex justify-center px-4 transition-transform duration-300 ease-w-drawer motion-reduce:transition-none">
         <OfflineBanner controlPlane={controlPlane} />
       </div>
-
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 p-3 sm:p-4">
-        <PlayerCard
-          me={me}
-          progress={record}
-          onOpen={() => openSection("page:profile")}
-          onProgress={() => void navigate({ kind: "academy", target: { tab: "progress" } })}
-        />
-        <div className="pointer-events-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-          {worldLink?.kind === "place" && linkedPlaceName && (
-            <div className={HUD_GROUP} role="group" aria-label={`Linked place ${linkedPlaceName}`}>
-              <button type="button" onClick={() => openWorldLink("place", worldLink.id)} className={cn(HUD_SEG, "max-w-[14rem] gap-1.5 px-2")}>
-                <MapPin size={15} weight="fill" />
-                <span className="truncate">{linkedPlaceName}</span>
-              </button>
-              <WorldLinkButton kind="place" id={worldLink.id} label={linkedPlaceName} className={cn(HUD_SEG, "grid h-auto place-items-center p-1.5")} />
-              <button
-                type="button"
-                aria-label={`Close ${linkedPlaceName} link`}
-                onClick={clearWorldLink}
-                className={HUD_SEG}
-              >
-                <X size={14} weight="bold" />
-              </button>
-            </div>
-          )}
-          {canWrite && <DesktopStatusButton key={me?.id ?? "guest"} controlPlane={controlPlane} onOpen={openDevices} />}
-          <div className={HUD_GROUP} role="radiogroup" aria-label="Time of day">
-            {TIMES.map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                role="radio"
-                aria-checked={time === id}
-                aria-label={label}
-                title={label}
-                onClick={() => setTime(id)}
-                className={time === id ? HUD_SEG_ON : HUD_SEG}
-              >
-                <Icon size={17} weight={time === id ? "fill" : "bold"} />
-              </button>
-            ))}
-          </div>
-          {!workbench && (
-            <SearchChip
-              onSearch={() => {
-                showAuxiliary(() => {
-                  setPaletteQuery("");
-                  setPaletteOpen(true);
-                });
-              }}
-            />
-          )}
-          <div className={HUD_GROUP} role="group" aria-label="Sound and map">
-            <MusicButton grouped open={musicOpen} onToggle={() => commitForeground(() => setMusicOpen((v) => !v))} />
-            {canWrite && <SpeakerToggle grouped on={voiceReplies} onToggle={toggleVoiceReplies} />}
-            <MinimapChip grouped shown={Boolean(mapShown)} onToggle={() => commitForeground(() => setMapShown((o) => !o))} />
-          </div>
-          <BellButton unread={notes.unread} onClick={openNotes} />
-        </div>
-      </div>
-
 
       <AnimatePresence>
       {notesOpen && (
         <Fragment key="notes">
           <div className="absolute inset-0 z-[45]" onPointerDown={() => commitForeground(() => setNotesOpen(false))} />
-          <motion.div {...POPOVER_MOTION} className="absolute right-3 top-16 z-50 flex max-h-[min(72vh,42rem)] w-[min(27rem,calc(100vw-1.5rem))] origin-top-right sm:right-4 sm:top-[4.25rem]">
+          <motion.div {...POPOVER_MOTION} className={cn("absolute z-50 flex max-h-[min(70vh,36rem)] w-[min(24rem,calc(100%-1.5rem))]", bare ? "left-3 top-14 origin-top-left" : "right-2 top-2 origin-top-right")}>
             <NotificationsPanel
               notes={notes}
               agents={agents}
@@ -5141,18 +5529,7 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
       )}
       </AnimatePresence>
 
-      {!workbench && (
-        <TopSearch
-          onSearch={() => {
-            showAuxiliary(() => {
-              setPaletteQuery("");
-              setPaletteOpen(true);
-            });
-          }}
-        />
-      )}
-
-      {(offer || canRead) && (
+      {offer && (
         <div className="pointer-events-none absolute inset-x-0 bottom-3 flex flex-col items-center gap-2 px-3 sm:bottom-4">
           {offer && (
             <div aria-hidden={overlay || undefined} className={cn("relative z-30 flex justify-center", HUD_FADE, hudHide)}>
@@ -5166,55 +5543,6 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
                   dismissOffer();
                   void navigate({ kind: "academy", target: { challengeId } });
                 }}
-              />
-            </div>
-          )}
-          {canRead && (
-            <div aria-hidden={overlay || undefined} className={cn("relative z-20 flex max-w-full justify-center", HUD_FADE, hudHide)}>
-              <Hotbar
-            slots={[
-              { key: "Q", label: "Quests", group: 0, icon: HOTBAR_ICONS.Quests, badge: agents.reduce((n, a) => n + (a.jobs?.length ?? 0), 0), onClick: () => navigateSurface(() => setBoard("quests")) },
-              { key: "C", label: "Chat", group: 0, icon: HOTBAR_ICONS.Chat, badge: chatUnread, onClick: () => navigateSurface(() => { raiseLayer("chat"); setChatOpen(true); }) },
-              ...(canWrite
-                ? [{ key: "L", label: "Lists", group: 0, icon: HOTBAR_ICONS.Lists, badge: items.filter((i) => i.kind === "timer" && i.status === "active").length, onClick: () => navigateSurface(() => setListsOpen(true)) }]
-                : []),
-              { key: "R", label: "Reports", group: 0, icon: HOTBAR_ICONS.Reports, onClick: () => void navigate({ kind: "report", id: null, loaded: true }) },
-              { key: "B", label: "Workspaces", hint: "Shared boards with your chat and channels beside them", group: 0, icon: HOTBAR_ICONS.Workspace, onClick: () => window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE)) },
-              ...(canWrite ? [{ key: "P", label: assistant ? assistant.name : "Main agent", hint: assistant ? `${assistant.name}, your main agent` : "Summon your main agent", group: 1, icon: HOTBAR_ICONS.Main, image: assistant ? assistantPortrait : undefined, tone: "gold" as const, onClick: () => void summonAssistant() }] : []),
-              ...(canWrite ? [{ key: "K", label: "Quick chat", hint: "A side chat with an agent's memory", group: 1, icon: HOTBAR_ICONS.Quick, onClick: () => navigateSurface(() => setQuick({})) }] : []),
-              ...(canWrite ? [{ key: "O", label: "Workshop", group: 2, icon: HOTBAR_ICONS.Workshop, onClick: () => navigateSurface(() => setFolderShop(true)) }] : []),
-              ...(canWrite && terminalFeature?.state !== "unavailable" ? [{ key: "T", label: "Terminal", hint: !terminalOpen && terminalsRunning ? `Terminal, ${terminalsRunning} still running` : undefined, group: 2, icon: HOTBAR_ICONS.Terminal, badge: terminalOpen ? 0 : terminalsRunning, badgeLabel: "running", onClick: () => openTerminal() }] : []),
-              ...(canWrite
-                ? [
-                    {
-                      key: "V",
-                      label: talk.state === "listening" ? "Listening" : "Talk",
-                      hint: "Hold to talk, tap for voice chat",
-                      group: 3,
-                      icon: HOTBAR_ICONS.Talk,
-                      tone: talk.state === "listening" ? ("live" as const) : ("plain" as const),
-                      onClick: () => openVoice(),
-                      onPress: () => {
-                        talkPressedAt.current = Date.now();
-                        talkNavigation.current = cancelPendingNavigation();
-                        talk.start();
-                      },
-                      onRelease: () => {
-                        const pressedAt = talkPressedAt.current;
-                        talkPressedAt.current = 0;
-                        const tap = pressedAt > 0 && Date.now() - pressedAt < 300;
-                        void talk.stop();
-                        if (tap) openVoice();
-                      },
-                      onCancel: () => {
-                        talkPressedAt.current = 0;
-                        talkNavigation.current = null;
-                        talk.cancel();
-                      },
-                    },
-                  ]
-                : []),
-            ]}
               />
             </div>
           )}
@@ -5236,80 +5564,84 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
             initial={false}
             exit={{ opacity: 0, transition: { duration: 0.25, ease: EASE_SMOOTH } }}
             aria-hidden={overlay || undefined}
-            className={cn(HUD_FADE, hudHide, "absolute inset-0 z-10 flex items-end bg-w-scrim/30 p-3 sm:items-center sm:p-10 lg:p-16")}
+            className={cn(HUD_FADE, hudHide, "absolute inset-0 z-10 flex items-center justify-center bg-w-scrim/35 p-4 sm:p-8")}
           >
             <motion.section
               aria-labelledby="welcome-title"
-              initial={{ opacity: 0, y: 12, scale: 0.98 }}
-              animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.35, ease: EASE_SMOOTH, delay: 0.15 } }}
-              exit={{ opacity: 0, y: 8, scale: 0.98, transition: { duration: 0.2, ease: EASE_SMOOTH } }}
-              className={cn(PANEL, "w-full max-w-md p-5 sm:p-7")}
+              initial={{ opacity: 0, y: 16, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1, transition: { type: "spring", bounce: 0, visualDuration: 0.4, delay: 0.15 } }}
+              exit={{ opacity: 0, y: 8, scale: 0.985, transition: { duration: 0.16, ease: EASE_SMOOTH } }}
+              className={cn(PANEL, "w-full max-w-[34rem] overflow-hidden")}
             >
-              <h1 id="welcome-title" className={cn(PIXEL, "text-balance text-[1.75rem] leading-tight text-w-strong sm:text-[2rem]")}>
-                {me?.name ? (returning && !me.onboarding ? `Welcome back, ${me.name.split(" ")[0]}` : `Welcome to Loka, ${me.name.split(" ")[0]}`) : "Welcome to Loka"}
-              </h1>
-              <p className="mt-3 text-pretty text-w-base leading-relaxed text-w-text2">
-                {me?.onboarding
-                  ? "Your AI teammates live here. Give them a quest and they write the code, open the pull request and tell you how it went. Your main agent will help you set things up."
-                  : agents.length
-                    ? (() => {
-                        const busy = agents.filter((a) => a.jobs?.length).length;
-                        const crew = `${agents.length} ${agents.length === 1 ? "agent lives" : "agents live"} here`;
-                        return `${crew}${busy ? `, and ${busy} ${busy === 1 ? "is" : "are"} out on a quest` : ""}. Walk up to anyone to chat, or hand out work from the quest board.`;
-                      })()
-                    : "Nobody lives here yet. Summon your main agent and ask it to bring in a few residents."}
-              </p>
-              {me && !me.name ? (
-                <form onSubmit={(e) => void startNamed(e)} className="mt-6">
-                  <label htmlFor="call-me" className="block text-w-sm font-semibold text-w-strong">
-                    What should your agents call you?
-                  </label>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <input
-                      id="call-me"
-                      autoFocus
-                      value={callMe}
-                      maxLength={40}
-                      onChange={(e) => {
-                        setCallMe(e.target.value);
-                        setNameProblem(null);
-                      }}
-                      placeholder="Your name"
-                      className={cn(INPUT, "h-10 py-0")}
-                    />
-                    <button type="submit" disabled={!callMe.trim() || naming} className={BTN_PRIMARY}>
-                      Start exploring
-                      <ArrowRight size={15} weight="bold" />
-                    </button>
-                  </div>
-                  {nameProblem && (
-                    <p role="alert" className="mt-2 text-w-sm text-w-danger">
-                      {nameProblem}
+              <div className="p-5 sm:p-6">
+                <div className="flex items-center gap-3.5">
+                  <span className="shrink-0 rounded-lg border-2 border-w-ink bg-w-aqua p-0.5 shadow-[0_2px_0_rgb(var(--w-ink))]">
+                    <AgentAvatar portrait={playerPortrait} size="2.5rem" tall />
+                  </span>
+                  <div className="min-w-0">
+                    <h1 id="welcome-title" className={cn(PIXEL, "text-balance text-w-xl leading-tight text-w-strong")}>
+                      {(() => {
+                        const first = me?.name ? me.name.split(" ")[0] : "";
+                        if (!returning || me?.onboarding) return first ? `Welcome to Loka, ${first}` : "Welcome to Loka";
+                        const hour = new Date().getHours();
+                        const part = hour < 5 ? "evening" : hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening";
+                        return first ? `Good ${part}, ${first}` : `Good ${part}`;
+                      })()}
+                    </h1>
+                    <p className="mt-1 text-pretty text-w-sm leading-snug text-w-text2">
+                      {me?.onboarding
+                        ? "Your AI teammates live here. Give them a quest and they write the code, open the pull request and tell you how it went."
+                        : !agents.length
+                          ? "Nobody lives here yet. Summon your main agent and ask it to bring in a few residents."
+                          : agents.some((a) => a.jobs?.length)
+                            ? "Your crew is hard at work. Step outside to catch up with them."
+                            : "Everyone is home. Step outside and say hi."}
                     </p>
-                  )}
-                </form>
-              ) : (
-                <button type="button" onClick={begin} autoFocus className={cn(BTN_PRIMARY, "mt-6")}>
-                  Start exploring
-                  <ArrowRight size={15} weight="bold" />
-                </button>
-              )}
-              <div className="mt-6 border-t-2 border-dashed border-w-line pt-4">
+                  </div>
+                </div>
+                {!me?.onboarding && agents.length > 0 && (
+                  <div className="mt-5 grid grid-cols-3 gap-2">
+                    {([
+                      { icon: UsersThree, value: agents.length, label: agents.length === 1 ? "agent" : "agents", warm: false, onClick: undefined },
+                      { icon: Sword, value: agents.filter((a) => a.jobs?.length).length, label: "on quests", warm: false, onClick: undefined },
+                      { icon: BellSimple, value: notes.unread, label: "need you", warm: notes.unread > 0, onClick: notes.unread > 0 ? openNotes : undefined },
+                    ] as const).map((stat) => {
+                      const body = (
+                        <>
+                          <stat.icon size={16} weight="duotone" className={cn("shrink-0", stat.warm ? "text-w-warn" : "text-w-muted")} />
+                          <span className="min-w-0">
+                            <span className={cn(PIXEL, "block text-w-lg leading-none tabular-nums text-w-strong")}>{stat.value}</span>
+                            <span className="mt-1 block truncate text-w-2xs leading-none text-w-muted">{stat.label}</span>
+                          </span>
+                        </>
+                      );
+                      const tile = cn("flex min-w-0 items-center gap-2.5 rounded-lg border-2 px-3 py-2.5 text-left", stat.warm ? "border-w-warn/45 bg-w-lemon/60" : "border-w-line bg-w-field/70");
+                      return stat.onClick ? (
+                        <button key={stat.label} type="button" onClick={stat.onClick} className={cn(tile, "transition-colors duration-150 hover:bg-w-lemon", FOCUS, "focus-visible:ring-offset-0")}>
+                          {body}
+                        </button>
+                      ) : (
+                        <div key={stat.label} className={tile}>
+                          {body}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
                 {touch ? (
-                  <p className="text-w-sm text-w-text2">Tap to walk. Tap someone to talk.</p>
+                  <p className="mt-4 text-w-xs text-w-muted">Tap to walk. Tap someone to talk.</p>
                 ) : (
-                  <ul className="flex flex-wrap items-center gap-x-4 gap-y-2 text-w-xs text-w-text2" aria-label="Controls">
+                  <ul className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-w-xs text-w-muted" aria-label="Controls">
+                    <li className="flex items-center gap-1.5">
+                      <span className="flex gap-1">
+                        <Keycap size="sm">⌘</Keycap>
+                        <Keycap size="sm">K</Keycap>
+                      </span>
+                      <span>open anything</span>
+                    </li>
                     <li className="flex items-center gap-1.5">
                       <span className="flex gap-1">
                         {["W", "A", "S", "D"].map((k) => (
-                          <Keycap key={k} size="sm">
-                            {k}
-                          </Keycap>
-                        ))}
-                      </span>
-                      <span className="text-w-muted">or</span>
-                      <span className="flex gap-1" aria-label="arrow keys">
-                        {["↑", "←", "↓", "→"].map((k) => (
                           <Keycap key={k} size="sm">
                             {k}
                           </Keycap>
@@ -5325,7 +5657,62 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
                       <Keycap size="sm">E</Keycap>
                       <span>talk</span>
                     </li>
+                    <li className="flex items-center gap-1.5">
+                      <Keycap size="sm">?</Keycap>
+                      <span>all shortcuts</span>
+                    </li>
                   </ul>
+                )}
+                {me && !me.name && (
+                  <form onSubmit={(e) => void startNamed(e)} className="mt-5">
+                    <label htmlFor="call-me" className="block text-w-sm font-semibold text-w-strong">
+                      What should your agents call you?
+                    </label>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <input
+                        id="call-me"
+                        autoFocus
+                        value={callMe}
+                        maxLength={40}
+                        onChange={(e) => {
+                          setCallMe(e.target.value);
+                          setNameProblem(null);
+                        }}
+                        placeholder="Your name"
+                        className={cn(INPUT, "h-10 py-0")}
+                      />
+                      <button type="submit" disabled={!callMe.trim() || naming} className={BTN_PRIMARY}>
+                        Continue
+                        <ArrowRight size={15} weight="bold" />
+                      </button>
+                    </div>
+                    {nameProblem && (
+                      <p role="alert" className="mt-2 text-w-sm text-w-danger">
+                        {nameProblem}
+                      </p>
+                    )}
+                  </form>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-3 border-t-2 border-dashed border-w-line bg-w-sand/40 px-5 py-3 sm:px-6">
+                <span className="flex-1" />
+                {!(me && !me.name) && (
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button type="button" onClick={begin} className="shrink-0 px-1 text-w-xs font-medium text-w-text2 underline decoration-w-text2/30 underline-offset-4 transition-[color,text-decoration-color] duration-150 hover:text-w-strong hover:decoration-w-strong">
+                      Explore the town
+                    </button>
+                    <button type="button" onClick={() => enterLoka(openPalette)} className={cn(BTN_SECONDARY, "shrink-0")}>
+                      Search
+                      <span className="flex gap-0.5">
+                        <Keycap size="sm">⌘</Keycap>
+                        <Keycap size="sm">K</Keycap>
+                      </span>
+                    </button>
+                    <button type="button" onClick={openWelcomeMain} autoFocus className={cn(BTN_PRIMARY, "shrink-0")}>
+                      {welcomeMain ? `Open ${welcomeMain.name}` : "Open Loka"}
+                      <ArrowRight size={15} weight="bold" />
+                    </button>
+                  </div>
                 )}
               </div>
             </motion.section>
@@ -5347,7 +5734,7 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
             touch ? (
               <p className={cn(PIXEL, "rounded-lg bg-w-scrim/70 px-3 py-1.5 text-w-xs text-w-onscrim/85")}>Tap to walk. Tap someone to talk.</p>
             ) : (
-              <p className="hidden items-center gap-3 rounded-lg bg-w-scrim/70 px-2.5 xl:flex py-1.5 text-w-xs text-w-onscrim/85 backdrop-blur-[2px]">
+              <p style={{ transform: bare && pinned ? `translateX(${SHELL_LEFT})` : "translateX(0px)" }} className="hidden items-center gap-3 rounded-lg bg-w-scrim/70 px-2.5 py-1.5 text-w-xs text-w-onscrim/85 backdrop-blur-[2px] transition-transform duration-300 ease-w-drawer motion-reduce:transition-none xl:flex">
                 <span className="flex items-center gap-1.5">
                   <span className="flex gap-0.5">{["W", "A", "S", "D"].map((k) => <Keycap key={k} tone="scrim" size="sm">{k}</Keycap>)}</span>
                   walk
@@ -5360,7 +5747,7 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
         </div>
       )}
 
-      <div className="pointer-events-none absolute right-3 top-[4.25rem] z-40 flex flex-col items-end gap-2 sm:right-4 sm:top-[4.5rem]">
+      <div className="pointer-events-none absolute right-3 top-3 z-40 flex flex-col items-end gap-2">
         <MusicDock open={musicOpen && started} meId={me?.id ?? null} onClose={() => setMusicOpen(false)} />
         {mapShown && started && !scene && (
           <div aria-hidden={overlay || undefined} className={cn(HUD_FADE, hudHide)}>
@@ -5381,7 +5768,7 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
       </div>
 
       {started && scene && (
-        <div aria-hidden={overlay || undefined} className={cn("pointer-events-none absolute inset-x-0 top-[4.25rem] z-20 flex justify-center px-3 sm:top-[4.5rem]", HUD_FADE, hudHide)}>
+        <div aria-hidden={overlay || undefined} className={cn("pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-3", HUD_FADE, hudHide)}>
           <div className="pointer-events-auto flex items-center gap-2 rounded-lg border-2 border-w-ink bg-w-paper/95 py-1 pl-3 pr-1 text-w-sm shadow-[0_3px_0_rgb(var(--w-ink))]">
             <span className={cn(PIXEL, "max-w-[12rem] truncate")}>{sceneRoom?.spec.title ?? scene.title}</span>
             {!touch && <span className="hidden text-w-muted sm:inline">Esc or the door to leave</span>}
@@ -5393,7 +5780,7 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
       )}
 
       {feed.length > 0 && (
-        <ul aria-hidden={overlay || undefined} className={cn("pointer-events-none absolute bottom-14 left-3 z-20 space-y-1.5 sm:bottom-16 sm:left-4", HUD_FADE, hudHide)}>
+        <ul aria-hidden={overlay || undefined} className={cn("pointer-events-none absolute bottom-12 left-3 z-20 space-y-1.5", HUD_FADE, hudHide)}>
           {feed.map((f) => (
             <li key={f.id} className="flex items-center gap-2 rounded-lg border-2 border-w-ink bg-w-paper/95 px-3 py-1.5 text-w-sm shadow-[0_3px_0_rgb(var(--w-ink))]">
               <Scroll size={14} weight="bold" className="shrink-0 text-w-warn" />
@@ -5408,35 +5795,22 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
       {windowOpen && (
         <motion.div
           key="window"
-          {...scrimMotion(menu ? 2 : 0)}
+          {...scrimMotion(0)}
+          initial={keyboardOpen.current ? false : scrimMotion(0).initial}
+          data-app={menu ? "" : undefined}
+          data-app-rail={menu && canRead ? "" : undefined}
           className={cn(
-            "absolute inset-0 z-30 flex justify-center p-3 sm:p-6",
+            "absolute inset-0 z-30 flex",
             callPill && "pt-[calc(max(0.5rem,env(safe-area-inset-top))_+_3.25rem)] sm:pt-[calc(max(0.5rem,env(safe-area-inset-top))_+_3.25rem)]",
-            menu ? "items-stretch bg-w-scrim/55 backdrop-blur-[2px]" : "items-end bg-w-scrim/30",
+            menu ? "group/app bg-w-paper" : "items-end justify-center bg-w-scrim/30 p-3 sm:p-6",
           )}
           onPointerDown={(e) => {
-            if (e.target !== e.currentTarget) return;
-            if (windowKey === "board") closeBoard();
-            else if (windowKey === "quick") commitForeground(() => setQuick(false));
-            else if (windowKey === "history") commitForeground(() => {
-              setHistory(false);
-              setHistoryFocus(null);
-            });
-            else if (windowKey === "chat") closeChat();
-            else if (windowKey === "lists") closeLists();
-            else if (windowKey === "reports") void closeReports();
-            else if (windowKey === "changelog") commitForeground(() => setChangelogOpen(false));
-            else if (windowKey === "workshop") commitForeground(() => setFolderShop(false));
-            else if (windowKey === "you") commitForeground(() => setYouOpen(false));
-            else if (windowKey === "create") commitForeground(() => setCreatingAgent(false));
-            else if (windowKey.startsWith("loka:")) commitForeground(() => setLoka(null));
-            else if (windowKey === "sheet") commitForeground(() => setSheet(null));
-            else if (terminalFront) terminalCloser.current?.("outside");
-            else closeDialog();
+            if (e.target === e.currentTarget) closeWindow();
           }}
         >
+          <div className={menu ? "relative flex min-h-0 min-w-0 flex-1" : "contents"}>
           {chatOpen && (
-            <div key="chat-layer" data-find-scope={windowKey === "chat" ? "" : undefined} inert={windowKey !== "chat"} className={cn("mx-auto h-full w-full flex-col", windowKey === "chat" ? "flex" : "hidden")}>
+            <motion.div key="chat-layer" initial={keyboardOpen.current ? false : viewMotion.initial} animate={viewMotion.animate} data-find-scope={windowKey === "chat" ? "" : undefined} inert={windowKey !== "chat"} className={cn("mx-auto h-full w-full origin-bottom flex-col", windowKey === "chat" ? "flex" : "hidden")}>
               <ChatPanel
                 meId={me?.id ?? null}
                 agents={agents}
@@ -5467,21 +5841,22 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
                 focusAgent={chatFocus}
                 focusChannel={chatChannelFocus}
               />
-            </div>
+            </motion.div>
           )}
           {dialogAgent && (
-            <div key="agent-layer" data-find-scope={lowerWindow === "agent" && windowKey.startsWith("agent:") ? "" : undefined} inert={!windowKey.startsWith("agent:")} className={cn("mx-auto h-full w-full flex-col", windowKey.startsWith("agent:") ? "flex" : "hidden")}>
+            <motion.div key="agent-layer" initial={keyboardOpen.current ? false : viewMotion.initial} animate={viewMotion.animate} data-find-scope={lowerWindow === "agent" && windowKey.startsWith("agent:") ? "" : undefined} inert={!windowKey.startsWith("agent:")} className={cn("mx-auto h-full w-full origin-bottom flex-col", windowKey.startsWith("agent:") ? "flex" : "hidden")}>
               {renderAgentDialog(dialogAgent, { onClose: closeDialog, key: targetKey(dialog), onOpenAgent: openAgent, foreground: conversationForeground, surface: "agent" })}
-            </div>
+            </motion.div>
           )}
-          <AnimatePresence mode="popLayout" initial={false}>
+          <AnimatePresence mode="popLayout">
           {baseWindowKey !== "chat" && !baseWindowKey.startsWith("agent:") && (
           <motion.div
             key={baseWindowKey}
-            {...MODAL_MOTION}
+            {...viewMotion}
+            initial={keyboardOpen.current ? false : viewMotion.initial}
             data-find-scope={!reports ? "" : undefined}
             inert={reports ? true : undefined}
-            className={cn("w-full origin-center", menu ? "mx-auto flex h-full flex-col" : "max-w-3xl 2xl:max-w-4xl", reports && "hidden")}
+            className={cn("w-full origin-bottom", menu ? "mx-auto flex h-full flex-col" : "max-w-3xl 2xl:max-w-4xl", reports && "hidden")}
           >
             {creatingAgent ? (
               <CreateAgentDialog
@@ -5717,11 +6092,12 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
           {reports && (
             <motion.div
               key="reports"
-              {...MODAL_MOTION}
+              {...viewMotion}
+              initial={keyboardOpen.current ? false : viewMotion.initial}
               data-find-scope
-              className="mx-auto flex h-full w-full origin-center flex-col"
+              className="mx-auto flex h-full w-full origin-bottom flex-col"
             >
-              {withSide(
+              {(inWorkspace ? withRail : withSide)(
                 <ReportsPanel
                   agents={agents}
                   meId={me?.id ?? null}
@@ -5735,6 +6111,7 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
                       changeWorkspace({ channels: true, channel: id });
                       setWorkspaceFocus({ id, nonce: Date.now() });
                     },
+                    onDetail: setWorkspaceDetail,
                     channels: inWorkspace ? (
                       <ChatPanel
                         compact
@@ -5764,7 +6141,8 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
                   leaveRequest={reportLeaveRequest}
                   onNavigate={(selection, request) => void navigate({ kind: "report", ...selection }, request)}
                   onBeginNavigation={cancelPendingNavigation}
-                  sideToggle={sideToggle}
+                  onNotice={(text) => pushToast({ id: Date.now(), kind: "report.access", text })}
+                  sideToggle={inWorkspace ? railToggle : sideToggle}
                   onClose={() => void closeReports()}
                   onOpenAgent={openAgent}
                 />,
@@ -5772,6 +6150,7 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
             </motion.div>
           )}
           </AnimatePresence>
+          </div>
         </motion.div>
       )}
       </AnimatePresence>
@@ -5921,15 +6300,6 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
           }, undefined, navigation);
         }}
       />
-      <AnimatePresence>{shortcutsOpen && <ShortcutSheet key="shortcuts" onClose={() => commitForeground(() => setShortcutsOpen(false))} />}</AnimatePresence>
-      <FindBar
-        onNoScope={() => {
-          showAuxiliary(() => {
-            setPaletteQuery("");
-            setPaletteOpen(true);
-          });
-        }}
-      />
       <AnimatePresence>
       {proOpen && (
         <motion.div
@@ -5946,6 +6316,15 @@ function LokaGame({ initialMe }: { initialMe: Me | null }) {
         </motion.div>
       )}
       </AnimatePresence>
+      <AnimatePresence>{shortcutsOpen && <ShortcutSheet key="shortcuts" onClose={() => commitForeground(() => setShortcutsOpen(false))} />}</AnimatePresence>
+      <FindBar
+        onNoScope={() => {
+          showAuxiliary(() => {
+            setPaletteQuery("");
+            setPaletteOpen(true);
+          });
+        }}
+      />
     </div>
     </>
     </LiveQuestsProvider>

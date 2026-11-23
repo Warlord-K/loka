@@ -556,7 +556,7 @@ export const EditorPane = forwardRef<
                 tab.path === active ? "border-t-2 border-t-[#e8b64a] bg-[#17101b] text-[#f3e7d3]" : "text-[#9c8a9a] hover:bg-[#241a29]",
               )}
             >
-              {tab.mode === "diff" && <span className="rounded-md bg-[#33243a] px-1 text-w-3xs uppercase text-[#e8b64a]">diff</span>}
+              {tab.mode === "diff" && <span className="rounded-md bg-[#33243a] px-1 text-w-3xs text-[#e8b64a] font-semibold tracking-[0.01em]">diff</span>}
               <span className={cn("truncate", letter && STATUS_COLOR[letter])}>{baseName(tab.path)}</span>
               {letter && <span className={cn("font-mono text-w-3xs font-bold", STATUS_COLOR[letter])}>{letter}</span>}
               {doc?.diskChanged && <span title="Changed on disk" className="h-1.5 w-1.5 rounded-full bg-[#6bc7e8]" />}

@@ -36,7 +36,7 @@ import { Shell } from "./places-ui";
 import { DISTRICTS } from "./districts";
 import { lookOfNpc, staffOf } from "./regions";
 import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, ITEM_CARD, PILL_NEUTRAL, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
-import { SettingsCard, SettingsGroup, SettingsRow, Switch } from "./settings-shell";
+import { SettingsCard, SettingsGroup, SettingsRow, Switch, ListEmpty } from "./settings-shell";
 import { Shimmer } from "./work-ui";
 import { quoteProps } from "./quote";
 import { ATTEMPT_ITEM, keepInReports } from "@/lib/practice";
@@ -495,7 +495,7 @@ export function AcademySheet({
                   const c = cardOf.get(id);
                   return c ? <CardRow key={id} card={c} onOpen={() => openCard(c)} /> : null;
                 })}
-                {a.total === 0 && <p className="text-w-sm text-w-muted">No lessons yet. Ask an agent to add one.</p>}
+                {a.total === 0 && <ListEmpty className="px-0">No lessons yet. Ask an agent to add one.</ListEmpty>}
               </div>
             </section>
           ))}

@@ -180,6 +180,7 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, quest: Option<Uuid>, 
                 pinned: args.get("pinned").and_then(Value::as_bool),
                 visibility: arg("visibility").map(String::from),
                 base_updated_at: None,
+                channel_id: None,
                 canvas: None,
             };
             let updated = store.update_report(report.id, by, &patch).await?.ok_or_else(|| anyhow!("that report is gone"))?;

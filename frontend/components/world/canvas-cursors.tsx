@@ -5,6 +5,7 @@ import { useStoreApi } from "@xyflow/react";
 import { cn } from "@/lib/utils";
 import { canvasItemKind, canvasItemLabel, reportsApi, type CanvasItem } from "@/lib/reports";
 import { SIGNAL_EVENT, type WorldAgent, type WorldEvent } from "@/lib/world";
+import { HERE_BEAT_MS, newTabId } from "@/lib/here-now";
 import {
   activityLabel,
   cursorActivity,
@@ -24,6 +25,7 @@ import {
   phaseAt,
   positionAt,
   readyToPlace,
+  sameSpot,
   targetPoint,
   TRAIL_MAX,
   type Cursor,
@@ -155,6 +157,7 @@ export function CanvasCursors({ reportId, items, agents, meId }: { reportId: str
           return;
         }
         const known = viewers.current.get(actor);
+        if (arrival.beat && known && sameSpot(cursors.current.get(actor), arrival.point)) return;
         viewers.current.set(actor, { id: arrival.userId, name: arrival.name });
         cursors.current = moveCursor(cursors.current, actor, arrival.point, "", now, still, PERSON_GLIDE_MS);
         changed = changed || !known || known.name !== arrival.name;
@@ -267,43 +270,68 @@ export function CanvasCursors({ reportId, items, agents, meId }: { reportId: str
     setShown([]);
   }, [reportId]);
 
+  const tab = useRef<string | null>(null);
   useEffect(() => {
     const pane = store.getState().domNode;
     if (!pane || !meId) return;
+    tab.current ??= newTabId();
+    const me = tab.current;
     let last: SentPresence | null = null;
     let pending: { x: number; y: number; item: string | null } | null = null;
+    let inside: { x: number; y: number; item: string | null } | null = null;
+    let announced = false;
     let raf: number | null = null;
+    const visible = () => document.visibilityState === "visible";
     const flush = () => {
       raf = null;
       const next = pending;
       const now = performance.now();
       if (!next || !presenceDue(last, next, now)) return;
       last = { ...next, at: now };
-      void reportsApi.presence(reportId, next);
+      announced = true;
+      void reportsApi.presence(reportId, { ...next, tab: me });
+    };
+    const beat = () => {
+      if (!visible()) return;
+      announced = true;
+      void reportsApi.presence(reportId, inside ? { ...inside, here: true, tab: me } : { here: true, tab: me });
     };
     const onMove = (e: PointerEvent) => {
-      if (document.visibilityState !== "visible") return;
+      if (!visible()) return;
       const box = pane.getBoundingClientRect();
       const [tx, ty, zoom] = store.getState().transform;
       const node = (e.target as Element | null)?.closest?.(".react-flow__node[data-id]");
       const item = node?.getAttribute("data-id") ?? null;
       pending = { x: (e.clientX - box.left - tx) / zoom, y: (e.clientY - box.top - ty) / zoom, item: item && /^[A-Za-z0-9_-]{1,40}$/.test(item) ? item : null };
+      inside = pending;
       if (raf === null) raf = window.requestAnimationFrame(flush);
     };
     const leave = (keepalive = false) => {
       pending = null;
+      inside = null;
+      last = null;
+      if (!announced) return;
+      announced = false;
+      void reportsApi.presence(reportId, { leaving: true, tab: me }, { keepalive });
+    };
+    const onLeave = () => {
+      pending = null;
+      inside = null;
       if (!last) return;
       last = null;
-      void reportsApi.presence(reportId, { leaving: true }, { keepalive });
+      beat();
     };
-    const onLeave = () => leave();
     const onHidden = () => {
-      if (document.visibilityState !== "visible") leave(true);
+      if (visible()) beat();
+      else leave(true);
     };
+    beat();
+    const timer = window.setInterval(beat, HERE_BEAT_MS);
     pane.addEventListener("pointermove", onMove);
     pane.addEventListener("pointerleave", onLeave);
     document.addEventListener("visibilitychange", onHidden);
     return () => {
+      window.clearInterval(timer);
       pane.removeEventListener("pointermove", onMove);
       pane.removeEventListener("pointerleave", onLeave);
       document.removeEventListener("visibilitychange", onHidden);

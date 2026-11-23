@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useReducedMotion } from "framer-motion";
 import { ArrowsIn, MagnifyingGlassMinus, MagnifyingGlassPlus } from "@phosphor-icons/react";
-import { cn } from "@/lib/utils";
+import { cn, steadyPercent } from "@/lib/utils";
 import {
   clampView,
   crisp,
@@ -260,7 +260,7 @@ export function ZoomableImage({ src, alt, keys, onDismiss }: { src: string; alt:
             "pointer-events-none absolute left-1/2 top-1/2 max-w-none rounded-lg bg-w-field ring-2 ring-w-ink",
             ready && !failed ? "opacity-100" : "-translate-x-1/2 -translate-y-1/2 opacity-0",
             ready && crisp(view, nat) && "[image-rendering:pixelated]",
-            glide && !reduce && "transition-[width,height,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+            glide && !reduce && "transition-[width,height,transform] duration-200 ease-w-out motion-reduce:transition-none",
           )}
         />
         {failed && (
@@ -274,7 +274,7 @@ export function ZoomableImage({ src, alt, keys, onDismiss }: { src: string; alt:
           <MagnifyingGlassMinus size={18} weight="bold" />
         </button>
         <output aria-live="polite" className="min-w-[3.75rem] select-none text-center text-w-sm font-medium tabular-nums text-w-onscrim">
-          {ready ? `${percent}%` : ""}
+          {ready ? steadyPercent(percent) : ""}
         </output>
         <button type="button" onClick={zoomIn} disabled={!ready || view.scale >= limits.max * 0.999} className={ZOOM_BTN} title="Zoom in (+)" aria-label="Zoom in" aria-keyshortcuts="+">
           <MagnifyingGlassPlus size={18} weight="bold" />

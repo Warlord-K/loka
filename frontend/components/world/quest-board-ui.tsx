@@ -10,10 +10,11 @@ import { roomApi } from "@/lib/quest-room-api";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { AskChoices, MessageStamp, RichText } from "./chat-kit";
 import { RuntimeBadge } from "./crew-ui";
+import { runtimeName } from "@/lib/model-names";
 import { MessageToolbar } from "./message-row";
 import { HIGHLIGHT } from "./message-links";
 import { MAIN_TARGET, quoteProps, sendQuote } from "./quote";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, ITEM_CARD, PILL_NEUTRAL, PILL_WARN } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, PILL_NEUTRAL, PILL_WARN } from "./styles";
 import { Shimmer } from "./work-ui";
 import { WSelect } from "./controls";
 import { UiCard } from "./lazy";
@@ -57,49 +58,52 @@ export function MembersBar({
   add?: React.ReactNode;
 }) {
   return (
-    <div className="flex items-start gap-1.5">
-    <div role="list" aria-label="People and agents in this room" className="-mx-1 flex min-w-0 flex-1 gap-1.5 overflow-x-auto px-1 pb-1">
-      {crew.map((entry) => {
-        const agent = entry.agentId ? byId.get(entry.agentId) : undefined;
-        const open = entry.sessionId && entry.agentId ? () => onOpenSession(entry.sessionId!, entry.agentId!) : entry.agentId ? () => onOpenAgent(entry.agentId!) : undefined;
-        const live = LIVE_STATES.includes(entry.state);
-        return (
-          <div role="listitem" key={entry.key} className={cn(ITEM_CARD, "group relative flex shrink-0 items-center", live && "border-w-teal/60 bg-w-aqua/60")}>
-            <button
-              type="button"
-              onClick={open}
-              disabled={!open}
-              title={entry.sessionId ? "Open this helper's history" : entry.agentId ? "Open this agent" : undefined}
-              className={cn("flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-w-xs outline-none disabled:cursor-default", FOCUS)}
-            >
-              <MemberFace entry={entry} agent={agent} size={24} />
-              <span className="min-w-0">
-                <span className="flex items-center gap-1.5">
-                  <span className="max-w-[10rem] truncate font-semibold leading-tight text-w-strong">{entry.name}</span>
-                  {entry.runtime && <RuntimeBadge cli={entry.runtime.cli} model={entry.runtime.model} />}
-                </span>
-                <span className={cn("flex max-w-[16rem] items-center gap-1 truncate leading-tight", stateTone(entry.state))}>
-                  {entry.state === "paused" && <PauseCircle size={12} weight="bold" aria-hidden className="shrink-0" />}
-                  {live ? <Shimmer>{entry.detail}</Shimmer> : entry.detail}
-                </span>
-              </span>
-            </button>
-            {canRemove && entry.removable && (
+    <div className="space-y-1.5">
+      <ul aria-label="People and agents in this room" className="-mx-1.5 space-y-0.5">
+        {crew.map((entry) => {
+          const agent = entry.agentId ? byId.get(entry.agentId) : undefined;
+          const open = entry.sessionId && entry.agentId ? () => onOpenSession(entry.sessionId!, entry.agentId!) : entry.agentId ? () => onOpenAgent(entry.agentId!) : undefined;
+          const live = LIVE_STATES.includes(entry.state);
+          const runtime = entry.runtime ? runtimeName(entry.runtime.cli, entry.runtime.model) : "";
+          return (
+            <li key={entry.key} className="group relative flex items-center rounded-lg transition-colors duration-150 ease-w-press hover:bg-w-sand/70">
               <button
                 type="button"
-                onClick={() => onRemove(entry)}
-                aria-label={`Remove ${entry.name} from the room`}
-                title={`Remove ${entry.name}`}
-                className={cn("mr-1 grid h-6 w-6 place-items-center rounded-md text-w-muted opacity-0 transition-opacity hover:bg-w-sand hover:text-w-strong focus-visible:opacity-100 group-hover:opacity-100", FOCUS)}
+                onClick={open}
+                disabled={!open}
+                title={entry.sessionId ? "Open this helper's history" : entry.agentId ? "Open this agent" : undefined}
+                className={cn("flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left outline-none disabled:cursor-default", FOCUS)}
               >
-                <X size={12} weight="bold" />
+                <MemberFace entry={entry} agent={agent} size={28} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-w-sm font-semibold leading-tight text-w-strong">{entry.name}</span>
+                  <span className={cn("mt-0.5 flex min-w-0 items-center gap-1 text-w-xs leading-tight", stateTone(entry.state))}>
+                    {entry.state === "paused" && <PauseCircle size={12} weight="bold" aria-hidden className="shrink-0" />}
+                    <span className="truncate">{live ? <Shimmer>{entry.detail}</Shimmer> : entry.detail}</span>
+                  </span>
+                </span>
+                {runtime && (
+                  <span title={`Runs on ${runtime}`} className="max-w-[7rem] shrink-0 truncate text-w-2xs text-w-faint transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
+                    {runtime}
+                  </span>
+                )}
               </button>
-            )}
-          </div>
-        );
-      })}
-    </div>
-    {add}
+              {canRemove && entry.removable && (
+                <button
+                  type="button"
+                  onClick={() => onRemove(entry)}
+                  aria-label={`Remove ${entry.name} from the room`}
+                  title={`Remove ${entry.name}`}
+                  className={cn("absolute right-1 grid h-7 w-7 place-items-center rounded-md text-w-muted opacity-0 transition-opacity hover:bg-w-paper hover:text-w-strong focus-visible:opacity-100 group-hover:opacity-100", FOCUS)}
+                >
+                  <X size={12} weight="bold" />
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {add}
     </div>
   );
 }
@@ -142,9 +146,7 @@ export function AddMember({
   };
   if (!options.length) return null;
   return (
-    <div className="flex shrink-0 items-center">
-      <WSelect size="sm" ariaLabel={SOLO ? "Add an agent to this room" : "Add an agent or a person to this room"} value="" placeholder="Add" disabled={busy} onChange={(v) => void pick(v)} className="w-auto whitespace-nowrap" options={options} icon={<Plus size={12} weight="bold" />} />
-    </div>
+    <WSelect size="sm" ariaLabel={SOLO ? "Add an agent to this room" : "Add an agent or a person to this room"} value="" placeholder={SOLO ? "Add an agent" : "Add an agent or person"} disabled={busy} onChange={(v) => void pick(v)} className="w-full" options={options} icon={<Plus size={12} weight="bold" />} />
   );
 }
 
@@ -209,7 +211,7 @@ export function NeedsYouStrip({
         <span className="font-semibold text-w-strong">Needs you</span>
         {why && <span className={PILL_WARN}>{why}</span>}
         {agent && (
-          <button type="button" onClick={() => onOpenAgent(agent.id)} className="text-w-text2 hover:underline">
+          <button type="button" onClick={() => onOpenAgent(agent.id)} className="text-w-text2 underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-text2/30 hover:decoration-w-text2 hover:text-w-strong">
             from {agent.name}
           </button>
         )}
@@ -339,6 +341,7 @@ export function QuestionThread({
   askerAgent,
   lead,
   canAct,
+  canAnswer,
   handles,
   onOpenAgent,
   onChange,
@@ -352,6 +355,7 @@ export function QuestionThread({
   askerAgent: WorldAgent | undefined;
   lead: string;
   canAct: boolean;
+  canAnswer?: boolean;
   handles: Map<string, WorldAgent>;
   onOpenAgent: (id: string) => void;
   onChange: (thread: Thread<AgentMessage>, text: string) => Promise<string | null>;
@@ -435,18 +439,18 @@ export function QuestionThread({
             <p className="text-w-text2" role="status">
               <Shimmer>{slow ? `${to} is still deciding. ${asker} keeps going meanwhile` : `${to} is deciding`}</Shimmer>
             </p>
-            {canAct && !answering && (
+            {(canAnswer ?? canAct) && !answering && (
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" onClick={() => setAnswering(true)} className={cn(BTN_SECONDARY_SM, "h-7 px-2 text-w-xs")}>
                   Answer it yourself
                 </button>
-                <button type="button" disabled={parking} onClick={() => void onPark(q.id).then((todo) => setParkNote(todo ? "Parked as a to-do." : "Could not park it."))} className={cn(BTN_SECONDARY_SM, "h-7 px-2 text-w-xs disabled:cursor-wait")}>
+                {canAct && <button type="button" disabled={parking} onClick={() => void onPark(q.id).then((todo) => setParkNote(todo ? "Parked as a to-do." : "Could not park it."))} className={cn(BTN_SECONDARY_SM, "h-7 px-2 text-w-xs disabled:cursor-wait")}>
                   <ListChecks size={12} weight="bold" /> {parking ? <Shimmer>Parking</Shimmer> : "Park as a to-do"}
-                </button>
+                </button>}
                 {parkNote && <span className="text-w-xs text-w-text2">{parkNote}</span>}
               </div>
             )}
-            {canAct && answering && <ChangeThis label="Answer" onSend={(text) => onAnswer(q.id, text)} />}
+            {(canAnswer ?? canAct) && answering && <ChangeThis label="Answer" onSend={(text) => onAnswer(q.id, text)} />}
           </div>
         ) : (
           <>

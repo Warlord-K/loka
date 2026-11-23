@@ -1,13 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Microphone, Phone, SpeakerHigh, SpeakerSlash, X } from "@phosphor-icons/react";
+import { Microphone, Phone, SpeakerHigh, X } from "@phosphor-icons/react";
 import { escapeTaken, takeEscape } from "@/lib/escape";
-import { cn } from "@/lib/utils";
+import { cn, steadyPercent } from "@/lib/utils";
 import { Keycap, isMac } from "./keycap";
 import { anchorAt, shouldCut, splice, spokenText, type DictationAnchor, type Spliced } from "@/lib/dictation";
 import { MODEL_PROBLEM, capture, downsample, joinFrames, micProblem, record, resample, speech, type Capture, type Recording, type SpeechStatus } from "./speech";
-import { BTN_SECONDARY_SM, HUD_ICON, HUD_SEG } from "./styles";
+import { BTN_SECONDARY_SM } from "./styles";
 import { Shimmer } from "./work-ui";
 
 export function useSpeechStatus(): SpeechStatus {
@@ -352,7 +352,7 @@ export function SpeechPill({ status, talk, onCancel }: { status: SpeechStatus; t
   if (load !== null) {
     return (
       <div role="status" className={cn(box, "pointer-events-none")}>
-        <Shimmer>{`Setting up on-device voice (${status.loading.stt !== null ? "listening" : "speaking"} model ${load}%)`}</Shimmer>
+        <Shimmer>{`Setting up on-device voice (${status.loading.stt !== null ? "listening" : "speaking"} model ${steadyPercent(load)})`}</Shimmer>
       </div>
     );
   }
@@ -378,21 +378,6 @@ export function SpeechPill({ status, talk, onCancel }: { status: SpeechStatus; t
     );
   }
   return null;
-}
-
-export function SpeakerToggle({ on, onToggle, grouped = false }: { on: boolean; onToggle: () => void; grouped?: boolean }) {
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-pressed={on}
-      aria-label="Spoken replies"
-      title={on ? "Agents speak their replies to your voice messages" : "Spoken replies are off"}
-      className={grouped ? HUD_SEG : HUD_ICON}
-    >
-      {on ? <SpeakerHigh size={20} weight="bold" /> : <SpeakerSlash size={20} weight="bold" className="text-w-muted" />}
-    </button>
-  );
 }
 
 type FieldProps = {

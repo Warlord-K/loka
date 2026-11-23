@@ -1122,7 +1122,7 @@ async function retryRun(id: string): Promise<RetryRunResult> {
 export interface BellItem {
   id: number;
   seq: number;
-  kind: "ask" | "message" | "mention" | "reminder" | "quest" | "alert";
+  kind: "ask" | "message" | "mention" | "reminder" | "quest" | "alert" | "share";
   agent_id: string | null;
   created_at: string;
   cleared_at: string | null;

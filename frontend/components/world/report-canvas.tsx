@@ -73,12 +73,17 @@ import { commitMarkDelete, commitMarkDeleteOnExit, hideMarkDeletes, MARK_UNDO_MS
 import { takeEscape } from "@/lib/escape";
 import { workspaceHref } from "@/lib/feature-links";
 import { MeaningIcon } from "@/lib/meaning-icons";
+import { Keycap } from "./keycap";
 import { CanvasCursors } from "./canvas-cursors";
+import { HereNow } from "./here-now";
+import { ShareDialog } from "./workspace-share";
+import { SOLO } from "@/lib/edition";
+import { heardCanvas, releasedCanvas, savedCanvas, type CanvasSync } from "@/lib/canvas-sync";
 import { AgentFace } from "./channel-ui";
 import { readDraft, saveDraft } from "./drafts";
 import { CALL_ABOUT_EVENT, MAX_QUOTED, quoteItems } from "@/lib/canvas-quote";
-import { EMBED_DRAG, embedItem, readEmbedDrag, type EmbedDrop } from "@/lib/canvas-embeds";
-import { EmbedItem, EmbedPicker, EmbedStage, type EmbedHost } from "./canvas-embed";
+import { EMBED_DRAG, embedItem, offerPinTarget, readEmbedDrag, shownHeight, type EmbedDrop } from "@/lib/canvas-embeds";
+import { EmbedItem, EmbedPicker, EmbedStage, embedBarHeight, useCollapsedEmbeds, type EmbedHost } from "./canvas-embed";
 
 const CanvasModel = dynamic(() => import("./canvas-model"), { ssr: false });
 
@@ -291,8 +296,9 @@ function ItemBody({ item }: { item: CanvasItem }) {
 }
 
 function ItemView({ data, selected }: NodeProps<ItemNode>) {
-  const { canEdit, resize, single, quoteItem, linkItem, openMedia } = useCtx();
+  const { canEdit, resize, single, quoteItem, linkItem, openMedia, embedHost } = useCtx();
   const item = data.item;
+  const folded = item.kind === "embed" && embedHost.collapsed.has(item.id);
   const media = item.kind === "image" || item.kind === "video" || item.kind === "model";
   return (
     <div className={cn("relative h-full w-full", media && selected && "rounded-md ring-2 ring-w-ink ring-offset-2 ring-offset-w-paper")}>
@@ -305,7 +311,7 @@ function ItemView({ data, selected }: NodeProps<ItemNode>) {
         </div>
       </NodeToolbar>
       <NodeResizer
-        isVisible={canEdit && selected && item.kind !== "ink"}
+        isVisible={canEdit && selected && item.kind !== "ink" && !folded}
         minWidth={40}
         minHeight={32}
         lineClassName="!border-w-teal"
@@ -395,14 +401,14 @@ function insideFrames(items: CanvasItem[], frames: CanvasItem[], moving: Set<str
   return items.filter((i) => !moving.has(i.id) && !i.locked && frames.some((f) => i.x >= f.x && i.y >= f.y && i.x + i.w <= f.x + f.w && i.y + i.h <= f.y + f.h));
 }
 
-function buildNodes(doc: CanvasDoc, marks: CanvasMark[], selected: Set<string>, canEdit: boolean): CanvasNode[] {
+function buildNodes(doc: CanvasDoc, marks: CanvasMark[], selected: Set<string>, canEdit: boolean, collapsed: ReadonlySet<string>, bar: number): CanvasNode[] {
   const byId = new Map(doc.items.map((i) => [i.id, i]));
   const items: CanvasNode[] = doc.items.map((item) => ({
     id: item.id,
     type: "item",
     position: { x: item.x, y: item.y },
     width: item.w,
-    height: item.h,
+    height: shownHeight(item.h, item.kind === "embed" && collapsed.has(item.id), bar),
     data: { item },
     zIndex: item.kind === "frame" ? -1 : 0,
     selected: selected.has(item.id),
@@ -482,20 +488,31 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const closeShare = useCallback(() => setSharing(false), []);
   const [copied, copy] = useCopy();
   const dragging = useRef(false);
   const riders = useRef<{ anchor: { id: string; x: number; y: number }; starts: Map<string, { x: number; y: number }>; pins: Map<string, { x: number; y: number }> } | null>(null);
   const selected = useRef(new Set<string>());
 
+  const sync = useRef<CanvasSync<CanvasDoc>>({ known: report.updated_at, pending: 0, held: null });
+  const serverDoc = useRef<CanvasDoc>(report.canvas ?? { items: [], edges: [] });
+  const adopt = useCallback((step: { sync: CanvasSync<CanvasDoc>; apply: CanvasDoc | null }) => {
+    sync.current = step.sync;
+    if (!step.apply) return false;
+    serverDoc.current = step.apply;
+    setDoc(step.apply);
+    return true;
+  }, []);
   useEffect(() => {
-    if (dragging.current) return;
-    setDoc(report.canvas ?? { items: [], edges: [] });
-  }, [report.canvas]);
+    adopt(heardCanvas(sync.current, report.updated_at, report.canvas ?? { items: [], edges: [] }, dragging.current));
+  }, [report.canvas, report.updated_at, adopt]);
   useEffect(() => setMarks(detail.marks), [detail.marks]);
   useEffect(() => setDeletes((map) => pruneMarkDeletes(map, detail.marks, report.canvas ?? { items: [], edges: [] })), [detail.marks, report.canvas]);
+  const [collapsedEmbeds, toggleEmbed] = useCollapsedEmbeds(report.id);
   useEffect(() => {
-    if (!dragging.current) setNodes(buildNodes(doc, marks, selected.current, canEdit));
-  }, [doc, marks, canEdit]);
+    if (!dragging.current) setNodes(buildNodes(doc, marks, selected.current, canEdit, collapsedEmbeds, embedBarHeight()));
+  }, [doc, marks, canEdit, collapsedEmbeds]);
 
   const author = report.author_agent_id ? agents.find((a) => a.id === report.author_agent_id) : undefined;
   const practice = usePracticeThis(report.id);
@@ -508,15 +525,16 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
   const change = useCallback(
     async (ops: CanvasOp[]) => {
       setError(null);
+      sync.current = { ...sync.current, pending: sync.current.pending + 1 };
       try {
         const next = await reportsApi.changeCanvas(report.id, ops);
-        if (next.canvas) setDoc(next.canvas);
+        adopt(savedCanvas(sync.current, next.canvas ? { at: next.updated_at, canvas: next.canvas } : null, dragging.current));
       } catch (e) {
         setError(e instanceof Error && e.message ? e.message : "That change did not save. Try again.");
-        setDoc(report.canvas ?? { items: [], edges: [] });
+        if (!adopt(savedCanvas(sync.current, null, dragging.current)) && sync.current.pending === 0) setDoc({ ...serverDoc.current });
       }
     },
-    [report.id, report.canvas],
+    [report.id, adopt],
   );
 
   const resolve = useCallback(
@@ -675,7 +693,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
         const next = await reportsApi.changeCanvas(report.id, [
           { op: "add", items: [{ id, kind: "sticky", text, color: "rose", x: Math.round(composer.flow.x), y: Math.round(composer.flow.y), w: 220, h: 180 }] },
         ]);
-        if (next.canvas) setDoc(next.canvas);
+        if (next.canvas) adopt(heardCanvas(sync.current, next.updated_at, next.canvas, dragging.current));
         const mark = await reportsApi.addMark(report.id, { item_id: id, x: 0, y: 0, kind: "sticky", body: text });
         setMarks((list) => [...list, mark]);
       }
@@ -725,6 +743,13 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
     setTool("select");
     onChanged();
   };
+
+  const pinRef = useRef(addEmbeds);
+  pinRef.current = addEmbeds;
+  useEffect(() => {
+    if (!canEdit || !ownCanvas) return;
+    return offerPinTarget(report.id, (drop) => void pinRef.current([drop]));
+  }, [canEdit, ownCanvas, report.id]);
 
   const dropEmbed = (e: React.DragEvent) => {
     if (!canEdit || !e.dataTransfer.types.includes(EMBED_DRAG)) return;
@@ -845,7 +870,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
-      if (target.closest("input,textarea,[contenteditable=true]") || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (target.closest("input,textarea,[contenteditable=true],[data-board-dialog]") || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "Escape" && (composer || tool !== "select" || openMark)) {
         takeEscape(e);
         e.stopPropagation();
@@ -906,9 +931,22 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
     if (done && done.flow.length > 1) void change([{ op: "add", items: [{ kind: "ink", points: done.flow }] }]);
   };
 
+  const ownerName = detail.owner?.name ?? null;
+  const agentNamesKey = agents.map((a) => `${a.id}\t${a.name}`).join("\n");
+  const agentNames = useMemo(() => new Map(agentNamesKey ? agentNamesKey.split("\n").map((row) => row.split("\t") as [string, string]) : []), [agentNamesKey]);
   const embedHost = useMemo<EmbedHost>(
-    () => ({ reportId: report.id, ownerId: report.owner_user_id, meId, canEdit, remove: (item: CanvasItem) => void change([{ op: "remove", ids: [item.id] }]) }),
-    [report.id, report.owner_user_id, meId, canEdit, change],
+    () => ({
+      reportId: report.id,
+      ownerId: report.owner_user_id,
+      meId,
+      canEdit,
+      remove: (item: CanvasItem) => void change([{ op: "remove", ids: [item.id] }]),
+      ownerName,
+      agentName: (id: string) => agentNames.get(id) ?? null,
+      collapsed: collapsedEmbeds,
+      toggleCollapsed: toggleEmbed,
+    }),
+    [report.id, report.owner_user_id, meId, canEdit, change, ownerName, agentNames, collapsedEmbeds, toggleEmbed],
   );
 
   const ctx: Ctx = {
@@ -990,6 +1028,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
               ride.starts.forEach((start, id) => items.push({ id, x: Math.round(start.x + dx), y: Math.round(start.y + dy) }));
             }
             if (items.length) void change([{ op: "update", items }]);
+            else adopt(releasedCanvas(sync.current, false));
           }}
           onNodesDelete={(gone) => {
             const ids = gone.filter((n) => n.type === "item").map((n) => n.id);
@@ -1027,7 +1066,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
         >
           <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} className="[&_circle]:fill-w-line2" />
           <CanvasCursors reportId={report.id} items={doc.items} agents={agents} meId={meId} />
-          {minimap && (
+          {minimap && doc.items.length > 0 && (
             <MiniMap
               pannable
               zoomable
@@ -1103,10 +1142,10 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                 className={cn("flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 text-w-xs text-w-muted hover:bg-w-sand hover:text-w-text", FOCUS)}
               >
                 <FolderSimple size={14} weight={foldering !== null ? "fill" : "regular"} className="shrink-0" />
-                <span className="hidden max-w-32 truncate @xl/board:inline">{report.folder || "Top level"}</span>
+                <span className="hidden max-w-32 truncate @4xl/board:inline">{report.folder || "Top level"}</span>
               </button>
             )}
-            <span className="hidden shrink-0 text-w-xs text-w-muted @xl/board:inline">
+            <span className="hidden shrink-0 text-w-xs text-w-muted @3xl/board:inline">
               {doc.items.length} {doc.items.length === 1 ? "item" : "items"} · {openMarks} open {openMarks === 1 ? "mark" : "marks"}
             </span>
             <AnimatePresence>
@@ -1150,6 +1189,19 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
               )}
             </AnimatePresence>
           </div>
+          <div className="flex shrink-0 items-center gap-2">
+          {!SOLO && <HereNow reportId={report.id} meId={meId} agents={agents} />}
+          {!SOLO && (
+            <button
+              type="button"
+              onClick={() => setSharing(true)}
+              title={detail.can_manage ? "Share with people in your organization" : "See who this is shared with"}
+              className={cn("pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-lg border-2 border-w-ink bg-w-teal px-3 text-w-sm font-semibold text-w-strong shadow-[0_3px_0_rgb(var(--w-ink))] transition-colors hover:bg-w-teal2", EASE, FOCUS)}
+            >
+              <UsersThree size={16} weight="bold" />
+              <span className="hidden @lg/board:inline">Share</span>
+            </button>
+          )}
           <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-lg border-2 border-w-ink bg-w-paper/95 p-0.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
             <ClusterButton icon={ChatCircleDots} label="Marks" active={marksOpen} onClick={() => setMarksOpen((v) => !v)} />
             <ClusterButton
@@ -1168,7 +1220,12 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
             <ClusterButton icon={ClockCounterClockwise} label="History" onClick={onHistory} />
             <ClusterButton icon={copied ? Check : LinkIcon} label={copied ? "Link copied" : "Copy a link"} onClick={() => copy(workspaceHref(window.location.origin, report.id))} />
           </div>
+          </div>
         </div>
+
+        <AnimatePresence>
+          {sharing && <ShareDialog detail={detail} meId={meId} onClose={closeShare} onChanged={onChanged} onLeft={closeShare} />}
+        </AnimatePresence>
 
         <AnimatePresence>
           {marksOpen && (
@@ -1238,7 +1295,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
         <AnimatePresence>
           {tool === "embed" && (
             <motion.div {...POPOVER_MOTION} className="absolute bottom-16 left-1/2 z-30 w-[24rem] max-w-[calc(100%-1.5rem)] -translate-x-1/2">
-              <EmbedPicker meId={meId} onPick={(drop) => void addEmbeds([drop])} onClose={() => setTool("select")} />
+              <EmbedPicker meId={meId} agents={agents} ownsBoard={ownCanvas} onPick={(drop) => void addEmbeds([drop])} onClose={() => setTool("select")} />
             </motion.div>
           )}
         </AnimatePresence>
@@ -1304,9 +1361,21 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
         )}
         {doc.items.length === 0 && canEdit && tool === "select" && (
           <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center p-6">
-            <p className="max-w-sm text-balance text-center text-w-sm text-w-muted">
-              An empty workspace. Add a picture (I), a sticky note (S), a quest, report, to-do or message as a card (L), a live terminal or running quest (E), or ask an agent to fill it.
-            </p>
+            <div className="flex max-w-md flex-col items-center text-center motion-safe:animate-w-rise">
+              <span className="grid h-14 w-14 -rotate-3 place-items-center rounded-xl border-2 border-w-ink bg-w-card text-w-text2 shadow-[0_3px_0_rgb(var(--w-ink))]">
+                <Layout size={26} weight="duotone" />
+              </span>
+              <p className="mt-5 text-w-base font-semibold text-w-strong">An empty board</p>
+              <p className="mt-1.5 text-balance text-w-sm leading-relaxed text-w-muted">Drop in notes, pictures and live work, or ask an agent to fill it.</p>
+              <ul className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-2 text-w-xs text-w-muted">
+                {([["S", "Sticky note"], ["I", "Picture"], ["L", "Card"], ["E", "Live terminal or quest"]] as const).map(([key, label]) => (
+                  <li key={key} className="flex items-center gap-1.5 whitespace-nowrap">
+                    <Keycap size="sm">{key}</Keycap>
+                    {label}
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
         )}
         {note && (
@@ -1317,7 +1386,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
         {undoing && (
           <div role="status" className="absolute bottom-16 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 whitespace-nowrap rounded-lg bg-w-invert py-0.5 pl-3 pr-1 text-w-sm text-w-oninvert animate-[fade-in-up_180ms_ease-out_both] motion-reduce:animate-none">
             <span>{undoing.item ? "Sticky note deleted" : "Mark deleted"}</span>
-            <button type="button" onClick={undoDelete} className={cn("h-11 rounded-md px-2 font-semibold text-w-honey hover:underline sm:h-8", FOCUS)}>
+            <button type="button" onClick={undoDelete} className={cn("h-11 rounded-md px-2 font-semibold text-w-honey underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-honey/30 hover:decoration-w-honey sm:h-8", FOCUS)}>
               Undo
             </button>
           </div>

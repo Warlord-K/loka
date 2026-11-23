@@ -12,7 +12,7 @@ fn item_schema(with_file: bool) -> Value {
     let n = |d: &str| json!({ "type": "number", "description": d });
     let mut props = json!({
         "id": s("Your own short id (letters, digits, - or _) so arrows and later updates can name it; made up when left out"),
-        "kind": { "type": "string", "enum": canvas::KINDS, "description": "image, video, model (GLB 3D), note (markdown card), sticky, ref (a live card for a quest, report, workspace, chat message, to-do or agent), run (bash step with a Run button), frame (a captioned group box), ink, ui (a live json-render card, the same spec as show_ui), embed (a live terminal or running quest your person watches on the board)" },
+        "kind": { "type": "string", "enum": canvas::KINDS, "description": "image, video, model (GLB 3D), note (markdown card), sticky, ref (a live card for a quest, report, workspace, chat message, to-do or agent), run (bash step with a Run button), frame (a captioned group box), ink, ui (a live json-render card, the same spec as show_ui), embed (a live terminal, running quest or agent browser your person watches on the board)" },
         "x": n("Left edge in workspace units; new items go in a row under everything when left out"),
         "y": n("Top edge"),
         "w": n("Width, 24 to 4000"),
@@ -22,7 +22,7 @@ fn item_schema(with_file: bool) -> Value {
         "upload_id": s("Upload id for image, video or model (show_media and chat uploads give them)"),
         "target": s("For ref: quest:<id>, report:<id>, msg:<id>, msg:ch<id>, todo:<id> or agent:<slug>"),
         "spec": { "type": "object", "description": "For ui: a json-render spec ({root, elements}) exactly as show_ui takes it; buttons and forms on it reply to you" },
-        "embed": { "type": "object", "description": "For embed: {kind: terminal, target: <device id>} for a live shell on one of your person's devices (devices tool), or {kind: quest, target: <quest id>} for a running quest's live card. Browser embeds are refused for now", "properties": {
+        "embed": { "type": "object", "description": "For embed: {kind: terminal, target: <device id>} for a live shell on one of your person's devices (devices tool), {kind: quest, target: <quest id>} for a running quest's live card, or {kind: browser, target: me} for your own browser live (me/<quest id> for the browser of a quest you work on; another agent of your person by its id instead of me). Only your person can watch a browser tile; others on the board see a card naming the agent and quest", "properties": {
             "kind": { "type": "string", "enum": canvas::EMBED_KINDS.iter().map(|k| k.kind).collect::<Vec<_>>() },
             "target": { "type": "string" }
         }, "required": ["kind", "target"] },
@@ -181,7 +181,7 @@ fn with_refs(args: &Value) -> Result<Vec<canvas::ItemInput>> {
 }
 
 async fn ref_notes(store: &WorldStore, owner: Uuid, org: Uuid, canvas: &Canvas, ids: &[String]) -> Result<String> {
-    let targets: Vec<String> = canvas.items.iter().filter(|i| ids.contains(&i.id)).filter_map(|i| i.target.clone().or_else(|| i.embed.as_ref().filter(|e| e.kind == "quest").map(|e| format!("quest:{}", e.target)))).collect();
+    let targets: Vec<String> = canvas.items.iter().filter(|i| ids.contains(&i.id)).filter_map(|i| i.target.clone().or_else(|| i.embed.as_ref().and_then(canvas::Embed::quest).map(|q| format!("quest:{q}")))).collect();
     if targets.is_empty() {
         return Ok(String::new());
     }
@@ -280,7 +280,24 @@ async fn workspace_task(store: &WorldStore, caller: &WorldAgent, lease: Option<U
     Ok(canonical)
 }
 
+fn own_browser(args: &Value, me: Uuid) -> Value {
+    let mut args = args.clone();
+    let Some(items) = args.get_mut("items").and_then(Value::as_array_mut) else { return args };
+    for item in items.iter_mut() {
+        let Some(embed) = item.get_mut("embed").filter(|e| e.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case("browser"))) else { continue };
+        let Some(target) = embed.get("target").and_then(Value::as_str).map(str::trim) else { continue };
+        let mine = match target.split_once('/') {
+            Some((who, quest)) if who.eq_ignore_ascii_case("me") => format!("{me}/{quest}"),
+            None if target.eq_ignore_ascii_case("me") => me.to_string(),
+            _ => continue,
+        };
+        embed["target"] = Value::String(mine);
+    }
+    args
+}
+
 pub async fn call(store: &WorldStore, caller: &WorldAgent, quest: Option<Uuid>, name: &str, args: &Value) -> Result<String> {
+    let args = &own_browser(args, caller.id);
     let owner = caller.owner_user_id.ok_or_else(|| anyhow!("you have no person to keep workspaces for"))?;
     let org = caller.org_id.ok_or_else(|| anyhow!("you are not in an organization"))?;
     let arg = |k: &str| args.get(k).and_then(Value::as_str);
@@ -488,7 +505,17 @@ mod tests {
         assert!(schema["properties"]["kind"]["enum"].as_array().unwrap().contains(&json!("embed")));
         let mut canvas = Canvas::default();
         let refused = canvas.apply_ops(vec![Op::Add { items: items_arg(&json!({ "items": [{ "kind": "embed", "embed": { "kind": "browser", "target": "https://example.com" } }] }), "items").unwrap(), edges: vec![] }], "agent");
-        assert!(refused.unwrap_err().to_string().contains("cannot be watched inside Loka yet"));
+        assert!(refused.unwrap_err().to_string().contains("one of your person's agents"));
+        let me = Uuid::new_v4();
+        let mine = own_browser(&json!({ "items": [
+            { "kind": "embed", "embed": { "kind": "Browser", "target": " me/abcdef12 " } },
+            { "kind": "embed", "embed": { "kind": "browser", "target": "ME" } },
+            { "kind": "embed", "embed": { "kind": "quest", "target": "me" } }
+        ] }), me);
+        let targets: Vec<&str> = mine["items"].as_array().unwrap().iter().map(|i| i["embed"]["target"].as_str().unwrap()).collect();
+        assert_eq!(targets, vec![format!("{me}/abcdef12").as_str(), me.to_string().as_str(), "me"]);
+        let placed = Canvas::from_raw(&json!({ "items": [mine["items"][0].clone()] }), "agent").unwrap();
+        assert_eq!(placed.items[0].embed.as_ref().map(|e| e.target.clone()), Some(format!("{me}/abcdef12")));
     }
 
     #[tokio::test]

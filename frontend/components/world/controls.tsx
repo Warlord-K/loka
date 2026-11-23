@@ -11,9 +11,9 @@ import Glide from "./glide";
 
 const TRIGGER =
   "group inline-flex h-10 min-w-0 items-center justify-between gap-2 rounded-lg border-2 border-w-ink bg-w-field px-3 text-left text-w-sm text-w-text outline-none transition-[background-color,box-shadow] duration-150 hover:bg-w-paper focus-visible:ring-2 focus-visible:ring-w-teal data-[state=open]:bg-w-paper data-[state=open]:ring-2 data-[state=open]:ring-w-teal/60 data-[placeholder]:text-w-faint disabled:pointer-events-none disabled:opacity-50";
-const CARET = "shrink-0 text-w-muted transition-transform duration-200 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] group-data-[state=open]:rotate-180 motion-reduce:transition-none";
+const CARET = "shrink-0 text-w-muted transition-transform duration-200 ease-w-out group-data-[state=open]:rotate-180 motion-reduce:transition-none";
 export const MENU =
-  "z-[60] overflow-hidden rounded-xl border-2 border-w-ink bg-w-paper p-1.5 text-w-text shadow-[0_4px_0_rgb(var(--w-ink)),0_16px_36px_-14px_rgb(0_0_0/0.45)] data-[state=open]:animate-w-menu-in data-[state=closed]:animate-w-menu-out motion-reduce:!animate-none";
+  "z-[60] overflow-hidden rounded-xl border-2 border-w-ink bg-w-paper p-1.5 text-w-text shadow-[0_4px_0_rgb(var(--w-ink)),0_16px_36px_-14px_rgb(0_0_0/0.45)] [transform-origin:var(--radix-select-content-transform-origin,var(--radix-popover-content-transform-origin,top))] data-[state=open]:animate-w-menu-in data-[state=closed]:animate-w-menu-out motion-reduce:!animate-none";
 const CONTENT = `${MENU} max-h-[min(22rem,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] origin-[var(--radix-select-content-transform-origin)]`;
 export const MENU_ITEM =
   "relative flex cursor-pointer select-none items-center gap-2.5 rounded-lg py-2 pl-8 pr-3 text-w-sm text-w-text2 outline-none transition-colors duration-100 data-[disabled]:pointer-events-none data-[highlighted]:bg-w-sand data-[selected=true]:bg-w-sand data-[highlighted]:text-w-strong data-[selected=true]:text-w-strong data-[state=checked]:font-semibold data-[state=checked]:text-w-strong data-[disabled]:opacity-40";
@@ -24,6 +24,7 @@ export interface Option {
   value: string;
   label: string;
   hint?: string;
+  icon?: ReactNode;
 }
 
 export function WSelect({
@@ -70,7 +71,16 @@ export function WSelect({
                 <SelectPrimitive.ItemIndicator className="absolute left-2.5 inline-flex">
                   <Check size={14} weight="bold" className="text-w-link" />
                 </SelectPrimitive.ItemIndicator>
-                <SelectPrimitive.ItemText>{o.label}</SelectPrimitive.ItemText>
+                <SelectPrimitive.ItemText>
+                  {o.icon ? (
+                    <span className="inline-flex items-center gap-2">
+                      <span aria-hidden className="grid shrink-0 place-items-center">{o.icon}</span>
+                      {o.label}
+                    </span>
+                  ) : (
+                    o.label
+                  )}
+                </SelectPrimitive.ItemText>
                 {o.hint && <span className="ml-auto pl-3 text-w-xs text-w-muted">{o.hint}</span>}
               </SelectPrimitive.Item>
             ))}

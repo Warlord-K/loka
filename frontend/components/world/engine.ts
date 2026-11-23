@@ -437,6 +437,14 @@ export class LokaEngine {
     this.opts.onStart();
   }
 
+  rest(): void {
+    if (!this.started) return;
+    this.started = false;
+    this.keys.clear();
+    this.path = [];
+    this.pending = null;
+  }
+
   playerPosition(): Point {
     if (this.room && this.roomPlace) {
       const place = this.placeById.get(this.roomPlace);
@@ -753,7 +761,12 @@ export class LokaEngine {
     window.addEventListener("blur", onBlur);
     this.canvas.addEventListener("pointerdown", onPointerDown);
     this.canvas.addEventListener("pointermove", onPointerMove);
-    const ro = new ResizeObserver(() => this.resize());
+    const ro = new ResizeObserver(() => {
+      const w = this.w;
+      const h = this.h;
+      this.resize();
+      if ((w !== this.w || h !== this.h) && this.last > 0) this.render();
+    });
     ro.observe(this.canvas);
     const onTextScale = () => this.resize();
     window.addEventListener(TEXT_SCALE_EVENT, onTextScale);
@@ -1515,8 +1528,8 @@ export class LokaEngine {
     const mw = g.w * T;
     const mh = g.h * T;
     const dpr = this.w / Math.max(1, this.canvas.getBoundingClientRect().width);
-    const padTop = this.room ? 0 : (80 * this.hudScale * dpr) / this.P;
-    const padBottom = this.room ? 0 : (72 * this.hudScale * dpr) / this.P;
+    const padTop = this.room ? 0 : (12 * dpr) / this.P;
+    const padBottom = this.room ? 0 : (44 * this.hudScale * dpr) / this.P;
     const padSide = this.room ? 0 : (12 * dpr) / this.P;
     this.cam.x = mw + padSide * 2 <= halfW * 2 ? mw / 2 : Math.max(halfW - padSide, Math.min(mw - halfW + padSide, this.cam.x));
     this.cam.y = mh + padTop + padBottom <= halfH * 2 ? mh / 2 : Math.max(halfH - padTop, Math.min(mh - halfH + padBottom, this.cam.y));

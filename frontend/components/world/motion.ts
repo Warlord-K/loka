@@ -1,14 +1,21 @@
 import type { Transition } from "framer-motion";
 
 export const EASE_SMOOTH = [0.22, 1, 0.36, 1] as const;
+export const EASE_SNAP = [0.23, 1, 0.32, 1] as const;
 
-const OPEN: Transition = { duration: 0.25, ease: EASE_SMOOTH };
-const CLOSE: Transition = { duration: 0.15, ease: EASE_SMOOTH };
+const OPEN: Transition = { type: "spring", bounce: 0, visualDuration: 0.26 };
+const CLOSE: Transition = { duration: 0.12, ease: EASE_SNAP };
 
 export const MODAL_MOTION = {
-  initial: { opacity: 0, scale: 0.96 },
-  animate: { opacity: 1, scale: 1, transition: OPEN },
-  exit: { opacity: 0, scale: 0.96, transition: CLOSE },
+  initial: { opacity: 0, transform: "translateY(10px) scale(0.97)" },
+  animate: { opacity: 1, transform: "translateY(0px) scale(1)", transition: { ...OPEN, opacity: { duration: 0.14, ease: "linear" } } },
+  exit: { opacity: 0, transform: "translateY(0px) scale(0.985)", transition: CLOSE },
+};
+
+export const VIEW_MOTION = {
+  initial: { opacity: 0, transform: "translateY(6px)" },
+  animate: { opacity: 1, transform: "translateY(0px)", transition: { ...OPEN, opacity: { duration: 0.16, ease: "linear" } } },
+  exit: { opacity: 0, transform: "translateY(0px)", transition: CLOSE },
 };
 
 export function scrimMotion(blur = 2) {
@@ -23,10 +30,28 @@ export function scrimMotion(blur = 2) {
 
 export const SCRIM_MOTION = scrimMotion(2);
 
+export const SPRING_SNAPPY: Transition = { type: "spring", stiffness: 420, damping: 34, mass: 0.9 };
+
 export const NOTICE_MOTION = {
-  initial: { opacity: 0, y: -10, scale: 0.97 },
-  animate: { opacity: 1, y: 0, scale: 1, transition: OPEN },
-  exit: { opacity: 0, y: -8, scale: 0.98, transition: { duration: 0.2, ease: EASE_SMOOTH } },
+  initial: { opacity: 0, y: -16, scale: 0.94 },
+  animate: { opacity: 1, y: 0, scale: 1, transition: { ...SPRING_SNAPPY, opacity: { duration: 0.18 } } },
+  exit: { opacity: 0, y: -8, scale: 0.97, transition: { duration: 0.14, ease: EASE_SNAP } },
+  transition: { layout: SPRING_SNAPPY },
+};
+
+const DRAWER: Transition = { type: "spring", bounce: 0, visualDuration: 0.36 };
+const DRAWER_OUT: Transition = { duration: 0.18 };
+
+export const SIDE_PANE_MOTION = {
+  initial: { opacity: 1 },
+  animate: { opacity: 1 },
+  exit: { opacity: 1, transition: DRAWER_OUT },
+};
+
+export const SIDE_CONTENT_MOTION = {
+  initial: { opacity: 0, transform: "translateX(48px)" },
+  animate: { opacity: 1, transform: "translateX(0px)", transition: { ...DRAWER, opacity: { duration: 0.18 } } },
+  exit: { opacity: 0, transform: "translateX(48px)", transition: { duration: 0.18, ease: EASE_SNAP } },
 };
 
 export const SWAP_MOTION = {
@@ -35,8 +60,18 @@ export const SWAP_MOTION = {
   exit: { opacity: 0, y: -4, transition: { duration: 0.12, ease: EASE_SMOOTH } },
 };
 
+const POP_IN: Transition = { type: "spring", bounce: 0, visualDuration: 0.16, opacity: { duration: 0.1, ease: "linear" } };
+
 export const POPOVER_MOTION = {
-  initial: { opacity: 0, scale: 0.97 },
-  animate: { opacity: 1, scale: 1, transition: OPEN },
-  exit: { opacity: 0, scale: 0.99, transition: CLOSE },
+  initial: { opacity: 0, transform: "translateY(-4px) scale(0.96)" },
+  animate: { opacity: 1, transform: "translateY(0px) scale(1)", transition: POP_IN },
+  exit: { opacity: 0, transform: "translateY(0px) scale(0.98)", transition: { duration: 0.1, ease: EASE_SNAP } },
 };
+
+export const POPOVER_LAYOUT_MOTION = {
+  initial: { opacity: 0, scale: 0.96, y: -4 },
+  animate: { opacity: 1, scale: 1, y: 0, transition: POP_IN },
+  exit: { opacity: 0, scale: 0.98, transition: { duration: 0.1, ease: EASE_SNAP } },
+};
+
+export const CARD_LAYOUT: Transition = { layout: { type: "spring", bounce: 0, visualDuration: 0.3 } };

@@ -7,7 +7,7 @@ import { Trash, ShareNetwork } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type SharedKeysResponse, type WorldAgent } from "@/lib/world";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, INPUT } from "./styles";
-import { EmptyState, InfoNote } from "./settings-shell";
+import { EmptyState, InfoNote, ListEmpty } from "./settings-shell";
 
 const EMPTY_AGENTS: WorldAgent[] = [];
 
@@ -208,7 +208,7 @@ export function SharedKeysPanel({ embedded = false }: { embedded?: boolean } = {
               </button>
             </div>
             <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1.5">
-              {sorted.length === 0 && <span className="text-w-xs text-w-muted">No agents yet.</span>}
+              {sorted.length === 0 && <ListEmpty as="div" className="px-0 py-1 text-w-xs">No agents yet.</ListEmpty>}
               {sorted.map((agent) => (
                 <label key={agent.id} className="flex items-center gap-1.5 text-w-xs">
                   <input

@@ -109,7 +109,8 @@ pub async fn list(
 
 async fn readable_practice(state: &AppState, user: Uuid, role: Role, report: Report) -> Result<(Report, Practice), StatusCode> {
     let org = org_of(state, user).await?;
-    if !reports::can_read(&report, user, role, org) {
+    let member = state.world.report_member_role(report.id, user).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !reports::can_read(&report, user, role, org, member) {
         return Err(StatusCode::FORBIDDEN);
     }
     let practice = Practice::of(&report).ok_or(StatusCode::NOT_FOUND)?;

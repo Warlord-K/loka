@@ -1,29 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef } from "react";
-import { MusicNotes, MusicNotesSimple, Pause, Play, Shuffle, SkipForward, X } from "@phosphor-icons/react";
+import { MusicNotes, Pause, Play, Shuffle, SkipForward, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import type { WorldEvent } from "@/lib/world";
 import { useWorldEvent } from "./loka-client";
 import { attachMusicHost, DEFAULT_TRACKS, musicCommand, playTrack, setMusicOn, setMusicShuffle, setMusicVolume, skipMusic, toggleMusicPause, useMusic, type Track } from "./music";
-import { CHUNKY, HUD_ICON, HUD_SEG, PANEL } from "./styles";
-
-export function MusicButton({ open, onToggle, grouped = false }: { open: boolean; onToggle: () => void; grouped?: boolean }) {
-  const music = useMusic();
-  const live = music.prefs.on && music.playing;
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-pressed={open}
-      aria-label="Music"
-      title={music.current && music.prefs.on ? `Music: ${music.current.title} (${music.current.by})` : "Music is off"}
-      className={cn(grouped ? HUD_SEG : HUD_ICON, open && "bg-w-field")}
-    >
-      {live ? <MusicNotes size={20} weight="fill" className="text-w-teal" /> : <MusicNotesSimple size={20} weight="bold" className={music.prefs.on ? undefined : "text-w-muted"} />}
-    </button>
-  );
-}
+import { CHUNKY, PANEL } from "./styles";
 
 function isTrack(v: unknown): v is Track {
   const t = v as Track;

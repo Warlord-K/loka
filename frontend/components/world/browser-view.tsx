@@ -1,15 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowsIn, ArrowsOut, Cursor, Eye, X } from "@phosphor-icons/react";
+import { ArrowsIn, ArrowsOut, Check, Cursor, Eye, PushPin, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { worldApi, type WorldAgent } from "@/lib/world";
-import { endedLine, idleLine, keyFrame, mouseButton, modifiers, pagePoint, pageToReopen, siteLabel, startView, viewKey, viewReducer, viewTitle, WATCH_BROWSER_EVENT, watchBrowser, withView, type BrowserHelpAsk, type WatchRequest } from "@/lib/browser-view";
+import { worldApi, WorldApiError, type WorldAgent } from "@/lib/world";
+import { endedLine, idleLine, keyFrame, mouseButton, modifiers, pagePoint, pageToReopen, siteLabel, startView, viewKey, viewLive, viewReducer, viewTitle, WATCH_BROWSER_EVENT, watchBrowser, withView, type BrowserHelpAsk, type ViewState, type WatchRequest } from "@/lib/browser-view";
+import { BROWSER_ENDED, BROWSER_REST_MS, EMBED_DRAG, browserTarget, embedDragData, pinTargetId, pinToWorkspace, tileProblem, watchPinTargets } from "@/lib/canvas-embeds";
 import { MeaningIcon } from "@/lib/meaning-icons";
 import { AgentFace } from "./channel-ui";
 import { Shimmer } from "./shimmer";
-import { POPOVER_MOTION } from "./motion";
+import { POPOVER_LAYOUT_MOTION } from "./motion";
 import { BTN_GHOST, BTN_PRIMARY_SM, BTN_SECONDARY_SM, ICON_BTN, PILL_INFO, PILL_NEUTRAL } from "./styles";
 
 const MOVE_EVERY_MS = 16;
@@ -18,40 +19,54 @@ const DOUBLE_CLICK_MS = 400;
 export const HELP_DONE = "Done";
 export const HELP_CANT = "I can't right now";
 
+type Incoming = { type?: unknown; [key: string]: unknown };
 type Reset = { type: "reset" };
 
-function reducer(state: ReturnType<typeof startView>, message: { type?: unknown; [key: string]: unknown } | Reset) {
+function reducer(state: ViewState, message: Incoming | Reset) {
   return message.type === "reset" ? startView() : viewReducer(state, message);
 }
 
-function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onClose }: { agent: WorldAgent; questId: string | null; questTitle: string | null; help: BrowserHelpAsk | null; expanded: boolean; onExpand: () => void; onClose: (interacted: boolean, answered: boolean) => void }) {
-  const title = viewTitle(agent.name, { questId, questTitle });
+export type OpenProblem = { message: string; code: string | null };
+
+export type BrowserStream = {
+  view: ViewState;
+  problem: OpenProblem | null;
+  send: (frame: Record<string, unknown>) => void;
+  ready: () => boolean;
+  retry: () => void;
+  interacted: MutableRefObject<boolean>;
+};
+
+export function useBrowserStream(agentId: string, questId: string | null, hidden = false): BrowserStream {
   const [view, dispatch] = useReducer(reducer, undefined, startView);
   const [attempt, setAttempt] = useState(0);
-  const [control, setControl] = useState(Boolean(help));
-  const [answered, setAnswered] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<OpenProblem | null>(null);
+  const [resting, setResting] = useState(false);
   const socket = useRef<WebSocket | null>(null);
-  const stage = useRef<HTMLDivElement | null>(null);
-  const keyboard = useRef<HTMLTextAreaElement | null>(null);
   const interacted = useRef(false);
-  const [reopened, setReopened] = useState(false);
-  const lastMove = useRef(0);
-  const lastPress = useRef({ at: 0, x: 0, y: 0, clicks: 0 });
-  const frameSize = useRef({ width: 0, height: 0 });
-  frameSize.current = { width: view.frame?.width ?? 0, height: view.frame?.height ?? 0 };
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
+  const held = useRef<Incoming | null>(null);
 
   useEffect(() => {
-    if (help) setControl(true);
-  }, [help]);
+    if (hidden) {
+      const timer = window.setTimeout(() => setResting(true), BROWSER_REST_MS);
+      return () => window.clearTimeout(timer);
+    }
+    setResting(false);
+    const newest = held.current;
+    held.current = null;
+    if (newest) dispatch(newest);
+  }, [hidden]);
 
   useEffect(() => {
+    if (resting) return;
     let gone = false;
     dispatch({ type: "reset" });
+    held.current = null;
     setProblem(null);
     void worldApi
-      .openBrowserView(agent.id, questId)
+      .openBrowserView(agentId, questId)
       .then((opened) => {
         if (gone) return;
         const ws = new WebSocket(opened.socket);
@@ -62,7 +77,12 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
         ws.onmessage = (event) => {
           if (gone) return;
           try {
-            dispatch(JSON.parse(String(event.data)));
+            const message = JSON.parse(String(event.data)) as Incoming;
+            if (hiddenRef.current && message.type === "frame") {
+              held.current = message;
+              return;
+            }
+            dispatch(message);
           } catch {
             void 0;
           }
@@ -72,7 +92,8 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
         };
       })
       .catch((error: unknown) => {
-        if (!gone) setProblem(error instanceof Error ? error.message : "Could not open this browser view.");
+        if (gone) return;
+        setProblem({ message: error instanceof Error ? error.message : "Could not open this browser view.", code: error instanceof WorldApiError ? (error.code ?? null) : null });
       });
     return () => {
       gone = true;
@@ -87,7 +108,7 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
         ws.close();
       }
     };
-  }, [agent.id, questId, attempt]);
+  }, [agentId, questId, attempt, resting]);
 
   const send = useCallback((frame: Record<string, unknown>) => {
     const ws = socket.current;
@@ -96,21 +117,42 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
     if (frame.type !== "open") interacted.current = true;
   }, []);
 
+  const ready = useCallback(() => socket.current?.readyState === WebSocket.OPEN, []);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+
+  return useMemo(() => ({ view, problem, send, ready, retry, interacted }), [view, problem, send, ready, retry]);
+}
+
+export function BrowserStage({
+  name,
+  view,
+  send,
+  driving,
+  status,
+  corner,
+  className,
+}: {
+  name: string;
+  view: ViewState;
+  send: (frame: Record<string, unknown>) => void;
+  driving: boolean;
+  status: ReactNode;
+  corner?: ReactNode;
+  className?: string;
+}) {
+  const stage = useRef<HTMLDivElement | null>(null);
+  const keyboard = useRef<HTMLTextAreaElement | null>(null);
+  const lastMove = useRef(0);
+  const lastPress = useRef({ at: 0, x: 0, y: 0, clicks: 0 });
+  const frameSize = useRef({ width: 0, height: 0 });
+  frameSize.current = { width: view.frame?.width ?? 0, height: view.frame?.height ?? 0 };
+  const live = viewLive(view);
+
   const point = useCallback((e: { clientX: number; clientY: number }) => {
     const box = stage.current?.getBoundingClientRect();
     if (!box) return null;
     return pagePoint({ x: e.clientX, y: e.clientY }, box, frameSize.current);
   }, []);
-
-  const reopen = answered ? null : pageToReopen(view, help, reopened);
-  useEffect(() => {
-    if (!reopen || socket.current?.readyState !== WebSocket.OPEN) return;
-    setReopened(true);
-    send({ type: "open", url: reopen });
-  }, [reopen, send]);
-
-  const live = view.phase === "live" || (view.phase === "idle" && view.frame !== null);
-  const driving = control && live && !answered;
 
   useEffect(() => {
     const el = stage.current;
@@ -181,6 +223,138 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
     if (driving && text) send({ type: "paste", text });
   };
 
+  return (
+    <div
+      ref={stage}
+      role="application"
+      tabIndex={driving ? -1 : undefined}
+      aria-label={driving ? `${name}'s browser, you are in control` : `${name}'s browser, watching only`}
+      onPointerDown={(e) => press(e, "mousePressed")}
+      onPointerUp={(e) => press(e, "mouseReleased")}
+      onPointerMove={move}
+      onMouseDown={(e) => driving && e.preventDefault()}
+      onKeyDown={(e) => key(e, "down")}
+      onKeyUp={(e) => key(e, "up")}
+      onContextMenu={(e) => driving && e.preventDefault()}
+      className={cn("relative w-full select-none bg-w-sand outline-none", driving ? "cursor-default ring-2 ring-inset ring-w-teal" : "cursor-not-allowed", className)}
+    >
+      <textarea
+        ref={keyboard}
+        aria-label={`Type into ${name}'s browser`}
+        tabIndex={driving ? 0 : -1}
+        disabled={!driving}
+        autoCapitalize="off"
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        onPaste={paste}
+        onInput={typed}
+        onCompositionEnd={typed}
+        className="pointer-events-none absolute left-0 top-0 h-px w-px resize-none overflow-hidden border-0 p-0 opacity-0"
+      />
+      {view.frame && (
+        <img
+          src={view.frame.src}
+          alt={`What ${name} sees in the browser`}
+          draggable={false}
+          className={cn("pointer-events-none h-full w-full object-contain", view.phase !== "live" && "opacity-40")}
+        />
+      )}
+      {status && (
+        <div className="absolute inset-0 grid place-items-center p-6 text-center">
+          <div className="flex max-w-[22rem] flex-col items-center gap-3">{status}</div>
+        </div>
+      )}
+      {live && (
+        <span className={cn("pointer-events-none absolute bottom-2 left-2", driving ? PILL_INFO : PILL_NEUTRAL)}>
+          {driving ? <Cursor size={11} weight="bold" /> : <Eye size={11} weight="bold" />}
+          {driving ? "You are in control" : "Watching"}
+        </span>
+      )}
+      {corner && <div className="absolute bottom-2 right-2 flex items-center gap-1.5">{corner}</div>}
+      {view.note && <p className="absolute inset-x-2 top-2 rounded-md bg-w-rose px-2 py-1 text-w-xs text-w-danger">{view.note}</p>}
+    </div>
+  );
+}
+
+function StatusLine({ waiting, children }: { waiting: boolean; children: ReactNode }) {
+  return waiting ? <Shimmer className="text-w-sm">{children}</Shimmer> : <p className="text-w-sm text-w-text2">{children}</p>;
+}
+
+const connecting = (view: ViewState) => view.phase === "starting" || view.phase === "connecting" || view.phase === "waiting";
+
+const phaseLine = (view: ViewState) => (view.phase === "waiting" ? "Waiting for the first picture" : "Connecting to the Mac");
+
+function ControlButton({ control, disabled, onToggle, className }: { control: boolean; disabled: boolean; onToggle: () => void; className?: string }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={control}
+      disabled={disabled}
+      onClick={onToggle}
+      className={cn(BTN_SECONDARY_SM, control && "bg-w-invert text-w-oninvert hover:bg-w-invert", className)}
+      title={control ? "Back to watching only" : "Click and type in this browser"}
+    >
+      <Cursor size={14} weight="bold" />
+      {control ? "In control" : "Take control"}
+    </button>
+  );
+}
+
+function usePinTarget(): string | null {
+  return useSyncExternalStore(watchPinTargets, pinTargetId, () => null);
+}
+
+function PinButton({ agentId, questId, questTitle }: { agentId: string; questId: string | null; questTitle: string | null }) {
+  const target = usePinTarget();
+  const [pinned, setPinned] = useState<string | null>(null);
+  useEffect(() => {
+    if (!pinned) return;
+    const timer = window.setTimeout(() => setPinned(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [pinned]);
+  if (!target) return null;
+  const done = pinned === target;
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (pinToWorkspace({ embed: { kind: "browser", target: browserTarget(agentId, questId) }, ...(questTitle ? { caption: questTitle } : {}) })) setPinned(target);
+      }}
+      aria-label={done ? "Pinned to the workspace" : "Pin to workspace"}
+      title="Pin this browser to the open workspace"
+      className={ICON_BTN}
+    >
+      {done ? <Check size={14} weight="bold" /> : <PushPin size={14} weight="bold" />}
+    </button>
+  );
+}
+
+function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onClose }: { agent: WorldAgent; questId: string | null; questTitle: string | null; help: BrowserHelpAsk | null; expanded: boolean; onExpand: () => void; onClose: (interacted: boolean, answered: boolean) => void }) {
+  const title = viewTitle(agent.name, { questId, questTitle });
+  const stream = useBrowserStream(agent.id, questId);
+  const { view, send, ready, interacted } = stream;
+  const [control, setControl] = useState(Boolean(help));
+  const [answered, setAnswered] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [reopened, setReopened] = useState(false);
+  const problem = failed ?? stream.problem?.message ?? null;
+
+  useEffect(() => {
+    if (help) setControl(true);
+  }, [help]);
+
+  const reopen = answered ? null : pageToReopen(view, help, reopened);
+  useEffect(() => {
+    if (!reopen || !ready()) return;
+    setReopened(true);
+    send({ type: "open", url: reopen });
+  }, [reopen, send, ready]);
+
+  const live = viewLive(view);
+  const driving = control && live && !answered;
+
   const answer = async (text: string) => {
     if (!help || sending) return;
     setSending(true);
@@ -189,30 +363,50 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
       setAnswered(text);
       setControl(false);
     } catch (error) {
-      setProblem(error instanceof Error ? error.message : "That did not go through. Try again.");
+      setFailed(error instanceof Error ? error.message : "That did not go through. Try again.");
     } finally {
       setSending(false);
     }
   };
 
   const site = help ? siteLabel(help.site) : "";
-  const status =
+  const line =
     problem ??
-    (view.phase === "starting" || view.phase === "connecting"
-      ? "Connecting to the Mac"
-      : view.phase === "waiting"
-        ? "Waiting for the first picture"
-        : view.phase === "idle"
-          ? reopened && help
-            ? `Opening ${siteLabel(help.site)}`
-            : idleLine(agent.name, view.idle)
-          : view.phase === "ended"
-            ? endedLine(view.ended)
-            : null);
+    (connecting(view)
+      ? phaseLine(view)
+      : view.phase === "idle"
+        ? reopened && help
+          ? `Opening ${siteLabel(help.site)}`
+          : idleLine(agent.name, view.idle)
+        : view.phase === "ended"
+          ? endedLine(view.ended)
+          : null);
+  const status = line && (
+    <>
+      <StatusLine waiting={!problem && (connecting(view) || (view.phase === "idle" && reopened && !!help))}>{line}</StatusLine>
+      {view.phase === "idle" && help?.url && (
+        <button type="button" onClick={() => send({ type: "open", url: help.url })} className={BTN_SECONDARY_SM}>
+          {`Open ${site}`}
+        </button>
+      )}
+      {(view.phase === "ended" || problem) && (
+        <button
+          type="button"
+          onClick={() => {
+            setFailed(null);
+            stream.retry();
+          }}
+          className={BTN_SECONDARY_SM}
+        >
+          Watch again
+        </button>
+      )}
+    </>
+  );
 
   return (
     <motion.section
-      {...POPOVER_MOTION}
+      {...POPOVER_LAYOUT_MOTION}
       layout
       layoutDependency={expanded}
       aria-label={title}
@@ -222,7 +416,15 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
         expanded ? "w-[min(64rem,calc(100vw-2rem))]" : "w-[26rem]",
       )}
     >
-      <header className="flex items-center gap-2 border-b-2 border-w-line px-2.5 py-2">
+      <header
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.effectAllowed = "copy";
+          e.dataTransfer.setData(EMBED_DRAG, embedDragData({ kind: "browser", target: browserTarget(agent.id, questId) }, questTitle ?? undefined));
+        }}
+        title="Drag onto a workspace to pin this browser there"
+        className="flex items-center gap-2 border-b-2 border-w-line px-2.5 py-2"
+      >
         <AgentFace agent={agent} size={28} />
         <div className="min-w-0 flex-1">
           <p className="truncate text-w-sm font-semibold text-w-strong" title={title}>
@@ -232,17 +434,8 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
             {view.url ?? (view.phase === "live" ? "Live" : "Not browsing")}
           </p>
         </div>
-        <button
-          type="button"
-          aria-pressed={control}
-          disabled={!live || Boolean(answered)}
-          onClick={() => setControl((on) => !on)}
-          className={cn(BTN_SECONDARY_SM, control && "bg-w-invert text-w-oninvert hover:bg-w-invert")}
-          title={control ? "Back to watching only" : "Click and type in this browser"}
-        >
-          <Cursor size={14} weight="bold" />
-          {control ? "In control" : "Take control"}
-        </button>
+        <ControlButton control={control} disabled={!live || Boolean(answered)} onToggle={() => setControl((on) => !on)} />
+        <PinButton agentId={agent.id} questId={questId} questTitle={questTitle} />
         <button type="button" onClick={onExpand} aria-label={expanded ? "Make smaller" : "Make larger"} className={ICON_BTN}>
           {expanded ? <ArrowsIn size={14} weight="bold" /> : <ArrowsOut size={14} weight="bold" />}
         </button>
@@ -267,75 +460,63 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
           )}
         </div>
       )}
-      <div
-        ref={stage}
-        role="application"
-        tabIndex={driving ? -1 : undefined}
-        aria-label={driving ? `${agent.name}'s browser, you are in control` : `${agent.name}'s browser, watching only`}
-        onPointerDown={(e) => press(e, "mousePressed")}
-        onPointerUp={(e) => press(e, "mouseReleased")}
-        onPointerMove={move}
-        onMouseDown={(e) => driving && e.preventDefault()}
-        onKeyDown={(e) => key(e, "down")}
-        onKeyUp={(e) => key(e, "up")}
-        onContextMenu={(e) => driving && e.preventDefault()}
-        className={cn(
-          "relative aspect-video w-full select-none bg-w-sand outline-none",
-          driving ? "cursor-default ring-2 ring-inset ring-w-teal" : "cursor-not-allowed",
-        )}
-      >
-        <textarea
-          ref={keyboard}
-          aria-label={`Type into ${agent.name}'s browser`}
-          tabIndex={driving ? 0 : -1}
-          disabled={!driving}
-          autoCapitalize="off"
-          autoComplete="off"
-          autoCorrect="off"
-          spellCheck={false}
-          onPaste={paste}
-          onInput={typed}
-          onCompositionEnd={typed}
-          className="pointer-events-none absolute left-0 top-0 h-px w-px resize-none overflow-hidden border-0 p-0 opacity-0"
-        />
-        {view.frame && (
-          <img
-            src={view.frame.src}
-            alt={`What ${agent.name} sees in the browser`}
-            draggable={false}
-            className={cn("pointer-events-none h-full w-full object-contain", view.phase !== "live" && "opacity-40")}
-          />
-        )}
-        {status && (
-          <div className="absolute inset-0 grid place-items-center p-6 text-center">
-            <div className="flex max-w-[22rem] flex-col items-center gap-3">
-              {view.phase === "starting" || view.phase === "connecting" || view.phase === "waiting" || (view.phase === "idle" && reopened && help) ? (
-                <Shimmer className="text-w-sm">{status}</Shimmer>
-              ) : (
-                <p className="text-w-sm text-w-text2">{status}</p>
-              )}
-              {view.phase === "idle" && help?.url && (
-                <button type="button" onClick={() => send({ type: "open", url: help.url })} className={BTN_SECONDARY_SM}>
-                  {`Open ${site}`}
-                </button>
-              )}
-              {(view.phase === "ended" || problem) && (
-                <button type="button" onClick={() => setAttempt((n) => n + 1)} className={BTN_SECONDARY_SM}>
-                  Watch again
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-        {live && (
-          <span className={cn("pointer-events-none absolute bottom-2 left-2", driving ? PILL_INFO : PILL_NEUTRAL)}>
-            {driving ? <Cursor size={11} weight="bold" /> : <Eye size={11} weight="bold" />}
-            {driving ? "You are in control" : "Watching"}
-          </span>
-        )}
-        {view.note && <p className="absolute inset-x-2 top-2 rounded-md bg-w-rose px-2 py-1 text-w-xs text-w-danger">{view.note}</p>}
-      </div>
+      <BrowserStage name={agent.name} view={view} send={send} driving={driving} status={status} className="aspect-video" />
     </motion.section>
+  );
+}
+
+export function BrowserTile({ agentId, questId, name, hidden }: { agentId: string; questId: string | null; name: string; hidden: boolean }) {
+  const stream = useBrowserStream(agentId, questId, hidden);
+  const { view, send, retry } = stream;
+  const [control, setControl] = useState(false);
+  const live = viewLive(view);
+  const driving = control && live && !hidden;
+
+  useEffect(() => {
+    if (!live || hidden) setControl(false);
+  }, [live, hidden]);
+
+  const trouble = stream.problem ? tileProblem(stream.problem.code, stream.problem.message) : null;
+  const status = trouble ? (
+    <>
+      <p className="text-w-sm font-semibold text-w-strong">{trouble.title}</p>
+      <p className="text-w-sm text-w-text2">{trouble.line}</p>
+      {trouble.retry && (
+        <button type="button" onClick={retry} className={cn(BTN_SECONDARY_SM, "nodrag")}>
+          Try again
+        </button>
+      )}
+    </>
+  ) : view.phase === "ended" ? (
+    <>
+      <p className="text-w-sm font-semibold text-w-strong">{BROWSER_ENDED}</p>
+      <button type="button" onClick={retry} className={cn(BTN_SECONDARY_SM, "nodrag")}>
+        Watch again
+      </button>
+    </>
+  ) : connecting(view) ? (
+    <StatusLine waiting>{phaseLine(view)}</StatusLine>
+  ) : view.phase === "idle" && !view.frame ? (
+    <StatusLine waiting={false}>{idleLine(name, view.idle)}</StatusLine>
+  ) : null;
+
+  return (
+    <div className={cn("flex h-full w-full flex-col bg-w-card", driving && "nowheel nodrag")}>
+      <BrowserStage
+        name={name}
+        view={view}
+        send={send}
+        driving={driving}
+        status={status}
+        className="min-h-0 flex-1"
+        corner={live && <ControlButton control={control} disabled={false} onToggle={() => setControl((on) => !on)} className="nodrag" />}
+      />
+      {view.url && (
+        <p className="truncate border-t-2 border-w-line px-2 py-1 text-w-2xs text-w-muted" title={view.url}>
+          {view.url}
+        </p>
+      )}
+    </div>
   );
 }
 

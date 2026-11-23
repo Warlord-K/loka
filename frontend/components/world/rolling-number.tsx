@@ -28,7 +28,7 @@ export function RollingNumber({ value, className }: { value: string; className?:
             <span key={`d${key}`} className="relative inline-block h-[1.15em] overflow-hidden leading-[1.15em]">
               <span className="invisible">0</span>
               <span
-                className="absolute inset-x-0 top-0 flex flex-col transition-transform duration-700 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+                className="absolute inset-x-0 top-0 flex flex-col transition-transform duration-700 ease-w-out motion-reduce:transition-none"
                 style={{ transform: `translateY(-${Number(c) * 1.15}em)` }}
               >
                 {DIGITS.map((d) => (

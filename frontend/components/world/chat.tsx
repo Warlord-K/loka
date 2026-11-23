@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowLeft, CaretRight, ChatsCircle, Hash, PencilSimple, Plus, Star, UserCircle, UsersThree, X } from "@phosphor-icons/react";
+import { ArrowLeft, CaretRight, ChatsCircle, Hash, PencilSimple, Plus, SidebarSimple, Star, UserCircle, UsersThree, X } from "@phosphor-icons/react";
 import { latestOnly } from "@/lib/latest";
 import { conversationIsForeground, conversationIsForegroundNow, guardedDetailLoader, type ConversationForeground, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
@@ -18,7 +18,7 @@ import {
   type WorldAgent,
   type WorldEvent,
 } from "@/lib/world";
-import { BTN_SECONDARY, CHUNKY, FOCUS, INPUT, NAV_GLIDE, NAV_HEADING, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, PANEL, SIDEBAR, UNREAD } from "./styles";
+import { BTN_SECONDARY, CHUNKY, FOCUS, INPUT, NAV_GLIDE, NAV_HEADING, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, SIDEBAR, UNREAD, WINDOW } from "./styles";
 import Glide from "./glide";
 import { Keycap } from "./keycap";
 import { WSelect } from "./controls";
@@ -31,12 +31,12 @@ import { QuotedBlock, QuotePreview, quoteProps, useQuote } from "./quote";
 import { AttachButton, AttachmentGrid, DayDivider, MessageEditor, NewMessagesPill, PendingStrip, RichText, useAgentHandles, useAttachments, useFollowBottom, usePersonHandles, useRefetchOnResume } from "./chat-kit";
 import { AgentAvatar, AgentFace, PersonAvatar, portraitOf, startsGroup, useArtVersion } from "./channel-ui";
 import { mentionHandle, useMentionPicker, type MentionCandidate } from "./mention-picker";
-import { EmptyState, GHOST_ICON_BTN, WindowHeader } from "./settings-shell";
+import { EmptyState, GHOST_ICON_BTN, WindowHeader, ListEmpty } from "./settings-shell";
 import { escapeTaken } from "@/lib/escape";
 import { TypingLine } from "./typing";
 import { ChannelSeen } from "./seen";
 import { RepliesButton, ThreadPanel, type ThreadItem } from "./thread-panel";
-import { MessageAuthor, MessageRow } from "./message-row";
+import { MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { RunCommandContext, runCommandFor, type RunCommand } from "./run-command";
 
@@ -147,7 +147,36 @@ export function ChatPanel({
     onBeginNavigation?.();
     setListOpen(true);
   }, [onBeginNavigation]);
-  const listPane = usePaneWidth("chat.list", 18, 12, 30);
+  const listPane = usePaneWidth("chat.list", 16, 12, 30);
+  const [listHidden, setListHidden] = useState(() => {
+    if (typeof window === "undefined") return false;
+    let saved: string | null = null;
+    try {
+      saved = window.localStorage.getItem("world.chat.list");
+    } catch {}
+    return saved ? saved === "hidden" : !window.matchMedia("(min-width: 1024px)").matches;
+  });
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem("world.chat.list")) return;
+    } catch {}
+    const roomy = window.matchMedia("(min-width: 1024px)");
+    const follow = () => {
+      try {
+        if (window.localStorage.getItem("world.chat.list")) return;
+      } catch {}
+      setListHidden(!roomy.matches);
+    };
+    roomy.addEventListener("change", follow);
+    return () => roomy.removeEventListener("change", follow);
+  }, []);
+  const toggleList = () =>
+    setListHidden((v) => {
+      try {
+        window.localStorage.setItem("world.chat.list", v ? "shown" : "hidden");
+      } catch {}
+      return !v;
+    });
   const threadPane = usePaneWidth("chat.thread", 26, 18, 44);
   const setCurrent = useCallback((id: string | null) => {
     selectionVersion.current++;
@@ -410,6 +439,7 @@ export function ChatPanel({
     [commitDelete],
   );
   const visibleMessages = useMemo(() => (trash ? messages.filter((m) => m.id !== trash.id) : messages), [messages, trash]);
+  const freshMessage = useFreshMessages(agentId ? null : current, visibleMessages.map((m) => String(m.id)));
 
   const saveEdit = async (messageId: number, text: string) => {
     if (!current) return;
@@ -684,9 +714,27 @@ export function ChatPanel({
       role={compact ? "region" : "dialog"}
       aria-modal={compact ? undefined : true}
       aria-label={compact ? "Channels" : "Chat"}
-      className={cn(compact ? "flex h-full w-full flex-col overflow-hidden" : PANEL, !compact && "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}
+      className={cn(compact ? "flex h-full w-full flex-col overflow-hidden" : WINDOW, !compact && "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}
     >
-      {!compact && <WindowHeader title="Chat" subtitle="Channels, teams, agents and direct messages. @mention an agent to pull it in" onClose={onClose} />}
+      {!compact && (
+        <WindowHeader
+          title="Chat"
+          subtitle="Channels, teams, agents and direct messages. @mention an agent to pull it in"
+          leading={
+            <button
+              type="button"
+              onClick={toggleList}
+              aria-pressed={!listHidden}
+              aria-label={listHidden ? "Show the chat list" : "Hide the chat list"}
+              title={listHidden ? "Show the chat list" : "Hide the chat list"}
+              className={cn(GHOST_ICON_BTN, "hidden sm:grid")}
+            >
+              <SidebarSimple size={18} weight={listHidden ? "regular" : "duotone"} />
+            </button>
+          }
+          onClose={onClose}
+        />
+      )}
       <div className="relative flex min-h-0 flex-1">
         <aside
           ref={asideRef}
@@ -700,9 +748,9 @@ export function ChatPanel({
           }}
           style={listPane.style}
           className={cn(
-            "min-h-0 shrink-0 flex-col overflow-y-auto border-r-2 border-dashed border-w-line2 px-2.5 pb-4 pt-3 text-w-sm",
+            "min-h-0 shrink-0 flex-col overflow-y-auto overflow-x-hidden border-r-2 border-dashed border-w-line2 px-2.5 pb-4 pt-3 text-w-sm transition-[width,opacity,padding,visibility] duration-300 ease-w-drawer motion-reduce:transition-none sm:[&>*:not(.absolute)]:min-w-[13.75rem]",
             !compact && "sm:flex",
-            !compact && (listPane.custom ? "sm:w-[var(--pane-w)]" : "sm:w-64 lg:w-72"),
+            !compact && (listHidden ? "sm:invisible sm:!w-0 sm:border-r-0 sm:px-0 sm:opacity-0" : listPane.custom ? "sm:w-[var(--pane-w)]" : "sm:w-60 xl:w-64"),
             NAV_GLIDE,
             SIDEBAR,
             listOpen ? "flex w-full" : "hidden",
@@ -789,8 +837,9 @@ export function ChatPanel({
             </ChatSection>
           )}
         </aside>
+        {!compact && !listHidden && <PaneResizer pane={listPane} edge="right" label="Resize the chat list" className="hidden sm:block" />}
 
-        <section className={cn("min-w-0 flex-1 flex-col", listOpen ? cn("hidden", !compact && "sm:flex") : "flex")}>
+        <section className={cn("@container/thread min-w-0 flex-1 flex-col", listOpen ? cn("hidden", !compact && "sm:flex") : "flex")}>
           {selectedAgent && renderAgent ? (
             <div key={selectedAgent.id} className="flex min-h-0 flex-1 animate-[fade-in_160ms_ease-out] flex-col">
               {renderAgent(selectedAgent, { back: backToChats, open: selectAgent, foreground: conversationForeground })}
@@ -817,7 +866,7 @@ export function ChatPanel({
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  <div className="hidden -space-x-1.5 sm:flex">
+                  <div className="hidden -space-x-1.5 @xl/thread:flex">
                     {detail.members.slice(0, 6).map((m) => (
                       <button
                         key={`${m.member_kind}:${m.member_id}`}
@@ -826,7 +875,7 @@ export function ChatPanel({
                         title={`Mention ${m.name}`}
                         className={cn("group/face relative rounded-md hover:z-10 focus-visible:z-10", FOCUS, "focus-visible:ring-offset-0")}
                       >
-                        <span className="block rounded-md ring-2 ring-w-paper transition-transform duration-200 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] group-hover/face:-translate-y-1 group-focus-visible/face:-translate-y-1 motion-reduce:transform-none">
+                        <span className="block rounded-md ring-2 ring-w-paper transition-transform duration-200 ease-w-out group-hover/face:-translate-y-1 group-focus-visible/face:-translate-y-1 motion-reduce:transform-none">
                           {m.member_kind === "agent" ? (
                             <AgentAvatar portrait={portraits[m.member_id]} emoji={m.emoji} size={28} soft />
                           ) : (
@@ -889,6 +938,7 @@ export function ChatPanel({
                         createdAt={m.created_at}
                         highlighted={highlighted === channelRef(m.id)}
                         editing={editing === m.id}
+                        fresh={freshMessage(String(m.id)) && "in"}
                         className="sm:px-5"
                         avatar={
                           m.author_kind === "agent" ? (
@@ -944,7 +994,7 @@ export function ChatPanel({
                     <div role="status" className={cn("mb-2 flex items-center gap-3 rounded-lg border-2 px-3 py-1.5 text-w-sm", trashError ? "border-w-danger/40 bg-w-rose text-w-danger" : "border-w-line2 bg-w-sand text-w-text2")}>
                       <span className="min-w-0 flex-1">{trashError ?? "Message deleted."}</span>
                       {trash ? (
-                        <button type="button" onClick={() => setTrash(null)} className="font-semibold text-w-link hover:underline">
+                        <button type="button" onClick={() => setTrash(null)} className="font-semibold text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">
                           Undo
                         </button>
                       ) : (
@@ -981,7 +1031,7 @@ export function ChatPanel({
                         }}
                         placeholder={detail.kind === "dm" ? `Message ${dmTitle(detail)}` : `Message #${detail.name}`}
                         ariaLabel="Message"
-                        className="[&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:!shadow-none [&_textarea]:!ring-0"
+                        className="[&_textarea::placeholder]:overflow-hidden [&_textarea::placeholder]:text-ellipsis [&_textarea::placeholder]:whitespace-nowrap [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:!shadow-none [&_textarea]:!ring-0"
                       />
                       <button
                         type="submit"
@@ -992,7 +1042,7 @@ export function ChatPanel({
                       </button>
                     </form>
                   </div>
-                  <p className="mt-1.5 hidden items-center gap-1.5 px-1 text-w-2xs text-w-faint sm:flex">
+                  <p className={cn("mt-1.5 hidden items-center gap-1.5 whitespace-nowrap px-1 text-w-2xs text-w-faint", !compact && "sm:flex")}>
                     <Keycap size="sm">Enter</Keycap> send <Keycap size="sm">Shift</Keycap><Keycap size="sm">Enter</Keycap> new line <Keycap size="sm">@</Keycap> mention <PushToTalkKeys /> talk
                   </p>
                 </div>
@@ -1006,7 +1056,7 @@ export function ChatPanel({
                 title="Pick a chat"
                 description="Talk to an agent, a channel or a teammate."
                 action={
-                  <button type="button" onClick={backToChats} className={cn(BTN_SECONDARY, !compact && "sm:hidden")}>
+                  <button type="button" onClick={() => (listHidden && !compact && window.matchMedia("(min-width: 640px)").matches ? toggleList() : backToChats())} className={cn(BTN_SECONDARY, !compact && !listHidden && "sm:hidden")}>
                     Show chats
                   </button>
                 }

@@ -381,11 +381,12 @@ impl WorldStore {
                         substr(r.body, greatest(1, strpos(lower(r.body), lower($3)) - 300), 1200) AS excerpt,
                         r.kind, {items} AS items, r.practice
                  FROM world_reports r
-                 WHERE r.org_id = $5 AND (r.owner_user_id = $1 OR r.visibility = 'public')
+                 WHERE r.org_id = $5 AND {reader}
                    AND ({report_title} ILIKE $2 OR {report_body} ILIKE $2 OR r.tags @> ARRAY[lower($3)])
                  ORDER BY (r.title ILIKE $2) DESC, r.updated_at DESC
                  LIMIT $4",
-                items = crate::canvas::item_hits_sql("$2")
+                items = crate::canvas::item_hits_sql("$2"),
+                reader = crate::reports::reader_sql("r", "$1"),
             ))
             .bind(user)
             .bind(&pattern)

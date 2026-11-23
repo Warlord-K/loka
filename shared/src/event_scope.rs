@@ -51,6 +51,23 @@ pub fn addressed_to(event: &WorldEvent, viewer: Uuid) -> bool {
         .is_some_and(|people| people.iter().any(|p| p.as_str().and_then(|id| id.parse::<Uuid>().ok()) == Some(viewer)))
 }
 
+pub const BOARD_PREFIXES: &[&str] = &["report.", "canvas.", "presence."];
+
+pub fn board_member(event: &WorldEvent, viewer: Uuid) -> bool {
+    if !BOARD_PREFIXES.iter().any(|prefix| event.event_type.starts_with(prefix)) {
+        return false;
+    }
+    if addressed_to(event, viewer) {
+        return true;
+    }
+    event.event_type != "report.shared"
+        && event
+            .payload
+            .get("members")
+            .and_then(Value::as_array)
+            .is_some_and(|people| people.iter().any(|p| p.as_str().and_then(|id| id.parse::<Uuid>().ok()) == Some(viewer)))
+}
+
 pub fn audience_scoped_card_invalidation(event: &WorldEvent) -> bool {
     matches!(event.event_type.as_str(), "task.changed" | "task.deleted")
         && (event.quest_scope.is_some() || event.agent_id.is_none())
@@ -126,6 +143,9 @@ pub fn private_from(event: &WorldEvent, viewer: Uuid, role: crate::access::Role,
     if let Some(outside) = crate::guests::outside_thread(event, viewer, owned) {
         return outside;
     }
+    if board_member(event, viewer) {
+        return false;
+    }
     if audience_scoped_card_invalidation(event) {
         return if event.quest_scope.is_some() {
             !quest_scope_allows(event, viewer)
@@ -173,6 +193,34 @@ mod tests {
             org_id: None,
             quest_scope: None,
         }
+    }
+
+    #[test]
+    fn board_members_get_their_private_board_events() {
+        let (owner, member, stranger, agent) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let owned = HashSet::new();
+        let board = |kind: &str, extra: Value| {
+            let mut payload = json!({ "owner_user_id": owner, "visibility": "private", "members": [member] });
+            payload.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            event(kind, Some(agent), None, payload)
+        };
+        for kind in ["report.updated", "canvas.mark", "canvas.mark_resolved", "presence.canvas"] {
+            let e = board(kind, json!({}));
+            assert!(board_member(&e, member), "{kind}");
+            assert!(!board_member(&e, stranger), "{kind}");
+            assert!(!private_from(&e, member, crate::access::Role::Write, &owned), "{kind} reaches a member");
+            assert!(!crate::loka::hidden_from(&e, member), "{kind} is not hidden from a member");
+            assert!(crate::loka::hidden_from(&e, stranger) || private_from(&e, stranger, crate::access::Role::Write, &owned), "{kind} stays away from strangers");
+        }
+        assert!(!board_member(&board("task.finished", json!({})), member), "only board events");
+        let added = Uuid::new_v4();
+        let shared = board("report.shared", json!({ "members": [member, added], "audience": [added], "user_id": added }));
+        assert!(board_member(&shared, added) && !crate::loka::hidden_from(&shared, added));
+        assert!(!board_member(&shared, member) && crate::loka::hidden_from(&shared, member), "existing members never get the share toast");
+        let unshared = board("report.unshared", json!({ "members": [], "audience": [member] }));
+        assert!(!crate::loka::hidden_from(&unshared, member), "the removed person hears about it");
+        let after = board("report.updated", json!({ "members": [] }));
+        assert!(crate::loka::hidden_from(&after, member), "and nothing after");
     }
 
     #[test]

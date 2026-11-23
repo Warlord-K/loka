@@ -5,7 +5,7 @@ import { ArrowSquareOut, CaretRight, Check, ClockCounterClockwise, Hourglass, Li
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { cn } from "@/lib/utils";
 import { causeLabel, formatUsage, WAITING_FOR_DISK, worldApi, WorldApiError, type AgentMessage, type QuestPart, type QuestRoomPage, type QuestRoomTask, type QuestTiming, type RunEvent, type SessionBrief, type SessionRun, type WorldAgent, type WorldEvent } from "@/lib/world";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, ICON_BTN, ITEM_CARD, PANEL, ICON_BTN_MD } from "./styles";
+import { APP_HIDE, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, ICON_BTN, ICON_BTN_MD, ITEM_CARD, WINDOW } from "./styles";
 import { AskChoices, AttachButton, AttachmentGrid, CornerCopy, DayDivider, MessageStamp, NewMessagesPill, PendingStrip, PrChip, QuestCard, RichText, useAgentHandles, useAttachments, useFollowBottom } from "./chat-kit";
 import { ReportCard, ROLE_LABEL, RunTurn, runIsLive, StatusLine, useEscape, useWorldRefresh, type Progress } from "./panels";
 import { formatTiming, paceLabel, StatusIcon, statusLabel } from "./quest-ui";
@@ -50,6 +50,18 @@ type Entry =
   | { kind: "thread"; at: string; key: string; thread: Thread<AgentMessage> }
   | { kind: "event"; at: string; key: string; event: WorldEvent; deliveredSummary: boolean }
   | { kind: "run"; at: string; key: string; run: RoomRun };
+
+export type QuestRailTab = "room" | "decisions" | "people";
+
+export interface QuestRail {
+  tab: QuestRailTab;
+  onTab: (tab: QuestRailTab) => void;
+  readOnly: boolean;
+  canAnswer: boolean;
+  onOpenFull: () => void;
+}
+
+const KEEP_OPEN = () => {};
 
 export const QUIET_EVENTS = /^(room\.part_added$|run\.(?!failed$|timed_out$|retrying$)|session\.|agent\.)/;
 
@@ -548,6 +560,7 @@ export function QuestRoom({
   onOpenSession,
   sideToggle,
   focus,
+  rail,
 }: {
   taskId: string;
   initial?: QuestRoomPage;
@@ -559,8 +572,9 @@ export function QuestRoom({
   onOpenSession: (sessionId: string, agentId: string) => void;
   sideToggle?: React.ReactNode;
   focus?: string | null;
+  rail?: QuestRail;
 }) {
-  useEscape(onClose);
+  useEscape(rail ? KEEP_OPEN : onClose);
   const currentInitial = initial?.task.id === taskId ? initial : undefined;
   const [task, setTask] = useState<QuestRoomTask | null>(currentInitial?.task ?? null);
   const [sessions, setSessions] = useState<SessionBrief[]>(currentInitial?.room.sessions ?? []);
@@ -1017,6 +1031,20 @@ export function QuestRoom({
     return () => window.clearTimeout(timer);
   }, [flash]);
   const [roomNote, setRoomNote] = useState<string | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      setWide(el.clientWidth >= 56 * rem);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   const removeMember = async (entry: { kind: string; id: string; name: string }) => {
     if (entry.kind !== "agent" && entry.kind !== "person") return;
     try {
@@ -1028,7 +1056,7 @@ export function QuestRoom({
     }
   };
 
-  const targets = useMemo(() => {
+  const allTargets = useMemo(() => {
     const list: ComposerTarget[] = [];
     if (roomReady) list.push({ value: "room", label: "Room", hint: "everyone here can follow along" });
     if (executor && executor.status !== "archived")
@@ -1043,6 +1071,10 @@ export function QuestRoom({
     }
     return list;
   }, [roomReady, executor, reviewer, main, byId, crew]);
+  const targets = useMemo(
+    () => (rail && !owner ? allTargets.filter((target) => target.value === "room" || target.value.startsWith("ask:")) : allTargets),
+    [rail, owner, allTargets],
+  );
   const [note, setNote] = useState<string | null>(null);
 
   const [resuming, setResuming] = useState(false);
@@ -1128,18 +1160,302 @@ export function QuestRoom({
   const browserFeature = useFeature("browser");
   const [linkCopied, copyLink] = useCopy();
 
-  return (
-    <div role="dialog" aria-modal="true" aria-label="Quest room" className={cn(PANEL, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
-      <div className="border-b-2 border-dashed border-w-line2 px-4 py-3 sm:px-5">
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <p className="flex items-center gap-1.5 text-w-xs font-semibold text-w-muted">
-              {task && <StatusIcon status={task.status} size={12} />}
-              Quest room{task ? ` · ${statusLabel(task.status)}` : ""}
-              {task?.repo ? ` · ${task.repo}` : ""}
-            </p>
-            <h2 className="mt-1 text-w-xl font-semibold leading-tight text-w-strong">{gone ? "Quest unavailable" : task?.title ?? <Shimmer>Opening the room</Shimmer>}</h2>
+  const feedList = (
+    <div className="space-y-2">
+      {failed && <p className="text-w-sm text-w-danger">{failed}</p>}
+      {task && entries.length === 0 && !clarification && <EmptyState icon={Hourglass} title="Nothing has happened on this quest yet" description="Messages, work and reviews show up here as they happen." />}
+      {entries.map((entry, i) => {
+        const previous = entries[i - 1]?.at;
+        const divider = <DayDivider at={entry.at} previous={previous} />;
+        if (entry.kind === "message")
+          return (
+            <div key={entry.key}>
+              {divider}
+              <MessageRow message={entry.message} taskId={taskId} meId={meId} byId={byId} members={members} handles={handles} onOpenAgent={onOpenAgent} onOpenSession={(id) => onOpenSession(id, entry.message.agent_id)} />
+            </div>
+          );
+        if (entry.kind === "thread")
+          return (
+            <div key={entry.key}>
+              {divider}
+              <QuestionThread
+                highlighted={flash === entry.thread.question.id}
+                byId={byId}
+                members={members}
+                thread={entry.thread}
+                asker={askerOf(entry.thread)}
+                askerAgent={askerAgentOf(entry.thread)}
+                lead={leadName}
+                canAct={owner}
+                canAnswer={rail ? owner || rail.canAnswer : undefined}
+                handles={handles}
+                onOpenAgent={onOpenAgent}
+                onChange={changeDecision}
+                onAnswer={answerQuestion}
+                onPark={park}
+                parking={parking.has(entry.thread.question.id)}
+                questTitle={task?.title ?? "this quest"}
+              />
+            </div>
+          );
+        if (entry.kind === "event") {
+          const e = entry.event;
+          const who = (e.agent_id && byId.get(e.agent_id)?.name) || "Someone";
+          const cards = eventCards(e, entry.deliveredSummary);
+          return (
+            <div key={entry.key}>
+              {divider}
+              <div className="flex items-center gap-2 text-w-xs text-w-text2">
+                <span className="h-px w-3 shrink-0 border-t-2 border-dashed border-w-line2" />
+                <span className="min-w-0 flex-1">
+                  {eventLine(e, who)}
+                  {githubLink(e) && (
+                    <a href={githubLink(e) ?? undefined} target="_blank" rel="noopener noreferrer" className="ml-1.5 text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">
+                      Open on GitHub
+                    </a>
+                  )}
+                </span>
+                <MessageStamp createdAt={e.created_at} />
+              </div>
+              {cards.map((card, j) => (
+                <div key={j} className="max-w-[min(92%,40rem)]">
+                  <ReportCard card={card} handles={handles} onOpenAgent={onOpenAgent} />
+                </div>
+              ))}
+            </div>
+          );
+        }
+        const session = sessions.find((s) => s.id === entry.run.session_id);
+        if (!session) return null;
+        return (
+          <div key={entry.key}>
+            {divider}
+            <RunCard
+              run={entry.run}
+              session={session}
+              agent={byId.get(entry.run.agent_id)}
+              handles={handles}
+              onOpenAgent={onOpenAgent}
+              progress={entry.run.id === liveRun?.id ? progress : null}
+              tick={runIsLive(entry.run) ? tick : -1}
+              onWithdraw={entry.run.status === "queued" && entry.run.kind !== "turn" ? () => void withdraw(entry.run) : undefined}
+              withdrawing={withdrawing === entry.run.id}
+            />
           </div>
+        );
+      })}
+      {clarification && (
+        <div className="max-w-[min(92%,40rem)] rounded-xl border-2 border-w-teal bg-w-aqua/50 px-3 py-2.5">
+          <p className="text-w-xs font-semibold text-w-link">Your answer is needed before this quest continues</p>
+          <div className="mt-1 text-w-sm text-w-text">
+            <RichText text={clarification.body} handles={handles} onOpenAgent={onOpenAgent} />
+          </div>
+        </div>
+      )}
+      <div ref={endRef} />
+    </div>
+  );
+  const composerBody = (
+    <>
+      {heldAnswerCard && meId && (
+        <div hidden={!canAnswerClarification || clarification?.id !== heldAnswerCard.id}>
+          <ClarificationComposer key={`${taskId}:${heldAnswerCard.id}`} taskId={taskId} card={heldAnswerCard} onSettled={settleClarification} />
+        </div>
+      )}
+      {clarification && !meId && <p className="text-w-xs text-w-muted">Loading who can answer this question...</p>}
+      <QuestComposer key={taskId} taskId={taskId} canonicalTaskId={scope.canonicalTaskId} targets={targets} executor={executor} main={main} roomReady={roomReady} crew={crew} byId={byId} hidden={!!clarification} ready={!!task} refresh={refresh} stick={stick} />
+      {note && <p className="text-w-xs text-w-text2">{note}</p>}
+      {task?.pr_url && (
+        <a href={task.pr_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-w-xs text-w-link underline sm:hidden">
+          Open the PR <ArrowSquareOut size={10} weight="bold" />
+        </a>
+      )}
+    </>
+  );
+  const [railJump, setRailJump] = useState<string | null>(null);
+  const railTab = rail?.tab;
+  useEffect(() => {
+    if (!railJump || railTab !== "room") return;
+    const target = threadOf(board, railJump)?.question.id ?? railJump;
+    const el = feedRef.current?.querySelector(`[data-message-id="${CSS.escape(target)}"]`);
+    setRailJump(null);
+    if (!el) return;
+    scrollWithin(el, { block: "center", smooth: true });
+    setFlash(target);
+  }, [railJump, railTab, board]);
+
+  if (rail) {
+    const openDecision = (questionId: string) => {
+      rail.onTab("room");
+      setRailJump(questionId);
+    };
+    return (
+      <section aria-label="Quest room" className="flex min-h-0 flex-1 flex-col">
+        <div className="shrink-0 border-b-2 border-dashed border-w-line2 px-3 py-2">
+          <p className="flex items-center gap-1.5 text-w-xs font-semibold text-w-muted">
+            {task && <StatusIcon status={task.status} size={12} />}
+            Quest room{task ? ` · ${statusLabel(task.status)}` : ""}
+          </p>
+          <div className="mt-0.5 flex items-center gap-2">
+            <h3 className="min-w-0 flex-1 truncate text-w-base font-semibold text-w-strong">{gone ? "Quest unavailable" : task?.title ?? <Shimmer>Opening the room</Shimmer>}</h3>
+            {!gone && (
+              <button type="button" onClick={rail.onOpenFull} title="Open the full quest room" aria-label="Open the full quest room" className={ICON_BTN}>
+                <ArrowSquareOut size={14} weight="bold" />
+              </button>
+            )}
+          </div>
+          {nowText && (
+            <p className="mt-1 truncate text-w-xs text-w-link" role="status" aria-live="polite">
+              <Shimmer>{nowText}</Shimmer>
+            </p>
+          )}
+          {!gone && needsYou && rail.tab !== "people" && (
+            <button type="button" onClick={() => rail.onTab("people")} className="mt-1 text-w-xs font-semibold text-w-alert hover:underline">
+              Something needs an answer. See People.
+            </button>
+          )}
+        </div>
+        <div ref={feedRef} className={cn("relative min-h-0 flex-1 overflow-y-auto px-3 py-2", rail.tab !== "room" && "hidden")}>
+          {feedList}
+          {!gone && <NewMessagesPill show={unseen} away={away} onClick={jump} />}
+        </div>
+        {rail.tab === "room" && !gone && (
+          <div className="shrink-0 space-y-2 border-t-2 border-dashed border-w-line2 bg-w-card/70 px-3 py-2.5">
+            {rail.readOnly ? (
+              <p className="text-w-xs text-w-text2">You can read this room. Ask the board owner for edit access to post here.</p>
+            ) : (
+              composerBody
+            )}
+          </div>
+        )}
+        {rail.tab === "decisions" && (
+          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+            {failed && <p className="mb-2 text-w-sm text-w-danger">{failed}</p>}
+            <DecisionsList decisions={board.decisions} askerOf={askerOf} lead={leadName} canAct={owner} onJump={openDecision} onChange={changeDecision} />
+          </div>
+        )}
+        {rail.tab === "people" && (
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
+            {failed && <p className="text-w-sm text-w-danger">{failed}</p>}
+            {!gone && board.needsYou.length > 0 ? (
+              <NeedsYouStrip items={board.needsYou} threads={board.all} byId={byId} meId={rail.readOnly ? null : meId} focus={focus} onAnswer={answerRoomCard} onPark={park} parking={parking} onOpenAgent={onOpenAgent} handles={handles} />
+            ) : (
+              !gone && <p className="text-w-xs text-w-muted">Nothing on this quest needs an answer right now.</p>
+            )}
+            {!gone && <CrewCard stats={stats} crew={crew} byId={byId} sessions={sessions} progress={steps} handles={handles} onOpenAgent={onOpenAgent} />}
+            {!gone && <MembersBar crew={crew} byId={byId} canRemove={false} onOpenAgent={onOpenAgent} onOpenSession={onOpenSession} onRemove={() => {}} />}
+          </div>
+        )}
+      </section>
+    );
+  }
+
+
+  const railHeading = (text: React.ReactNode) => <h3 className="mb-2 flex items-center gap-1.5 text-w-xs font-semibold text-w-muted">{text}</h3>;
+  const details = task ? (
+    <>
+      <section aria-label="Details">
+        {railHeading("Details")}
+        <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5 text-w-sm">
+          <dt className="text-w-muted">Status</dt>
+          <dd className="flex min-w-0 items-center gap-1.5 font-medium text-w-strong"><StatusIcon status={task.status} size={13} />{statusLabel(task.status)}</dd>
+          {task.repo && (<><dt className="text-w-muted">Repo</dt><dd className="min-w-0 truncate font-mono text-w-xs text-w-text">{task.repo}</dd></>)}
+          {task.pr_url && (<><dt className="text-w-muted">Pull request</dt><dd className="min-w-0"><PrChip url={task.pr_url} /></dd></>)}
+          {!!task.past_prs?.length && (
+            <>
+              <dt className="self-start text-w-muted">Earlier</dt>
+              <dd className="flex min-w-0 flex-col gap-1">
+                {task.past_prs.map((pr) => (
+                  <span key={pr.url} className="inline-flex items-center gap-1.5 text-w-xs text-w-text2"><PrChip url={pr.url} />{pr.state}</span>
+                ))}
+              </dd>
+            </>
+          )}
+          {task.parent && (
+            <>
+              <dt className="text-w-muted">Part of</dt>
+              <dd className="min-w-0"><button type="button" onClick={() => task.parent && openQuest(task.parent)} className="max-w-full truncate text-left font-medium text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">{task.parent.title}</button></dd>
+            </>
+          )}
+          {!!task.attempts && task.attempts > 1 && (<><dt className="text-w-muted">Approach</dt><dd>Best of {task.attempts}</dd></>)}
+          {task.plan_first && (<><dt className="text-w-muted">Plan</dt><dd>Plan first</dd></>)}
+          {task.pace && task.pace !== "normal" && (<><dt className="text-w-muted">Pace</dt><dd>{paceLabel(task.pace)}</dd></>)}
+          {usage && (<><dt className="text-w-muted">Spent</dt><dd className="font-mono text-w-xs text-w-text2">{usage} so far</dd></>)}
+        </dl>
+      </section>
+      {task.description && (
+        <section aria-label="Brief">
+          {railHeading("Brief")}
+          <details className="group/brief">
+            <summary className="cursor-pointer list-none text-w-sm leading-relaxed text-w-text2 group-open/brief:hidden">
+              <span className="line-clamp-3">{task.description}</span>
+              <span className="mt-1 inline-block text-w-xs font-medium text-w-link">Read the brief</span>
+            </summary>
+                <div className="group/code relative mt-1">
+                  <div className="max-h-40 overflow-y-auto rounded-md bg-w-field/60 p-2 pr-10 text-w-sm text-w-text">
+                    <RichText text={task.description} handles={handles} onOpenAgent={onOpenAgent} />
+                  </div>
+                  <CornerCopy text={task.description} label="Copy the brief" className="absolute right-1.5 top-1.5" />
+                </div>
+
+          </details>
+        </section>
+      )}
+      {task.milestones.length > 0 && (
+        <section aria-label="Checklist">
+          {railHeading(<>Checklist <span className="tabular-nums">{milestoneProgress(task.milestones)}</span></>)}
+          <MilestoneList taskId={task.id} milestones={task.milestones} editable={false} onChanged={() => {}} />
+        </section>
+      )}
+      {!!task.parts?.length && (
+        <section aria-label="Parts">
+          {railHeading(<>Parts <span className="tabular-nums">{task.parts.filter((part) => part.status === "done").length}/{task.parts.filter((part) => part.status !== "cancelled").length}</span></>)}
+                <ul className="mt-1.5 max-h-40 space-y-1 overflow-y-auto">
+                  {task.parts.map((part) => (
+                    <li key={part.id} className="flex items-center gap-2 text-w-xs">
+                      <StatusIcon status={part.status} size={12} />
+                      <button type="button" onClick={() => openQuest(part)} className="min-w-0 truncate text-left font-medium text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">
+                        {part.title}
+                      </button>
+                      <span className="shrink-0 text-w-muted">
+                        {statusLabel(part.status)}
+                        {part.assigned_agent_id && byId.get(part.assigned_agent_id) ? ` · ${byId.get(part.assigned_agent_id)?.name}` : ""}
+                      </span>
+                      {part.pr_url && <PrChip url={part.pr_url} />}
+                    </li>
+                  ))}
+                </ul>
+        </section>
+      )}
+      {!gone && (
+        <section aria-label="Members">
+          {railHeading("People in this room")}
+          <MembersBar
+            crew={crew}
+            byId={byId}
+            canRemove={roomOwner && serves}
+            onOpenAgent={onOpenAgent}
+            onOpenSession={onOpenSession}
+            onRemove={(entry) => void removeMember(entry)}
+            add={roomOwner && serves ? <AddMember taskId={scope.canonicalTaskId} agents={agents} ownerId={roomOwnerId} crew={crew} onAdded={(text) => { setRoomNote(text); refreshSoon(); }} /> : undefined}
+          />
+
+        </section>
+      )}
+      {showSide && sideColumn}
+    </>
+  ) : null;
+
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Quest room" className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
+      <header className="flex shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2 px-4 py-3 sm:px-5">
+        <div className="min-w-0 flex-1">
+          <p className="flex min-w-0 items-center gap-1.5 text-w-xs font-medium text-w-muted">
+            {task && <StatusIcon status={task.status} size={12} />}
+            <span className="truncate">Quest room{task ? ` · ${statusLabel(task.status)}` : ""}{task?.repo ? ` · ${task.repo}` : ""}</span>
+          </p>
+          <h2 className="mt-0.5 truncate text-w-xl font-semibold leading-tight text-w-strong">{gone ? "Quest unavailable" : task?.title ?? <Shimmer>Opening the room</Shimmer>}</h2>
+        </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {!gone && (
               <>
@@ -1156,30 +1472,23 @@ export function QuestRoom({
               </>
             )}
             {sideToggle}
-            <CloseButton onClose={onClose} />
+            <CloseButton onClose={onClose} className={APP_HIDE} />
           </div>
-        </div>
-        {task && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-w-xs text-w-text2">
-            {task.pr_url && <PrChip url={task.pr_url} />}
-            {task.past_prs?.map((pr) => (
-              <span key={pr.url} className="inline-flex items-center gap-1">
-                Earlier <PrChip url={pr.url} />
-                {pr.state}
-              </span>
-            ))}
-            {task.parent && (
-              <button type="button" onClick={() => task.parent && openQuest(task.parent)} className="max-w-[18rem] truncate font-medium text-w-link hover:underline">
-                Part of {task.parent.title}
-              </button>
-            )}
+
+      </header>
+      <div ref={bodyRef} className="@container flex min-h-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="shrink-0 space-y-2 px-4 pt-3 empty:hidden sm:px-6">
+            {roomNote && <p className="text-w-xs text-w-text2" role="status">{roomNote}</p>}
+            {task && (
+              <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-w-xs text-w-text2 empty:hidden">
             {clarification || sessions.some((s) => s.plan_state === "clarifying") ? (
               <span>
                 Waiting for your answers
                 {!clarification && openClarification && byId.get(openClarification.agent_id)?.owner_user_id === meId ? (
                   <> · <RichText text={`[Answer the questions](msg:${openClarification.id})`} handles={handles} onOpenAgent={onOpenAgent} /></>
                 ) : !clarification && task.assigned_agent_id && byId.get(task.assigned_agent_id)?.owner_user_id === meId ? (
-                  <button type="button" className="ml-1.5 text-w-link hover:underline" onClick={() => onOpenAgent(task.assigned_agent_id!)}>Answer in chat</button>
+                  <button type="button" className="ml-1.5 text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link" onClick={() => onOpenAgent(task.assigned_agent_id!)}>Answer in chat</button>
                 ) : null}
               </span>
             ) : questAwaitsPlan(task) ? (
@@ -1189,54 +1498,8 @@ export function QuestRoom({
             ) : task.plan_first ? (
               <span>Plan first</span>
             ) : null}
-            {!!task.attempts && task.attempts > 1 && <span>Best of {task.attempts}</span>}
-            {task.pace && task.pace !== "normal" && <span>{paceLabel(task.pace)}</span>}
-            {usage && <span className="font-mono text-w-2xs text-w-muted">{usage} so far</span>}
-            {task.description && (
-              <details className="w-full">
-                <summary className="cursor-pointer text-w-xs font-medium text-w-muted">Brief</summary>
-                <div className="group/code relative mt-1">
-                  <div className="max-h-40 overflow-y-auto rounded-md bg-w-field/60 p-2 pr-10 text-w-sm text-w-text">
-                    <RichText text={task.description} handles={handles} onOpenAgent={onOpenAgent} />
-                  </div>
-                  <CornerCopy text={task.description} label="Copy the brief" className="absolute right-1.5 top-1.5" />
-                </div>
-              </details>
+              </p>
             )}
-          </div>
-        )}
-        {task && (task.milestones.length > 0 || !!task.parts?.length) && (
-          <div className="mt-2 grid gap-x-6 gap-y-2 sm:grid-cols-2">
-            {task.milestones.length > 0 && (
-              <details open className="min-w-0">
-                <summary className="cursor-pointer text-w-xs font-semibold text-w-muted">Checklist {milestoneProgress(task.milestones)}</summary>
-                <MilestoneList taskId={task.id} milestones={task.milestones} editable={false} onChanged={() => {}} className="mt-1.5 max-h-40 overflow-y-auto" />
-              </details>
-            )}
-            {!!task.parts?.length && (
-              <details open className="min-w-0">
-                <summary className="cursor-pointer text-w-xs font-semibold text-w-muted">
-                  Parts {task.parts.filter((part) => part.status === "done").length}/{task.parts.filter((part) => part.status !== "cancelled").length}
-                </summary>
-                <ul className="mt-1.5 max-h-40 space-y-1 overflow-y-auto">
-                  {task.parts.map((part) => (
-                    <li key={part.id} className="flex items-center gap-2 text-w-xs">
-                      <StatusIcon status={part.status} size={12} />
-                      <button type="button" onClick={() => openQuest(part)} className="min-w-0 truncate text-left font-medium text-w-link hover:underline">
-                        {part.title}
-                      </button>
-                      <span className="shrink-0 text-w-muted">
-                        {statusLabel(part.status)}
-                        {part.assigned_agent_id && byId.get(part.assigned_agent_id) ? ` · ${byId.get(part.assigned_agent_id)?.name}` : ""}
-                      </span>
-                      {part.pr_url && <PrChip url={part.pr_url} />}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
-          </div>
-        )}
         {stopReason && (
           <div className="mt-2 rounded-lg border-2 border-w-ink bg-w-rose px-2.5 py-1.5 text-w-sm">
             <span className="text-w-xs font-semibold text-w-danger">Why it stopped</span>
@@ -1246,6 +1509,7 @@ export function QuestRoom({
             </p>
           </div>
         )}
+
         {resumable && (
           <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border-2 border-w-line bg-w-card/70 px-2.5 py-1.5">
             <span className="min-w-0 flex-1 text-w-sm">
@@ -1278,145 +1542,33 @@ export function QuestRoom({
             )}
           </div>
         )}
-        {!gone && <div className="mt-2">
-          <MembersBar
-            crew={crew}
-            byId={byId}
-            canRemove={roomOwner && serves}
-            onOpenAgent={onOpenAgent}
-            onOpenSession={onOpenSession}
-            onRemove={(entry) => void removeMember(entry)}
-            add={roomOwner && serves ? <AddMember taskId={scope.canonicalTaskId} agents={agents} ownerId={roomOwnerId} crew={crew} onAdded={(text) => { setRoomNote(text); refreshSoon(); }} /> : undefined}
-          />
-          {roomNote && <p className="mt-1 text-w-xs text-w-text2" role="status">{roomNote}</p>}
-        </div>}
+
+          </div>
+          {!gone && <div className="shrink-0 px-4 empty:hidden sm:px-6">
         {!gone && <NeedsYouStrip items={board.needsYou} threads={board.all} byId={byId} meId={meId} focus={focus} onAnswer={answerRoomCard} onPark={park} parking={parking} onOpenAgent={onOpenAgent} handles={handles} />}
-      </div>
-      <div className="@container flex min-h-0 flex-1">
-      <div ref={feedRef} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3 sm:px-5">
-        {showSide && (
-          <details className="mb-3 rounded-lg border-2 border-w-line bg-w-card/70 px-3 py-2 @4xl:hidden">
-            <summary className="cursor-pointer text-w-xs font-semibold text-w-muted">
-              Crew and decisions{board.decisions.length ? ` (${board.decisions.length})` : ""}
-            </summary>
-            <div className="mt-2 space-y-3">{sideColumn}</div>
+          </div>}
+      <div ref={feedRef} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+        {!gone && task && !wide && (
+          <details className="mb-4 rounded-xl border-2 border-w-line bg-w-card/70 px-3.5 py-2.5">
+            <summary className="cursor-pointer text-w-sm font-semibold text-w-text2">Quest details</summary>
+            <div className="mt-3 space-y-5">{details}</div>
           </details>
         )}
-        <div className="space-y-2">
-          {failed && <p className="text-w-sm text-w-danger">{failed}</p>}
-          {task && entries.length === 0 && !clarification && <EmptyState icon={Hourglass} title="Nothing has happened on this quest yet" description="Messages, work and reviews show up here as they happen." />}
-          {entries.map((entry, i) => {
-            const previous = entries[i - 1]?.at;
-            const divider = <DayDivider at={entry.at} previous={previous} />;
-            if (entry.kind === "message")
-              return (
-                <div key={entry.key}>
-                  {divider}
-                  <MessageRow message={entry.message} taskId={taskId} meId={meId} byId={byId} members={members} handles={handles} onOpenAgent={onOpenAgent} onOpenSession={(id) => onOpenSession(id, entry.message.agent_id)} />
-                </div>
-              );
-            if (entry.kind === "thread")
-              return (
-                <div key={entry.key}>
-                  {divider}
-                  <QuestionThread
-                    highlighted={flash === entry.thread.question.id}
-                    byId={byId}
-                    members={members}
-                    thread={entry.thread}
-                    asker={askerOf(entry.thread)}
-                    askerAgent={askerAgentOf(entry.thread)}
-                    lead={leadName}
-                    canAct={owner}
-                    handles={handles}
-                    onOpenAgent={onOpenAgent}
-                    onChange={changeDecision}
-                    onAnswer={answerQuestion}
-                    onPark={park}
-                    parking={parking.has(entry.thread.question.id)}
-                    questTitle={task?.title ?? "this quest"}
-                  />
-                </div>
-              );
-            if (entry.kind === "event") {
-              const e = entry.event;
-              const who = (e.agent_id && byId.get(e.agent_id)?.name) || "Someone";
-              const cards = eventCards(e, entry.deliveredSummary);
-              return (
-                <div key={entry.key}>
-                  {divider}
-                  <div className="flex items-center gap-2 text-w-xs text-w-text2">
-                    <span className="h-px w-3 shrink-0 border-t-2 border-dashed border-w-line2" />
-                    <span className="min-w-0 flex-1">
-                      {eventLine(e, who)}
-                      {githubLink(e) && (
-                        <a href={githubLink(e) ?? undefined} target="_blank" rel="noopener noreferrer" className="ml-1.5 text-w-link underline-offset-2 hover:underline">
-                          Open on GitHub
-                        </a>
-                      )}
-                    </span>
-                    <MessageStamp createdAt={e.created_at} />
-                  </div>
-                  {cards.map((card, j) => (
-                    <div key={j} className="max-w-[min(92%,40rem)]">
-                      <ReportCard card={card} handles={handles} onOpenAgent={onOpenAgent} />
-                    </div>
-                  ))}
-                </div>
-              );
-            }
-            const session = sessions.find((s) => s.id === entry.run.session_id);
-            if (!session) return null;
-            return (
-              <div key={entry.key}>
-                {divider}
-                <RunCard
-                  run={entry.run}
-                  session={session}
-                  agent={byId.get(entry.run.agent_id)}
-                  handles={handles}
-                  onOpenAgent={onOpenAgent}
-                  progress={entry.run.id === liveRun?.id ? progress : null}
-                  tick={runIsLive(entry.run) ? tick : -1}
-                  onWithdraw={entry.run.status === "queued" && entry.run.kind !== "turn" ? () => void withdraw(entry.run) : undefined}
-                  withdrawing={withdrawing === entry.run.id}
-                />
-              </div>
-            );
-          })}
-          {clarification && (
-            <div className="max-w-[min(92%,40rem)] rounded-xl border-2 border-w-teal bg-w-aqua/50 px-3 py-2.5">
-              <p className="text-w-xs font-semibold text-w-link">Your answer is needed before this quest continues</p>
-              <div className="mt-1 text-w-sm text-w-text">
-                <RichText text={clarification.body} handles={handles} onOpenAgent={onOpenAgent} />
-              </div>
-            </div>
-          )}
-          <div ref={endRef} />
-        </div>
+        {feedList}
         {!gone && <NewMessagesPill show={unseen} away={away} onClick={jump} />}
       </div>
-      {showSide && (
-        <aside aria-label="Crew and decisions" className="hidden w-[20rem] shrink-0 space-y-3 overflow-y-auto border-l-2 border-dashed border-w-line2 px-3 py-3 @4xl:block">
-          {sideColumn}
-        </aside>
-      )}
-      </div>
-      {!gone && <div className="space-y-2 border-t-2 border-dashed border-w-line2 bg-w-card/70 px-4 py-3 sm:px-5">
-        {heldAnswerCard && meId && (
-          <div hidden={!canAnswerClarification || clarification?.id !== heldAnswerCard.id}>
-            <ClarificationComposer key={`${taskId}:${heldAnswerCard.id}`} taskId={taskId} card={heldAnswerCard} onSettled={settleClarification} />
-          </div>
-        )}
-        {clarification && !meId && <p className="text-w-xs text-w-muted">Loading who can answer this question...</p>}
-        <QuestComposer key={taskId} taskId={taskId} canonicalTaskId={scope.canonicalTaskId} targets={targets} executor={executor} main={main} roomReady={roomReady} crew={crew} byId={byId} hidden={!!clarification} ready={!!task} refresh={refresh} stick={stick} />
-        {note && <p className="text-w-xs text-w-text2">{note}</p>}
-        {task?.pr_url && (
-          <a href={task.pr_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-w-xs text-w-link underline sm:hidden">
-            Open the PR <ArrowSquareOut size={10} weight="bold" />
-          </a>
-        )}
+
+      {!gone && <div className="shrink-0 space-y-2 border-t-2 border-dashed border-w-line2 bg-w-card/70 px-4 py-3 sm:px-6">
+        {composerBody}
       </div>}
+        </div>
+        {!gone && task && wide && (
+          <aside aria-label="Quest details" className="w-[21rem] shrink-0 space-y-6 overflow-y-auto border-l-2 border-dashed border-w-line2 bg-w-sand/30 px-5 py-4">
+            {details}
+          </aside>
+        )}
+      </div>
     </div>
   );
+
 }

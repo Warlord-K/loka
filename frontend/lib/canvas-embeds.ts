@@ -7,7 +7,7 @@ export type EmbedSpec = { label: string; pick: string; size: { w: number; h: num
 export const EMBEDS: Record<EmbedKind, EmbedSpec> = {
   terminal: { label: "Terminal", pick: "A live shell on one of your devices", size: { w: 560, h: 340 }, placeable: true, keeps: true },
   quest: { label: "Running quest", pick: "A quest's checklist and progress, live", size: { w: 380, h: 300 }, placeable: true, keeps: false },
-  browser: { label: "Agent browser", pick: "What an agent's browser shows", size: { w: 640, h: 420 }, placeable: false, keeps: false },
+  browser: { label: "Agent browser", pick: "What an agent's browser shows, live", size: { w: 640, h: 420 }, placeable: true, keeps: true },
 };
 
 export const EMBED_KINDS = Object.keys(EMBEDS) as EmbedKind[];
@@ -32,6 +32,111 @@ export function parseTerminalTarget(target: string): { device: string; shell: st
   if (extra !== undefined || !/^[0-9a-f-]{32,36}$/i.test(device ?? "")) return null;
   if (shell !== undefined && !/^[A-Za-z0-9-]{1,64}$/.test(shell)) return null;
   return { device, shell: shell ?? null };
+}
+
+export function browserTarget(agent: string, quest: string | null = null): string {
+  return quest ? `${agent}/${quest}` : agent;
+}
+
+export function parseBrowserTarget(target: string): { agent: string; quest: string | null } | null {
+  const [agent, quest, extra] = target.split("/");
+  if (extra !== undefined || !/^[0-9a-f-]{32,36}$/i.test(agent ?? "")) return null;
+  if (quest !== undefined && !/^[0-9a-f-]{8,36}$/i.test(quest)) return null;
+  return { agent, quest: quest ?? null };
+}
+
+export type TileProblemKind = "no_device" | "offline" | "no_browser" | "busy" | "gone" | "failed";
+
+export type TileProblem = { kind: TileProblemKind; title: string; line: string; retry: boolean };
+
+const TILE_PROBLEMS: Record<string, { kind: TileProblemKind; title: string; retry: boolean }> = {
+  no_device: { kind: "no_device", title: "No device", retry: true },
+  device_offline: { kind: "offline", title: "Device offline", retry: true },
+  no_browser_view: { kind: "no_browser", title: "No browser", retry: true },
+  device_busy: { kind: "busy", title: "Device busy", retry: true },
+  not_found: { kind: "gone", title: "Not available", retry: false },
+  not_owner: { kind: "gone", title: "Not yours to watch", retry: false },
+};
+
+export function tileProblem(code: string | null | undefined, message: string | null | undefined): TileProblem {
+  const known = (code && TILE_PROBLEMS[code]) || { kind: "failed" as const, title: "Could not connect", retry: true };
+  const line = message?.replace(/\s+/g, " ").trim() || "Could not open this browser view.";
+  return { ...known, line };
+}
+
+export const BROWSER_ENDED = "Browser closed";
+
+export const BROWSER_REST_MS = 90_000;
+
+export function collapseKey(reportId: string): string {
+  return `world.canvas.collapsed.${reportId}`;
+}
+
+export const MAX_COLLAPSED = 200;
+
+export function readCollapsed(raw: string | null | undefined): Set<string> {
+  if (!raw) return new Set();
+  try {
+    const list = JSON.parse(raw) as unknown;
+    return new Set(Array.isArray(list) ? list.filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 80).slice(-MAX_COLLAPSED) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function toggleCollapsed(collapsed: ReadonlySet<string>, id: string): Set<string> {
+  const next = new Set(collapsed);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  return next;
+}
+
+export function writeCollapsed(collapsed: ReadonlySet<string>): string {
+  return JSON.stringify([...collapsed].slice(-MAX_COLLAPSED));
+}
+
+export function shownHeight(h: number, collapsed: boolean, bar: number): number {
+  return collapsed ? Math.min(h, Math.max(bar, 1)) : h;
+}
+
+export function barHeight(rootFontPx: number): number {
+  const root = Number.isFinite(rootFontPx) && rootFontPx > 0 ? rootFontPx : 16;
+  return Math.ceil(root * 2 + 4);
+}
+
+type PinTarget = { id: string; pin: (drop: EmbedDrop) => void };
+
+const pinTargets: PinTarget[] = [];
+const pinListeners = new Set<() => void>();
+
+export function offerPinTarget(id: string, pin: (drop: EmbedDrop) => void): () => void {
+  const entry = { id, pin };
+  const at = pinTargets.findIndex((t) => t.id === id);
+  if (at >= 0) pinTargets.splice(at, 1);
+  pinTargets.push(entry);
+  pinListeners.forEach((fn) => fn());
+  return () => {
+    const i = pinTargets.indexOf(entry);
+    if (i < 0) return;
+    pinTargets.splice(i, 1);
+    pinListeners.forEach((fn) => fn());
+  };
+}
+
+export function pinTargetId(): string | null {
+  return pinTargets[pinTargets.length - 1]?.id ?? null;
+}
+
+export function pinToWorkspace(drop: EmbedDrop): boolean {
+  const target = pinTargets[pinTargets.length - 1];
+  if (!target || !EMBEDS[drop.embed.kind].placeable) return false;
+  target.pin(drop);
+  return true;
+}
+
+export function watchPinTargets(fn: () => void): () => void {
+  pinListeners.add(fn);
+  return () => pinListeners.delete(fn);
 }
 
 export type EmbedSight = { mounted: boolean; onScreen: boolean; pageVisible: boolean };

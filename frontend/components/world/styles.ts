@@ -1,9 +1,12 @@
 export const FOCUS =
   "outline-none focus-visible:ring-2 focus-visible:ring-w-teal focus-visible:ring-offset-2 focus-visible:ring-offset-w-paper";
-export const EASE = "duration-150 [transition-timing-function:cubic-bezier(0.2,0.8,0.2,1)]";
+export const EASE = "duration-150 ease-w-press";
 
 export const PANEL =
   "rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_5px_0_rgb(var(--w-ink))] ring-2 ring-inset ring-w-line";
+export const APP_FLAT = "group-data-[app]/app:rounded-none group-data-[app]/app:border-0 group-data-[app]/app:shadow-none group-data-[app]/app:ring-0";
+export const WINDOW = `${PANEL} ${APP_FLAT} app-window`;
+export const APP_HIDE = "[[data-app-rail]_.app-window>header_&]:hidden";
 export const CHUNKY = `rounded-lg border-2 border-w-ink shadow-[0_3px_0_rgb(var(--w-ink))] transition-[transform,box-shadow,background-color,color,opacity] ${EASE} active:translate-y-[3px] active:shadow-none disabled:pointer-events-none disabled:opacity-50 motion-reduce:transform-none ${FOCUS}`;
 
 export const BTN = `inline-flex select-none items-center justify-center gap-1.5 whitespace-nowrap font-semibold ${CHUNKY}`;
@@ -21,7 +24,7 @@ export const ICON_BTN_MD = `${CHUNKY} grid h-10 w-10 shrink-0 place-items-center
 export const ICON_BTN = `${CHUNKY} grid h-8 w-8 shrink-0 place-items-center bg-w-card text-w-text hover:bg-w-sand [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10`;
 
 export const TABS =
-  "flex shrink-0 gap-1 overflow-x-auto border-b-2 border-dashed border-w-line2 px-3 [scrollbar-width:none] sm:px-5";
+  "relative flex shrink-0 gap-1 overflow-x-auto border-b-2 border-dashed border-w-line2 px-3 [scrollbar-width:none] sm:px-5 [&:has(>[data-glide=tabs])>[aria-selected=true]]:after:bg-transparent";
 export const TAB = `relative flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-t-md px-2.5 py-3 text-w-sm font-medium transition-colors after:absolute after:inset-x-1.5 after:bottom-0 after:h-[2px] after:rounded-full after:transition-colors ${EASE} ${FOCUS} focus-visible:ring-inset focus-visible:ring-offset-0`;
 export const TAB_ON = "text-w-strong after:bg-w-teal [&_svg]:text-w-link";
 export const TAB_OFF = "text-w-muted after:bg-transparent hover:text-w-text hover:after:bg-w-line2";
@@ -40,12 +43,9 @@ export const PILL_WARN = `${PILL} border-w-warn/55 bg-w-lemon text-w-warn`;
 export const PILL_DANGER = `${PILL} border-w-danger/55 bg-w-rose text-w-danger`;
 export const PILL_INFO = `${PILL} border-w-teal/55 bg-w-aqua text-w-link`;
 
-export const HUD_CHIP = `rounded-lg border-2 border-w-ink bg-w-paper/95 shadow-[0_3px_0_rgb(var(--w-ink))] transition-[transform,box-shadow,background-color] ${EASE} hover:bg-w-sand active:translate-y-[3px] active:shadow-none motion-reduce:transform-none ${FOCUS}`;
-export const HUD_ICON = `grid h-11 w-11 place-items-center ${HUD_CHIP}`;
+export const BAR_CHIP = `rounded-lg border-2 border-w-ink bg-w-paper shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,box-shadow,background-color] ${EASE} hover:bg-w-sand active:translate-y-[2px] active:shadow-none motion-reduce:transform-none ${FOCUS}`;
+export const BAR_ICON = `grid h-9 w-9 shrink-0 place-items-center text-w-text ${BAR_CHIP}`;
 export const HUD_GROUP = "flex items-stretch divide-x-2 divide-w-line overflow-hidden rounded-lg border-2 border-w-ink bg-w-paper/95 text-w-text shadow-[0_3px_0_rgb(var(--w-ink))]";
-export const HUD_SEG_BASE = `grid h-10 w-11 place-items-center transition-colors ${EASE} outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-w-teal`;
-export const HUD_SEG = `${HUD_SEG_BASE} hover:bg-w-field focus-visible:bg-w-field`;
-export const HUD_SEG_ON = `${HUD_SEG_BASE} bg-w-invert text-w-oninvert`;
 export const BADGE =
   "absolute -right-2 -top-2 grid h-5 min-w-5 place-items-center rounded-md border-2 border-w-ink bg-w-alert px-1 text-w-2xs font-bold tabular-nums text-w-onalert animate-w-pop motion-reduce:animate-none";
 export const TAG_X = "inline-grid min-w-[1.375rem] place-items-center rounded-[0.3rem] border-[1.5px] border-w-ink bg-w-invert px-1 py-[0.125rem] font-mono text-w-3xs font-bold leading-none tabular-nums text-w-oninvert";

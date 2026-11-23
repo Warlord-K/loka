@@ -712,14 +712,52 @@ pub async fn upload(
     ))
 }
 
+const MEDIA_CHUNK: usize = 2 * 1024 * 1024;
+const UPLOAD_ACCESS_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+type UploadKey = (Uuid, Uuid, bool, Uuid);
+type UploadAccess = std::collections::HashMap<UploadKey, (String, usize, std::time::Instant)>;
+
+fn upload_access_cache() -> std::sync::MutexGuard<'static, UploadAccess> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<UploadAccess>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+async fn upload_info(state: &AppState, viewer: &Viewer, id: Uuid) -> Result<Option<(String, usize)>, StatusCode> {
+    let Some(org) = viewer.org else { return Ok(None) };
+    let key = (viewer.user, org, viewer.role == Role::Admin, id);
+    let now = std::time::Instant::now();
+    if let Some((mime, len, at)) = upload_access_cache().get(&key) {
+        if now.duration_since(*at) < UPLOAD_ACCESS_TTL {
+            return Ok(Some((mime.clone(), *len)));
+        }
+    }
+    let Some((mime, len)) = state.world.upload_info_for_viewer(id, viewer).await.map_err(internal)? else {
+        return Ok(None);
+    };
+    let len = usize::try_from(len).unwrap_or(0);
+    let mut cache = upload_access_cache();
+    if cache.len() > 20_000 {
+        cache.retain(|_, (_, _, at)| now.duration_since(*at) < UPLOAD_ACCESS_TTL);
+    }
+    cache.insert(key, (mime.clone(), len, now));
+    Ok(Some((mime, len)))
+}
+
+pub fn served_range(range: &str, len: usize) -> Option<(usize, usize)> {
+    let (start, end) = loka_shared::media::parse_range(range, len)?;
+    Some((start, end.min(start + MEDIA_CHUNK - 1)))
+}
+
 pub async fn get_upload(
     State(state): State<AppState>,
     Extension(viewer): Extension<Viewer>,
     Path(id): Path<Uuid>,
+    method: axum::http::Method,
     headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response, StatusCode> {
     use axum::http::header;
-    let (mime, bytes) = state.world.upload_for_viewer(id, &viewer).await.map_err(internal)?.ok_or(StatusCode::NOT_FOUND)?;
+    let (mime, len) = upload_info(&state, &viewer, id).await?.ok_or(StatusCode::NOT_FOUND)?;
     let inline = loka_shared::media::is_media(&mime);
     let common = [
         (header::CONTENT_TYPE, if inline { mime } else { "application/octet-stream".to_string() }),
@@ -728,18 +766,19 @@ pub async fn get_upload(
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
         (header::ACCEPT_RANGES, "bytes".to_string()),
     ];
-    let len = bytes.len();
+    if method == axum::http::Method::HEAD {
+        return Ok((common, [(header::CONTENT_LENGTH, len.to_string())]).into_response());
+    }
+    let slice = |start: usize, end: usize| state.world.upload_slice(id, start as i64, (end + 1 - start) as i64);
     let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
+        let bytes = if len == 0 { Vec::new() } else { slice(0, len - 1).await.map_err(internal)? };
         return Ok((common, bytes).into_response());
     };
-    match loka_shared::media::parse_range(range, len) {
-        Some((start, end)) => Ok((
-            StatusCode::PARTIAL_CONTENT,
-            common,
-            [(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))],
-            bytes[start..=end].to_vec(),
-        )
-            .into_response()),
+    match served_range(range, len) {
+        Some((start, end)) => {
+            let bytes = slice(start, end).await.map_err(internal)?;
+            Ok((StatusCode::PARTIAL_CONTENT, common, [(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))], bytes).into_response())
+        }
         None => Ok((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{len}"))]).into_response()),
     }
 }
@@ -2048,7 +2087,7 @@ fn visible_event(
 ) -> Option<WorldEvent> {
     let room = loka_shared::rooms::scoped_room(&event);
     let part = loka_shared::rooms::scoped_part(&event);
-    let hidden_subject = event.agent_id.is_some_and(|agent| hidden.contains(&agent));
+    let hidden_subject = event.agent_id.is_some_and(|agent| hidden.contains(&agent)) && !loka_shared::event_scope::board_member(&event, viewer);
     let routes_card = loka_shared::event_scope::audience_scoped_card_invalidation(&event)
         && event.quest_scope.is_some()
         && loka_shared::event_scope::quest_scope_allows(&event, viewer);
@@ -4133,6 +4172,19 @@ fn slugify(name: &str) -> String {
         "agent".to_string()
     } else {
         out
+    }
+}
+
+#[cfg(test)]
+mod upload_range_tests {
+    #[test]
+    fn media_ranges_come_in_chunks() {
+        let big = 10 * 1024 * 1024;
+        assert_eq!(super::served_range("bytes=0-", big), Some((0, super::MEDIA_CHUNK - 1)));
+        assert_eq!(super::served_range("bytes=100-200", big), Some((100, 200)));
+        assert_eq!(super::served_range("bytes=-500", big), Some((big - 500, big - 1)));
+        assert_eq!(super::served_range("bytes=0-", 10), Some((0, 9)));
+        assert_eq!(super::served_range("bytes=10-", 10), None);
     }
 }
 

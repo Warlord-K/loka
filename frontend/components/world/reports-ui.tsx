@@ -6,9 +6,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import { applyLatest, latestOnly } from "@/lib/latest";
 import { guardedDetailLoader, mergeReportCandidates, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
-import { ArrowCounterClockwise, SquaresFour, Student, GraduationCap, ArrowLeft, CaretDown, CaretRight, Check, ClockCounterClockwise, FileText, Folder, FolderOpen, Globe, Link as LinkIcon, ListBullets, Lock, Code, Copy, DownloadSimple, PencilSimple, Plus, Trash, Clock, Files, FolderSimple, Hash, Notebook, PushPinSimple, UserCircle, type Icon as PhosphorIcon, SidebarSimple } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, ArrowRight, SquaresFour, Student, GraduationCap, ArrowLeft, CaretDown, CaretRight, Check, ClockCounterClockwise, FileText, Folder, FolderOpen, Globe, Link as LinkIcon, ListBullets, Lock, Code, Copy, DownloadSimple, PencilSimple, Plus, Trash, Clock, Files, FolderSimple, Hash, Notebook, PushPinSimple, UserCircle, UsersThree, type Icon as PhosphorIcon, SidebarSimple } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { WindowHeader, EmptyState, GHOST_ICON_BTN } from "./settings-shell";
+import { WindowHeader, EmptyState, GHOST_ICON_BTN, ListEmpty } from "./settings-shell";
 import { AgentFace } from "./channel-ui";
 import { Keycap } from "./keycap";
 import { worldUrl } from "./message-links";
@@ -39,7 +39,7 @@ import { UiCard } from "./lazy";
 import { FilterField } from "./filter-field";
 import { RelativeTime } from "./relative-time";
 import { ScopeToggle, useEveryone } from "./scope";
-import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, EASE, FOCUS, ICON_BTN, NAV_GLIDE, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, PANEL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, ICON_BTN_MD, COUNT } from "./styles";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, COUNT, EASE, FOCUS, ICON_BTN, ICON_BTN_MD, NAV_GLIDE, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, WINDOW } from "./styles";
 import Glide from "./glide";
 import { Shimmer } from "./work-ui";
 import { scrollWithin } from "@/lib/scroll";
@@ -81,7 +81,7 @@ const DocEditor = dynamic(() => import("./doc-editor").then((m) => m.DocEditor),
   ),
 });
 
-type Scope = { kind: "all" } | { kind: "pinned" } | { kind: "folder"; path: string } | { kind: "tag"; tag: string };
+type Scope = { kind: "all" } | { kind: "pinned" } | { kind: "shared" } | { kind: "folder"; path: string } | { kind: "tag"; tag: string };
 type Mode = "read" | "edit" | "history";
 type Draft = { title: string; folder: string; tags: string; body: string };
 type SaveState = "idle" | "saving" | "saved" | "failed";
@@ -175,6 +175,7 @@ function folderTree(reports: ReportBrief[]): FolderNode[] {
 
 function inScope(r: ReportBrief, scope: Scope): boolean {
   if (scope.kind === "pinned") return r.pinned;
+  if (scope.kind === "shared") return r.shared === true;
   if (scope.kind === "folder") return r.folder === scope.path || r.folder.startsWith(`${scope.path}/`);
   if (scope.kind === "tag") return r.tags.includes(scope.tag);
   return true;
@@ -182,6 +183,43 @@ function inScope(r: ReportBrief, scope: Scope): boolean {
 
 function sizeLabel(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 1024)} KB`;
+}
+
+function RecentPicker({ items, agents, workspaces, onPick }: { items: ReportBrief[]; agents: WorldAgent[]; workspaces: boolean; onPick: (id: string) => void }) {
+  const recent = [...items].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)).slice(0, 4);
+  return (
+    <div className="w-full max-w-xl">
+      <p className="text-w-lg font-semibold text-w-strong">{workspaces ? "Pick up where you left off" : "Pick a report to read"}</p>
+      <p className="mt-1 text-w-sm text-w-muted">{workspaces ? "Your most recent workspaces." : "Recently updated, newest first. Search or browse the library for the rest."}</p>
+      <ul className="mt-5 space-y-2">
+        {recent.map((r) => {
+          const agent = r.author_agent_id ? agents.find((a) => a.id === r.author_agent_id) : undefined;
+          const excerpt = excerptText(r.excerpt);
+          return (
+            <li key={r.id}>
+              <button
+                type="button"
+                onClick={() => onPick(r.id)}
+                className={cn("group flex w-full items-start gap-3 rounded-xl border-2 border-w-line bg-w-card/60 px-4 py-3 text-left transition-[border-color,background-color,transform] duration-200 hover:-translate-y-px hover:border-w-line2 hover:bg-w-card active:translate-y-0 motion-reduce:transform-none", FOCUS)}
+              >
+                <span className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-w-sand text-w-text2">
+                  {agent ? <AgentFace agent={agent} size={24} /> : workspaces ? <SquaresFour size={18} weight="duotone" /> : <Notebook size={18} weight="duotone" />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-baseline gap-2">
+                    <span className="min-w-0 flex-1 truncate text-w-base font-semibold text-w-strong">{r.title}</span>
+                    <RelativeTime at={r.updated_at} className="shrink-0 text-w-2xs text-w-muted" />
+                  </span>
+                  {excerpt && <span className="mt-0.5 line-clamp-1 text-w-sm text-w-muted">{excerpt}</span>}
+                </span>
+                <ArrowRight size={14} weight="bold" className="mt-3 shrink-0 text-w-faint transition-[transform,color] duration-200 group-hover:translate-x-0.5 group-hover:text-w-text motion-reduce:transform-none" />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
 }
 
 function readMinutes(bytes: number): string {
@@ -192,8 +230,17 @@ function excerptText(text: string): string {
   return text
     .replace(/```[\s\S]*?(```|$)/g, " ")
     .replace(/^#+\s.*$/gm, " ")
+    .replace(/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/gm, " ")
+    .replace(/^\s*(-{3,}|\*{3,}|_{3,})\s*$/gm, " ")
+    .replace(/^\s*([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?/gm, "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t: string, a?: string) => a ?? t)
-    .replace(/[*`>|#]+/g, " ")
+    .replace(/^\s*\|.*$/gm, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\|/g, " ")
+    .replace(/[*`>#~]+/g, "")
+    .replace(/\s+([.,;:!?])/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -376,6 +423,7 @@ export interface WorkspaceKit {
   channels: ReactNode;
   channel: string | null;
   onShowChannel: (id: string) => void;
+  onDetail?: (detail: ReportDetail | null) => void;
 }
 
 function reportVersion(report: Report): string {
@@ -395,6 +443,7 @@ export function ReportsPanel({
   onNavigate,
   onBeginNavigation,
   workspace,
+  onNotice,
 }: {
   agents: WorldAgent[];
   meId: string | null;
@@ -407,6 +456,7 @@ export function ReportsPanel({
   leaveRequest?: RefObject<((current: () => boolean) => Promise<boolean>) | null>;
   onNavigate?: (selection: ReportSelection, request?: NavigationRequest) => void;
   onBeginNavigation?: () => NavigationRequest;
+  onNotice?: (text: string) => void;
 }) {
   const handles = useAgentHandles(agents);
   const everyone = useEveryone();
@@ -429,7 +479,7 @@ export function ReportsPanel({
   const [searching, setSearching] = useState(false);
   const [searchRetry, setSearchRetry] = useState(0);
   const [scope, setScope] = useState<Scope>({ kind: "all" });
-  const scopeKey = scope.kind === "all" || scope.kind === "pinned" ? scope.kind : `${scope.kind}:${scope.kind === "folder" ? scope.path : scope.tag}`;
+  const scopeKey = scope.kind === "all" || scope.kind === "pinned" || scope.kind === "shared" ? scope.kind : `${scope.kind}:${scope.kind === "folder" ? scope.path : scope.tag}`;
   const queryRef = useRef(query);
   queryRef.current = query;
   const scopeRef = useRef(scope);
@@ -457,8 +507,17 @@ export function ReportsPanel({
     revisionLoader.invalidate();
   }, [detailLoader, revisionListLoader, revisionLoader]);
   const [detail, setDetail] = useState<ReportDetail | null>(null);
+  const meRef = useRef(meId);
+  meRef.current = meId;
+  const deletedRef = useRef(new Set<string>());
+  const accessEndedRef = useRef<(noun: string) => void>(() => {});
   const detailRef = useRef(detail);
   detailRef.current = detail;
+  const shareDetailRef = useRef(workspace?.onDetail);
+  shareDetailRef.current = workspace?.onDetail;
+  useEffect(() => {
+    shareDetailRef.current?.(detail);
+  }, [detail]);
   const [missing, setMissing] = useState(false);
   const [panelFailure, setPanelFailure] = useState<PanelFailure | null>(null);
   const [mode, setMode] = useState<Mode>("read");
@@ -606,8 +665,11 @@ export function ReportsPanel({
       .catch((e) => {
         if (!intent.current()) return;
         if (e instanceof ReportError && e.status === 404) {
+          const lost = detailRef.current?.report.id === id && detailRef.current.report.owner_user_id !== meRef.current && !deletedRef.current.has(id);
+          const kind = detailRef.current?.report.kind;
           setDetail(null);
           setMissing(true);
+          if (lost) accessEndedRef.current(kind === "canvas" ? "workspace" : "report");
           setPanelFailure((failure) => failure?.kind === "detail" && failure.id === id ? null : failure);
         } else if (detailRef.current?.report.id !== id) {
           setPanelFailure({ kind: "detail", id, message: `Could not open this ${collection === "workspaces" ? "workspace" : "report"}.` });
@@ -648,7 +710,8 @@ export function ReportsPanel({
     const onStale = (e: Event) => {
       loadAll();
       loadLinkCandidates();
-      const event = (e as CustomEvent<{ report_id?: string; collection_only?: boolean } | undefined>).detail;
+      const event = (e as CustomEvent<{ report_id?: string; collection_only?: boolean; event_type?: string } | undefined>).detail;
+      if (event?.event_type === "report.deleted" && event.report_id) deletedRef.current.add(event.report_id);
       if (event?.collection_only) return;
       const id = event?.report_id;
       const current = selectedRef.current;
@@ -857,7 +920,7 @@ export function ReportsPanel({
   }, [mode, dirty, leaveEdit, onClose, setHistoryOpen]);
 
   const collectionItems = useMemo(() => (all ?? []).filter((r) => reportCollection(r) === collection), [all, collection]);
-  const visible = useMemo(() => collectionItems.filter((r) => everyone || r.owner_user_id === meId), [collectionItems, everyone, meId]);
+  const visible = useMemo(() => collectionItems.filter((r) => everyone || r.owner_user_id === meId || r.shared), [collectionItems, everyone, meId]);
   const othersCount = collectionItems.length - visible.length;
   const tree = useMemo(() => folderTree(visible), [visible]);
   const tags = useMemo(() => {
@@ -869,7 +932,7 @@ export function ReportsPanel({
   const shown = useMemo(() => {
     if (!query.trim()) return visible.filter((r) => inScope(r, scope));
     if (hitQuery !== query.trim() || hitScope !== scopeKey) return [];
-    return (hits ?? []).filter((r) => (everyone || r.owner_user_id === meId) && inScope(r, scope));
+    return (hits ?? []).filter((r) => (everyone || r.owner_user_id === meId || r.shared) && inScope(r, scope));
   }, [everyone, hitQuery, hitScope, hits, meId, query, scope, scopeKey, visible]);
   const headings = useMemo(() => (detail ? headingsOf(withoutTitle(revision?.body ?? detail.report.body, revision?.title ?? detail.report.title)) : []), [detail, revision]);
   const linkedReports = useMemo(() => {
@@ -939,6 +1002,10 @@ export function ReportsPanel({
     return onNavigate ? onNavigate(next, request) : void select(next.id, next);
   };
   const openLibrary = () => requestSelection({ id: null, workspace: false });
+  accessEndedRef.current = (noun: string) => {
+    onNotice?.(`Your access to this ${noun} ended`);
+    openLibrary();
+  };
   useEffect(() => {
     if (!onNavigate) {
       if (selection.id) void selectRef.current(selection.id, selection);
@@ -1293,7 +1360,7 @@ export function ReportsPanel({
   };
 
   const readerOpen = Boolean(selected) || mode === "edit";
-  const libraryCollapsed = readerOpen && libraryHidden;
+  const libraryCollapsed = libraryHidden && (readerOpen || visible.length > 0);
 
   const sidebar = (
     <nav aria-label={collection === "workspaces" ? "Workspace folders" : "Report folders"}>
@@ -1301,6 +1368,9 @@ export function ReportsPanel({
         <ScopeButton active={scope.kind === "all"} onClick={() => setScope({ kind: "all" })} icon={Files} label={collection === "workspaces" ? "All workspaces" : "All reports"} count={visible.length} />
         {visible.some((r) => r.pinned) && (
           <ScopeButton active={scope.kind === "pinned"} onClick={() => setScope({ kind: "pinned" })} icon={PushPinSimple} label="Pinned" count={visible.filter((r) => r.pinned).length} />
+        )}
+        {!SOLO && visible.some((r) => r.shared) && (
+          <ScopeButton active={scope.kind === "shared"} onClick={() => setScope({ kind: "shared" })} icon={UsersThree} label="Shared with you" count={visible.filter((r) => r.shared).length} />
         )}
       </div>
       {tree.length > 0 && (
@@ -1343,13 +1413,15 @@ export function ReportsPanel({
     </nav>
   );
 
-  const scopeLabel = scope.kind === "all" ? collection === "workspaces" ? "All workspaces" : "All reports" : scope.kind === "pinned" ? "Pinned" : scope.kind === "folder" ? folderParts(scope.path).slice(-1)[0] : `#${scope.tag}`;
+  const libraryEmpty = all !== null && !listError && collectionItems.length === 0 && !query.trim();
+  const libraryShut = libraryCollapsed || (libraryEmpty && !readerOpen);
+  const scopeLabel = scope.kind === "all" ? collection === "workspaces" ? "All workspaces" : "All reports" : scope.kind === "pinned" ? "Pinned" : scope.kind === "shared" ? "Shared with you" : scope.kind === "folder" ? folderParts(scope.path).slice(-1)[0] : `#${scope.tag}`;
   const searchPending = Boolean(query.trim() && !searchError && (searching || hitQuery !== query.trim() || hitScope !== scopeKey));
   const searchSettled = Boolean(query.trim() && !searchPending && !searchError);
 
   const list = (
-    <div className={cn(query.trim() ? "" : "mt-5 border-t-2 border-dashed border-w-line pt-4")}>
-      <h3 className="mb-2 flex items-center justify-between px-2.5 text-w-sm font-semibold text-w-strong">
+    <div className={cn(query.trim() ? "" : "mt-4 border-t-2 border-dashed border-w-line pt-3")}>
+      <h3 className={cn("mb-2 flex items-center justify-between px-2.5 text-w-sm font-semibold text-w-strong", !query.trim() && scope.kind === "all" && "sr-only")}>
         <span className="truncate">{query.trim() ? "Results" : scopeLabel}</span>
         {(query.trim() ? searchSettled : all !== null && !listError) && <span className={COUNT}>{shown.length}</span>}
       </h3>
@@ -1394,7 +1466,7 @@ export function ReportsPanel({
         ) : query.trim() && searchPending ? (
           <li className="px-2.5 py-2 text-w-sm text-w-muted"><Shimmer>Searching the library</Shimmer></li>
         ) : (query.trim() ? searchSettled : all !== null) && shown.length === 0 ? (
-          <li className="px-2.5 py-2 text-w-sm text-w-muted">{query.trim() ? `No ${collection} match.` : visible.length ? "Nothing here yet." : `No ${collection} yet.`}</li>
+          <ListEmpty as="li" search={!!query.trim()}>{query.trim() ? `No ${collection} match.` : visible.length ? "Nothing here yet." : `No ${collection} yet.`}</ListEmpty>
         ) : null}
         {(!query.trim() || searchSettled) && shown.map((r) => {
           const agent = r.author_agent_id ? agents.find((a) => a.id === r.author_agent_id) : undefined;
@@ -1421,6 +1493,7 @@ export function ReportsPanel({
                       {r.item_count > 0 ? `${r.item_count} ${r.item_count === 1 ? "item" : "items"}` : `${r.open_marks} open`}
                     </span>
                   )}
+                  {!SOLO && r.shared && <UsersThree size={12} weight="bold" className="mt-1 shrink-0 text-w-link" aria-label="Shared with you" />}
                   {r.pinned && <PushPinSimple size={12} weight="fill" className="mt-1 shrink-0 text-w-faint" aria-label="Pinned" />}
                 </span>
                 <span className="mt-0.5 line-clamp-2 text-w-xs leading-relaxed text-w-text2">{excerptText(r.excerpt) || "Empty"}</span>
@@ -1659,7 +1732,7 @@ export function ReportsPanel({
   );
 
   const reader = report && (
-    <div className="mx-auto flex w-full max-w-[72rem] gap-12 px-5 pb-20 pt-5 @xl/reader:px-10 @xl/reader:pt-6 @4xl/reader:px-14">
+    <div key={`${report.id}:${revision?.revision ?? "live"}`} className="mx-auto flex w-full max-w-[72rem] gap-12 px-5 pb-20 pt-5 motion-safe:animate-w-rise @xl/reader:px-10 @xl/reader:pt-6 @4xl/reader:px-14">
       <article className="mx-auto min-w-0 max-w-[72ch] flex-1">
         <header className="mb-8">
           {practice.error && (
@@ -1690,18 +1763,19 @@ export function ReportsPanel({
                   <span>Edit</span>
                 </button>
               )}
-              <button type="button" onClick={() => void copyMarkdown()} className={TOOL_BTN} title={revision ? `Copy revision ${revision.revision} as Markdown` : "Copy the whole report as Markdown"}>
-                {copiedText ? <Check size={15} weight="bold" className="text-w-ok" /> : <Copy size={15} />}
-                <span>{copiedText ? "Copied" : "Copy"}</span>
+              <span aria-hidden className="mx-1 h-5 w-px bg-w-line" />
+              <button type="button" onClick={() => void copyMarkdown()} className={copiedText ? TOOL_BTN : TOOL_ICON} aria-label="Copy as Markdown" title={revision ? `Copy revision ${revision.revision} as Markdown` : "Copy the whole report as Markdown"}>
+                {copiedText ? <Check size={15} weight="bold" className="text-w-ok" /> : <Copy size={16} />}
+                {copiedText && <span>Copied</span>}
               </button>
-              <button type="button" onClick={() => void copyLink()} className={TOOL_BTN} title="Copy a link. Paste it in chat to share it as a card">
-                {copied ? <Check size={15} weight="bold" className="text-w-ok" /> : <LinkIcon size={15} />}
-                <span>{copied ? "Link copied" : "Share"}</span>
+              <button type="button" onClick={() => void copyLink()} className={copied ? TOOL_BTN : TOOL_ICON} aria-label="Copy a share link" title="Copy a link. Paste it in chat to share it as a card">
+                {copied ? <Check size={15} weight="bold" className="text-w-ok" /> : <LinkIcon size={16} />}
+                {copied && <span>Link copied</span>}
               </button>
               {ownReport && !revision && (
-                <button type="button" onClick={practice.run} disabled={practice.busy} className={TOOL_BTN} title={practice.error ?? PRACTICE_THIS_HINT}>
-                  <GraduationCap size={15} />
-                  <span>{practice.busy ? "Making the lesson" : "Practice this"}</span>
+                <button type="button" onClick={practice.run} disabled={practice.busy} className={practice.busy ? TOOL_BTN : TOOL_ICON} aria-label="Practice this" title={practice.error ?? PRACTICE_THIS_HINT}>
+                  <GraduationCap size={16} />
+                  {practice.busy && <span>Making the lesson</span>}
                 </button>
               )}
               <button type="button" onClick={downloadMarkdown} title="Download as a Markdown file" aria-label="Download as a Markdown file" className={TOOL_ICON}>
@@ -1729,6 +1803,7 @@ export function ReportsPanel({
                   <PushPinSimple size={16} weight={report.pinned ? "fill" : "regular"} />
                 </button>
               )}
+              {detail.can_edit && <span aria-hidden className="mx-1 h-5 w-px bg-w-line" />}
               {detail.can_edit && (
                 <button type="button" onClick={() => void remove()} title="Delete" aria-label="Delete" className={cn(TOOL_ICON, "hover:bg-w-rose hover:text-w-danger")}>
                   <Trash size={16} />
@@ -1781,7 +1856,7 @@ export function ReportsPanel({
             <div className="mb-2 flex items-center justify-between gap-2">
               <h3 className="text-w-base font-semibold">History</h3>
               {revision && (
-                <button type="button" onClick={showCurrentRevision} className="text-w-xs text-w-link hover:underline">
+                <button type="button" onClick={showCurrentRevision} className="text-w-xs text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">
                   Back to the current text
                 </button>
               )}
@@ -1878,7 +1953,7 @@ export function ReportsPanel({
         {detail.backlinks.length === 0 && (
           <>
             <h3 className="mb-1.5 mt-6 text-w-xs font-medium text-w-muted">Linked from</h3>
-            <p className="px-2 text-w-xs text-w-faint">No other report links here yet.</p>
+            <ListEmpty className="px-2 py-1.5 text-w-xs">No other report links here yet.</ListEmpty>
           </>
         )}
         <LinkList title={`Links to (${detail.outlinks.length})`} items={detail.outlinks} onOpen={(linked) => requestSelection({ id: linked.id, collection: reportCollection(linked) })} />
@@ -1890,11 +1965,11 @@ export function ReportsPanel({
   const openAsWorkspace = report?.kind === "canvas" && !report.practice && workspace ? () => requestSelection({ id: report.id, workspace: true, collection: "workspaces" }) : undefined;
   const surfaceTitle = collection === "workspaces" ? "Workspaces" : "Reports";
   return (
-    <div role="dialog" aria-modal="true" aria-label={workspaceMode ? "Workspace" : surfaceTitle} className={cn(PANEL, "pointer-events-auto flex h-full w-full flex-col overflow-hidden @container")}>
+    <div role="dialog" aria-modal="true" aria-label={workspaceMode ? "Workspace" : surfaceTitle} className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden @container")}>
       {workspaceMode && workspace && report ? (
         <WindowHeader
-          title="Workspace"
-          subtitle={`${report.title}: your shared board, agents and channels in one place`}
+          title={report.title}
+          subtitle="Workspace: your shared board, agents and channels in one place"
           leading={
             <button
               type="button"
@@ -1929,7 +2004,7 @@ export function ReportsPanel({
                 <ArrowLeft size={16} weight="bold" />
               </button>
             )}
-            {readerOpen && (
+            {(readerOpen || visible.length > 0) && (
               <button
                 type="button"
                 onClick={toggleLibrary}
@@ -1946,13 +2021,13 @@ export function ReportsPanel({
         onClose={onClose}
         actions={
           <>
-            <ScopeToggle others={othersCount} className="hidden @3xl:inline-flex" />
-            {canWrite && collection === "workspaces" ? (
+            <ScopeToggle others={othersCount} labelClassName="sr-only @3xl:not-sr-only" />
+            {canWrite && collection === "workspaces" && (all === null || visible.length > 0 || readerOpen) ? (
               <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={BTN_PRIMARY} title="Start a workspace for images, notes and live cards">
                 <SquaresFour size={14} weight="bold" />
                 <span>{creatingWorkspace ? "Creating" : "New workspace"}</span>
               </button>
-            ) : canWrite && collection === "reports" ? (
+            ) : canWrite && collection === "reports" && (all === null || visible.length > 0 || readerOpen) ? (
               <button type="button" onClick={() => startNew()} className={BTN_PRIMARY}>
                 <Plus size={14} weight="bold" />
                 <span className="hidden @lg:inline">New report</span>
@@ -1981,14 +2056,14 @@ export function ReportsPanel({
         <div
           style={libraryPane.style}
           className={cn(
-            "flex min-h-0 w-full flex-col overflow-hidden border-w-line2 transition-[width,opacity] duration-300 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none @2xl:shrink-0 @2xl:border-dashed",
-            libraryCollapsed ? "@2xl:invisible @2xl:!w-0 @2xl:border-r-0 @2xl:opacity-0" : cn("@2xl:border-r-2", libraryPane.custom ? "@2xl:w-[var(--pane-w)]" : "@2xl:w-72 @5xl:w-80"),
+            "flex min-h-0 w-full flex-col overflow-hidden border-w-line2 transition-[width,opacity,visibility] duration-300 ease-w-drawer motion-reduce:transition-none @2xl:shrink-0 @2xl:border-dashed",
+            libraryShut ? "@2xl:invisible @2xl:!w-0 @2xl:border-r-0 @2xl:opacity-0" : cn("@2xl:border-r-2", libraryPane.custom ? "@2xl:w-[var(--pane-w)]" : "@2xl:w-72 @5xl:w-80"),
             SIDEBAR,
-            readerOpen && "hidden @2xl:flex",
+            (readerOpen || libraryEmpty) && "hidden @2xl:flex",
             workspaceMode && "!hidden",
           )}
         >
-          <div className="shrink-0 p-3 @2xl:min-w-[16rem]">
+          <div className={cn("shrink-0 p-3 @2xl:min-w-[16rem]", libraryEmpty && "hidden")}>
             <FilterField
               value={query}
               onChange={(value) => {
@@ -2005,12 +2080,18 @@ export function ReportsPanel({
           </div>
           <div className={cn("min-h-0 flex-1 overflow-y-auto px-3 pb-4 @2xl:min-w-[16rem]", NAV_GLIDE)}>
             <Glide hover=".nav-off" className={NAV_PILL} />
-            {sidebar}
-            {list}
+            {libraryEmpty ? (
+              <p className="px-2.5 py-2 text-w-sm leading-relaxed text-w-muted">{collection === "workspaces" ? "Workspaces you or your agents make show up here." : "Reports you or your agents write show up here."}</p>
+            ) : (
+              <>
+                {sidebar}
+                {list}
+              </>
+            )}
           </div>
         </div>
-        {!libraryCollapsed && !workspaceMode && <PaneResizer pane={libraryPane} edge="right" label="Resize the library" className="hidden @2xl:block" />}
-        <div ref={readerRef} className={cn("min-h-0 flex-1 @container/reader", report?.kind === "canvas" && mode === "read" ? "overflow-hidden" : "overflow-y-auto", !readerOpen && "hidden @2xl:block")}>
+        {!libraryShut && !workspaceMode && <PaneResizer pane={libraryPane} edge="right" label="Resize the library" className="hidden @2xl:block" />}
+        <div ref={readerRef} className={cn("min-h-0 flex-1 @container/reader", report?.kind === "canvas" && mode === "read" ? "overflow-hidden" : "overflow-y-auto", !readerOpen && !libraryEmpty && "hidden @2xl:block")}>
           {mode === "edit" ? (
             editor
           ) : lessonRedirect ? (
@@ -2076,7 +2157,19 @@ export function ReportsPanel({
           ) : !selected && all === null && listError ? (
             <div className="grid h-full place-items-center p-6 text-w-base text-w-muted">Could not open the library. Try again from the library.</div>
           ) : missing ? (
-            <div className="grid h-full place-items-center p-6 text-center text-w-base text-w-muted">This {collection === "workspaces" ? "workspace" : "report"} was deleted or is not shared with you.</div>
+            <div className="grid h-full place-items-center p-6">
+              <EmptyState
+                size="lg"
+                icon={Lock}
+                title={`This ${collection === "workspaces" ? "workspace" : "report"} is not available`}
+                description="It was deleted, or it is not shared with you. Ask the owner to share it with you, then open the link again."
+                action={
+                  <button type="button" onClick={openLibrary} className={BTN_SECONDARY}>
+                    <ArrowLeft size={14} weight="bold" /> {collection === "workspaces" ? "All workspaces" : "All reports"}
+                  </button>
+                }
+              />
+            </div>
           ) : selected && panelFailure?.kind !== "detail" ? (
             <div className="grid h-full place-items-center p-6 text-w-base text-w-muted">
               <Shimmer>Opening the {collection === "workspaces" ? "workspace" : "report"}</Shimmer>
@@ -2085,11 +2178,36 @@ export function ReportsPanel({
             <div className="h-full" />
           ) : (
             <div className="grid h-full place-items-center p-6">
-              {collection === "workspaces" ? (
+              {visible.length > 0 ? (
+                <RecentPicker
+                  items={visible}
+                  agents={agents}
+                  workspaces={collection === "workspaces"}
+                  onPick={(id) => requestSelection({ id })}
+                />
+              ) : othersCount > 0 ? (
+                <EmptyState
+                  size="lg"
+                  icon={collection === "workspaces" ? SquaresFour : Notebook}
+                  title={collection === "workspaces" ? "No workspaces of yours yet" : "No reports of yours yet"}
+                  description={`Your team has ${othersCount} more. Switch to Everyone's at the top to see them.`}
+                  action={canWrite ? (
+                    collection === "workspaces" ? (
+                      <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={BTN_PRIMARY}>
+                        <Plus size={14} weight="bold" /> {creatingWorkspace ? "Creating" : "New workspace"}
+                      </button>
+                    ) : (
+                      <button type="button" onClick={() => startNew()} className={BTN_PRIMARY}>
+                        <Plus size={14} weight="bold" /> New report
+                      </button>
+                    )
+                  ) : undefined}
+                />
+              ) : collection === "workspaces" ? (
                 <EmptyState
                   size="lg"
                   icon={SquaresFour}
-                  title={visible.length ? "Pick a workspace to open" : "No workspaces yet"}
+                  title="No workspaces yet"
                   description="Keep notes, media and live work together on a shared board. Agents can make and update workspaces with you."
                   action={canWrite ? (
                     <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={BTN_PRIMARY}>
@@ -2101,7 +2219,7 @@ export function ReportsPanel({
                 <EmptyState
                   size="lg"
                   icon={Notebook}
-                  title={visible.length ? "Pick a report to read" : "No reports yet"}
+                  title="No reports yet"
                   description="Agents write a report when their findings are too long for chat, then share it as a card. You can start one yourself too."
                   action={canWrite ? (
                     <button type="button" onClick={() => startNew()} className={BTN_PRIMARY}>

@@ -3,7 +3,7 @@ use axum::{
     http::StatusCode,
     Extension, Json,
 };
-use loka_shared::access::Viewer;
+use loka_shared::access::{Role, Viewer};
 use loka_shared::models::AgentTask;
 use loka_shared::quest_questions::{self as questions, Outcome, Settle, Who};
 use loka_shared::rooms::RoomMember;
@@ -17,6 +17,8 @@ use crate::routes::world::{internal, quest_task};
 use crate::AppState;
 
 type Refusal = (StatusCode, Json<Value>);
+
+pub const VIEW_ONLY_ROOM: &str = "You can read this quest room but not post in it. Ask the workspace owner for edit access.";
 
 fn refuse(status: StatusCode, error: impl ToString) -> Refusal {
     (status, Json(json!({ "error": error.to_string() })))
@@ -205,6 +207,12 @@ pub async fn post_room_message(
     Json(body): Json<RoomMessageBody>,
 ) -> Result<Json<Value>, Refusal> {
     let (task, member_only) = canonical_room_access(&state, &viewer, task_id).await.map_err(code)?;
+    if member_only
+        && !state.world.is_room_person(task.id, viewer.user).await.map_err(failed)?
+        && !(viewer.role >= Role::Write && state.world.room_board_editor(task.id, viewer.user).await.map_err(failed)?)
+    {
+        return Err(refuse(StatusCode::FORBIDDEN, VIEW_ONLY_ROOM));
+    }
     let room = state.world.room_asking(task.id).await.map_err(failed)?.ok_or_else(|| code(StatusCode::NOT_FOUND))?;
     let owner = state.world.room_owner(room.room).await.map_err(failed)?;
     let members = state.world.room_members(room.room).await.map_err(failed)?;
@@ -269,10 +277,13 @@ pub struct AnswerBody {
 pub async fn answer_question(
     State(state): State<AppState>,
     Extension(user): Extension<UserId>,
+    Extension(role): Extension<Role>,
     Path(id): Path<Uuid>,
     Json(body): Json<AnswerBody>,
 ) -> Result<Json<Value>, Refusal> {
-    owner_question(&state, user.0, id).await?;
+    if owner_question(&state, user.0, id).await.is_err() && !(role >= Role::Write && state.world.question_board_editor(id, user.0).await.map_err(failed)?) {
+        return Err(refuse(StatusCode::NOT_FOUND, "No such question of your agents"));
+    }
     let text = body.answer.trim();
     if text.is_empty() {
         return Err(refuse(StatusCode::BAD_REQUEST, "Write an answer"));

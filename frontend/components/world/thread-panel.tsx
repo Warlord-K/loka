@@ -7,7 +7,7 @@ import type { Attachment, Person, ReplyAuthor, WorldAgent, WorldEvent } from "@/
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { RelativeTime } from "./relative-time";
 import { AttachButton, AttachmentGrid, MessageEditor, NewMessagesPill, PendingStrip, RichText, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
-import { MessageAuthor, MessageRow } from "./message-row";
+import { MSG_IN, MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
 export { ReplyButton } from "./message-row";
 import { useDraft } from "./drafts";
 import { useMentionPicker, type MentionCandidate } from "./mention-picker";
@@ -271,6 +271,7 @@ export function ThreadPanel({
 
   const [root, ...allReplies] = items ?? [];
   const replies = trash ? allReplies.filter((r) => r.key !== trash.key) : allReplies;
+  const freshReply = useFreshMessages(items === null ? null : root?.key ?? null, replies.map((r) => r.key));
   const lastReply = replies[replies.length - 1];
   const thinking =
     !!waitingFor &&
@@ -340,11 +341,11 @@ export function ThreadPanel({
             </div>
             {replies.map((item) => (
               <Fragment key={item.key}>
-                <Row item={item} highlighted={highlighted === item.key} quoteTarget={quoteTarget} handles={handles} people={people} onOpenAgent={onOpenAgent} onOpenPerson={onOpenPerson} onRemove={item.onDelete ? () => remove(item) : undefined} onSaved={refresh} />
+                <Row item={item} fresh={freshReply(item.key)} highlighted={highlighted === item.key} quoteTarget={quoteTarget} handles={handles} people={people} onOpenAgent={onOpenAgent} onOpenPerson={onOpenPerson} onRemove={item.onDelete ? () => remove(item) : undefined} onSaved={refresh} />
               </Fragment>
             ))}
             {thinking && (
-              <p className="px-4 py-2 pl-[4.25rem] text-w-sm">
+              <p className={cn("px-4 py-2 pl-[4.25rem] text-w-sm", MSG_IN)}>
                 <Shimmer>{`${waitingFor} is thinking`}</Shimmer>
               </p>
             )}
@@ -358,7 +359,7 @@ export function ThreadPanel({
       {trash && (
         <div role="status" className="mx-4 mb-2 flex items-center gap-3 rounded-lg border-2 border-w-line2 bg-w-sand px-3 py-1.5 text-w-sm text-w-text2">
           <span className="min-w-0 flex-1">Reply deleted.</span>
-          <button type="button" onClick={() => setTrash(null)} className="font-semibold text-w-link hover:underline">
+          <button type="button" onClick={() => setTrash(null)} className="font-semibold text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">
             Undo
           </button>
         </div>
@@ -403,6 +404,7 @@ export function ThreadPanel({
 
 function Row({
   item,
+  fresh,
   highlighted,
   quoteTarget,
   handles,
@@ -413,6 +415,7 @@ function Row({
   onSaved,
 }: {
   item: ThreadItem;
+  fresh?: boolean;
   highlighted?: boolean;
   quoteTarget?: string;
   handles: Map<string, WorldAgent>;
@@ -432,6 +435,7 @@ function Row({
       createdAt={item.createdAt}
       avatar={item.avatar}
       editing={editing}
+      fresh={fresh && "in"}
       highlighted={highlighted}
       header={
         <MessageAuthor name={item.name} agent={item.agent} createdAt={item.createdAt} editedAt={item.editedAt}>

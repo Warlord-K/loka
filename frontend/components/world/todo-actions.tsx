@@ -54,11 +54,14 @@ export function ProposalStrip({ todo, agents, onDecided, onOpen }: { todo: Todo;
     }
   };
   return (
-    <span className="mt-2.5 flex items-center gap-2 rounded-lg bg-w-sand/70 py-1.5 pl-2.5 pr-1.5 text-w-xs font-medium text-w-text">
-      <Icon size={13} weight="bold" className="shrink-0 text-w-warn" />
-      <span className="line-clamp-2 min-w-0 flex-1 break-words leading-tight" title={`${agentName(todo, agents)} suggests: ${first.label}`}>
-        {failed ? "Did not go through" : first.label}
+    <span className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg bg-w-sand/70 py-1.5 pl-2.5 pr-1.5 text-w-xs font-medium text-w-text">
+      <span className="flex min-w-[8rem] flex-1 items-center gap-2">
+        <Icon size={13} weight="bold" className="shrink-0 text-w-warn" />
+        <span className="line-clamp-2 min-w-0 flex-1 break-words leading-tight" title={`${agentName(todo, agents)} suggests: ${first.label}`}>
+          {failed ? "Did not go through" : first.label}
+        </span>
       </span>
+      <span className="ml-auto flex shrink-0 items-center gap-2">
       {proposals.length > 1 && <span className="shrink-0 tabular-nums text-w-muted">+{proposals.length - 1} more</span>}
       <button
         type="button"
@@ -69,6 +72,7 @@ export function ProposalStrip({ todo, agents, onDecided, onOpen }: { todo: Todo;
       >
         {busy ? "..." : choose ? "Choose" : "Approve"}
       </button>
+      </span>
     </span>
   );
 }

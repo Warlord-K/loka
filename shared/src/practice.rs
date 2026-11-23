@@ -1108,11 +1108,12 @@ impl WorldStore {
         if hex.len() < MIN_PREFIX || hex.len() > 32 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(Refusal::Missing.into());
         }
-        let found: Vec<Uuid> = sqlx::query_scalar(
+        let found: Vec<Uuid> = sqlx::query_scalar(&format!(
             "SELECT a.id FROM world_practice_attempts a JOIN world_reports r ON r.id = a.report_id
-             WHERE r.org_id = $2 AND (r.owner_user_id = $1 OR r.visibility = 'public' OR $4)
+             WHERE r.org_id = $2 AND ({reader} OR $4)
                AND replace(a.id::text, '-', '') LIKE $3 LIMIT 2",
-        )
+            reader = crate::reports::reader_sql("r", "$1"),
+        ))
         .bind(viewer)
         .bind(org)
         .bind(format!("{hex}%"))
@@ -1129,7 +1130,13 @@ impl WorldStore {
     pub async fn expand_practice_quote(&self, viewer: Uuid, role: crate::access::Role, org: Uuid, quote: &mut Value) -> Result<()> {
         let Some(key) = quote.get("source").and_then(Value::as_str).and_then(|s| s.strip_prefix("practice:")).map(String::from) else { return Ok(()) };
         let readable = match self.resolve_attempt(viewer, role, org, &key).await {
-            Ok(id) => self.attempt_card(id).await?.filter(|(_, report)| crate::reports::can_read(report, viewer, role, org)),
+            Ok(id) => match self.attempt_card(id).await? {
+                Some((card, report)) => {
+                    let member = self.report_member_role(report.id, viewer).await?;
+                    crate::reports::can_read(&report, viewer, role, org, member).then_some((card, report))
+                }
+                None => None,
+            },
             Err(e) if e.downcast_ref::<Refusal>().is_some() => None,
             Err(e) => return Err(e),
         };
@@ -1504,8 +1511,8 @@ mod tests {
         let (card, card_report) = store.attempt_card(first.id).await?.ok_or_else(|| anyhow!("no card"))?;
         assert_eq!(card.short_check.as_deref(), Some("80/100. Fix: Stroke 1 starts too far left"));
         assert_eq!((card.coach_name.as_deref(), card.subject.as_str()), (Some("hana"), "japanese"));
-        assert!(crate::reports::can_read(&card_report, owner, crate::access::Role::Write, org));
-        assert!(!crate::reports::can_read(&card_report, stranger, crate::access::Role::Write, org));
+        assert!(crate::reports::can_read(&card_report, owner, crate::access::Role::Write, org, None));
+        assert!(!crate::reports::can_read(&card_report, stranger, crate::access::Role::Write, org, None));
         assert!(store.find_practice_attempt(owner, org, &format!("practice:{}", &first.id.to_string()[..8])).await?.is_some());
 
         let short = first.id.simple().to_string()[..MIN_PREFIX].to_string();

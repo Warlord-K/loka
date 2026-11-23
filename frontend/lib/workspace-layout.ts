@@ -1,8 +1,17 @@
+export const RAIL_TABS = ["room", "decisions", "people", "chat"] as const;
+
+export type RailTab = (typeof RAIL_TABS)[number];
+
+export function isRailTab(value: unknown): value is RailTab {
+  return typeof value === "string" && (RAIL_TABS as readonly string[]).includes(value);
+}
+
 export interface WorkspaceLayout {
   workspace: boolean;
   channels: boolean;
   chat: boolean;
   channel: string | null;
+  rail: RailTab;
 }
 
 export interface WorkspaceStore {
@@ -10,7 +19,7 @@ export interface WorkspaceStore {
   canvases: Record<string, WorkspaceLayout & { at: number }>;
 }
 
-export const DEFAULT_LAYOUT: WorkspaceLayout = { workspace: false, channels: true, chat: true, channel: null };
+export const DEFAULT_LAYOUT: WorkspaceLayout = { workspace: false, channels: true, chat: true, channel: null, rail: "room" };
 
 export const EMPTY_STORE: WorkspaceStore = { last: null, canvases: {} };
 
@@ -33,6 +42,7 @@ function layoutOf(value: unknown): WorkspaceLayout & { at: number } {
     channels: typeof fields.channels === "boolean" ? fields.channels : DEFAULT_LAYOUT.channels,
     chat: typeof fields.chat === "boolean" ? fields.chat : DEFAULT_LAYOUT.chat,
     channel: id(fields.channel),
+    rail: isRailTab(fields.rail) ? fields.rail : DEFAULT_LAYOUT.rail,
     at: typeof fields.at === "number" && Number.isFinite(fields.at) ? fields.at : 0,
   };
 }
@@ -65,7 +75,12 @@ export function readStore(raw: string | null): WorkspaceStore {
 
 export function layoutFor(store: WorkspaceStore, canvas: string | null | undefined): WorkspaceLayout {
   const saved = canvas ? store.canvases[canvas] : undefined;
-  return saved ? { workspace: saved.workspace, channels: saved.channels, chat: saved.chat, channel: saved.channel } : DEFAULT_LAYOUT;
+  return saved ? { workspace: saved.workspace, channels: saved.channels, chat: saved.chat, channel: saved.channel, rail: saved.rail } : DEFAULT_LAYOUT;
+}
+
+export function opensAsWorkspace(store: WorkspaceStore, canvas: string | null | undefined, fromWorkspaces: boolean): boolean {
+  const saved = canvas ? store.canvases[canvas] : undefined;
+  return saved ? saved.workspace : Boolean(canvas) && fromWorkspaces;
 }
 
 export function remember(store: WorkspaceStore, canvas: string | null | undefined, change: Partial<WorkspaceLayout>, now: number): WorkspaceStore {

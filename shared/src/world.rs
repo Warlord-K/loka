@@ -8131,12 +8131,33 @@ impl WorldStore {
     }
 
     pub async fn upload_for_viewer(&self, id: Uuid, viewer: &crate::access::Viewer) -> Result<Option<(String, Vec<u8>)>> {
+        self.upload_query(id, viewer, "u.mime, u.bytes").await
+    }
+
+    pub async fn upload_info_for_viewer(&self, id: Uuid, viewer: &crate::access::Viewer) -> Result<Option<(String, i64)>> {
+        self.upload_query(id, viewer, "u.mime, octet_length(u.bytes)::bigint").await
+    }
+
+    pub async fn upload_slice(&self, id: Uuid, start: i64, len: i64) -> Result<Vec<u8>> {
+        Ok(sqlx::query_scalar::<_, Vec<u8>>("SELECT substring(bytes FROM $2::int FOR $3::int) FROM world_uploads WHERE id = $1")
+            .bind(id)
+            .bind(start + 1)
+            .bind(len)
+            .fetch_optional(&self.pool)
+            .await?
+            .unwrap_or_default())
+    }
+
+    async fn upload_query<T>(&self, id: Uuid, viewer: &crate::access::Viewer, columns: &str) -> Result<Option<T>>
+    where
+        T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+    {
         let Some(org) = viewer.org else {
             return Ok(None);
         };
         let admin = viewer.role == crate::access::Role::Admin;
-        Ok(sqlx::query_as::<_, (String, Vec<u8>)>(
-            "SELECT u.mime, u.bytes FROM world_uploads u
+        Ok(sqlx::query_as::<_, T>(&format!(
+            "SELECT {columns} FROM world_uploads u
              WHERE u.id = $1 AND u.org_id = $2
                AND (
                  u.uploaded_by = $3
@@ -8161,16 +8182,17 @@ impl WorldStore {
                  OR EXISTS (
                    SELECT 1 FROM world_reports r
                    WHERE r.org_id = $2
-                     AND ($4 OR r.visibility = 'public' OR r.owner_user_id = $3)
+                     AND ($4 OR {reader})
                      AND strpos(r.body, '/api/world/uploads/' || u.id::text) > 0
                  )
                  OR EXISTS (
                    SELECT 1 FROM world_practice_attempts p JOIN world_reports r ON r.id = p.report_id
                    WHERE p.image_upload_id = u.id AND r.org_id = $2
-                     AND ($4 OR r.visibility = 'public' OR r.owner_user_id = $3)
+                     AND ($4 OR {reader})
                  )
                )",
-        )
+            reader = crate::reports::reader_sql("r", "$3"),
+        ))
         .bind(id)
         .bind(org)
         .bind(viewer.user)

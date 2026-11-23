@@ -178,7 +178,7 @@ test("events replayed after a reconnect never move a cursor", () => {
 
 test("people on the same canvas show as cursors, never yourself", () => {
   const seen = (payload) => personPresence({ type: PRESENCE_EVENT, agent_id: null, payload: { report_id: REPORT, ...payload } }, REPORT, "me");
-  assert.deepEqual(seen({ user_id: "u2", name: "Mei Chen", x: 10, y: 20 }), { actor: "person:u2", userId: "u2", name: "Mei Chen", point: { x: 10, y: 20 } });
+  assert.deepEqual(seen({ user_id: "u2", name: "Mei Chen", x: 10, y: 20 }), { actor: "person:u2", userId: "u2", name: "Mei Chen", point: { x: 10, y: 20 }, beat: false });
   assert.deepEqual(seen({ user_id: "u2", name: "Mei Chen", leaving: true }).point, null);
   assert.equal(seen({ user_id: "me", name: "Me", x: 1, y: 1 }), null);
   assert.equal(seen({ user_id: "", x: 1, y: 1 }), null);

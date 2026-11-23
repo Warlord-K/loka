@@ -226,6 +226,6 @@ test("quest cards and the board share reads, refresh from the first event, and i
   assert.match(cardSource, /const quests = useLiveQuests\(\)/);
   assert.match(dialogSource, /const liveTasks = useLiveQuests\(access\.read\)/);
   assert.doesNotMatch(dialogSource, /worldApi\s*\.\s*tasks\s*\(/);
-  assert.match(pickerSource, /const quests = useLiveQuests\(kind === "quest"\)/);
+  assert.match(pickerSource, /const quests = useLiveQuests\(kind === "quest" \|\| kind === "browser"\)/);
   assert.doesNotMatch(pickerSource, /worldApi\s*\.\s*tasks\s*\(/);
 });

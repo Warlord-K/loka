@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { ArrowsIn, ArrowsOut, MapTrifold, Signpost } from "@phosphor-icons/react";
+import { ArrowsIn, ArrowsOut, Signpost } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import type { LokaEngine, MinimapPalette } from "./engine";
-import { HUD_ICON, HUD_SEG, PIXEL } from "./styles";
+import { PIXEL } from "./styles";
 
 const SMALL = 132;
 const LARGE = 300;
@@ -40,14 +40,6 @@ function readPalette(): MinimapPalette {
     npc: token(css, "--w-seafoam2"),
     house: token(css, "--w-paper", 0.7),
   };
-}
-
-export function MinimapChip({ shown, onToggle, grouped = false }: { shown: boolean; onToggle: () => void; grouped?: boolean }) {
-  return (
-    <button type="button" onClick={onToggle} aria-pressed={shown} aria-label={shown ? "Hide the map" : "Show the map"} title="Map (M)" className={cn(grouped ? HUD_SEG : HUD_ICON, shown && "bg-w-field")}>
-      <MapTrifold size={20} weight={shown ? "fill" : "bold"} className={shown ? "text-w-teal" : undefined} />
-    </button>
-  );
 }
 
 export function Minimap({

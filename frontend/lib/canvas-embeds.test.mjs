@@ -21,13 +21,27 @@ import {
   readEmbed,
   readEmbedDrag,
   terminalTarget,
+  barHeight,
+  browserTarget,
+  collapseKey,
+  offerPinTarget,
+  parseBrowserTarget,
+  pinTargetId,
+  pinToWorkspace,
+  readCollapsed,
+  shownHeight,
+  tileProblem,
+  toggleCollapsed,
+  watchPinTargets,
+  writeCollapsed,
 } from "./canvas-embeds.ts";
 
 const DEVICE = "6f1c2a7e-0b4d-4c55-9a1e-2f3b4c5d6e7f";
 
-test("the registry knows every kind, but only live-watchable ones can be placed", () => {
-  assert.deepEqual(PLACEABLE_EMBEDS, ["terminal", "quest"]);
-  assert.equal(EMBEDS.browser.placeable, false);
+test("the registry knows every kind, and every live-watchable one can be placed", () => {
+  assert.deepEqual(PLACEABLE_EMBEDS, ["terminal", "quest", "browser"]);
+  assert.equal(EMBEDS.browser.placeable, true);
+  assert.equal(EMBEDS.browser.keeps, true);
   assert.deepEqual(readEmbed({ kind: "quest", target: " abc12345 " }), { kind: "quest", target: "abc12345" });
   assert.deepEqual(readEmbed({ kind: "browser", target: "x" }), { kind: "browser", target: "x" });
   assert.equal(readEmbed({ kind: "sheet", target: "x" }), null);
@@ -74,7 +88,8 @@ test("drag data round trips and refuses kinds that cannot be placed", () => {
   const data = embedDragData({ kind: "terminal", target: DEVICE }, "Build shell");
   assert.deepEqual(readEmbedDrag(data), { embed: { kind: "terminal", target: DEVICE }, caption: "Build shell" });
   assert.deepEqual(readEmbedDrag(embedDragData({ kind: "quest", target: "abc12345" })), { embed: { kind: "quest", target: "abc12345" } });
-  assert.equal(readEmbedDrag(embedDragData({ kind: "browser", target: "x" })), null);
+  assert.deepEqual(readEmbedDrag(embedDragData({ kind: "browser", target: browserTarget(DEVICE, "abcdef12") }, "Fix login")), { embed: { kind: "browser", target: `${DEVICE}/abcdef12` }, caption: "Fix login" });
+  assert.equal(readEmbedDrag(JSON.stringify({ embed: { kind: "sheet", target: "x" } })), null);
   assert.equal(readEmbedDrag("not json"), null);
   assert.equal(readEmbedDrag(""), null);
 });
@@ -270,4 +285,76 @@ test("slots reuse one node per key, park it on detach and drop it on removal", (
   assert.notEqual(slots.node("r1:t1"), node);
   slots.clear();
   assert.equal(holder.children.length, 0);
+});
+
+const AGENT = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+test("browser targets name an agent and optionally one quest it works on", () => {
+  assert.equal(browserTarget(AGENT), AGENT);
+  assert.equal(browserTarget(AGENT, "abcdef12"), `${AGENT}/abcdef12`);
+  assert.deepEqual(parseBrowserTarget(AGENT), { agent: AGENT, quest: null });
+  assert.deepEqual(parseBrowserTarget(`${AGENT}/${DEVICE}`), { agent: AGENT, quest: DEVICE });
+  assert.equal(parseBrowserTarget("https://example.com"), null);
+  assert.equal(parseBrowserTarget(`${AGENT}/abc`), null);
+  assert.equal(parseBrowserTarget(`${AGENT}/abcdef12/x`), null);
+});
+
+test("browser tiles keep their stream like terminals instead of pausing it", () => {
+  for (const live of [true, false]) assert.equal(bodyMode("browser", live), "kept");
+  assert.deepEqual(stagePlan(new Set(["r:b1"]), [{ key: "r:b1", kind: "browser" }]), { keep: ["r:b1"], gone: [] });
+});
+
+test("a browser that cannot be opened names the reason and whether trying again helps", () => {
+  assert.deepEqual(tileProblem("no_device", "This agent has no device yet."), { kind: "no_device", title: "No device", line: "This agent has no device yet.", retry: true });
+  assert.equal(tileProblem("device_offline", "Studio is offline.").kind, "offline");
+  assert.equal(tileProblem("no_browser_view", "x").kind, "no_browser");
+  assert.equal(tileProblem("not_owner", "x").retry, false);
+  assert.equal(tileProblem("not_found", "x").retry, false);
+  const odd = tileProblem(undefined, "  ");
+  assert.equal(odd.kind, "failed");
+  assert.equal(odd.retry, true);
+  assert.ok(odd.line.length > 0 && !odd.line.includes("\u2014"));
+});
+
+test("collapse is a per viewer set of item ids that never changes the stored size", () => {
+  assert.equal(collapseKey("r1"), "world.canvas.collapsed.r1");
+  let collapsed = readCollapsed(null);
+  assert.equal(collapsed.size, 0);
+  collapsed = toggleCollapsed(collapsed, "t1");
+  assert.deepEqual([...collapsed], ["t1"]);
+  assert.deepEqual([...readCollapsed(writeCollapsed(collapsed))], ["t1"]);
+  assert.equal(toggleCollapsed(collapsed, "t1").size, 0);
+  assert.equal(collapsed.has("t1"), true);
+  assert.equal(readCollapsed("not json").size, 0);
+  assert.deepEqual([...readCollapsed(JSON.stringify(["a", 3, "", null, "b"]))], ["a", "b"]);
+  assert.equal(readCollapsed(JSON.stringify(Array.from({ length: 300 }, (_, i) => `i${i}`))).size, 200);
+  const bar = barHeight(16);
+  assert.equal(bar, 36);
+  assert.equal(barHeight(22), 48);
+  assert.equal(barHeight(Number.NaN), 36);
+  assert.equal(shownHeight(340, true, bar), 36);
+  assert.equal(shownHeight(340, false, bar), 340);
+  assert.equal(shownHeight(24, true, bar), 24);
+});
+
+test("pinning goes to the most recently opened workspace and stops when it closes", () => {
+  const seen = [];
+  let changes = 0;
+  const stop = watchPinTargets(() => (changes += 1));
+  const drop = { embed: { kind: "browser", target: AGENT } };
+  assert.equal(pinTargetId(), null);
+  assert.equal(pinToWorkspace(drop), false);
+  const closeA = offerPinTarget("a", (d) => seen.push(["a", d]));
+  const closeB = offerPinTarget("b", (d) => seen.push(["b", d]));
+  assert.equal(pinTargetId(), "b");
+  assert.equal(pinToWorkspace(drop), true);
+  closeB();
+  assert.equal(pinTargetId(), "a");
+  assert.equal(pinToWorkspace({ embed: { kind: "quest", target: "abcdef12" } }), true);
+  closeA();
+  closeA();
+  assert.equal(pinTargetId(), null);
+  stop();
+  assert.deepEqual(seen.map(([id]) => id), ["b", "a"]);
+  assert.equal(changes, 4);
 });

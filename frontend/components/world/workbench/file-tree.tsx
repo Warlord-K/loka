@@ -254,7 +254,7 @@ export function FileTree({
     );
   };
 
-  const section = "flex w-full items-center gap-1 px-2 py-1.5 text-left text-w-2xs uppercase tracking-[0.12em] text-[#9c8a9a] hover:text-[#e9dcc6]";
+  const section = "flex w-full items-center gap-1 px-2 py-1.5 text-left text-w-2xs tracking-[0.01em] text-[#9c8a9a] hover:text-[#e9dcc6] font-semibold";
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#1d1422]">

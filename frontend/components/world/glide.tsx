@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 
 const WATCHED = ["data-selected", "data-highlighted", "aria-selected", "aria-current", "data-state"];
 
-export default function Glide({ target, hover, className }: { target?: string; hover?: string; className?: string }) {
+export default function Glide({ target, hover, className, marker }: { target?: string; hover?: string; className?: string; marker?: string }) {
   const ref = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
@@ -83,10 +83,15 @@ export default function Glide({ target, hover, className }: { target?: string; h
     <span
       ref={ref}
       aria-hidden
+      data-glide={marker}
       className={cn(
-        "pointer-events-none absolute left-0 top-0 z-0 opacity-0 transition-[transform,width,height,opacity] duration-200 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] motion-reduce:!transition-[opacity]",
+        "pointer-events-none absolute left-0 top-0 z-0 opacity-0 transition-[transform,width,height,opacity] duration-200 ease-w-out motion-reduce:!transition-[opacity]",
         className,
       )}
     />
   );
+}
+
+export function TabUnderline() {
+  return <Glide marker="tabs" target='[role="tab"][aria-selected="true"]' className="z-[1] duration-300 after:absolute after:inset-x-1.5 after:bottom-0 after:h-[2px] after:rounded-full after:bg-w-teal" />;
 }

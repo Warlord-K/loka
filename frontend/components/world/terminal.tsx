@@ -77,7 +77,7 @@ import { ConnectionMark } from "./connection-mark";
 import { MENU, MENU_ITEM } from "./controls";
 import { WindowHeader } from "./settings-shell";
 import { Shimmer } from "./work-ui";
-import { BTN_SECONDARY_DANGER, FOCUS, PANEL } from "./styles";
+import { BTN_SECONDARY_DANGER, FOCUS, WINDOW } from "./styles";
 import { SetupHint, useFeature } from "./setup-hint";
 import { MAIN_TARGET, QuoteButton, sendQuote, type MessageQuote } from "./quote";
 import { closeLabel, closeUnownedNative, homeShell, shellHeld, Shell, workshopShell, type ShellCloseResult, type ShellState } from "./terminal-shell";
@@ -94,6 +94,8 @@ export type TerminalRequest = { id: number; command: string; runnerId: string | 
 export type TerminalPlace = { dock: Dock; size: number };
 
 export type TerminalCommand = { id: number; action: CommandAction; tab?: string; device?: string };
+
+export type TerminalTitle = { device: string | null; shell: string | null };
 
 export type TerminalSource = { kind: "devices" } | { kind: "workshop"; sessionKey: string } | { kind: "embed"; key: string; device: string; shell: string | null; startsShell: boolean };
 
@@ -174,6 +176,7 @@ export function TerminalPanel({
   onQuote,
   onNote,
   fontScale = 1,
+  onTitle,
 }: {
   meId: string | null;
   onClose: () => void;
@@ -192,6 +195,7 @@ export function TerminalPanel({
   onQuote?: ((quote: MessageQuote) => void) | null;
   onNote?: (note: string) => void;
   fontScale?: number;
+  onTitle?: (title: TerminalTitle) => void;
 }) {
   const workshop = source.kind === "workshop" ? source.sessionKey : null;
   const embed = source.kind === "embed" ? source : null;
@@ -475,6 +479,13 @@ export function TerminalPanel({
     timer = window.setTimeout(attempt, 0);
     return () => window.clearTimeout(timer);
   }, [focus, layout.active, focusTick, asking]);
+
+  const titleDevice = focus ? (states[focus]?.device ?? layout.panes[focus]?.device ?? null) : null;
+  const titleShell = focus ? states[focus]?.title || null : null;
+  const titleName = deviceName(titleDevice);
+  useEffect(() => {
+    onTitle?.({ device: titleDevice ? titleName : null, shell: titleShell });
+  }, [onTitle, titleDevice, titleName, titleShell]);
 
   useEffect(() => {
     if (workshop || embed || !layout.tabs.length) return;
@@ -1080,7 +1091,7 @@ export function TerminalPanel({
       aria-modal={flat ? undefined : true}
       aria-label="Terminal"
       onKeyDown={onPanelKey}
-      className={cn(flat ? "bg-w-term-bg" : PANEL, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}
+      className={cn(flat ? "bg-w-term-bg" : WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}
     >
       {!flat && (
         <WindowHeader

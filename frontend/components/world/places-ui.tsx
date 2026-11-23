@@ -11,7 +11,7 @@ import { worldApi, type FeatureKey, type Skill, type WorldAgent } from "@/lib/wo
 import { FeedsSection, KitSection, SchedulesSection, UsageSection } from "./agent-manage";
 import { RichText, useAgentHandles } from "./chat-kit";
 import { SetupHint, useFeature } from "./setup-hint";
-import { BTN_GHOST, CHUNKY, PANEL } from "./styles";
+import { BTN_GHOST, CHUNKY, WINDOW } from "./styles";
 import { WindowHeader, EmptyState } from "./settings-shell";
 import { escapeTaken } from "@/lib/escape";
 
@@ -38,7 +38,7 @@ export function useEscape(onClose: () => void) {
 export function Shell({ eyebrow, title, onClose, onBack, children }: { eyebrow: string; title: string; onClose: () => void; onBack?: () => void; children: React.ReactNode }) {
   useEscape(onClose);
   return (
-    <div role="dialog" aria-modal="true" aria-label={title} className={cn(PANEL, "@container pointer-events-auto flex max-h-full w-full flex-col overflow-hidden")}>
+    <div role="dialog" aria-modal="true" aria-label={title} className={cn(WINDOW, "@container pointer-events-auto flex max-h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
         title={title}
         subtitle={eyebrow && eyebrow !== "Loka" ? eyebrow : undefined}

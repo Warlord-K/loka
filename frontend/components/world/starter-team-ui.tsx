@@ -14,6 +14,24 @@ const HIDDEN_KEY = "world.starterTeam.hidden";
 
 const JOB_ICON: Record<StarterJob, PhosphorIcon> = { coder: Code, reviewer: MagnifyingGlass };
 
+let cachedPlan: StarterPlan | null | undefined;
+let planRequest: Promise<StarterPlan | null> | null = null;
+
+function loadPlan(): Promise<StarterPlan | null> {
+  planRequest ??= starterTeamApi
+    .plan()
+    .then((p) => (cachedPlan = p))
+    .catch(() => (cachedPlan = null))
+    .finally(() => {
+      planRequest = null;
+    });
+  return planRequest;
+}
+
+export function prefetchStarterPlan() {
+  if (cachedPlan === undefined) void loadPlan();
+}
+
 function hiddenBefore(): boolean {
   try {
     return window.localStorage.getItem(HIDDEN_KEY) === "1";
@@ -35,23 +53,21 @@ function showAgain() {
 }
 
 export function StarterTeamCard({ agentCount, className }: { agentCount: number; className?: string }) {
-  const [plan, setPlan] = useState<StarterPlan | null>(null);
-  const [hidden, setHidden] = useState(true);
+  const [plan, setPlan] = useState<StarterPlan | null>(cachedPlan ?? null);
+  const [loaded, setLoaded] = useState(cachedPlan !== undefined);
+  const [hidden, setHidden] = useState(() => typeof window !== "undefined" && hiddenBefore());
   const [team, setTeam] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
 
   useEffect(() => {
-    setHidden(hiddenBefore());
-  }, []);
-
-  useEffect(() => {
     let live = true;
-    starterTeamApi
-      .plan()
-      .then((p) => live && setPlan(p))
-      .catch(() => live && setPlan(null));
+    void loadPlan().then((p) => {
+      if (!live) return;
+      setPlan(p);
+      setLoaded(true);
+    });
     return () => {
       live = false;
     };
@@ -64,6 +80,7 @@ export function StarterTeamCard({ agentCount, className }: { agentCount: number;
       const built = await starterTeamApi.build(team);
       setDone(built.summary);
       setPlan(built);
+      cachedPlan = built;
       if (built.team) window.dispatchEvent(new CustomEvent(TEAMS_CHANGED));
     } catch (e) {
       setError(e instanceof Error && e.message ? e.message : "Could not set up the starter team");
@@ -83,6 +100,19 @@ export function StarterTeamCard({ agentCount, className }: { agentCount: number;
           <button type="button" onClick={() => setDone(null)} className={BTN_SECONDARY}>
             Got it
           </button>
+        </div>
+      </div>
+    );
+  }
+  if (!loaded) {
+    return (
+      <div aria-hidden className={cn(ITEM_CARD, "h-[20rem] p-4 sm:p-5", className)}>
+        <div className="flex items-start gap-3">
+          <span className="h-10 w-10 shrink-0 rounded-xl bg-w-sand" />
+          <span className="min-w-0 flex-1 space-y-2 pt-1">
+            <span className="block h-4 w-36 rounded bg-w-sand" />
+            <span className="block h-3 w-72 max-w-full rounded bg-w-sand/70" />
+          </span>
         </div>
       </div>
     );
@@ -123,7 +153,7 @@ export function StarterTeamCard({ agentCount, className }: { agentCount: number;
           <p className="text-w-md font-semibold text-w-strong">{first ? "Starter team" : "Finish your starter team"}</p>
           <p className="mt-0.5 text-w-sm leading-relaxed text-w-muted">
             {first
-              ? `A well-run World in one click. ${plan.coordinator ?? "Your main agent"} stays your coordinator and these move in:`
+              ? `A ready-made crew in one click. ${plan.coordinator ?? "Your main agent"} stays your coordinator, and ${missing.length === 1 ? "this agent moves" : `these ${missing.length} move`} in:`
               : "Some of your starter team is missing. These would move in:"}
           </p>
         </div>
@@ -149,7 +179,7 @@ export function StarterTeamCard({ agentCount, className }: { agentCount: number;
         })}
       </ul>
       <InfoNote className="mt-3">
-        Everyone gets their own notes and a nightly notes and reset, and a rule names each agent&apos;s one job. Agents follow the pull requests, Slack channels and threads that matter themselves, so nothing sweeps on a timer. Remove any of them later like any other agent.
+        Each agent gets its own notes, a nightly tidy-up and one clear job. They keep an eye on the pull requests, Slack channels and threads that matter to them, so nothing runs on a timer. You can remove any of them later, like any other agent.
       </InfoNote>
       {coders >= 2 && !plan.team && (
         <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border-2 border-w-line px-3 py-2.5 text-w-sm">

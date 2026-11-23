@@ -130,7 +130,7 @@ export function ContextMeter({ context, className }: { context: AgentContext | n
       >
         <span
           className={cn(
-            "absolute inset-y-0 left-0 rounded-[0.15rem] transition-[width,background-color] duration-500 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+            "absolute inset-y-0 left-0 rounded-[0.15rem] transition-[width,background-color] duration-500 ease-w-out motion-reduce:transition-none",
             warn ? "bg-w-warn" : "bg-w-teal",
           )}
           style={{ width: `${Math.max(percent, ratio > 0 ? 4 : 0)}%` }}

@@ -21,3 +21,7 @@ export function safeDecode(text: string): string {
     return text;
   }
 }
+
+export function steadyPercent(value: number): string {
+  return `${String(Math.round(value)).padStart(3, " ")}%`;
+}

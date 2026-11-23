@@ -19,10 +19,22 @@ pub fn task_access_sql(task: &str, lead: &str, viewer: &str, admin: &str, write:
 
 pub fn room_access_sql(task: &str, lead: &str, viewer: &str, admin: &str, write: &str) -> String {
     let task_access = task_access_sql(task, lead, viewer, admin, write);
+    let board = board_member_sql(task, lead, viewer, false);
     format!(
         "({task_access}
           OR EXISTS (SELECT 1 FROM quest_room_members rm
-                     WHERE rm.quest_id = {task}.id AND rm.member_kind = 'person' AND rm.member_id = {viewer}))"
+                     WHERE rm.quest_id = {task}.id AND rm.member_kind = 'person' AND rm.member_id = {viewer})
+          OR {board})"
+    )
+}
+
+pub fn board_member_sql(task: &str, lead: &str, viewer: &str, edit_only: bool) -> String {
+    let role = if edit_only { " AND wm.role = 'edit'" } else { "" };
+    format!(
+        "EXISTS (SELECT 1 FROM world_report_members wm JOIN world_reports wr ON wr.id = wm.report_id
+                 WHERE wm.user_id = {viewer}{role} AND wr.kind = 'canvas' AND wr.org_id = {task}.org_id
+                   AND wr.owner_user_id = COALESCE({lead}.owner_user_id, {task}.user_id)
+                   AND (wr.task_id = {task}.id OR wr.task_id = {task}.parent_task_id))"
     )
 }
 
@@ -180,7 +192,11 @@ impl RoomReach {
 pub(crate) async fn room_reach(conn: &mut sqlx::PgConnection, room: Uuid) -> Result<RoomReach> {
     let row = sqlx::query_as::<_, (Option<Uuid>, bool, Option<Uuid>, Option<Uuid>, Vec<Uuid>)>(
         "SELECT t.assigned_agent_id, COALESCE(a.visibility = 'public', FALSE), COALESCE(a.owner_user_id, t.user_id), t.user_id,
-                ARRAY(SELECT m.member_id FROM quest_room_members m WHERE m.quest_id = t.id AND m.member_kind = 'person')
+                ARRAY(SELECT m.member_id FROM quest_room_members m WHERE m.quest_id = t.id AND m.member_kind = 'person'
+                      UNION
+                      SELECT wm.user_id FROM world_report_members wm JOIN world_reports wr ON wr.id = wm.report_id
+                      WHERE wr.kind = 'canvas' AND wr.org_id = t.org_id AND wr.owner_user_id = COALESCE(a.owner_user_id, t.user_id)
+                        AND (wr.task_id = t.id OR wr.task_id = t.parent_task_id))
          FROM agent_tasks t LEFT JOIN agent_profiles a ON a.id = t.assigned_agent_id WHERE t.id = $1",
     )
     .bind(room)
@@ -657,6 +673,31 @@ impl WorldStore {
         .fetch_optional(self.pool())
         .await?
         .flatten())
+    }
+
+    pub async fn room_board_editor(&self, task_id: Uuid, user: Uuid) -> Result<bool> {
+        let task_id = self.room_of(task_id).await?;
+        let board = board_member_sql("t", "lead", "$2", true);
+        Ok(sqlx::query_scalar::<_, bool>(&format!(
+            "SELECT EXISTS (SELECT 1 FROM agent_tasks t LEFT JOIN agent_profiles lead ON lead.id = t.assigned_agent_id
+                            WHERE t.id = $1 AND {board})"
+        ))
+        .bind(task_id)
+        .bind(user)
+        .fetch_one(self.pool())
+        .await?)
+    }
+
+    pub async fn question_board_editor(&self, question: Uuid, user: Uuid) -> Result<bool> {
+        let task: Option<Uuid> = sqlx::query_scalar("SELECT (meta->>'task_id')::uuid FROM agent_messages WHERE id = $1 AND kind = 'question'")
+            .bind(question)
+            .fetch_optional(self.pool())
+            .await?
+            .flatten();
+        match task {
+            Some(task) => self.room_board_editor(task, user).await,
+            None => Ok(false),
+        }
     }
 
     pub async fn is_room_person(&self, task_id: Uuid, user: Uuid) -> Result<bool> {

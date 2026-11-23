@@ -21,7 +21,7 @@ import { WSelect } from "./controls";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, INPUT, PILL_INFO } from "./styles";
 import { refreshReadiness } from "./setup-hint";
 import { Shimmer } from "./work-ui";
-import { EmptyState, InfoNote } from "./settings-shell";
+import { EmptyState, InfoNote, ListEmpty } from "./settings-shell";
 import { EnvImportDialog } from "./env-import";
 
 const STATUS_LABEL: Record<ProviderKey["status"], string> = {
@@ -598,7 +598,7 @@ function KeyEnvironments({
       )}
       {variants.length > 0 && (
         <div className="mt-2.5 flex flex-col gap-1.5">
-          {agents.length === 0 && <p className="text-w-2xs text-w-muted">No agent uses this key yet.</p>}
+          {agents.length === 0 && <ListEmpty className="px-0 py-1 text-w-xs">No agent uses this key yet.</ListEmpty>}
           {agents.map((agent) => {
             const choice = choices.find((candidate) => candidate.agent_id === agent.id);
             return (

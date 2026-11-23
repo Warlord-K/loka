@@ -151,6 +151,12 @@ const config: Config = {
         "elevated": "0 8px 30px rgba(0,0,0,0.4), 0 2px 8px rgba(0,0,0,0.2)",
         "modal": "0 24px 80px rgba(0,0,0,0.55), 0 4px 16px rgba(0,0,0,0.3)",
       },
+      transitionTimingFunction: {
+        "w-out": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "w-snap": "cubic-bezier(0.23, 1, 0.32, 1)",
+        "w-press": "cubic-bezier(0.2, 0.8, 0.2, 1)",
+        "w-drawer": "cubic-bezier(0.32, 0.72, 0, 1)",
+      },
       keyframes: {
         "card-enter": {
           from: { opacity: "0", transform: "translateY(8px)" },
@@ -206,7 +212,7 @@ const config: Config = {
           to: { opacity: "1" },
         },
         "w-menu-in": {
-          from: { opacity: "0", transform: "translateY(-4px) scale(0.97)" },
+          from: { opacity: "0", transform: "translateY(-4px) scale(0.96)" },
           to: { opacity: "1", transform: "translateY(0) scale(1)" },
         },
         "w-menu-out": {
@@ -214,12 +220,12 @@ const config: Config = {
           to: { opacity: "0", transform: "scale(0.98)" },
         },
         "w-modal-in": {
-          from: { opacity: "0", transform: "scale(0.96)" },
-          to: { opacity: "1", transform: "scale(1)" },
+          from: { opacity: "0", transform: "translateY(10px) scale(0.97)" },
+          to: { opacity: "1", transform: "translateY(0) scale(1)" },
         },
         "w-modal-out": {
           from: { opacity: "1", transform: "scale(1)" },
-          to: { opacity: "0", transform: "scale(0.96)" },
+          to: { opacity: "0", transform: "scale(0.985)" },
         },
         "w-scrim-in": {
           from: { opacity: "0", backdropFilter: "blur(0px)" },
@@ -245,6 +251,28 @@ const config: Config = {
           from: { opacity: "0", transform: "translateY(-4px)" },
           to: { opacity: "1", transform: "translateY(0)" },
         },
+        "w-msg-in": {
+          "0%": { opacity: "0", transform: "translateY(0.875rem) scale(0.94)" },
+          "55%": { opacity: "1" },
+          "100%": { opacity: "1", transform: "translateY(0) scale(1)" },
+        },
+        "w-msg-send": {
+          "0%": { opacity: "0", transform: "translateY(1.75rem) scale(0.9)" },
+          "40%": { opacity: "1" },
+          "100%": { opacity: "1", transform: "translateY(0) scale(1)" },
+        },
+        "w-sunrise": {
+          from: { opacity: "0", transform: "translateY(1.5rem) scale(0.9)" },
+          to: { opacity: "1", transform: "translateY(0) scale(1)" },
+        },
+        "w-hop": {
+          "0%, 49%": { transform: "translateY(0)" },
+          "50%, 100%": { transform: "translateY(-2px)" },
+        },
+        "w-drift": {
+          from: { transform: "translateX(0)" },
+          to: { transform: "translateX(3rem)" },
+        },
       },
       animation: {
         "card-enter": "card-enter 0.3s ease-out both",
@@ -258,16 +286,22 @@ const config: Config = {
         "w-pop": "w-pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
         "w-rise": "w-rise 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
         "w-fade": "w-fade 180ms ease-out both",
+        "w-fade-quick": "w-fade 100ms cubic-bezier(0.23, 1, 0.32, 1) both",
         "tip-text": "tip-text 160ms ease-out both",
-        "w-menu-in": "w-menu-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both",
-        "w-menu-out": "w-menu-out 120ms cubic-bezier(0.22, 1, 0.36, 1) both",
-        "w-modal-in": "w-modal-in 250ms cubic-bezier(0.22, 1, 0.36, 1) both",
-        "w-modal-out": "w-modal-out 150ms cubic-bezier(0.22, 1, 0.36, 1) both",
-        "w-scrim-in": "w-scrim-in 250ms cubic-bezier(0.22, 1, 0.36, 1) both",
-        "w-scrim-out": "w-scrim-out 150ms cubic-bezier(0.22, 1, 0.36, 1) both",
+        "w-menu-in": "w-menu-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both",
+        "w-menu-out": "w-menu-out 100ms cubic-bezier(0.23, 1, 0.32, 1) both",
+        "w-modal-in": "w-modal-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both",
+        "w-modal-out": "w-modal-out 120ms cubic-bezier(0.23, 1, 0.32, 1) both",
+        "w-scrim-in": "w-scrim-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both",
+        "w-scrim-out": "w-scrim-out 120ms cubic-bezier(0.23, 1, 0.32, 1) both",
         "w-slide-left": "w-slide-left 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
         "w-ring": "w-ring 700ms cubic-bezier(0.36, 0.07, 0.19, 0.97) 1 both",
         "w-row-in": "w-row-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both",
+        "w-msg-in": "w-msg-in 420ms cubic-bezier(0.3, 1.3, 0.55, 1) both",
+        "w-msg-send": "w-msg-send 380ms cubic-bezier(0.3, 1.25, 0.55, 1) both",
+        "w-sunrise": "w-sunrise 900ms cubic-bezier(0.22, 1, 0.36, 1) both",
+        "w-hop": "w-hop 700ms linear infinite",
+        "w-drift": "w-drift 14s ease-in-out infinite alternate",
       },
     },
   },

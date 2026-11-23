@@ -99,7 +99,7 @@
   const requestIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const workspaceBatch = batch === 'workspace-link' || batch === 'workspace-completion';
   await until(() => {
-    const gate = exactText('button', 'Continue in the browser anyway') ?? exactText('button', 'Start exploring');
+    const gate = exactText('button', 'Continue in the browser anyway') ?? exactText('button', 'Explore the town');
     if (gate) {
       gate.click();
       return false;
@@ -2482,14 +2482,14 @@
       };
       const assertDockLabels = async (description) => {
         const nav = await until(() => {
-          const hotbar = document.querySelector('nav[aria-label="Hotbar"]');
+          const hotbar = document.querySelector('nav[aria-label="Loka"]');
           return hotbar instanceof HTMLElement && hotbar.getClientRects().length && getComputedStyle(hotbar).visibility === 'visible' ? hotbar : null;
         }, `${description} did not show the dock`);
         const buttons = [...nav.querySelectorAll('button')].filter((button) => button.getClientRects().length);
         if (!buttons.length) throw new Error(`${description} had no dock labels`);
         const navBounds = nav.getBoundingClientRect();
         for (const button of buttons) {
-          const label = button.querySelector(':scope > span.whitespace-normal');
+          const label = button.querySelector(':scope > span.truncate');
           if (!(label instanceof HTMLSpanElement)) throw new Error(`${description} could not find the label for ${button.getAttribute('aria-label')}`);
           const buttonBounds = button.getBoundingClientRect();
           const labelBounds = label.getBoundingClientRect();
@@ -2516,7 +2516,7 @@
         await assertLibraryInteractive(returned, 'B from a selected board');
       }));
       checks.push(await run('a shared workspace link opens its exact focused item from chat', async () => {
-        const agentName = document.querySelector('nav[aria-label="Hotbar"] button[aria-keyshortcuts="P"] span:not(:empty)')?.textContent.trim() ?? 'Juniper';
+        const agentName = document.querySelector('nav[aria-label="Loka"] button[aria-keyshortcuts="P"] > span.truncate')?.textContent.trim() ?? 'Juniper';
         await choose('Open chat', 'action:chat');
         const chat = await until(() => modal('Chat'), 'Chat did not open');
         if (!visible('button[data-chat-item]').some((element) => element.textContent.includes(agentName))) {
@@ -2576,7 +2576,7 @@
                 await until(() => !modal('Chat'), `${label} from a ${state} could not close the restored Chat`);
               }
               const dock = await until(() => {
-                const button = document.querySelector('nav[aria-label="Hotbar"] button[aria-label="Workspaces"]');
+                const button = document.querySelector('nav[aria-label="Loka"] button[aria-label="Workspaces"]');
                 if (!(button instanceof HTMLButtonElement) || !button.getClientRects().length || button.closest('[aria-hidden="true"]')) return null;
                 const style = getComputedStyle(button);
                 const navStyle = getComputedStyle(button.closest('nav'));

@@ -11,13 +11,13 @@ import { chatWaiting } from "@/lib/thread-wait";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { AskChoices, AttachButton, AttachmentGrid, NewMessagesPill, PendingStrip, RichText, useAgentHandles, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
 import { useDraft } from "./drafts";
-import { MessageAuthor, MessageRow } from "./message-row";
+import { MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { useEscape } from "./panels";
 import { QuotedBlock, QuotePreview, quoteProps, useQuote } from "./quote";
 import { RelativeTime } from "./relative-time";
-import { EmptyState, InfoNote, WindowHeader } from "./settings-shell";
-import { BTN_SECONDARY, CHUNKY, NAV_OFF, NAV_ON, PANEL, SIDEBAR } from "./styles";
+import { EmptyState, InfoNote, WindowHeader, ListEmpty } from "./settings-shell";
+import { CHUNKY, NAV_OFF, NAV_ON, SIDEBAR, WINDOW } from "./styles";
 import { SpokenMark, VoiceField } from "./voice-ui";
 import { AgentStatus, Shimmer } from "./work-ui";
 import { LocalPathContext } from "./local-path";
@@ -170,17 +170,11 @@ export function QuickChatWindow({
   }, [chat?.status, chat?.id, call.quickId, onHangUp]);
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Quick chat" className={cn(PANEL, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
+    <div role="dialog" aria-modal="true" aria-label="Quick chat" className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
         title="Quick chat"
         icon={Lightning}
         subtitle="Talk with an agent's memory on the side. Their work carries on, and nothing is kept unless you say so."
-        actions={
-          <button type="button" onClick={() => onNavigate(() => startNew())} className={BTN_SECONDARY}>
-            <Plus size={14} weight="bold" />
-            New chat
-          </button>
-        }
         onClose={onClose}
       />
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
@@ -206,6 +200,7 @@ export function QuickChatWindow({
                 <Shimmer>Loading chats</Shimmer>
               </li>
             )}
+            {list?.length === 0 && <ListEmpty as="li">Your quick chats show up here. Each one is a side conversation that borrows an agent&apos;s memory.</ListEmpty>}
             {list?.map((q) => {
               const a = names.get(q.agent_id);
               return (
@@ -313,6 +308,7 @@ function Conversation({
   const endRef = useRef<HTMLDivElement>(null);
   const files = useAttachments();
   const messages = useMemo(() => (chat?.messages ?? []).filter((m) => !(m.author_kind === "user" && (m.meta?.answers || m.meta?.voice_request))), [chat]);
+  const freshMessage = useFreshMessages(sessionId ?? `new:${agentId}`, messages.map((m) => m.id));
   const slotEl = useRef<HTMLElement | null>(null);
   const callSlotRef = useCallback(
     (el: HTMLDivElement | null) => {
@@ -451,7 +447,7 @@ function Conversation({
           <p className="px-4 text-w-sm text-w-muted">{loadFailed ? "Could not load this chat." : <Shimmer>Loading the chat</Shimmer>}</p>
         )}
         {messages.map((m) => (
-          <QuickRow key={m.id} message={m} sessionId={sessionId} agent={agent} meId={meId} runner={m.author_kind === "agent" ? runner : null} handles={handles} onOpenAgent={onOpenAgent} busy={answering.has(m.id)} onAnswer={(choice) => void answer(m, choice)} />
+          <QuickRow key={m.id} fresh={freshMessage(m.id)} message={m} sessionId={sessionId} agent={agent} meId={meId} runner={m.author_kind === "agent" ? runner : null} handles={handles} onOpenAgent={onOpenAgent} busy={answering.has(m.id)} onAnswer={(choice) => void answer(m, choice)} />
         ))}
         {thinking && (
           <p className="px-4 py-2 pl-[4.25rem] text-w-sm">
@@ -500,6 +496,7 @@ function Conversation({
 }
 
 function QuickRow({
+  fresh,
   message: m,
   sessionId,
   agent,
@@ -510,6 +507,7 @@ function QuickRow({
   busy,
   onAnswer,
 }: {
+  fresh?: boolean;
   message: AgentMessage;
   sessionId: string | null;
   agent: WorldAgent | null;
@@ -543,6 +541,7 @@ function QuickRow({
   return (
     <MessageRow
       flat
+      fresh={fresh && "in"}
       createdAt={m.created_at}
       avatar={avatar}
       header={

@@ -57,7 +57,7 @@ export function ownsQuest(task: TaskBrief, byId: Map<string, WorldAgent>, meId: 
   return !task.user_id && !task.assignee_user_id;
 }
 
-export function ScopeToggle({ others, className }: { others: number; className?: string }) {
+export function ScopeToggle({ others, className, labelClassName }: { others: number; className?: string; labelClassName?: string }) {
   const all = useEveryone();
   if (others === 0 && !all) return null;
   return (
@@ -73,7 +73,7 @@ export function ScopeToggle({ others, className }: { others: number; className?:
       )}
     >
       <UsersThree size={14} weight="bold" />
-      {all ? "Everyone's" : `Only mine${others ? ` · ${others} hidden` : ""}`}
+      <span className={labelClassName}>{all ? "Everyone's" : `Only mine${others ? ` · ${others} hidden` : ""}`}</span>
     </button>
   );
 }

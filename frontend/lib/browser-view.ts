@@ -76,6 +76,10 @@ export function viewReducer(state: ViewState, message: Incoming): ViewState {
   }
 }
 
+export function viewLive(view: ViewState): boolean {
+  return view.phase === "live" || (view.phase === "idle" && view.frame !== null);
+}
+
 export function pagePoint(client: { x: number; y: number }, box: { left: number; top: number; width: number; height: number }, frame: { width: number; height: number }): { x: number; y: number } | null {
   if (box.width <= 0 || box.height <= 0 || frame.width <= 0 || frame.height <= 0) return null;
   const scale = Math.min(box.width / frame.width, box.height / frame.height);

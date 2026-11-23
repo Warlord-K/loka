@@ -104,6 +104,39 @@ export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; s
   );
 }
 
+const uploadTypes = new Map<string, string>();
+const uploadProbes = new Map<string, Promise<string>>();
+
+function uploadType(src: string): Promise<string> {
+  let probe = uploadProbes.get(src);
+  if (!probe) {
+    probe = fetch(src, { method: "HEAD", credentials: "same-origin" })
+      .then((r) => (r.ok ? (r.headers.get("content-type") ?? "").split(";")[0].trim() : ""))
+      .catch(() => "")
+      .then((mime) => {
+        uploadTypes.set(src, mime);
+        return mime;
+      });
+    uploadProbes.set(src, probe);
+  }
+  return probe;
+}
+
+export function UploadMedia({ src, alt, className }: { src: string; alt: string; className?: string }) {
+  const [mime, setMime] = useState<string | null>(() => uploadTypes.get(src) ?? null);
+  useEffect(() => {
+    let live = true;
+    if (!uploadTypes.has(src)) void uploadType(src).then((found) => live && setMime(found));
+    else setMime(uploadTypes.get(src) ?? "");
+    return () => {
+      live = false;
+    };
+  }, [src]);
+  if (mime === null) return <span aria-hidden className={cn("inline-block h-40 w-64 rounded-lg border-2 border-w-line bg-w-sand", className)} />;
+  if (isVideo(mime)) return <video src={src} controls preload="metadata" playsInline aria-label={alt || "Video"} className={cn("bg-black", className)} />;
+  return <ZoomImage src={src} alt={alt} className={className} />;
+}
+
 export function ZoomImage({ src, alt, className }: { src: string; alt: string; className?: string }) {
   const [open, setOpen] = useState(false);
   return (

@@ -6,7 +6,7 @@ import { desktopApi, isDesktopApp, type DesktopSlack, type DesktopStatus } from 
 import { cn } from "@/lib/utils";
 import { OPENCODE_OFF_NOTE, WorldApiError, cliOptions, runnerHasOpencode, worldApi, type RunnerView, type WorldAgent } from "@/lib/world";
 import { WSelect } from "./controls";
-import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, HUD_CHIP, INPUT } from "./styles";
+import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, BAR_CHIP } from "./styles";
 import { refreshReadiness } from "./setup-hint";
 import { VoiceField } from "./voice-ui";
 import { pollWhileVisible } from "@/lib/visible-poll";
@@ -73,7 +73,7 @@ export function DesktopStatusButton({ controlPlane, onOpen }: { controlPlane: "c
   const stateLabel =
     plane === "connecting" ? "Connecting to Loka" : plane === "off" ? "Loka is not reachable" : device === "ok" ? "All connected" : device === "connecting" ? "Device connecting" : device === "paused" ? "Device paused" : device === "disabled" ? "No device yet" : "Device not connected";
   return (
-    <button type="button" onClick={onOpen} title={`${label}: ${stateLabel}`} aria-label={`${label}: ${stateLabel}`} className={cn(HUD_CHIP, "hidden h-11 items-center gap-2 px-3 text-w-sm font-semibold text-w-text lg:flex min-[1680px]:gap-2.5 min-[1680px]:pr-3.5")}>
+    <button type="button" onClick={onOpen} title={`${label}: ${stateLabel}`} aria-label={`${label}: ${stateLabel}`} className={cn(BAR_CHIP, "hidden h-9 items-center gap-2 px-2.5 text-w-sm font-semibold text-w-text lg:flex")}>
       <Desktop size={18} weight="bold" className="shrink-0" />
       <span className="hidden max-w-[9rem] truncate min-[1680px]:inline">{label}</span>
       <ConnectionMark state={state} size={16} label={stateLabel} />

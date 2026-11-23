@@ -29,6 +29,7 @@ export const UiCard = dynamic(() => loadUiCard().then((m) => m.UiCard), { ssr: f
 export const TerminalPanel = dynamic(() => loadTerminal().then((m) => m.TerminalPanel), { ssr: false, loading: PanelLoading });
 export const ReportsPanel = dynamic(() => loadReports().then((m) => m.ReportsPanel), { ssr: false, loading: PanelLoading });
 export const QuestRoom = dynamic(() => loadQuestRoom().then((m) => m.QuestRoom), { ssr: false, loading: PanelLoading });
+export const WorkspaceRail = dynamic(() => import("./workspace-rail").then((m) => m.WorkspaceRail), { ssr: false, loading: PanelLoading });
 export const YouPanel = dynamic(() => loadYou().then((m) => m.YouPanel), { ssr: false, loading: PanelLoading });
 export const ChangelogPanel = dynamic(() => loadChangelog().then((m) => m.ChangelogPanel), { ssr: false });
 export const FolderWorkshop = dynamic(() => loadFolderWorkshop().then((m) => m.FolderWorkshop), { ssr: false, loading: PanelLoading });

@@ -1,5 +1,8 @@
 "use client";
 
+import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
+import { CARD_LAYOUT } from "./motion";
+import { motion } from "framer-motion";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { RelativeTime } from "./relative-time";
 import { ownsQuest, ScopeToggle, useEveryone } from "./scope";
@@ -25,7 +28,7 @@ import {
   type WorldAgent,
   type WorldEvent,
 } from "@/lib/world";
-import { BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, FOCUS, TAB, TAB_OFF, TAB_ON, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PIXEL, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD, WINDOW } from "./styles";
 import { AgentFace } from "./channel-ui";
 import { BoardColumn, BoardHint } from "./board-kit";
 import { Keycap } from "./keycap";
@@ -41,7 +44,7 @@ import { Shimmer } from "./work-ui";
 import { openReport } from "@/lib/reports";
 import { OpenWorkshop } from "./workbench/open-workshop";
 import { AssigneeBadge, assigneeName, QUEST_STATUSES, SelectionBar, StatusIcon, statusLabel, useQuestControls, type QuestViewer } from "./quest-ui";
-import { EmptyState, WindowHeader } from "./settings-shell";
+import { EmptyState, WindowHeader, ListEmpty } from "./settings-shell";
 import { runtimeName } from "@/lib/model-names";
 import { openRoomAsk, roomAsk } from "@/lib/quest-board";
 import { escapeTaken } from "@/lib/escape";
@@ -380,7 +383,7 @@ function Clamp({ long, fade = "from-w-card", children }: { long: boolean; fade?:
         {children}
         {!open && <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t to-transparent", fade)} />}
       </div>
-      <button type="button" onClick={() => setOpen((o) => !o)} className="mt-1 text-w-xs font-semibold text-w-link hover:underline">
+      <button type="button" onClick={() => setOpen((o) => !o)} className="mt-1 text-w-xs font-semibold text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">
         {open ? "Show less" : "Show more"}
       </button>
     </div>
@@ -987,7 +990,7 @@ export function HistoryPanel({
   );
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Session history" className={cn(PANEL, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
+    <div role="dialog" aria-modal="true" aria-label="Session history" className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
       <Header title="Session history" subtitle="Every main session, quest, review and aside." onClose={onClose} />
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
         <div
@@ -1010,9 +1013,9 @@ export function HistoryPanel({
           </div>
           <ul className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
             {!listed && <li className="px-3 py-4 text-w-sm"><Shimmer>Loading sessions</Shimmer></li>}
-            {listed && filter && !shown.length && <li className="px-3 py-4 text-w-sm text-w-muted">No sessions match.</li>}
+            {listed && filter && !shown.length && <ListEmpty as="li" search>No sessions match.</ListEmpty>}
             {listed && !filter && !sessions.length && (
-              <li className="px-3 py-4 text-w-sm text-w-muted">{agentId ? "No sessions for this agent yet. They appear once it replies or starts a quest." : "No sessions yet. They appear once an agent replies or starts a quest."}</li>
+              <ListEmpty as="li">{agentId ? "No sessions for this agent yet. They appear once it replies or starts a quest." : "No sessions yet. They appear once an agent replies or starts a quest."}</ListEmpty>
             )}
             {shown.map((s) => {
               const usage = formatUsage(s.cost_usd, s.tokens);
@@ -1117,7 +1120,7 @@ export function QuestBoard({
         {filter && <span className="shrink-0 text-w-xs tabular-nums text-w-muted">{shown.length} of {tasks.length}</span>}
         <ScopeToggle others={others} className="ml-auto" />
       </div>
-      <div className="flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto scroll-px-4 px-4 pb-4 pt-3 sm:snap-none sm:px-5 sm:scroll-px-5">
+      <div className="flex min-h-0 flex-1 snap-x snap-mandatory items-start gap-3 overflow-x-auto scroll-px-4 px-4 pb-4 pt-3 sm:snap-none sm:px-5 sm:scroll-px-5">
         {columns.map((col) => (
           <BoardColumn
             key={col.id}
@@ -1125,7 +1128,6 @@ export function QuestBoard({
             count={col.items.length}
             icon={<StatusIcon status={col.id} />}
             over={over === col.id}
-            compact={(col.id === "cancelled" || col.id === "failed") && !col.items.length && over !== col.id}
             empty={COLUMN_EMPTY[col.id]}
             onDragEnter={(e) => acceptDrop(e, col.id)}
             onDragOver={(e) => acceptDrop(e, col.id)}
@@ -1149,7 +1151,7 @@ export function QuestBoard({
                 const progress = milestoneProgress(t.milestones);
                 const merge = t.milestones?.find((m) => m.kind === "merge" && m.status === "active");
                 return (
-                  <li key={t.id}>
+                  <motion.li key={t.id} layout="position" layoutId={`quest-card-${t.id}`} transition={CARD_LAYOUT}>
                     <div
                       data-quest={t.id}
                       tabIndex={0}
@@ -1180,7 +1182,7 @@ export function QuestBoard({
                       }}
                       className={cn(
                         ITEM_CARD,
-                        "group relative px-3 py-2.5 text-w-sm outline-none focus-visible:ring-2 focus-visible:ring-w-teal",
+                        "group relative px-3 py-2.5 text-w-sm outline-none [transition-property:border-color,box-shadow,background-color,opacity,transform] hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-w-teal motion-reduce:transform-none",
                         picked && "border-w-teal bg-w-aqua/70 hover:border-w-teal",
                         dragging?.includes(t.id) && "opacity-50",
                         canEdit && "cursor-grab active:cursor-grabbing",
@@ -1210,7 +1212,7 @@ export function QuestBoard({
                           className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-w-teal disabled:cursor-default"
                           disabled={!a}
                         >
-                          <span className="block font-semibold leading-snug text-w-strong">{t.title}</span>
+                          <span className="block text-pretty font-semibold leading-snug text-w-strong">{t.title}</span>
                           {questNeedsYou(t) && (
                             <span className={cn(PILL_WARN, "mt-1")} title="This quest is waiting for you">
                               Needs you
@@ -1235,7 +1237,7 @@ export function QuestBoard({
                             aria-pressed={picked}
                             title="Select (X)"
                             className={cn(
-                              "mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-[5px] border-2 transition-opacity",
+                              "absolute right-2 top-2 grid h-5 w-5 place-items-center rounded-[6px] border-2 shadow-[0_0_0_3px_rgb(var(--w-card))] transition-opacity",
                               picked ? "border-w-teal bg-w-teal text-w-strong opacity-100" : "border-w-line2 bg-w-field opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:hidden",
                               q.selected.size > 0 && "opacity-100 [@media(pointer:coarse)]:grid",
                             )}
@@ -1283,7 +1285,7 @@ export function QuestBoard({
                         )}
                       </div>
                     </div>
-                  </li>
+                  </motion.li>
                 );
               })}
           </BoardColumn>
@@ -1347,6 +1349,8 @@ export function describeNotification(e: WorldEvent, names: Map<string, string>):
       return `${who} is stuck: ${str("detail") || "an error stopped them"}`;
     case "timer.done":
       return `Timer done: ${str("label")}`;
+    case "report.shared":
+      return `${str("by_name") || "Someone"} shared ${p.report_kind === "doc" ? "a report" : "a workspace"} with you: ${str("title")}`;
     case "report.created":
       return p.report_kind === "canvas" ? `${who} made a workspace: ${str("title")}` : `${who} wrote a report: ${str("title")}`;
     case "todo.nudge":
@@ -1476,6 +1480,8 @@ export function NotificationsPanel({
   const open = (e: WorldEvent, seqs: number[]) => {
     clear(seqs);
     if (e.type === "report.created" && typeof e.payload.report_id === "string") openReport(e.payload.report_id);
+    else if (e.type === "report.shared" && typeof e.payload.report_id === "string")
+      window.dispatchEvent(new CustomEvent(e.payload.report_kind === "doc" ? "world:open-report" : OPEN_WORKSPACE, { detail: { id: e.payload.report_id } }));
     else if (e.type === "channel.message" && typeof e.payload.channel_id === "string")
       window.dispatchEvent(new CustomEvent("world:open-channel", { detail: { id: e.payload.channel_id } }));
     else if (e.type === "todo.nudge" || e.type === "timer.done") window.dispatchEvent(new Event("world:open-lists"));
@@ -1488,24 +1494,28 @@ export function NotificationsPanel({
   const openCount = list.length && view === "open" ? list.reduce((n, g) => n + g.seqs.length, 0) : 0;
   return (
     <div role="dialog" aria-label="Notifications" className={cn(PANEL, "pointer-events-auto flex max-h-full w-full flex-col overflow-hidden")}>
-      <WindowHeader
-        title="Needs you"
-        onClose={onClose}
-        actions={
-          openCount > 0 ? (
-            <button type="button" onClick={clearAll} className={BTN_SECONDARY}>
-              Clear all
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 pl-4 pr-2">
+        <h2 className={cn(PIXEL, "min-w-0 flex-1 truncate text-w-base leading-none text-w-strong")}>Needs you</h2>
+        <div role="tablist" aria-label="Show" className="flex shrink-0 rounded-lg border-2 border-w-line bg-w-field p-0.5">
+          {(["open", "cleared"] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              role="tab"
+              aria-selected={view === v}
+              onClick={() => setView(v)}
+              className={cn("h-6 rounded-md px-2 text-w-xs font-semibold transition-colors duration-150", FOCUS, "focus-visible:ring-offset-0", view === v ? "bg-w-invert text-w-oninvert" : "text-w-text2 hover:text-w-strong")}
+            >
+              {v === "open" ? "Open" : "Cleared"}
             </button>
-          ) : undefined
-        }
-      />
-      <div role="tablist" className="flex gap-1 border-b-2 border-dashed border-w-line px-3">
-        {(["open", "cleared"] as const).map((v) => (
-          <button key={v} type="button" role="tab" aria-selected={view === v} onClick={() => setView(v)} className={cn(TAB, view === v ? TAB_ON : TAB_OFF)}>
-            {v === "open" ? "Open" : "Cleared"}
+          ))}
+        </div>
+        {openCount > 0 && (
+          <button type="button" onClick={clearAll} className={cn("h-8 shrink-0 rounded-md px-2 text-w-xs font-semibold text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0")}>
+            Clear all
           </button>
-        ))}
-      </div>
+        )}
+      </header>
       <ul className="min-h-0 flex-1 divide-y divide-w-line overflow-y-auto">
         {list.length === 0 && (
           <li className="p-4">
@@ -1519,23 +1529,25 @@ export function NotificationsPanel({
         {list.map(({ event: e, seqs }, i) => {
           const pr = typeof e.payload.pr_url === "string" ? (e.payload.pr_url as string) : null;
           return (
-            <li key={e.seq} style={i < 10 ? { animationDelay: `${i * 30}ms` } : undefined} className="group relative flex flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3 transition-colors hover:bg-w-sand/40 motion-safe:animate-w-row-in">
+            <li key={e.seq} style={i < 10 ? { animationDelay: `${i * 30}ms` } : undefined} className="group relative flex flex-wrap items-start gap-x-3 gap-y-2 px-3 py-2.5 transition-colors hover:bg-w-sand/40 motion-safe:animate-w-row-in">
               <NoteIcon type={e.type} error={typeof e.payload.error === "string" && !!e.payload.error} agent={e.agent_id ? byId.get(e.agent_id) : undefined} />
-              <button type="button" onClick={() => open(e, seqs)} className="min-w-0 flex-1 whitespace-pre-wrap break-words text-left text-w-sm leading-relaxed text-w-text transition-colors hover:text-w-link">
-                {describeNotification(e, names)}
-                {seqs.length > 1 && <span className={cn(TAG_X, "ml-1.5 align-middle")}>x{seqs.length}</span>}
+              <button type="button" onClick={() => open(e, seqs)} className={cn("min-w-0 flex-1 rounded-md text-left", FOCUS, "focus-visible:ring-offset-0")}>
+                <span className="line-clamp-3 break-words text-w-sm leading-snug text-w-text transition-colors group-hover:text-w-strong">
+                  {describeNotification(e, names)}
+                  {seqs.length > 1 && <span className={cn(TAG_X, "ml-1.5 align-middle")}>x{seqs.length}</span>}
+                </span>
+                <RelativeTime at={e.created_at} className="mt-1 block text-w-2xs leading-none text-w-muted" />
               </button>
-              <div className="flex h-[1.625em] shrink-0 items-center gap-1.5 text-w-sm">
-                <RelativeTime at={e.created_at} className="whitespace-nowrap text-w-2xs leading-none text-w-muted" />
-                {view === "open" && (
-                  <button type="button" onClick={() => clear(seqs)} title="Clear" aria-label="Clear" className={cn("-my-1 -mr-1 grid h-6 w-6 place-items-center rounded-md text-w-muted transition-colors hover:bg-w-mint hover:text-w-ok active:bg-w-ok/20", FOCUS, "focus-visible:ring-offset-0")}>
-                    <Check size={14} weight="bold" />
-                  </button>
-                )}
+              <div className="flex shrink-0 items-center gap-1">
                 {pr && (
                   <a href={pr} target="_blank" rel="noopener noreferrer" className={BTN_PRIMARY_SM}>
                     PR
                   </a>
+                )}
+                {view === "open" && (
+                  <button type="button" onClick={() => clear(seqs)} title="Clear" aria-label="Clear" className={cn("grid h-7 w-7 place-items-center rounded-md text-w-muted opacity-0 transition-[opacity,background-color,color] hover:bg-w-mint hover:text-w-ok focus-visible:opacity-100 group-hover:opacity-100 active:bg-w-ok/20 [@media(hover:none)]:opacity-100", FOCUS, "focus-visible:ring-offset-0")}>
+                    <Check size={14} weight="bold" />
+                  </button>
                 )}
               </div>
               {view === "open" && e.type === "todo.nudge" && typeof e.payload.todo_id === "string" && (

@@ -6,16 +6,16 @@
   html { font-size: calc(100% * var(--w-text-scale, 1)); text-wrap: pretty; }
   :where(h1, h2, h3, h4, h5, h6, dt, figcaption, button, summary, legend, .text-center) { text-wrap: balance; }
   @media (min-width: 1440px) and (min-height: 760px) {
-    html { font-size: calc(17px * var(--w-text-scale, 1)); }
+    html { font-size: calc(16.5px * var(--w-text-scale, 1)); }
   }
   @media (min-width: 1680px) and (min-height: 880px) {
-    html { font-size: calc(18px * var(--w-text-scale, 1)); }
+    html { font-size: calc(17px * var(--w-text-scale, 1)); }
   }
   @media (min-width: 2200px) and (min-height: 1150px) {
-    html { font-size: calc(20px * var(--w-text-scale, 1)); }
+    html { font-size: calc(18px * var(--w-text-scale, 1)); }
   }
   @media (min-width: 2800px) and (min-height: 1450px) {
-    html { font-size: calc(22px * var(--w-text-scale, 1)); }
+    html { font-size: calc(19.5px * var(--w-text-scale, 1)); }
   }
   :where(svg[width="8"][height="8"]) { width: 0.5rem; height: 0.5rem; }
   :where(svg[width="9"][height="9"]) { width: 0.5625rem; height: 0.5625rem; }
@@ -78,6 +78,9 @@
   :root,
   :root:has([data-landing]) {
     color-scheme: light;
+    --w-sky-1: 238 246 253;
+    --w-sky-2: 220 237 251;
+    --w-sky-3: 196 226 248;
     --w-paper: 251 243 224;
     --w-sand: 243 226 191;
     --w-light-card: 255 248 234;
@@ -152,6 +155,9 @@
   }
   :root[data-theme="dark"]:not(:has([data-landing])) {
     color-scheme: dark;
+    --w-sky-1: 13 16 31;
+    --w-sky-2: 21 27 50;
+    --w-sky-3: 33 46 58;
     --w-paper: 38 32 39;
     --w-sand: 56 45 53;
     --w-card: 46 38 45;
@@ -423,7 +429,7 @@
   }
 
   ::view-transition-old(.site-out) {
-    animation: 160ms cubic-bezier(0.4, 0, 1, 1) both vt-fade-out;
+    animation: 160ms cubic-bezier(0.23, 1, 0.32, 1) both vt-fade-out;
   }
 
   ::view-transition-new(.site-in) {
@@ -431,7 +437,7 @@
   }
 
   ::view-transition-old(.doc-out) {
-    animation: 120ms cubic-bezier(0.4, 0, 1, 1) both vt-fade-out;
+    animation: 120ms cubic-bezier(0.23, 1, 0.32, 1) both vt-fade-out;
   }
 
   ::view-transition-new(.doc-in) {
@@ -456,4 +462,8 @@
   ::view-transition-new(*) {
     animation: none !important;
   }
+}
+
+body:has([data-world]) {
+  font-variant-numeric: tabular-nums;
 }

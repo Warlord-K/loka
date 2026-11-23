@@ -904,7 +904,7 @@ test("workspace collections page fully and expose one feedback state", () => {
   assert.match(source, /reports && current\(\) && setAll/);
   assert.match(source, /const loadSearch = useCallback[\s\S]*searchRequests\.begin\(\)[\s\S]*queryRef\.current\.trim\(\) !== q \|\| scopeKeyRef\.current !== targetScopeKey[\s\S]*window\.clearTimeout\(timeout\)[\s\S]*searchRequests\.begin\(\)/);
   assert.match(source, /const loadAll = useCallback[\s\S]*listRequests\.begin\(\)[\s\S]*loadSearch\(0\)[\s\S]*readReportCollection/);
-  assert.match(source, /const libraryCollapsed = readerOpen && libraryHidden[\s\S]*libraryCollapsed \? "@2xl:invisible[\s\S]*!libraryCollapsed && !workspaceMode/);
+  assert.match(source, /const libraryCollapsed = libraryHidden && \(readerOpen \|\| visible\.length > 0\)[\s\S]*const libraryShut = libraryCollapsed \|\| \(libraryEmpty && !readerOpen\)[\s\S]*libraryShut \? "@2xl:invisible[\s\S]*!libraryShut && !workspaceMode/);
   assert.match(source, /!query\.trim\(\) && all === null && !listError \?[\s\S]*: !query\.trim\(\) && listError \?[\s\S]*: query\.trim\(\) && searchError \?[\s\S]*: query\.trim\(\) && searchPending \?/);
   assert.match(source, /query\.trim\(\) \? searchSettled : all !== null[\s\S]*shown\.length === 0/);
   assert.match(source, /!selected && query\.trim\(\) \?[\s\S]*searchError \?[\s\S]*searchPending \?[\s\S]*: !selected && all === null && !listError \?[\s\S]*: !selected && all === null && listError \?/);

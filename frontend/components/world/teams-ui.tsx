@@ -390,8 +390,8 @@ export function TeamsView({
               All teams
             </button>
           )}
-          <InfoNote className="max-w-3xl">
-            Teams work together in their own channel. A quest given to a team goes to its lead, who splits it into parts and keeps everyone posted there, and it closes by itself once every part is done. You can also ask your main agent, for example: make a research team with Ada and Rook.
+          <InfoNote className="max-w-2xl">
+            A team shares one channel. Give it a quest and its lead splits the work, keeps everyone posted there and closes the quest once every part is done. You can also ask your main agent, for example &ldquo;make a research team with Ada and Rook&rdquo;.
           </InfoNote>
           {canWrite && editing === null && (
             <button type="button" onClick={() => setEditing("new")} className={BTN_PRIMARY}>

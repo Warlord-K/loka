@@ -3,9 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Glide from "./glide";
 import { AnimatePresence, motion } from "framer-motion";
-import { CaretRight, Info, MagnifyingGlass, X, type Icon } from "@phosphor-icons/react";
+import { CaretRight, Info, MagnifyingGlass, Tray, X, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { EASE, FOCUS, PANEL, PIXEL } from "./styles";
+import { APP_HIDE, EASE, FOCUS, PIXEL, WINDOW } from "./styles";
 import { EASE_SMOOTH } from "./motion";
 import { Keycap } from "./keycap";
 import { scrollWithin } from "@/lib/scroll";
@@ -64,19 +64,19 @@ export function WindowHeader({
   className?: string;
 }) {
   return (
-    <header className={cn("flex shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2 px-4 py-3.5 sm:px-5", className)}>
+    <header className={cn("flex shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2 px-4 py-3.5 sm:px-5 group-data-[app]/app:h-14 group-data-[app]/app:gap-2.5 group-data-[app]/app:py-0 group-data-[app]/app:pl-4 group-data-[app]/app:pr-3", className)}>
       {leading}
       {HeadIcon && (
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-aqua text-w-link shadow-[0_2px_0_rgb(var(--w-ink))]">
-          <HeadIcon size={20} weight="duotone" />
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-aqua text-w-link shadow-[0_2px_0_rgb(var(--w-ink))] group-data-[app]/app:h-8 group-data-[app]/app:w-8 group-data-[app]/app:shadow-none">
+          <HeadIcon size={18} weight="duotone" />
         </span>
       )}
       <div className="min-w-0 flex-1">
-        <h2 className={cn(PIXEL, "truncate text-w-xl leading-tight text-w-strong")}>{title}</h2>
-        {subtitle && <p className="mt-0.5 line-clamp-2 text-w-xs text-w-muted sm:line-clamp-1">{subtitle}</p>}
+        <h2 title={typeof subtitle === "string" ? subtitle : undefined} className={cn(PIXEL, "truncate text-w-xl leading-tight text-w-strong group-data-[app]/app:text-w-lg")}>{title}</h2>
+        {subtitle && <p className="mt-0.5 line-clamp-2 text-w-xs text-w-muted sm:line-clamp-1 group-data-[app]/app:hidden">{subtitle}</p>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
-      {onClose && <CloseButton onClose={onClose} title={closeTitle} />}
+      {onClose && <CloseButton onClose={onClose} title={closeTitle} className={APP_HIDE} />}
     </header>
   );
 }
@@ -134,8 +134,8 @@ export function SettingsShell({
   }, []);
 
   return (
-    <div role="dialog" aria-modal="true" aria-label={title} className={cn(PANEL, "@container pointer-events-auto mx-auto flex h-full w-full overflow-hidden")}>
-      <nav aria-label={`${title} sections`} className="hidden w-64 shrink-0 flex-col border-r-2 border-dashed border-w-line2 bg-w-sand/50 @3xl:flex">
+    <div role="dialog" aria-modal="true" aria-label={title} className={cn(WINDOW, "@container pointer-events-auto mx-auto flex h-full w-full overflow-hidden")}>
+      <nav aria-label={`${title} sections`} className="hidden w-52 shrink-0 flex-col border-r-2 border-dashed border-w-line2 bg-w-sand/50 @2xl:flex @5xl:w-64">
         <div className="p-3">
           <label className="flex h-10 items-center gap-2 rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 transition-colors focus-within:border-w-ink focus-within:ring-2 focus-within:ring-w-teal">
             <MagnifyingGlass size={15} weight="bold" className="shrink-0 text-w-muted" />
@@ -163,7 +163,7 @@ export function SettingsShell({
         </div>
         <div ref={navList} className="relative min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-4 [&_button]:scroll-my-3">
           <Glide hover=".nav-off" className="rounded-lg bg-w-paper/70" />
-          {groups.length === 0 && <p className="px-2.5 py-2 text-w-sm text-w-muted">Nothing matches.</p>}
+          {groups.length === 0 && <ListEmpty search>Nothing matches.</ListEmpty>}
           {groups.map((group, gi) => (
             <div key={group.name}>
               {gi > 0 || group.name !== items[0].group ? <p className="mb-1 px-2.5 text-w-xs font-medium text-w-muted">{group.name}</p> : null}
@@ -203,7 +203,7 @@ export function SettingsShell({
       </nav>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-[3.75rem] shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2 pl-4 pr-3 @3xl:pl-8">
+        <header className="flex h-[3.75rem] shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2 pl-4 pr-3 @2xl:pl-8">
           <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
             <ol className="flex min-w-0 items-center gap-2 text-w-base">
               <li className="shrink-0">
@@ -219,10 +219,10 @@ export function SettingsShell({
               </li>
             </ol>
           </nav>
-          <CloseButton onClose={onClose} />
+          <CloseButton onClose={onClose} className="group-data-[app-rail]/app:hidden" />
         </header>
 
-        <div ref={strip} className="flex shrink-0 gap-1 overflow-x-auto border-b-2 border-dashed border-w-line2 bg-w-sand/50 px-3 py-2 [scrollbar-width:none] @3xl:hidden" aria-label={`${title} sections`}>
+        <div ref={strip} className="flex shrink-0 gap-1 overflow-x-auto border-b-2 border-dashed border-w-line2 bg-w-sand/50 px-3 py-2 [scrollbar-width:none] @2xl:hidden" aria-label={`${title} sections`}>
           {items.map((item) => {
             const on = item.id === current.id;
             return (
@@ -254,7 +254,7 @@ export function SettingsShell({
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0, transition: { duration: 0.2, ease: EASE_SMOOTH } }}
               exit={{ opacity: 0, transition: { duration: 0.1, ease: EASE_SMOOTH } }}
-              className="mx-auto w-full max-w-3xl space-y-8 px-4 pb-10 pt-6 @3xl:px-8 @3xl:pt-8 @7xl:max-w-5xl"
+              className="mx-auto w-full max-w-3xl space-y-8 px-4 pb-10 pt-6 @2xl:px-8 @2xl:pt-8 @7xl:max-w-5xl"
             >
               {children}
             </motion.div>
@@ -321,11 +321,21 @@ export function Switch({ checked, onChange, label, disabled, id }: { checked: bo
     >
       <span
         className={cn(
-          "h-4 w-4 rounded-[0.25rem] border-2 border-w-ink bg-w-paper shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,width] duration-200 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] group-active/switch:w-5 motion-reduce:transition-none",
+          "h-4 w-4 rounded-[0.25rem] border-2 border-w-ink bg-w-paper shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,width] duration-200 ease-w-out group-active/switch:w-5 motion-reduce:transition-none",
           checked ? "translate-x-[1.3rem] group-active/switch:translate-x-[1.05rem]" : "translate-x-0.5",
         )}
       />
     </button>
+  );
+}
+
+export function ListEmpty({ children, search = false, as: Tag = "p", className }: { children: React.ReactNode; search?: boolean; as?: "p" | "li" | "div"; className?: string }) {
+  const Glyph = search ? MagnifyingGlass : Tray;
+  return (
+    <Tag className={cn("flex items-start gap-2 px-2.5 py-2.5 text-w-sm leading-relaxed text-w-muted motion-safe:animate-w-fade", className)}>
+      <Glyph size={15} weight="duotone" aria-hidden className="mt-[0.2rem] shrink-0 text-w-faint" />
+      <span className="min-w-0">{children}</span>
+    </Tag>
   );
 }
 

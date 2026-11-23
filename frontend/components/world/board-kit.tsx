@@ -9,14 +9,14 @@ type ColumnProps = {
   count: number;
   icon?: React.ReactNode;
   over?: boolean;
-  compact?: boolean;
   empty?: React.ReactNode;
+  fill?: boolean;
   className?: string;
   children?: React.ReactNode;
 } & Omit<React.HTMLAttributes<HTMLDivElement>, "children" | "className">;
 
 export const BoardColumn = forwardRef<HTMLDivElement, ColumnProps>(function BoardColumn(
-  { label, count, icon, over = false, compact = false, empty, className, children, ...rest },
+  { label, count, icon, over = false, empty, fill = false, className, children, ...rest },
   ref,
 ) {
   return (
@@ -25,9 +25,9 @@ export const BoardColumn = forwardRef<HTMLDivElement, ColumnProps>(function Boar
       aria-label={`${label}, ${count}`}
       {...rest}
       className={cn(
-        "flex min-h-0 shrink-0 snap-start flex-col rounded-xl border-2 transition-colors",
+        "flex max-h-full min-h-0 snap-start flex-col self-start rounded-xl border-2 transition-colors",
+        fill ? "w-[min(17rem,80vw)] shrink-0 sm:w-auto sm:min-w-[17rem] sm:flex-1 sm:basis-0" : "w-[min(17rem,80vw)] shrink-0",
         EASE,
-        compact ? "w-[min(13rem,64vw)] @4xl:w-auto @4xl:min-w-[9rem] @4xl:flex-[0.6]" : "w-[min(18rem,80vw)] @4xl:w-auto @4xl:min-w-[12rem] @4xl:flex-1",
         over ? "border-w-teal bg-w-aqua/70" : "border-transparent bg-w-sand/45",
         className,
       )}

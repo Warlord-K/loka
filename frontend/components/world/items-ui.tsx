@@ -1,5 +1,6 @@
 "use client";
 
+import { TabUnderline } from "./glide";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Alarm, ArrowLeft, ArrowsOutLineHorizontal, CaretDown, Check, CheckSquare, CheckSquareOffset, Copy, DotsSixVertical, LinkSimple, Notepad, PaintBucket, Plus, Robot, Square, Trash } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
@@ -8,11 +9,12 @@ import { navigationDetails } from "@/lib/navigation-details";
 import { useNow } from "@/lib/clock";
 import { checklistMarkdown, useCopy } from "@/lib/copy";
 import { matchesQuery, worldApi, type WorldAgent, type WorldItem } from "@/lib/world";
-import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, PANEL, TAB, TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X } from "./styles";
+import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, PIXEL, TAB, TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW } from "./styles";
+import { Keys } from "./keycap";
 import { FilterField } from "./filter-field";
 import { TodoBoard } from "./todos-ui";
 import { ownsItem, ScopeToggle, useEveryone } from "./scope";
-import { EmptyState, WindowHeader } from "./settings-shell";
+import { EmptyState, WindowHeader, ListEmpty } from "./settings-shell";
 import { escapeTaken } from "@/lib/escape";
 import { WorldLinkButton, worldUrl } from "./message-links";
 import { quoteProps } from "./quote";
@@ -320,7 +322,8 @@ function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { on
       live.current = false;
     };
   }, []);
-  const submit = async (event: FormEvent) => {
+  const lines = items.split("\n").filter((line) => line.trim()).length;
+  const submit = async (event: FormEvent | React.KeyboardEvent) => {
     event.preventDefault();
     if (!title.trim() || busy) return;
     const request = onBeginNavigation?.();
@@ -343,17 +346,39 @@ function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { on
     }
   };
   return (
-    <form onSubmit={submit} className="mx-auto w-full max-w-xl space-y-3 rounded-xl border-2 border-w-line bg-w-card p-4">
-      <div>
-        <h2 className="text-w-md font-semibold text-w-strong">New list</h2>
-        <p className="text-w-xs text-w-muted">Add one item per line.</p>
+    <form
+      onSubmit={submit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void submit(event);
+      }}
+      className="mx-auto flex w-full max-w-3xl flex-col overflow-hidden rounded-xl border-2 border-w-line bg-w-card motion-safe:animate-w-rise"
+    >
+      <div className="border-b-2 border-dashed border-w-line px-5 py-4">
+        <h2 className={cn(PIXEL, "text-w-xl leading-none text-w-strong")}>New list</h2>
+        <p className="mt-1.5 text-w-xs text-w-muted">Name it, then add one item per line.</p>
       </div>
-      <input autoFocus className={cn(INPUT, "w-full")} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="List name" aria-label="List name" />
-      <textarea className={cn(INPUT, "min-h-[8rem] w-full")} value={items} onChange={(event) => setItems(event.target.value)} placeholder={"Milk\nBread\nCoffee"} aria-label="List items, one per line" />
-      {error && <p role="alert" className="text-w-sm text-w-danger">{error}</p>}
-      <div className="flex justify-end gap-2">
-        <button type="button" onClick={onCancel} className={BTN_SECONDARY}>Cancel</button>
-        <button type="submit" disabled={busy || !title.trim()} className={BTN_PRIMARY}>{busy ? "Making" : "Make list"}</button>
+      <div className="space-y-4 px-5 py-5">
+        <label className="block">
+          <span className="mb-1.5 block text-w-xs font-semibold text-w-muted">Name</span>
+          <input autoFocus className={cn(INPUT, "w-full")} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Groceries, launch checklist, reading list" aria-label="List name" />
+        </label>
+        <label className="block">
+          <span className="mb-1.5 flex items-baseline justify-between gap-2 text-w-xs font-semibold text-w-muted">
+            Items
+            <span className="font-normal tabular-nums text-w-faint">{lines === 1 ? "1 item" : `${lines} items`}</span>
+          </span>
+          <textarea className={cn(INPUT, "h-auto min-h-[16rem] w-full resize-y py-3 leading-relaxed")} value={items} onChange={(event) => setItems(event.target.value)} placeholder={"Milk\nBread\nCoffee"} aria-label="List items, one per line" />
+        </label>
+        {error && <p role="alert" className="text-w-sm text-w-danger">{error}</p>}
+      </div>
+      <div className="flex items-center justify-between gap-3 border-t-2 border-dashed border-w-line px-5 py-3.5">
+        <span className="hidden items-center gap-1.5 text-w-xs text-w-muted sm:flex">
+          <Keys keys={["⌘", "↵"]} size="sm" /> to make it
+        </span>
+        <div className="ml-auto flex gap-2">
+          <button type="button" onClick={onCancel} className={BTN_SECONDARY}>Cancel</button>
+          <button type="submit" disabled={busy || !title.trim()} className={BTN_PRIMARY}>{busy ? "Making" : "Make list"}</button>
+        </div>
       </div>
     </form>
   );
@@ -516,7 +541,7 @@ export function ListsPanel({
   );
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Your lists" className={cn(PANEL, "pointer-events-auto flex h-full w-full flex-col overflow-hidden @container")}>
+    <div role="dialog" aria-modal="true" aria-label="Your lists" className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden @container")}>
       <WindowHeader
         title={focused?.name ?? "Lists"}
         subtitle={focusId ? "A checklist from your Lists board." : 'To-dos and timers. Type "stretch 20m" to add one with a timer.'}
@@ -550,7 +575,6 @@ export function ListsPanel({
               </button>
             )}
             <ScopeToggle others={othersCount} className="hidden @xl:inline-flex" />
-            <FilterField value={filter} onChange={setFilter} placeholder="Filter lists" className="hidden w-56 @xl:flex" />
             <ReminderStack groups={reminders} now={now} by={by} canWrite={canWrite} onArchive={(...ids) => void archive(...ids)} />
             {sideToggle}
           </>
@@ -558,6 +582,7 @@ export function ListsPanel({
       />
       {!focusId && (
         <div className={TABS} role="tablist">
+        <TabUnderline />
           {(
             [
               ["todos", "To-dos", CheckSquareOffset, 0],
@@ -584,6 +609,7 @@ export function ListsPanel({
               {count > 0 && <span className={TAB_COUNT}>{count}</span>}
             </button>
           ))}
+          {!creating && <FilterField value={filter} onChange={setFilter} placeholder="Filter lists" className="my-1.5 ml-auto hidden w-56 self-center @xl:flex" />}
         </div>
       )}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 @xl:p-5 @4xl:overflow-hidden">
@@ -674,7 +700,11 @@ export function ListsPanel({
                   </Fold>
                 </div>
               )}
-              {lists.length === 0 && yours.length === 0 && <p className="text-w-base text-w-muted">No lists match.</p>}
+              {lists.length === 0 && yours.length === 0 && (filter.trim() ? (
+                <ListEmpty search className="px-0">No lists match.</ListEmpty>
+              ) : (
+                <EmptyState icon={Notepad} title="No lists yet" description="Ask any agent to make a checklist for you, or start one with New list." />
+              ))}
             </div>
           </div>
         )}

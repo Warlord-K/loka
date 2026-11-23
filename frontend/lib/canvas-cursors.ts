@@ -144,6 +144,7 @@ export interface PersonPresence {
   userId: string;
   name: string;
   point: Point | null;
+  beat: boolean;
 }
 
 export function personPresence(event: CursorEventLike, reportId: string, meId: string | null): PersonPresence | null {
@@ -153,7 +154,7 @@ export function personPresence(event: CursorEventLike, reportId: string, meId: s
   const name = typeof event.payload.name === "string" && event.payload.name.trim() ? event.payload.name.trim() : "Someone";
   const { x, y } = event.payload;
   const point = event.payload.leaving === true || typeof x !== "number" || typeof y !== "number" ? null : { x, y };
-  return { actor: `person:${userId}`, userId, name: shortName(name), point };
+  return { actor: `person:${userId}`, userId, name: shortName(name), point, beat: event.payload.here === true && event.payload.leaving !== true };
 }
 
 export interface SentPresence {
@@ -167,6 +168,10 @@ export function presenceDue(last: SentPresence | null, next: { x: number; y: num
   if (!last) return true;
   if (now - last.at < PRESENCE_GAP_MS) return false;
   return next.item !== last.item || Math.hypot(next.x - last.x, next.y - last.y) >= PRESENCE_MOVE_MIN;
+}
+
+export function sameSpot(cursor: Cursor | undefined, point: Point | null): boolean {
+  return Boolean(cursor && point && Math.hypot(cursor.to.x - point.x, cursor.to.y - point.y) < 1);
 }
 
 export function positionAt(cursor: Cursor, now: number, still = false): Point {

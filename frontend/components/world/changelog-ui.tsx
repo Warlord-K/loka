@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import { CHANGELOG, changelogSeen, markChangelogSeen } from "@/lib/changelog";
 import { Header } from "./panels";
-import { PANEL, PILL_WARN } from "./styles";
+import { PILL_WARN, WINDOW } from "./styles";
 import { escapeTaken } from "@/lib/escape";
 
 function Bold({ text }: { text: string }) {
@@ -36,7 +36,7 @@ export function ChangelogPanel({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div role="dialog" aria-modal="true" aria-label="What's new" className={cn(PANEL, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
+    <div role="dialog" aria-modal="true" aria-label="What's new" className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
       <Header title="What's new" subtitle="Newest first." onClose={onClose} />
       <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <ol className="mx-auto flex max-w-[70ch] flex-col gap-6">
