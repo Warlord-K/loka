@@ -7,6 +7,7 @@ import { desktopApi, isDesktopApp } from "@/lib/desktop";
 import { worldApi, type FeatureKey, type FeatureReadiness, type Readiness, type SetupAction, type SetupFix } from "@/lib/world";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY } from "./styles";
 import { OPEN_TERMINAL_EVENT, RunCommandContext } from "./run-command";
+import { Loaded, SettingsCard } from "./settings-shell";
 
 const FRESH_MS = 15_000;
 export const SETUP_EVENT = "world-setup";
@@ -85,7 +86,7 @@ export function SetupHint({
       className={cn(
         "flex items-start gap-3 rounded-lg border-2 text-left",
         compact ? "p-2.5" : "p-3.5",
-        dark ? "border-white/25 bg-white/10 text-w-onscrim" : "border-dashed border-w-line2 bg-w-card text-w-text",
+        dark ? "border-white/25 bg-white/10 text-w-onscrim" : "border-dashed border-w-line bg-w-card text-w-text",
         className,
       )}
     >
@@ -118,26 +119,66 @@ const LOCAL_FEATURES = new Set<string>(["devices", "terminal", "workshop", "brow
 
 export function SetupChecklist({ onAction }: { onAction?: () => void }) {
   const readiness = useReadiness();
-  if (!readiness) return <p className="text-w-sm text-w-muted">Checking what is set up...</p>;
+  if (!readiness) return <Loaded ready={false} label="Checking what is set up">{null}</Loaded>;
   const local = readiness.features.filter((f) => LOCAL_FEATURES.has(f.key));
   const ready = local.filter((f) => f.state === "ready");
   const pending = local.filter((f) => f.state === "needs_setup");
+  const total = ready.length + pending.length;
   return (
-    <div className="space-y-2">
-      {pending.map((f) => (
-        <SetupHint key={f.key} feature={f} compact onAction={onAction} />
-      ))}
-      {ready.length > 0 && (
-        <ul className="flex flex-wrap gap-1.5 pt-1">
-          {ready.map((f) => (
-            <li key={f.key} title={f.reason} className="inline-flex items-center gap-1 rounded-md border border-w-line2 bg-w-field px-1.5 py-0.5 text-w-xs text-w-text2">
-              <CheckCircle size={12} weight="fill" className="text-w-teal" />
-              {f.label}
-            </li>
-          ))}
-        </ul>
+    <div className="space-y-6 motion-safe:animate-w-fade">
+      <div className="flex items-center gap-4 rounded-xl border-2 border-w-line bg-w-card/70 px-4 py-3.5">
+        <div className="min-w-0 flex-1">
+          <p className="text-w-sm font-semibold text-w-strong">{pending.length === 0 ? "Everything is set up" : `${ready.length} of ${total} ready`}</p>
+          <div className="mt-2 h-1.5 overflow-hidden rounded-sm bg-w-sand">
+            <div className="h-full origin-left rounded-sm bg-w-teal motion-safe:animate-[w-grow-x_600ms_cubic-bezier(0.22,1,0.36,1)_both]" style={{ width: `${total ? Math.round((ready.length / total) * 100) : 100}%` }} />
+          </div>
+        </div>
+        {readiness.clis.length > 0 && <p className="hidden shrink-0 text-right text-w-xs text-w-muted @lg:block">Coding tools online<br /><span className="font-medium text-w-text2">{readiness.clis.join(", ")}</span></p>}
+      </div>
+      {pending.length > 0 && (
+        <SettingsCard rows>
+          {pending.map((f) => {
+            const action = f.action;
+            return (
+              <div key={f.key} className="flex items-start gap-3 px-4 py-3.5">
+                <span aria-hidden className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-w-sand text-w-warn">
+                  <Wrench size={16} weight="duotone" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-w-sm font-medium text-w-text">{f.label}</p>
+                  <p className="mt-0.5 text-w-xs leading-relaxed text-w-muted">{f.reason}{f.step ? ` ${f.step}` : ""}</p>
+                </div>
+                {action && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAction?.();
+                      requestSetup(action);
+                    }}
+                    className={cn(BTN_SECONDARY_SM, "shrink-0")}
+                  >
+                    {ACTION_LABEL[action]}
+                    <ArrowRight size={12} weight="bold" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </SettingsCard>
       )}
-      {readiness.clis.length > 0 && <p className="text-w-xs text-w-muted">CLIs on online devices: {readiness.clis.join(", ")}</p>}
+      {ready.length > 0 && (
+        <div className="space-y-2">
+          <p className="px-1 text-w-xs font-semibold text-w-muted">Ready</p>
+          <ul className="flex flex-wrap gap-1.5">
+            {ready.map((f) => (
+              <li key={f.key} title={f.reason} className="inline-flex items-center gap-1.5 rounded-md border-2 border-w-line bg-w-card px-2 py-1 text-w-xs font-medium text-w-text2">
+                <CheckCircle size={13} weight="fill" className="text-w-teal" />
+                {f.label}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

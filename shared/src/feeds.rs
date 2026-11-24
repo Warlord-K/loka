@@ -375,12 +375,16 @@ pub fn check_url(raw: &str) -> Result<reqwest::Url> {
 }
 
 fn client() -> Result<reqwest::Client> {
+    client_with(Duration::from_secs(20), Duration::from_secs(10), concat!("Loka-feed-reader/", env!("CARGO_PKG_VERSION")))
+}
+
+fn client_with(timeout: Duration, connect: Duration, agent: &'static str) -> Result<reqwest::Client> {
     let private = allow_private();
     let mut builder = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(20))
-        .connect_timeout(Duration::from_secs(10))
-        .user_agent(concat!("Loka-feed-reader/", env!("CARGO_PKG_VERSION")))
+        .timeout(timeout)
+        .connect_timeout(connect)
+        .user_agent(agent)
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 5 {
                 attempt.error("too many redirects")
@@ -409,6 +413,12 @@ pub async fn get_public_text(url: &str, limit: usize) -> Result<String> {
         body.extend_from_slice(&chunk);
     }
     Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+pub async fn get_public_quick(url: &str, timeout: Duration, accept: &str) -> Result<reqwest::Response> {
+    let url = check_url(url)?;
+    let agent = concat!("Mozilla/5.0 (compatible; Loka-link-preview/", env!("CARGO_PKG_VERSION"), ")");
+    Ok(client_with(timeout, Duration::from_secs(4), agent)?.get(url).header(reqwest::header::ACCEPT, accept).send().await?.error_for_status()?)
 }
 
 pub async fn get_public(url: &str) -> Result<reqwest::Response> {

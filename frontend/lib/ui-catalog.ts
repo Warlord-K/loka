@@ -4,6 +4,67 @@ import { z } from "zod";
 
 const tone = z.enum(["normal", "muted", "ok", "warn", "danger"]).nullish();
 const bound = <T extends z.ZodTypeAny>(inner: T) => z.union([inner, z.record(z.string(), z.unknown())]);
+const utf8Max = (max: number) => z.string().refine((value) => new TextEncoder().encode(value).length <= max);
+const utf8 = (max: number) => utf8Max(max).refine((value) => value.trim().length > 0);
+const diffLine = z.number().int().min(1).max(2147483647).nullish();
+const diffProps = z.object({
+  path: utf8(500),
+  patch: utf8(12000).refine((value) => value.split("\n").length <= 160),
+  summary: utf8(300),
+  side: z.enum(["LEFT", "RIGHT"]).nullish(),
+  line: diffLine,
+  startLine: diffLine,
+}).strict().superRefine((value, ctx) => {
+  if (value.startLine !== null && value.startLine !== undefined && (value.line === null || value.line === undefined)) {
+    ctx.addIssue({ code: "custom", path: ["startLine"], message: "startLine requires line" });
+  } else if (value.startLine !== null && value.startLine !== undefined && value.line !== null && value.line !== undefined && value.startLine > value.line) {
+    ctx.addIssue({ code: "custom", path: ["startLine"], message: "startLine must not exceed line" });
+  }
+});
+const ganttDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return year >= 1900 && year <= 2200 && date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}).nullish();
+const ganttRow = z.object({
+  id: z.string().min(1).max(48).regex(/^[A-Za-z0-9_-]+$/),
+  label: utf8(160),
+  start: ganttDate,
+  end: ganttDate,
+  owner: utf8Max(80).nullish(),
+  status: z.enum(["planned", "in-progress", "done", "blocked"]).nullish(),
+  dependsOn: z.array(z.string().min(1).max(48).regex(/^[A-Za-z0-9_-]+$/)).max(8).nullish(),
+}).strict();
+const ganttProps = z.object({ title: utf8(120), rows: z.array(ganttRow).min(1).max(20) }).strict().superRefine((value, ctx) => {
+  const ids = new Set<string>();
+  for (const [index, row] of value.rows.entries()) {
+    if (ids.has(row.id)) ctx.addIssue({ code: "custom", path: ["rows", index, "id"], message: "id must be unique" });
+    ids.add(row.id);
+    if ((row.start === null || row.start === undefined) !== (row.end === null || row.end === undefined)) {
+      ctx.addIssue({ code: "custom", path: ["rows", index], message: "start and end must appear together" });
+    } else if (row.start && row.end && row.end < row.start) {
+      ctx.addIssue({ code: "custom", path: ["rows", index, "end"], message: "end must not precede start" });
+    }
+    if (row.dependsOn && new Set(row.dependsOn).size !== row.dependsOn.length) {
+      ctx.addIssue({ code: "custom", path: ["rows", index, "dependsOn"], message: "dependencies must be distinct" });
+    }
+  }
+  for (const [index, row] of value.rows.entries()) {
+    for (const dependency of row.dependsOn ?? []) {
+      if (dependency === row.id || !ids.has(dependency)) ctx.addIssue({ code: "custom", path: ["rows", index, "dependsOn"], message: "dependency must name another row" });
+    }
+  }
+});
+const flameProps = z.object({
+  title: utf8(120),
+  uploadId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+  summary: utf8(300),
+}).strict();
+const patchProps = z.object({
+  title: utf8(120),
+  uploadId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+  summary: utf8(300),
+}).strict();
 
 export const uiCatalog = defineCatalog(schema, {
   components: {
@@ -51,6 +112,22 @@ export const uiCatalog = defineCatalog(schema, {
         stacked: z.boolean().nullish(),
       }),
       description: "A bar, line, area or pie chart; every series has one number per label",
+    },
+    Diff: {
+      props: diffProps,
+      description: "A read-only single-file unified diff with a plain-text summary",
+    },
+    Gantt: {
+      props: ganttProps,
+      description: "A read-only project timeline with supplied dates, dependencies and unscheduled work",
+    },
+    FlameGraph: {
+      props: flameProps,
+      description: "A read-only flame graph from an authorized Loka upload",
+    },
+    Patch: {
+      props: patchProps,
+      description: "A read-only multi-file unified git patch from an authorized Loka upload",
     },
     List: {
       props: z.object({ items: z.array(z.string()).max(30), ordered: z.boolean().nullish() }),
@@ -100,6 +177,7 @@ export const uiCatalog = defineCatalog(schema, {
 export const UI_LIMITS = { bytes: 32768, elements: 80 };
 
 const ACTIONS = new Set(["reply", "submit", "setState", "pushState", "removeState", "validateForm"]);
+const DATA_ONLY = new Set(["Diff", "FlameGraph", "Patch"]);
 
 function bindings(on: unknown): { action?: unknown }[] {
   if (!on || typeof on !== "object") return [];
@@ -123,6 +201,7 @@ export function checkUiSpec(raw: unknown): Spec | null {
   for (const el of elements) {
     const def = components[el.type];
     if (!def || !def.props.safeParse(el.props ?? {}).success) return null;
+    if (DATA_ONLY.has(el.type) && el.on && Object.keys(el.on).length > 0) return null;
     if (bindings((el as { on?: unknown }).on).some((b) => typeof b?.action !== "string" || !ACTIONS.has(b.action))) return null;
   }
   if (!validateSpec(spec).valid) return null;

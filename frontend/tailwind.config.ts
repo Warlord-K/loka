@@ -143,6 +143,8 @@ const config: Config = {
         "w-md": "0.9375rem",
         "w-lg": "1.0625rem",
         "w-xl": "1.25rem",
+        "w-2xl": "1.5rem",
+        "w-3xl": "1.875rem",
       },
       boxShadow: {
         "card": "0 1px 3px rgba(0,0,0,0.25), 0 1px 2px rgba(0,0,0,0.15)",
@@ -159,8 +161,8 @@ const config: Config = {
       },
       keyframes: {
         "card-enter": {
-          from: { opacity: "0", transform: "translateY(8px)" },
-          to: { opacity: "1", transform: "translateY(0)" },
+          from: { opacity: "0" },
+          to: { opacity: "1" },
         },
         "w-bar-grow": {
           from: { transform: "scaleY(0)" },
@@ -192,16 +194,25 @@ const config: Config = {
           to: { opacity: "1", transform: "translateY(0)" },
         },
         "job-in": {
-          from: { opacity: "0", transform: "translateY(4px)" },
-          to: { opacity: "1", transform: "translateY(0)" },
+          from: { opacity: "0" },
+          to: { opacity: "1" },
+        },
+        "w-load": {
+          "0%": { transform: "translateX(-100%)" },
+          "100%": { transform: "translateX(300%)" },
         },
         "w-pop": {
           from: { opacity: "0", transform: "translateY(-4px) scale(0.97)" },
           to: { opacity: "1", transform: "translateY(0) scale(1)" },
         },
         "w-rise": {
-          from: { opacity: "0", transform: "translateY(6px)" },
-          to: { opacity: "1", transform: "translateY(0)" },
+          from: { opacity: "0" },
+          to: { opacity: "1" },
+        },
+        "w-pin": {
+          "0%": { opacity: "0", transform: "translateY(-0.75rem) scale(1.04)" },
+          "55%": { opacity: "1" },
+          "100%": { opacity: "1", transform: "translateY(0) scale(1)" },
         },
         "w-fade": {
           from: { opacity: "0" },
@@ -283,8 +294,10 @@ const config: Config = {
         "w-splash-in": "w-splash-in 500ms cubic-bezier(0.22, 1, 0.36, 1) both",
         "pop-in": "pop-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
         "job-in": "job-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
+        "w-load": "w-load 1.1s ease-in-out infinite",
         "w-pop": "w-pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
         "w-rise": "w-rise 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
+        "w-pin": "w-pin 560ms cubic-bezier(0.22, 1, 0.36, 1) backwards",
         "w-fade": "w-fade 180ms ease-out both",
         "w-fade-quick": "w-fade 100ms cubic-bezier(0.23, 1, 0.32, 1) both",
         "tip-text": "tip-text 160ms ease-out both",

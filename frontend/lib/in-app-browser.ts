@@ -120,3 +120,63 @@ export function handOffMessage(task: string, url: string, profile: string, share
   const logins = shared ? `You have my ${profile} logins for this.` : "You browse with your own logins, so sign in or ask me if a page needs it.";
   return `Take over from my browser: open ${url} in your browser and do this: ${what}\n${logins} I am watching your browser in Loka.`;
 }
+
+export type PaneHistory = { stack: string[]; at: number; pending: "back" | "forward" | "reload" | null; known: boolean };
+
+export function freshHistory(url: string | null, known: boolean): PaneHistory {
+  return { stack: url ? [url] : [], at: url ? 0 : -1, pending: null, known };
+}
+
+export function stepHistory(history: PaneHistory, step: "back" | "forward" | "reload"): PaneHistory {
+  return { ...history, pending: step };
+}
+
+export function landHistory(history: PaneHistory, url: string): PaneHistory {
+  const { stack, at, pending } = history;
+  if (stack[at] === url) return { ...history, pending: null };
+  if (pending === "back" && at > 0) return { ...history, at: at - 1, stack: stack[at - 1] === url ? stack : [...stack.slice(0, at - 1), url, ...stack.slice(at)], pending: null };
+  if (pending === "forward" && at < stack.length - 1) return { ...history, at: at + 1, stack: stack[at + 1] === url ? stack : [...stack.slice(0, at + 1), url, ...stack.slice(at + 2)], pending: null };
+  if (pending === "back") return { stack: [url, ...stack.slice(at)], at: 0, pending: null, known: false };
+  const next = [...stack.slice(0, at + 1), url].slice(-100);
+  return { ...history, stack: next, at: next.length - 1, pending: null };
+}
+
+export function canGoBack(history: PaneHistory): boolean {
+  return history.at > 0 || !history.known;
+}
+
+export function canGoForward(history: PaneHistory): boolean {
+  return history.at < history.stack.length - 1;
+}
+
+export type AddressParts = { secure: boolean; host: string; rest: string };
+
+export function addressParts(raw: string): AddressParts | null {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    const host = url.hostname.replace(/^www\./, "");
+    const rest = `${url.pathname === "/" ? "" : url.pathname}${url.search}`;
+    return { secure: url.protocol === "https:", host, rest };
+  } catch {
+    return null;
+  }
+}
+
+export const RECENT_MAX = 8;
+
+export function loadRecent(raw: string | null): string[] {
+  try {
+    const list = JSON.parse(raw ?? "[]");
+    return Array.isArray(list) ? list.filter((u): u is string => typeof u === "string" && addressParts(u) !== null).slice(0, RECENT_MAX) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rememberRecent(list: string[], url: string): string[] {
+  const parts = addressParts(url);
+  if (!parts) return list;
+  const host = (u: string) => addressParts(u)?.host;
+  return [url, ...list.filter((u) => host(u) !== parts.host)].slice(0, RECENT_MAX);
+}

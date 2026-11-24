@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { GitBranch, Hammer, MagnifyingGlass, Plus, Robot, SidebarSimple, TerminalWindow, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type SessionBrief, type WorldAgent, type WorldEvent } from "@/lib/world";
@@ -335,7 +335,11 @@ export function Workbench({
   onOpenAgent,
   onClose,
   closeRequest,
+  frame,
+  framed = true,
 }: {
+  frame?: CSSProperties;
+  framed?: boolean;
   request: OpenWorkshopDetail;
   agents: WorldAgent[];
   renderAgent: (agent: WorldAgent, attach: { on: string; off: string; read: () => MessageQuote | null }) => React.ReactNode;
@@ -343,6 +347,8 @@ export function Workbench({
   onClose: () => void;
   closeRequest: RefObject<(() => boolean) | null>;
 }) {
+  const frameStyle: CSSProperties | undefined = frame ? { right: 0, bottom: 0, ...frame } : undefined;
+  const frameClass = frame ? cn("z-[40] overflow-hidden", framed && "rounded-tl-2xl") : "inset-0 z-[70]";
   const [session, setSession] = useState<SessionBrief | null>(null);
   const [sessionFor, setSessionFor] = useState<OpenWorkshopDetail | null>(null);
   const [choices, setChoices] = useState<SessionBrief[] | null>(null);
@@ -822,7 +828,7 @@ export function Workbench({
 
   if (choices && !session) {
     return (
-      <div role="dialog" aria-modal="true" aria-label="Workshop" className="fixed inset-0 z-[70] flex flex-col bg-[#140d18]">
+      <div role="dialog" aria-modal="true" aria-label="Workshop" style={frameStyle} className={cn("fixed flex flex-col bg-[#140d18]", frameClass)}>
         {header}
         <Picker
           sessions={choices}
@@ -840,7 +846,7 @@ export function Workbench({
 
   if (problem || !info || !wkey || !session) {
     return (
-      <div role="dialog" aria-modal="true" aria-label="Workshop" className="fixed inset-0 z-[70] flex flex-col bg-[#140d18]">
+      <div role="dialog" aria-modal="true" aria-label="Workshop" style={frameStyle} className={cn("fixed flex flex-col bg-[#140d18]", frameClass)}>
         {header}
         <div className="grid flex-1 place-items-center p-6 text-center">
           <div className="max-w-md text-[#9c8a9a]">
@@ -856,7 +862,7 @@ export function Workbench({
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Workshop" className="fixed inset-0 z-[70] flex flex-col bg-[#140d18] text-[#e9dcc6]">
+    <div role="dialog" aria-modal="true" aria-label="Workshop" style={frameStyle} className={cn("fixed flex flex-col bg-[#140d18] text-[#e9dcc6]", frameClass)}>
       {header}
       {live && (
         <div className="flex shrink-0 items-center gap-2 border-b border-[#4a3a1a] bg-[#2c2312] px-3 py-1 text-w-xs text-[#f2d79a]">

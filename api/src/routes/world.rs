@@ -3410,6 +3410,9 @@ pub async fn post_channel(
     Json(body): Json<PostChannel>,
 ) -> Result<(StatusCode, Json<loka_shared::channels::ChannelMessage>), StatusCode> {
     let channel = visible_channel(&state, user.0, id).await?;
+    if !state.world.room_poster_ok(channel.id, user.0).await.map_err(internal)? {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let attachments = attachment_meta(&state, &viewer, &body.attachments).await?;
     let links = visible_links(&state, &viewer, &body.body).await?;
     let msg = state

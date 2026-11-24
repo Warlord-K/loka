@@ -472,6 +472,7 @@ fn emit_cursor_events(
     json: &serde_json::Value,
     tx: Option<&crate::cli::EventSender>,
     tool_use_names: &mut HashMap<String, String>,
+    tool_timings: &mut crate::cli::ToolTimings,
     last_assistant_text: &mut String,
 ) {
     match json.get("type").and_then(|v| v.as_str()) {
@@ -482,6 +483,7 @@ fn emit_cursor_events(
                 if subtype == Some("started") {
                     if let Some(call_id) = call_id {
                         tool_use_names.insert(call_id.to_string(), tool.clone());
+                        tool_timings.start(call_id, &tool);
                     }
                     if let Some(tx) = tx {
                         let _ = tx.send(StreamEvent::ToolUse {
@@ -509,6 +511,9 @@ fn emit_cursor_events(
                                 let _ = tx.send(StreamEvent::ToolResult { tool, output });
                             }
                         }
+                        if let Some(timing) = call_id.and_then(|id| tool_timings.finish(id)) {
+                            let _ = tx.send(timing);
+                        }
                     }
                 }
             }
@@ -533,6 +538,7 @@ fn emit_cursor_events(
                                 {
                                     tool_use_names
                                         .insert(tool_use_id.to_string(), tool.to_string());
+                                    tool_timings.start(tool_use_id, tool);
                                 }
                                 let _ = tx.send(StreamEvent::ToolUse {
                                     tool: tool.to_string(),
@@ -567,9 +573,8 @@ fn emit_cursor_events(
                         if block.get("type").and_then(|v| v.as_str()) != Some("tool_result") {
                             continue;
                         }
-                        let tool = block
-                            .get("tool_use_id")
-                            .and_then(|v| v.as_str())
+                        let tool_use_id = block.get("tool_use_id").and_then(|v| v.as_str());
+                        let tool = tool_use_id
                             .and_then(|tool_use_id| tool_use_names.get(tool_use_id))
                             .cloned()
                             .unwrap_or_else(|| "unknown".to_string());
@@ -578,10 +583,12 @@ fn emit_cursor_events(
                             .map(summarize_tool_output)
                             .unwrap_or_default();
                         let output = output.trim().to_string();
-                        if output.is_empty() {
-                            continue;
+                        if !output.is_empty() {
+                            let _ = tx.send(StreamEvent::ToolResult { tool, output });
                         }
-                        let _ = tx.send(StreamEvent::ToolResult { tool, output });
+                        if let Some(timing) = tool_use_id.and_then(|id| tool_timings.finish(id)) {
+                            let _ = tx.send(timing);
+                        }
                     }
                 }
             }
@@ -704,6 +711,7 @@ async fn run_inner(opts: &CliOptions<'_>, plugin_dir: Option<&Path>) -> Result<C
     let mut is_error_response = false;
     let mut usage = crate::cli::Usage::default();
     let mut tool_use_names: HashMap<String, String> = HashMap::new();
+    let mut tool_timings = crate::cli::ToolTimings::default();
 
     let silent_after = crate::cli::silent_after();
     let mut heard = false;
@@ -755,7 +763,13 @@ async fn run_inner(opts: &CliOptions<'_>, plugin_dir: Option<&Path>) -> Result<C
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
             }
-            _ => emit_cursor_events(&json, opts.event_tx.as_ref(), &mut tool_use_names, &mut last_assistant_text),
+            _ => emit_cursor_events(
+                &json,
+                opts.event_tx.as_ref(),
+                &mut tool_use_names,
+                &mut tool_timings,
+                &mut last_assistant_text,
+            ),
         }
     }
 
@@ -1125,7 +1139,13 @@ mod redaction_tests {
                     {"type": "tool_result", "tool_use_id": "t1", "content": around(pad)}]}}),
             ];
             for line in &lines {
-                super::emit_cursor_events(line, Some(&tx), &mut names, &mut last);
+                super::emit_cursor_events(
+                    line,
+                    Some(&tx),
+                    &mut names,
+                    &mut crate::cli::ToolTimings::default(),
+                    &mut last,
+                );
             }
             drop(tx);
             assert_whole_then_hidden(drain(rx), 3, "cursor", pad);

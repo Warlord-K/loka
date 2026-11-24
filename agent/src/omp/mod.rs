@@ -719,6 +719,7 @@ struct Reader {
     totals: Totals,
     error_message: Option<String>,
     tools: Option<crate::cli::OpenTools>,
+    tool_timings: crate::cli::ToolTimings,
 }
 
 impl Reader {
@@ -769,6 +770,9 @@ impl Reader {
                 if let (Some(tools), Some(id)) = (self.tools.as_mut(), json.get("toolCallId").and_then(Value::as_str)) {
                     tools.start(id);
                 }
+                if let Some(id) = json.get("toolCallId").and_then(Value::as_str) {
+                    self.tool_timings.start(id, tool);
+                }
                 send(StreamEvent::ToolUse {
                     tool: tool.to_string(),
                     input_summary: summarize_input(tool, &json["args"]),
@@ -783,6 +787,13 @@ impl Reader {
                     tool: tool.to_string(),
                     output: summarize_tool_output(&json["result"]),
                 });
+                if let Some(timing) = json
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .and_then(|id| self.tool_timings.finish(id))
+                {
+                    send(timing);
+                }
             }
             _ => {}
         }
@@ -802,6 +813,7 @@ impl Reader {
         if let Some(tools) = self.tools.as_mut() {
             tools.clear();
         }
+        self.tool_timings.clear();
     }
 }
 

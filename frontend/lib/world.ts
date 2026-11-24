@@ -2,6 +2,7 @@ import type { Accessory, Trade, LokaLook, Resident, LokaShopStyle } from "@/comp
 import { gearAccessories, hash, lookFor, pick, text } from "./looks";
 import type { AwaySummary } from "./away";
 import type { Asking, DecisionStatus, DecisionSummary, MixSlot, Party, QuestionMeta, RoomAsking, RoomMember, RoomMessageKind } from "./quest-board";
+import { collectRunEventPages } from "./run-event-pages";
 
 export { lookFor };
 export type { AwaySummary };
@@ -481,6 +482,7 @@ export interface SessionRun {
   cached_input_tokens: number;
   output_tokens: number;
   created_at: string;
+  started_at?: string | null;
   finished_at: string | null;
   retryable: boolean;
   retry_mode: "resume" | "restart" | null;
@@ -511,7 +513,7 @@ export interface RetryRunResult {
 
 export interface RunEvent {
   id: number;
-  kind: "tool" | "result" | "text" | "error";
+  kind: "tool" | "result" | "text" | "error" | "tool_timing";
   tool: string | null;
   body: string;
   created_at: string;
@@ -521,7 +523,7 @@ export interface ChannelSummary {
   id: string;
   name: string;
   topic: string | null;
-  kind: "channel" | "dm" | "team";
+  kind: "channel" | "dm" | "team" | "room";
   member: boolean;
   unread: number;
   last_message_at: string | null;
@@ -539,7 +541,7 @@ export interface ChannelDetail {
   id: string;
   name: string;
   topic: string | null;
-  kind: "channel" | "dm" | "team";
+  kind: "channel" | "dm" | "team" | "room";
   members: ChannelMember[];
 }
 
@@ -1363,6 +1365,31 @@ export const worldApi = {
       headers: { "content-type": file.type },
       body: file,
     }).then((r) => json<Attachment>(r)),
+  uploadWithProgress: (file: Blob, name: string, onProgress: (fraction: number) => void, signal?: AbortSignal) =>
+    new Promise<Attachment>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `/api/world/uploads?name=${encodeURIComponent(name)}`);
+      if (file.type) xhr.setRequestHeader("content-type", file.type);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && e.total) onProgress(Math.min(1, e.loaded / e.total));
+      };
+      xhr.onload = () => {
+        let body: (Attachment & { error?: string; message?: string }) | null = null;
+        try {
+          body = JSON.parse(xhr.responseText) as Attachment & { error?: string; message?: string };
+        } catch {}
+        if (xhr.status >= 200 && xhr.status < 300 && body) {
+          onProgress(1);
+          resolve(body);
+          return;
+        }
+        reject(new Error(xhr.status === 413 ? "Too large" : body?.message ?? body?.error ?? "Upload failed"));
+      };
+      xhr.onerror = () => reject(new Error("Upload failed"));
+      xhr.onabort = () => reject(new DOMException("Upload cancelled", "AbortError"));
+      signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+      xhr.send(file);
+    }),
   shellRun: (id: string, signal?: AbortSignal) =>
     fetch(`/api/world/shell/${id}`, { cache: "no-store", signal }).then((r) => json<ShellRun>(r)),
   cancelShell: (id: string) =>
@@ -1542,8 +1569,12 @@ export const worldApi = {
   runText: (id: string) => fetch(`/api/world/runs/${id}/text`, { cache: "no-store" }).then((r) => json<{ prompt: string; output: string | null }>(r)),
   tidyHistory: (id: string) => fetch(`/api/world/agents/${id}/tidy`, { method: "POST" }).then((r) => json<{ removed: number }>(r)),
   resetContext: (id: string) => fetch(`/api/world/agents/${id}/reset-context`, { method: "POST" }).then((r) => json<{ queued: boolean }>(r)),
-  runEvents: (id: string, after?: number) =>
-    fetch(`/api/world/runs/${id}/events${after !== undefined ? `?after=${after}` : ""}`, { cache: "no-store" }).then((r) => json<RunEvent[]>(r)),
+  runEvents: (id: string, after?: number, complete = false) =>
+    collectRunEventPages(
+      (cursor) => fetch(`/api/world/runs/${id}/events${cursor !== undefined ? `?after=${cursor}` : ""}`, { cache: "no-store" }).then((r) => json<RunEvent[]>(r)),
+      after,
+      complete,
+    ),
   retryRun,
   stopRun: async (id: string, mode: "step" | "run") => {
     const res = await fetch(`/api/world/runs/${id}/stop`, {

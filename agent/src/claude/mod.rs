@@ -510,6 +510,7 @@ pub(crate) struct TurnReader {
     pub expect_mode: Option<&'static str>,
     pub refused_mode: Option<String>,
     tool_use_names: HashMap<String, String>,
+    tool_timings: crate::cli::ToolTimings,
     last_context_tokens: u64,
     live_calls: HashMap<String, crate::cli::Usage>,
 }
@@ -528,6 +529,7 @@ impl TurnReader {
             expect_mode: None,
             refused_mode: None,
             tool_use_names: HashMap::new(),
+            tool_timings: crate::cli::ToolTimings::default(),
             last_context_tokens: 0,
             live_calls: HashMap::new(),
         }
@@ -605,6 +607,7 @@ impl TurnReader {
                     let tool = block.get("name").and_then(|v| v.as_str()).unwrap_or("unknown");
                     if let Some(tool_use_id) = block.get("id").and_then(|v| v.as_str()) {
                         self.tool_use_names.insert(tool_use_id.to_string(), tool.to_string());
+                        self.tool_timings.start(tool_use_id, tool);
                     }
                     if let Some(tx) = event_tx {
                         let input = block.get("input").cloned().unwrap_or(serde_json::Value::Null);
@@ -631,18 +634,20 @@ impl TurnReader {
                     if block.get("type").and_then(|v| v.as_str()) != Some("tool_result") {
                         continue;
                     }
-                    let tool = block
-                        .get("tool_use_id")
-                        .and_then(|v| v.as_str())
+                    let tool_use_id = block.get("tool_use_id").and_then(|v| v.as_str());
+                    let tool = tool_use_id
                         .and_then(|tool_use_id| self.tool_use_names.get(tool_use_id))
                         .cloned()
                         .unwrap_or_else(|| "unknown".to_string());
+                    let timing = tool_use_id.and_then(|id| self.tool_timings.finish(id));
                     let output = block.get("content").map(summarize_tool_output).unwrap_or_default();
                     let output = output.trim().to_string();
-                    if output.is_empty() {
-                        continue;
+                    if !output.is_empty() {
+                        let _ = tx.send(StreamEvent::ToolResult { tool, output });
                     }
-                    let _ = tx.send(StreamEvent::ToolResult { tool, output });
+                    if let Some(timing) = timing {
+                        let _ = tx.send(timing);
+                    }
                 }
             }
             Some("result") => {

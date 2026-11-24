@@ -155,9 +155,9 @@
   }
   :root[data-theme="dark"]:not(:has([data-landing])) {
     color-scheme: dark;
-    --w-sky-1: 13 16 31;
-    --w-sky-2: 21 27 50;
-    --w-sky-3: 33 46 58;
+    --w-sky-1: 22 16 24;
+    --w-sky-2: 31 24 33;
+    --w-sky-3: 44 35 43;
     --w-paper: 38 32 39;
     --w-sand: 56 45 53;
     --w-card: 46 38 45;

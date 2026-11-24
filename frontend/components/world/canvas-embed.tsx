@@ -239,7 +239,7 @@ function QuestBody({ embed }: ViewProps) {
         </ul>
       )}
       {tail.length > 0 && (
-        <div className="mt-auto min-h-0 space-y-0.5 overflow-hidden border-t-2 border-dashed border-w-line pt-1.5 font-mono text-w-2xs leading-snug text-w-text2" aria-live="polite">
+        <div className="mt-auto min-h-0 space-y-0.5 overflow-hidden border-t-2 border-w-line pt-1.5 font-mono text-w-2xs leading-snug text-w-text2" aria-live="polite">
           {tail.map((line, n) => (
             <p key={`${n}:${line}`} className={cn("truncate", n < tail.length - 1 && "text-w-muted")}>
               {line}
@@ -693,7 +693,7 @@ export function EmbedPicker({ meId, agents = [], ownsBoard = true, onPick, onClo
             }}
             aria-label="Find a quest"
             placeholder="Find a quest by name"
-            className="h-9 w-full rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-none placeholder:text-w-faint focus:ring-2 focus:ring-w-teal"
+            className="h-9 w-full rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-none placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
           />
         </div>
       )}

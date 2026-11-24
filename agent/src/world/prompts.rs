@@ -827,7 +827,7 @@ fn render_event(item: &InboxItem, tasks: &[AgentTask]) -> String {
             channel_thread_hint(p)
         ),
         "channel.mention" => format!(
-            "[event] {} mentioned you in {}{}{}:\n{}{}{}{}\n\nRecent messages {}:\n{}\n\nAnswer in the channel with post_to_channel (channel: {}{}). Mention people or agents with @name when you need them. Do not use the reply action for this; your direct thread is a different conversation.",
+            "[event] {} mentioned you in {}{}{}:\n{}{}{}{}\n\nRecent messages {}:\n{}\n\nAnswer in the channel with post_to_channel (channel: {}{}). Mention people or agents by their @handle (like @bezier-bastion) when you need them, never by display name. Do not use the reply action for this; your direct thread is a different conversation.",
             sender(p),
             s("channel"),
             msg_tag(p),

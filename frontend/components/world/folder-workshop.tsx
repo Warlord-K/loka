@@ -11,7 +11,7 @@ import { BTN_PRIMARY, BTN_SECONDARY, FOCUS, ITEM_CARD, WINDOW } from "./styles";
 import { AgentFace } from "./channel-ui";
 import { requestWorkshop, workbenchSupport } from "./workbench/bridge";
 import { Shimmer } from "./work-ui";
-import { EmptyState, WindowHeader } from "./settings-shell";
+import { EmptyState, Loaded, WindowHeader } from "./settings-shell";
 
 
 function StepTitle({ step, title, description }: { step?: number; title: string; description?: string }) {
@@ -70,6 +70,13 @@ function ago(iso: string): string {
   return hours < 24 ? `${hours} h ago` : `${Math.round(hours / 24)} d ago`;
 }
 
+const workshopCache: {
+  runners: RunnerView[] | null;
+  local: { runner: string | null; folders: SharedFolder[] } | null;
+  localKnown: boolean;
+  recent: SessionBrief[] | null;
+} = { runners: null, local: null, localKnown: false, recent: null };
+
 export function FolderWorkshop({
   agents,
   meId,
@@ -81,10 +88,16 @@ export function FolderWorkshop({
   onClose: () => void;
   onHistory: () => void;
 }) {
-  const [runners, setRunners] = useState<RunnerView[] | null>(null);
-  const [local, setLocal] = useState<{ runner: string | null; folders: SharedFolder[] } | null>(null);
-  const [recent, setRecent] = useState<SessionBrief[]>([]);
-  const [agentId, setAgentId] = useState<string | null>(null);
+  const [runners, setRunners] = useState<RunnerView[] | null>(() => workshopCache.runners);
+  const [local, setLocal] = useState<{ runner: string | null; folders: SharedFolder[] } | null>(() => workshopCache.local);
+  const [localKnown, setLocalKnown] = useState(() => workshopCache.localKnown);
+  const [recent, setRecent] = useState<SessionBrief[] | null>(() => workshopCache.recent);
+  const [agentId, setAgentId] = useState<string | null>(() => {
+    const own = agents.filter((a) => !meId || a.owner_user_id === meId);
+    if (own.length === 0) return null;
+    const last = readLast();
+    return own.find((a) => a.id === last.agent)?.id ?? own.find((a) => a.is_main)?.id ?? own[0].id;
+  });
   const [folderId, setFolderId] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -100,25 +113,43 @@ export function FolderWorkshop({
   }, [onClose]);
 
   const loadLocal = useCallback(async () => {
-    if (!desktop) return;
+    const known = () => {
+      workshopCache.localKnown = true;
+      setLocalKnown(true);
+    };
+    if (!desktop) return known();
     try {
       const status = await desktopApi.status();
       if (!status.features?.includes("folders")) {
         setNeedsUpdate(true);
-        return;
+        return known();
       }
-      setLocal({ runner: status.runner_id, folders: await desktopApi.folders() });
+      const found = { runner: status.runner_id, folders: await desktopApi.folders() };
+      workshopCache.local = found;
+      setLocal(found);
     } catch {
+      workshopCache.local = null;
       setLocal(null);
     }
+    known();
   }, [desktop]);
 
   useEffect(() => {
-    void worldApi.runners().then(setRunners).catch(() => setRunners([]));
+    void worldApi
+      .runners()
+      .then((list) => {
+        workshopCache.runners = list;
+        setRunners(list);
+      })
+      .catch(() => setRunners((current) => current ?? []));
     void worldApi
       .sessions()
-      .then((list) => setRecent(list.filter((s) => s.role === "direct" && s.status !== "archived").slice(0, 6)))
-      .catch(() => {});
+      .then((list) => {
+        const found = list.filter((s) => s.role === "direct" && s.status !== "archived").slice(0, 6);
+        workshopCache.recent = found;
+        setRecent(found);
+      })
+      .catch(() => setRecent((current) => current ?? []));
     void loadLocal();
   }, [loadLocal]);
 
@@ -197,6 +228,7 @@ export function FolderWorkshop({
   };
 
   const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? "Agent";
+  const ready = runners !== null && recent !== null && localKnown;
   const nativeAdd = desktop && !!local?.runner && macs.some((m) => m.id === local.runner) && !needsUpdate;
 
   return (
@@ -214,8 +246,8 @@ export function FolderWorkshop({
       />
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto grid w-full max-w-4xl gap-8 px-4 py-6 sm:px-6 sm:py-8">
-          {recent.length > 0 && (
+        <Loaded ready={ready} label="Opening the Workshop" className="mx-auto grid w-full max-w-4xl gap-8 px-4 py-6 sm:px-6 sm:py-8">
+          {recent && recent.length > 0 && (
             <section>
               <StepTitle title="Pick up where you left off" />
               <ul className="grid gap-2 sm:grid-cols-2">
@@ -358,7 +390,7 @@ export function FolderWorkshop({
                 }}
                 rows={3}
                 placeholder={`Ask ${agent.name} something about this folder, or say what to change`}
-                className="w-full resize-y rounded-xl border-2 border-w-line2 bg-w-field px-3.5 py-3 text-w-base outline-none transition-colors placeholder:text-w-faint focus:border-w-teal focus:ring-2 focus:ring-w-teal/25"
+                className="w-full resize-y rounded-xl border-2 border-w-line2 bg-w-field px-3.5 py-3 text-w-base outline-none transition-colors placeholder:text-w-faint focus:border-w-ink focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
               />
               <p className="mt-2 flex items-center gap-1.5 text-w-xs text-w-muted">
                 <Info size={13} weight="bold" className="shrink-0" />
@@ -372,10 +404,10 @@ export function FolderWorkshop({
               {problem}
             </p>
           )}
-        </div>
+        </Loaded>
       </div>
 
-      <div className="flex shrink-0 items-center justify-end gap-3 border-t-2 border-dashed border-w-line2 px-4 py-3 sm:px-5">
+      <div className="flex shrink-0 items-center justify-end gap-3 border-t-2 border-w-line px-4 py-3 sm:px-5">
         <p className="mr-auto hidden min-w-0 truncate text-w-xs text-w-muted sm:block">
           {!agent ? "Pick an agent to start" : !folderId ? "Pick a folder to start" : `${agent.name} in ${folders.find((f) => f.id === folderId)?.name ?? "your folder"}`}
         </p>

@@ -261,7 +261,7 @@ function AutoContextRow({ agentId, agentName, context }: { agentId: string; agen
               commit();
             }
           }}
-          className="h-8 w-24 min-w-0 rounded-lg border-2 border-w-ink bg-w-field px-2 text-w-sm tabular-nums outline-none transition-shadow duration-150 placeholder:text-w-faint focus:ring-2 focus:ring-w-teal disabled:opacity-60 motion-reduce:transition-none"
+          className="h-8 w-24 min-w-0 rounded-lg border-2 border-w-ink bg-w-field px-2 text-w-sm tabular-nums outline-none transition-shadow duration-150 placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))] disabled:opacity-60 motion-reduce:transition-none"
         />
         <span className="min-w-0 flex-1 truncate text-w-xs tabular-nums text-w-muted">{max ? `of ${max.toLocaleString()}` : "window unknown"}</span>
         {saved !== null && (

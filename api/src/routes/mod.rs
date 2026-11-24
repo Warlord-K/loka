@@ -3,6 +3,7 @@ pub mod environment;
 pub mod move_out;
 pub mod feeds;
 pub mod github;
+pub mod link_preview;
 pub mod omp_config;
 pub mod onboarding;
 pub mod readiness;

@@ -1,18 +1,19 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ChatsCircle } from "@phosphor-icons/react";
+import { CaretRight, ChatsCircle } from "@phosphor-icons/react";
+import { motion } from "framer-motion";
+import { SIDE_CONTENT_MOTION } from "./motion";
 import { cn } from "@/lib/utils";
 import type { Attachment, Person, ReplyAuthor, WorldAgent, WorldEvent } from "@/lib/world";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { RelativeTime } from "./relative-time";
-import { AttachButton, AttachmentGrid, MessageEditor, NewMessagesPill, PendingStrip, RichText, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
+import { AttachButton, AttachmentGrid, DropHint, MessageEditor, NewMessagesPill, PendingStrip, RichText, SendButton, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
 import { MSG_IN, MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
 export { ReplyButton } from "./message-row";
 import { useDraft } from "./drafts";
 import { useMentionPicker, type MentionCandidate } from "./mention-picker";
 import { CloseButton } from "./settings-shell";
-import { CHUNKY } from "./styles";
 import { SpokenMark, VoiceField } from "./voice-ui";
 import { Shimmer } from "./work-ui";
 import { MemoryOffer } from "./quick-chat";
@@ -78,27 +79,37 @@ export function RepliesButton({
       type="button"
       onClick={onOpen}
       title={names ? `Replies from ${names}` : undefined}
-      className="mt-1 inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-w-xs font-semibold text-w-link transition-colors hover:bg-w-aqua"
+      className="group/replies -ml-1 mt-1 flex w-[calc(100%+0.25rem)] max-w-xl items-center gap-2 rounded-lg border-2 border-transparent py-1 pl-1 pr-2 text-left text-w-xs transition-[background-color,border-color,box-shadow] duration-150 ease-w-out hover:border-w-line hover:bg-w-card hover:shadow-[0_1px_0_rgb(var(--w-line))] focus-visible:border-w-line focus-visible:bg-w-card focus-visible:outline-none"
     >
       {faces.length > 0 ? (
-        <span className="flex -space-x-1">
+        <span className="flex shrink-0 -space-x-0.5">
           {faces.map((a) => {
             const agent = a.agent_id ? agents.find((x) => x.id === a.agent_id) : undefined;
             const key = `${a.kind}:${a.agent_id ?? a.user_id ?? a.name}`;
             return agent ? (
-              <AgentFace key={key} agent={agent} size={18} className="ring-2 ring-w-paper" />
+              <AgentFace key={key} agent={agent} size={20} rounded="rounded-md" className="ring-2 ring-w-paper group-hover/replies:ring-w-card" />
             ) : (
-              <PersonAvatar key={key} id={a.user_id ?? a.agent_id ?? key} name={a.name ?? "?"} size={18} soft className="ring-2 ring-w-paper" />
+              <PersonAvatar key={key} id={a.user_id ?? a.agent_id ?? key} name={a.name ?? "?"} size={20} soft className="ring-2 ring-w-paper group-hover/replies:ring-w-card" />
             );
           })}
         </span>
       ) : (
-        <ChatsCircle size={14} weight="bold" />
+        <span className="grid size-5 shrink-0 place-items-center rounded-md bg-w-aqua text-w-link">
+          <ChatsCircle size={13} weight="bold" />
+        </span>
       )}
-      {count === 1 ? "1 reply" : `${count} replies`}
-      {lastAt && (
-        <RelativeTime at={lastAt} prefix="last reply " className="whitespace-nowrap text-w-2xs font-normal text-w-muted" />
-      )}
+      <span className="shrink-0 font-semibold text-w-link">{count === 1 ? "1 reply" : `${count} replies`}</span>
+      <span className="relative min-w-0 flex-1 truncate text-w-xs text-w-muted">
+        {lastAt ? (
+          <RelativeTime at={lastAt} prefix="Last reply " className="whitespace-nowrap transition-opacity duration-150 group-hover/replies:opacity-0 group-focus-visible/replies:opacity-0" />
+        ) : (
+          <span className="opacity-0">.</span>
+        )}
+        <span aria-hidden className="absolute inset-y-0 left-0 inline-flex items-center whitespace-nowrap opacity-0 transition-opacity duration-150 group-hover/replies:opacity-100 group-focus-visible/replies:opacity-100">
+          View thread
+        </span>
+      </span>
+      <CaretRight size={13} weight="bold" className="shrink-0 -translate-x-1 text-w-muted opacity-0 transition-[opacity,transform] duration-150 ease-w-out group-hover/replies:translate-x-0 group-hover/replies:opacity-100 group-focus-visible/replies:translate-x-0 group-focus-visible/replies:opacity-100 motion-reduce:transform-none" />
     </button>
   );
 }
@@ -396,7 +407,8 @@ export function ThreadPanel({
   }, [focusId]);
 
   return (
-    <aside
+    <motion.aside
+      {...SIDE_CONTENT_MOTION}
       ref={panelRef}
       aria-label="Thread"
       onKeyDown={(e) => {
@@ -405,7 +417,7 @@ export function ThreadPanel({
         onClose();
       }}
       style={style}
-      className={cn("flex min-h-0 flex-col bg-w-paper animate-[fade-in_160ms_ease-out] motion-reduce:animate-none", className)}
+      className={cn("flex min-h-0 flex-col bg-w-paper", className)}
     >
       <header className="flex shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 px-4 py-3">
         <ChatsCircle size={18} weight="bold" className="shrink-0 text-w-link" />
@@ -424,8 +436,8 @@ export function ThreadPanel({
           <>
             <Row item={root} highlighted={highlighted === root.key} quoteTarget={quoteTarget} handles={handles} people={people} onOpenAgent={onOpenAgent} onOpenPerson={onOpenPerson} onSaved={refresh} />
             <div className="my-2 flex items-center gap-2 px-4 text-w-xs text-w-muted">
-              <span>{replies.length === 0 ? "No replies yet" : replies.length === 1 ? "1 reply" : `${replies.length} replies`}</span>
-              <span className="h-0 flex-1 border-t border-dashed border-w-line2" />
+              <span className="font-semibold text-w-text2">{replies.length === 0 ? "No replies yet" : replies.length === 1 ? "1 reply" : `${replies.length} replies`}</span>
+              <span className="h-px flex-1 bg-w-line" />
             </div>
             {replies.map((item) => (
               <Fragment key={item.key}>
@@ -454,15 +466,18 @@ export function ThreadPanel({
       )}
       {canPost && (
         <div className="shrink-0 px-3 pb-3 pt-1" {...files.dropProps}>
-          {typing}
-          <div className="relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors focus-within:border-w-teal focus-within:ring-2 focus-within:ring-w-teal/25">
+          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors duration-150 ease-w-out focus-within:border-w-ink">
             {picker.popover}
             {quote && <QuotePreview quote={quote} onClear={() => setQuote(null)} />}
-            <PendingStrip pending={files.pending} onRemove={files.remove} />
-            <form onSubmit={submit} className="flex items-end gap-2 p-2">
-              <AttachButton onFiles={files.add} />
+            <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />
+            <DropHint show={files.dragging} />
+            <form onSubmit={submit} className="flex">
               <VoiceField
                 composer
+                tools={{
+                  start: <AttachButton onFiles={files.add} />,
+                  end: <SendButton label="Reply" busy={sending} disabled={sending || files.uploading || (!draft.trim() && !files.ready.length)} />,
+                }}
                 inputRef={inputRef}
                 value={draft}
                 onChange={(v) => {
@@ -473,20 +488,13 @@ export function ThreadPanel({
                 onKey={picker.onKey}
                 placeholder="Reply in thread"
                 ariaLabel="Reply"
-                className="[&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:!shadow-none [&_textarea]:!ring-0"
               />
-              <button
-                type="submit"
-                disabled={sending || files.uploading || (!draft.trim() && !files.ready.length)}
-                className={cn(CHUNKY, "h-10 bg-w-teal px-3 text-w-base font-semibold text-w-strong hover:bg-w-teal2")}
-              >
-                Reply
-              </button>
             </form>
           </div>
+          {typing}
         </div>
       )}
-    </aside>
+    </motion.aside>
   );
 }
 

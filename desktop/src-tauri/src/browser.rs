@@ -112,7 +112,7 @@ async fn profile_cookies(app: &AppHandle, profile: &str) -> Result<Vec<GrantCook
             let blank: Url = "about:blank".parse().map_err(|_| "Bad blank page.".to_string())?;
             let mut builder = WebviewBuilder::new(EXPORT_LABEL, WebviewUrl::External(blank));
             if separate_profiles() {
-                builder = builder.data_store_identifier(store_id(profile));
+                builder = builder.profile_identifier(store_id(profile));
             }
             let view = window
                 .add_child(builder, LogicalPosition::new(HIDDEN_AT, HIDDEN_AT), LogicalSize::new(1.0, 1.0))
@@ -422,7 +422,7 @@ pub fn browser_open(
             NewWindowResponse::Deny
         });
     if separate_profiles() {
-        builder = builder.data_store_identifier(store_id(&profile));
+        builder = builder.profile_identifier(store_id(&profile));
     }
     let inset = title_inset(&app, viewport);
     if let Err(error) = window
@@ -496,6 +496,7 @@ pub fn browser_step(app: AppHandle, step: String, profile: Option<String>, pane:
         "back" => "history.back()",
         "forward" => "history.forward()",
         "reload" => "location.reload()",
+        "stop" => "window.stop()",
         _ => return Err("Unknown browser step.".into()),
     };
     ready_view(&app, pane, profile)?.eval(script).map_err(|e| e.to_string())

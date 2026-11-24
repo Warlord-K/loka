@@ -6,7 +6,7 @@ import { AgentFace, PersonAvatar } from "./channel-ui";
 import { cn } from "@/lib/utils";
 import { causeLabel, formatUsage, WAITING_FOR_DISK, worldApi, WorldApiError, type AgentMessage, type QuestPart, type QuestRoomPage, type QuestRoomTask, type QuestTiming, type RunEvent, type SessionBrief, type SessionRun, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { APP_HIDE, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, ICON_BTN, ICON_BTN_MD, ITEM_CARD, WINDOW } from "./styles";
-import { AskChoices, AttachButton, AttachmentGrid, CornerCopy, DayDivider, MessageStamp, NewMessagesPill, PendingStrip, PrChip, QuestCard, RichText, useAgentHandles, useAttachments, useFollowBottom } from "./chat-kit";
+import { AskChoices, AttachButton, AttachmentGrid, CornerCopy, DropHint, DayDivider, DayPill, MessageStamp, NewMessagesPill, PendingStrip, PrChip, QuestCard, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom } from "./chat-kit";
 import { ReportCard, ROLE_LABEL, RunTurn, runIsLive, StatusLine, useEscape, useWorldRefresh, type Progress } from "./panels";
 import { formatTiming, paceLabel, StatusIcon, statusLabel } from "./quest-ui";
 import { Shimmer } from "./work-ui";
@@ -16,8 +16,8 @@ import { useDraft } from "./drafts";
 import { OpenWorkshop } from "./workbench/open-workshop";
 import { WatchBrowserButton } from "./browser-view";
 import { useFeature } from "./setup-hint";
-import { MilestoneList, milestoneProgress } from "./milestones-ui";
-import { CloseButton, EmptyState } from "./settings-shell";
+import { MilestoneList } from "./milestones-ui";
+import { CloseButton, EmptyState, ListEmpty } from "./settings-shell";
 import { MessageToolbar } from "./message-row";
 import { worldUrl } from "./message-links";
 import { useCopy } from "@/lib/copy";
@@ -51,7 +51,7 @@ type Entry =
   | { kind: "event"; at: string; key: string; event: WorldEvent; deliveredSummary: boolean }
   | { kind: "run"; at: string; key: string; run: RoomRun };
 
-export type QuestRailTab = "room" | "decisions" | "people";
+export type QuestRailTab = "room" | "decisions" | "people" | "summary";
 
 export interface QuestRail {
   tab: QuestRailTab;
@@ -280,7 +280,7 @@ function RunCard({
     let gone = false;
     const after = lastId.current;
     worldApi
-      .runEvents(run.id, after)
+      .runEvents(run.id, after, !live)
       .then((fresh) => {
         if (gone) return;
         if (!live) settled.current = true;
@@ -338,7 +338,7 @@ function RunCard({
           </div>
         )}
         {open && (
-          <div className="mt-2 space-y-2 border-t-2 border-dashed border-w-line pt-2">
+          <div className="mt-2 space-y-2 border-t border-w-line pt-2">
             {!text && !events ? (
               <p className="text-w-sm">
                 <Shimmer>Loading the steps</Shimmer>
@@ -430,14 +430,23 @@ function ClarificationComposer({ taskId, card, onSettled }: { taskId: string; ca
       <fieldset disabled={sending} className="disabled:opacity-60">
         <AskChoices choices={card.meta?.choices ?? []} answered={false} onAnswer={setText} />
       </fieldset>
-      <PendingStrip pending={files.pending} onRemove={files.remove} />
-      <form onSubmit={send} className="flex items-end gap-2" {...files.dropProps}>
-        <AttachButton onFiles={files.add} />
-        <VoiceField composer placeholder="Type your answer" ariaLabel="Answer for the quest" value={text} onChange={setText} />
-        <button type="submit" disabled={(!text.trim() && !files.ready.length) || sending || files.uploading} className={cn(CHUNKY, "h-10 bg-w-teal px-3 text-w-sm font-semibold text-w-strong hover:bg-w-teal2")}>
-          {sending ? "Sending..." : "Answer"}
-        </button>
-      </form>
+      <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors duration-150 ease-w-out focus-within:border-w-ink" {...files.dropProps}>
+        <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />
+        <DropHint show={files.dragging} />
+        <form onSubmit={send} className="flex">
+          <VoiceField
+            composer
+            placeholder="Type your answer"
+            ariaLabel="Answer for the quest"
+            value={text}
+            onChange={setText}
+            tools={{
+              start: <AttachButton onFiles={files.add} />,
+              end: <SendButton label="Answer" busy={sending} disabled={(!text.trim() && !files.ready.length) || sending || files.uploading} />,
+            }}
+          />
+        </form>
+      </div>
       {note && <p className="text-w-xs text-w-text2">{note}</p>}
     </div>
   );
@@ -526,12 +535,17 @@ function QuestComposer({ taskId, canonicalTaskId, targets, executor, main, roomR
               </label>
             )}
           </div>
-          {chosen === "main" && <PendingStrip pending={files.pending} onRemove={files.remove} />}
-          <form onSubmit={send} className="relative flex items-end gap-2" {...(chosen === "main" ? files.dropProps : {})}>
-            {picker.popover}
-            {chosen === "main" && <AttachButton onFiles={files.add} />}
+          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors duration-150 ease-w-out focus-within:border-w-ink" {...(chosen === "main" ? files.dropProps : {})}>
+          {chosen === "main" && <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />}
+          {chosen === "main" && <DropHint show={files.dragging} />}
+          {picker.popover}
+          <form onSubmit={send} className="flex">
             <VoiceField
               composer
+              tools={{
+                start: chosen === "main" ? <AttachButton onFiles={files.add} /> : undefined,
+                end: <SendButton busy={sending} disabled={(!text.trim() && !(chosen === "main" && files.ready.length)) || sending || files.uploading} />,
+              }}
               placeholder={chosen === "room" ? `Write to the room${candidates.length ? ", or @ someone" : ""}` : chosen === "main" ? `Tell ${main?.name ?? "the agent"} about this quest` : chosen.startsWith("ask:") ? "Ask a quick question" : steering ? "Steer the work: a correction, a hint, a question" : "Ask a question or ask for a change"}
               ariaLabel="Message for the quest"
               value={text}
@@ -539,10 +553,8 @@ function QuestComposer({ taskId, canonicalTaskId, targets, executor, main, roomR
               inputRef={inputRef}
               onKey={picker.onKey}
             />
-            <button type="submit" disabled={(!text.trim() && !(chosen === "main" && files.ready.length)) || sending || files.uploading} className={cn(CHUNKY, "h-10 bg-w-teal px-3 text-w-sm hover:bg-w-teal2 font-semibold text-w-strong")}>
-              {sending ? "Sending..." : "Send"}
-            </button>
           </form>
+          </div>
         </>
       ) : ready ? (
         <p className="text-w-xs text-w-muted">No agent holds this quest yet, so there is no one to talk to here.</p>
@@ -564,6 +576,8 @@ export function QuestRoom({
   sideToggle,
   focus,
   rail,
+  pane = false,
+  onTitle,
 }: {
   taskId: string;
   initial?: QuestRoomPage;
@@ -575,11 +589,17 @@ export function QuestRoom({
   onOpenSession: (sessionId: string, agentId: string) => void;
   sideToggle?: React.ReactNode;
   focus?: string | null;
+  pane?: boolean;
   rail?: QuestRail;
+  onTitle?: (title: string) => void;
 }) {
-  useEscape(rail ? KEEP_OPEN : onClose);
+  useEscape(rail || pane ? KEEP_OPEN : onClose);
   const currentInitial = initial?.task.id === taskId ? initial : undefined;
   const [task, setTask] = useState<QuestRoomTask | null>(currentInitial?.task ?? null);
+  const questTitle = task?.title ?? null;
+  useEffect(() => {
+    if (questTitle) onTitle?.(questTitle);
+  }, [questTitle, onTitle]);
   const [sessions, setSessions] = useState<SessionBrief[]>(currentInitial?.room.sessions ?? []);
   const [runs, setRuns] = useState<RoomRun[]>(currentInitial?.room.runs ?? []);
   const [events, setEvents] = useState<WorldEvent[]>(currentInitial?.room.events ?? []);
@@ -1202,6 +1222,7 @@ export function QuestRoom({
 
   const feedList = (
     <div className="space-y-2">
+      <DayPill endRef={endRef} />
       {failed && <p className="text-w-sm text-w-danger">{failed}</p>}
       {task && entries.length === 0 && !clarification && <EmptyState icon={Hourglass} title="Nothing has happened on this quest yet" description="Messages, work and reviews show up here as they happen." />}
       {entries.map((entry, i) => {
@@ -1246,7 +1267,7 @@ export function QuestRoom({
             <div key={entry.key}>
               {divider}
               <div className="flex items-center gap-2 text-w-xs text-w-text2">
-                <span className="h-px w-3 shrink-0 border-t-2 border-dashed border-w-line2" />
+                <span className="h-px w-3 shrink-0 bg-w-line2" />
                 <span className="min-w-0 flex-1">
                   {eventLine(e, who)}
                   {githubLink(e) && (
@@ -1349,18 +1370,13 @@ export function QuestRoom({
               <Shimmer>{nowText}</Shimmer>
             </p>
           )}
-          {!gone && needsYou && rail.tab !== "people" && (
-            <button type="button" onClick={() => rail.onTab("people")} className="mt-1 text-w-xs font-semibold text-w-alert hover:underline">
-              Something needs an answer. See People.
-            </button>
-          )}
         </div>
         <div ref={feedRef} className={cn("relative min-h-0 flex-1 overflow-y-auto px-3 py-2", rail.tab !== "room" && "hidden")}>
           {feedList}
           {!gone && <NewMessagesPill show={unseen} away={away} onClick={jump} />}
         </div>
         {rail.tab === "room" && !gone && (
-          <div className="shrink-0 space-y-2 border-t-2 border-dashed border-w-line2 bg-w-card/70 px-3 py-2.5">
+          <div className="shrink-0 space-y-2 border-t-2 border-w-line bg-w-card/70 px-3 py-2.5">
             {rail.readOnly ? (
               <p className="text-w-xs text-w-text2">You can read this room. Ask the board owner for edit access to post here.</p>
             ) : (
@@ -1374,13 +1390,41 @@ export function QuestRoom({
             <DecisionsList decisions={board.decisions} askerOf={askerOf} lead={leadName} canAct={owner} onJump={openDecision} onChange={changeDecision} />
           </div>
         )}
+        {rail.tab === "summary" && (
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-3">
+            {failed && <p className="text-w-sm text-w-danger">{failed}</p>}
+            {!gone && board.needsYou.length > 0 && (
+              <section aria-label="Needs you" className="space-y-2">
+                <h3 className="text-w-xs font-semibold text-w-alert">Needs you</h3>
+                <NeedsYouStrip items={board.needsYou} threads={board.all} byId={byId} meId={rail.readOnly ? null : meId} focus={focus} onAnswer={answerRoomCard} onPark={park} parking={parking} onOpenAgent={onOpenAgent} handles={handles} />
+              </section>
+            )}
+            {!gone && (
+              <section aria-label="People" className="space-y-2">
+                <h3 className="text-w-xs font-semibold text-w-muted">People</h3>
+                <CrewCard stats={stats} crew={crew} byId={byId} sessions={sessions} progress={steps} handles={handles} onOpenAgent={onOpenAgent} />
+                <MembersBar crew={crew} byId={byId} canRemove={false} onOpenAgent={onOpenAgent} onOpenSession={onOpenSession} onRemove={() => {}} />
+              </section>
+            )}
+            {!gone && (
+              <section aria-label="Decisions" className="space-y-2">
+                <h3 className="text-w-xs font-semibold text-w-muted">Decisions</h3>
+                {board.decisions.length > 0 ? (
+                  <DecisionsList decisions={board.decisions} askerOf={askerOf} lead={leadName} canAct={owner} onJump={openDecision} onChange={changeDecision} />
+                ) : (
+                  <p className="text-w-xs text-w-muted">Decisions show up here as the quest makes them.</p>
+                )}
+              </section>
+            )}
+          </div>
+        )}
         {rail.tab === "people" && (
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
             {failed && <p className="text-w-sm text-w-danger">{failed}</p>}
             {!gone && board.needsYou.length > 0 ? (
               <NeedsYouStrip items={board.needsYou} threads={board.all} byId={byId} meId={rail.readOnly ? null : meId} focus={focus} onAnswer={answerRoomCard} onPark={park} parking={parking} onOpenAgent={onOpenAgent} handles={handles} />
             ) : (
-              !gone && <p className="text-w-xs text-w-muted">Nothing on this quest needs an answer right now.</p>
+              !gone && <ListEmpty className="px-0 py-1 text-w-xs">Questions this quest needs you to answer show up here.</ListEmpty>
             )}
             {!gone && <CrewCard stats={stats} crew={crew} byId={byId} sessions={sessions} progress={steps} handles={handles} onOpenAgent={onOpenAgent} />}
             {!gone && <MembersBar crew={crew} byId={byId} canRemove={false} onOpenAgent={onOpenAgent} onOpenSession={onOpenSession} onRemove={() => {}} />}
@@ -1392,6 +1436,8 @@ export function QuestRoom({
 
 
   const railHeading = (text: React.ReactNode) => <h3 className="mb-2 flex items-center gap-1.5 text-w-xs font-semibold text-w-muted">{text}</h3>;
+  const countedMilestones = task?.milestones.filter((milestone) => milestone.status !== "skipped") ?? [];
+  const completedMilestones = countedMilestones.filter((milestone) => milestone.status === "done").length;
   const details = task ? (
     <>
       <section aria-label="Details">
@@ -1444,8 +1490,26 @@ export function QuestRoom({
       )}
       {task.milestones.length > 0 && (
         <section aria-label="Checklist">
-          {railHeading(<>Checklist <span className="tabular-nums">{milestoneProgress(task.milestones)}</span></>)}
-          <MilestoneList taskId={task.id} milestones={task.milestones} editable={false} onChanged={() => {}} />
+          <h3 className="mb-2 flex items-center justify-between gap-3 text-w-xs font-semibold text-w-muted">
+            <span>Checklist</span>
+            {countedMilestones.length > 0 && <span className="tabular-nums text-w-text2">{completedMilestones}/{countedMilestones.length} complete</span>}
+          </h3>
+          {countedMilestones.length > 0 && (
+            <div
+              role="progressbar"
+              aria-label="Quest checklist progress"
+              aria-valuemin={0}
+              aria-valuemax={countedMilestones.length}
+              aria-valuenow={completedMilestones}
+              className="h-1.5 overflow-hidden rounded-[0.1875rem] bg-w-field"
+            >
+              <span
+                className="block h-full rounded-[0.1875rem] bg-w-teal transition-[width] duration-500 ease-w-out motion-reduce:transition-none"
+                style={{ width: `${(completedMilestones / countedMilestones.length) * 100}%` }}
+              />
+            </div>
+          )}
+          <MilestoneList taskId={task.id} milestones={task.milestones} editable={false} onChanged={() => {}} className="mt-2.5" />
         </section>
       )}
       {!!task.parts?.length && (
@@ -1599,12 +1663,12 @@ export function QuestRoom({
         {!gone && <NewMessagesPill show={unseen} away={away} onClick={jump} />}
       </div>
 
-      {!gone && <div className="shrink-0 space-y-2 border-t-2 border-dashed border-w-line2 bg-w-card/70 px-4 py-3 sm:px-6">
+      {!gone && <div className="shrink-0 space-y-2 border-t-2 border-w-line bg-w-card/70 px-4 py-3 sm:px-6">
         {composerBody}
       </div>}
         </div>
         {!gone && task && wide && (
-          <aside aria-label="Quest details" className="w-[21rem] shrink-0 space-y-6 overflow-y-auto border-l-2 border-dashed border-w-line2 bg-w-sand/30 px-5 py-4">
+          <aside aria-label="Quest details" className="w-[21rem] shrink-0 space-y-6 overflow-y-auto border-l-2 border-w-line bg-w-sand/30 px-5 py-4">
             {details}
           </aside>
         )}

@@ -1,10 +1,11 @@
 "use client";
 
 import { TabUnderline } from "./glide";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { ArrowRight, Archive, CaretDown, Hash, ArrowLeft, CaretRight, Waveform, ChatCircleDots, TerminalWindow, ClockCounterClockwise, GitFork, GearSix, MoonStars, Scroll, Sun, SunHorizon, Clock, Sword, Ear, Lightning, Pause, Play, Plus, X, House, PawPrint, Tree, MapPin, Info, Star, User as UserIcon, UsersThree, UsersFour, MusicNotes, SpeakerHigh, MapTrifold, SidebarSimple, ArrowsIn, ArrowsOut, BellSimple } from "@phosphor-icons/react";
+import { ArrowRight, Archive, CaretDown, FileText, FileCode, Globe, Hash, Rows, ArrowLeft, CaretRight, Waveform, ChatCircleDots, TerminalWindow, ClockCounterClockwise, GitFork, GearSix, MoonStars, Scroll, Sun, SunHorizon, Clock, Sword, Ear, Lightning, Pause, Play, Plus, X, House, PawPrint, Tree, MapPin, Info, Star, User as UserIcon, UsersThree, UsersFour, MusicNotes, SpeakerHigh, MapTrifold, SidebarSimple, ArrowsIn, ArrowsOut, BellSimple, BookOpenText, PencilSimple, MagnifyingGlass, Check, type Icon as PhosphorIcon } from "@phosphor-icons/react";
+import { SOLO } from "@/lib/edition";
 import { cn } from "@/lib/utils";
 import { RelativeTime } from "./relative-time";
 import { pollWhileVisible } from "@/lib/visible-poll";
@@ -44,6 +45,8 @@ import { applyNavigationDestination, conversationIsForeground, conversationIsFor
 import { navigationCollections, navigationDetails } from "@/lib/navigation-details";
 import { OPEN_ACADEMY, type AcademyTarget } from "@/lib/loka";
 import { questNeedsYou } from "@/lib/quest-status";
+import { chatPane, type ChatPane } from "@/lib/workspace-rail";
+import { CHAT_TAB, EMPTY_COMPANION, MAX_PANES, closeTab, companionForStorage, companionKey, makeTab, moveTab, openTab, readCompanion, showTab, splitTab, tabLabel, tabShown, titleTab, type Companion, type CompanionKind, type CompanionTab } from "@/lib/companion";
 import { EMPTY_STORE, OPEN_WORKSPACE, layoutFor, layoutKey as workspaceLayoutKey, opensAsWorkspace, readStore, remember, type WorkspaceLayout, type WorkspaceStore } from "@/lib/workspace-layout";
 import { validFeatureItem } from "@/lib/feature-links";
 import { targetKey, LokaEngine, PLAYER_LOOK, type Target, type TimeOfDay } from "./engine";
@@ -71,6 +74,7 @@ import { expectSpokenReply, speech, takeSpokenReply, voiceFor, VOICES } from "./
 import { SpeechPill, SpokenMark, useHoldToTalk, useSpeechStatus, VoiceField } from "./voice-ui";
 import { HistoryPanel, NotificationsPanel, QuestBoard, type SessionFocus } from "./panels";
 import { InAppBrowser, OPEN_BROWSER, openBrowser, useBrowserShow } from "./in-app-browser";
+import { OPEN_PATCH, PatchViewer, type PatchPresentation } from "./ui-patch";
 import type { BrowserShow } from "@/lib/in-app-browser";
 import { AwayCard } from "./away-card";
 import { ProSheet } from "./pro-sheet";
@@ -116,8 +120,11 @@ import {
   AttachButton,
   AttachmentGrid,
   PendingStrip,
+  SendButton,
+  DropHint,
   QuestCard,
   NewMessagesPill,
+  DayPill,
   RichText,
   RunCommandContext,
   MessageEditor,
@@ -144,7 +151,7 @@ import { TYPING_EVENT } from "./typing";
 import { SEEN_EVENT } from "./seen";
 import { ShellRunCard } from "./shell-run";
 import { saveDraft, useDraft } from "./drafts";
-import { ChangelogPanel, CreateAgentDialog, FolderWorkshop, loadQuestRoom, loadReports, loadWorkbench, preloadPanels, QuestRoom, ReportsPanel, TerminalPanel, UiCard, WorkspaceRail, YouPanel } from "./lazy";
+import { ChangelogPanel, CreateAgentDialog, FolderWorkshop, loadQuestRoom, loadReports, loadWorkbench, preloadPanels, QuestRoom, ReportsPanel, TerminalPanel, UiCard, WorkspaceRail, WorkspaceSummary, YouPanel } from "./lazy";
 import type { TerminalCloser, TerminalCommand, TerminalPlace, TerminalReader, TerminalRequest } from "./terminal";
 import type { TerminalPaletteCommand } from "./desktop-command-palette";
 import { DOCK_SIZE, deviceChoices, layoutKey, loadLayout, publishTerminals, runningTerminals, savedSummaries, terminalSummaries, watchTerminals, type TerminalSummary } from "@/lib/terminal-layout";
@@ -270,19 +277,64 @@ const QUEST_TIME_LIMITS = [
   { value: "1440", label: "24 hours" },
 ];
 
-function TypingBubble({ agent, text, progress }: { agent: WorldAgent; text: string; progress?: AgentProgressStore }) {
+const STEP_ICONS: [RegExp, PhosphorIcon][] = [
+  [/got your message/i, Check],
+  [/^(read|open|look|view|check|inspect|scan)/i, BookOpenText],
+  [/^(run|test|build|install|execut|start|deploy)/i, TerminalWindow],
+  [/^(writ|edit|draft|updat|chang|fix|add|creat|mak)/i, PencilSimple],
+  [/^(search|find|grep|brows|fetch|look up)/i, MagnifyingGlass],
+];
+const STEP_EASE = `cubic-bezier(${EASE_SMOOTH.join(", ")})`;
+
+function stepIcon(text: string): PhosphorIcon {
+  return STEP_ICONS.find(([test]) => test.test(text.trim()))?.[1] ?? ChatCircleDots;
+}
+
+function elapsed(secs: number): string {
+  return secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`;
+}
+
+function TypingBubble({ agent, text: fallback, progress }: { agent: WorldAgent; text: string; progress?: AgentProgressStore }) {
   const subscribe = useCallback((listener: () => void) => progress?.subscribe(agent.id, listener) ?? NOOP, [agent.id, progress]);
   const snapshot = useCallback(() => progress?.get(agent.id) ?? null, [agent.id, progress]);
-  const current = useSyncExternalStore(subscribe, snapshot, () => null) || text;
+  const text = useSyncExternalStore(subscribe, snapshot, () => null) || fallback;
+  const box = useRef<HTMLSpanElement>(null);
+  const inner = useRef<HTMLSpanElement>(null);
+  const width = useRef<number | null>(null);
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const id = window.setInterval(() => setSecs(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  useLayoutEffect(() => {
+    const el = box.current;
+    const content = inner.current;
+    if (!el || !content) return;
+    const to = content.offsetWidth;
+    const from = width.current;
+    width.current = to;
+    if (from === null || Math.abs(from - to) < 1 || typeof el.animate !== "function" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    el.animate([{ width: `${from}px` }, { width: `${to}px` }], { duration: 320, easing: STEP_EASE });
+  }, [text]);
+  const Glyph = stepIcon(text);
   return (
     <div className={cn("mt-3 flex items-end gap-3", MSG_IN)} role="status" aria-live="polite">
       <span className="w-9 shrink-0">
         <AgentFace agent={agent} size={36} />
       </span>
-      <div className="min-w-0 max-w-[min(85%,40rem)] rounded-2xl rounded-bl-md border-2 border-w-line bg-w-card px-3.5 py-2 text-w-sm shadow-[0_1px_0_rgb(var(--w-line2))]">
-        <span className="line-clamp-2">
-          <Shimmer>{current}</Shimmer>
+      <div className="flex min-w-0 max-w-[min(85%,40rem)] items-center gap-2 rounded-2xl rounded-bl-md border-2 border-w-line bg-w-card py-1.5 pl-1.5 pr-3 text-w-sm shadow-[0_1px_0_rgb(var(--w-line2))]">
+        <span ref={box} className="flex min-w-0 overflow-hidden">
+          <span ref={inner} key={text} className="flex min-w-0 shrink-0 items-center gap-2 motion-safe:animate-w-rise">
+            <span aria-hidden className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-w-sand text-w-text2">
+              <Glyph size={13} weight="bold" />
+            </span>
+            <span className="max-w-[min(60vw,30rem)] truncate">
+              <Shimmer>{text}</Shimmer>
+            </span>
+          </span>
         </span>
+        <span className={cn("shrink-0 text-w-2xs tabular-nums text-w-faint transition-opacity duration-300", secs >= 3 ? "opacity-100" : "opacity-0")}>{elapsed(secs)}</span>
       </div>
     </div>
   );
@@ -471,6 +523,36 @@ function dockBox(place: TerminalPlace, bare: boolean, rail = true): CSSPropertie
   return { top, bottom: 0, right: 0, width: `${size}vw` };
 }
 
+function DockFrame({ place, style, children }: { place: TerminalPlace; style: CSSProperties; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const shown = useRef<TerminalPlace["dock"] | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const was = shown.current;
+    shown.current = place.dock;
+    if (!el || was === place.dock || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    el.style.transition = "none";
+    el.style.transform = place.dock === "bottom" ? "translateY(100%)" : place.dock === "left" ? "translateX(-100%)" : "translateX(100%)";
+    void el.offsetWidth;
+    el.style.transition = "";
+    el.style.transform = "";
+  }, [place.dock]);
+  return (
+    <div
+      ref={ref}
+      style={style}
+      className={cn(
+        "fixed z-10 flex bg-w-term-bg transition-transform duration-[380ms] ease-w-drawer motion-reduce:transition-none",
+        place.dock === "bottom" && "border-t border-w-term-line",
+        place.dock === "left" && "border-r border-w-term-line",
+        place.dock === "right" && "border-l border-w-term-line",
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 function DockResizer({ place, onSize }: { place: TerminalPlace; onSize: (size: number) => void }) {
   const vertical = place.dock === "bottom";
   const sizeAt = (x: number, y: number) =>
@@ -514,6 +596,8 @@ function DockResizer({ place, onSize }: { place: TerminalPlace; onSize: (size: n
   );
 }
 
+const TAB_DRAG = "application/x-loka-tab";
+
 function TerminalSlot({ node, holder }: { node: HTMLDivElement | null; holder: RefObject<HTMLDivElement | null> }) {
   const slot = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -532,6 +616,7 @@ function AgentDialog({
   asides,
   onAside,
   onHistory,
+  renderQuick,
   agents,
   onOpenAgent,
   onNavigate,
@@ -579,6 +664,7 @@ function AgentDialog({
   asides: Set<string>;
   onAside: (sessionId: string) => void;
   onHistory: (focus?: SessionFocus) => void;
+  renderQuick?: (agentId: string) => React.ReactNode;
   agents: WorldAgent[];
   onOpenAgent: (id: string) => void;
   onNavigate: (select: () => void) => void;
@@ -595,7 +681,7 @@ function AgentDialog({
   const active = conversationIsForeground(foreground, surface);
   const conversationForegroundRef = useRef(foreground);
   conversationForegroundRef.current = foreground;
-  const [tab, setTab] = useState<"talk" | "aside" | "work" | "settings">(() => access.use ? "talk" : "work");
+  const [tab, setTab] = useState<"talk" | "aside" | "quick" | "work" | "settings">(() => access.use ? "talk" : "work");
   const callSlotEl = useRef<HTMLElement | null>(null);
   const callSlotRef = useCallback(
     (el: HTMLDivElement | null) => {
@@ -1130,7 +1216,7 @@ function AgentDialog({
                 </span>
               )}
             </div>
-            <p className={cn("flex min-w-0 items-center gap-1.5 text-w-xs text-w-muted", !compact && "mt-0.5")}>
+            <p className={cn("flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-w-xs text-w-muted", !compact && "mt-0.5")}>
               <AgentStatus agent={agent} />
               <span aria-hidden className="hidden @lg:inline">·</span>
               <span className="hidden shrink-0 @lg:inline">{runtimeName(agent.cli, agent.model)}</span>
@@ -1140,9 +1226,9 @@ function AgentDialog({
               </span>
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5 @md:gap-1">
             {(context || usage) && (
-              <span className="mr-2 hidden h-10 items-center gap-3 text-w-xs leading-none text-w-muted @md:flex">
+              <span className="mr-2 hidden h-10 min-w-0 items-center gap-3 text-w-xs leading-none text-w-muted @2xl:flex">
                 <ContextMeter context={context} quietBelow={HEADER_CONTEXT_FROM} />
                 {usage && <span className="hidden tabular-nums @3xl:inline">{usage}</span>}
               </span>
@@ -1186,7 +1272,7 @@ function AgentDialog({
                 onBlur={() => setForkArmed(false)}
                 aria-label={`Fork ${agent.name}`}
                 title={`Make a private copy of ${agent.name}, without keys`}
-                className={cn(forkArmed ? cn(BTN_SECONDARY, "bg-w-lemon") : GHOST_ICON_BTN, "hidden @md:inline-flex @md:items-center @md:justify-center")}
+                className={cn(forkArmed ? cn(BTN_SECONDARY, "bg-w-lemon") : GHOST_ICON_BTN, "hidden @xl:inline-flex @xl:items-center @xl:justify-center")}
               >
                 <GitFork size={18} />
                 {forking ? "Forking" : forkArmed ? "Fork a private copy?" : null}
@@ -1260,7 +1346,7 @@ function AgentDialog({
                       : access.manage,
           )
           .map(([id, label, Icon]) =>
-            id === "quick" || id === "history" ? (
+            id === "history" || (id === "quick" && !renderQuick) ? (
               <button
                 key={id}
                 type="button"
@@ -1282,7 +1368,8 @@ function AgentDialog({
       </div>
       {onCallSlot && <div ref={callSlotRef} className="shrink-0" />}
 
-      <div key={tab} className={cn("min-h-[12.5rem] flex-1 overflow-y-auto px-4 pb-2 pt-4 @lg:px-5 @lg:pt-5", (tab === "talk" || tab === "aside") && "flex flex-col")}>
+      {tab === "quick" && renderQuick && <div className="flex min-h-[12.5rem] flex-1 flex-col">{renderQuick(agent.id)}</div>}
+      <div key={tab} className={cn("min-h-[12.5rem] flex-1 overflow-y-auto px-4 pb-2 pt-4 @lg:px-5 @lg:pt-5", (tab === "talk" || tab === "aside") && "flex flex-col", tab === "quick" && renderQuick && "hidden")}>
         {!access.read && !access.use ? (
           <p className="text-w-md text-w-text2">You can watch {agent.name} around Loka. Ask an admin for more access to see their quests or talk to them.</p>
         ) : tab === "settings" ? (
@@ -1383,6 +1470,7 @@ function AgentDialog({
           </div>
         ) : visible.length || (tab === "talk" && (outgoing || waiting)) ? (
           <div className="mt-auto flex flex-col" aria-live="polite">
+            <DayPill endRef={endRef} />
             {visible.map((m, i) => {
               const sender = m.author_agent_id && m.author_agent_id !== agent.id ? agents.find((a) => a.id === m.author_agent_id) : null;
               const divider = <DayDivider at={m.created_at} previous={visible[i - 1]?.created_at} />;
@@ -1430,10 +1518,10 @@ function AgentDialog({
                   <Fragment key={m.id}>
                   {divider}
                   <div data-message-id={m.id} className={cn("my-3 flex items-center gap-2 py-1 text-w-muted", highlighted === m.id && HIGHLIGHT)}>
-                    <span className="h-0 flex-1 border-t border-dashed border-w-line2" />
+                    <span className="h-px flex-1 bg-w-line" />
                     <span className="text-w-xs font-semibold">Context reset</span>
                     <MessageStamp createdAt={m.created_at} />
-                    <span className="h-0 flex-1 border-t border-dashed border-w-line2" />
+                    <span className="h-px flex-1 bg-w-line" />
                   </div>
                   </Fragment>
                 );
@@ -1655,7 +1743,7 @@ function AgentDialog({
 
       {(tab === "talk" || tab === "aside") && (
         <div className="shrink-0 px-3 pb-3 pt-1 @lg:px-5 @lg:pb-4" {...(tab === "talk" ? files.dropProps : {})}>
-        <div className="rounded-xl border-2 border-w-line2 bg-w-card transition-colors focus-within:border-w-teal focus-within:ring-2 focus-within:ring-w-teal/25">
+        <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors duration-150 ease-w-out focus-within:border-w-ink">
         {tab === "talk" && <TurnControls compact={compact} agent={agent} options={turn.options} onChange={turn.update} onAgentUpdated={access.manage ? onAgentUpdated : undefined} />}
         {tab === "aside" && <AsideControls agent={agent} choice={asideChoice.choice} onChange={asideChoice.update} />}
         {quote && (tab === "talk" || tab === "aside") && <QuotePreview quote={quote} onClear={() => setQuote(null)} />}
@@ -1673,7 +1761,8 @@ function AgentDialog({
             </button>
           </div>
         )}
-        {tab === "talk" && <PendingStrip pending={files.pending} onRemove={files.remove} />}
+        {tab === "talk" && <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />}
+        {tab === "talk" && <DropHint show={files.dragging} />}
         {tab === "talk" && ownsAgent && agent.status === "thinking" && input.trim().length > 0 && (
           <p className="mx-3 mt-2 text-w-xs text-w-text2">
             {agent.name} is mid-reply, so this waits for the next turn.{" "}
@@ -1691,10 +1780,13 @@ function AgentDialog({
             for an answer now.
           </p>
         )}
-        <form onSubmit={send} className="flex items-end gap-2 p-2">
-          {tab === "talk" && <AttachButton onFiles={files.add} />}
+        <form onSubmit={send} className="flex">
           <VoiceField
             composer
+            tools={{
+              start: tab === "talk" ? <AttachButton onFiles={files.add} /> : undefined,
+              end: <SendButton label={tab === "aside" ? "Ask" : "Send"} busy={busy} disabled={busy || files.uploading || (!input.trim() && !(tab === "talk" && files.ready.length))} />,
+            }}
             value={input}
             onChange={(v) => {
               setInput(v);
@@ -1704,21 +1796,14 @@ function AgentDialog({
             placeholder={tab === "aside" ? `Ask ${agent.name} on the side` : `Message ${agent.name}`}
             ariaLabel={tab === "aside" ? "Aside question" : "Message"}
             inputRef={composerRef}
-            className="[&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:!shadow-none [&_textarea]:!ring-0"
           />
-          <button
-            type="submit"
-            disabled={busy || files.uploading || (!input.trim() && !(tab === "talk" && files.ready.length))}
-            className={cn(CHUNKY, "h-10 bg-w-teal px-3 text-w-base hover:bg-w-teal2 font-semibold text-w-strong")}
-          >
-            {tab === "aside" ? "Ask" : "Send"}
-          </button>
         </form>
         </div>
         </div>
       )}
+      <AnimatePresence initial={false}>
       {thread && tab === "talk" && access.use && (
-        <LocalPathContext.Provider value={ownsAgent ? agent : null}>
+        <LocalPathContext.Provider key="thread" value={ownsAgent ? agent : null}>
           <ThreadPanel
             key={thread}
             visible={active && tab === "talk"}
@@ -1772,10 +1857,11 @@ function AgentDialog({
             handles={handles}
             onOpenAgent={onOpenAgent}
             onClose={() => { setThread(null); onClearMessageFocus?.(); }}
-            className="absolute inset-0 z-20 @3xl:left-auto @3xl:w-[26rem] @3xl:border-l-2 @3xl:border-dashed @3xl:border-w-line2 @3xl:shadow-[-8px_0_24px_rgb(var(--w-ink)/0.12)]"
+            className="absolute inset-0 z-20 @3xl:left-auto @3xl:w-[26rem] @3xl:border-l-2 @3xl:border-w-line @3xl:shadow-[-8px_0_24px_rgb(var(--w-ink)/0.12)]"
           />
         </LocalPathContext.Provider>
       )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -2041,7 +2127,7 @@ function AgentQuestList({
       <ul className="space-y-2">
         {tasks.length === 0 && (
           <li>
-            <EmptyState icon={Scroll} title="No quests yet" description="Ask any agent for something, or tell your main agent what you need." />
+            <EmptyState icon={Scroll} title="Your quests will show up here" description="Ask any agent for something and follow it here from start to merge." />
           </li>
         )}
         {tasks.map((t) => {
@@ -2126,7 +2212,7 @@ function AgentQuestList({
                       editable={canUse}
                       retryable={!!t.pr_url && !["cancelled", "done"].includes(t.status)}
                       onChanged={onChanged}
-                      className="mt-2 border-t border-dashed border-w-line pt-2"
+                      className="mt-2 border-t border-w-line pt-2"
                     />
                   </div>
                 ) : null}
@@ -2159,6 +2245,7 @@ function Board({
   onOpen,
   onOpenQuest,
   onCreate,
+  onNewQuest,
   canCreate,
   onClose,
   view,
@@ -2184,6 +2271,7 @@ function Board({
   onOpen: (id: string) => void;
   onOpenQuest: (task: TaskBrief) => void;
   onCreate: () => void;
+  onNewQuest?: () => void;
   canCreate: boolean;
   onClose: () => void;
 }) {
@@ -2228,9 +2316,9 @@ function Board({
         onClose={onClose}
         actions={
           canCreate && (
-            <button type="button" onClick={onCreate} className={BTN_PRIMARY}>
+            <button type="button" onClick={view === "quests" && onNewQuest ? onNewQuest : onCreate} className={BTN_PRIMARY}>
               <Plus size={14} weight="bold" />
-              <span className="hidden sm:inline">New agent</span>
+              <span className="hidden sm:inline">{view === "quests" && onNewQuest ? "New quest" : "New agent"}</span>
             </button>
           )
         }
@@ -2300,7 +2388,7 @@ function Board({
                 {places.length === 0 && <ScopeToggle others={othersAgents} />}
               </div>
               {agents.length === 0 ? (
-                <EmptyState icon={UsersThree} title="No residents yet" description="Make an agent and it moves into a house in Home." />
+                <EmptyState icon={UsersThree} title="Your agents will live here" description="Each agent you make moves into a house in Home." />
               ) : (
                 <div className="space-y-6">
                 {teamGroups.map((group) => (
@@ -2370,7 +2458,7 @@ function Board({
                     <span className="tabular-nums text-w-faint">{myArchived.length}</span>
                     <CaretDown size={13} weight="bold" className="ml-auto transition-transform group-open/archived:rotate-180 motion-reduce:transition-none" />
                   </summary>
-                  <ul className="divide-y divide-w-line border-t-2 border-dashed border-w-line2">
+                  <ul className="divide-y divide-w-line border-t border-w-line">
                     {myArchived.map((a) => (
                       <li key={a.id}>
                         <button type="button" onClick={() => onOpen(a.id)} className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-w-sand/40">
@@ -2523,6 +2611,9 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     [agents],
   );
   const [started, setStarted] = useState(false);
+  const [entered, setEntered] = useState(false);
+  const inside = started || entered;
+  const openSlotsRef = useRef<Slot[]>([]);
   const [immersive, setImmersiveState] = useState(false);
   const [pinned, setPinned] = useState(false);
   useEffect(() => {
@@ -2726,6 +2817,8 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     return () => node.remove();
   }, []);
   const [browserOpen, setBrowserOpen] = useForegroundState(false);
+  const browserFrontRef = useRef(false);
+  const terminalBesideRef = useRef(false);
   const [browserUrl, setBrowserUrl] = useState<string | null>(null);
   const [browserShow, setBrowserShow] = useState<BrowserShow | null>(null);
   const [side, setSideState] = useState<{ id: string | null; open: boolean; auto?: boolean }>({ id: null, open: false });
@@ -2782,6 +2875,65 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   const [chatLast, setChatLast] = useState<{ agentId: string | null; channelId: string | null }>({ agentId: null, channelId: null });
   const [progress] = useState(createAgentProgressStore);
   const [me, setMe] = useState<Me | null>(initialMe);
+  const activeScope = worldStartupScope(me);
+  const companionStore = companionKey(me?.id ?? null);
+  const [companion, setCompanionState] = useState<Companion>(EMPTY_COMPANION);
+  useEffect(() => {
+    try {
+      setCompanionState(readCompanion(window.localStorage.getItem(companionStore)));
+    } catch {
+      setCompanionState(EMPTY_COMPANION);
+    }
+  }, [companionStore]);
+  const changeCompanion = useCallback(
+    (change: (current: Companion) => Companion) =>
+      setCompanionState((current) => {
+        const next = change(current);
+        if (next !== current && !companionStore.endsWith(".anon")) {
+          try {
+            window.localStorage.setItem(companionStore, JSON.stringify(companionForStorage(next)));
+          } catch {}
+        }
+        return next;
+      }),
+    [companionStore],
+  );
+  const companionOrigin = useRef(false);
+  useEffect(() => {
+    const mark = (e: Event) => {
+      companionOrigin.current = e.target instanceof Element && e.target.closest("[data-companion]") !== null;
+    };
+    window.addEventListener("pointerdown", mark, true);
+    window.addEventListener("keydown", mark, true);
+    return () => {
+      window.removeEventListener("pointerdown", mark, true);
+      window.removeEventListener("keydown", mark, true);
+    };
+  }, []);
+  const openBesideRef = useRef<(kind: CompanionKind, id: string | null, title?: string | null) => boolean>(() => false);
+  const [patchPresentations, setPatchPresentations] = useState<Record<string, { scope: string | null; presentation: PatchPresentation }>>({});
+  useEffect(() => {
+    const open = (event: Event) => {
+      const patch = (event as CustomEvent<PatchPresentation>).detail;
+      if (!patch || !openBesideRef.current("patch", patch.uploadId, patch.title)) return;
+      setPatchPresentations((current) => ({ ...current, [patch.uploadId]: { scope: activeScope, presentation: patch } }));
+      event.preventDefault();
+    };
+    window.addEventListener(OPEN_PATCH, open);
+    return () => window.removeEventListener(OPEN_PATCH, open);
+  }, [activeScope]);
+  useEffect(() => {
+    const live = new Set(companion.panes.flatMap((pane) => pane.tabs.filter((tab) => tab.kind === "patch" && tab.id).map((tab) => tab.id!)));
+    setPatchPresentations((current) => {
+      const entries = Object.entries(current).filter(([id, patch]) => live.has(id) && patch.scope === activeScope);
+      return entries.length === Object.keys(current).length ? current : Object.fromEntries(entries);
+    });
+  }, [activeScope, companion]);
+  useEffect(() => {
+    setPatchPresentations({});
+    changeCompanion((current) => current.panes.flatMap((pane) => pane.tabs).filter((tab) => tab.kind === "patch").reduce((next, tab) => closeTab(next, tab.key), current));
+  }, [activeScope, changeCompanion]);
+  const [draggingTab, setDraggingTab] = useState<string | null>(null);
 
   const wantsNewArt = !!me?.new_art;
   const [art, setArt] = useState<"classic" | "new">(() => (wantsNewArt && newArtOn() ? "new" : "classic"));
@@ -2860,7 +3012,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   }, [worldTeams]);
   const meRef = useRef<Me | null>(null);
   meRef.current = me;
-  const activeScope = worldStartupScope(me);
   const scopeIdentityRef = useRef<WorldScopeIdentity>({ scope: activeScope, generation: 0 });
   scopeIdentityRef.current = nextWorldScopeIdentity(scopeIdentityRef.current, activeScope);
   const scopeIdentity = scopeIdentityRef.current;
@@ -2963,7 +3114,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     worldApi
       .channels()
       .then((list) => {
-        setChatUnread(list.filter((c) => c.member || c.kind === "dm").reduce((n, c) => n + c.unread, 0));
+        setChatUnread(list.filter((c) => c.kind !== "room" && (c.member || c.kind === "dm")).reduce((n, c) => n + c.unread, 0));
         setChannelList(list);
       })
       .catch(() => {}), []);
@@ -3070,22 +3221,35 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     const openLists = () => void navigateRef.current({ kind: "surface", show: () => setListsOpen(true), keepSideChat: true });
     window.addEventListener("world:open-lists", openLists);
     const onOpenBrowser = (e: Event) => {
-      const detail = (e as CustomEvent<{ url?: string; show?: BrowserShow }>).detail;
+      const detail = (e as CustomEvent<{ url?: string; show?: BrowserShow; offer?: boolean }>).detail;
       const url = detail?.url ?? null;
       const shown = detail?.show ?? null;
-      void navigateRef.current({
-        kind: "surface",
-        keepSideChat: true,
-        show: () => {
-          setBrowserUrl(url);
-          if (shown) setBrowserShow(shown);
-          setBrowserOpen(true);
-        },
-      });
+      const open = () =>
+        void navigateRef.current({
+          kind: "surface",
+          keepSideChat: true,
+          show: () => {
+            setBrowserUrl(url);
+            if (shown) setBrowserShow(shown);
+            setBrowserOpen(true);
+          },
+        });
+      if (url && !shown && !browserFrontRef.current && openBesideRef.current("browser", null)) {
+        setBrowserUrl(url);
+        return;
+      }
+      if (detail?.offer && !browserFrontRef.current) {
+        if (shown) setBrowserShow(shown);
+        const count = shown?.panes.length ?? 0;
+        pushToast({ id: Date.now(), kind: "browser.show", text: count > 1 ? `${count} agents are browsing. Watch them side by side.` : "An agent is browsing. Watch it work.", onClick: open });
+        return;
+      }
+      open();
     };
     window.addEventListener(OPEN_BROWSER, onOpenBrowser);
     const onOpenReport = (e: Event) => {
-      const detail = (e as CustomEvent<{ id?: string | null; item?: string | null }>).detail;
+      const detail = (e as CustomEvent<{ id?: string | null; item?: string | null; primary?: boolean }>).detail;
+      if (detail?.id && !detail.item && !detail.primary && openBesideRef.current("report", detail.id)) return;
       void navigateRef.current({ kind: "report", id: detail?.id ?? null, item: detail?.item ?? null });
     };
     window.addEventListener("world:open-report", onOpenReport);
@@ -3261,7 +3425,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   const reportsId = reports?.id ?? null;
   const workspaceLayout = layoutFor(workspaceStore, reportsId);
   const changeWorkspace = useCallback((change: Partial<WorkspaceLayout>) => rememberWorkspace(reportsId, change), [rememberWorkspace, reportsId]);
-  const [workspaceFocus, setWorkspaceFocus] = useState<{ id: string; nonce: number } | null>(null);
   const [workspaceDetail, setWorkspaceDetail] = useState<ReportDetail | null>(null);
   const railDetail = workspaceDetail && workspaceDetail.report.id === reportsId ? workspaceDetail : null;
   const inWorkspace = Boolean(reports?.workspace && reports.id) && !railDetail?.report.practice;
@@ -4497,6 +4660,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   }, [loaded, navigate]);
 
   const sideHostRef = useRef(false);
+  const workspaceQuoteRef = useRef<() => void>(() => {});
   useEffect(() => {
     const onQuote = (e: Event) => {
       const detail = (e as CustomEvent<{ target: string; quote: MessageQuote }>).detail;
@@ -4508,6 +4672,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         const target = sideQuoteTarget(id, main);
         if (!id || !target) return;
         setSide({ id, open: true, auto: !sideRef.current.open || sideRef.current.auto });
+        workspaceQuoteRef.current();
         sendQuote(target, detail.quote);
         return;
       }
@@ -4537,6 +4702,10 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     };
     const onTerminal = (event: Event) => {
       const asked = (event as CustomEvent<OpenTerminal | undefined>).detail;
+      if (terminalPlaceRef.current.dock === "window" && terminalBesideRef.current) {
+        terminalPlaceRef.current = { ...terminalPlaceRef.current, dock: "bottom" };
+        setTerminalPlace((prev) => ({ ...prev, dock: "bottom" }));
+      }
       if (terminalPlaceRef.current.dock !== "window") {
         commitForeground(() => {
           moveTerminal("open");
@@ -4599,8 +4768,9 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       if (link) void navigate({ kind: "message", ref: link.ref });
     };
     const onOpenQuest = (event: Event) => {
-      const detail = (event as CustomEvent<{ taskId: string; agentId: string | null; loaded?: boolean; focus?: string | null }>).detail;
+      const detail = (event as CustomEvent<{ taskId: string; agentId: string | null; loaded?: boolean; focus?: string | null; primary?: boolean }>).detail;
       if (!detail) return;
+      if (!detail.primary && !detail.focus && openBesideRef.current("quest", detail.taskId)) return;
       void navigate({ kind: "quest", id: detail.taskId, agentId: detail.agentId, loaded: detail.loaded && atLeast(meRef.current, "write"), item: detail.focus ?? null });
     };
     const onOpenChannel = (event: Event) => {
@@ -4718,7 +4888,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey || !started) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || !inside) return;
       const k = e.key.toLowerCase();
       if (e.key === "?" && !paletteOpen && !workbench) {
         e.preventDefault();
@@ -4777,7 +4947,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [commitForeground, navigate, notesOpen, overlay, showAuxiliary, showTerminal, started, canRead, canWrite, isAdmin, terminalFeature?.state, paletteOpen, workbench, reports, shortcutsOpen]);
+  }, [commitForeground, navigate, notesOpen, overlay, showAuxiliary, showTerminal, inside, canRead, canWrite, isAdmin, terminalFeature?.state, paletteOpen, workbench, reports, shortcutsOpen]);
 
   const openNotes = () => {
     if (notesOpen) commitForeground(() => setNotesOpen(false));
@@ -4824,7 +4994,33 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
   }, [openSlug]);
   const terminalFront = windowKey === "terminal";
+  const terminalInPane = wide && tabShown(companion, "terminal") && terminalPresence === "minimized" && !terminalDocked;
+  const terminalBeside = () => {
+    const hadWindow = terminalFront;
+    commitForeground(() => {
+      if (terminalPlaceRef.current.dock !== "window") setTerminalPlace((prev) => ({ ...prev, dock: "window" }));
+      moveTerminal("open");
+      moveTerminal("minimize");
+      changeCompanion((c) => openTab(c, makeTab("terminal", null)!));
+    });
+    if (hadWindow && !dialogAgent && !chatOpen && mainId) openAgent(mainId);
+  };
   reportsVisible.current = windowKey === "reports";
+  browserFrontRef.current = windowKey === "browser";
+  const companionHost = wide && !workbench && (windowKey === "chat" || windowKey.startsWith("agent:") || (windowKey === "reports" && !inWorkspace) || windowKey === "lists" || windowKey === "browser" || windowKey === "terminal" || windowKey === "loka:academy" || (windowKey === "history" && questRoomOpen));
+  openBesideRef.current = (kind, id, title) => {
+    if (!companionHost || (companionOrigin.current && kind !== "patch") || (kind === "browser" && browserOpen)) return false;
+    if (kind === "report" && windowKey === "reports" && reports?.id === id) return false;
+    if (kind === "quest" && windowKey === "history" && historyFocus?.taskId === id) return false;
+    const tab = makeTab(kind, id, title);
+    if (!tab) return false;
+    commitForeground(() => {
+      setNotesOpen(false);
+      changeCompanion((current) => openTab(current, tab));
+    }, cancelPendingNavigation());
+    return true;
+  };
+  terminalBesideRef.current = (windowKey === "chat" || windowKey.startsWith("agent:")) && !terminalOpen;
   sideHostRef.current = !!reports || listsOpen || terminalFront || loka?.kind === "academy" || windowKey === "browser" || questRoomOpen;
 
   const closeDialog = useCallback(() => {
@@ -4863,7 +5059,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   }, [navigate]);
   const onboardingStarted = useRef(false);
   useEffect(() => {
-    if (!started || !me?.onboarding || !canWrite || onboardingStarted.current) return;
+    if (!inside || !me?.onboarding || !canWrite || onboardingStarted.current) return;
     onboardingStarted.current = true;
     const request = cancelPendingNavigation();
     void worldApi
@@ -4877,7 +5073,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       .catch(() => {
         onboardingStarted.current = false;
       });
-  }, [cancelPendingNavigation, started, me?.onboarding, canWrite, refreshSnapshot, navigate, reloadMe]);
+  }, [cancelPendingNavigation, inside, me?.onboarding, canWrite, refreshSnapshot, navigate, reloadMe]);
 
   const summonAssistant = (request?: NavigationRequest) => navigate({ kind: "assistant" }, request);
 
@@ -4977,7 +5173,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         talkRef.current.cancel();
         return;
       }
-      if (e.key.toLowerCase() !== "v" || e.altKey || e.metaKey || e.ctrlKey || e.repeat || typing(e.target) || !started || !canWrite || otherMenu) return;
+      if (e.key.toLowerCase() !== "v" || e.altKey || e.metaKey || e.ctrlKey || e.repeat || typing(e.target) || !inside || !canWrite || otherMenu) return;
       e.preventDefault();
       talkNavigation.current = cancelPendingNavigation();
       talkRef.current.start();
@@ -4992,7 +5188,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       window.removeEventListener("keydown", down, true);
       window.removeEventListener("keyup", up);
     };
-  }, [started, canWrite, otherMenu]);
+  }, [inside, canWrite, otherMenu]);
 
   const openNotesRef = useRef(openNotes);
   openNotesRef.current = openNotes;
@@ -5012,7 +5208,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   };
   const enterLoka = (then?: () => void) => {
     welcomed();
-    engineRef.current?.begin();
+    setEntered(true);
     then?.();
   };
   const welcomeMain = mainId ? agents.find((a) => a.id === mainId) ?? null : null;
@@ -5040,6 +5236,24 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   ) => (
     <AgentDialog
       key={opts.key}
+      renderQuick={(agentId) => (
+        <QuickChatWindow
+          embedded
+          key={`quick:${agentId}`}
+          agents={myAgents.filter((a) => a.id === agentId)}
+          mainAgentId={agentId}
+          meId={me?.id ?? null}
+          initialAgentId={agentId}
+          onOpenAgent={openAgent}
+          onClose={NOOP}
+          onBeginNavigation={cancelPendingNavigation}
+          onNavigate={(show) => show()}
+          call={{ quickId: call.quickId, minimised: call.minimised }}
+          onCall={openQuickCall}
+          onHangUp={hangUpCall}
+          onCallSlot={onCallSlot}
+        />
+      )}
       attach={opts.attach}
       embedded={opts.embedded}
       compact={opts.compact}
@@ -5109,6 +5323,10 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       if (quick === false) commitForeground(() => setQuick({ agentId: id, sessionId: call.quickId ?? undefined }));
       return;
     }
+    if (sideAgent?.id === id && wide && companion.open && companion.panes[0]?.active !== CHAT_TAB) {
+      changeCompanion((c) => showTab(c, 0, CHAT_TAB));
+      return;
+    }
     const shown = (sideAgent?.id === id && wide) || (dialog?.kind === "resident" && dialog.id === id && !reports && !listsOpen && !terminalFront);
     if (shown) return;
     if (wide && (reports || listsOpen || terminalFront || loka?.kind === "academy" || questRoomOpen) && side.open && chatAgents.some((a) => a.id === id)) setSide({ id, open: true, auto: side.auto });
@@ -5126,6 +5344,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       onClick={() => {
         cancelPendingNavigation();
         showSideChat(sideAgent?.id ?? side.id, !side.open);
+        if (!side.open) changeCompanion((c) => showTab(c, 0, CHAT_TAB));
       }}
       aria-pressed={side.open}
       aria-label={side.open ? "Hide agent chat" : "Talk to an agent here"}
@@ -5169,54 +5388,51 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         showSideChat(side.id, !workspaceLayout.chat);
       }}
       aria-pressed={workspaceLayout.chat}
-      aria-label={workspaceLayout.chat ? "Hide the room" : "Show the room"}
-      title={workspaceLayout.chat ? "Hide the room" : "Show the board's conversation"}
+      aria-label={workspaceLayout.chat ? "Hide the chat" : "Show the chat"}
+      title={workspaceLayout.chat ? "Hide the chat" : "Show the room and your agents"}
       className={cn(CHUNKY, "hidden h-10 items-center gap-1.5 px-3.5 text-w-sm font-semibold lg:inline-flex", workspaceLayout.chat ? "bg-w-lemon" : "bg-w-card hover:bg-w-sand")}
     >
-      <ChatCircleDots size={14} weight="bold" /> Room
+      <ChatCircleDots size={14} weight="bold" /> Chat
     </button>
   );
-  const railAgent = inWorkspace ? chatAgents.find((a) => a.id === side.id) ?? chatAgents.find((a) => a.id === mainId) ?? chatAgents[0] ?? null : null;
-  const railChat = railAgent ? (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-2 border-b-2 border-dashed border-w-line2 px-3 py-1.5">
-        <AgentFace agent={railAgent} size={20} />
-        <WSelect
-          size="sm"
-          ariaLabel="Agent to talk to"
-          value={railAgent.id}
-          onChange={(id) => {
-            cancelPendingNavigation();
-            setSide({ id, open: true, auto: side.auto });
-          }}
-          className="min-w-0 flex-1 font-semibold"
-          options={chatAgents.map((a) => ({ value: a.id, label: a.name, hint: a.id === mainId ? "main" : undefined }))}
-        />
-      </div>
-      <div className="min-h-0 flex-1">
-        {renderAgentDialog(railAgent, {
-          key: `side:${railAgent.id}`,
-          embedded: true,
-          compact: true,
-          surface: "side",
-          foreground: { ...conversationForeground, sideMounted: true },
-          onClose: () => {
-            cancelPendingNavigation();
-            showSideChat(railAgent.id, false);
-          },
-          onOpenAgent: openAgent,
-        })}
-      </div>
-    </div>
-  ) : null;
-  const renderRailChannel = (channelId: string) => (
+  const renderRailAgent = (agent: WorldAgent) =>
+    renderAgentDialog(agent, {
+      key: `side:${agent.id}`,
+      embedded: true,
+      compact: true,
+      surface: "side",
+      foreground: { ...conversationForeground, sideMounted: true },
+      onClose: () => {
+        cancelPendingNavigation();
+        showSideChat(agent.id, false);
+      },
+      onOpenAgent: (id) => (chatAgents.some((a) => a.id === id) ? showWorkspaceChat("chat", id) : openAgent(id)),
+    });
+  const showWorkspaceChat = (pane: ChatPane, agentId?: string) => {
+    cancelPendingNavigation();
+    if (agentId) setSide({ id: agentId, open: true, auto: side.auto });
+    changeWorkspace({ rail: pane, chat: true });
+  };
+  workspaceQuoteRef.current = () => {
+    if (inWorkspace) changeWorkspace({ rail: "chat", chat: true });
+  };
+  const ownWorkspace = Boolean(railDetail && me?.id && railDetail.report.owner_user_id === me.id);
+  const callAboutWorkspace =
+    inWorkspace && ownWorkspace && mainId && reportsId
+      ? () => {
+          showWorkspaceChat("chat", mainId);
+          window.dispatchEvent(new CustomEvent(CALL_ABOUT_EVENT, { detail: { about: `report:${reportsId}` } }));
+        }
+      : null;
+  const renderRailChannel = (channelId: string, readOnly: boolean) => (
     <ChatPanel
       key={`room:${channelId}`}
       compact
+      locked
       meId={me?.id ?? null}
       agents={agents}
       teams={worldTeams}
-      canPost={canWrite}
+      canPost={canWrite && !readOnly}
       initialChannel={channelId}
       initialAgent={null}
       talkable={chatAgents}
@@ -5269,12 +5485,15 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         <motion.aside {...SIDE_CONTENT_MOTION} style={sidePane.style} aria-label="Workspace room" onKeyDown={blurOnEscape} className={sideClass}>
           <WorkspaceRail
             detail={railDetail}
-            tab={workspaceLayout.rail}
-            onTab={(rail) => changeWorkspace({ rail })}
+            pane={chatPane(workspaceLayout.rail)}
+            onPane={showWorkspaceChat}
+            agentId={side.id}
             agents={agents}
+            talkable={chatAgents}
+            mainId={mainId}
             meId={me?.id ?? null}
-            privateChat={railChat}
             renderChannel={renderRailChannel}
+            renderAgent={renderRailAgent}
             onOpenAgent={openAgent}
             onOpenSession={(sessionId, agentId) => {
               commitForeground(() => {
@@ -5294,62 +5513,261 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       </AnimatePresence>
     </div>
   );
-  const withSide = (panel: React.ReactNode, active = true) => (
-    <div className="flex min-h-0 flex-1">
-      <div className="flex min-h-0 min-w-0 flex-1">{panel}</div>
-      <AnimatePresence initial={false}>
-      {active && (sideAgent || sideChannel) && (
-        <motion.div key="side" {...SIDE_PANE_MOTION} className="hidden min-h-0 shrink-0 justify-end overflow-hidden lg:flex">
-        <PaneResizer pane={sidePane} edge="left" label="Resize the side chat" className="mx-1.5 hidden group-data-[app]/app:mx-0 lg:block" />
-        <motion.aside
-          {...SIDE_CONTENT_MOTION}
-          style={sidePane.style}
-          aria-label={sideAgent ? `Talk to ${sideAgent.name}` : `Talk in ${sideChannel ? channelLabel(sideChannel) : "the channel"}`}
-          onKeyDown={blurOnEscape}
-          className={sideClass}
-        >
-          <div className="flex h-14 shrink-0 items-center gap-2.5 border-b-2 border-dashed border-w-line2 pl-4 pr-3">
-            {sideAgent ? <AgentFace agent={sideAgent} size={28} /> : <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-w-sand text-w-text2"><Hash size={16} weight="bold" /></span>}
-            <WSelect
-              ariaLabel="Who to talk to"
-              value={sideAgent?.id ?? side.id ?? ""}
-              onChange={(id) => {
-                cancelPendingNavigation();
-                setSide({ id, open: true, auto: side.auto });
-              }}
-              className="min-w-0 flex-1 font-semibold"
-              options={sideOptions}
-            />
-            <CloseButton
-              label="Hide side chat"
-              title="Hide side chat"
-              onClose={() => {
-                cancelPendingNavigation();
-                showSideChat(side.id, false);
-              }}
-            />
+  const paneSelections = useRef(new Map<string, { id: string; collection: "reports" }>());
+  const paneSelection = (id: string) => {
+    const known = paneSelections.current.get(id);
+    if (known) return known;
+    const made = { id, collection: "reports" as const };
+    paneSelections.current.set(id, made);
+    return made;
+  };
+  const closeCompanionTab = (key: string) => {
+    changeCompanion((current) => closeTab(current, key));
+    if (key.startsWith("patch:")) {
+      const id = key.slice(6);
+      setPatchPresentations((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    }
+  };
+  const renderCompanionTab = (tab: CompanionTab) => {
+    if (tab.kind === "report" && tab.id)
+      return (
+        <ReportsPanel
+          key={`companion:${tab.key}`}
+          pane
+          agents={agents}
+          meId={me?.id ?? null}
+          canWrite={canWrite}
+          selection={paneSelection(tab.id)}
+          onTitle={(title) => changeCompanion((current) => titleTab(current, tab.key, title))}
+          onClose={() => closeCompanionTab(tab.key)}
+          onOpenAgent={openAgent}
+          onNotice={(text) => pushToast({ id: Date.now(), kind: "report.access", text })}
+        />
+      );
+    if (tab.kind === "quest" && tab.id)
+      return (
+        <QuestRoom
+          key={`companion:${tab.key}`}
+          pane
+          taskId={tab.id}
+          onTitle={(title) => changeCompanion((current) => titleTab(current, tab.key, title))}
+          agents={agents}
+          meId={me?.id ?? null}
+          onOpenAgent={openAgent}
+          onOpenSession={(sessionId, agentId) => {
+            commitForeground(() => {
+              setHistory(agentId);
+              setHistoryFocus({ sessionId });
+            });
+          }}
+          onClose={() => closeCompanionTab(tab.key)}
+        />
+      );
+    if (tab.kind === "terminal") {
+      if (terminalFront || terminalDocked) return <p className="m-4 text-w-sm text-w-text2">The terminal is open in the main view.</p>;
+      if (terminalPresence === "closed")
+        return (
+          <div className="grid flex-1 place-items-center p-4">
+            <button type="button" onClick={() => commitForeground(() => { moveTerminal("open"); moveTerminal("minimize"); })} className={BTN_SECONDARY}>
+              <TerminalWindow size={14} weight="bold" />
+              Start the terminal
+            </button>
           </div>
-          <div className="min-h-0 flex-1">
-            {sideChannel ? renderSideChannel(sideChannel.id) : sideAgent && renderAgentDialog(sideAgent, {
-              key: `side:${sideAgent.id}`,
-              embedded: true,
-              compact: true,
-              surface: "side",
-              foreground: { ...conversationForeground, sideMounted: active },
-              onClose: () => {
-                cancelPendingNavigation();
-                showSideChat(sideAgent.id, false);
-              },
-              onOpenAgent: openAgent,
-              attach: terminalFront ? terminalAttach : undefined,
-            })}
-          </div>
-        </motion.aside>
-        </motion.div>
-      )}
-      </AnimatePresence>
-    </div>
-  );
+        );
+      return <TerminalSlot node={terminalNode} holder={terminalHolder} />;
+    }
+    if (tab.kind === "browser") {
+      if (browserOpen) return <p className="m-4 text-w-sm text-w-text2">The browser is open in the main view.</p>;
+      return (
+        <InAppBrowser
+          agents={agents.filter((a) => a.owner_user_id === me?.id)}
+          visible={!paletteOpen && !workbench}
+          startUrl={browserUrl}
+          show={browserShow}
+          onTalk={async (id) => {
+            await loadChatUnread();
+            cancelPendingNavigation();
+            showSideChat(channelSide(id), true);
+            changeCompanion((current) => showTab(current, 0, CHAT_TAB));
+          }}
+          onClose={() => closeCompanionTab(tab.key)}
+        />
+      );
+    }
+    if (tab.kind === "patch" && tab.id) {
+      const patch = patchPresentations[tab.id];
+      return patch?.scope === activeScope ? <PatchViewer key={`companion:${tab.key}`} {...patch.presentation} /> : <p className="m-4 text-w-sm text-w-text2">This patch is no longer open.</p>;
+    }
+    return null;
+  };
+  const companionKeys = blurOnEscape;
+  const companionTabButton = (tab: CompanionTab, pane: number, on: boolean) => {
+    const Icon = tab.kind === "report" ? FileText : tab.kind === "quest" ? Sword : tab.kind === "terminal" ? TerminalWindow : tab.kind === "patch" ? FileCode : Globe;
+    return (
+      <span
+        key={tab.key}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData(TAB_DRAG, tab.key);
+          e.dataTransfer.effectAllowed = "move";
+          setDraggingTab(tab.key);
+        }}
+        onDragEnd={() => setDraggingTab(null)}
+        className={cn("group/tab inline-flex h-8 max-w-[13rem] shrink-0 cursor-grab items-center rounded-md active:cursor-grabbing", on ? "bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]" : "hover:bg-w-card/60")}
+      >
+        <button type="button" role="tab" aria-selected={on} onClick={() => changeCompanion((c) => showTab(c, pane, tab.key))} className={cn("inline-flex min-w-0 items-center gap-1.5 pl-2 pr-1 text-w-xs font-semibold", on ? "text-w-strong" : "text-w-text2")}>
+          <Icon size={12} weight={on ? "fill" : "bold"} className="shrink-0" />
+          <span className="truncate">{tabLabel(tab)}</span>
+        </button>
+        <button type="button" onClick={() => closeCompanionTab(tab.key)} aria-label={`Close ${tabLabel(tab)}`} title="Close tab" className="mr-1 grid h-5 w-5 shrink-0 place-items-center rounded text-w-muted hover:bg-w-paper hover:text-w-text">
+          <X size={10} weight="bold" />
+        </button>
+      </span>
+    );
+  };
+  const dropTab = (e: React.DragEvent, pane: number) => {
+    const key = e.dataTransfer.getData(TAB_DRAG);
+    setDraggingTab(null);
+    if (!key) return;
+    e.preventDefault();
+    changeCompanion((c) => moveTab(c, key, pane));
+  };
+  const allowTabDrop = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes(TAB_DRAG)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+  };
+  const withSide = (panel: React.ReactNode, active = true, conversation = false) => {
+    const chatShown = !conversation && Boolean(sideAgent || sideChannel);
+    const panes = (companion.open ? companion.panes : [{ tabs: [], active: CHAT_TAB }])
+      .map((pane, index) => {
+        const current = pane.active !== CHAT_TAB && pane.tabs.some((t) => t.key === pane.active) ? pane.active : index === 0 && chatShown ? CHAT_TAB : (pane.tabs[0]?.key ?? null);
+        return { pane, index, current };
+      })
+      .filter((view) => view.current !== null);
+    const first = panes[0];
+    const label = first?.current === CHAT_TAB ? (sideAgent ? `Talk to ${sideAgent.name}` : `Talk in ${sideChannel ? channelLabel(sideChannel) : "the channel"}`) : "Side pane";
+    const anyTabs = panes.some((view) => view.pane.tabs.length > 0);
+    const hidePane = () => {
+      cancelPendingNavigation();
+      if (chatShown) showSideChat(side.id, false);
+      changeCompanion((c) => (c.open ? { ...c, open: false } : c));
+    };
+    const canSplit = companion.open && companion.panes.length < MAX_PANES;
+    return (
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1">{panel}</div>
+        <AnimatePresence initial={false}>
+          {active && panes.length > 0 && (
+            <motion.div key="side" {...SIDE_PANE_MOTION} {...(companion.open && companion.panes.some((p) => p.active === "browser") ? { exit: { opacity: 1, transition: { duration: 0 } } } : {})} className="hidden min-h-0 shrink-0 justify-end overflow-hidden lg:flex">
+              <PaneResizer pane={sidePane} edge="left" label="Resize the side pane" className="mx-1.5 hidden group-data-[app]/app:mx-0 lg:block" />
+              <motion.aside {...SIDE_CONTENT_MOTION} style={sidePane.style} aria-label={label} data-companion onKeyDown={companionKeys} className={sideClass}>
+                {panes.map(({ pane, index, current }) => {
+                  const shownTab = pane.tabs.find((t) => t.key === current) ?? null;
+                  const chatHere = index === 0 && chatShown;
+                  return (
+                    <section key={index} aria-label={index === 0 ? label : `Side pane ${index + 1}`} onFocusCapture={() => companion.focus !== index && changeCompanion((c) => (c.focus === index ? c : { ...c, focus: index }))} className={cn("flex min-h-0 flex-1 flex-col", index > 0 && "border-t-2 border-w-line")}>
+                      {(anyTabs || index > 0) && (
+                        <div role="tablist" aria-label={`Tabs in side pane ${index + 1}`} onDragOver={allowTabDrop} onDrop={(e) => dropTab(e, index)} className={cn("flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b-2 border-dashed border-w-line2 bg-w-sand px-2", draggingTab && "bg-w-lemon/40")}>
+                          {chatHere && (
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={current === CHAT_TAB}
+                              onClick={() => changeCompanion((c) => showTab(c, 0, CHAT_TAB))}
+                              className={cn("inline-flex h-8 max-w-[11rem] shrink-0 items-center gap-1.5 rounded-md px-2 text-w-xs font-semibold", current === CHAT_TAB ? "bg-w-card text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))]" : "text-w-text2 hover:bg-w-card/60")}
+                            >
+                              {sideAgent ? <AgentFace agent={sideAgent} size={16} /> : <Hash size={12} weight="bold" />}
+                              <span className="truncate">{sideAgent ? sideAgent.name : sideChannel ? channelLabel(sideChannel) : "Chat"}</span>
+                            </button>
+                          )}
+                          {pane.tabs.map((tab) => companionTabButton(tab, index, current === tab.key))}
+                          <span className="flex-1" />
+                          {canSplit && shownTab && (pane.tabs.length > 1 || index === 0) && (
+                            <button type="button" onClick={() => changeCompanion((c) => splitTab(c, shownTab.key))} aria-label={`Split ${tabLabel(shownTab)} into its own pane`} title="Split into its own pane" className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-text2 hover:bg-w-card">
+                              <Rows size={14} weight="bold" />
+                            </button>
+                          )}
+                          {index === 0 && <CloseButton label="Hide the side pane" title="Hide the side pane" onClose={hidePane} />}
+                        </div>
+                      )}
+                      {current === CHAT_TAB ? (
+                        <>
+                          <div className="flex h-14 shrink-0 items-center gap-2.5 border-b-2 border-dashed border-w-line2 pl-4 pr-3">
+                            {sideAgent ? <AgentFace agent={sideAgent} size={28} /> : <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-w-sand text-w-text2"><Hash size={16} weight="bold" /></span>}
+                            <WSelect
+                              ariaLabel="Who to talk to"
+                              value={sideAgent?.id ?? side.id ?? ""}
+                              onChange={(id) => {
+                                cancelPendingNavigation();
+                                setSide({ id, open: true, auto: side.auto });
+                              }}
+                              className="min-w-0 flex-1 font-semibold"
+                              options={sideOptions}
+                            />
+                            {!anyTabs && (
+                              <CloseButton
+                                label="Hide side chat"
+                                title="Hide side chat"
+                                onClose={() => {
+                                  cancelPendingNavigation();
+                                  showSideChat(side.id, false);
+                                }}
+                              />
+                            )}
+                          </div>
+                          <div className="min-h-0 flex-1">
+                            {sideChannel ? renderSideChannel(sideChannel.id) : sideAgent && renderAgentDialog(sideAgent, {
+                              key: `side:${sideAgent.id}`,
+                              embedded: true,
+                              compact: true,
+                              surface: "side",
+                              foreground: { ...conversationForeground, sideMounted: active },
+                              onClose: () => {
+                                cancelPendingNavigation();
+                                showSideChat(sideAgent.id, false);
+                              },
+                              onOpenAgent: (id) => {
+                                if (!chatAgents.some((a) => a.id === id)) return openAgent(id);
+                                cancelPendingNavigation();
+                                setSide({ id, open: true, auto: side.auto });
+                              },
+                              attach: terminalFront ? terminalAttach : undefined,
+                            })}
+                          </div>
+                        </>
+                      ) : (
+                        shownTab && <div className="flex min-h-0 flex-1 flex-col">{renderCompanionTab(shownTab)}</div>
+                      )}
+                    </section>
+                  );
+                })}
+                {draggingTab && canSplit && (
+                  <div
+                    onDragOver={allowTabDrop}
+                    onDrop={(e) => {
+                      const key = e.dataTransfer.getData(TAB_DRAG);
+                      setDraggingTab(null);
+                      if (!key) return;
+                      e.preventDefault();
+                      changeCompanion((c) => splitTab(c, key));
+                    }}
+                    className="grid h-16 shrink-0 place-items-center border-t-2 border-dashed border-w-line2 bg-w-lemon/40 text-w-xs font-semibold text-w-text2"
+                  >
+                    Drop here for a new pane
+                  </div>
+                )}
+              </motion.aside>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    );
+  };
 
   const workshopFeature = useFeature("workshop");
   const callReady = useFeature("live_voice")?.state === "ready";
@@ -5613,6 +6031,17 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     else openSection("world-environment");
   };
 
+  useEffect(() => {
+    if (!inside) return;
+    const params = new URLSearchParams(window.location.search);
+    const wanted = params.get("open");
+    if (!wanted) return;
+    params.delete("open");
+    const rest = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
+    const slot = openSlotsRef.current.find((s) => s.key === wanted.toUpperCase());
+    if (slot?.onClick) window.setTimeout(() => slot.onClick?.(), 0);
+  }, [inside]);
 
   const questIdentity = me?.id ?? null;
   const closeWindow = () => {
@@ -5635,7 +6064,8 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     else if (terminalFront) terminalCloser.current?.("outside");
     else closeDialog();
   };
-  const railActive = windowKey === "board" || windowKey === "history" ? "Q"
+  const railActive = workbench ? "O"
+    : windowKey === "board" || windowKey === "history" ? "Q"
     : windowKey === "chat" ? "C"
     : windowKey === "lists" ? "L"
     : windowKey === "reports" ? (reports?.collection === "workspaces" ? "B" : "R")
@@ -5699,7 +6129,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       ? [{ key: "L", label: "Lists", group: 0, icon: SLOT_ICONS.Lists, badge: items.filter((i) => i.kind === "timer" && i.status === "active").length, onClick: () => navigateSurface(() => setListsOpen(true)) }]
       : []),
     { key: "R", label: "Reports", group: 0, icon: SLOT_ICONS.Reports, onClick: () => void navigate({ kind: "report", id: null, loaded: true }) },
-    { key: "B", label: "Workspaces", hint: "Shared boards with your chat and channels beside them", group: 0, icon: SLOT_ICONS.Workspace, onClick: () => window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE)) },
+    { key: "B", label: "Workspaces", hint: SOLO ? "Boards with a room for your agents" : "Shared boards with a room for your people and agents", group: 0, icon: SLOT_ICONS.Workspace, onClick: () => window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE)) },
     ...(canWrite ? [{ key: "P", label: assistant ? assistant.name : "Main agent", hint: assistant ? `${assistant.name}, your main agent` : "Summon your main agent", group: 1, icon: SLOT_ICONS.Main, image: assistant ? assistantPortrait : undefined, tone: "gold" as const, onClick: () => void summonAssistant() }] : []),
     ...(canWrite ? [{ key: "K", label: "Quick chat", hint: "A side chat with an agent's memory", group: 1, icon: SLOT_ICONS.Quick, onClick: () => navigateSurface(() => setQuick({})) }] : []),
     ...(canWrite ? [{ key: "O", label: "Workshop", group: 2, icon: SLOT_ICONS.Workshop, onClick: () => navigateSurface(() => setFolderShop(true)) }] : []),
@@ -5736,6 +6166,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         ]
       : []),
   ];
+  openSlotsRef.current = dockSlots;
 
   const talkSlot = dockSlots.find((slot) => slot.group === 3) ?? null;
   return (
@@ -5743,18 +6174,10 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     <LiveQuestsProvider identity={questIdentity}>
     <>
     {terminalDocked && (
-      <div
-        style={dockBox(terminalPlace, bare, canRead)}
-        className={cn(
-          "fixed z-10 flex bg-w-term-bg",
-          terminalPlace.dock === "bottom" && "border-t border-w-term-line",
-          terminalPlace.dock === "left" && "border-r border-w-term-line",
-          terminalPlace.dock === "right" && "border-l border-w-term-line",
-        )}
-      >
+      <DockFrame place={terminalPlace} style={dockBox(terminalPlace, bare, canRead)}>
         <DockResizer place={terminalPlace} onSize={(size) => setTerminalPlace((prev) => ({ ...prev, size }))} />
         <TerminalSlot node={terminalNode} holder={terminalHolder} />
-      </div>
+      </DockFrame>
     )}
     <div aria-hidden className="fixed inset-0 bg-w-paper">
       <div className="absolute inset-0 bg-w-sand/50" />
@@ -5808,10 +6231,13 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
           }))}
           hidden={bare && !pinned}
           floating={bare}
-          active={windowOpen ? railActive : null}
-          home={!windowOpen}
+          active={windowOpen || workbench ? railActive : null}
+          home={!windowOpen && !workbench}
           onHome={() => {
-            if (windowOpen) clearStage();
+            if (workbench) {
+              closeWorkbench.current?.();
+              if (windowOpen) clearStage();
+            } else if (windowOpen) clearStage();
             else setImmersive(true);
             canvasRef.current?.focus();
           }}
@@ -5823,9 +6249,10 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       style={stageInset(terminalDocked ? terminalPlace : null, bare, canRead)}
       className={cn(
         "fixed inset-0 overflow-clip bg-[#17361f] text-w-text select-none",
-        bare ? "z-10 rounded-none" : canRead ? "z-30 rounded-tl-2xl border-l-2 border-t-2 border-w-line" : "z-30 border-t-2 border-w-line",
+        bare ? "z-10 rounded-none" : canRead ? "z-30 rounded-tl-2xl [clip-path:inset(0_round_1rem_0_0_0)]" : "z-30 border-t-2 border-w-line",
       )}
     >
+      {!bare && canRead && <div aria-hidden className="pointer-events-none absolute inset-0 z-[90] rounded-tl-2xl border-l-2 border-t-2 border-w-line" />}
       {started && !windowOpen && (
         <div
           style={{ transform: bare && pinned ? `translate(${SHELL_LEFT}, ${SHELL_TOP})` : "translate(0px, 0px)" }}
@@ -5850,9 +6277,15 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
             </span>
           </button>
           <AnimatePresence initial={false}>
+            {!(bare && pinned) && (
+              <motion.div key="explore-exit" {...POPOVER_MOTION} className="flex origin-left items-center gap-1.5">
+                {exitButton}
+              </motion.div>
+            )}
+          </AnimatePresence>
+          <AnimatePresence initial={false}>
             {bare && !pinned && (
               <motion.div key="bare-tools" {...POPOVER_MOTION} className="flex origin-left items-center gap-1.5">
-                {exitButton}
                 {bellButton}
               </motion.div>
             )}
@@ -5912,7 +6345,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       <AnimatePresence>{engineGen === 0 && <WorldSplash key="splash" exit />}</AnimatePresence>
 
       <Toasts toasts={toasts} dismiss={dismissToast} />
-      <AwayCard meId={me?.id ?? null} agents={agents} ready={started && canWrite} />
+      <AwayCard meId={me?.id ?? null} agents={agents} ready={inside && canWrite} />
       <QuoteSelection />
       <BrowserViews agents={allAgents} />
 
@@ -5930,7 +6363,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
               initial={{ opacity: 0, y: 16, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1, transition: { type: "spring", bounce: 0, visualDuration: 0.4, delay: 0.15 } }}
               exit={{ opacity: 0, y: 8, scale: 0.985, transition: { duration: 0.16, ease: EASE_SMOOTH } }}
-              className={cn(PANEL, "w-full max-w-[34rem] overflow-hidden")}
+              className={cn(PANEL, "w-full max-w-[36rem] overflow-hidden")}
             >
               <div className="p-5 sm:p-6">
                 <div className="flex items-center gap-3.5">
@@ -6053,10 +6486,10 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
                   </form>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-3 border-t-2 border-dashed border-w-line bg-w-sand/40 px-5 py-3 sm:px-6">
+              <div className="flex flex-wrap items-center gap-3 border-t-2 border-w-line bg-w-sand/40 px-5 py-3 sm:px-6">
                 <span className="flex-1" />
                 {!(me && !me.name) && (
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="ml-auto flex shrink-0 items-center gap-2">
                     <button type="button" onClick={begin} className="shrink-0 px-1 text-w-xs font-medium text-w-text2 underline decoration-w-text2/30 underline-offset-4 transition-[color,text-decoration-color] duration-150 hover:text-w-strong hover:decoration-w-strong">
                       Explore the town
                     </button>
@@ -6107,7 +6540,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       )}
 
       <div className="pointer-events-none absolute right-3 top-3 z-40 flex flex-col items-end gap-2">
-        <MusicDock open={musicOpen && started} meId={me?.id ?? null} onClose={() => setMusicOpen(false)} />
+        <MusicDock open={musicOpen && inside} meId={me?.id ?? null} onClose={() => setMusicOpen(false)} />
         {mapShown && started && !scene && (
           <div aria-hidden={overlay || undefined} className={cn(HUD_FADE, hudHide)}>
           <Minimap
@@ -6170,7 +6603,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
           <div className={menu ? "relative flex min-h-0 min-w-0 flex-1" : "contents"}>
           {chatOpen && (
             <motion.div key="chat-layer" initial={keyboardOpen.current ? false : viewMotion.initial} animate={viewMotion.animate} data-find-scope={windowKey === "chat" ? "" : undefined} inert={windowKey !== "chat"} className={cn("mx-auto h-full w-full origin-bottom flex-col", windowKey === "chat" ? "flex" : "hidden")}>
-              <ChatPanel
+              {withSide(<ChatPanel
                 meId={me?.id ?? null}
                 agents={agents}
                 teams={worldTeams}
@@ -6200,12 +6633,12 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
                 agentUnread={notes.by_agent}
                 focusAgent={chatFocus}
                 focusChannel={chatChannelFocus}
-              />
+              />, windowKey === "chat", true)}
             </motion.div>
           )}
           {dialogAgent && (
             <motion.div key="agent-layer" initial={keyboardOpen.current ? false : viewMotion.initial} animate={viewMotion.animate} data-find-scope={lowerWindow === "agent" && windowKey.startsWith("agent:") ? "" : undefined} inert={!windowKey.startsWith("agent:")} className={cn("mx-auto h-full w-full origin-bottom flex-col", windowKey.startsWith("agent:") ? "flex" : "hidden")}>
-              {renderAgentDialog(dialogAgent, { onClose: closeDialog, key: targetKey(dialog), onOpenAgent: openAgent, foreground: conversationForeground, surface: "agent" })}
+              {withSide(renderAgentDialog(dialogAgent, { onClose: closeDialog, key: targetKey(dialog), onOpenAgent: openAgent, foreground: conversationForeground, surface: "agent" }), windowKey.startsWith("agent:"), true)}
             </motion.div>
           )}
           <AnimatePresence mode="popLayout">
@@ -6271,6 +6704,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
                   }}
                   onClose={() => commitForeground(() => setBrowserOpen(false))}
                 />,
+                !reports,
               )
             ) : changelogOpen ? (
               <ChangelogPanel onClose={() => commitForeground(() => setChangelogOpen(false))} />
@@ -6400,6 +6834,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
                 onClose={reports ? NOOP : closeBoard}
                 canCreate={canWrite}
                 onCreate={openCreateAgent}
+                onNewQuest={assistant ? () => openAgent(assistant.id, undefined, "work") : undefined}
                 onOpen={openAgent}
                 onOpenQuest={(task) => void navigate({ kind: "quest", id: task.id, agentId: task.assigned_agent_id, loaded: canWrite })}
                 onVisit={(id) => {
@@ -6480,38 +6915,24 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
                   canWrite={canWrite}
                   selection={reports}
                   workspace={{
-                    channelsOpen: workspaceLayout.channels,
-                    onToggleChannels: () => changeWorkspace({ channels: !workspaceLayout.channels }),
-                    channel: workspaceLayout.channel,
-                    onShowChannel: (id) => {
-                      changeWorkspace({ channels: true, channel: id });
-                      setWorkspaceFocus({ id, nonce: Date.now() });
-                    },
+                    channel: railDetail && !railDetail.report.task_id ? (railDetail.report.channel_id ?? null) : null,
+                    onShowChannel: () => showWorkspaceChat("room"),
+                    onCall: callAboutWorkspace,
                     onDetail: setWorkspaceDetail,
-                    channels: inWorkspace ? (
-                      <ChatPanel
-                        compact
-                        meId={me?.id ?? null}
+                    summary: inWorkspace ? (
+                      <WorkspaceSummary
+                        detail={railDetail}
                         agents={agents}
-                        teams={worldTeams}
-                        canPost={canWrite}
-                        initialChannel={workspaceLayout.channel}
-                        initialAgent={null}
-                        onSelect={(selection) => selection.channelId && changeWorkspace({ channel: selection.channelId })}
-                        talkable={chatAgents}
-                        mainId={mainId}
-                        renderAgent={(agent, nav) =>
-                          renderAgentDialog(agent, { key: `workspace:${agent.id}`, embedded: true, foreground: nav.foreground, surface: "chat", onClose: nav.back, onOpenAgent: nav.open })
-                        }
-                        foreground={{ ...conversationForeground, top: windowKey === "reports" ? "chat" : conversationForeground.top }}
-                        onClose={() => changeWorkspace({ channels: false })}
+                        meId={me?.id ?? null}
                         onOpenAgent={openAgent}
-                        onUnreadChange={() => {
-                          loadChatUnread();
-                          loadNotes();
+                        onOpenSession={(sessionId, agentId) => {
+                          commitForeground(() => {
+                            setHistory(agentId);
+                            setHistoryFocus({ sessionId });
+                          });
                         }}
-                        agentUnread={notes.by_agent}
-                        focusChannel={workspaceFocus}
+                        onOpenQuest={(id) => void navigate({ kind: "quest", id })}
+                        onShowRoom={() => showWorkspaceChat("room")}
                       />
                     ) : null,
                   }}
@@ -6538,9 +6959,12 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         createPortal(
           <TerminalPanel
             meId={me?.id ?? null}
-            front={terminalFront || terminalDocked}
+            front={terminalFront || terminalDocked || terminalInPane}
             place={terminalPlace}
+            inPane={terminalInPane}
+            onBeside={wide ? terminalBeside : undefined}
             onPlace={(next) => {
+              changeCompanion((c) => closeTab(c, "terminal"));
               if (next.dock === "window" && terminalPlace.dock !== "window") navigateSurface(() => {
                 setTerminalPlace(next);
                 showTerminal();
@@ -6580,6 +7004,8 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
 
       {workbench && (
         <Workbench
+          frame={bare ? undefined : stageInset(terminalDocked ? terminalPlace : null, false, canRead)}
+          framed={canRead}
           request={workbench}
           agents={agents}
           closeRequest={closeWorkbench}

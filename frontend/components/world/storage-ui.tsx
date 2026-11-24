@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Broom, Database } from "@phosphor-icons/react";
 import { WSelect } from "./controls";
-import { EmptyState, InfoNote, SettingsCard, SettingsGroup, SettingsRow } from "./settings-shell";
+import { EmptyState, InfoNote, ListEmpty, Loaded, SettingsCard, SettingsGroup, SettingsRow } from "./settings-shell";
 import { BTN_DANGER, BTN_SECONDARY } from "./styles";
 import { RelativeTime } from "./relative-time";
 import { Shimmer } from "./work-ui";
@@ -177,7 +177,7 @@ function Cleanup({
       {preview && (
         <div className="mt-3 rounded-lg border-2 border-dashed border-w-line2 px-3 py-2.5">
           {preview.rows === 0 ? (
-            <p className="text-w-sm text-w-muted">{scoped ? "Nothing that old. There is nothing to delete here." : kind === "caches" ? "No build caches to clear right now." : "No closed quest folders or temp folders to remove right now."}</p>
+            <ListEmpty className="p-0">{scoped ? "Nothing is that old, so there is nothing to delete." : kind === "caches" ? "Build caches show up here once your devices build something." : "Closed quest folders and temp folders show up here once quests finish."}</ListEmpty>
           ) : (
             <>
               <p className="text-w-sm text-w-text">
@@ -200,14 +200,18 @@ function Cleanup({
   );
 }
 
+let lastReport: Report | null = null;
+
 export function StorageSection() {
-  const [report, setReport] = useState<Report | null>(null);
+  const [report, setReport] = useState<Report | null>(lastReport);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => {
     fetch("/api/world/storage", { cache: "no-store" })
       .then(async (r) => {
         if (!r.ok) throw new Error(await readError(r));
-        setReport((await r.json()) as Report);
+        const next = (await r.json()) as Report;
+        lastReport = next;
+        setReport(next);
         setError(null);
       })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : "Could not measure your storage."));
@@ -215,18 +219,13 @@ export function StorageSection() {
   useEffect(load, [load]);
   const names = new Map((report?.agents ?? []).map((a) => [a.agent_id, a.name]));
   return (
-    <div className="space-y-8">
+    <Loaded ready={report !== null || error !== null} label="Measuring your storage" className="space-y-8">
       <SettingsGroup
         title="What your agents keep"
         description={report ? `About ${size(report.total_bytes)} across ${report.agents.length} agents in this organization.` : "Measuring your agents' chats, runs and activity."}
       >
         {error && <InfoNote>{error}</InfoNote>}
-        {!report && !error && (
-          <p className="px-1 text-w-sm text-w-muted">
-            <Shimmer>Measuring</Shimmer>
-          </p>
-        )}
-        {report && report.agents.length === 0 && <EmptyState icon={Database} title="No agents yet" description="Once your agents chat and work, what they keep shows up here." />}
+        {report && report.agents.length === 0 && <EmptyState icon={Database} title="What your agents keep will show up here" description="Once they chat and work, you can see how much space each one uses." />}
         {report && report.agents.length > 0 && (
           <SettingsCard rows>
             {report.agents.map((a) => (
@@ -306,6 +305,6 @@ export function StorageSection() {
           </SettingsCard>
         </SettingsGroup>
       )}
-    </div>
+    </Loaded>
   );
 }

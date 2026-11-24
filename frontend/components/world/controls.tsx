@@ -16,7 +16,7 @@ export const MENU =
   "z-[60] overflow-hidden rounded-xl border-2 border-w-ink bg-w-paper p-1.5 text-w-text shadow-[0_4px_0_rgb(var(--w-ink)),0_16px_36px_-14px_rgb(0_0_0/0.45)] [transform-origin:var(--radix-select-content-transform-origin,var(--radix-popover-content-transform-origin,top))] data-[state=open]:animate-w-menu-in data-[state=closed]:animate-w-menu-out motion-reduce:!animate-none";
 const CONTENT = `${MENU} max-h-[min(22rem,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] origin-[var(--radix-select-content-transform-origin)]`;
 export const MENU_ITEM =
-  "relative flex cursor-pointer select-none items-center gap-2.5 rounded-lg py-2 pl-8 pr-3 text-w-sm text-w-text2 outline-none transition-colors duration-100 data-[disabled]:pointer-events-none data-[highlighted]:bg-w-sand data-[selected=true]:bg-w-sand data-[highlighted]:text-w-strong data-[selected=true]:text-w-strong data-[state=checked]:font-semibold data-[state=checked]:text-w-strong data-[disabled]:opacity-40";
+  "relative flex cursor-pointer select-none items-center gap-2.5 rounded-lg py-2 pl-8 pr-3 text-w-sm font-medium text-w-text2 outline-none transition-colors duration-100 data-[disabled]:pointer-events-none data-[highlighted]:bg-w-sand data-[selected=true]:bg-w-sand data-[highlighted]:text-w-strong data-[selected=true]:text-w-strong data-[state=checked]:font-semibold data-[state=checked]:text-w-strong data-[disabled]:opacity-40";
 const ITEM = `${MENU_ITEM} data-[highlighted]:bg-transparent data-[selected=true]:bg-transparent`;
 const PILL = "rounded-lg bg-w-sand";
 

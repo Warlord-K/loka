@@ -548,7 +548,7 @@ export function CrewCard({
       </p>
       <UiCard spec={spec} stateKey="quest-crew" handles={handles} onOpenAgent={onOpenAgent} canAnswer={false} answered={false} onAnswer={async () => false} />
       {helpers.length > 0 && (
-        <ul className="mt-2 space-y-1.5 border-t-2 border-dashed border-w-line pt-2">
+        <ul className="mt-2 space-y-1.5 border-t-2 border-w-line pt-2">
           {helpers.map((entry) => {
             const agent = entry.agentId ? byId.get(entry.agentId) : undefined;
             const session = entry.sessionId ? sessions.find((s) => s.id === entry.sessionId) : undefined;

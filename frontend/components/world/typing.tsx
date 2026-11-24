@@ -3,7 +3,9 @@
 import { useSyncExternalStore } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { cn } from "@/lib/utils";
-import type { WorldEvent } from "@/lib/world";
+import type { WorldAgent, WorldEvent } from "@/lib/world";
+import { AgentFace } from "./channel-ui";
+import { EASE_SMOOTH } from "./motion";
 import { Shimmer } from "./work-ui";
 
 export const TYPING_EVENT = "world-typing";
@@ -95,28 +97,61 @@ export function typingText(names: string[]): string {
   return `${names.length} agents are typing`;
 }
 
-export function TypingLine({ agentId, channelId, replyTo = null, className }: { agentId?: string; channelId?: string; replyTo?: number | null; className?: string }) {
-  const all = useSyncExternalStore(subscribe, snapshot, serverSnapshot);
-  const names = all
-    .filter((t) => (channelId ? t.channelId === channelId && t.replyTo === replyTo : t.channelId === null && t.agentId === agentId))
-    .map((t) => t.name);
-  const text = names.length ? typingText(names) : null;
+function TypingWords({ names, owners }: { names: string[]; owners: (string | null)[] }) {
+  const verb = names.length === 1 ? "is typing" : "are typing";
   return (
-    <AnimatePresence initial={false}>
-      {text && (
-        <motion.p
-          key="typing"
-          role="status"
-          aria-live="polite"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.15 }}
-          className={cn("truncate px-1 pb-1 text-w-2xs", className)}
-        >
-          <Shimmer>{text}</Shimmer>
-        </motion.p>
-      )}
-    </AnimatePresence>
+    <span className="min-w-0 truncate text-w-text2">
+      {names.length <= 2 ? (
+        names.map((name, i) => (
+          <span key={name}>
+            {i > 0 && " and "}
+            {owners[i] && <span className="text-w-muted">{owners[i]}&apos;s </span>}
+            <b className="font-semibold text-w-text">{name}</b>
+          </span>
+        ))
+      ) : (
+        <b className="font-semibold text-w-text">{names.length} agents</b>
+      )}{" "}
+      <Shimmer>{verb}</Shimmer>
+    </span>
+  );
+}
+
+export function TypingLine({ agentId, channelId, replyTo = null, agents, ownerOf, idle, className }: { agentId?: string; channelId?: string; replyTo?: number | null; agents?: WorldAgent[]; ownerOf?: (agentId: string) => string | null; idle?: React.ReactNode; className?: string }) {
+  const all = useSyncExternalStore(subscribe, snapshot, serverSnapshot);
+  const here = all.filter((t) => (channelId ? t.channelId === channelId && t.replyTo === replyTo : t.channelId === null && t.agentId === agentId));
+  const names = here.map((t) => t.name);
+  const faces = agents ? here.map((t) => agents.find((a) => a.id === t.agentId)).filter((a): a is WorldAgent => !!a).slice(0, 3) : [];
+  const owners = here.map((t) => ownerOf?.(t.agentId) ?? null);
+  const key = names.map((n, i) => `${owners[i] ?? ""}:${n}`).join("|");
+  return (
+    <div role="status" aria-live="polite" className={cn("relative flex h-6 items-center overflow-hidden px-1 text-w-2xs", className)}>
+      <AnimatePresence initial={false} mode="popLayout">
+        {names.length === 0 && idle && (
+          <motion.span key="idle" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} className="flex min-w-0 items-center">
+            {idle}
+          </motion.span>
+        )}
+        {names.length > 0 && (
+          <motion.span
+            key={key}
+            initial={{ opacity: 0, transform: "translateY(4px)" }}
+            animate={{ opacity: 1, transform: "translateY(0px)" }}
+            exit={{ opacity: 0, transform: "translateY(-3px)" }}
+            transition={{ duration: 0.2, ease: EASE_SMOOTH }}
+            className="flex min-w-0 items-center gap-1.5"
+          >
+            {faces.length > 0 && (
+              <span className="flex shrink-0 -space-x-1.5">
+                {faces.map((agent) => (
+                  <AgentFace key={agent.id} agent={agent} size={16} rounded="rounded-[0.3125rem]" className="ring-2 ring-w-paper" />
+                ))}
+              </span>
+            )}
+            <TypingWords names={names} owners={owners} />
+          </motion.span>
+        )}
+      </AnimatePresence>
+    </div>
   );
 }

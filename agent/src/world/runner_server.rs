@@ -816,6 +816,7 @@ impl RunnerCoordinator {
             task_id: claimed.task_id,
             pr_action,
             compact_first: prepared.compact_first(),
+            tool_timing: true,
         })
     }
 
@@ -1087,22 +1088,13 @@ impl RunnerCoordinator {
     ) -> Result<Vec<RunnerEvent>> {
         let environment = self.store.secrets_for_agent(lease.agent_id).await?;
         let redactor = loka_shared::redaction::Redactor::new(environment.values());
-        events
-            .iter()
-            .map(|event| {
-                if !matches!(event.kind.as_str(), "tool" | "result" | "text" | "error" | loka_shared::runners::USAGE_EVENT) {
-                    bail!("invalid runner event kind")
-                }
-                Ok(RunnerEvent {
-                    kind: event.kind.clone(),
-                    tool: event
-                        .tool
-                        .as_ref()
-                        .map(|tool| redactor.redact(tool)),
-                    text: redactor.redact(&event.text),
-                })
-            })
-            .collect()
+        let mut shown = Vec::with_capacity(events.len());
+        for event in events {
+            if let Some(event) = redact_runner_event(event, &redactor)? {
+                shown.push(event);
+            }
+        }
+        Ok(shown)
     }
 
     async fn is_compaction(&self, run_id: Uuid, kind: &str) -> Result<bool> {
@@ -3539,13 +3531,91 @@ pub async fn parent_quest_pr(db: &Database, task: &AgentTask) -> Option<i64> {
     Some(i64::from(tracked.number()))
 }
 
+fn redact_runner_event(
+    event: &RunnerEvent,
+    redactor: &loka_shared::redaction::Redactor,
+) -> Result<Option<RunnerEvent>> {
+    if !matches!(
+        event.kind.as_str(),
+        "tool"
+            | "result"
+            | "text"
+            | "error"
+            | loka_shared::runners::TOOL_TIMING_EVENT
+            | loka_shared::runners::USAGE_EVENT
+    ) {
+        bail!("invalid runner event kind")
+    }
+    let tool = event.tool.as_ref().map(|tool| {
+        redactor
+            .redact(tool)
+            .chars()
+            .take(loka_shared::run_recording::TOOL_MAX_CHARS)
+            .collect()
+    });
+    let text = if event.kind == loka_shared::runners::TOOL_TIMING_EVENT {
+        let supplied_tool = event.tool.as_deref().unwrap_or_default();
+        if supplied_tool.trim().is_empty()
+            || supplied_tool.chars().count() > loka_shared::run_recording::TOOL_MAX_CHARS
+            || supplied_tool.chars().any(char::is_control)
+        {
+            return Ok(None);
+        }
+        let Ok(mut timing) = serde_json::from_str::<loka_shared::runners::ToolTiming>(&event.text) else {
+            return Ok(None);
+        };
+        if !timing.valid() {
+            return Ok(None);
+        }
+        timing.id = redactor
+            .redact(&timing.id)
+            .chars()
+            .take(loka_shared::runners::TOOL_TIMING_ID_MAX_CHARS)
+            .collect();
+        if !timing.valid() {
+            return Ok(None);
+        }
+        serde_json::to_string(&timing)?
+    } else {
+        redactor.redact(&event.text)
+    };
+    Ok(Some(RunnerEvent {
+        kind: event.kind.clone(),
+        tool,
+        text,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         followup_step, incomplete_report, isolates_room_answers, prompts, review_value,
-        verified_followup_sync, FollowupPrSync, FollowupStep,
+        redact_runner_event, verified_followup_sync, FollowupPrSync, FollowupStep,
     };
-    use loka_shared::runners::PrSync;
+    use loka_shared::runners::{PrSync, RunnerEvent};
+
+    #[test]
+    fn malformed_tool_timing_is_auxiliary_but_unknown_events_are_rejected() {
+        let redactor = loka_shared::redaction::Redactor::default();
+        let malformed = RunnerEvent {
+            kind: loka_shared::runners::TOOL_TIMING_EVENT.into(),
+            tool: Some("Bash".into()),
+            text: "{}".into(),
+        };
+        assert!(redact_runner_event(&malformed, &redactor).unwrap().is_none());
+        let text = RunnerEvent {
+            kind: "text".into(),
+            tool: None,
+            text: "kept".into(),
+        };
+        assert_eq!(redact_runner_event(&text, &redactor).unwrap().unwrap().text, "kept");
+        let unknown = RunnerEvent {
+            kind: "unknown".into(),
+            tool: None,
+            text: String::new(),
+        };
+        assert!(redact_runner_event(&unknown, &redactor).is_err());
+    }
 
     #[test]
     fn room_answers_require_an_exact_runner_isolation_capability() {

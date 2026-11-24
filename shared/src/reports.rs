@@ -1215,6 +1215,95 @@ impl WorldStore {
         Ok(role.as_deref().and_then(MemberRole::parse))
     }
 
+    pub async fn workspace_room(&self, report: &Report, viewer: Uuid) -> Result<Option<Uuid>> {
+        if report.kind != "canvas" || report.practice.is_some() || report.task_id.is_some() {
+            return Ok(None);
+        }
+        let Some(org) = report.org_id else { return Ok(None) };
+        let mut tx = self.pool().begin().await?;
+        let row: Option<(Option<Uuid>, String)> = sqlx::query_as("SELECT channel_id, title FROM world_reports WHERE id = $1 FOR UPDATE")
+            .bind(report.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some((existing, title)) = row else { return Ok(None) };
+        let orphan: Option<Uuid> = if existing.is_none() {
+            sqlx::query_scalar("SELECT id FROM channels WHERE kind = 'room' AND report_id = $1").bind(report.id).fetch_optional(&mut *tx).await?
+        } else {
+            None
+        };
+        let channel = match existing.or(orphan) {
+            Some(channel) => {
+                if existing.is_none() {
+                    sqlx::query("UPDATE world_reports SET channel_id = $2 WHERE id = $1").bind(report.id).bind(channel).execute(&mut *tx).await?;
+                }
+                channel
+            }
+            None => {
+                let channel: Uuid = sqlx::query_scalar(
+                    "INSERT INTO channels (name, topic, kind, created_by, org_id, report_id) VALUES ($1, $2, 'room', $3, $4, $5) RETURNING id",
+                )
+                .bind(room_name(&title))
+                .bind(format!("The room for the workspace {}", title.trim()))
+                .bind(report.owner_user_id)
+                .bind(org)
+                .bind(report.id)
+                .fetch_one(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO channel_members (channel_id, member_kind, member_id)
+                     SELECT $1, 'user', $2
+                     UNION SELECT $1, 'user', user_id FROM world_report_members WHERE report_id = $3
+                     UNION SELECT $1, 'agent', main_agent_id FROM org_members WHERE org_id = $4 AND user_id = $2 AND main_agent_id IS NOT NULL
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(channel)
+                .bind(report.owner_user_id)
+                .bind(report.id)
+                .bind(org)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("UPDATE world_reports SET channel_id = $2 WHERE id = $1").bind(report.id).bind(channel).execute(&mut *tx).await?;
+                channel
+            }
+        };
+        sqlx::query(
+            "DELETE FROM channel_members m USING channels c, world_reports r
+             WHERE m.channel_id = c.id AND c.id = $1 AND c.kind = 'room' AND c.report_id = r.id
+               AND m.member_kind = 'user' AND m.member_id <> r.owner_user_id AND r.visibility = 'private'
+               AND NOT EXISTS (SELECT 1 FROM world_report_members wm WHERE wm.report_id = r.id AND wm.user_id = m.member_id)
+               AND NOT EXISTS (SELECT 1 FROM org_members om WHERE om.org_id = c.org_id AND om.user_id = m.member_id AND om.role IN ('owner', 'admin'))",
+        )
+        .bind(channel)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO channel_members (channel_id, member_kind, member_id)
+             SELECT id, 'user', $2 FROM channels WHERE id = $1 AND kind = 'room' AND report_id = $3
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(channel)
+        .bind(viewer)
+        .bind(report.id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Some(channel))
+    }
+
+    pub async fn room_poster_ok(&self, channel: Uuid, user: Uuid) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT NOT EXISTS (SELECT 1 FROM channels WHERE id = $1 AND kind = 'room')
+                 OR EXISTS (SELECT 1 FROM channels c JOIN world_reports r ON r.id = c.report_id
+                     WHERE c.id = $1 AND (r.owner_user_id = $2
+                        OR EXISTS (SELECT 1 FROM world_report_members wm WHERE wm.report_id = r.id AND wm.user_id = $2 AND wm.role = 'edit')
+                        OR EXISTS (SELECT 1 FROM org_members om WHERE om.org_id = c.org_id AND om.user_id = $2 AND om.role IN ('owner', 'admin'))))",
+        )
+        .bind(channel)
+        .bind(user)
+        .fetch_one(self.pool())
+        .await?)
+    }
+
     pub async fn report_members(&self, report: Uuid) -> Result<Vec<ReportMember>> {
         Ok(sqlx::query_as::<_, ReportMember>(MEMBER_SELECT).bind(report).bind(None::<Uuid>).fetch_all(self.pool()).await?)
     }
@@ -1268,6 +1357,15 @@ impl WorldStore {
             let by_name = by_name.unwrap_or_else(|| "Someone".into());
             crate::world::emit_in(&mut tx, &shared_event(report, user, role, (by, &by_name), &members), None).await?;
         }
+        sqlx::query(
+            "INSERT INTO channel_members (channel_id, member_kind, member_id)
+             SELECT id, 'user', $2 FROM channels WHERE kind = 'room' AND report_id = $1
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(report.id)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(MemberChange::Saved(member))
     }
@@ -1283,6 +1381,15 @@ impl WorldStore {
             > 0;
         if removed {
             crate::world::emit_in(&mut tx, &unshared_event(report, user, by), None).await?;
+            sqlx::query(
+                "DELETE FROM channel_members m USING channels c
+                 WHERE m.channel_id = c.id AND c.kind = 'room' AND c.report_id = $1 AND m.member_kind = 'user' AND m.member_id = $2 AND $2 <> $3",
+            )
+            .bind(report.id)
+            .bind(user)
+            .bind(report.owner_user_id)
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         Ok(removed)
@@ -1312,6 +1419,22 @@ const MEMBER_SELECT: &str = "SELECT m.user_id, COALESCE(u.name, split_part(u.ema
 
 pub(crate) async fn report_member_ids(db: impl sqlx::PgExecutor<'_>, report: Uuid) -> Result<Vec<Uuid>> {
     Ok(sqlx::query_scalar("SELECT user_id FROM world_report_members WHERE report_id = $1 ORDER BY created_at, user_id").bind(report).fetch_all(db).await?)
+}
+
+pub fn room_name(title: &str) -> String {
+    let mut name = String::new();
+    for c in title.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            name.push(c);
+        } else if !name.is_empty() && !name.ends_with('-') {
+            name.push('-');
+        }
+        if name.chars().count() >= 40 {
+            break;
+        }
+    }
+    let name = name.trim_end_matches('-').to_string();
+    if name.is_empty() { "workspace".into() } else { name }
 }
 
 fn shared_event(report: &Report, user: Uuid, role: MemberRole, (by, by_name): (Uuid, &str), members: &[Uuid]) -> NewEvent {
@@ -1774,6 +1897,82 @@ mod tests {
         sqlx::query("DELETE FROM agent_tasks WHERE id = $1").bind(task).execute(&pool).await?;
         sqlx::query("DELETE FROM world_uploads WHERE id = ANY($1)").bind(vec![upload, editor_upload]).execute(&pool).await?;
         sqlx::query("DELETE FROM users WHERE id = ANY($1)").bind(&people).execute(&pool).await?;
+        Ok(())
+    }
+
+    #[test]
+    fn rooms_are_named_after_their_board() {
+        assert_eq!(room_name("  Manifesto bake-off!  "), "manifesto-bake-off");
+        assert_eq!(room_name("???"), "workspace");
+        assert!(room_name(&"long title ".repeat(10)).chars().count() <= 40);
+    }
+
+    #[tokio::test]
+    async fn every_workspace_gets_one_room_for_the_people_on_it() -> Result<()> {
+        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let org = crate::orgs::DEFAULT_ORG;
+        let mut people = Vec::new();
+        for name in ["Owner", "Editor", "Later", "Stray"] {
+            let user: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, $2) RETURNING id")
+                .bind(format!("room-{}@example.com", Uuid::new_v4()))
+                .bind(name)
+                .fetch_one(&pool)
+                .await?;
+            sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT (org_id, user_id) DO NOTHING").bind(org).bind(user).execute(&pool).await?;
+            people.push(user);
+        }
+        let (owner, editor, later, stray) = (people[0], people[1], people[2], people[3]);
+        let new = |title: &str, task_id: Option<Uuid>| NewReport {
+            owner_user_id: owner,
+            by: ReportActor::User(owner),
+            title: title.into(),
+            body: String::new(),
+            folder: None,
+            tags: vec![],
+            visibility: None,
+            pinned: false,
+            task_id,
+        };
+        let board = store.create_canvas(new("Launch board", None), crate::canvas::Canvas::default()).await?;
+        assert!(matches!(store.set_report_member(&board, editor, MemberRole::Edit, owner).await?, MemberChange::Saved(_)));
+        let room = store.workspace_room(&board, owner).await?.expect("a board gets a room");
+        assert_eq!(store.workspace_room(&board, editor).await?, Some(room), "the same room every time");
+        let channel = store.get_channel(room).await?.expect("the room exists");
+        assert_eq!((channel.kind.as_str(), channel.name.as_str()), ("room", "launch-board"));
+        let members = |kind: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>("SELECT member_id FROM channel_members WHERE channel_id = $1 AND member_kind = $2")
+                    .bind(room)
+                    .bind(kind)
+                    .fetch_all(&pool)
+                    .await
+            }
+        };
+        let users = members("user").await?;
+        assert!(users.contains(&owner) && users.contains(&editor) && !users.contains(&later));
+        assert!(store.channel_readable_by(room, editor, Some(org)).await?);
+        assert!(!store.channel_readable_by(room, later, Some(org)).await?, "a room is only for the people on its board");
+
+        let board = store.get_report(board.id).await?.expect("board");
+        assert_eq!(board.channel_id, Some(room));
+        assert!(matches!(store.set_report_member(&board, later, MemberRole::View, owner).await?, MemberChange::Saved(_)));
+        assert!(members("user").await?.contains(&later), "sharing the board lets them into its room");
+        assert!(store.room_poster_ok(room, owner).await? && store.room_poster_ok(room, editor).await?);
+        assert!(!store.room_poster_ok(room, later).await?, "view members read the room but do not post");
+        sqlx::query("INSERT INTO channel_members (channel_id, member_kind, member_id) VALUES ($1, 'user', $2)").bind(room).bind(stray).execute(&pool).await?;
+        store.workspace_room(&board, owner).await?;
+        assert!(!members("user").await?.contains(&stray), "a private board's room drops people who are no longer on it");
+        assert!(store.remove_report_member(&board, later, owner).await?);
+        assert!(!members("user").await?.contains(&later), "unsharing takes them out again");
+
+        let task: Uuid = sqlx::query_scalar("INSERT INTO agent_tasks (user_id, title, org_id) VALUES ($1, 'Room quest', $2) RETURNING id").bind(owner).bind(org).fetch_one(&pool).await?;
+        let quest_board = store.create_canvas(new("Quest board", Some(task)), crate::canvas::Canvas::default()).await?;
+        assert_eq!(store.workspace_room(&quest_board, owner).await?, None, "quest boards talk in their quest room");
         Ok(())
     }
 }

@@ -347,6 +347,7 @@ async fn run_exec(opts: CliOptions<'_>) -> Result<CliResult> {
     let mut total_output_tokens: u64 = 0;
     let mut session_id: Option<String> = None;
     let mut completed = false;
+    let mut tool_timings = crate::cli::ToolTimings::default();
 
     while let Some(line) = lines.next_line().await? {
         let Ok(json) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -372,7 +373,14 @@ async fn run_exec(opts: CliOptions<'_>) -> Result<CliResult> {
                     let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
                     if let Some(tx) = &opts.event_tx {
-                        emit_item_events(tx, item_type, event_type, item, &mut last_agent_message);
+                        emit_item_events(
+                            tx,
+                            item_type,
+                            event_type,
+                            item,
+                            &mut last_agent_message,
+                            &mut tool_timings,
+                        );
                     }
 
                     if item_type == "agent_message" && event_type == "item.completed" {
@@ -733,11 +741,21 @@ fn shorten_path(path: &str) -> String {
     format!("…/{}", shortened.join("/"))
 }
 
-fn emit_item_events(tx: &crate::cli::EventSender, item_type: &str, event_type: &str, item: &serde_json::Value, last_agent_message: &mut String) {
+fn emit_item_events(
+    tx: &crate::cli::EventSender,
+    item_type: &str,
+    event_type: &str,
+    item: &serde_json::Value,
+    last_agent_message: &mut String,
+    tool_timings: &mut crate::cli::ToolTimings,
+) {
     match item_type {
         "command_execution" if event_type == "item.started" => {
             let command =
                 item.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                tool_timings.start(id, "Bash");
+            }
             let _ = tx.send(StreamEvent::ToolUse {
                 tool: "Bash".to_string(),
                 input_summary: command.to_string(),
@@ -750,6 +768,13 @@ fn emit_item_events(tx: &crate::cli::EventSender, item_type: &str, event_type: &
                     tool: "Bash".to_string(),
                     output,
                 });
+            }
+            if let Some(timing) = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .and_then(|id| tool_timings.finish(id))
+            {
+                let _ = tx.send(timing);
             }
         }
         "file_change" if event_type == "item.completed" => {
@@ -784,8 +809,12 @@ fn emit_item_events(tx: &crate::cli::EventSender, item_type: &str, event_type: &
                 .get("tool")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
+            let name = format!("{server}/{tool}");
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                tool_timings.start(id, &name);
+            }
             let _ = tx.send(StreamEvent::ToolUse {
-                tool: format!("{server}/{tool}"),
+                tool: name,
                 input_summary: String::new(),
             });
         }
@@ -804,6 +833,13 @@ fn emit_item_events(tx: &crate::cli::EventSender, item_type: &str, event_type: &
                     tool: format!("{server}/{tool}"),
                     output,
                 });
+            }
+            if let Some(timing) = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .and_then(|id| tool_timings.finish(id))
+            {
+                let _ = tx.send(timing);
             }
         }
         "agent_message" if event_type == "item.completed" => {
@@ -1279,7 +1315,14 @@ mod redaction_tests {
                 ("item.completed", json!({"type": "mcp_tool_call", "server": "s", "tool": "t", "result": around(pad)})),
             ];
             for (event_type, item) in &items {
-                super::emit_item_events(&tx, item["type"].as_str().unwrap(), event_type, item, &mut last);
+                super::emit_item_events(
+                    &tx,
+                    item["type"].as_str().unwrap(),
+                    event_type,
+                    item,
+                    &mut last,
+                    &mut crate::cli::ToolTimings::default(),
+                );
             }
             drop(tx);
             assert_whole_then_hidden(drain(rx), 4, "codex exec", pad);

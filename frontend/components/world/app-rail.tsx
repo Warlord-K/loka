@@ -11,7 +11,7 @@ import type { Slot } from "./hud";
 import { BAR_ICON, FOCUS } from "./styles";
 
 export const SHELL_TOP = "3.25rem";
-export const SHELL_LEFT = "4.5rem";
+export const SHELL_LEFT = "5rem";
 
 const SHELL_FLOAT = "border-w-line bg-w-paper [background-image:linear-gradient(rgb(var(--w-sand)/0.5),rgb(var(--w-sand)/0.5))] shadow-[0_18px_40px_-18px_rgb(0_0_0/0.55)]";
 
@@ -55,7 +55,7 @@ function RailItem({ slot, active, onClick }: { slot: Pick<Slot, "label" | "key" 
           </span>
         ) : null}
       </span>
-      <span className={cn("w-full truncate px-0.5 text-center text-w-3xs font-semibold leading-none transition-colors duration-150", active ? "text-w-strong" : "text-w-muted group-hover:text-w-text")}>{slot.label}</span>
+      <span className={cn("w-full truncate text-center text-w-3xs font-semibold leading-none transition-colors duration-150", active ? "text-w-strong" : "text-w-text2 group-hover:text-w-strong")}>{slot.label}</span>
     </button>
   );
 }
@@ -63,6 +63,11 @@ function RailItem({ slot, active, onClick }: { slot: Pick<Slot, "label" | "key" 
 export function AppRail({ slots, active, home, onHome, hidden = false, floating = false }: { slots: Slot[]; active: string | null; home: boolean; onHome: () => void; hidden?: boolean; floating?: boolean }) {
   return (
     <nav aria-label="Loka" inert={hidden} style={{ top: floating ? `calc(${SHELL_TOP} - 2px)` : SHELL_TOP, width: SHELL_LEFT }} className={cn("absolute bottom-0 left-0 flex flex-col transition-[transform,box-shadow] duration-300 ease-w-drawer motion-reduce:transition-none", floating && SHELL_FLOAT, floating && "z-[2] border-r-2 pt-0.5", hidden && "-translate-x-[calc(100%+1.5rem)] shadow-none")}>
+      {floating && (
+        <span aria-hidden className="pointer-events-none absolute left-[calc(100%-2px)] top-0 h-4 w-4 overflow-hidden">
+          <span className="block h-8 w-8 rounded-tl-2xl border-l-2 border-t-2 border-w-line shadow-[0_0_0_2rem_rgb(var(--w-sand)/0.5),0_0_0_2rem_rgb(var(--w-paper))]" />
+        </span>
+      )}
       <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-1 pb-3 pt-1.5 [scrollbar-width:none]">
         <RailItem slot={{ key: "home", label: "Loka", icon: MapTrifold }} active={home} onClick={onHome} />
         {slots.map((s, i) => (
@@ -120,7 +125,7 @@ export type MoreToggle = { id: string; label: string; icon: Icon; on: boolean; o
 export type MoreChoice = { id: string; label: string; icon: Icon };
 
 const MORE_ROW = cn(
-  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm text-w-text2 outline-none transition-colors duration-100 hover:bg-w-sand hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
+  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm font-medium text-w-text2 outline-none transition-colors duration-100 hover:bg-w-sand hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
 );
 
 export function MoreMenu({ times, time, onTime, toggles }: { times: MoreChoice[]; time: string; onTime: (id: string) => void; toggles: MoreToggle[] }) {

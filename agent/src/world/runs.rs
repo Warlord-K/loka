@@ -1962,6 +1962,27 @@ fn spawn_activity(
                 StreamEvent::Spawned { .. } | StreamEvent::Usage(_) => continue,
                 StreamEvent::ToolUse { tool, input_summary } => store.insert_run_event(run_id, "tool", Some(tool), input_summary).await,
                 StreamEvent::ToolResult { tool, output } => store.insert_run_event(run_id, "result", Some(tool), output).await,
+                StreamEvent::ToolTiming {
+                    id,
+                    tool,
+                    started_at_ms,
+                    duration_ms,
+                } => {
+                    let body = serde_json::json!({
+                        "id": id,
+                        "startedAtMs": started_at_ms,
+                        "durationMs": duration_ms,
+                    })
+                    .to_string();
+                    store
+                        .insert_run_event(
+                            run_id,
+                            loka_shared::runners::TOOL_TIMING_EVENT,
+                            Some(tool),
+                            &body,
+                        )
+                        .await
+                }
                 StreamEvent::AssistantText(text) => store.insert_run_event(run_id, "text", None, text).await,
                 StreamEvent::Error(err) => store.insert_run_event(run_id, "error", None, err).await,
             };

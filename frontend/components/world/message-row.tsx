@@ -1,11 +1,12 @@
 "use client";
 
-import { useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { BookOpenText, ChatsCircle, Quotes } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { messageTime } from "@/lib/world";
 import { CopyButton, DeleteButton, EditButton, MessageStamp, RewindButton } from "./chat-kit";
 import { HIGHLIGHT, LinkButton } from "./message-links";
+import { MessageMenu, MoreButton, hasMenuActions, useMessageMenu } from "./message-menu";
 
 export const MSG_IN = "origin-bottom-left motion-safe:animate-w-msg-in motion-reduce:animate-w-fade";
 export const MSG_OUT = "origin-bottom-right motion-safe:animate-w-msg-in motion-reduce:animate-w-fade";
@@ -87,12 +88,33 @@ export interface MessageActions {
 
 export function MessageToolbar({ actions, className }: { actions: MessageActions; className?: string }) {
   const { copy, link, onQuote, onReply, onEdit, onRewind, onDelete, onSaveReport } = actions;
-  if (!copy?.trim() && !link && !onQuote && !onReply && !onEdit && !onRewind && !onDelete && !onSaveReport) return null;
+  const host = useRef<HTMLDivElement>(null);
+  const menu = useMessageMenu();
+  const handler = useRef(menu.onContextMenu);
+  handler.current = menu.onContextMenu;
+  const any = hasMenuActions(actions);
+  useEffect(() => {
+    const row = host.current?.parentElement;
+    if (!row || !any) return;
+    const listen = (e: MouseEvent) => handler.current(e, row);
+    row.addEventListener("contextmenu", listen);
+    return () => row.removeEventListener("contextmenu", listen);
+  }, [any]);
+  const open = menu.at !== null;
+  useEffect(() => {
+    const row = host.current?.parentElement;
+    if (!row) return;
+    if (open) row.setAttribute("data-menu", "open");
+    else row.removeAttribute("data-menu");
+  }, [open]);
+  if (!any) return null;
   return (
     <div
+      ref={host}
       className={cn(
-        "pointer-events-none absolute -top-4 right-4 z-10 flex origin-bottom-right translate-y-1 scale-95 items-center gap-0.5 rounded-lg border-2 border-w-line2 bg-w-paper p-0.5 opacity-0 shadow-[0_4px_12px_rgb(var(--w-ink)/0.18)] transition-[opacity,transform] duration-150 ease-w-out group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:scale-100 group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100 motion-reduce:transform-none",
-        "[&>button]:grid [&>button]:h-7 [&>button]:w-7 [&>button]:place-items-center [&>button]:p-0 [&>button]:opacity-100 [&>button]:transition-colors [&_svg]:h-[0.9375rem] [&_svg]:w-[0.9375rem]",
+        "pointer-events-none absolute -top-4 right-4 z-10 flex origin-bottom-right translate-y-1 scale-95 items-center gap-0.5 rounded-lg border-2 border-w-line2 bg-w-paper p-0.5 opacity-0 shadow-[0_4px_12px_rgb(var(--w-ink)/0.18)] transition-[opacity,transform] duration-150 ease-w-out group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:scale-100 group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100 group-data-[menu=open]:pointer-events-auto group-data-[menu=open]:translate-y-0 group-data-[menu=open]:scale-100 group-data-[menu=open]:opacity-100 motion-reduce:transform-none",
+        "[&>button]:grid [&>button]:size-7 [&>button]:place-items-center [&>button]:p-0 [&>button]:opacity-100 [&>button]:outline-none [&>button]:transition-colors [&>button:focus-visible]:ring-2 [&>button:focus-visible]:ring-w-teal [&_svg]:h-[0.9375rem] [&_svg]:w-[0.9375rem]",
+        "[@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:translate-y-0 [@media(pointer:coarse)]:scale-100 [@media(pointer:coarse)]:opacity-100 [@media(pointer:coarse)]:[&>button]:hidden [@media(pointer:coarse)]:[&>button:last-of-type]:grid [@media(pointer:coarse)]:[&>button:last-of-type]:size-8",
         className,
       )}
     >
@@ -108,6 +130,8 @@ export function MessageToolbar({ actions, className }: { actions: MessageActions
       {onEdit && <EditButton onClick={onEdit} />}
       {onRewind && <RewindButton onClick={onRewind} />}
       {onDelete && <DeleteButton onClick={onDelete} />}
+      <MoreButton onOpen={menu.openFrom} />
+      <MessageMenu at={menu.at} onClose={menu.close} actions={actions} />
     </div>
   );
 }
@@ -182,7 +206,7 @@ export function MessageRow({
     <div
       data-message-id={id}
       className={cn(
-        "group relative flex select-text gap-3 px-4 text-w-base leading-relaxed transition-colors",
+        "group relative flex select-text gap-3 px-4 text-w-base leading-relaxed transition-colors data-[menu=open]:bg-w-sand/50",
         fresh === "in" && MSG_IN,
         fresh === "out" && MSG_OUT,
         hover && "hover:bg-w-sand/50",

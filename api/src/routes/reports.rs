@@ -181,6 +181,7 @@ pub async fn get(
     Ok(Json(ReportDetail { report, backlinks, outlinks, can_edit, marks, lesson, access, member_role, can_manage, owner }))
 }
 
+#[allow(clippy::result_large_err)]
 pub async fn update(
     State(state): State<AppState>,
     Extension(user): Extension<UserId>,
@@ -445,6 +446,17 @@ pub async fn members(
     let members = state.world.report_members(id).await.map_err(internal)?;
     let can_manage = role >= Role::Write && reports::can_manage(&report, user.0, role, report.org_id.unwrap_or_default());
     Ok(Json(serde_json::json!({ "members": members, "can_manage": can_manage })))
+}
+
+pub async fn room(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Extension(role): Extension<Role>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let report = readable(&state, user.0, role, id).await?;
+    let channel = state.world.workspace_room(&report, user.0).await.map_err(internal)?;
+    Ok(Json(serde_json::json!({ "channel_id": channel })))
 }
 
 #[derive(Deserialize)]

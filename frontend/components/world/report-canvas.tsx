@@ -816,7 +816,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
       const quote = pickedQuote();
       if (!quote) return;
       sendQuote(`channel:${id}`, quote);
-      if (inWorkspace && onShowChannel) onShowChannel(id);
+      if (inWorkspace && onShowChannel && id === workspaceChannel) onShowChannel(id);
       else window.dispatchEvent(new CustomEvent("world:open-channel", { detail: { id } }));
     },
     askAgent: (agent) => {
@@ -1130,7 +1130,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                       setNaming(null);
                     }
                   }}
-                  className="h-7 w-[min(18rem,50vw)] rounded-md border-2 border-w-ink bg-w-field px-1.5 text-w-base font-bold text-w-strong outline-none focus:ring-2 focus:ring-w-teal"
+                  className="h-7 w-[min(18rem,50vw)] rounded-md border-2 border-w-ink bg-w-field px-1.5 text-w-base font-bold text-w-strong outline-none focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
                 />
               </form>
             ) : canEdit ? (
@@ -1188,7 +1188,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                     onChange={(e) => setFoldering(e.target.value)}
                     placeholder="Top level"
                     aria-describedby={`workspace-folder-help-${report.id}`}
-                    className="h-9 w-full rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm text-w-text outline-none placeholder:text-w-faint focus:ring-2 focus:ring-w-teal"
+                    className="h-9 w-full rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm text-w-text outline-none placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
                   />
                   <datalist id={`workspace-folders-${report.id}`}>
                     {folders.map((folder) => <option key={folder} value={folder} />)}
@@ -1228,8 +1228,8 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
               }}
             />
             <ClusterButton icon={Quotes} label="Quote this workspace in chat" onClick={quoteCanvas} />
-            {ownCanvas && <ClusterButton icon={Phone} label="Call your main agent about this workspace" onClick={callAbout} />}
-            {onWorkspace && !inWorkspace && <ClusterButton icon={Layout} label="Open as workspace, with your chat and channels beside it" onClick={onWorkspace} />}
+            {ownCanvas && !inWorkspace && <ClusterButton icon={Phone} label="Call your main agent about this workspace" onClick={callAbout} />}
+            {onWorkspace && !inWorkspace && <ClusterButton icon={Layout} label="Open as workspace, with its room and your agents beside it" onClick={onWorkspace} />}
             {ownCanvas && <ClusterButton icon={GraduationCap} label={practice.busy ? "Making the lesson" : practice.error ?? PRACTICE_THIS_HINT} active={practice.busy} onClick={practice.run} />}
             <ClusterButton icon={ClockCounterClockwise} label="History" onClick={onHistory} />
             <ClusterButton icon={copied ? Check : LinkIcon} label={copied ? "Link copied" : "Copy a link"} onClick={() => copy(workspaceHref(window.location.origin, report.id))} />
@@ -1354,7 +1354,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                 rows={3}
                 maxLength={2000}
                 placeholder={composer.kind === "sticky" ? "What do you think?" : "What should change here?"}
-                className="w-full resize-none rounded-md border-2 border-w-ink bg-w-field px-2 py-1.5 text-w-sm outline-none placeholder:text-w-faint focus:ring-2 focus:ring-w-teal"
+                className="w-full resize-none rounded-md border-2 border-w-ink bg-w-field px-2 py-1.5 text-w-sm outline-none placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
               />
               <div className="flex items-center justify-end gap-1.5">
                 <button type="button" onClick={() => setComposer(null)} className={cn(BTN_GHOST, "h-8 text-w-xs")}>
@@ -1494,7 +1494,7 @@ function ThingPicker({ onPick, onClose }: { onPick: (targets: string[]) => void;
           }}
           aria-label="Find a quest, report, to-do, message or agent"
           placeholder="Find a quest, report, to-do or message, or paste quest:..."
-          className="h-9 min-w-0 flex-1 rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-none placeholder:text-w-faint focus:ring-2 focus:ring-w-teal"
+          className="h-9 min-w-0 flex-1 rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-none placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
         />
         <button type="button" onClick={onClose} aria-label="Close" className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-muted hover:bg-w-sand">
           <X size={14} weight="bold" />

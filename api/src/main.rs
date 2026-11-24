@@ -351,6 +351,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/search", get(routes::world::search))
         .route("/world/readiness", get(routes::readiness::get))
         .route("/world/embeds/slack", get(routes::world::slack_embed))
+        .route("/world/embeds/link", get(routes::link_preview::link_embed))
+        .route("/world/embeds/link/image", get(routes::link_preview::link_image))
         .route("/world/channels/{id}", get(routes::world::get_channel))
         .route(
             "/world/channels/{id}/messages",
@@ -415,6 +417,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/reports/{id}/marks", post(routes::reports::add_mark))
         .route("/world/reports/{id}/presence", get(routes::reports::here).post(routes::reports::presence))
         .route("/world/reports/{id}/members", get(routes::reports::members))
+        .route("/world/reports/{id}/room", post(routes::reports::room))
         .route("/world/reports/{id}/members/{user}", put(routes::reports::put_member).delete(routes::reports::delete_member))
         .route("/world/reports/{id}/marks/{mark}", patch(routes::reports::change_mark).delete(routes::reports::delete_mark))
         .route("/world/reports/{id}/revisions/{revision}", get(routes::reports::revision))

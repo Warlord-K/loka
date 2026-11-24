@@ -1,16 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, ChatsCircle, ComputerTower, Desktop, FolderOpen, Monitor, Pause, Play, Plug, SignOut, TerminalWindow } from "@phosphor-icons/react";
+import { AppWindow, Power, ChatsCircle, ComputerTower, Desktop, FolderOpen, Monitor, Pause, Play, Plug, SignOut, TerminalWindow } from "@phosphor-icons/react";
 import { desktopApi, isDesktopApp, type DesktopSlack, type DesktopStatus } from "@/lib/desktop";
 import { cn } from "@/lib/utils";
 import { OPENCODE_OFF_NOTE, WorldApiError, cliOptions, runnerHasOpencode, worldApi, type RunnerView, type WorldAgent } from "@/lib/world";
 import { WSelect } from "./controls";
-import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, BAR_CHIP } from "./styles";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, BAR_CHIP } from "./styles";
 import { refreshReadiness } from "./setup-hint";
 import { VoiceField } from "./voice-ui";
 import { pollWhileVisible } from "@/lib/visible-poll";
-import { EmptyState, SEARCH_ROW_FOCUS, SEARCH_ROW_RING } from "./settings-shell";
+import { EmptyState, Loaded, SEARCH_ROW_FOCUS, SEARCH_ROW_RING, Switch } from "./settings-shell";
 import { ConnectionMark, deviceConnection, planeConnection } from "./connection-mark";
 
 function age(value: string | null): string {
@@ -81,11 +81,17 @@ export function DesktopStatusButton({ controlPlane, onOpen }: { controlPlane: "c
   );
 }
 
+let lastNative: DesktopStatus | null = null;
+
 export function DevicesPanel({ controlPlane, embedded = false, focusId }: { controlPlane: "connecting" | "online" | "offline"; embedded?: boolean; focusId?: string }) {
   const [runners, setRunners] = useState<RunnerView[]>([]);
   const [agents, setAgents] = useState<WorldAgent[]>([]);
-  const [native, setNative] = useState<DesktopStatus | null>(null);
-  const [desktop, setDesktop] = useState(false);
+  const [native, setNativeState] = useState<DesktopStatus | null>(lastNative);
+  const setNative = useCallback((status: DesktopStatus) => {
+    lastNative = status;
+    setNativeState(status);
+  }, []);
+  const [desktop, setDesktop] = useState(() => isDesktopApp());
   const [name, setName] = useState("My Mac");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -104,7 +110,7 @@ export function DevicesPanel({ controlPlane, embedded = false, focusId }: { cont
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not read this Mac's status.");
     }
-  }, []);
+  }, [setNative]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -155,7 +161,9 @@ export function DevicesPanel({ controlPlane, embedded = false, focusId }: { cont
   const nativeOwned = Boolean(native?.runner_id && runners.some((runner) => runner.id === native.runner_id));
   const nativeMismatch = Boolean(native?.runner_id && fleetReady && !nativeOwned);
 
+  const settled = !loadingRunners && (!desktop || native !== null || error !== null);
   return (
+    <Loaded ready={settled} label="Loading your devices">
     <section id="world-devices" tabIndex={-1} className={cn("scroll-mt-5 outline-none", !embedded && "rounded-xl border-2 border-w-line bg-w-field/50 p-4 focus-visible:ring-2 focus-visible:ring-w-teal")}>
       <div className="flex items-center justify-between gap-3">
         {embedded ? <span className="text-w-sm text-w-text2">This Mac</span> : (
@@ -206,7 +214,7 @@ export function DevicesPanel({ controlPlane, embedded = false, focusId }: { cont
       {desktop && !unsupported && nativeMismatch ? (
         <p role="alert" className="mt-4 border-t-2 border-dashed border-w-line2 pt-3 text-w-sm text-w-danger">This Mac is connected to a different Loka database. Disconnect it from the menu bar app and connect it again.</p>
       ) : desktop && !unsupported && (!native?.runner_id || nativeOwned) ? (
-        <div className="mt-4 border-t-2 border-dashed border-w-line2 pt-4">
+        <div className="mt-4 border-t-2 border-w-line pt-4">
           <p className="text-w-sm font-semibold text-w-strong">This Mac</p>
           {native?.status === "unpaired" || !native?.runner_id ? (
             <div className="mt-2 flex gap-2">
@@ -217,29 +225,48 @@ export function DevicesPanel({ controlPlane, embedded = false, focusId }: { cont
             <div className="mt-2 space-y-3">
               <div className="flex flex-wrap gap-2">
                 {native.status === "paused" ? (
-                  <button type="button" disabled={busy !== null} onClick={() => void run("resume", desktopApi.resume)} className={BTN_PRIMARY}><Play size={14} weight="fill" />Resume</button>
+                  <button type="button" disabled={busy !== null} onClick={() => void run("resume", desktopApi.resume)} className={BTN_PRIMARY_SM}><Play size={14} weight="fill" />Resume</button>
                 ) : (
-                  <button type="button" disabled={busy !== null} onClick={() => void run("pause", desktopApi.pause)} className={BTN_SECONDARY}><Pause size={14} weight="fill" />Pause</button>
+                  <button type="button" disabled={busy !== null} onClick={() => void run("pause", desktopApi.pause)} className={BTN_SECONDARY_SM}><Pause size={14} weight="fill" />Pause</button>
                 )}
-                <button type="button" disabled={busy !== null} onClick={() => void run("repository", desktopApi.chooseRepository)} className={BTN_SECONDARY}><FolderOpen size={14} weight="bold" />Choose repository</button>
-                <button type="button" disabled={busy !== null} onClick={() => void desktopApi.openLogs().catch(() => setError("Could not open logs."))} className={BTN_SECONDARY}><TerminalWindow size={14} weight="bold" />Open logs</button>
-                <button type="button" disabled={busy !== null} onBlur={() => setArmed(false)} onClick={() => armed ? void run("disconnect", desktopApi.disconnect) : setArmed(true)} className={cn(CHUNKY, "flex items-center gap-1.5 px-3 py-1.5 text-w-sm", armed ? "bg-w-alert text-white" : "bg-w-card")}><SignOut size={14} weight="bold" />{armed ? "Disconnect this Mac?" : "Disconnect"}</button>
+                <button type="button" disabled={busy !== null} onClick={() => void run("repository", desktopApi.chooseRepository)} className={BTN_SECONDARY_SM}><FolderOpen size={14} weight="bold" />Choose repository</button>
+                <button type="button" disabled={busy !== null} onClick={() => void desktopApi.openLogs().catch(() => setError("Could not open logs."))} className={BTN_SECONDARY_SM}><TerminalWindow size={14} weight="bold" />Open logs</button>
+                <button type="button" disabled={busy !== null} onBlur={() => setArmed(false)} onClick={() => armed ? void run("disconnect", desktopApi.disconnect) : setArmed(true)} className={cn(BTN_SECONDARY_SM, armed && "bg-w-alert text-w-onalert hover:bg-w-alert")}><SignOut size={14} weight="bold" />{armed ? "Disconnect this Mac?" : "Disconnect"}</button>
               </div>
-              <div className="grid gap-2 text-w-xs text-w-text2 sm:grid-cols-2">
-                <p><span className="text-w-muted">Folder</span><br /><span className="select-text font-mono">{native.workspace_root || "Choose a repository"}</span></p>
-                <p><span className="text-w-muted">Coding tools</span><br />{native.backends.length ? native.backends.map((backend) => `${backend.name}: ${backend.installed ? backend.authenticated === false ? "sign in needed" : "ready" : "not installed"}`).join(" · ") : "None detected"}</p>
+              <dl className="grid gap-3 rounded-lg bg-w-sand/50 px-3 py-2.5 text-w-xs @lg:grid-cols-2">
+                <div className="min-w-0">
+                  <dt className="font-medium text-w-muted">Folder</dt>
+                  <dd className="mt-0.5 select-text break-all font-mono text-w-text2">{native.workspace_root || "Choose a repository"}</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="font-medium text-w-muted">Coding tools</dt>
+                  <dd className="mt-1 flex flex-wrap gap-1.5">
+                    {native.backends.length ? native.backends.map((backend) => {
+                      const ok = backend.installed && backend.authenticated !== false;
+                      return (
+                        <span key={backend.name} title={backend.installed ? backend.authenticated === false ? "Sign in needed" : "Ready" : "Not installed"} className={cn("inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-medium", ok ? "border-w-line2 bg-w-card text-w-text" : "border-w-line bg-transparent text-w-faint")}>
+                          <ConnectionMark state={ok ? "ok" : backend.installed ? "off" : "disabled"} />
+                          {backend.name}
+                        </span>
+                      );
+                    }) : <span className="text-w-text2">None detected</span>}
+                  </dd>
+                </div>
+              </dl>
+              <div className="divide-y-2 divide-w-line overflow-hidden rounded-lg border-2 border-w-line bg-w-card">
+                {native.start_at_login !== undefined && <ToggleRow icon={Power} title="Start Loka when I sign in" body="Keeps your agents working on this Mac after a restart." checked={native.start_at_login} disabled={busy !== null} onChange={(on) => void run("start", () => desktopApi.setStartAtLogin(on))} />}
+                {native.slack && <SlackCapture slack={native.slack} busy={busy !== null} onToggle={(enabled) => void run("slack", () => desktopApi.setSlackCapture(enabled))} />}
               </div>
-              {native.start_at_login !== undefined && <label className="flex items-center gap-2 text-w-sm"><input type="checkbox" checked={native.start_at_login} onChange={(event) => void run("start", () => desktopApi.setStartAtLogin(event.target.checked))} className="h-4 w-4 accent-w-teal" />Start Loka when I sign in to this Mac</label>}
-              {native.slack && <SlackCapture slack={native.slack} busy={busy !== null} onToggle={(enabled) => void run("slack", () => desktopApi.setSlackCapture(enabled))} />}
             </div>
           )}
           {native?.last_error && <p role="alert" className="mt-2 text-w-xs text-w-danger">{native.last_error}</p>}
         </div>
       ) : !desktop ? (
-        <p className="mt-4 border-t-2 border-dashed border-w-line2 pt-3 text-w-xs text-w-text2">Open Loka in the desktop app to manage this Mac, choose repositories and check local coding tools.</p>
+        <p className="mt-4 border-t-2 border-w-line pt-3 text-w-xs text-w-muted">Open the Loka desktop app to connect this computer and manage its coding tools.</p>
       ) : null}
       {error && <p role="alert" className="mt-3 text-w-xs text-w-danger">{error}</p>}
     </section>
+    </Loaded>
   );
 }
 
@@ -249,16 +276,33 @@ const ACCESS = [
     capability: "screen",
     icon: Monitor,
     title: "Let quests see this screen",
-    body: "Quests on this Mac can take a screenshot or a short recording to show you what they did. macOS also asks you to allow Loka under Privacy & Security, Screen Recording.",
+    body: "Quests can take a screenshot or short recording to show you what they did. macOS asks you to allow Loka under Screen Recording.",
   },
   {
     key: "app_control",
     capability: "apps",
     icon: AppWindow,
     title: "Let quests use apps on this Mac",
-    body: "Quests can open and click through apps like Finder, Xcode or Simulator. Each quest asks you first, and nothing runs until you allow it for that quest. macOS also asks you to allow Loka under Privacy & Security, Accessibility.",
+    body: "Quests can open and click through apps like Xcode or Simulator, after asking you first. macOS asks you to allow Loka under Accessibility.",
   },
 ] as const;
+
+function ToggleRow({ icon: RowIcon, title, body, status, problem, checked, disabled, onChange }: { icon: typeof Monitor; title: string; body: string; status?: React.ReactNode; problem?: string | null; checked: boolean; disabled?: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <div className="flex items-start gap-3 px-3 py-3">
+      <RowIcon size={18} weight="duotone" className="mt-0.5 shrink-0 text-w-link" />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+          <p className="text-w-sm font-medium text-w-text">{title}</p>
+          {status && <span className="inline-flex items-center gap-1.5 text-w-xs text-w-muted">{status}</span>}
+        </div>
+        <p className="mt-0.5 text-w-xs leading-relaxed text-w-muted">{body}</p>
+        {problem && <p role="alert" className="mt-1 text-w-xs text-w-danger">{problem}</p>}
+      </div>
+      <Switch label={title} checked={checked} disabled={disabled} onChange={onChange} />
+    </div>
+  );
+}
 
 function DeviceAccess({ runner, onChanged }: { runner: RunnerView; onChanged: (runner: RunnerView) => void }) {
   const [busy, setBusy] = useState(false);
@@ -275,18 +319,11 @@ function DeviceAccess({ runner, onChanged }: { runner: RunnerView; onChanged: (r
     }
   };
   return (
-    <div className="basis-full space-y-2 border-t border-dashed border-w-line2 pt-2">
+    <div className="-mx-3 -mb-3 basis-full divide-y-2 divide-w-line border-t-2 border-w-line">
       {ACCESS.filter((item) => runner.capabilities?.[item.capability] === true).map((item) => (
-        <div key={item.key}>
-          <label className="flex items-center gap-2 text-w-sm">
-            <input type="checkbox" checked={Boolean(runner[item.key])} disabled={busy} onChange={(event) => void toggle(item.key, event.target.checked)} className="h-4 w-4 accent-w-teal" />
-            <item.icon size={15} weight="bold" className="text-w-link" />
-            <span className="font-semibold">{item.title}</span>
-          </label>
-          <p className="mt-1 text-w-xs text-w-muted">{item.body} Off by default.</p>
-        </div>
+        <ToggleRow key={item.key} icon={item.icon} title={item.title} body={item.body} checked={Boolean(runner[item.key])} disabled={busy} onChange={(on) => void toggle(item.key, on)} />
       ))}
-      {error && <p role="alert" className="mt-1 text-w-xs text-w-danger">{error}</p>}
+      {error && <p role="alert" className="px-3 py-2 text-w-xs text-w-danger">{error}</p>}
     </div>
   );
 }
@@ -416,7 +453,7 @@ export function AgentRunnerSelector({ agentId, cli: initialCli, model: initialMo
       <p className="text-w-xs text-w-text2">{current ? <>Runs on <span className="font-semibold">{label(current)}</span> ({current.status})</> : "Not on any device yet. It moves to an online device when work arrives."}</p>
       {!busy && choices.length === 0 && <p className="text-w-xs text-w-muted">Connect this Mac in Settings to assign this agent.</p>}
       {handoffRunner && (
-        <form onSubmit={handoff} className="space-y-2 border-t-2 border-dashed border-w-line2 pt-3">
+        <form onSubmit={handoff} className="space-y-2 border-t-2 border-w-line pt-3">
           <p className="text-w-sm font-semibold text-w-strong">Hand off to {handoffRunner.name}</p>
           <p className="text-w-xs text-w-muted">The current sessions stay in history. A fresh main session starts on the new device with the memory you provide.</p>
           <div className="flex gap-2">

@@ -179,13 +179,14 @@ export type BrowserBox = { x: number; y: number; width: number; height: number; 
 export type BrowserPage = { url: string; loading: boolean; profile: string; pane?: number };
 export type PageRead = { url: string; title: string; selection: string; text: string };
 export const BROWSER_EVENT = "loka:browser";
+export type BrowserStep = "back" | "forward" | "reload" | "stop";
 
 export const browserApi = {
   open: (profile: string, url: string, box: BrowserBox, resume: boolean, pane = 0) => invoke<void>("browser_open", { profile, url, ...box, resume, pane }),
   place: (box: BrowserBox, pane = 0) => invoke<void>("browser_place", { ...box, reveal: false, pane }),
   hide: (pane?: number) => invoke<void>("browser_hide", pane === undefined ? {} : { pane }),
   go: (profile: string, url: string, pane = 0) => invoke<void>("browser_go", { profile, url, pane }),
-  step: (profile: string, step: "back" | "forward" | "reload", pane = 0) => invoke<void>("browser_step", { profile, step, pane }),
+  step: (profile: string, step: BrowserStep, pane = 0) => invoke<void>("browser_step", { profile, step, pane }),
   page: (profile: string, pane = 0) => invoke<PageRead>("browser_page", { profile, pane }),
   close: (pane?: number) => invoke<void>("browser_close", pane === undefined ? {} : { pane }),
   grants: () => invoke<Record<string, string>>("browser_grants"),

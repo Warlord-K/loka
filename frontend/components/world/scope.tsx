@@ -1,7 +1,8 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
-import { UsersThree } from "@phosphor-icons/react";
+import { useId, useState, useSyncExternalStore } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { User, UsersThree } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import type { TaskBrief, WorldAgent, WorldItem } from "@/lib/world";
 
@@ -57,23 +58,63 @@ export function ownsQuest(task: TaskBrief, byId: Map<string, WorldAgent>, meId: 
   return !task.user_id && !task.assignee_user_id;
 }
 
+const GLIDE = { type: "spring", bounce: 0, visualDuration: 0.26 } as const;
+const ENTER = {
+  initial: { opacity: 0, transform: "scale(0.96)" },
+  animate: { opacity: 1, transform: "scale(1)", transition: { type: "spring", bounce: 0, visualDuration: 0.2, opacity: { duration: 0.14, ease: "linear" } } },
+  exit: { opacity: 0, transform: "scale(0.98)", transition: { duration: 0.1, ease: [0.23, 1, 0.32, 1] } },
+} as const;
+
 export function ScopeToggle({ others, className, labelClassName }: { others: number; className?: string; labelClassName?: string }) {
   const all = useEveryone();
-  if (others === 0 && !all) return null;
+  const id = useId();
+  const [touched, setTouched] = useState(false);
+  const shown = others > 0 || all || touched;
+  const choose = (next: boolean) => {
+    setTouched(true);
+    if (next !== all) setEveryone(next);
+  };
+  const segment = (on: boolean) =>
+    cn(
+      "relative isolate inline-flex h-full select-none items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-w-xs font-semibold transition-[color,transform] duration-200 ease-w-out active:scale-[0.96] active:duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-w-teal motion-reduce:transform-none",
+      on ? "text-w-oninvert" : "text-w-text2 hover:text-w-strong",
+    );
+  const pill = (
+    <motion.span layoutId={`scope-pill-${id}`} transition={GLIDE} aria-hidden className="absolute inset-0 -z-10 rounded-md bg-w-invert" />
+  );
   return (
-    <button
-      type="button"
-      aria-pressed={all}
-      onClick={() => setEveryone(!all)}
-      title={all ? "Showing everyone's" : "Showing only yours"}
-      className={cn(
-        "inline-flex shrink-0 items-center gap-1.5 rounded-lg border-2 px-2.5 py-1 text-w-xs",
-        all ? "border-w-ink bg-w-invert text-w-oninvert" : "border-w-line2 bg-w-card text-w-text2 hover:bg-w-sand",
-        className,
+    <AnimatePresence initial={false}>
+      {shown && (
+        <motion.div
+          key="scope"
+          {...ENTER}
+          role="group"
+          aria-label="Whose things to show"
+          className={cn("inline-flex h-10 shrink-0 origin-right items-center rounded-lg border-2 border-w-line2 bg-w-card p-[3px]", className)}
+        >
+          <button type="button" aria-pressed={!all} onClick={() => choose(false)} title="Show only yours" className={segment(!all)}>
+            {!all && pill}
+            <User size={14} weight="bold" className="relative" />
+            <span className={cn("relative", labelClassName)}>Mine</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={all}
+            onClick={() => choose(true)}
+            title={others ? `Show everyone's, ${others} more from your team` : "Show everyone's"}
+            className={segment(all)}
+          >
+            {all && pill}
+            <UsersThree size={14} weight="bold" className="relative" />
+            <span className={cn("relative", labelClassName)}>Everyone&apos;s</span>
+            {others > 0 && (
+              <span className={cn("relative min-w-[1.25rem] rounded px-1 text-center text-w-3xs font-semibold tabular-nums transition-colors duration-200", all ? "bg-w-oninvert/15 text-w-oninvert" : "bg-w-sand text-w-text2")}>
+                {others}
+              </span>
+            )}
+          </button>
+        </motion.div>
       )}
-    >
-      <UsersThree size={14} weight="bold" />
-      <span className={labelClassName}>{all ? "Everyone's" : `Only mine${others ? ` · ${others} hidden` : ""}`}</span>
-    </button>
+    </AnimatePresence>
   );
 }

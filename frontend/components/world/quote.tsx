@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { motion } from "framer-motion";
 import { Quotes, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { CHUNKY } from "./styles";
@@ -175,6 +176,7 @@ export function spotAbove(rect: { left: number; top: number; bottom: number; wid
 
 export function QuotePreview({ quote, onClear }: { quote: MessageQuote; onClear: () => void }) {
   return (
+    <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} transition={{ height: { type: "spring", bounce: 0, visualDuration: 0.22 }, opacity: { duration: 0.16, ease: "linear" } }} className="overflow-hidden">
     <div className="mx-2 mt-2 flex items-start gap-2 rounded-lg border-l-4 border-w-teal bg-w-sand/60 py-1.5 pl-2.5 pr-1.5">
       <Quotes size={14} weight="bold" className="mt-0.5 shrink-0 text-w-muted" />
       <div className="min-w-0 flex-1">
@@ -185,6 +187,7 @@ export function QuotePreview({ quote, onClear }: { quote: MessageQuote; onClear:
         <X size={12} weight="bold" />
       </button>
     </div>
+    </motion.div>
   );
 }
 

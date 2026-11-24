@@ -1,24 +1,63 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowClockwise, ArrowLeft, ArrowRight, ArrowSquareOut, CaretDown, ChatsCircle, Globe, HandPointing, Plus, Quotes, SquareSplitHorizontal, UsersThree, X } from "@phosphor-icons/react";
+import { AnimatePresence, motion } from "framer-motion";
+import { ArrowClockwise, ArrowLeft, ArrowRight, ArrowSquareOut, CaretDown, ChatsCircle, ClockCounterClockwise, Globe, HandPointing, LockSimple, Plus, Quotes, SquareSplitHorizontal, UsersThree, WarningCircle, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { BROWSER_EVENT, browserApi, isDesktopApp, type BrowserBox, type BrowserPage } from "@/lib/desktop";
 import { worldApi, type WorldAgent, type WorldEvent } from "@/lib/world";
-import { addPane, addressFor, BROWSER_HOME, browserLastKey, browserShowFrom, crewChannelName, DEFAULT_PROFILE, handOffMessage, loadPanes, loadProfiles, MAX_PANES, PANE_TITLE_MAX, pageQuote, paneLastKey, paneTitle, saveProfiles, shownPanes, type BrowserPane, type BrowserShow } from "@/lib/in-app-browser";
+import {
+  addPane,
+  addressFor,
+  addressParts,
+  BROWSER_HOME,
+  browserLastKey,
+  browserShowFrom,
+  canGoBack,
+  canGoForward,
+  crewChannelName,
+  DEFAULT_PROFILE,
+  freshHistory,
+  handOffMessage,
+  landHistory,
+  loadPanes,
+  loadProfiles,
+  loadRecent,
+  MAX_PANES,
+  pageQuote,
+  PANE_TITLE_MAX,
+  paneLastKey,
+  paneTitle,
+  rememberRecent,
+  saveProfiles,
+  shownPanes,
+  stepHistory,
+  type BrowserPane,
+  type BrowserShow,
+  type PaneHistory,
+} from "@/lib/in-app-browser";
 import { CloseButton, EmptyState, GHOST_ICON_BTN, WindowHeader } from "./settings-shell";
 import { AgentFace } from "./channel-ui";
 import { BrowserTile } from "./browser-view";
 import { saveDraft } from "./drafts";
 import { useWorldEvent } from "./loka-client";
 import { MAIN_TARGET, sendQuote } from "./quote";
-import { INPUT } from "./styles";
+import { FOCUS, INPUT } from "./styles";
+import { WSelect } from "./controls";
+import { Keycap } from "./keycap";
+import { Shimmer } from "./shimmer";
 
 const LAST_KEY = "world.browser.last";
 const LAST_MIGRATION_KEY = "world.browser.last.profiles";
 const PROFILE_KEY = "world.browser.profile";
 const PROFILES_KEY = "world.browser.profiles";
 const PANES_KEY = "world.browser.panes";
+const RECENT_KEY = "world.browser.recent";
+const PANE_KEY = "loka:browser-pane";
+const SETTLE_MS = 600;
+const NO_LOGINS = "__none__";
+
+type PaneAction = "focus" | "reload" | "back" | "forward";
 const CHIP = "h-8 max-w-36 truncate rounded-lg border-2 px-2.5 text-w-xs font-semibold";
 const CHIP_ON = "border-w-ink bg-w-lemon text-w-ink";
 const CHIP_OFF = "border-w-line2 text-w-text2 hover:bg-w-sand";
@@ -54,11 +93,61 @@ export function useBrowserShow(meId: string | null) {
       (ev: WorldEvent) => {
         if (ev.type !== "browser.show" || ev.replayed || !meId || ev.payload.owner_user_id !== meId || !isDesktopApp()) return;
         const show = browserShowFrom(ev.seq, ev.payload);
-        if (show) window.dispatchEvent(new CustomEvent(OPEN_BROWSER, { detail: { show } }));
+        if (show) window.dispatchEvent(new CustomEvent(OPEN_BROWSER, { detail: { show, offer: true } }));
       },
       [meId],
     ),
   );
+}
+
+function Reveal({ show, children }: { show: boolean; children: ReactNode }) {
+  return (
+    <AnimatePresence initial={false}>
+      {show && (
+        <motion.div
+          initial={{ height: 0, opacity: 0 }}
+          animate={{ height: "auto", opacity: 1 }}
+          exit={{ height: 0, opacity: 0, transition: { duration: 0.12 } }}
+          transition={{ type: "spring", bounce: 0, duration: 0.24 }}
+          className="shrink-0 overflow-hidden"
+        >
+          {children}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function Notice({ text, onRetry }: { text: string; onRetry?: () => void }) {
+  return (
+    <div role="alert" className="mx-3 my-2 flex shrink-0 items-center gap-2.5 rounded-lg border-2 border-w-danger/40 bg-w-rose px-3 py-2 text-w-sm motion-safe:animate-w-rise">
+      <WarningCircle size={16} weight="duotone" className="shrink-0 text-w-danger" />
+      <span className="min-w-0 flex-1 font-medium text-w-danger">{text}</span>
+      {onRetry && (
+        <button type="button" onClick={onRetry} className="shrink-0 rounded-md px-2 py-1 text-w-xs font-semibold text-w-danger underline decoration-w-danger/30 underline-offset-4 transition-[text-decoration-color] hover:decoration-w-danger">
+          Try again
+        </button>
+      )}
+    </div>
+  );
+}
+
+function settled(el: HTMLElement | null): Promise<void> {
+  return new Promise((resolve) => {
+    if (!el) return resolve();
+    const start = performance.now();
+    let last = "";
+    let same = 0;
+    const tick = () => {
+      const r = el.getBoundingClientRect();
+      const now = `${r.left}:${r.top}:${r.width}:${r.height}`;
+      same = now === last ? same + 1 : 0;
+      last = now;
+      if (same >= 2 || performance.now() - start > SETTLE_MS) resolve();
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
 }
 
 type Talk = (channelId: string) => void | Promise<void>;
@@ -102,6 +191,36 @@ export function InAppBrowser({
     });
     setConsent(show.logins ? show : null);
   }, [show]);
+  const [active, setActive] = useState<number>(() => panes[0]?.slot ?? 0);
+  const activeSlot = panes.some((p) => p.slot === active) ? active : (panes[0]?.slot ?? 0);
+
+  useEffect(() => {
+    if (!desktop || !visible) return;
+    const send = (slot: number, action: PaneAction) => window.dispatchEvent(new CustomEvent(PANE_KEY, { detail: { slot, action } }));
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.defaultPrevented) return;
+      const key = e.key.toLowerCase();
+      if (key === "t" && !e.shiftKey) {
+        e.preventDefault();
+        setPanes((all) => addPane(all, profiles[0] ?? DEFAULT_PROFILE));
+        return;
+      }
+      if (/^[1-4]$/.test(e.key)) {
+        const pane = panes[Number(e.key) - 1];
+        if (!pane) return;
+        e.preventDefault();
+        setActive(pane.slot);
+        send(pane.slot, "focus");
+        return;
+      }
+      const action: PaneAction | null = key === "l" ? "focus" : key === "r" && !e.shiftKey ? "reload" : e.key === "[" ? "back" : e.key === "]" ? "forward" : null;
+      if (!action) return;
+      e.preventDefault();
+      send(activeSlot, action);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [desktop, visible, panes, profiles, activeSlot]);
 
   useLayoutEffect(() => {
     if (read(LAST_MIGRATION_KEY)) return;
@@ -243,20 +362,24 @@ export function InAppBrowser({
   return (
     <section className="flex h-full min-h-0 w-full flex-col">
       {!single && <div className="flex h-14 shrink-0 items-center justify-end gap-1.5 border-b-2 border-dashed border-w-line2 px-3">{controls}</div>}
-      {sharing && (
-        <div className="flex flex-col gap-2 border-b-2 border-dashed border-w-line2 px-3 py-2 text-w-xs">
-          {agents.length === 0 && <span className="text-w-text2">You have no agents yet.</span>}
-          {agents.map((agent) => (
-            <div key={agent.id} className="flex flex-wrap items-center gap-1.5">
-              <span className="w-28 truncate font-semibold text-w-text">{agent.name}</span>
-              <LoginPicker profiles={profiles} value={grants[agent.id] ?? null} busy={granting === agent.id} onPick={(p) => void grant(agent.id, p)} />
-            </div>
-          ))}
-          <span className="text-w-text2">An agent gets the cookies of the profile you pick when it browses, kept up to date as you browse. Sign-ins kept only in page storage do not carry over.</span>
+      <Reveal show={sharing}>
+        <div className="border-b border-w-line bg-w-paper px-3 py-3">
+          <p className="text-w-sm font-semibold text-w-strong">Which logins your agents use</p>
+          <p className="mt-0.5 text-w-xs text-w-text2">An agent gets the cookies of the profile you pick, kept up to date as you browse. Sign-ins kept only in page storage do not carry over.</p>
+          <div className="mt-2.5 grid gap-1.5 sm:grid-cols-2">
+            {agents.length === 0 && <span className="text-w-sm text-w-text2">You have no agents yet.</span>}
+            {agents.map((agent) => (
+              <div key={agent.id} className="flex items-center gap-2.5 rounded-lg border-2 border-w-line bg-w-card py-1.5 pl-2 pr-1.5">
+                <AgentFace agent={agent} size={24} rounded="rounded-md" />
+                <span className="min-w-0 flex-1 truncate text-w-sm font-semibold text-w-strong">{agent.name}</span>
+                <LoginPicker profiles={profiles} value={grants[agent.id] ?? null} busy={granting === agent.id} onPick={(p) => void grant(agent.id, p)} />
+              </div>
+            ))}
+          </div>
         </div>
-      )}
+      </Reveal>
       {consent && (
-        <div className="flex flex-wrap items-center gap-2 border-b-2 border-dashed border-w-line2 bg-w-lemon/40 px-3 py-2 text-w-sm">
+        <div className="flex flex-wrap items-center gap-2 border-b border-w-line bg-w-lemon/40 px-3 py-2 text-w-sm">
           <span className="min-w-0 flex-1 text-w-text">
             {consent.by ?? "Your agent"} asks to let {consent.panes.map((p) => byId.get(p.agent)?.name ?? "an agent").join(", ")} use your {consent.logins} logins.
           </span>
@@ -268,7 +391,7 @@ export function InAppBrowser({
           </button>
         </div>
       )}
-      {problem && <p className="px-3 py-1.5 text-w-sm text-w-danger">{problem}</p>}
+      {problem && <Notice text={problem} />}
       <div className={cn("grid min-h-0 flex-1 gap-0.5 bg-w-line2", panes.length > 1 && "grid-cols-2", panes.length > 2 && "grid-rows-2")}>
         {panes.map((pane, i) => {
           const wide = panes.length === 3 && i === 2;
@@ -277,6 +400,7 @@ export function InAppBrowser({
             profiles,
             agents,
             removable: !single,
+            active: !single && pane.slot === activeSlot,
             trailing: single ? controls : null,
             grants,
             onGrant: grant,
@@ -285,11 +409,18 @@ export function InAppBrowser({
             onNewProfile: newProfile,
           };
           return (
-            <div key={pane.slot} className={cn("flex min-h-0 min-w-0 flex-col bg-w-paper", wide && "col-span-2")}>
+            <div key={pane.slot} onPointerDownCapture={() => setActive(pane.slot)} onFocusCapture={() => setActive(pane.slot)} className={cn("flex min-h-0 min-w-0 flex-col bg-w-paper", wide && "col-span-2")}>
               {pane.kind === "web" ? (
                 <WebPane {...shared} profile={pane.profile} visible={visible} startUrl={pane.slot === firstWeb ? startUrl ?? null : null} />
               ) : (
-                <AgentPane {...shared} agent={byId.get(pane.agent) ?? null} visible={visible} login={grants[pane.agent] ?? null} granting={granting === pane.agent} onLogin={(p) => void grant(pane.agent, p)} />
+                <AgentPane
+                  {...shared}
+                  agent={byId.get(pane.agent) ?? null}
+                  visible={visible}
+                  login={grants[pane.agent] ?? null}
+                  granting={granting === pane.agent}
+                  onLogin={(p) => void grant(pane.agent, p)}
+                />
               )}
             </div>
           );
@@ -301,16 +432,15 @@ export function InAppBrowser({
 
 function LoginPicker({ profiles, value, busy, onPick }: { profiles: string[]; value: string | null; busy: boolean; onPick: (profile: string | null) => void }) {
   return (
-    <>
-      <button type="button" aria-pressed={value === null} disabled={busy} onClick={() => onPick(null)} className={cn(CHIP, value === null ? CHIP_ON : CHIP_OFF)}>
-        No logins
-      </button>
-      {profiles.map((name) => (
-        <button key={name} type="button" aria-pressed={value === name} disabled={busy} onClick={() => onPick(name)} className={cn(CHIP, value === name ? CHIP_ON : CHIP_OFF)}>
-          {name}
-        </button>
-      ))}
-    </>
+    <WSelect
+      ariaLabel="Logins this agent uses"
+      size="sm"
+      disabled={busy}
+      value={value ?? NO_LOGINS}
+      onChange={(v) => onPick(v === NO_LOGINS ? null : v)}
+      className="w-36 shrink-0"
+      options={[{ value: NO_LOGINS, label: "Its own logins" }, ...profiles.map((name) => ({ value: name, label: `${name} logins` }))]}
+    />
   );
 }
 
@@ -321,25 +451,38 @@ type PaneProps = {
   grants: Record<string, string>;
   onGrant: (agentId: string, profile: string | null) => Promise<boolean>;
   removable: boolean;
+  active: boolean;
   trailing: ReactNode;
   onChange: (next: BrowserPane) => void;
   onRemove: () => void;
   onNewProfile: (name: string) => string | null;
 };
 
-function PaneBar({ pane, removable, trailing, onRemove, label, icon, choosing, onChoose, children }: PaneProps & { label: string; icon: ReactNode; choosing: boolean; onChoose: () => void; children: ReactNode }) {
+function PaneBar({
+  pane,
+  removable,
+  active,
+  trailing,
+  onRemove,
+  label,
+  icon,
+  choosing,
+  onChoose,
+  loading,
+  children,
+}: PaneProps & { label: string; icon: ReactNode; choosing: boolean; onChoose: () => void; loading?: boolean; children: ReactNode }) {
   return (
-    <div className={cn("flex shrink-0 items-center gap-1.5 border-b-2 border-dashed border-w-line2 bg-w-paper px-3", trailing ? "h-14" : "h-12")}>
+    <div className={cn("relative flex shrink-0 items-center gap-1 border-b-2 border-w-line bg-w-paper px-2.5", trailing ? "h-14" : "h-12")}>
       <button
         type="button"
         aria-expanded={choosing}
         onClick={onChoose}
         title={pane.kind === "web" ? "Pick a profile or an agent for this page" : "Pick who this page shows"}
-        className={cn("flex h-9 max-w-44 shrink-0 items-center gap-1.5 rounded-lg border-2 px-2 text-w-xs font-semibold", choosing ? CHIP_ON : CHIP_OFF)}
+        className={cn("mr-1 flex h-9 max-w-44 shrink-0 items-center gap-1.5 rounded-lg border-2 px-2 text-w-xs font-semibold transition-colors duration-150", choosing ? CHIP_ON : CHIP_OFF, FOCUS)}
       >
         {icon}
         <span className="truncate">{label}</span>
-        <CaretDown size={12} weight="bold" className="shrink-0" />
+        <CaretDown size={12} weight="bold" className={cn("shrink-0 transition-transform duration-200 ease-w-out", choosing && "rotate-180")} />
       </button>
       {children}
       {removable && (
@@ -348,11 +491,17 @@ function PaneBar({ pane, removable, trailing, onRemove, label, icon, choosing, o
         </button>
       )}
       {trailing}
+      <span aria-hidden className={cn("pointer-events-none absolute inset-x-0 -bottom-0.5 h-0.5 origin-left bg-w-teal transition-transform duration-200 ease-w-out", active ? "scale-x-100" : "scale-x-0")} />
+      {loading && (
+        <span aria-hidden className="pointer-events-none absolute inset-x-0 -bottom-0.5 h-0.5 overflow-hidden">
+          <span className="block h-full w-1/3 bg-w-teal motion-safe:animate-w-load motion-reduce:w-full motion-reduce:opacity-60" />
+        </span>
+      )}
     </div>
   );
 }
 
-function PaneChooser({ pane, profiles, agents, onChange, onNewProfile, onDone, extra }: PaneProps & { onDone: () => void; extra?: ReactNode }) {
+function PaneChooser({ pane, profiles, agents, onChange, onNewProfile, onDone, extra }: Omit<PaneProps, "active"> & { onDone: () => void; extra?: ReactNode }) {
   const [adding, setAdding] = useState<string | null>(null);
   const [name, setName] = useState(pane.title ?? "");
   const pick = (next: BrowserPane) => {
@@ -373,13 +522,13 @@ function PaneChooser({ pane, profiles, agents, onChange, onNewProfile, onDone, e
     pick({ slot: pane.slot, kind: "web", profile: name });
   };
   return (
-    <div className="flex shrink-0 flex-col gap-2 border-b-2 border-dashed border-w-line2 bg-w-paper px-3 py-2 text-w-xs">
+    <div className="flex flex-col gap-2.5 border-b border-w-line bg-w-paper px-3 py-3 text-w-xs">
       <form onSubmit={rename} className="flex items-center gap-1.5">
-        <span className="w-20 shrink-0 text-w-text2">Name</span>
+        <span className="w-24 shrink-0 font-semibold text-w-text2">Name</span>
         <input value={name} onChange={(e) => setName(e.target.value)} onBlur={() => rename()} aria-label="Name this page" placeholder="Name this page" maxLength={PANE_TITLE_MAX} className={cn(INPUT, "h-8 w-48")} />
       </form>
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="w-20 shrink-0 text-w-text2">You browse</span>
+        <span className="w-24 shrink-0 font-semibold text-w-text2">You browse</span>
         {profiles.map((name) => {
           const on = pane.kind === "web" && pane.profile === name;
           return (
@@ -400,7 +549,7 @@ function PaneChooser({ pane, profiles, agents, onChange, onNewProfile, onDone, e
         )}
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="w-20 shrink-0 text-w-text2">Watch agent</span>
+        <span className="w-24 shrink-0 font-semibold text-w-text2">Watch agent</span>
         {agents.length === 0 && <span className="text-w-text2">You have no agents yet.</span>}
         {agents.map((agent) => {
           const on = pane.kind === "agent" && pane.agent === agent.id;
@@ -427,6 +576,12 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
   const [editing, setEditing] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+  const [blank, setBlank] = useState(() => typeof window !== "undefined" && !startUrl && !read(paneLastKey(profile, slot)));
+  const [recent, setRecent] = useState<string[]>(() => (typeof window === "undefined" ? [] : loadRecent(read(RECENT_KEY))));
+  const [history, setHistory] = useState<PaneHistory>(() => freshHistory(page?.url ?? null, false));
+  const [retry, setRetry] = useState(0);
+  const field = useRef<HTMLInputElement>(null);
   const profileRef = useRef(profile);
   const shown = visible;
   const visibleRef = useRef(shown);
@@ -453,7 +608,16 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
       readyProfile.current = next.profile;
       pages.current.set(next.profile, next);
       setPage(next);
-      if (!next.loading) write(paneLastKey(next.profile, slot), next.url);
+      setReady(true);
+      if (!next.loading) {
+        write(paneLastKey(next.profile, slot), next.url);
+        setHistory((h) => landHistory(h, next.url));
+        setRecent((list) => {
+          const updated = rememberRecent(list, next.url);
+          write(RECENT_KEY, JSON.stringify(updated));
+          return updated;
+        });
+      }
     };
     window.addEventListener(BROWSER_EVENT, onPage);
     return () => window.removeEventListener(BROWSER_EVENT, onPage);
@@ -466,9 +630,12 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
   }, []);
 
   useLayoutEffect(() => {
-    if (!desktop || !shown) return;
+    if (!desktop || !shown || blank) return;
     let frame = 0;
+    let gone = false;
+    setReady(false);
     const open = () => {
+      if (gone) return;
       const at = box();
       if (!at) {
         frame = requestAnimationFrame(open);
@@ -484,6 +651,7 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
         () => {
           if (request === lifecycle.current && profileRef.current === profile && visibleRef.current) {
             readyProfile.current = profile;
+            setReady(true);
             setProblem(null);
           } else if (profileRef.current === profile && !visibleRef.current) {
             void browserApi.hide(slot).catch(() => {});
@@ -497,13 +665,16 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
         },
       );
     };
-    open();
-    return () => cancelAnimationFrame(frame);
-  }, [desktop, shown, profile, slot, startUrl, box]);
+    void settled(host.current).then(open);
+    return () => {
+      gone = true;
+      cancelAnimationFrame(frame);
+    };
+  }, [desktop, shown, profile, slot, startUrl, box, blank, retry]);
 
   useLayoutEffect(() => {
     if (!desktop) return;
-    if (!shown) {
+    if (!shown || blank) {
       lifecycle.current += 1;
       lastPlaced.current = null;
       void browserApi.hide(slot).catch(() => {});
@@ -529,24 +700,45 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
       observer.disconnect();
       window.removeEventListener("resize", follow);
     };
-  }, [desktop, shown, profile, slot, box]);
+  }, [desktop, shown, profile, slot, box, blank]);
 
   useLayoutEffect(() => () => void browserApi.hide(slot).catch(() => {}), [slot]);
+
+  useEffect(() => {
+    const onAction = (e: Event) => {
+      const { slot: target, action } = (e as CustomEvent<{ slot: number; action: PaneAction }>).detail ?? {};
+      if (target !== slot) return;
+      if (action === "focus") {
+        field.current?.focus();
+        return;
+      }
+      step(action);
+    };
+    window.addEventListener(PANE_KEY, onAction);
+    return () => window.removeEventListener(PANE_KEY, onAction);
+  });
 
   useEffect(() => {
     if (!editing) setAddress(page?.url ?? "");
   }, [page?.url, editing]);
 
-  const go = (e: React.FormEvent) => {
-    e.preventDefault();
-    const target = addressFor(address);
-    if (!target || readyProfile.current !== profile) return;
+  const visit = (target: string) => {
     setEditing(false);
+    field.current?.blur();
+    if (blank) {
+      write(paneLastKey(profile, slot), target);
+      setHistory(freshHistory(null, true));
+      setBlank(false);
+      return;
+    }
+    if (readyProfile.current !== profile) return;
     void browserApi.go(profile, target, slot).catch(() => setProblem("That page could not open."));
   };
 
-  const step = (which: "back" | "forward" | "reload") => {
-    if (readyProfile.current === profile) void browserApi.step(profile, which, slot).catch(() => {});
+  const go = (e: React.FormEvent) => {
+    e.preventDefault();
+    const target = addressFor(address);
+    if (target) visit(target);
   };
 
   const [handing, setHanding] = useState(false);
@@ -568,35 +760,42 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
       setAsking(false);
     }
   };
+  const step = (which: "back" | "forward" | "reload" | "stop") => {
+    if (readyProfile.current !== profile) return;
+    if (which !== "stop") setHistory((h) => stepHistory(h, which));
+    void browserApi.step(profile, which, slot).catch(() => {});
+  };
+
+  const loading = !!page?.loading && !blank;
 
   return (
     <>
-      <PaneBar {...props} label={pane.title ?? profile} icon={<Globe size={14} weight="bold" className="shrink-0" />} choosing={choosing} onChoose={() => setChoosing((on) => !on)}>
-        <button type="button" aria-label="Back" title="Back" onClick={() => step("back")} className={GHOST_ICON_BTN}>
+      <PaneBar {...props} loading={loading} label={pane.title ?? profile} icon={<Globe size={14} weight="bold" className="shrink-0" />} choosing={choosing} onChoose={() => setChoosing((on) => !on)}>
+        <button type="button" aria-label="Back" title="Back" disabled={blank || !canGoBack(history)} onClick={() => step("back")} className={GHOST_ICON_BTN}>
           <ArrowLeft size={16} weight="bold" />
         </button>
-        <button type="button" aria-label="Forward" title="Forward" onClick={() => step("forward")} className={GHOST_ICON_BTN}>
+        <button type="button" aria-label="Forward" title="Forward" disabled={blank || !canGoForward(history)} onClick={() => step("forward")} className={GHOST_ICON_BTN}>
           <ArrowRight size={16} weight="bold" />
         </button>
-        <button type="button" aria-label="Reload" title="Reload" onClick={() => step("reload")} className={GHOST_ICON_BTN}>
-          <ArrowClockwise size={16} weight="bold" />
+        <button type="button" aria-label={loading ? "Stop loading" : "Reload"} title={loading ? "Stop loading" : "Reload"} disabled={blank} onClick={() => step(loading ? "stop" : "reload")} className={GHOST_ICON_BTN}>
+          {loading ? <X size={16} weight="bold" /> : <ArrowClockwise size={16} weight="bold" />}
         </button>
-        <form onSubmit={go} className="min-w-0 flex-1">
-          <input
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            onFocus={(e) => {
-              setEditing(true);
-              const field = e.target;
-              requestAnimationFrame(() => field.select());
-            }}
-            onBlur={() => setEditing(false)}
-            aria-label="Address"
-            placeholder="Search or type a web address"
-            className={cn(INPUT, "h-9 w-full")}
-          />
-        </form>
-        <button type="button" aria-label="Ask about this page" title="Ask about this page" disabled={asking} onClick={() => void ask()} className={GHOST_ICON_BTN}>
+        <AddressField
+          inputRef={field}
+          value={address}
+          shown={blank ? "" : page?.url ?? ""}
+          editing={editing}
+          onChange={setAddress}
+          onSubmit={go}
+          onFocus={() => setEditing(true)}
+          onBlur={() => setEditing(false)}
+          onCancel={() => {
+            setAddress(page?.url ?? "");
+            setEditing(false);
+            field.current?.blur();
+          }}
+        />
+        <button type="button" aria-label="Ask about this page" title="Ask about this page" disabled={asking || blank} onClick={() => void ask()} className={GHOST_ICON_BTN}>
           <Quotes size={16} weight="bold" />
         </button>
         <button
@@ -604,6 +803,7 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
           aria-expanded={handing}
           aria-label="Hand this page to an agent"
           title="Hand this page to an agent"
+          disabled={blank}
           onClick={() => {
             setChoosing(false);
             setHanding((on) => !on);
@@ -612,14 +812,16 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
         >
           <HandPointing size={16} weight="bold" />
         </button>
-        {page?.url && (
+        {page?.url && !blank && (
           <a href={page.url} target="_blank" rel="noopener noreferrer" aria-label="Open in your default browser" title="Open in your default browser" className={GHOST_ICON_BTN}>
             <ArrowSquareOut size={16} weight="bold" />
           </a>
         )}
       </PaneBar>
-      {choosing && <PaneChooser {...props} onDone={() => setChoosing(false)} />}
-      {handing && (
+      <Reveal show={choosing}>
+        <PaneChooser {...props} onDone={() => setChoosing(false)} />
+      </Reveal>
+      <Reveal show={handing}>
         <HandOff
           {...props}
           profile={profile}
@@ -629,9 +831,32 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
             if (agent) props.onChange({ slot, kind: "agent", agent, ...(title ? { title } : {}) });
           }}
         />
+      </Reveal>
+      {problem && (
+        <Notice
+          text={problem}
+          onRetry={() => {
+            setProblem(null);
+            setRetry((n) => n + 1);
+          }}
+        />
       )}
-      {problem && <p className="px-3 py-1.5 text-w-sm text-w-danger">{problem}</p>}
-      <div ref={host} className="min-h-0 flex-1 bg-w-card" />
+      <div ref={host} className="relative min-h-0 flex-1 bg-w-card">
+        {blank ? (
+          <StartPage recent={recent} onOpen={visit} onSearch={() => field.current?.focus()} />
+        ) : (
+          !ready && (
+            <div className="absolute inset-0 flex flex-col gap-3 p-6">
+              <p className="text-w-sm font-semibold text-w-text2">
+                <Shimmer>Opening the page</Shimmer>
+              </p>
+              <span aria-hidden className="h-3 w-2/3 rounded-md bg-w-sand/60" />
+              <span aria-hidden className="h-3 w-1/2 rounded-md bg-w-sand/50" />
+              <span aria-hidden className="mt-2 h-40 w-full rounded-lg bg-w-sand/40" />
+            </div>
+          )
+        )}
+      </div>
     </>
   );
 }
@@ -669,9 +894,9 @@ function HandOff({
   };
 
   return (
-    <form onSubmit={send} className="flex shrink-0 flex-col gap-2 border-b-2 border-dashed border-w-line2 bg-w-paper px-3 py-2 text-w-xs">
+    <form onSubmit={send} className="flex flex-col gap-2.5 border-b border-w-line bg-w-paper px-3 py-3 text-w-xs">
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="w-20 shrink-0 text-w-text2">Hand to</span>
+        <span className="w-24 shrink-0 font-semibold text-w-text2">Hand to</span>
         {agents.length === 0 && <span className="text-w-text2">You have no agents yet.</span>}
         {agents.map((a) => (
           <button key={a.id} type="button" aria-pressed={picked === a.id} onClick={() => setPicked(a.id)} className={cn(CHIP, "inline-flex items-center gap-1.5", picked === a.id ? CHIP_ON : CHIP_OFF)}>
@@ -681,7 +906,7 @@ function HandOff({
         ))}
       </div>
       <div className="flex items-center gap-1.5">
-        <span className="w-20 shrink-0 text-w-text2">To do</span>
+        <span className="w-24 shrink-0 font-semibold text-w-text2">To do</span>
         <input autoFocus value={task} onChange={(e) => setTask(e.target.value)} aria-label="What the agent should do" placeholder="What should it do from here?" className={cn(INPUT, "h-8 min-w-0 flex-1")} />
         <button type="submit" disabled={!agent || sending} className={cn(CHIP, CHIP_ON, "shrink-0")}>
           {sending ? "Handing off" : "Hand off"}
@@ -699,6 +924,121 @@ function HandOff({
   );
 }
 
+function AddressField({
+  inputRef,
+  value,
+  shown,
+  editing,
+  onChange,
+  onSubmit,
+  onFocus,
+  onBlur,
+  onCancel,
+}: {
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  value: string;
+  shown: string;
+  editing: boolean;
+  onChange: (v: string) => void;
+  onSubmit: (e: React.FormEvent) => void;
+  onFocus: () => void;
+  onBlur: () => void;
+  onCancel: () => void;
+}) {
+  const parts = editing ? null : addressParts(shown);
+  return (
+    <form onSubmit={onSubmit} className="relative mx-1 min-w-0 flex-1">
+      <input
+        ref={inputRef}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onFocus={(e) => {
+          onFocus();
+          const el = e.target;
+          requestAnimationFrame(() => el.select());
+        }}
+        onBlur={onBlur}
+        onKeyDown={(e) => {
+          if (e.key !== "Escape") return;
+          e.preventDefault();
+          onCancel();
+        }}
+        aria-label="Address"
+        placeholder="Search or type a web address"
+        spellCheck={false}
+        autoCapitalize="off"
+        autoCorrect="off"
+        className={cn(INPUT, "h-9 w-full pl-8 font-medium", parts && "text-transparent caret-transparent selection:bg-transparent")}
+      />
+      <span aria-hidden className="pointer-events-none absolute inset-y-0 left-2.5 grid place-items-center text-w-muted">
+        {parts?.secure === false ? (
+          <WarningCircle size={14} weight="bold" className="text-w-warn" />
+        ) : parts ? (
+          <LockSimple size={14} weight="bold" />
+        ) : (
+          <Globe size={14} weight="bold" />
+        )}
+      </span>
+      {parts && (
+        <span aria-hidden className="pointer-events-none absolute inset-y-0 left-8 right-3 flex items-center truncate text-w-sm">
+          {!parts.secure && <span className="mr-1.5 font-semibold text-w-warn">Not secure</span>}
+          <span className="font-semibold text-w-strong">{parts.host}</span>
+          <span className="truncate text-w-muted">{parts.rest}</span>
+        </span>
+      )}
+    </form>
+  );
+}
+
+function StartPage({ recent, onOpen, onSearch }: { recent: string[]; onOpen: (url: string) => void; onSearch: () => void }) {
+  return (
+    <div className="grid h-full place-items-center overflow-y-auto p-6">
+      <div className="w-full max-w-lg motion-safe:animate-w-rise">
+        <button
+          type="button"
+          onClick={onSearch}
+          className={cn("flex h-12 w-full items-center gap-3 rounded-xl border-2 border-w-ink bg-w-paper px-4 text-left text-w-base text-w-faint shadow-[0_3px_0_rgb(var(--w-ink))] transition-transform duration-150 ease-w-out hover:-translate-y-px", FOCUS)}
+        >
+          <Globe size={18} weight="duotone" className="text-w-text2" />
+          <span className="flex-1">Search or type a web address</span>
+          <span className="flex gap-0.5">
+            <Keycap size="sm">{"\u2318"}</Keycap>
+            <Keycap size="sm">L</Keycap>
+          </span>
+        </button>
+        {recent.length > 0 ? (
+          <div className="mt-6">
+            <p className="flex items-center gap-1.5 text-w-sm font-semibold text-w-text">
+              <ClockCounterClockwise size={15} weight="bold" className="text-w-muted" />
+              Recent
+            </p>
+            <div className="mt-2 grid grid-cols-2 gap-2 @lg:grid-cols-4">
+              {recent.map((url) => {
+                const parts = addressParts(url);
+                if (!parts) return null;
+                return (
+                  <button
+                    key={url}
+                    type="button"
+                    onClick={() => onOpen(url)}
+                    title={url}
+                    className={cn("group/site flex min-w-0 flex-col items-start gap-2 rounded-lg border-2 border-w-line bg-w-paper p-3 text-left transition-[border-color,transform,box-shadow] duration-150 ease-w-out hover:-translate-y-0.5 hover:border-w-line2 hover:shadow-[0_2px_0_rgb(var(--w-line2))]", FOCUS)}
+                  >
+                    <span className="grid size-8 place-items-center rounded-lg bg-w-aqua text-w-sm font-bold uppercase text-w-link">{parts.host.charAt(0)}</span>
+                    <span className="w-full truncate text-w-sm font-semibold text-w-strong">{parts.host}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <p className="mt-4 text-center text-w-sm text-w-text2">Pages you open here show up for one click next time.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function AgentPane(props: PaneProps & { agent: WorldAgent | null; visible: boolean; login: string | null; granting: boolean; onLogin: (profile: string | null) => void }) {
   const { pane, agent, visible, login, granting, onLogin, profiles } = props;
   const [choosing, setChoosing] = useState(!agent);
@@ -711,22 +1051,34 @@ function AgentPane(props: PaneProps & { agent: WorldAgent | null; visible: boole
         choosing={choosing}
         onChoose={() => setChoosing((on) => !on)}
       >
-        <span className="min-w-0 flex-1 truncate text-w-xs text-w-text2">{agent ? (login ? `Uses your ${login} logins` : "Browses with its own logins") : ""}</span>
+        <span className="flex min-w-0 flex-1 items-center gap-2 px-1 text-w-xs">
+          {agent?.status === "thinking" && (
+            <span className="truncate font-semibold text-w-text">
+              <Shimmer>{`${agent.name} is browsing`}</Shimmer>
+            </span>
+          )}
+          {agent && (
+            <span className={cn("inline-flex shrink-0 items-center gap-1 rounded-md border-[1.5px] px-1.5 py-0.5 text-w-2xs font-semibold", login ? "border-w-teal/55 bg-w-aqua text-w-link" : "border-w-line2 bg-w-field text-w-text2")}>
+              <LockSimple size={11} weight="bold" />
+              {login ? `${login} logins` : "Own logins"}
+            </span>
+          )}
+        </span>
       </PaneBar>
-      {choosing && (
+      <Reveal show={choosing}>
         <PaneChooser
           {...props}
           onDone={() => setChoosing(false)}
           extra={
             agent && (
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="w-20 shrink-0 text-w-text2">Its logins</span>
+                <span className="w-24 shrink-0 font-semibold text-w-text2">Its logins</span>
                 <LoginPicker profiles={profiles} value={login} busy={granting} onPick={onLogin} />
               </div>
             )
           }
         />
-      )}
+      </Reveal>
       <div className="min-h-0 flex-1">
         {agent ? (
           <BrowserTile key={agent.id} agentId={agent.id} questId={null} name={agent.name} hidden={!visible} />

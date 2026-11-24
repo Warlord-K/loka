@@ -22,14 +22,14 @@ export function sideQuoteTarget(value: string | null | undefined, fallbackAgent:
   return agent ? `agent:${agent}` : null;
 }
 
-export type SideChannel = { id: string; name: string; kind: "channel" | "dm" | "team"; member: boolean; peers?: string | null };
+export type SideChannel = { id: string; name: string; kind: "channel" | "dm" | "team" | "room"; member: boolean; peers?: string | null };
 
 export function sideChannelOptions(channels: SideChannel[]): { value: string; label: string; hint?: string }[] {
   const reachable = channels.filter((c) => c.member || c.kind === "dm");
-  const order = { channel: 0, team: 1, dm: 2 } as const;
+  const order = { channel: 0, team: 1, room: 2, dm: 3 } as const;
   return [...reachable]
     .sort((a, b) => order[a.kind] - order[b.kind] || channelLabel(a).localeCompare(channelLabel(b)))
-    .map((c) => ({ value: channelSide(c.id), label: channelLabel(c), hint: c.kind === "dm" ? "direct" : c.kind === "team" ? "team" : undefined }));
+    .map((c) => ({ value: channelSide(c.id), label: channelLabel(c), hint: c.kind === "dm" ? "direct" : c.kind === "team" ? "team" : c.kind === "room" ? "workspace" : undefined }));
 }
 
 export function channelLabel(c: SideChannel): string {

@@ -492,7 +492,7 @@ export const DocEditor = forwardRef<
               }}
               placeholder="Paste a link, Enter to apply"
               aria-label="Link address"
-              className="h-7 w-60 rounded-md bg-w-field px-2 text-w-sm outline-none ring-1 ring-inset ring-w-line focus:ring-w-teal"
+              className="h-7 w-60 rounded-md bg-w-field px-2 text-w-sm outline-none ring-1 ring-inset ring-w-line transition-shadow focus:ring-w-ink"
             />
           </form>
         ) : (

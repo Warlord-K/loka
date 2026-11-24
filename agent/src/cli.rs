@@ -22,6 +22,12 @@ pub enum StreamEvent {
         tool: String,
         output: String,
     },
+    ToolTiming {
+        id: String,
+        tool: String,
+        started_at_ms: u64,
+        duration_ms: u64,
+    },
     AssistantText(String),
     Error(String),
     Usage(Usage),
@@ -35,12 +41,39 @@ impl StreamEvent {
     pub fn redacted_clip(self, redactor: &Redactor, text_max: usize) -> Self {
         match self {
             StreamEvent::ToolUse { tool, input_summary } => StreamEvent::ToolUse {
-                tool: redactor.redact(&tool),
+                tool: redactor
+                    .redact(&tool)
+                    .chars()
+                    .take(loka_shared::run_recording::TOOL_MAX_CHARS)
+                    .collect(),
                 input_summary: redactor.clip(&input_summary, TOOL_INPUT_MAX_CHARS.min(text_max)),
             },
             StreamEvent::ToolResult { tool, output } => StreamEvent::ToolResult {
-                tool: redactor.redact(&tool),
+                tool: redactor
+                    .redact(&tool)
+                    .chars()
+                    .take(loka_shared::run_recording::TOOL_MAX_CHARS)
+                    .collect(),
                 output: redactor.clip(&output, text_max),
+            },
+            StreamEvent::ToolTiming {
+                id,
+                tool,
+                started_at_ms,
+                duration_ms,
+            } => StreamEvent::ToolTiming {
+                id: redactor
+                    .redact(&id)
+                    .chars()
+                    .take(loka_shared::runners::TOOL_TIMING_ID_MAX_CHARS)
+                    .collect(),
+                tool: redactor
+                    .redact(&tool)
+                    .chars()
+                    .take(loka_shared::run_recording::TOOL_MAX_CHARS)
+                    .collect(),
+                started_at_ms,
+                duration_ms,
             },
             StreamEvent::AssistantText(text) => StreamEvent::AssistantText(redactor.clip(&text, text_max)),
             StreamEvent::Error(text) => StreamEvent::Error(redactor.clip(&text, text_max)),
@@ -790,6 +823,119 @@ pub fn hang_notice(stuck: Duration) -> String {
 }
 
 pub struct OpenTools(std::collections::HashMap<String, std::time::Instant>);
+
+const MAX_OPEN_TOOL_TIMINGS: usize = 1_024;
+
+struct OpenToolTiming {
+    tool: String,
+    started_at_ms: u64,
+    started: std::time::Instant,
+}
+
+#[derive(Default)]
+pub struct ToolTimings(std::collections::HashMap<String, OpenToolTiming>);
+
+impl ToolTimings {
+    pub fn start(&mut self, id: &str, tool: &str) {
+        if self.0.contains_key(id) || self.0.len() >= MAX_OPEN_TOOL_TIMINGS {
+            return;
+        }
+        let started_at_ms = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(duration) => match u64::try_from(duration.as_millis()) {
+                Ok(value) if value <= loka_shared::runners::JS_SAFE_INTEGER => value,
+                _ => return,
+            },
+            Err(_) => return,
+        };
+        let timing = loka_shared::runners::ToolTiming {
+            id: id.to_string(),
+            started_at_ms,
+            duration_ms: 0,
+        };
+        if !timing.valid() {
+            return;
+        }
+        self.0.insert(
+            id.to_string(),
+            OpenToolTiming {
+                tool: tool.to_string(),
+                started_at_ms,
+                started: std::time::Instant::now(),
+            },
+        );
+    }
+
+    pub fn finish(&mut self, id: &str) -> Option<StreamEvent> {
+        let open = self.0.remove(id)?;
+        let duration_ms = u64::try_from(open.started.elapsed().as_millis()).ok()?;
+        let timing = loka_shared::runners::ToolTiming {
+            id: id.to_string(),
+            started_at_ms: open.started_at_ms,
+            duration_ms,
+        };
+        if !timing.valid() {
+            return None;
+        }
+        Some(StreamEvent::ToolTiming {
+            id: timing.id,
+            tool: open.tool,
+            started_at_ms: timing.started_at_ms,
+            duration_ms: timing.duration_ms,
+        })
+    }
+
+    pub fn tool(&self, id: &str) -> Option<&str> {
+        self.0.get(id).map(|open| open.tool.as_str())
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+#[cfg(test)]
+mod tool_timing_tests {
+    use super::{StreamEvent, ToolTimings};
+
+    #[test]
+    fn overlapping_same_name_tools_finish_by_invocation_id() {
+        let mut timings = ToolTimings::default();
+        timings.start("call-a", "Bash");
+        timings.start("call-b", "Bash");
+
+        let second = timings.finish("call-b").unwrap();
+        let first = timings.finish("call-a").unwrap();
+
+        assert!(matches!(second, StreamEvent::ToolTiming { id, tool, .. } if id == "call-b" && tool == "Bash"));
+        assert!(matches!(first, StreamEvent::ToolTiming { id, tool, .. } if id == "call-a" && tool == "Bash"));
+        assert!(timings.finish("call-a").is_none());
+    }
+
+    #[test]
+    fn invalid_and_missing_invocation_ids_do_not_emit_timings() {
+        let mut timings = ToolTimings::default();
+        timings.start("", "Bash");
+        timings.start("bad\nid", "Bash");
+        timings.start(&"x".repeat(loka_shared::runners::TOOL_TIMING_ID_MAX_CHARS + 1), "Bash");
+
+        assert!(timings.finish("").is_none());
+        assert!(timings.finish("bad\nid").is_none());
+        assert!(timings.finish("missing").is_none());
+
+        let overflow = loka_shared::runners::ToolTiming {
+            id: "call".into(),
+            started_at_ms: loka_shared::runners::JS_SAFE_INTEGER,
+            duration_ms: 1,
+        };
+        assert!(!overflow.valid());
+        let too_long = loka_shared::runners::ToolTiming {
+            id: "call".into(),
+            started_at_ms: 1,
+            duration_ms: loka_shared::runners::TOOL_TIMING_MAX_DURATION_MS + 1,
+        };
+        assert!(!too_long.valid());
+    }
+}
 
 impl OpenTools {
     pub fn new() -> Self {

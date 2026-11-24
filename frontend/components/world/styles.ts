@@ -24,7 +24,7 @@ export const ICON_BTN_MD = `${CHUNKY} grid h-10 w-10 shrink-0 place-items-center
 export const ICON_BTN = `${CHUNKY} grid h-8 w-8 shrink-0 place-items-center bg-w-card text-w-text hover:bg-w-sand [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10`;
 
 export const TABS =
-  "relative flex shrink-0 gap-1 overflow-x-auto border-b-2 border-dashed border-w-line2 px-3 [scrollbar-width:none] sm:px-5 [&:has(>[data-glide=tabs])>[aria-selected=true]]:after:bg-transparent";
+  "relative flex shrink-0 gap-1 overflow-x-auto border-b-2 border-w-line px-3 [scrollbar-width:none] sm:px-5 [&:has(>[data-glide=tabs])>[aria-selected=true]]:after:bg-transparent";
 export const TAB = `relative flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-t-md px-2.5 py-3 text-w-sm font-medium transition-colors after:absolute after:inset-x-1.5 after:bottom-0 after:h-[2px] after:rounded-full after:transition-colors ${EASE} ${FOCUS} focus-visible:ring-inset focus-visible:ring-offset-0`;
 export const TAB_ON = "text-w-strong after:bg-w-teal [&_svg]:text-w-link";
 export const TAB_OFF = "text-w-muted after:bg-transparent hover:text-w-text hover:after:bg-w-line2";
@@ -49,11 +49,11 @@ export const HUD_GROUP = "flex items-stretch divide-x-2 divide-w-line overflow-h
 export const BADGE =
   "absolute -right-2 -top-2 grid h-5 min-w-5 place-items-center rounded-md border-2 border-w-ink bg-w-alert px-1 text-w-2xs font-bold tabular-nums text-w-onalert animate-w-pop motion-reduce:animate-none";
 export const TAG_X = "inline-grid min-w-[1.375rem] place-items-center rounded-[0.3rem] border-[1.5px] border-w-ink bg-w-invert px-1 py-[0.125rem] font-mono text-w-3xs font-bold leading-none tabular-nums text-w-oninvert";
-export const PIXEL = "font-[family-name:var(--font-pixel)]";
+export const PIXEL = "font-[family-name:var(--font-pixel)] font-medium tracking-[0.01em]";
 
 export const TITLE = "truncate text-w-lg font-semibold leading-tight text-w-strong";
 
-export const INPUT = `min-w-0 flex-1 rounded-lg border-2 border-w-ink bg-w-field px-3 py-2 text-w-base outline-none transition-shadow ${EASE} placeholder:text-w-faint focus:ring-2 focus:ring-w-teal disabled:opacity-60`;
+export const INPUT = `min-w-0 flex-1 rounded-lg border-2 border-w-ink bg-w-field px-3 py-2 text-w-base outline-none transition-shadow ${EASE} placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))] disabled:opacity-60`;
 export const CARD = `rounded-lg border-2 border-w-ink bg-w-card transition-[transform,box-shadow,background-color] ${EASE}`;
 
 export const SURFACE = "rounded-xl border-2 border-w-line bg-w-card/70";
@@ -66,7 +66,7 @@ export const SIDEBAR = "bg-w-sand/50";
 export const NAV_HEADING = "mb-1 flex items-center gap-2 px-2.5 text-w-xs font-medium text-w-muted";
 export const NAV_ITEM = `relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-w-sm transition-colors ${EASE} ${FOCUS} focus-visible:ring-offset-0`;
 export const NAV_ON = "bg-w-paper font-semibold text-w-strong ring-2 ring-inset ring-w-line2";
-export const NAV_OFF = "nav-off text-w-text2 hover:bg-w-paper/60 hover:text-w-text";
+export const NAV_OFF = "nav-off font-medium text-w-text2 hover:bg-w-paper/60 hover:text-w-text";
 export const NAV_GLIDE = "relative [&_.nav-off:hover]:bg-transparent";
 export const NAV_PILL = "rounded-lg bg-w-paper/70";
 

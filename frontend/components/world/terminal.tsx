@@ -2,7 +2,7 @@
 
 import "@xterm/xterm/css/xterm.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { ArrowClockwise, CaretDown, CornersOut, DotsSixVertical, Monitor, Plus, SidebarSimple, Skull, SquareHalfBottom, SquareSplitHorizontal, SquareSplitVertical, TerminalWindow, X } from "@phosphor-icons/react";
+import { ArrowClockwise, CaretDown, Columns, CornersOut, DotsSixVertical, Monitor, Plus, SidebarSimple, Skull, SquareHalfBottom, SquareSplitHorizontal, SquareSplitVertical, TerminalWindow, X } from "@phosphor-icons/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { cn } from "@/lib/utils";
 import type { TerminalQuote } from "@/lib/terminal-context";
@@ -158,6 +158,68 @@ function useDrag() {
   return { drag, start, end };
 }
 
+type PaneBox = { x: number; y: number; w: number; h: number };
+
+function shapeOf(node: LayoutNode): string {
+  return node.kind === "pane" ? node.id : `${node.dir}(${shapeOf(node.a)},${shapeOf(node.b)})`;
+}
+
+function boxIn(el: HTMLElement, root: HTMLElement): PaneBox {
+  let x = 0;
+  let y = 0;
+  let node: HTMLElement | null = el;
+  while (node && node !== root) {
+    x += node.offsetLeft;
+    y += node.offsetTop;
+    node = node.offsetParent as HTMLElement | null;
+  }
+  return { x, y, w: el.offsetWidth, h: el.offsetHeight };
+}
+
+function playFrom(el: HTMLElement, from: { transform?: string; clipPath?: string; opacity?: string }) {
+  el.style.transition = "none";
+  Object.assign(el.style, from);
+  void el.offsetWidth;
+  el.style.transition = "";
+  el.style.transform = "";
+  el.style.clipPath = "";
+  el.style.opacity = "";
+}
+
+function revealFrom(next: PaneBox, prev: PaneBox) {
+  if (next.x > prev.x + 1) return "inset(0 0 0 100%)";
+  if (next.y > prev.y + 1) return "inset(100% 0 0 0)";
+  if (next.x + next.w < prev.x + prev.w - 1) return "inset(0 100% 0 0)";
+  return "inset(0 0 100% 0)";
+}
+
+function animatePanes(root: HTMLElement, before: Map<string, PaneBox>) {
+  const after = new Map<string, PaneBox>();
+  const els = Array.from(root.querySelectorAll<HTMLElement>("[data-pane]"));
+  for (const el of els) after.set(el.dataset.pane ?? "", boxIn(el, root));
+  if (before.size === 0 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return after;
+  for (const el of els) {
+    const id = el.dataset.pane ?? "";
+    const next = after.get(id);
+    if (!next) continue;
+    const prev = before.get(id);
+    if (prev) {
+      const dx = prev.x - next.x;
+      const dy = prev.y - next.y;
+      const grewW = Math.max(0, next.w - prev.w);
+      const grewH = Math.max(0, next.h - prev.h);
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && grewW < 1 && grewH < 1) continue;
+      playFrom(el, { transform: `translate(${dx}px, ${dy}px)`, clipPath: `inset(0 ${grewW}px ${grewH}px 0)` });
+      continue;
+    }
+    const cx = next.x + next.w / 2;
+    const cy = next.y + next.h / 2;
+    const host = Array.from(before.values()).find((b) => cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h);
+    playFrom(el, host ? { clipPath: revealFrom(next, host), opacity: "0.35" } : { opacity: "0" });
+  }
+  return after;
+}
+
 export function TerminalPanel({
   meId,
   onClose,
@@ -171,6 +233,8 @@ export function TerminalPanel({
   onTyped,
   place = { dock: "window", size: 0.38 },
   onPlace,
+  onBeside,
+  inPane = false,
   command = null,
   source = { kind: "devices" },
   onQuote,
@@ -190,6 +254,8 @@ export function TerminalPanel({
   onTyped?: (request: number, report: TypedReport | null) => void;
   place?: TerminalPlace;
   onPlace?: (place: TerminalPlace) => void;
+  onBeside?: () => void;
+  inPane?: boolean;
   command?: TerminalCommand | null;
   source?: TerminalSource;
   onQuote?: ((quote: MessageQuote) => void) | null;
@@ -462,6 +528,16 @@ export function TerminalPanel({
   }, [layout, storageKey, place.dock, place.size]);
 
   const tab = activeTab(layout);
+  const treeBox = useRef<HTMLDivElement>(null);
+  const paneBoxes = useRef<{ tab: string | null; boxes: Map<string, PaneBox> }>({ tab: null, boxes: new Map() });
+  const treeShape = tab ? shapeOf(tab.root) : "";
+  const tabId = tab?.id ?? null;
+  useLayoutEffect(() => {
+    const root = treeBox.current;
+    if (!root) return;
+    const last = paneBoxes.current;
+    paneBoxes.current = { tab: tabId, boxes: animatePanes(root, last.tab === tabId ? last.boxes : new Map()) };
+  }, [treeShape, tabId]);
   const focus = tab?.focus ?? null;
 
   useEffect(() => {
@@ -1047,7 +1123,7 @@ export function TerminalPanel({
         {onPlace && !workshop && (
           <div role="group" aria-label="Where the terminal sits" className="ml-1 flex items-center gap-0.5 border-l border-w-term-line pl-1.5">
             {DOCK_CHOICES.map((choice) => {
-              const on = place.dock === choice.dock;
+              const on = !inPane && place.dock === choice.dock;
               const Icon = choice.icon;
               return (
                 <button
@@ -1066,6 +1142,21 @@ export function TerminalPanel({
                 </button>
               );
             })}
+            {onBeside && (
+              <button
+                type="button"
+                aria-pressed={inPane}
+                aria-label="Open beside, as a side pane tab"
+                title="Open beside, as a side pane tab"
+                onClick={() => {
+                  requestFocus();
+                  if (!inPane) onBeside();
+                }}
+                className={cn(CHROME_BTN, inPane && "bg-w-term-raise text-w-term-focus")}
+              >
+                <Columns size={15} weight={inPane ? "fill" : "bold"} />
+              </button>
+            )}
           </div>
         )}
         {workshop ? (
@@ -1083,7 +1174,7 @@ export function TerminalPanel({
     </div>
   );
 
-  const flat = workshop || docked || !!embed;
+  const flat = inPane || workshop || docked || !!embed;
 
   return (
     <div
@@ -1135,7 +1226,7 @@ export function TerminalPanel({
       )}
       <div className="flex min-h-0 flex-1 flex-col bg-w-term-bg">
         {!embed && strip}
-        <div className="relative min-h-0 flex-1">
+        <div ref={treeBox} className="relative min-h-0 flex-1">
           {blocked ? (
             <div className="absolute inset-0 flex items-center justify-center p-6">
               <SetupHint feature={blocked} tone="dark" className="max-w-lg" />
@@ -1309,7 +1400,7 @@ function TabButton({
         onDropBefore();
       }}
       className={cn(
-        "group/tab relative flex h-7 min-w-0 max-w-[14rem] shrink-0 items-center rounded-md text-w-sm transition-colors motion-reduce:transition-none",
+        "group/tab relative flex h-7 min-w-0 max-w-[14rem] shrink-0 items-center rounded-md text-w-sm transition-colors motion-safe:animate-w-fade motion-reduce:transition-none",
         active ? "bg-w-term-raise text-w-term-text" : "text-w-term-dim hover:bg-w-term-raise/60 hover:text-w-term-text",
         dragging && "opacity-40",
         over && "shadow-[inset_2px_0_0_rgb(var(--w-term-focus))]",
@@ -1573,7 +1664,8 @@ function PaneView({ id, panes, shells, states, focus, many, drag, workshop, read
 
   return (
     <div
-      className="group/pane relative h-full w-full min-w-0"
+      data-pane={id}
+      className="group/pane relative h-full w-full min-w-0 transition-[transform,clip-path,opacity] duration-300 ease-w-drawer motion-reduce:transition-none"
       onPointerDown={() => {
         if (!focused) onFocus(id);
       }}
@@ -1581,8 +1673,8 @@ function PaneView({ id, panes, shells, states, focus, many, drag, workshop, read
       <div className={cn("absolute inset-0 py-2 pl-3 pr-1", cover && "invisible")}>
         <div ref={slot} className="h-full w-full origin-top-left" style={fontScale === 1 ? undefined : { width: `${fontScale * 100}%`, height: `${fontScale * 100}%`, transform: `scale(${1 / fontScale})` }} />
       </div>
-      {many && !focused && <div aria-hidden className="pointer-events-none absolute inset-0 z-10 bg-w-term-bg/40" />}
-      {many && focused && <div aria-hidden className="pointer-events-none absolute inset-0 z-10 shadow-[inset_0_0_0_1px_rgb(var(--w-term-focus)/0.45)]" />}
+      {many && <div aria-hidden className={cn("pointer-events-none absolute inset-0 z-10 bg-w-term-bg/40 transition-opacity duration-200 ease-w-out motion-reduce:transition-none", focused ? "opacity-0" : "opacity-100")} />}
+      {many && <div aria-hidden className={cn("pointer-events-none absolute inset-0 z-10 shadow-[inset_0_0_0_1px_rgb(var(--w-term-focus)/0.45)] transition-opacity duration-200 ease-w-out motion-reduce:transition-none", focused ? "opacity-100" : "opacity-0")} />}
       {(phase === "starting" || phase === "connecting") && (
         <div className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center">
           <span className="rounded-md bg-w-term-raise/90 px-2.5 py-1 text-w-xs text-w-term-dim">

@@ -6,6 +6,19 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-11-24",
+    title: "Side by side, workspace rooms, richer cards",
+    items: [
+      "**Things open side by side**: reports, quests and web pages you click in a chat open as tabs next to it, in up to three stacked panes you can drag tabs between. The terminal can sit there too, and the Workshop opens inside Loka with your sidebar still there.",
+      "**Less jumping around**: Quick chat opens as a tab inside the agent you are talking to, Open in terminal docks the terminal under your chat, clicking an agent in a side chat switches that side chat instead of leaving the page, and agents laying out browsers ask before taking over the screen.",
+      "**Every workspace gets its own room**: one chat for the board, with your agents in the same menu. The left side shows what needs you and what was decided, and All workspaces lets you jump between boards.",
+      "**Richer cards from agents**: they can show full code patches, sortable tables, planned timelines and measured flame graphs in chats, reports and workspaces. Agents asked to build a workspace keep going until it is done, and finished runs show how long each step took.",
+      "**Add pictures and files from the + button**: drop or paste them too, watch each one upload, and retry if one fails. Right-click a message for quick actions. Links show a preview, messages you send appear at once, and a New line shows where you left off.",
+      "Agents tag each other and you correctly in channels.",
+      "Search and Open on the welcome card take you straight there without a walk around the town, an Exit button in the corner ends exploring, pages no longer jump sideways as they load, and smaller UI fixes and polish.",
+    ],
+  },
+  {
     date: "2026-11-23",
     title: "A browser in the app, Workspaces, quests that ask",
     items: [

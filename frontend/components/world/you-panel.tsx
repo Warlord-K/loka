@@ -3,14 +3,16 @@
 import { SOLO } from "@/lib/edition";
 import { AgentAvatar, AgentFace, usePortrait } from "./channel-ui";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { ArrowsClockwise, Broom, Code, Crown, Desktop, GithubLogo, Star, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SpeakerHigh, TerminalWindow, UserCircle } from "@phosphor-icons/react";
+import { ArrowsClockwise, Broom, HandPalm, Buildings, ClockCounterClockwise, Code, Crown, Database, Desktop, DeviceMobile, GithubLogo, LockKey, Star, UserPlus, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SignOut, SlackLogo, SpeakerHigh, TerminalWindow, UserCircle, UsersThree } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { ShortcutList } from "./shortcuts";
+import { ShortcutGroups } from "./shortcuts";
 import { worldApi, type WorldAgent, type WorldRule } from "@/lib/world";
+import { useQuery } from "@tanstack/react-query";
+import { qk } from "@/lib/query-keys";
 import { ConfirmDelete, WSelect } from "./controls";
 import { PLAYER_LOOK } from "./engine";
 import type { BeforeBigWork, Me } from "./hud";
-import { BTN, BTN_MD, BTN_PRIMARY, BTN_SECONDARY, BTN_SM, INPUT, PILL_NEUTRAL, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
+import { BTN, BTN_DANGER, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, BTN_SM, INPUT, PILL_NEUTRAL, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
 import { Shimmer } from "./work-ui";
 import { MicCheck, PushToTalkKeys, VoiceField } from "./voice-ui";
 import { Keycap } from "./keycap";
@@ -26,7 +28,7 @@ import { useThemeMode, type ThemeMode } from "./theme";
 import { previewSound, SOUND_KINDS, useSoundPrefs } from "./sounds";
 import { newArtStatus, onNewArtStatus } from "./sprites";
 import { UpdatesPage, useUpdates } from "./updates-ui";
-import { GHOST_ICON_BTN, SEARCH_ROW_FOCUS, SEARCH_ROW_RING, SettingsCard, SettingsGroup, SettingsRow, SettingsShell, Switch, type SettingsNavItem, EmptyState } from "./settings-shell";
+import { COUNT_PILL, Disclose, InfoNote, GHOST_ICON_BTN, SEARCH_ROW_FOCUS, SEARCH_ROW_RING, SettingsCard, SettingsGroup, SettingsRow, SettingsShell, Switch, Loaded, type SettingsNavItem, EmptyState } from "./settings-shell";
 import { runtimeName } from "@/lib/model-names";
 import { escapeTaken } from "@/lib/escape";
 import { CLOSE_CHOICES } from "@/lib/terminal-close";
@@ -95,7 +97,7 @@ function StatusSection({ me, onStatus }: { me: Me | null; onStatus: (emoji: stri
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-2 border-t-2 border-dashed border-w-line pt-3">
+          <div className="flex items-center gap-2 border-t-2 border-w-line pt-3">
             {note && <p role="status" className="min-w-0 flex-1 text-w-xs text-w-text2">{note}</p>}
             <span className="ml-auto flex gap-2">
               {current && (
@@ -263,6 +265,7 @@ function RuleRow({ rule, editable, onChanged, focused }: { rule: WorldRule; edit
   const reposDirty = rule.scope === "allow" && repoList.join(", ") !== savedRepos;
   const dirty = body.trim() !== rule.body || reposDirty;
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   const save = async (patch: { body?: string; scope?: string; enabled?: boolean; github_repos?: string[] }) => {
     try {
       await worldApi.updateRule(rule.id, patch);
@@ -272,43 +275,67 @@ function RuleRow({ rule, editable, onChanged, focused }: { rule: WorldRule; edit
     }
     onChanged();
   };
+  const scopeLabel = SCOPES.find((x) => x.value === rule.scope)?.label;
+  const close = () => {
+    setBody(rule.body);
+    setRepos(savedRepos);
+    setEditing(false);
+  };
   return (
-    <li {...(focused ? SEARCH_ROW_FOCUS : {})} className={cn("space-y-3 px-4 py-3.5", SEARCH_ROW_RING)}>
-      <div className={cn(!rule.enabled && "opacity-55")}>
-        {editable ? <VoiceField multiline value={body} onChange={setBody} ariaLabel="Rule" /> : <p className="text-w-sm leading-relaxed">{rule.body}</p>}
-      </div>
-      {rule.scope === "allow" && (
-        <div className={cn("space-y-1", !rule.enabled && "opacity-55")}>
-          {editable ? (
-            <input className={cn(INPUT, "w-full")} placeholder="owner/repo, owner/other" value={repos} onChange={(e) => setRepos(e.target.value)} aria-label="Repositories for pull request actions" />
+    <li {...(focused ? SEARCH_ROW_FOCUS : {})} className={cn("group/rule px-4 py-3", SEARCH_ROW_RING)}>
+      <div className="flex items-start gap-3">
+        <div className={cn("min-w-0 flex-1 transition-opacity duration-200", !rule.enabled && "opacity-55")}>
+          {editing ? (
+            <VoiceField multiline value={body} onChange={setBody} ariaLabel="Rule" />
+          ) : editable ? (
+            <button type="button" onClick={() => setEditing(true)} title="Edit this rule" className="-mx-1.5 -my-0.5 block w-[calc(100%+0.75rem)] rounded-md px-1.5 py-0.5 text-left text-w-sm leading-relaxed text-w-text outline-none transition-[background-color,color] duration-150 ease-w-out hover:bg-w-sand/60 hover:text-w-strong active:bg-w-sand focus-visible:ring-2 focus-visible:ring-w-teal">
+              {rule.body}
+            </button>
           ) : (
-            savedRepos && <p className="text-w-sm">{savedRepos}</p>
+            <p className="text-w-sm leading-relaxed text-w-text">{rule.body}</p>
           )}
-          <p className="text-w-xs text-w-muted">Pull request actions: in these repositories agents may merge their quest&apos;s reviewed pull request, delete its branch, close it or rerun its checks without starting a quest. Loka still checks the review and checks first.</p>
+          {!editing && (
+            <p className="mt-1 flex flex-wrap items-center gap-1.5 text-w-xs text-w-muted">
+              <span className={PILL_NEUTRAL}>{scopeLabel}</span>
+              {!rule.enabled && <span className={PILL_NEUTRAL}>Off</span>}
+              {rule.scope === "allow" && savedRepos && <span className="truncate">Pull request actions in {savedRepos}</span>}
+            </p>
+          )}
         </div>
-      )}
+        {editable && !editing && (
+          <span className="flex shrink-0 items-center gap-1.5">
+            <Switch label={rule.enabled ? "Turn this rule off" : "Turn this rule on"} checked={rule.enabled} onChange={(enabled) => void save({ enabled })} />
+            <ConfirmDelete label="Delete rule" onConfirm={() => void worldApi.deleteRule(rule.id).then(onChanged)} />
+          </span>
+        )}
+      </div>
+      <Disclose open={editing} className="space-y-3 pt-3">
+        {rule.scope === "allow" && (
+          <div className="space-y-1">
+            <input className={cn(INPUT, "w-full")} placeholder="owner/repo, owner/other" value={repos} onChange={(e) => setRepos(e.target.value)} aria-label="Repositories for pull request actions" />
+            <p className="text-w-xs text-w-muted">In these repositories agents may merge, close or rerun checks on their quest&apos;s reviewed pull request. Loka still checks the review first.</p>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <WSelect size="sm" className="w-44" ariaLabel="When it applies" value={rule.scope} onChange={(v) => void save({ scope: v })} options={SCOPES} />
+          <span className="ml-auto flex items-center gap-2">
+            <button type="button" onClick={close} className={BTN_SECONDARY_SM}>Cancel</button>
+            <button
+              type="button"
+              disabled={!dirty || !body.trim()}
+              onClick={() => void save({ body: body.trim(), ...(reposDirty ? { github_repos: repoList } : {}) }).then(() => setEditing(false))}
+              className={BTN_PRIMARY_SM}
+            >
+              Save
+            </button>
+          </span>
+        </div>
+      </Disclose>
       {saveError && (
-        <p role="alert" className="text-w-sm text-w-danger">
+        <p role="alert" className="mt-2 text-w-xs text-w-danger">
           {saveError}
         </p>
       )}
-      <div className="flex flex-wrap items-center gap-2.5">
-        {editable ? (
-          <WSelect size="sm" className="w-40" ariaLabel="When it applies" value={rule.scope} onChange={(v) => void save({ scope: v })} options={SCOPES} />
-        ) : (
-          <span className={PILL_NEUTRAL}>{SCOPES.find((x) => x.value === rule.scope)?.label}</span>
-        )}
-        {!editable && !rule.enabled && <span className={PILL_NEUTRAL}>Off</span>}
-        <span className="ml-auto flex items-center gap-2.5">
-          {dirty && (
-            <button type="button" onClick={() => void save({ body: body.trim(), ...(reposDirty ? { github_repos: repoList } : {}) })} className={cn(BTN, BTN_SM, "bg-w-teal font-semibold text-w-strong hover:bg-w-teal2")}>
-              Save
-            </button>
-          )}
-          {editable && <Switch label={rule.enabled ? "Turn this rule off" : "Turn this rule on"} checked={rule.enabled} onChange={(enabled) => void save({ enabled })} />}
-          {editable && <ConfirmDelete label="Delete rule" onConfirm={() => void worldApi.deleteRule(rule.id).then(onChanged)} />}
-        </span>
-      </div>
     </li>
   );
 }
@@ -431,8 +458,13 @@ export function YouPanel({
     });
   };
 
+  const [rulesLoaded, setRulesLoaded] = useState(false);
   const refresh = useCallback(() => {
-    worldApi.rules().then(setRules).catch(() => {});
+    worldApi
+      .rules()
+      .then(setRules)
+      .catch(() => {})
+      .finally(() => setRulesLoaded(true));
   }, []);
   useEffect(() => refresh(), [refresh]);
 
@@ -568,35 +600,33 @@ export function YouPanel({
       )}
 
       {active === "rules" && (
-        <>
-          <SettingsGroup
-            title="Rules"
-            description="Instructions every one of your agents follows. When talking rules shape how they reply to you; when working rules apply to quests, code and reviews, and the reviewer checks them too. Approved actions are things you allow for good, like cleaning up their own temp folders or running the scripts in a repo, so the safety check stops blocking them. Changes reach agents on their next turn."
-          >
+        <Loaded ready={rulesLoaded} label="Loading your rules" className="space-y-8">
+          <SettingsGroup title="Rules" description="Instructions every one of your agents follows. Changes reach them on their next turn.">
             {canWrite && (
-              <SettingsCard>
-                <form onSubmit={add} className="space-y-3">
+              <form onSubmit={add} className="overflow-hidden rounded-xl border-2 border-w-line2 bg-w-field transition-colors focus-within:border-w-ink">
+                <div className="px-2 pt-2 [&_textarea]:min-h-[4.5rem] [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:shadow-none [&_textarea]:ring-0 [&_textarea]:focus-visible:ring-0">
                   <VoiceField multiline placeholder="For example: always write tests for new code" ariaLabel="New rule" value={draft} onChange={setDraft} />
-                  <div className="flex flex-wrap items-center gap-3">
-                    <WSelect className="w-44" ariaLabel="When it applies" value={scope} onChange={setScope} options={SCOPES} />
-                    {admin && (
-                      <label className="flex items-center gap-2 text-w-sm">
-                        <Switch label="For everyone" checked={global} onChange={setGlobal} />
-                        For everyone
-                      </label>
-                    )}
-                    <button type="submit" disabled={!draft.trim()} className={cn(BTN_PRIMARY, "ml-auto")}>
-                      <Plus size={14} weight="bold" />
-                      Add rule
-                    </button>
-                  </div>
-                </form>
-              </SettingsCard>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 border-t-2 border-w-line bg-w-card/60 px-3 py-2.5">
+                  <WSelect className="w-52" size="sm" ariaLabel="When it applies" value={scope} onChange={setScope} options={SCOPES} />
+                  {admin && (
+                    <label className="flex items-center gap-2 text-w-sm font-medium text-w-text2">
+                      <Switch label="For everyone" checked={global} onChange={setGlobal} />
+                      For everyone
+                    </label>
+                  )}
+                  <button type="submit" disabled={!draft.trim()} className={cn(BTN_PRIMARY_SM, "ml-auto")}>
+                    <Plus size={14} weight="bold" />
+                    Add rule
+                  </button>
+                </div>
+              </form>
             )}
+            <InfoNote>Talking rules shape replies, working rules cover quests, code and reviews. Approved actions are things you allow for good, so the safety check stops asking.</InfoNote>
           </SettingsGroup>
-          <SettingsGroup title={`Your rules (${mine.length})`}>
+          <SettingsGroup title="Your rules" action={mine.length > 0 ? <span className={COUNT_PILL}>{mine.length}</span> : undefined}>
             {mine.length === 0 ? (
-              <EmptyState icon={Scroll} title="No rules yet" description="Write one above. It reaches every agent on their next turn." />
+              <EmptyState icon={Scroll} title="No rules yet" description="Write one above and every agent follows it from their next turn." />
             ) : (
               <SettingsCard rows>
                 <ul className="divide-y-2 divide-w-line">
@@ -608,7 +638,7 @@ export function YouPanel({
             )}
           </SettingsGroup>
           {everyone.length > 0 && (
-            <SettingsGroup title={`Everyone's rules (${everyone.length})`} description={admin ? "Set by admins for every person. You can edit these." : "Set by admins for every person."}>
+            <SettingsGroup title="Everyone's rules" description={admin ? "Set by admins for every person. You can edit these." : "Set by admins for every person."} action={<span className={COUNT_PILL}>{everyone.length}</span>}>
               <SettingsCard rows>
                 <ul className="divide-y-2 divide-w-line">
                   {everyone.map((r) => (
@@ -618,7 +648,7 @@ export function YouPanel({
               </SettingsCard>
             </SettingsGroup>
           )}
-        </>
+        </Loaded>
       )}
 
       {active === "setup" && (
@@ -636,19 +666,11 @@ export function YouPanel({
       )}
 
       {active === "keys" && me && (
-        <SettingsGroup title="Keys" description="Store a value outside chat, then choose the agents that may use it while working. Values are never shown again.">
-          <EnvironmentPanel ownerId={me.id} embedded />
-        </SettingsGroup>
-      )}
-
-      {active === "keys" && me && (
-        <SettingsGroup title="Command rules" description="Limit which shell commands your agents may run while working.">
-          <CommandRulesPanel ownerId={me.id} />
-        </SettingsGroup>
+        <KeysPage ownerId={me.id} />
       )}
 
       {active === "shared-keys" && (
-        <SettingsGroup title="Shared keys" description="Keys admins set for team agents, like a public bot that needs a Linear or GitHub token. Nobody can read a value back, not even admins. An agent's own key with the same name wins.">
+        <SettingsGroup title="Shared keys" description="Keys admins set for team agents, like a bot's Linear token. Nobody can read a value back, and an agent's own key with the same name wins.">
           <SharedKeysPanel embedded />
         </SettingsGroup>
       )}
@@ -668,10 +690,8 @@ export function YouPanel({
       )}
 
       {active === "tokens" && (
-        <SettingsGroup title={SOLO ? "Connect other tools" : "API tokens"} description="Connect Claude Code, Cursor or any MCP client to your agents.">
-          <SettingsCard>
-            <ApiTokensSection canWrite={canWrite} />
-          </SettingsCard>
+        <SettingsGroup title={SOLO ? "Connect other tools" : "API tokens"} description="Let Claude Code, Cursor or any MCP client talk to your agents and start quests.">
+          <ApiTokensSection canWrite={canWrite} />
         </SettingsGroup>
       )}
 
@@ -705,11 +725,26 @@ export function YouPanel({
 
       {active === "shortcuts" && (
         <SettingsGroup title="Keyboard shortcuts" description="Letter keys work when you are not typing in a field.">
-          <SettingsCard>
-            <ShortcutList />
-          </SettingsCard>
+          <ShortcutGroups />
         </SettingsGroup>
       )}
     </SettingsShell>
   );
 }
+
+function KeysPage({ ownerId }: { ownerId: string }) {
+  const environment = useQuery({ queryKey: qk.environment(ownerId), queryFn: () => worldApi.environment() });
+  const rules = useQuery({ queryKey: qk.commandRules(ownerId), queryFn: () => worldApi.commandRules() });
+  const ready = (environment.data !== undefined || environment.isError) && (rules.data !== undefined || rules.isError);
+  return (
+    <Loaded ready={ready} label="Loading your keys" className="space-y-8">
+      <SettingsGroup title="Keys" description="Secrets your agents may use while working, kept out of chat.">
+        <EnvironmentPanel ownerId={ownerId} embedded />
+      </SettingsGroup>
+      <SettingsGroup title="Command rules" description="Limit which shell commands your agents run. A block rule stops a command anywhere, even in pipes or sudo. Any allow rule means only listed commands run.">
+        <CommandRulesPanel ownerId={ownerId} />
+      </SettingsGroup>
+    </Loaded>
+  );
+}
+

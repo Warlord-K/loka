@@ -6,7 +6,7 @@ import { Desktop } from "@phosphor-icons/react";
 import { qk } from "@/lib/query-keys";
 import { worldApi, type GithubSettings, type WorldEvent } from "@/lib/world";
 import { cn } from "@/lib/utils";
-import { EmptyState, InfoNote, SettingsCard, SettingsRow, Switch } from "./settings-shell";
+import { EmptyState, InfoNote, Loaded, SettingsCard, SettingsGroup, SettingsRow, Switch } from "./settings-shell";
 import { SetupHint, refreshReadiness, useFeature } from "./setup-hint";
 import { RelativeTime } from "./relative-time";
 import { PILL_OK, PILL_WARN } from "./styles";
@@ -46,12 +46,13 @@ export function githubLink(e: Pick<WorldEvent, "payload">): string | null {
 
 export function GithubSection() {
   const queryClient = useQueryClient();
-  const settings = useQuery({ queryKey: qk.github(), queryFn: () => worldApi.github() }).data;
+  const settingsQuery = useQuery({ queryKey: qk.github(), queryFn: () => worldApi.github() });
+  const settings = settingsQuery.data;
   const feature = useFeature("github_feed");
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
-  if (!settings) return null;
+  if (!settings) return settingsQuery.isError ? <InfoNote>GitHub settings could not load. Try again in a moment.</InfoNote> : <Loaded ready={false} label="Loading GitHub">{null}</Loaded>;
 
   const toggle = async (enabled: boolean) => {
     setSaving(true);
@@ -67,45 +68,49 @@ export function GithubSection() {
   };
 
   return (
-    <div className="space-y-3">
-      <SettingsCard rows>
-        <SettingsRow
-          title="Read my GitHub notifications"
-          description="Your Mac checks your GitHub notifications about once a minute with its gh login and hands new ones to your agents as events. Nothing is marked read, and the token never leaves your Mac."
-          control={<Switch checked={settings.enabled} onChange={toggle} disabled={saving} label="Read my GitHub notifications" />}
-        />
-        <SettingsRow
-          title="What agents get"
-          description="Review requests, mentions, comments, CI results, assignments and state changes on threads you take part in. The notifications already waiting when you turn this on stay quiet. Agents hear about them only when they subscribe, and comments or CI on a quest's own pull request go straight to that quest."
-        />
-        {settings.last_item_at && (
-          <SettingsRow title="Last delivery" control={<RelativeTime at={settings.last_item_at} className="text-w-xs text-w-muted" />} />
-        )}
-      </SettingsCard>
-      {feature && settings.enabled && <SetupHint feature={feature} />}
-      <div>
-        <div className="mb-1 text-w-xs font-medium text-w-muted">Macs</div>
+    <div className="space-y-8 motion-safe:animate-w-fade">
+      <div className="space-y-3">
+        <SettingsCard rows>
+          <SettingsRow
+            title="Read my GitHub notifications"
+            description="Your Mac checks about once a minute with its gh login. Nothing is marked read, and the token never leaves your Mac."
+            control={<Switch checked={settings.enabled} onChange={toggle} disabled={saving} label="Read my GitHub notifications" />}
+          />
+          <SettingsRow
+            title="What agents get"
+            description="Review requests, mentions, comments, CI results and assignments on threads you take part in. Activity on a quest's own pull request goes straight to that quest."
+          />
+          {settings.last_item_at && (
+            <SettingsRow title="Last delivery" control={<RelativeTime at={settings.last_item_at} className="text-w-xs text-w-muted" />} />
+          )}
+        </SettingsCard>
+        {feature && settings.enabled && <SetupHint feature={feature} />}
+        {note && <p role="alert" className="px-1 text-w-xs text-w-danger">{note}</p>}
+      </div>
+      <SettingsGroup title="Macs" description="When several are online, the first one you connected does the reading.">
         {settings.devices.length === 0 ? (
           <EmptyState icon={Desktop} title="No Mac connected" description="Install the Loka desktop app on a Mac where gh is signed in." />
         ) : (
-          <ul className="space-y-1.5">
+          <SettingsCard rows>
             {settings.devices.map((d) => (
-              <li key={d.id} className="flex items-center gap-2 text-w-sm">
-                <span className="min-w-0 flex-1 truncate">
-                  {d.name}
-                  {d.login && <span className="text-w-muted"> as @{d.login}</span>}
+              <div key={d.id} className="flex items-center gap-3 px-4 py-3">
+                <Desktop size={18} weight="duotone" className="shrink-0 text-w-muted" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-w-sm font-medium text-w-text">
+                    {d.name}
+                    {d.login && <span className="font-normal text-w-muted"> as @{d.login}</span>}
+                  </span>
                   {d.problem && <span className="block text-w-xs text-w-danger">{d.problem}</span>}
                 </span>
                 <span className={cn(d.online && d.available && !d.problem ? PILL_OK : PILL_WARN, "shrink-0")}>
                   {!d.online ? "Offline" : !d.available ? "gh not signed in" : d.problem ? "Needs a fix" : "Ready"}
                 </span>
-              </li>
+              </div>
             ))}
-          </ul>
+          </SettingsCard>
         )}
-      </div>
-      <InfoNote>When several Macs are online, the first one you connected does the reading. Tell your main agent things like &quot;watch PR owner/repo#12 for me&quot; to follow a single pull request.</InfoNote>
-      {note && <p className="text-w-xs text-w-danger">{note}</p>}
+        <InfoNote>To follow one pull request, tell your main agent something like &quot;watch PR owner/repo#12 for me&quot;.</InfoNote>
+      </SettingsGroup>
     </div>
   );
 }

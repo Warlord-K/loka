@@ -68,6 +68,7 @@ struct TurnState {
     context: u64,
     cost: Option<f64>,
     tools: u32,
+    tool_timings: crate::cli::ToolTimings,
     first_output_ms: Option<u64>,
     last_output_ms: Option<u64>,
 }
@@ -352,6 +353,11 @@ impl AcpProc {
 
 fn observe(update: &Value, turn: &mut TurnState, events: Option<(&crate::cli::EventSender, Instant)>) {
     let text = |p: &str| update.pointer(p).and_then(Value::as_str).unwrap_or_default().to_string();
+    let timing_tool = || {
+        ["/title", "/name"]
+            .into_iter()
+            .find_map(|path| update.pointer(path).and_then(Value::as_str).filter(|value| !value.trim().is_empty()))
+    };
     match update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default() {
         "agent_message_chunk" => {
             let chunk = text("/content/text");
@@ -379,6 +385,12 @@ fn observe(update: &Value, turn: &mut TurnState, events: Option<(&crate::cli::Ev
             turn.tools += 1;
             if let Some((tx, _)) = events {
                 let tool = text("/title");
+                if let (Some(id), Some(timing_tool)) = (
+                    update.get("toolCallId").and_then(Value::as_str),
+                    timing_tool(),
+                ) {
+                    turn.tool_timings.start(id, timing_tool);
+                }
                 let input = update.get("rawInput").cloned().unwrap_or(Value::Null);
                 let summary = crate::cli::summarize_tool_input(&tool, &input);
                 let _ = tx.send(StreamEvent::ToolUse { tool, input_summary: summary });
@@ -386,12 +398,31 @@ fn observe(update: &Value, turn: &mut TurnState, events: Option<(&crate::cli::Ev
         }
         "tool_call_update" => {
             if let Some((tx, _)) = events {
-                let Some(output) = update.get("rawOutput").or_else(|| update.get("content")) else {
-                    return;
-                };
-                let output = crate::cli::summarize_tool_output(output).trim().to_string();
-                if !output.is_empty() {
-                    let _ = tx.send(StreamEvent::ToolResult { tool: text("/title"), output });
+                let id = update.get("toolCallId").and_then(Value::as_str);
+                let status = update.get("status").and_then(Value::as_str).unwrap_or("pending");
+                if matches!(status, "pending" | "in_progress" | "paused") {
+                    if let (Some(id), Some(timing_tool)) = (id, timing_tool()) {
+                        turn.tool_timings.start(id, timing_tool);
+                    }
+                }
+                if let Some(output) = update.get("rawOutput").or_else(|| update.get("content")) {
+                    let output = crate::cli::summarize_tool_output(output).trim().to_string();
+                    if !output.is_empty() {
+                        let tool = text("/title");
+                        let tool = if tool.trim().is_empty() {
+                            id.and_then(|id| turn.tool_timings.tool(id))
+                                .unwrap_or_default()
+                                .to_string()
+                        } else {
+                            tool
+                        };
+                        let _ = tx.send(StreamEvent::ToolResult { tool, output });
+                    }
+                }
+                if matches!(status, "completed" | "failed" | "cancelled") {
+                    if let Some(timing) = id.and_then(|id| turn.tool_timings.finish(id)) {
+                        let _ = tx.send(timing);
+                    }
                 }
             }
         }
@@ -503,6 +534,39 @@ mod tests {
         assert_eq!(turn.output(), "pong");
         assert_eq!(turn.last_message.as_deref(), Some("m2"));
         assert_eq!((turn.context, turn.cost), (900, Some(0.5)));
+    }
+
+    #[test]
+    fn tool_timing_waits_for_a_terminal_acp_status() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut turn = TurnState::default();
+        let events = Some((&tx, Instant::now()));
+        observe(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "title": "Bash", "status": "in_progress"}),
+            &mut turn,
+            events,
+        );
+        observe(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "title": "Bash", "status": "in_progress", "rawOutput": "half"}),
+            &mut turn,
+            events,
+        );
+        assert!(!matches!(rx.try_recv(), Ok(StreamEvent::ToolTiming { .. })));
+        observe(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed", "rawOutput": "done"}),
+            &mut turn,
+            events,
+        );
+        drop(tx);
+        let remaining = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        assert!(remaining.iter().any(|event| matches!(event, StreamEvent::ToolResult { tool, .. } if tool == "Bash")));
+        assert_eq!(
+            remaining
+                .iter()
+                .filter(|event| matches!(event, StreamEvent::ToolTiming { tool, .. } if tool == "Bash"))
+                .count(),
+            1
+        );
     }
 }
 

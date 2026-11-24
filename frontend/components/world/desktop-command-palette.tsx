@@ -391,7 +391,7 @@ export function DesktopCommandPalette({
       hint: "",
       icon: UsersThree,
       available: canRead,
-      run: () => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: q.id, agentId: q.assigned_agent_id } })),
+      run: () => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: q.id, agentId: q.assigned_agent_id, primary: true } })),
       keywords: `quest room board crew questions decisions needs you members ${q.decisions?.passed_up ? "waiting answer" : ""}`,
     })),
     { id: "quest-status", label: "Change quest status", hint: "S", icon: CircleHalf, available: canWrite && questControls > 0, run: questCommand("status"), core: true },
@@ -625,7 +625,7 @@ export function DesktopCommandPalette({
               {(results.reports?.length ?? 0) > 0 && (
                 <HitGroup heading="Reports and workspaces">
                   {results.reports?.map((report) => [
-                    <Command.Item key={report.id} value={`hit:report:${report.id}`} onSelect={() => selectRecord(() => (report.practice ? openPractice(report.id) : openReport(report.id)))} className={cn(ITEM, "items-start")}>
+                    <Command.Item key={report.id} value={`hit:report:${report.id}`} onSelect={() => selectRecord(() => (report.practice ? openPractice(report.id) : openReport(report.id, null, true)))} className={cn(ITEM, "items-start")}>
                       {report.practice ? <Student size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-link" /> : report.kind === "canvas" ? <FlowArrow size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-link" /> : <FileText size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-link" />}
                       <span className="min-w-0 flex-1">
                         <span className="flex items-baseline gap-1.5 text-w-xs text-w-muted">
@@ -641,7 +641,7 @@ export function DesktopCommandPalette({
                       <Command.Item
                         key={`${report.id}#${item.id}`}
                         value={`hit:canvas-item:${report.id}#${item.id}`}
-                        onSelect={() => selectRecord(() => openReport(report.id, item.id))}
+                        onSelect={() => selectRecord(() => openReport(report.id, item.id, true))}
                         className={cn(ITEM, "items-start pl-9")}
                       >
                         <span className="mt-0.5 w-12 shrink-0 text-w-2xs font-semibold text-w-muted">{CANVAS_KIND_LABEL[item.kind as CanvasKind] ?? "Item"}</span>
@@ -686,7 +686,7 @@ export function DesktopCommandPalette({
                       <Command.Item
                         key={quest.id}
                         value={`hit:quest:${quest.id}`}
-                        onSelect={() => selectRecord(() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: quest.id, agentId: quest.assigned_agent_id } })))}
+                        onSelect={() => selectRecord(() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: quest.id, agentId: quest.assigned_agent_id, primary: true } })))}
                         className={cn(ITEM, "items-start")}
                       >
                         <StatusIcon status={quest.status} />
@@ -935,7 +935,7 @@ export function DesktopCommandPalette({
               {shown.filter((action) => action.id.startsWith("terminal-tab-") && !recent.includes(`action:${action.id}`)).map(actionItem)}
             </Command.Group>
           )}
-          <Command.Separator className="my-2 border-t-2 border-dashed border-w-line" />
+          <Command.Separator className="my-2 border-t-2 border-w-line" />
           <Command.Group heading="Conversations" className={GROUP}>
             {agents.filter((agent) => !recent.includes(`agent:${agent.id}`)).map(agentItem)}
           </Command.Group>
@@ -943,7 +943,7 @@ export function DesktopCommandPalette({
             </>
           )}
         </Command.List>
-        <p className="border-t-2 border-dashed border-w-line2 px-3 py-2 text-w-2xs text-w-muted">
+        <p className="border-t-2 border-w-line px-3 py-2 text-w-2xs text-w-muted">
           Use ↑↓ to move, Enter to open, Esc to close.{tellTarget ? ` ⌘Enter tells ${tellTarget.name}.` : ""}
         </p>
     </Command.Dialog>

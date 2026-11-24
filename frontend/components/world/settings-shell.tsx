@@ -9,6 +9,7 @@ import { APP_HIDE, EASE, FOCUS, PIXEL, WINDOW } from "./styles";
 import { EASE_SMOOTH } from "./motion";
 import { Keycap } from "./keycap";
 import { scrollWithin } from "@/lib/scroll";
+import { Shimmer } from "./shimmer";
 
 export const SEARCH_ROW_FOCUS = {
   "aria-current": true as const,
@@ -73,7 +74,7 @@ export function WindowHeader({
       )}
       <div className="min-w-0 flex-1">
         <h2 title={typeof subtitle === "string" ? subtitle : undefined} className={cn(PIXEL, "truncate text-w-xl leading-tight text-w-strong group-data-[app]/app:text-w-lg")}>{title}</h2>
-        {subtitle && <p className="mt-0.5 line-clamp-2 text-w-xs text-w-muted sm:line-clamp-1 group-data-[app]/app:hidden">{subtitle}</p>}
+        {subtitle && <p className="mt-0.5 line-clamp-2 text-w-sm text-w-text2 sm:line-clamp-1 group-data-[app]/app:hidden">{subtitle}</p>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
       {onClose && <CloseButton onClose={onClose} title={closeTitle} className={APP_HIDE} />}
@@ -135,9 +136,9 @@ export function SettingsShell({
 
   return (
     <div role="dialog" aria-modal="true" aria-label={title} className={cn(WINDOW, "@container pointer-events-auto mx-auto flex h-full w-full overflow-hidden")}>
-      <nav aria-label={`${title} sections`} className="hidden w-52 shrink-0 flex-col border-r-2 border-dashed border-w-line2 bg-w-sand/50 @2xl:flex @5xl:w-64">
+      <nav aria-label={`${title} sections`} className="hidden w-52 shrink-0 flex-col border-r-2 border-w-line bg-w-sand/50 @2xl:flex @5xl:w-64">
         <div className="p-3">
-          <label className="flex h-10 items-center gap-2 rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 transition-colors focus-within:border-w-ink focus-within:ring-2 focus-within:ring-w-teal">
+          <label className="flex h-10 items-center gap-2 rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 transition-[border-color,box-shadow] duration-150 ease-w-out focus-within:border-w-ink focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]">
             <MagnifyingGlass size={15} weight="bold" className="shrink-0 text-w-muted" />
             <input
               ref={searchRef}
@@ -185,7 +186,7 @@ export function SettingsShell({
                           EASE,
                           FOCUS,
                           "focus-visible:ring-offset-0",
-                          on ? "bg-w-paper font-semibold text-w-strong ring-2 ring-inset ring-w-line2" : "nav-off text-w-text2 hover:text-w-text",
+                          on ? "bg-w-paper font-semibold text-w-strong ring-2 ring-inset ring-w-line2" : "nav-off font-medium text-w-text2 hover:text-w-text",
                         )}
                       >
                         <item.icon size={17} weight={on ? "duotone" : "bold"} className={cn("shrink-0", on ? "text-w-link" : "text-w-muted")} />
@@ -199,7 +200,7 @@ export function SettingsShell({
             </div>
           ))}
         </div>
-        {footer && <div className="border-t-2 border-dashed border-w-line2 p-3">{footer}</div>}
+        {footer && <div className="border-t-2 border-w-line p-3">{footer}</div>}
       </nav>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -237,7 +238,7 @@ export function SettingsShell({
                   EASE,
                   FOCUS,
                   "focus-visible:ring-offset-0",
-                  on ? "bg-w-paper text-w-strong ring-2 ring-inset ring-w-line2" : "text-w-text2 hover:bg-w-paper/60",
+                  on ? "bg-w-paper text-w-strong ring-2 ring-inset ring-w-line2" : "font-medium text-w-text2 hover:bg-w-paper/60",
                 )}
               >
                 <item.icon size={14} weight={on ? "duotone" : "bold"} />
@@ -251,8 +252,8 @@ export function SettingsShell({
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={current.id}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0, transition: { duration: 0.2, ease: EASE_SMOOTH } }}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1, transition: { duration: 0.18, ease: EASE_SMOOTH } }}
               exit={{ opacity: 0, transition: { duration: 0.1, ease: EASE_SMOOTH } }}
               className="mx-auto w-full max-w-3xl space-y-8 px-4 pb-10 pt-6 @2xl:px-8 @2xl:pt-8 @7xl:max-w-5xl"
             >
@@ -263,6 +264,36 @@ export function SettingsShell({
       </div>
     </div>
   );
+}
+
+export const COUNT_PILL = "rounded-md bg-w-sand px-1.5 py-0.5 text-w-xs font-semibold tabular-nums text-w-text2";
+
+export function Disclose({ open, children, className }: { open: boolean; children: React.ReactNode; className?: string }) {
+  return (
+    <AnimatePresence initial={false}>
+      {open && (
+        <motion.div
+          key="disclose"
+          initial={{ height: 0, opacity: 0 }}
+          animate={{ height: "auto", opacity: 1, transition: { height: { type: "spring", bounce: 0, visualDuration: 0.26 }, opacity: { duration: 0.18, delay: 0.04 } } }}
+          exit={{ height: 0, opacity: 0, transition: { height: { duration: 0.18, ease: EASE_SMOOTH }, opacity: { duration: 0.1 } } }}
+          className="overflow-hidden"
+        >
+          <div className={className}>{children}</div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+export function Loaded({ ready, label = "Loading", children, className }: { ready: boolean; label?: string; children: React.ReactNode; className?: string }) {
+  if (!ready)
+    return (
+      <div role="status" className="grid min-h-[18rem] animate-w-fade place-items-center text-w-sm text-w-muted [animation-delay:120ms] motion-reduce:animate-none">
+        <Shimmer>{label}</Shimmer>
+      </div>
+    );
+  return <div className={cn("animate-w-fade motion-reduce:animate-none", className)}>{children}</div>;
 }
 
 export function SettingsGroup({ title, description, action, children, id }: { title?: string; description?: React.ReactNode; action?: React.ReactNode; children: React.ReactNode; id?: string }) {
@@ -297,8 +328,33 @@ export function SettingsRow({ title, description, control, children, htmlFor }: 
         </Label>
         {control && <div className="flex shrink-0 items-center gap-2">{control}</div>}
       </div>
-      {children && <div className="mt-3">{children}</div>}
+      {children && <div className="mt-3 empty:hidden">{children}</div>}
     </div>
+  );
+}
+
+const DARK_SWITCH_TRACK = "[[data-theme=dark]_&]:border-w-line2 [[data-theme=dark]_&]:shadow-none";
+
+export function switchTrack(checked: boolean) {
+  return cn(
+    "relative inline-flex shrink-0 items-center rounded-md border-2 border-w-ink transition-[background-color,border-color] duration-200 ease-w-out motion-reduce:transition-none",
+    DARK_SWITCH_TRACK,
+    checked ? "bg-w-teal [[data-theme=dark]_&]:border-w-teal2 [[data-theme=dark]_&]:bg-w-teal2" : "bg-w-field shadow-[inset_0_2px_0_rgb(var(--w-ink)/0.12)] [[data-theme=dark]_&]:bg-w-sand",
+  );
+}
+
+export function switchKnob(checked: boolean) {
+  return cn(
+    "rounded-[0.25rem] border-2 border-w-ink bg-w-paper shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,width,background-color] duration-200 ease-w-out motion-reduce:transition-none [[data-theme=dark]_&]:border-transparent [[data-theme=dark]_&]:shadow-[0_1px_2px_rgb(0_0_0/0.4)]",
+    checked ? "[[data-theme=dark]_&]:bg-w-strong" : "[[data-theme=dark]_&]:bg-w-muted",
+  );
+}
+
+export function SwitchMark({ checked, className }: { checked: boolean; className?: string }) {
+  return (
+    <span aria-hidden className={cn(switchTrack(checked), "h-4 w-7 p-px", className)}>
+      <span className={cn(switchKnob(checked), "h-2.5 w-2.5 border-0 shadow-none [[data-theme=dark]_&]:shadow-none", checked ? "translate-x-3" : "translate-x-0")} />
+    </span>
   );
 }
 
@@ -312,16 +368,12 @@ export function Switch({ checked, onChange, label, disabled, id }: { checked: bo
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={cn(
-        "group/switch relative inline-flex h-6 w-11 shrink-0 items-center rounded-md border-2 border-w-ink shadow-[inset_0_2px_0_rgb(var(--w-ink)/0.12)] transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-        EASE,
-        FOCUS,
-        checked ? "bg-w-teal" : "bg-w-field",
-      )}
+      className={cn("group/switch h-6 w-11 disabled:cursor-not-allowed disabled:opacity-50", switchTrack(checked), FOCUS)}
     >
       <span
         className={cn(
-          "h-4 w-4 rounded-[0.25rem] border-2 border-w-ink bg-w-paper shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,width] duration-200 ease-w-out group-active/switch:w-5 motion-reduce:transition-none",
+          "h-4 w-4 group-active/switch:w-5",
+          switchKnob(checked),
           checked ? "translate-x-[1.3rem] group-active/switch:translate-x-[1.05rem]" : "translate-x-0.5",
         )}
       />
@@ -336,6 +388,30 @@ export function ListEmpty({ children, search = false, as: Tag = "p", className }
       <Glyph size={15} weight="duotone" aria-hidden className="mt-[0.2rem] shrink-0 text-w-faint" />
       <span className="min-w-0">{children}</span>
     </Tag>
+  );
+}
+
+const seenEmptyStates = new Set<string>();
+
+function LargeEmptyState({ icon: StateIcon, title, description, action, className }: { icon: Icon; title: string; description?: React.ReactNode; action?: React.ReactNode; className?: string }) {
+  const [enter] = useState(() => !seenEmptyStates.has(title));
+  useEffect(() => {
+    seenEmptyStates.add(title);
+  }, [title]);
+  const play = (animation: string) => (enter ? animation : "");
+  return (
+    <div className={cn("flex flex-col items-center px-6 py-14 text-center", className)}>
+      <span aria-hidden className="relative h-[5.25rem] w-[7.5rem]">
+        <span className={cn("absolute bottom-1 left-2 h-14 w-16 rounded-xl border-2 border-w-line2 bg-w-sand/70 [rotate:-9deg]", play("motion-safe:animate-[w-rise_420ms_cubic-bezier(0.2,0.8,0.2,1)_both]"))} />
+        <span className={cn("absolute bottom-1 right-2 h-14 w-16 rounded-xl border-2 border-dashed border-w-line2 bg-w-paper [rotate:8deg]", play("motion-safe:animate-[w-rise_420ms_cubic-bezier(0.2,0.8,0.2,1)_70ms_both]"))} />
+        <span className={cn("absolute left-1/2 top-0 -ml-8 grid h-16 w-16 place-items-center rounded-xl border-2 border-w-ink bg-w-card text-w-text2 shadow-[0_3px_0_rgb(var(--w-ink))] [rotate:-2deg]", play("motion-safe:animate-[w-pop_380ms_cubic-bezier(0.3,1.3,0.55,1)_120ms_both]"))}>
+          <StateIcon size={28} weight="duotone" />
+        </span>
+      </span>
+      <p className={cn("mt-5 text-w-base font-semibold text-w-strong", play("motion-safe:animate-[w-rise_360ms_cubic-bezier(0.2,0.8,0.2,1)_170ms_both]"))}>{title}</p>
+      {description && <p className={cn("mt-1.5 max-w-sm text-pretty text-w-sm leading-relaxed text-w-muted", play("motion-safe:animate-[w-rise_360ms_cubic-bezier(0.2,0.8,0.2,1)_220ms_both]"))}>{description}</p>}
+      {action && <div className={cn("mt-5", play("motion-safe:animate-[w-rise_360ms_cubic-bezier(0.2,0.8,0.2,1)_270ms_both]"))}>{action}</div>}
+    </div>
   );
 }
 
@@ -354,17 +430,7 @@ export function EmptyState({
   className?: string;
   size?: "md" | "lg";
 }) {
-  if (size === "lg")
-    return (
-      <div className={cn("flex flex-col items-center px-6 py-14 text-center motion-safe:animate-w-rise", className)}>
-        <span className="relative grid h-14 w-14 -rotate-3 place-items-center rounded-xl border-2 border-w-ink bg-w-card text-w-text2 shadow-[0_3px_0_rgb(var(--w-ink))]">
-          <StateIcon size={26} weight="duotone" />
-        </span>
-        <p className="mt-5 text-w-base font-semibold text-w-strong">{title}</p>
-        {description && <p className="mt-1.5 max-w-sm text-w-sm leading-relaxed text-w-muted">{description}</p>}
-        {action && <div className="mt-5">{action}</div>}
-      </div>
-    );
+  if (size === "lg") return <LargeEmptyState icon={StateIcon} title={title} description={description} action={action} className={className} />;
   return (
     <div className={cn("flex items-center gap-3 rounded-xl border-2 border-dashed border-w-line2 px-4 py-3.5", className)}>
       <span className="grid h-10 w-10 shrink-0 -rotate-3 place-items-center rounded-lg border-2 border-w-ink bg-w-paper text-w-text2 shadow-[0_2px_0_rgb(var(--w-ink))]">

@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
+import { WorldDataTable } from "./ui-data-table";
 
 export type ChartSeries = { name: string; values: number[] };
 
@@ -72,7 +74,7 @@ function Swatch({ color, line }: { color: string; line?: boolean }) {
 
 function Legend({ items }: { items: { name: string; color: string; detail?: string }[] }) {
   return (
-    <ul className="flex flex-wrap gap-x-3 gap-y-1 text-w-xs text-w-text2">
+    <ul className="flex flex-wrap gap-x-4 gap-y-1.5 text-w-xs text-w-text2">
       {items.map((item, i) => (
         <li key={i} className="flex min-w-0 items-center gap-1.5">
           <Swatch color={item.color} />
@@ -89,7 +91,7 @@ function Tip({ x, width, title, rows }: { x: number; width: number; title: strin
   return (
     <div
       role="status"
-      className="pointer-events-none absolute top-1 z-10 max-w-[14rem] rounded-md border-2 border-w-ink bg-w-card px-2 py-1 text-w-xs shadow-[0_2px_0_rgb(var(--w-ink))]"
+      className="pointer-events-none absolute top-1 z-10 min-w-[9rem] max-w-[14rem] rounded-md border-2 border-w-ink bg-w-card px-2.5 py-2 text-w-xs shadow-[0_2px_0_rgb(var(--w-ink))]"
       style={right ? { right: width - x + 10 } : { left: x + 10 }}
     >
       <p className="truncate font-semibold text-w-strong">{title}</p>
@@ -106,28 +108,15 @@ function Tip({ x, width, title, rows }: { x: number; width: number; title: strin
 
 function DataTable({ labels, series, unit }: { labels: string[]; series: ChartSeries[]; unit?: string | null }) {
   return (
-    <div className="max-h-[16rem] overflow-auto rounded-lg border-2 border-w-line">
-      <table className="w-full text-left text-w-xs">
-        <thead className="sticky top-0 bg-w-field">
-          <tr>
-            <th className="px-2 py-1 font-semibold" />
-            {series.map((s, i) => (
-              <th key={i} className="px-2 py-1 text-right font-semibold">{s.name}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {labels.map((label, r) => (
-            <tr key={r} className="border-t border-w-line">
-              <td className="px-2 py-1">{label}</td>
-              {series.map((s, i) => (
-                <td key={i} className="px-2 py-1 text-right tabular-nums">{chartValue(s.values[r] ?? 0, unit)}</td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <WorldDataTable
+      ariaLabel="Chart data"
+      maxHeight="max-h-[16rem]"
+      columns={[{ label: "Label" }, ...series.map((item) => ({ label: item.name, numeric: true }))]}
+      rows={labels.map((label, row) => ({
+        id: row,
+        cells: [{ value: label }, ...series.map((item) => ({ value: item.values[row] ?? 0, text: chartValue(item.values[row] ?? 0, unit) }))],
+      }))}
+    />
   );
 }
 
@@ -342,15 +331,23 @@ export function ChartView({ kind, title, labels, series, unit, stacked }: ChartP
   const clean = useMemo(() => series.slice(0, SLOTS).map((s) => ({ name: s.name, values: labels.map((_, i) => (Number.isFinite(s.values[i]) ? s.values[i] : 0)) })), [labels, series]);
   const stack = !!stacked && mode !== "line" && mode !== "pie" && clean.length > 1 && clean.every((s) => s.values.every((v) => v >= 0));
   const u = box.unit;
+  const caption = title?.trim() || (clean.length === 1 ? clean[0].name : "Chart");
   return (
-    <figure className="min-w-0 rounded-lg border-2 border-w-line bg-w-card p-3">
-      <div className="mb-2 flex items-start gap-2">
-        <figcaption className="min-w-0 flex-1 text-w-sm font-semibold leading-tight text-w-strong">{title?.trim() || (clean.length === 1 ? clean[0].name : "")}</figcaption>
-        <button type="button" onClick={() => setTable((t) => !t)} aria-pressed={table} className="shrink-0 rounded-md px-1.5 text-w-xs font-semibold text-w-muted hover:bg-w-field hover:text-w-strong">
-          {table ? "Chart" : "Table"}
-        </button>
-      </div>
-      <div ref={ref} className="flex w-full min-w-0 flex-col gap-2 overflow-hidden">
+    <figure className="min-w-0 rounded-lg border-2 border-w-line bg-w-card p-3.5">
+      <figcaption className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <span className="block truncate text-w-sm font-semibold leading-tight text-w-strong">{caption}</span>
+        </div>
+        <div role="group" aria-label="Chart view" className={cn(SEGMENT, "shrink-0 border-w-line2 shadow-none")}>
+          <button type="button" onClick={() => setTable(false)} aria-pressed={!table} className={cn(SEGMENT_ITEM, !table ? SEGMENT_ON : SEGMENT_OFF)}>
+            Chart
+          </button>
+          <button type="button" onClick={() => setTable(true)} aria-pressed={table} className={cn(SEGMENT_ITEM, table ? SEGMENT_ON : SEGMENT_OFF)}>
+            Data
+          </button>
+        </div>
+      </figcaption>
+      <div ref={ref} className="flex w-full min-w-0 flex-col gap-3 overflow-hidden">
         {table ? (
           <DataTable labels={labels} series={clean} unit={unit} />
         ) : mode === "pie" ? (

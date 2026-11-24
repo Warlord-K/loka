@@ -74,6 +74,7 @@ fn the_scripted_stream_reads_the_same_for_cold_and_warm_turns() {
             StreamEvent::Usage(usage) => format!("usage {}/{}/{}", usage.input_tokens, usage.cached_input_tokens, usage.output_tokens),
             StreamEvent::ToolUse { tool, input_summary } => format!("tool {tool} {input_summary}"),
             StreamEvent::ToolResult { tool, output } => format!("result {tool} {output}"),
+            StreamEvent::ToolTiming { id, tool, .. } => format!("timing {tool} {id}"),
             other => format!("{other:?}"),
         })
         .collect();
@@ -84,6 +85,7 @@ fn the_scripted_stream_reads_the_same_for_cold_and_warm_turns() {
             "usage 120/300/30",
             "tool Bash cargo test",
             "result Bash test result: ok. 3 passed",
+            "timing Bash t1",
             "usage 130/800/70",
         ],
         "events come in the order the CLI printed them, with live usage summed over calls"
@@ -123,7 +125,7 @@ fn a_secret_straddling_any_cut_point_never_leaks_from_the_runner_event_step() {
     let secrets = Redactor::new([SECRET]);
     for pad in cut_points() {
         for event in straddling_events(pad) {
-            let shown = map_event(event, &secrets).expect("an event").text;
+            let shown = map_event(event, &secrets, true).expect("an event").text;
             for piece in pieces(SECRET) {
                 assert!(!shown.contains(piece), "a piece of the secret got through at pad {pad}: ...{}", &shown[shown.len().saturating_sub(24)..]);
             }
@@ -144,7 +146,7 @@ fn a_secret_cut_inside_the_parser_is_hidden_because_the_parser_no_longer_cuts() 
         let (events, _) = read(&lines);
         assert!(events.len() >= 2);
         for event in events {
-            if let Some(shown) = map_event(event, &secrets) {
+            if let Some(shown) = map_event(event, &secrets, true) {
                 for piece in pieces(SECRET) {
                     assert!(!shown.text.contains(piece), "a piece of the secret got through the parser at pad {pad}");
                 }
@@ -158,7 +160,10 @@ fn one_minimum_length_decides_what_is_hidden() {
     let short = "ab1";
     let secrets = Redactor::new([short, SECRET]);
     let event = StreamEvent::ToolResult { tool: "Bash".into(), output: format!("ab1 build 21 {SECRET}") };
-    assert_eq!(map_event(event, &secrets).expect("an event").text, "ab1 build 21 [REDACTED]");
+    assert_eq!(
+        map_event(event, &secrets, true).expect("an event").text,
+        "ab1 build 21 [REDACTED]"
+    );
     assert_eq!(secrets.values(), [SECRET.to_string()]);
 }
 
@@ -301,7 +306,10 @@ impl Rig {
             .lease_for_runner(run.runner, run.lease.expect("a lease"))
             .await?
             .ok_or_else(|| anyhow::anyhow!("Stop the local job"))?;
-        let shown: Vec<_> = events.into_iter().filter_map(|event| map_event(event, secrets)).collect();
+        let shown: Vec<_> = events
+            .into_iter()
+            .filter_map(|event| map_event(event, secrets, true))
+            .collect();
         self.coordinator.ingest_events(&lease, shown).await
     }
 
@@ -382,9 +390,25 @@ impl Snapshot {
         self
     }
 
+    fn comparable_events(&self) -> Vec<(String, Option<String>, String)> {
+        self.events
+            .iter()
+            .map(|(kind, tool, body)| {
+                let body = if kind == loka_shared::runners::TOOL_TIMING_EVENT {
+                    serde_json::from_str::<loka_shared::runners::ToolTiming>(body)
+                        .map(|timing| timing.id)
+                        .unwrap_or_else(|_| body.clone())
+                } else {
+                    body.clone()
+                };
+                (kind.clone(), tool.clone(), body)
+            })
+            .collect()
+    }
+
     fn checkpoints(&self) -> Vec<(&'static str, String)> {
         vec![
-            ("events", format!("{:?}", self.events)),
+            ("events", format!("{:?}", self.comparable_events())),
             ("run status", self.status.clone()),
             ("run output", format!("{:?}", self.output)),
             ("run error", format!("{:?}", self.error)),
@@ -468,9 +492,12 @@ async fn one_scripted_run_lands_the_same_on_both_workers() -> anyhow::Result<()>
         assert!((snapshot.cost - 0.42).abs() < 1e-6, "{}", snapshot.cost);
         assert_eq!(snapshot.cli_session.as_deref(), Some("cs-1"));
         assert_eq!(snapshot.context, 510);
-        assert_eq!(snapshot.events.len(), 2);
+        assert_eq!(snapshot.events.len(), 3);
         assert_eq!((snapshot.events[0].0.as_str(), snapshot.events[0].1.as_deref(), snapshot.events[0].2.as_str()), ("tool", Some("Bash"), "cargo test"));
         assert_eq!((snapshot.events[1].0.as_str(), snapshot.events[1].2.as_str()), ("result", "test result: ok. 3 passed"));
+        let timing: loka_shared::runners::ToolTiming = serde_json::from_str(&snapshot.events[2].2)?;
+        assert_eq!((snapshot.events[2].0.as_str(), snapshot.events[2].1.as_deref(), timing.id.as_str()), ("tool_timing", Some("Bash"), "t1"));
+        assert!(timing.valid());
         assert_eq!(snapshot.announcements, ["run.activity", "run.completed"], "the agent shows what it is doing, then the run completes");
     }
     same(&local, &remote);

@@ -1,16 +1,24 @@
 "use client";
 
-import { createContext, useContext, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createStateStore, defineRegistry, JSONUIProvider, Renderer, useBoundProp, type StateStore } from "@json-render/react";
 import { ArrowDownRight, ArrowRight, ArrowUpRight } from "@phosphor-icons/react";
+import dynamic from "next/dynamic";
 import { cn } from "@/lib/utils";
 import { checkUiSpec, uiCatalog } from "@/lib/ui-catalog";
 import type { WorldAgent } from "@/lib/world";
 import { RichText } from "./chat-kit";
 import { EmbedView, embedFromHref } from "./embeds";
-import { CHUNKY, INPUT } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, INPUT, PILL, PILL_DANGER, PILL_NEUTRAL, PILL_OK, PILL_WARN, PIXEL } from "./styles";
 import { WSelect } from "./controls";
 import { ChartView } from "./ui-chart";
+import { DiffView } from "./diff-view";
+import { GanttView } from "./ui-gantt";
+import { WorldDataTable } from "./ui-data-table";
+import { ListEmpty } from "./settings-shell";
+import { PatchCard } from "./ui-patch";
+
+const FlameView = dynamic(() => import("./ui-flame").then((module) => module.FlameView), { ssr: false });
 
 type Ctx = {
   handles: Map<string, WorldAgent>;
@@ -29,20 +37,37 @@ const TONE: Record<string, string> = {
 };
 
 const BADGE_TONE: Record<string, string> = {
-  normal: "bg-w-field",
-  muted: "bg-w-field text-w-muted",
-  ok: "bg-w-ok/20",
-  warn: "bg-w-lemon",
-  danger: "bg-w-alert text-w-onalert",
+  normal: `${PILL} border-w-ink/60 bg-w-card text-w-text`,
+  muted: PILL_NEUTRAL,
+  ok: PILL_OK,
+  warn: PILL_WARN,
+  danger: PILL_DANGER,
 };
 
 const GAP: Record<string, string> = { sm: "gap-1.5", md: "gap-3", lg: "gap-5" };
 
 const BUTTON: Record<string, string> = {
-  primary: "bg-w-teal hover:bg-w-teal2",
-  secondary: "bg-w-card hover:bg-w-field",
-  danger: "bg-w-alert text-w-onalert",
+  primary: BTN_PRIMARY_SM,
+  secondary: BTN_SECONDARY_SM,
+  danger: `${BTN_SECONDARY_SM} !text-w-danger hover:!bg-w-rose`,
 };
+
+function Bar({ value, label }: { value: number; label?: string }) {
+  const target = Math.max(0, Math.min(100, value));
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setShown(target));
+    return () => cancelAnimationFrame(id);
+  }, [target]);
+  return (
+    <div className="h-3 overflow-hidden rounded-md border-2 border-w-ink bg-w-field" role="progressbar" aria-valuenow={value} aria-valuemin={0} aria-valuemax={100} aria-label={label ?? "Progress"}>
+      <div
+        className="h-full border-r-2 border-w-ink bg-w-teal bg-[linear-gradient(135deg,rgb(255_255_255/0.22)_25%,transparent_25%,transparent_50%,rgb(255_255_255/0.22)_50%,rgb(255_255_255/0.22)_75%,transparent_75%)] bg-[length:0.75rem_0.75rem] transition-[width] duration-700 ease-w-out motion-reduce:transition-none"
+        style={{ width: `${shown}%`, borderRightWidth: shown >= 100 || shown <= 0 ? 0 : undefined }}
+      />
+    </div>
+  );
+}
 
 function Md({ text, className }: { text: string; className?: string }) {
   const { handles, onOpenAgent } = useContext(UiContext);
@@ -65,68 +90,74 @@ function safeHref(href: string): string | null {
 const { registry } = defineRegistry(uiCatalog, {
   components: {
     Card: ({ props, children }) => (
-      <div className="rounded-lg border-2 border-w-line2 bg-w-field/50 p-3">
-        {props.title && <p className="text-w-md font-semibold leading-tight text-w-strong">{props.title}</p>}
-        {props.subtitle && <p className="text-w-xs text-w-muted">{props.subtitle}</p>}
-        <div className={cn("flex flex-col gap-2", (props.title || props.subtitle) && "mt-2")}>{children}</div>
+      <div className="overflow-hidden rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_2px_0_rgb(var(--w-line2))]">
+        {(props.title || props.subtitle) && (
+          <div className="border-b-2 border-w-line bg-w-paper/45 px-4 py-3.5">
+            {props.title && <p className={cn(PIXEL, "text-w-lg leading-tight text-w-strong")}>{props.title}</p>}
+            {props.subtitle && <p className="mt-1 max-w-[52rem] text-w-sm leading-relaxed text-w-text2">{props.subtitle}</p>}
+          </div>
+        )}
+        <div className="flex flex-col gap-4 p-4">{children}</div>
       </div>
     ),
     Stack: ({ props, children }) => (
       <div className={cn("flex", props.direction === "row" ? "flex-row flex-wrap items-stretch" : "flex-col", GAP[props.gap ?? "md"])}>{children}</div>
     ),
-    Heading: ({ props }) => <p className="text-w-md font-semibold text-w-strong">{props.text}</p>,
+    Heading: ({ props }) => <p className="text-w-md font-semibold leading-snug text-w-strong">{props.text}</p>,
     Text: ({ props }) => <Md text={props.text} className={TONE[props.tone ?? "normal"]} />,
     Metric: ({ props }) => (
-      <div className="min-w-[7rem] flex-1 rounded-lg border-2 border-w-line bg-w-card px-3 py-2">
-        <p className="text-w-xs font-semibold text-w-muted">{props.label}</p>
-        <p className="flex items-center gap-1 text-w-xl font-bold leading-tight">
-          {cell(props.value)}
-          {props.trend === "up" && <ArrowUpRight size={16} weight="bold" className="text-w-ok" />}
-          {props.trend === "down" && <ArrowDownRight size={16} weight="bold" className="text-w-danger" />}
-          {props.trend === "flat" && <ArrowRight size={16} weight="bold" className="text-w-muted" />}
+      <div className="@container/metric flex min-w-[9rem] flex-1 flex-col rounded-xl border-2 border-w-line bg-w-paper px-4 py-3.5 shadow-[0_1px_0_rgb(var(--w-line))]">
+        <p className="truncate text-w-sm font-semibold text-w-text2">{props.label}</p>
+        <p className="mt-2 flex items-end gap-2">
+          <span className="text-w-2xl font-bold leading-none tracking-tight tabular-nums text-w-strong @[13rem]/metric:text-w-3xl">{cell(props.value)}</span>
+          {props.trend === "up" && (
+            <span className={cn(PILL_OK, "mb-0.5")} aria-label="Up">
+              <ArrowUpRight size={12} weight="bold" />
+            </span>
+          )}
+          {props.trend === "down" && (
+            <span className={cn(PILL_DANGER, "mb-0.5")} aria-label="Down">
+              <ArrowDownRight size={12} weight="bold" />
+            </span>
+          )}
+          {props.trend === "flat" && (
+            <span className={cn(PILL_NEUTRAL, "mb-0.5")} aria-label="Steady">
+              <ArrowRight size={12} weight="bold" />
+            </span>
+          )}
         </p>
-        {props.hint && <p className="text-w-xs text-w-text2">{props.hint}</p>}
+        {props.hint && <p className="mt-auto pt-2 text-w-sm text-w-muted">{props.hint}</p>}
       </div>
     ),
     Progress: ({ props }) => (
       <div>
         {props.label && (
-          <p className="mb-1 flex justify-between text-w-xs">
-            <span>{props.label}</span>
-            <span className="text-w-muted">{Math.round(props.value)}%</span>
+          <p className="mb-1.5 flex items-baseline justify-between gap-3 text-w-sm">
+            <span className="font-semibold text-w-text">{props.label}</span>
+            <span className="text-w-xs font-semibold tabular-nums text-w-text2">{Math.round(props.value)}%</span>
           </p>
         )}
-        <div className="h-2.5 overflow-hidden rounded-[0.1875rem] border-2 border-w-ink bg-w-field" role="progressbar" aria-valuenow={props.value} aria-valuemin={0} aria-valuemax={100} aria-label={props.label ?? "Progress"}>
-          <div className="h-full bg-w-teal" style={{ width: `${Math.max(0, Math.min(100, props.value))}%` }} />
-        </div>
+        <Bar value={props.value} label={props.label ?? undefined} />
       </div>
     ),
     Badge: ({ props }) => (
-      <span className={cn("inline-block w-fit rounded-md border-2 border-w-ink px-1.5 text-w-xs font-semibold", BADGE_TONE[props.tone ?? "normal"])}>{props.label}</span>
+      <span className={cn("w-fit", BADGE_TONE[props.tone ?? "normal"])}>{props.label}</span>
     ),
-    Table: ({ props }) => (
-      <div className="overflow-x-auto rounded-lg border-2 border-w-line">
-        <table className="w-full text-left text-w-sm">
-          <thead className="bg-w-field">
-            <tr>
-              {props.columns.map((c, i) => (
-                <th key={i} className="px-2 py-1 font-semibold">{c}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {props.rows.map((row, r) => (
-              <tr key={r} className="border-t border-w-line">
-                {props.columns.map((_, i) => (
-                  <td key={i} className="px-2 py-1 align-top">{cell(row[i])}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    ),
+    Table: ({ props }) => {
+      if (props.rows.length === 0) return <ListEmpty className="rounded-lg border-2 border-dashed border-w-line bg-w-paper">Nothing to show yet.</ListEmpty>;
+      return (
+        <WorldDataTable
+          ariaLabel="Data table"
+          columns={props.columns.map((label) => ({ label }))}
+          rows={props.rows.map((row, index) => ({ id: index, cells: props.columns.map((_, column) => ({ value: row[column] })) }))}
+        />
+      );
+    },
     Chart: ({ props }) => <ChartView kind={props.kind} title={props.title} labels={props.labels} series={props.series} unit={props.unit} stacked={props.stacked} />,
+    Diff: ({ props }) => <DiffView path={props.path} patch={props.patch} summary={props.summary} side={props.side} line={props.line} startLine={props.startLine} />,
+    Gantt: ({ props }) => <GanttView title={props.title} rows={props.rows} />,
+    FlameGraph: ({ props }) => <FlameView title={props.title} uploadId={props.uploadId} summary={props.summary} />,
+    Patch: ({ props }) => <PatchCard title={props.title} uploadId={props.uploadId} summary={props.summary} />,
     List: ({ props }) => {
       const Tag = props.ordered ? "ol" : "ul";
       return (
@@ -139,7 +170,7 @@ const { registry } = defineRegistry(uiCatalog, {
         </Tag>
       );
     },
-    Divider: () => <hr className="border-t-2 border-dashed border-w-line2" />,
+    Divider: () => <hr className="border-t border-w-line" />,
     Ref: ({ props }) => {
       const embed = embedFromHref(props.ref.trim());
       return embed ? <EmbedView embed={embed} card /> : <span className="font-mono text-w-xs text-w-muted">{props.ref}</span>;
@@ -147,7 +178,7 @@ const { registry } = defineRegistry(uiCatalog, {
     Link: ({ props }) => {
       const href = safeHref(props.href);
       return href ? (
-        <a href={href} target="_blank" rel="noopener noreferrer" className="w-fit text-w-link underline">
+        <a href={href} target="_blank" rel="noopener noreferrer" className="w-fit font-medium text-w-link underline decoration-w-link/30 underline-offset-4 transition-[text-decoration-color] hover:decoration-w-link">
           {props.label}
         </a>
       ) : (
@@ -157,7 +188,7 @@ const { registry } = defineRegistry(uiCatalog, {
     Button: ({ props, emit }) => {
       const { locked } = useContext(UiContext);
       return (
-        <button type="button" disabled={locked} onClick={() => emit("press")} className={cn(CHUNKY, "w-fit px-3 py-1 text-w-sm", BUTTON[props.variant ?? "primary"])}>
+        <button type="button" disabled={locked} onClick={() => emit("press")} className={cn(BUTTON[props.variant ?? "primary"], "w-fit min-w-[6rem]")}>
           {props.label}
         </button>
       );

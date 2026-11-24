@@ -222,7 +222,7 @@ function QuestForm({ team, onDone }: { team: Team; onDone: () => void }) {
     }
   };
   return (
-    <form onSubmit={submit} className="mt-3 animate-[fade-in_180ms_ease-out] space-y-2 border-t-2 border-dashed border-w-line pt-3 motion-reduce:animate-none">
+    <form onSubmit={submit} className="mt-3 animate-[fade-in_180ms_ease-out] space-y-2 border-t-2 border-w-line pt-3 motion-reduce:animate-none">
       <input className={cn(INPUT, "w-full")} placeholder="Quest title" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Quest title" />
       <textarea className={cn(INPUT, "block min-h-[3.5rem] w-full")} placeholder="What done looks like" value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Quest description" />
       {error && <p role="alert" className="text-w-sm text-w-danger">{error}</p>}
@@ -324,7 +324,7 @@ function TeamCard({
             </li>
           );
         })}
-        {team.members.length === 0 && <li className="w-full"><EmptyState icon={UsersFour} title="No members yet" description="Add agents or people so the team has someone to route work to." /></li>}
+        {team.members.length === 0 && <li className="w-full"><EmptyState icon={UsersFour} title="This team's members will show up here" description="Add agents or people so the team has someone to route work to." /></li>}
       </ul>
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-w-xs text-w-muted">
         {team.channel_id && (
@@ -344,7 +344,7 @@ function TeamCard({
         </span>
       </div>
       {(open.length > 0 || recent.length > 0) && (
-        <ul className="mt-3 space-y-0.5 border-t-2 border-dashed border-w-line pt-2 text-w-sm">
+        <ul className="mt-3 space-y-0.5 border-t-2 border-w-line pt-2 text-w-sm">
           {[...open, ...recent].flatMap((q) => [questRow(q, false), ...(OPEN.has(q.status) ? partsOf(q.id).map((p) => questRow(p, true)) : [])])}
         </ul>
       )}
@@ -403,7 +403,7 @@ export function TeamsView({
         {canWrite && editing === null && teams.length === 0 && <StarterTeamCard agentCount={agents.length} />}
         {editing === "new" && <TeamEditor agents={mine} meId={meId} team={null} onDone={() => setEditing(null)} />}
         {teams.length === 0 && editing === null ? (
-          <EmptyState icon={UsersFour} title="No teams yet" description="Group agents into a team with a lead, a purpose and its own channel." />
+          <EmptyState icon={UsersFour} title="Your teams will live here" description="A team groups agents under a lead, with a purpose and its own channel." />
         ) : (
           <ul className="grid items-start gap-3 @4xl:grid-cols-2">
             {shownTeams.map((t) =>

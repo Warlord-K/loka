@@ -1,6 +1,7 @@
 "use client";
 
 import { forwardRef } from "react";
+import { Tray } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { COUNT, EASE } from "./styles";
 
@@ -39,7 +40,10 @@ export const BoardColumn = forwardRef<HTMLDivElement, ColumnProps>(function Boar
       </header>
       <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2">
         {count === 0 && empty !== null && (
-          <li className="rounded-lg border-2 border-dashed border-w-line px-3 py-5 text-center text-w-xs leading-relaxed text-w-faint">{empty ?? "Nothing here"}</li>
+          <li className="flex flex-col items-center gap-1.5 rounded-lg border-2 border-dashed border-w-line px-3 py-5 text-center text-w-xs leading-relaxed text-w-muted motion-safe:animate-w-fade">
+            <Tray size={18} weight="duotone" aria-hidden className="text-w-faint" />
+            {empty ?? "Nothing here yet"}
+          </li>
         )}
         {children}
       </ul>
@@ -49,7 +53,7 @@ export const BoardColumn = forwardRef<HTMLDivElement, ColumnProps>(function Boar
 
 export function BoardHint({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
-    <p className={cn("hidden flex-wrap items-center gap-x-3 gap-y-1 border-t-2 border-dashed border-w-line2 px-4 py-2 text-w-2xs text-w-muted sm:flex sm:px-5", className)}>
+    <p className={cn("hidden flex-wrap items-center gap-x-3 gap-y-1 border-t-2 border-w-line px-4 py-2 text-w-2xs text-w-muted sm:flex sm:px-5", className)}>
       {children}
     </p>
   );

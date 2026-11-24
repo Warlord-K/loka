@@ -55,14 +55,21 @@ export function MilestoneList({
   if (!milestones.length && !editable) return null;
   const hasMerge = milestones.some((m) => m.kind === "merge");
   return (
-    <div className={cn("space-y-1", className)} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+    <div className={cn("space-y-1.5", className)} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
       {milestones.length > 0 && (
-        <ul className="space-y-1">
+        <ul className="space-y-0.5">
           {milestones.map((m) => {
             const done = m.status === "done";
             const merge = m.kind === "merge";
             return (
-              <li key={m.id} className="group/ms flex items-start gap-2 text-w-xs">
+              <li
+                key={m.id}
+                aria-current={m.status === "active" ? "step" : undefined}
+                className={cn(
+                  "group/ms flex items-start gap-2 rounded-md px-1.5 py-1 text-w-xs",
+                  m.status === "active" && "bg-w-aqua/50",
+                )}
+              >
                 {merge ? (
                   <span
                     className={cn(
@@ -88,7 +95,7 @@ export function MilestoneList({
                   </button>
                 )}
                 <span className="min-w-0 flex-1">
-                  <span className={cn("block leading-snug", done && "text-w-muted line-through")}>{m.title}</span>
+                  <span className={cn("block font-medium leading-snug text-w-text", done && "font-normal text-w-muted line-through")}>{m.title}</span>
                   {merge && <span className="block text-w-2xs text-w-muted">{mergeLine(m)}</span>}
                   {!merge && m.status === "skipped" && <span className="block text-w-2xs text-w-muted">Skipped</span>}
                 </span>

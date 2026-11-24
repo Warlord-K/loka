@@ -45,7 +45,7 @@ const DAY_TOWN = "absolute inset-x-0 bottom-0 h-[150px] bg-[url(/landing/town-st
 const NIGHT_TOWN =
   "absolute inset-x-0 bottom-0 hidden h-[300px] bg-[url(/landing/town-night.webp)] bg-[length:auto_300px] bg-bottom bg-repeat-x [image-rendering:pixelated] [mask-image:linear-gradient(to_bottom,transparent,#000_35%)] [[data-theme=dark]_&]:block";
 
-export function WorldSplash({ exit = false }: { exit?: boolean }) {
+function useSplashClock() {
   const [since] = useState(() => startedAt);
   const entering = since === null;
   const [clock] = useState(() => ({
@@ -58,16 +58,14 @@ export function WorldSplash({ exit = false }: { exit?: boolean }) {
   }, []);
   const rise = (step: number, kind = "motion-safe:animate-w-splash-in") =>
     entering ? { className: `${kind} motion-reduce:animate-w-fade`, style: { animationDelay: `${SHOW_AFTER_MS + step * 90}ms` } } : { className: "", style: undefined };
+  return { clock, rise };
+}
 
+type Rise = ReturnType<typeof useSplashClock>["rise"];
+
+function SplashBackdrop({ clock, rise }: { clock: ReturnType<typeof useSplashClock>["clock"]; rise: Rise }) {
   return (
-    <motion.div
-      initial={false}
-      exit={exit ? { opacity: 0, pointerEvents: "none", transition: { duration: 0.14, ease: [0.22, 1, 0.36, 1] } } : undefined}
-      className="fixed inset-0 z-[70] overflow-hidden text-w-strong"
-      style={SKY}
-      role="status"
-      aria-label="Loading Loka"
-    >
+    <>
       <div aria-hidden className="pointer-events-none absolute inset-0 [[data-theme=dark]_&]:opacity-[0.12]">
         {CLOUDS.map((c, i) => (
           <div key={i} className="absolute" style={{ left: c.x, top: c.y, opacity: c.o }}>
@@ -96,6 +94,33 @@ export function WorldSplash({ exit = false }: { exit?: boolean }) {
           ))}
         </div>
       </div>
+    </>
+  );
+}
+
+export function SplashScene({ children, label }: { children: React.ReactNode; label?: string }) {
+  const { clock, rise } = useSplashClock();
+  return (
+    <div className="fixed inset-0 overflow-hidden text-w-text" style={SKY} aria-label={label}>
+      <SplashBackdrop clock={clock} rise={rise} />
+      <div className="relative grid h-full place-items-center overflow-y-auto p-4 sm:p-6">{children}</div>
+    </div>
+  );
+}
+
+export function WorldSplash({ exit = false }: { exit?: boolean }) {
+  const { clock, rise } = useSplashClock();
+
+  return (
+    <motion.div
+      initial={false}
+      exit={exit ? { opacity: 0, pointerEvents: "none", transition: { duration: 0.14, ease: [0.22, 1, 0.36, 1] } } : undefined}
+      className="fixed inset-0 z-[70] overflow-hidden text-w-strong"
+      style={SKY}
+      role="status"
+      aria-label="Loading Loka"
+    >
+      <SplashBackdrop clock={clock} rise={rise} />
 
       <div className="relative grid h-full place-items-center pb-[150px]">
         <div className="flex flex-col items-center">

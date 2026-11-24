@@ -67,10 +67,7 @@ export function CommandRulesPanel({ ownerId }: { ownerId: string }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-w-xs leading-relaxed text-w-text2">
-        Off by default, so agents run commands the way their CLI allows. A block rule stops a command everywhere it appears, even inside pipes, <span className="font-mono">$( )</span>, <span className="font-mono">eval</span> or <span className="font-mono">sudo</span>. Adding any allow rule switches that agent to allow only: it may run the listed commands and harmless shell basics like <span className="font-mono">cd</span> and <span className="font-mono">echo</span>, nothing else. A rule is a command and its first words, like <span className="font-mono">git push</span> or <span className="font-mono">npm test</span>.
-      </p>
-      <form onSubmit={add} className="flex flex-wrap items-center gap-2 rounded-lg border-2 border-w-line2 bg-w-card p-3">
+      <form onSubmit={add} className="flex flex-wrap items-center gap-2 rounded-xl border-2 border-w-line bg-w-card/70 p-3">
         <WSelect
           size="sm"
           className="w-28"
@@ -110,10 +107,10 @@ export function CommandRulesPanel({ ownerId }: { ownerId: string }) {
         )}
       </form>
       {rules.length === 0 && rulesQuery.isSuccess && (
-        <EmptyState icon={Terminal} title="No command rules" description="Agents run commands the way their CLI allows. Add a rule above or ask your main agent to." />
+        <EmptyState icon={Terminal} title="No command rules" description="Block a command like git push, or allow only the ones you list. Until then each CLI follows its own settings." />
       )}
       {groups.map((group) => (
-        <div key={group.id} className="rounded-lg border-2 border-w-line bg-w-field/70 p-3">
+        <div key={group.id} className="rounded-xl border-2 border-w-line bg-w-card/70 p-3">
           <p className="mb-2 text-w-sm font-semibold text-w-strong">
             {nameOf(group.id === EVERYONE ? null : group.id)}
             {allowOnly.has(group.id) && <span className="ml-2 rounded-md bg-w-lemon px-1.5 py-0.5 text-w-2xs font-normal text-w-text2">allow only</span>}
@@ -133,7 +130,7 @@ export function CommandRulesPanel({ ownerId }: { ownerId: string }) {
         </div>
       ))}
       <InfoNote>
-        Rules are checked for Claude Code quests, and for OpenCode quests outside the sandbox. Codex, Cursor and oh-my-pi run commands their own way, so set their limits in their own settings. An allowed command that runs other programs (like bash, python or make) can still run anything, so leave those off an allow list when you mean it.
+        Checked for Claude Code and OpenCode quests. Allowing bash, python or make allows anything they run.
       </InfoNote>
       {error && <p role="alert" className="text-w-xs text-w-danger">{error}</p>}
     </div>

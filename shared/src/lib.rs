@@ -20,6 +20,7 @@ pub mod command_rules;
 pub mod event_scope;
 pub mod expertise;
 pub mod feeds;
+pub mod link_preview;
 pub mod feed_auth;
 pub mod feed_intake;
 pub mod outside;

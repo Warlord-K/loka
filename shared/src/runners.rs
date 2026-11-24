@@ -536,6 +536,8 @@ pub struct RunnerJob {
     pub pr_action: Option<crate::pr_actions::ActionJob>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compact_first: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tool_timing: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -592,6 +594,31 @@ pub struct LeaseSteers {
 }
 
 pub const USAGE_EVENT: &str = "usage";
+pub const TOOL_TIMING_EVENT: &str = "tool_timing";
+pub const TOOL_TIMING_ID_MAX_CHARS: usize = 200;
+pub const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+pub const TOOL_TIMING_MAX_DURATION_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolTiming {
+    pub id: String,
+    pub started_at_ms: u64,
+    pub duration_ms: u64,
+}
+
+impl ToolTiming {
+    pub fn valid(&self) -> bool {
+        !self.id.trim().is_empty()
+            && self.id.chars().count() <= TOOL_TIMING_ID_MAX_CHARS
+            && !self.id.chars().any(char::is_control)
+            && self.started_at_ms > 0
+            && self.started_at_ms <= JS_SAFE_INTEGER
+            && self.duration_ms <= TOOL_TIMING_MAX_DURATION_MS
+            && self.started_at_ms.checked_add(self.duration_ms).is_some_and(|end| end <= JS_SAFE_INTEGER)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrSync {
     Merged,
@@ -2013,7 +2040,12 @@ impl RunnerStore {
             let kinds: Vec<&str> = batch.iter().map(|event| event.kind.as_str()).collect();
             let tools: Vec<Option<String>> = batch
                 .iter()
-                .map(|event| event.tool.as_ref().map(|tool| tool.chars().take(200).collect::<String>()))
+                .map(|event| {
+                    event
+                        .tool
+                        .as_ref()
+                        .map(|tool| tool.chars().take(crate::run_recording::TOOL_MAX_CHARS).collect::<String>())
+                })
                 .collect();
             let bodies: Vec<String> = batch.iter().map(|event| event.text.chars().take(20_000).collect()).collect();
             sqlx::query(

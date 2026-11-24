@@ -65,6 +65,39 @@ export function ShortcutList({ className }: { className?: string }) {
   );
 }
 
+const GROUPS: { title: string; from: number; to: number }[] = [
+  { title: "Everywhere", from: 0, to: 7 },
+  { title: "In the town", from: 7, to: 10 },
+  { title: "Open a view", from: 10, to: SHORTCUTS.length },
+];
+
+function GroupCard({ title, rows }: { title: string; rows: [string | string[], string][] }) {
+  return (
+    <section className="space-y-2">
+      <h3 className="px-1 text-w-xs font-semibold text-w-muted">{title}</h3>
+      <div className="divide-y-2 divide-w-line overflow-hidden rounded-xl border-2 border-w-line bg-w-card/70">
+        {rows.map(([k, v]) => (
+          <div key={v} className="flex items-center gap-4 px-4 py-2.5">
+            <span className="min-w-0 flex-1 text-w-sm text-w-text">{v}</span>
+            <Keys keys={Array.isArray(k) ? k : [k]} />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+export function ShortcutGroups() {
+  return (
+    <div className="grid items-start gap-6 @4xl:grid-cols-2">
+      {GROUPS.map((g) => (
+        <GroupCard key={g.title} title={g.title} rows={SHORTCUTS.slice(g.from, g.to)} />
+      ))}
+      <GroupCard title="In the terminal" rows={[...terminalShortcutRows(keyProfile(isDesktopApp())), ["Esc", "Close the terminal window (asks while shells run)"]]} />
+    </div>
+  );
+}
+
 export function ShortcutSheet({ onClose }: { onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {

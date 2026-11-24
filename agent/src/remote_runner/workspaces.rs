@@ -195,7 +195,7 @@ fn scan(roots: &[PathBuf]) -> Usage {
             sizes.push(QuestUse { id: folder.id, bytes: checkout + temp, temp, build });
         }
     }
-    sizes.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    sizes.sort_by_key(|quest| std::cmp::Reverse(quest.bytes));
     Usage {
         bytes: sizes.iter().map(|quest| quest.bytes).sum::<u64>() + session_temp,
         tasks: sizes.len(),
@@ -527,7 +527,7 @@ struct LeftOver {
 }
 
 fn largest_first(mut folders: Vec<DiskFolder>) -> Vec<DiskFolder> {
-    folders.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    folders.sort_by_key(|folder| std::cmp::Reverse(folder.bytes));
     folders.truncate(FOLDERS_LISTED);
     folders
 }

@@ -42,7 +42,7 @@ export function atLeast(me: Me | null, role: Role): boolean {
 export type ProfileAction = "status" | "settings" | "progress" | "appearance" | "shortcuts" | "changelog";
 
 const PROFILE_ITEM = cn(
-  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm text-w-text2 outline-none transition-colors duration-100 hover:bg-w-sand hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
+  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm font-medium text-w-text2 outline-none transition-colors duration-100 hover:bg-w-sand hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
 );
 
 export function ProfileMenu({ me, progress, onAction }: { me: Me | null; progress: Progress | null; onAction: (action: ProfileAction) => void }) {
@@ -124,7 +124,7 @@ function XpRow({ progress, onClick }: { progress: Progress; onClick: () => void 
       type="button"
       onClick={onClick}
       title={`${progress.next_level_xp - progress.xp} xp to level ${progress.level + 1}`}
-      className={cn("flex w-full items-center gap-2 border-t-2 border-dashed border-w-line px-3 py-1.5 text-left transition-colors duration-200 hover:bg-w-sand/70", FOCUS, "focus-visible:ring-inset focus-visible:ring-offset-0")}
+      className={cn("flex w-full items-center gap-2 border-t-2 border-w-line px-3 py-1.5 text-left transition-colors duration-200 hover:bg-w-sand/70", FOCUS, "focus-visible:ring-inset focus-visible:ring-offset-0")}
     >
       <span className={cn(PIXEL, "shrink-0 text-w-sm leading-none text-w-text")}>Lv {progress.level}</span>
       <span className="h-2.5 min-w-[4rem] flex-1 overflow-hidden rounded-[0.1875rem] border-[1.5px] border-w-ink bg-w-field p-px" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label="Progress to the next level">

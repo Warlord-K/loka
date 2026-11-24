@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { AnimatePresence } from "framer-motion";
 import { ArrowLeft, CaretRight, ChatsCircle, Hash, PencilSimple, Plus, SidebarSimple, Star, UserCircle, UsersThree, X } from "@phosphor-icons/react";
 import { latestOnly } from "@/lib/latest";
 import { conversationIsForeground, conversationIsForegroundNow, guardedDetailLoader, type ConversationForeground, type NavigationRequest } from "@/lib/exact-world-navigation";
@@ -17,18 +18,19 @@ import {
   type Person,
   type WorldAgent,
   type WorldEvent,
+  type Attachment,
 } from "@/lib/world";
 import { BTN_SECONDARY, CHUNKY, FOCUS, INPUT, NAV_GLIDE, NAV_HEADING, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, SIDEBAR, UNREAD, WINDOW } from "./styles";
 import Glide from "./glide";
 import { Keycap } from "./keycap";
-import { WSelect } from "./controls";
+import { EntityPicker } from "./entity-picker";
 import { FilterField } from "./filter-field";
 import { PushToTalkKeys, SpokenMark, VoiceField } from "./voice-ui";
 import { expectSpokenReply } from "./speech";
 import { useDraft, useDraftKeys } from "./drafts";
 import { channelRef, useMessageJump } from "./message-links";
-import { QuotedBlock, QuotePreview, quoteProps, useQuote } from "./quote";
-import { AttachButton, AttachmentGrid, DayDivider, MessageEditor, NewMessagesPill, PendingStrip, RichText, useAgentHandles, useAttachments, useFollowBottom, usePersonHandles, useRefetchOnResume } from "./chat-kit";
+import { QuotedBlock, QuotePreview, quoteProps, useQuote, type MessageQuote } from "./quote";
+import { AttachButton, AttachmentGrid, DayDivider, DropHint, DayPill, UnreadLine, UnreadPill, MessageEditor, NewMessagesPill, PendingStrip, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom, usePersonHandles, useRefetchOnResume } from "./chat-kit";
 import { AgentAvatar, AgentFace, PersonAvatar, portraitOf, startsGroup, useArtVersion } from "./channel-ui";
 import { mentionHandle, useMentionPicker, type MentionCandidate } from "./mention-picker";
 import { EmptyState, GHOST_ICON_BTN, WindowHeader, ListEmpty } from "./settings-shell";
@@ -82,7 +84,7 @@ function ChatSection({ id, title, count, unread = 0, collapsed, onToggle, action
   );
 }
 
-const chatCache: { channels: ChannelSummary[]; people: Person[] } = { channels: [], people: [] };
+const chatCache: { channels: ChannelSummary[]; people: Person[]; loaded: boolean } = { channels: [], people: [], loaded: false };
 
 function handleOf(name: string): string {
   return name.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
@@ -114,10 +116,12 @@ export function ChatPanel({
   foreground: rootForeground,
   onClearMessageFocus,
   compact = false,
+  locked = false,
 }: {
   foreground: ConversationForeground;
   onClearMessageFocus?: () => void;
   compact?: boolean;
+  locked?: boolean;
   meId: string | null;
   agents: WorldAgent[];
   teams: Team[];
@@ -139,9 +143,12 @@ export function ChatPanel({
 }) {
   const [channels, setChannelState] = useState<ChannelSummary[]>(() => chatCache.channels);
   const [people, setPeopleState] = useState<Person[]>(() => chatCache.people);
+  const [channelsLoaded, setChannelsLoaded] = useState(() => chatCache.loaded);
   const setChannels = useCallback((list: ChannelSummary[]) => {
     chatCache.channels = list;
+    chatCache.loaded = true;
     setChannelState(list);
+    setChannelsLoaded(true);
   }, []);
   const setPeople = useCallback((list: Person[]) => {
     chatCache.people = list;
@@ -346,7 +353,7 @@ export function ChatPanel({
         setDetail((detail) => detail && hasChannel(detail.id) ? detail : null);
         setMessages((messages) => messages.length && !hasChannel(messages[0].channel_id) ? [] : messages);
       })
-      .catch(() => {});
+      .catch(() => setChannelsLoaded(true));
   }, [channelLists, setChannels]);
 
   const scheduleChannels = useCallback(() => {
@@ -644,7 +651,31 @@ export function ChatPanel({
     [commitDelete],
   );
   const visibleMessages = useMemo(() => (trash ? messages.filter((m) => m.id !== trash.id) : messages), [messages, trash]);
-  const freshMessage = useFreshMessages(agentId ? null : current, visibleMessages.map((m) => String(m.id)));
+  const [unreadMark, setUnreadMark] = useState<{ channel: string; unread: number; id: number | null } | null>(null);
+  useEffect(() => {
+    if (!current || agentId) return;
+    if (unreadMark?.channel === current) return;
+    const unread = channels.find((c) => c.id === current)?.unread ?? 0;
+    setUnreadMark({ channel: current, unread, id: null });
+  }, [current, agentId, channels, unreadMark?.channel]);
+  useEffect(() => {
+    if (!unreadMark || unreadMark.id !== null || !unreadMark.unread || unreadMark.channel !== current) return;
+    const mine = (m: ChannelMessage) => m.author_kind === "user" && m.author_user_id === meId;
+    const list = visibleMessages.filter((m) => m.channel_id === current);
+    if (!list.length) return;
+    let left = unreadMark.unread;
+    let at: number | null = null;
+    for (let i = list.length - 1; i >= 0 && left > 0; i--) {
+      if (mine(list[i])) continue;
+      at = list[i].id;
+      left -= 1;
+    }
+    setUnreadMark({ ...unreadMark, id: at ?? -1 });
+  }, [unreadMark, visibleMessages, current, meId]);
+  const markId = unreadMark?.channel === current && unreadMark.id && unreadMark.id > 0 ? unreadMark.id : null;
+  const [sending, setSending] = useState<{ key: number; channel: string; at: string; body: string; quote: MessageQuote | null; attachments: Attachment[] }[]>([]);
+  const settled = useRef(new Set<string>());
+  const freshMessage = useFreshMessages(agentId ? null : current, visibleMessages.map((m) => String(m.id)), (id) => settled.current.has(id));
 
   const saveEdit = async (messageId: number, text: string) => {
     if (!current) return;
@@ -670,6 +701,9 @@ export function ChatPanel({
     if (!current || (!draft.trim() && !files.ready.length) || files.uploading) return;
     const body = draft.trim();
     const attached = files.ready;
+    const shownFiles = files.pending.flatMap((p) => (p.attachment ? [p.attachment as Attachment] : []));
+    const key = Date.now() + Math.random();
+    setSending((list) => [...list, { key, channel: current, at: new Date().toISOString(), body, quote, attachments: shownFiles }]);
     setDraft("");
     files.clear();
     follow.stick();
@@ -682,6 +716,8 @@ export function ChatPanel({
       setQuote(quoted);
       return null;
     });
+    if (sent) settled.current.add(String(sent.id));
+    setSending((list) => list.filter((item) => item.key !== key));
     if (sent) {
       const pending = pendingSent.current.get(sent.channel_id) ?? new Map<number, ChannelMessage>();
       pending.set(sent.id, sent);
@@ -736,6 +772,7 @@ export function ChatPanel({
   const addMember = async (value: string) => {
     if (!current || !value) return;
     const [kind, id] = value.split(":") as ["user" | "agent", string];
+    setAdding(value);
     await worldApi.addMember(current, kind, id).catch(() => {});
     setAdding("");
     loadDetail();
@@ -848,6 +885,12 @@ export function ChatPanel({
   const ownerLabel = (owner: string) => {
     const person = people.find((p) => p.id === owner);
     return `${person ? personName(person) : "Someone"}'s agents`;
+  };
+  const typistOwner = (agentId: string) => {
+    const agent = agents.find((a) => a.id === agentId);
+    if (!agent?.owner_user_id || agent.owner_user_id === meId) return null;
+    const person = people.find((p) => p.id === agent.owner_user_id);
+    return person ? personName(person) : null;
   };
   const artVersion = useArtVersion();
   const portraits = useMemo(() => Object.fromEntries(agents.map((a) => [a.id, portraitOf(a)])), [agents, artVersion]);
@@ -978,7 +1021,7 @@ export function ChatPanel({
           }}
           style={listPane.style}
           className={cn(
-            "min-h-0 shrink-0 flex-col overflow-y-auto overflow-x-hidden border-r-2 border-dashed border-w-line2 px-2.5 pb-4 pt-3 text-w-sm transition-[width,opacity,padding,visibility] duration-300 ease-w-drawer motion-reduce:transition-none sm:[&>*:not(.absolute)]:min-w-[13.75rem]",
+            "min-h-0 shrink-0 flex-col overflow-y-auto overflow-x-hidden border-r-2 border-w-line px-2.5 pb-4 pt-3 text-w-sm transition-[width,opacity,padding,visibility] duration-300 ease-w-drawer motion-reduce:transition-none sm:[&>*:not(.absolute)]:min-w-[13.75rem]",
             !compact && "sm:flex",
             !compact && (listHidden ? "sm:invisible sm:!w-0 sm:border-r-0 sm:px-0 sm:opacity-0" : listPane.custom ? "sm:w-[var(--pane-w)]" : "sm:w-60 xl:w-64"),
             NAV_GLIDE,
@@ -995,6 +1038,12 @@ export function ChatPanel({
             onEnter={() => asideRef.current?.querySelector<HTMLButtonElement>("button[data-chat-item]")?.click()}
             onArrowDown={() => asideRef.current?.querySelector<HTMLButtonElement>("button[data-chat-item]")?.focus()}
           />
+          {!channelsLoaded ? (
+            <div role="status" className="px-2.5 py-2 text-w-sm text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_150ms_both]">
+              <Shimmer>Loading chats</Shimmer>
+            </div>
+          ) : (
+          <div className="flex flex-col motion-safe:animate-w-fade">
           <ChatSection id="channels" unread={channelsOnly.reduce((n, c) => n + c.unread, 0)} title="Channels" count={channelsOnly.length} collapsed={folded("channels")} onToggle={toggleSection} action={
             <button type="button" onClick={() => { onBeginNavigation?.(); setCreating((current) => !current); }} aria-label="New channel" title="New channel" className="grid h-6 w-6 place-items-center rounded-md transition-colors hover:bg-w-paper hover:text-w-text">
               <Plus size={13} weight="bold" />
@@ -1066,6 +1115,8 @@ export function ChatPanel({
               ))}
             </ChatSection>
           )}
+          </div>
+          )}
         </aside>
         {!compact && !listHidden && <PaneResizer pane={listPane} edge="right" label="Resize the chat list" className="hidden sm:block" />}
 
@@ -1077,9 +1128,11 @@ export function ChatPanel({
           ) : detail ? (
             <>
               <header className="flex items-center gap-3 border-b-2 border-dashed border-w-line2 px-3 py-3 sm:px-5">
-                <button type="button" onClick={backToChats} aria-label="Back to chats" className={cn(GHOST_ICON_BTN, !compact && "sm:hidden")}>
-                  <ArrowLeft size={18} weight="bold" />
-                </button>
+                {!locked && (
+                  <button type="button" onClick={backToChats} aria-label="Back to chats" className={cn(GHOST_ICON_BTN, !compact && "sm:hidden")}>
+                    <ArrowLeft size={18} weight="bold" />
+                  </button>
+                )}
                 {detail.kind === "dm" ? (
                   <PersonAvatar id={detail.id} name={dmTitle(detail)} size={36} soft />
                 ) : (
@@ -1121,36 +1174,32 @@ export function ChatPanel({
                     )}
                   </div>
                   {detail.kind === "channel" && (
-                    <WSelect
-                      size="sm"
+                    <EntityPicker
                       ariaLabel="Add to channel"
-                      value={adding}
-                      placeholder="+ Add"
-                      onChange={(v) => void addMember(v)}
-                      className="w-auto whitespace-nowrap"
-                      options={[
-                        ...agents
-                          .filter((a) => !memberKeys.has(`agent:${a.id}`) && (a.visibility === "public" || a.owner_user_id === meId))
-                          .map((a) => ({ value: `agent:${a.id}`, label: a.name, hint: "agent" })),
-                        ...people
-                          .filter((p) => !memberKeys.has(`user:${p.id}`))
-                          .map((p) => ({ value: `user:${p.id}`, label: personName(p), hint: "person" })),
-                      ]}
+                      disabled={!!adding}
+                      emptyMessage="Everyone is already in this channel."
+                      onSelect={(value) => void addMember(value)}
+                      agents={agents
+                        .filter((a) => !memberKeys.has(`agent:${a.id}`) && (a.visibility === "public" || a.owner_user_id === meId))
+                        .map((agent) => ({ value: `agent:${agent.id}`, agent }))}
+                      people={people
+                        .filter((p) => !memberKeys.has(`user:${p.id}`))
+                        .map((person) => ({ value: `user:${person.id}`, person, label: personName(person) }))}
                     />
                   )}
                 </div>
               </header>
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-2 pt-3 [&>:first-child]:mt-auto">
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-2 pt-3 [&>:nth-child(2)]:mt-auto">
+                <DayPill endRef={endRef} />
+                {markId && <UnreadPill endRef={endRef} count={unreadMark?.unread ?? 0} />}
                 {visibleMessages.length === 0 && (
-                  <div className="mx-auto mb-6 max-w-sm px-4 text-center">
-                    <span className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-2xl bg-w-aqua text-w-link">
-                      {detail.kind === "dm" ? <UserCircle size={28} weight="duotone" /> : <Hash size={28} weight="bold" />}
-                    </span>
-                    <p className="text-w-lg font-semibold text-w-strong">{detail.kind === "dm" ? `Say hi to ${dmTitle(detail)}` : `Welcome to #${detail.name}`}</p>
-                    <p className="mt-1 text-w-sm text-w-muted">
-                      {detail.kind === "team" ? "The team coordinates here. Your messages reach the team lead. @mention a teammate to pull them in." : "Type @ to mention a person or pull an agent in."}
-                    </p>
-                  </div>
+                  <EmptyState
+                    size="lg"
+                    className="mb-2"
+                    icon={detail.kind === "dm" ? UserCircle : Hash}
+                    title={detail.kind === "dm" ? `Your messages with ${dmTitle(detail)} will show up here` : `#${detail.name} starts here`}
+                    description={detail.kind === "team" ? "The team coordinates here. Your messages reach the team lead, and @mention pulls in a teammate." : detail.kind === "dm" ? "Say hi below. Only the two of you see this chat." : "Type @ below to mention a person or pull an agent in."}
+                  />
                 )}
                 {visibleMessages.map((m, i) => {
                   const first = startsGroup(m, visibleMessages[i - 1]);
@@ -1162,14 +1211,15 @@ export function ChatPanel({
                       <div className="px-4">
                         <DayDivider at={m.created_at} previous={visibleMessages[i - 1]?.created_at} />
                       </div>
+                      {m.id === markId && <UnreadLine count={unreadMark?.unread ?? 0} />}
                       <MessageRow
                         id={channelRef(m.id)}
                         first={first}
                         createdAt={m.created_at}
                         highlighted={highlighted === channelRef(m.id)}
                         editing={editing === m.id}
-                        fresh={freshMessage(String(m.id)) && "in"}
-                        className="sm:px-5"
+                        fresh={freshMessage(String(m.id)) && !mine && "in"}
+                        className={cn("sm:px-5", mine && freshMessage(String(m.id)) && "origin-bottom-left motion-safe:animate-w-msg-send motion-reduce:animate-w-fade")}
                         avatar={
                           m.author_kind === "agent" ? (
                             <button type="button" onClick={() => agent && selectAgent(agent.id)} aria-label={`Open ${name}`}>
@@ -1212,12 +1262,41 @@ export function ChatPanel({
                     </Fragment>
                   );
                 })}
+                {sending
+                  .filter((item) => item.channel === current && !visibleMessages.some((m) => m.author_user_id === meId && m.body === item.body && Date.parse(m.created_at) >= Date.parse(item.at) - 10_000))
+                  .map((item, i) => {
+                    const last = visibleMessages[visibleMessages.length - 1];
+                    const grouped = i > 0 || (!!last && last.author_kind === "user" && last.author_user_id === meId && Date.parse(item.at) - Date.parse(last.created_at) < 5 * 60_000);
+                    const me = people.find((person) => person.id === meId);
+                    const myName = me ? personName(me) : "You";
+                    return (
+                      <MessageRow
+                        key={item.key}
+                        first={!grouped}
+                        createdAt={item.at}
+                        hover={false}
+                        className="origin-bottom-left opacity-80 sm:px-5 motion-safe:animate-w-msg-send motion-reduce:animate-w-fade"
+                        avatar={<PersonAvatar id={meId ?? myName} name={myName} soft />}
+                        header={
+                          <MessageAuthor name={myName} you createdAt={item.at}>
+                            <span className="text-w-2xs">
+                              <Shimmer>Sending</Shimmer>
+                            </span>
+                          </MessageAuthor>
+                        }
+                      >
+                        {item.quote && <QuotedBlock quote={item.quote} />}
+                        <RichText text={item.body} handles={agentsByHandle} people={peopleByHandle} onOpenAgent={selectAgent} onOpenPerson={openPerson} className="text-w-text" />
+                        <AttachmentGrid items={item.attachments} />
+                      </MessageRow>
+                    );
+                  })}
                 <ChannelSeen messages={messages} meId={meId} agents={agents} className="px-1" />
                 <NewMessagesPill show={follow.unseen} away={follow.away} onClick={follow.jump} />
                 <div ref={endRef} />
               </div>
               {!canPost ? (
-                <p className="border-t-2 border-dashed border-w-line2 bg-w-sand p-3 text-w-sm text-w-muted">You have read access, so you can follow along here but not post.</p>
+                <p className="border-t-2 border-w-line bg-w-sand p-3 text-w-sm text-w-muted">You have read access, so you can follow along here but not post.</p>
               ) : (
                 <div className="px-3 pb-3 pt-1 sm:px-5 sm:pb-4" {...files.dropProps}>
                   {(trash || trashError) && (
@@ -1234,15 +1313,18 @@ export function ChatPanel({
                       )}
                     </div>
                   )}
-                  <TypingLine channelId={detail.id} replyTo={null} />
-                  <div className="relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors focus-within:border-w-teal focus-within:ring-2 focus-within:ring-w-teal/25">
+                  <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors duration-150 ease-w-out focus-within:border-w-ink">
                     {picker.popover}
                     {quote && <QuotePreview quote={quote} onClear={() => setQuote(null)} />}
-                    <PendingStrip pending={files.pending} onRemove={files.remove} />
-                    <form onSubmit={send} className="flex items-end gap-2 p-2">
-                      <AttachButton onFiles={files.add} />
+                    <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />
+                    <DropHint show={files.dragging} />
+                    <form onSubmit={send} className="flex">
                       <VoiceField
                         composer
+                        tools={{
+                          start: <AttachButton onFiles={files.add} />,
+                          end: <SendButton disabled={files.uploading || (!draft.trim() && !files.ready.length)} />,
+                        }}
                         inputRef={inputRef}
                         value={draft}
                         onChange={(v) => {
@@ -1261,20 +1343,22 @@ export function ChatPanel({
                         }}
                         placeholder={detail.kind === "dm" ? `Message ${dmTitle(detail)}` : `Message #${detail.name}`}
                         ariaLabel="Message"
-                        className="[&_textarea::placeholder]:overflow-hidden [&_textarea::placeholder]:text-ellipsis [&_textarea::placeholder]:whitespace-nowrap [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:!shadow-none [&_textarea]:!ring-0"
+                        className="[&_textarea::placeholder]:overflow-hidden [&_textarea::placeholder]:text-ellipsis [&_textarea::placeholder]:whitespace-nowrap"
                       />
-                      <button
-                        type="submit"
-                        disabled={files.uploading || (!draft.trim() && !files.ready.length)}
-                        className={cn(CHUNKY, "h-10 bg-w-teal px-3 text-w-base hover:bg-w-teal2 font-semibold text-w-strong")}
-                      >
-                        Send
-                      </button>
                     </form>
                   </div>
-                  <p className={cn("mt-1.5 hidden items-center gap-1.5 whitespace-nowrap px-1 text-w-2xs text-w-faint", !compact && "sm:flex")}>
-                    <Keycap size="sm">Enter</Keycap> send <Keycap size="sm">Shift</Keycap><Keycap size="sm">Enter</Keycap> new line <Keycap size="sm">@</Keycap> mention <PushToTalkKeys /> talk
-                  </p>
+                  <TypingLine
+                    channelId={detail.id}
+                    replyTo={null}
+                    agents={agents}
+                    ownerOf={typistOwner}
+                    className="mt-1"
+                    idle={
+                      <span className={cn("hidden items-center gap-1.5 whitespace-nowrap text-w-2xs text-w-faint", !compact && "sm:flex")}>
+                        <Keycap size="sm">Enter</Keycap> send <Keycap size="sm">Shift</Keycap><Keycap size="sm">Enter</Keycap> new line <Keycap size="sm">@</Keycap> mention <PushToTalkKeys /> talk
+                      </span>
+                    }
+                  />
                 </div>
               )}
             </>
@@ -1295,38 +1379,42 @@ export function ChatPanel({
           )}
         </section>
         {openThread !== null && current && detail && !compact && <PaneResizer pane={threadPane} edge="left" label="Resize the thread" className="hidden lg:block" />}
-        {openThread !== null && current && detail && (
-          <ThreadPanel
-            visible={conversationVisible}
-            style={threadPane.style}
-            key={`${current}:${openThread}`}
-            title="Thread"
-            subtitle={detail.kind === "dm" ? dmTitle(detail) : `#${detail.name}`}
-            draftKey={`channel:${current}:thread:${openThread}`}
-            load={(intent) => navigationDetails.channelReplies(intent, current, focusChannel?.thread?.root === openThread ? focusChannel.thread.reply : openThread).then((rows) => rows?.map(threadItem))}
-            refreshOn={(ev) =>
-              (ev.type === "channel.message" || ev.type === "channel.edited" || ev.type === "channel.deleted") &&
-              ev.payload.channel_id === current &&
-              (ev.payload.reply_to === openThread || ev.payload.message_id === openThread || ev.type === "channel.edited")
-            }
-            quoteTarget={`thread:channel:${current}:${openThread}`}
-            send={async (text, spoken, attachments, quote) => {
-              await worldApi.postChannel(current, text, attachments, openThread, spoken || undefined, quote);
-              if (spoken) expectSpokenReply(`channel:${current}`);
-              loadCurrent();
-            }}
-            canPost={canPost}
-            handles={agentsByHandle}
-            people={peopleByHandle}
-            onOpenAgent={selectAgent}
-            onOpenPerson={openPerson}
-            candidates={candidates}
-            typing={<TypingLine channelId={current} replyTo={openThread} />}
-            focus={focusChannel?.thread?.root === openThread ? { id: String(focusChannel.thread.reply), nonce: focusChannel.nonce } : null}
-            onClose={closeThread}
-            className={cn("absolute inset-0 z-20", !compact && "lg:static lg:shrink-0 lg:border-l-2 lg:border-dashed lg:border-w-line2", !compact && (threadPane.custom ? "lg:w-[var(--pane-w)]" : "lg:w-[26rem]"))}
-          />
-        )}
+        <AnimatePresence initial={false}>
+          {openThread !== null && current && detail && (
+            <Fragment key="thread">
+              <ThreadPanel
+                visible={conversationVisible}
+                style={threadPane.style}
+                key={`${current}:${openThread}`}
+                title="Thread"
+                subtitle={detail.kind === "dm" ? dmTitle(detail) : `#${detail.name}`}
+                draftKey={`channel:${current}:thread:${openThread}`}
+                load={(intent) => navigationDetails.channelReplies(intent, current, focusChannel?.thread?.root === openThread ? focusChannel.thread.reply : openThread).then((rows) => rows?.map(threadItem))}
+                refreshOn={(ev) =>
+                  (ev.type === "channel.message" || ev.type === "channel.edited" || ev.type === "channel.deleted") &&
+                  ev.payload.channel_id === current &&
+                  (ev.payload.reply_to === openThread || ev.payload.message_id === openThread || ev.type === "channel.edited")
+                }
+                quoteTarget={`thread:channel:${current}:${openThread}`}
+                send={async (text, spoken, attachments, quote) => {
+                  await worldApi.postChannel(current, text, attachments, openThread, spoken || undefined, quote);
+                  if (spoken) expectSpokenReply(`channel:${current}`);
+                  loadCurrent();
+                }}
+                canPost={canPost}
+                handles={agentsByHandle}
+                people={peopleByHandle}
+                onOpenAgent={selectAgent}
+                onOpenPerson={openPerson}
+                candidates={candidates}
+                typing={<TypingLine channelId={current} replyTo={openThread} agents={agents} ownerOf={typistOwner} className="mt-1" />}
+                focus={focusChannel?.thread?.root === openThread ? { id: String(focusChannel.thread.reply), nonce: focusChannel.nonce } : null}
+                onClose={closeThread}
+                className={cn("absolute inset-0 z-20", !compact && "lg:static lg:shrink-0 lg:border-l-2 lg:border-w-line", !compact && (threadPane.custom ? "lg:w-[var(--pane-w)]" : "lg:w-[26rem]"))}
+              />
+            </Fragment>
+          )}
+        </AnimatePresence>
       </div>
     </div>
   );

@@ -1,22 +1,27 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
+import { qk } from "@/lib/query-keys";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowCounterClockwise, ArrowDown, Brain, Check, Copy, File as FileIcon, GitPullRequest, Lightning, Paperclip, PencilSimple, Play, Terminal, TerminalWindow, Trash, X } from "@phosphor-icons/react";
+import { AnimatePresence, motion } from "framer-motion";
+import { EASE_SNAP } from "./motion";
+import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, Brain, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, Lightning, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
+import * as PopoverPrimitive from "@radix-ui/react-popover";
+import { Keycap } from "./keycap";
 import { cn, safeDecode } from "@/lib/utils";
 import { useCopy } from "@/lib/copy";
 import { SCROLL_JUMP } from "@/lib/scroll";
 import { codeLocalPaths, LocalPathContext, parseLocalPath, PathLink } from "./local-path";
 import { causeLabel, dayLabel, draftDecision, messageTime, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type BackendModels, type MessageMeta, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
 import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS } from "./styles";
-import { WCombobox, WSelect } from "./controls";
-import { isDesktopApp } from "@/lib/desktop";
-import { openBrowser } from "./in-app-browser";
+import { MENU, WCombobox, WSelect } from "./controls";
+import { ExternalLink } from "./external-link";
 import { OpenWorkshop } from "./workbench/open-workshop";
 import { textOf } from "./message-links";
 import { LinkedText, ReviewDiff } from "./review-draft";
-import { allowedEmbedUrl, embedFromHref, EmbedView, linkEmbeds, useChannelNames } from "./embeds";
+import { allowedEmbedUrl, embedFromHref, EmbedView, LinkPreview, linkEmbeds, useChannelNames } from "./embeds";
 import { headingSlug } from "@/lib/reports";
 import { isMedia, MediaGrid, mediaUrl, UploadMedia, ZoomImage } from "./media-view";
 import { cliName, modelName } from "@/lib/model-names";
@@ -375,21 +380,11 @@ export function RichText({
           );
         }
         if (href && PR.test(href)) return <PrChip url={href} />;
+        if (href && title === "card" && /^https?:\/\//i.test(href)) return <LinkPreview url={href}>{children}</LinkPreview>;
         return (
-          <a
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => {
-              if (!href || !/^https?:\/\//i.test(href) || !isDesktopApp() || e.metaKey || e.ctrlKey || e.shiftKey) return;
-              e.preventDefault();
-              openBrowser(href);
-            }}
-            title={isDesktopApp() ? "Opens in the Loka browser. Cmd-click for your default browser" : undefined}
-            className="break-words text-w-link underline decoration-w-teal/50 hover:decoration-w-link"
-          >
+          <ExternalLink href={href} className="break-words text-w-link underline decoration-w-teal/50 hover:decoration-w-link">
             {children}
-          </a>
+          </ExternalLink>
         );
       },
       ul: ({ children }) => <ul className="my-1.5 ml-5 list-disc space-y-0.5">{children}</ul>,
@@ -447,7 +442,7 @@ export function RichText({
             {alt || "Image"} ({hostOf(src)})
           </a>
         ),
-      hr: () => <hr className="my-3 border-dashed border-w-line2" />,
+      hr: () => <hr className="my-3 border-w-line" />,
     }),
     [prose],
   );
@@ -898,6 +893,8 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     setAway(false);
     if (!box) return;
     const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const bottom = box.scrollHeight - box.clientHeight;
+    if (!calm && bottom - box.scrollTop > box.clientHeight * 3) box.scrollTop = bottom - box.clientHeight * 1.25;
     box.scrollTo({ top: box.scrollHeight, behavior: calm ? "auto" : "smooth" });
   };
   const stick = () => {
@@ -914,19 +911,187 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
   return { unseen, away, jump, stick };
 }
 
+const PILL_MOTION = {
+  initial: { opacity: 0, transform: "translateY(10px) scale(0.94)" },
+  animate: { opacity: 1, transform: "translateY(0px) scale(1)", transition: { type: "spring" as const, bounce: 0, visualDuration: 0.24, opacity: { duration: 0.12, ease: "linear" as const } } },
+  exit: { opacity: 0, transform: "translateY(6px) scale(0.97)", transition: { duration: 0.12, ease: EASE_SNAP } },
+};
+
+const TOP_PILL = {
+  initial: { opacity: 0, transform: "translateY(-10px) scale(0.94)" },
+  animate: PILL_MOTION.animate,
+  exit: { opacity: 0, transform: "translateY(-6px) scale(0.97)", transition: { duration: 0.12, ease: EASE_SNAP } },
+};
+
 export function NewMessagesPill({ show, away = false, onClick }: { show: boolean; away?: boolean; onClick: () => void }) {
-  if (!show && !away) return null;
+  const visible = show || away;
   return (
     <div className="pointer-events-none sticky bottom-2 z-10 h-0">
       <div className="absolute inset-x-0 bottom-0 flex justify-center">
-      <button
-        type="button"
-        onClick={onClick}
-        className={cn(BTN_PRIMARY_SM, "pointer-events-auto origin-bottom motion-safe:animate-w-msg-in motion-reduce:animate-w-fade")}
-      >
-        <ArrowDown size={14} weight="bold" />
-        {show ? "New messages" : "Jump to latest"}
-      </button>
+        <AnimatePresence>
+          {visible && (
+            <motion.button
+              key="pill"
+              type="button"
+              onClick={onClick}
+              {...PILL_MOTION}
+              className={cn(BTN_PRIMARY_SM, "pointer-events-auto origin-bottom shadow-[0_2px_0_rgb(var(--w-ink)),0_10px_24px_-12px_rgb(var(--w-ink)/0.45)]")}
+            >
+              <ArrowDown size={14} weight="bold" />
+              <span className="grid">
+                <span className={cn("[grid-area:1/1] transition-opacity duration-150", show ? "opacity-100" : "opacity-0")}>New messages</span>
+                <span aria-hidden={show} className={cn("[grid-area:1/1] transition-opacity duration-150", show ? "opacity-0" : "opacity-100")}>Jump to latest</span>
+              </span>
+            </motion.button>
+          )}
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+}
+
+export function UnreadLine({ count }: { count: number }) {
+  return (
+    <div data-unread-line role="separator" aria-label={`${count} new messages`} className="flex items-center gap-2 px-4 py-1 motion-safe:animate-w-fade sm:px-5">
+      <span className="h-0.5 flex-1 rounded-full bg-w-alert/55" />
+      <span className="shrink-0 rounded-md bg-w-alert px-1.5 py-0.5 text-w-3xs font-bold text-w-onalert">New</span>
+    </div>
+  );
+}
+
+export function UnreadPill({ endRef, count }: { endRef: RefObject<HTMLElement | null>; count: number }) {
+  const [above, setAbove] = useState(false);
+  const [done, setDone] = useState(false);
+  const boxRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    let frame = 0;
+    let retry = 0;
+    let box: HTMLElement | null = null;
+    const read = () => {
+      frame = 0;
+      const line = box?.querySelector<HTMLElement>("[data-unread-line]");
+      if (!box || !line) return setAbove(false);
+      const offset = line.getBoundingClientRect().top - box.getBoundingClientRect().top;
+      if (offset >= 0) setDone(true);
+      setAbove(offset < 0);
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(read);
+    };
+    const attach = () => {
+      box = scrollBox(endRef.current);
+      boxRef.current = box;
+      if (!box) {
+        retry = window.setTimeout(attach, 250);
+        return;
+      }
+      box.addEventListener("scroll", onScroll, { passive: true });
+      window.setTimeout(read, 400);
+    };
+    attach();
+    return () => {
+      box?.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(frame);
+      window.clearTimeout(retry);
+    };
+  }, [endRef]);
+  const open = above && !done && count > 0;
+  useEffect(() => {
+    const box = boxRef.current;
+    box?.toggleAttribute("data-unread-pill", open);
+    return () => box?.removeAttribute("data-unread-pill");
+  }, [open]);
+  const jump = () => {
+    const box = boxRef.current;
+    const line = box?.querySelector<HTMLElement>("[data-unread-line]");
+    if (!box || !line) return;
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const top = box.scrollTop + line.getBoundingClientRect().top - box.getBoundingClientRect().top - Math.min(box.clientHeight * 0.3, 160);
+    box.scrollTo({ top, behavior: calm ? "auto" : "smooth" });
+    setDone(true);
+  };
+  return (
+    <div className="pointer-events-none sticky top-2 z-20 h-0">
+      <div className="absolute inset-x-0 top-0 flex justify-center">
+        <AnimatePresence>
+          {open && (
+            <motion.button key="unread" type="button" onClick={jump} {...TOP_PILL} className={cn(CHUNKY, "pointer-events-auto flex h-8 origin-top items-center gap-1.5 bg-w-alert px-2.5 text-w-xs font-semibold text-w-onalert")}>
+              <ArrowUp size={13} weight="bold" />
+              {count === 1 ? "1 new message" : `${count} new messages`}
+            </motion.button>
+          )}
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+}
+
+export function DayPill({ endRef }: { endRef: RefObject<HTMLElement | null> }) {
+  const [label, setLabel] = useState<string | null>(null);
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    let box: HTMLElement | null = null;
+    let frame = 0;
+    let hide = 0;
+    let retry = 0;
+    const read = () => {
+      frame = 0;
+      if (!box) return;
+      const top = box.getBoundingClientRect().top;
+      let current: string | null = null;
+      let near = false;
+      for (const mark of box.querySelectorAll<HTMLElement>("[data-day]")) {
+        const y = mark.getBoundingClientRect().top - top;
+        if (y <= 14) current = mark.dataset.day ?? null;
+        else {
+          near = y < 44;
+          break;
+        }
+      }
+      if (!current || near || box.scrollTop < 4) {
+        setShown(false);
+        return;
+      }
+      setLabel(current);
+      setShown(true);
+      window.clearTimeout(hide);
+      hide = window.setTimeout(() => setShown(false), 1400);
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(read);
+    };
+    const attach = () => {
+      box = scrollBox(endRef.current);
+      if (!box) {
+        retry = window.setTimeout(attach, 250);
+        return;
+      }
+      box.addEventListener("scroll", onScroll, { passive: true });
+    };
+    attach();
+    return () => {
+      box?.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(frame);
+      window.clearTimeout(hide);
+      window.clearTimeout(retry);
+    };
+  }, [endRef]);
+  return (
+    <div aria-hidden className="pointer-events-none sticky top-2 z-10 h-0 transition-opacity duration-150 ease-w-out [[data-unread-pill]_&]:opacity-0">
+      <div className="absolute inset-x-0 top-0 flex justify-center">
+        <AnimatePresence>
+          {shown && label && (
+            <motion.span
+              key="day"
+              initial={{ opacity: 0, transform: "translateY(-6px)" }}
+              animate={{ opacity: 1, transform: "translateY(0px)", transition: { type: "spring", bounce: 0, visualDuration: 0.22, opacity: { duration: 0.12, ease: "linear" } } }}
+              exit={{ opacity: 0, transform: "translateY(-4px)", transition: { duration: 0.18, ease: EASE_SNAP } }}
+              className="rounded-lg border-2 border-w-line2 bg-w-paper/95 px-2.5 py-0.5 text-w-xs font-semibold text-w-text2 shadow-[0_6px_16px_-10px_rgb(var(--w-ink)/0.45)] backdrop-blur-[2px]"
+            >
+              {label}
+            </motion.span>
+          )}
+        </AnimatePresence>
       </div>
     </div>
   );
@@ -948,10 +1113,10 @@ export function MessageStamp({ createdAt, editedAt, className }: { createdAt: st
 export function DayDivider({ at, previous }: { at: string; previous?: string }) {
   if (previous && sameDay(previous, at)) return null;
   return (
-    <div role="separator" aria-label={dayLabel(at)} className="flex items-center gap-3 py-1 text-w-xs font-semibold text-w-muted">
-      <span className="h-px flex-1 border-t-2 border-dashed border-w-line" />
+    <div role="separator" aria-label={dayLabel(at)} data-day={dayLabel(at)} className="flex items-center gap-3 py-1 text-w-xs font-semibold text-w-muted">
+      <span className="h-px flex-1 bg-w-line" />
       <span>{dayLabel(at)}</span>
-      <span className="h-px flex-1 border-t-2 border-dashed border-w-line" />
+      <span className="h-px flex-1 bg-w-line" />
     </div>
   );
 }
@@ -1094,7 +1259,7 @@ export function MessageEditor({
             void save();
           }
         }}
-        className="w-full resize-y rounded-md border-2 border-w-ink bg-w-field px-2 py-1 text-w-base leading-relaxed outline-none focus:ring-2 focus:ring-w-teal"
+        className="w-full resize-y rounded-md border-2 border-w-ink bg-w-field px-2 py-1 text-w-base leading-relaxed outline-none focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
       />
       {rewind && !failed && (
         <p className="text-w-xs text-w-muted">Saving rewinds the chat to here: everything after this message is removed and the agent forgets it.</p>
@@ -1126,10 +1291,10 @@ function FileChip({ name, href, failed, faded }: { name: string; href?: string; 
     </>
   );
   const className = cn(
-    "flex h-10 items-center gap-1.5 rounded-lg border-2 border-w-ink bg-w-field px-2.5 text-w-xs text-w-text",
+    "flex h-10 items-center gap-2 rounded-lg border-2 border-w-line2 bg-w-card px-2.5 text-w-xs text-w-text transition-[border-color,background-color] duration-150 ease-w-out",
     faded && "opacity-50",
     failed && "border-w-danger opacity-60",
-    href && "hover:bg-w-sand",
+    href && cn("hover:border-w-ink hover:bg-w-sand", FOCUS),
   );
   return href ? (
     <a href={href} download={name || true} className={className} title={name}>
@@ -1264,7 +1429,7 @@ export function DraftQueue({ drafts, answered, onAnswer }: { drafts: Draft[]; an
             {d.path && <p className="mb-1 text-w-xs font-semibold text-w-muted">Comment</p>}
             {editing === i && !locked ? (
               <textarea
-                className="min-h-24 w-full resize-y rounded-md border border-w-line bg-w-field p-2 text-w-base leading-relaxed outline-none focus:border-w-teal"
+                className="min-h-24 w-full resize-y rounded-md border border-w-line bg-w-field p-2 text-w-base leading-relaxed outline-none focus:border-w-ink"
                 value={picks[i].body}
                 onChange={(e) => set(i, { body: e.target.value })}
                 aria-label={`Draft ${i + 1} text`}
@@ -1401,26 +1566,125 @@ export function QuestCard({
 export interface Pending {
   key: string;
   name: string;
+  mime: string;
+  size: number;
   preview: string | null;
   attachment: Attachment | null;
+  progress: number;
   failed: boolean;
+  error: string | null;
+}
+
+export const ATTACH_LIMIT = 8;
+export const ATTACH_MAX_BYTES = 10 * 1024 * 1024;
+
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
+function hasFiles(e: React.DragEvent): boolean {
+  return Array.from(e.dataTransfer?.types ?? []).includes("Files");
 }
 
 export function useAttachments() {
   const [pending, setPending] = useState<Pending[]>([]);
-  const add = (files: Iterable<File>) => {
-    for (const file of files) {
-      const key = `${Date.now()}-${Math.random()}`;
-      const preview = isImageType(file.type) ? URL.createObjectURL(file) : null;
-      setPending((p) => [...p, { key, name: file.name, preview, attachment: null, failed: false }].slice(-8));
-      worldApi
-        .upload(file, file.name || (preview ? "pasted.png" : "file"))
-        .then((attachment) => setPending((p) => p.map((x) => (x.key === key ? { ...x, attachment } : x))))
-        .catch(() => setPending((p) => p.map((x) => (x.key === key ? { ...x, failed: true } : x))));
-    }
+  const [dragging, setDragging] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const pendingRef = useRef<Pending[]>([]);
+  pendingRef.current = pending;
+  const sources = useRef(new Map<string, File>());
+  const aborts = useRef(new Map<string, AbortController>());
+  const depth = useRef(0);
+  const patch = (key: string, change: Partial<Pending>) => setPending((p) => p.map((x) => (x.key === key ? { ...x, ...change } : x)));
+  const start = (key: string, file: File) => {
+    const ctrl = new AbortController();
+    aborts.current.set(key, ctrl);
+    let shown = 0;
+    worldApi
+      .uploadWithProgress(
+        file,
+        file.name || (file.type.startsWith("image/") ? "pasted.png" : "file"),
+        (fraction) => {
+          if (fraction - shown < 0.02 && fraction < 1) return;
+          shown = fraction;
+          patch(key, { progress: fraction });
+        },
+        ctrl.signal,
+      )
+      .then((attachment) => patch(key, { attachment, progress: 1 }))
+      .catch((e: Error) => {
+        if (e.name === "AbortError") return;
+        patch(key, { failed: true, error: e.message === "Too large" ? "Over 10 MB" : "Upload failed" });
+      })
+      .finally(() => aborts.current.delete(key));
   };
-  const remove = (key: string) => setPending((p) => p.filter((x) => x.key !== key));
-  const clear = () => setPending([]);
+  useEffect(() => {
+    if (!notice) return;
+    const id = window.setTimeout(() => setNotice(null), 4000);
+    return () => window.clearTimeout(id);
+  }, [notice]);
+  useEffect(() => {
+    if (!dragging) return;
+    const reset = () => {
+      depth.current = 0;
+      setDragging(false);
+    };
+    window.addEventListener("dragend", reset);
+    window.addEventListener("drop", reset);
+    return () => {
+      window.removeEventListener("dragend", reset);
+      window.removeEventListener("drop", reset);
+    };
+  }, [dragging]);
+  useEffect(
+    () => () => {
+      aborts.current.forEach((c) => c.abort());
+      pendingRef.current.forEach((p) => p.preview && URL.revokeObjectURL(p.preview));
+    },
+    [],
+  );
+  const add = (files: Iterable<File>) => {
+    const list = Array.from(files);
+    const room = ATTACH_LIMIT - pendingRef.current.length;
+    if (list.length > room) setNotice(`You can attach up to ${ATTACH_LIMIT} files at once`);
+    const taken = list.slice(0, Math.max(0, room));
+    const fresh = taken.map((file) => {
+      const key = `${Date.now()}-${Math.random()}`;
+      const big = file.size > ATTACH_MAX_BYTES;
+      const visual = !big && (isImageType(file.type) || file.type.startsWith("video/"));
+      sources.current.set(key, file);
+      return { key, name: file.name || "pasted image", mime: file.type, size: file.size, preview: visual ? URL.createObjectURL(file) : null, attachment: null, progress: 0, failed: big, error: big ? "Over 10 MB" : null };
+    });
+    if (!fresh.length) return;
+    pendingRef.current = [...pendingRef.current, ...fresh];
+    setPending(pendingRef.current);
+    fresh.forEach((p) => !p.failed && start(p.key, sources.current.get(p.key) as File));
+  };
+  const retry = (key: string) => {
+    const file = sources.current.get(key);
+    if (!file || file.size > ATTACH_MAX_BYTES) return;
+    patch(key, { failed: false, error: null, progress: 0 });
+    start(key, file);
+  };
+  const forget = (p: Pending) => {
+    aborts.current.get(p.key)?.abort();
+    aborts.current.delete(p.key);
+    sources.current.delete(p.key);
+    if (p.preview) window.setTimeout(() => URL.revokeObjectURL(p.preview as string), 400);
+  };
+  const remove = (key: string) =>
+    setPending((p) => {
+      const gone = p.find((x) => x.key === key);
+      if (gone) forget(gone);
+      return p.filter((x) => x.key !== key);
+    });
+  const clear = () =>
+    setPending((p) => {
+      p.forEach(forget);
+      return [];
+    });
   const ready = pending.filter((p) => p.attachment).map((p) => (p.attachment as Attachment).id);
   const uploading = pending.some((p) => !p.attachment && !p.failed);
   const dropProps = {
@@ -1431,10 +1695,26 @@ export function useAttachments() {
         add(files);
       }
     },
+    onDragEnter: (e: React.DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth.current += 1;
+      setDragging(true);
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      if (!hasFiles(e)) return;
+      depth.current = Math.max(0, depth.current - 1);
+      if (!depth.current) setDragging(false);
+    },
     onDragOver: (e: React.DragEvent) => {
-      if (Array.from(e.dataTransfer.items).some((i) => i.kind === "file")) e.preventDefault();
+      if (hasFiles(e)) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }
     },
     onDrop: (e: React.DragEvent) => {
+      depth.current = 0;
+      setDragging(false);
       const files = Array.from(e.dataTransfer.files);
       if (files.length) {
         e.preventDefault();
@@ -1442,62 +1722,251 @@ export function useAttachments() {
       }
     },
   };
-  return { pending, add, remove, clear, ready, uploading, dropProps };
+  return { pending, add, remove, retry, clear, ready, uploading, dragging, notice, dropProps };
+}
+
+const ATTACH_ROW = "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors duration-100 hover:bg-w-sand focus-visible:bg-w-sand";
+
+export function SendButton({ disabled, label = "Send", busy }: { disabled?: boolean; label?: string; busy?: boolean }) {
+  const status = label === "Reply" ? "Replying" : label === "Answer" ? "Answering" : label === "Ask" ? "Asking" : "Sending";
+  return (
+    <button
+      type="submit"
+      disabled={disabled}
+      aria-label={busy ? status : label}
+      aria-busy={busy || undefined}
+      title={label}
+      className={cn(CHUNKY, "inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 bg-w-teal px-2.5 text-w-sm font-semibold text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] hover:bg-w-teal2 active:translate-y-[2px] @[22rem]/composer:min-w-[5.75rem]")}
+    >
+      <PaperPlaneRight size={16} weight="bold" />
+      <span className="hidden @[22rem]/composer:inline">{busy ? <Shimmer>{status}</Shimmer> : label}</span>
+    </button>
+  );
 }
 
 export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) {
-  const ref = useRef<HTMLInputElement>(null);
+  const files = useRef<HTMLInputElement>(null);
+  const media = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const pick = (input: HTMLInputElement | null) => {
+    setOpen(false);
+    window.setTimeout(() => input?.click(), 0);
+  };
+  const take = (e: React.ChangeEvent<HTMLInputElement>) => {
+    onFiles(Array.from(e.target.files ?? []));
+    e.target.value = "";
+  };
   return (
     <>
-      <input
-        ref={ref}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          onFiles(Array.from(e.target.files ?? []));
-          e.target.value = "";
-        }}
-      />
-      <button
-        type="button"
-        onClick={() => ref.current?.click()}
-        aria-label="Attach files"
-        title="Attach images or files (or paste / drop them)"
-        className={cn(CHUNKY, "grid h-10 w-10 shrink-0 place-items-center bg-w-card hover:bg-w-sand")}
-      >
-        <Paperclip size={17} weight="bold" />
-      </button>
+      <input ref={files} type="file" multiple className="hidden" onChange={take} />
+      <input ref={media} type="file" multiple accept="image/*,video/*" className="hidden" onChange={take} />
+      <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
+        <PopoverPrimitive.Trigger asChild>
+          <button type="button" aria-label="Add files" title={open ? undefined : "Add images or files"} className={cn("group/attach grid size-10 shrink-0 place-items-center rounded-lg text-w-text2 outline-none transition-colors duration-150 hover:bg-w-sand hover:text-w-strong data-[state=open]:bg-w-sand data-[state=open]:text-w-strong", FOCUS)}>
+            <Plus size={18} weight="bold" className="transition-transform duration-200 ease-w-out group-data-[state=open]/attach:rotate-45 motion-reduce:transition-none" />
+          </button>
+        </PopoverPrimitive.Trigger>
+        <PopoverPrimitive.Portal>
+          <PopoverPrimitive.Content
+            side="top"
+            align="start"
+            sideOffset={8}
+            collisionPadding={12}
+            role="menu"
+            aria-label="Add to message"
+            onOpenAutoFocus={(e) => {
+              e.preventDefault();
+              (e.currentTarget as HTMLElement).querySelector<HTMLElement>("[role=menuitem]")?.focus();
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+              e.preventDefault();
+              const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("[role=menuitem]"));
+              const at = items.indexOf(document.activeElement as HTMLElement);
+              items[(at + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+            }}
+            className={cn(MENU, "w-72 p-1.5 outline-none")}
+          >
+            <button type="button" role="menuitem" onClick={() => pick(media.current)} className={ATTACH_ROW}>
+              <span className="grid size-9 shrink-0 place-items-center rounded-lg border-2 border-w-line2 bg-w-mint text-w-strong">
+                <ImageSquare size={17} weight="duotone" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-w-sm font-semibold text-w-strong">Photos and videos</span>
+                <span className="block text-w-xs text-w-muted">Pictures, screenshots and clips</span>
+              </span>
+            </button>
+            <button type="button" role="menuitem" onClick={() => pick(files.current)} className={ATTACH_ROW}>
+              <span className="grid size-9 shrink-0 place-items-center rounded-lg border-2 border-w-line2 bg-w-aqua text-w-strong">
+                <FileArrowUp size={17} weight="duotone" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-w-sm font-semibold text-w-strong">Upload a file</span>
+                <span className="block text-w-xs text-w-muted">Docs, logs, PDFs and more</span>
+              </span>
+            </button>
+            <div aria-hidden className="mx-1 my-1.5 h-0.5 rounded-full bg-w-line" />
+            <p className="flex items-center gap-1 whitespace-nowrap px-2.5 pb-1 text-w-2xs text-w-muted">
+              Drop or paste <Keycap size="sm">⌘</Keycap>
+              <Keycap size="sm">V</Keycap>
+              <span className="ml-auto truncate pl-2 text-w-faint">10 MB each</span>
+            </p>
+          </PopoverPrimitive.Content>
+        </PopoverPrimitive.Portal>
+      </PopoverPrimitive.Root>
     </>
   );
 }
 
-export function PendingStrip({ pending, onRemove }: { pending: Pending[]; onRemove: (key: string) => void }) {
-  if (!pending.length) return null;
+export function DropHint({ show }: { show: boolean }) {
   return (
-    <div className="flex flex-wrap gap-2 px-3 pt-2 sm:px-5">
-      {pending.map((p) => (
-        <span key={p.key} className="relative">
-          {p.preview ? (
-            <img
-              src={p.preview}
-              alt=""
-              className={cn("h-16 w-16 rounded-lg border-2 border-w-ink object-cover", !p.attachment && !p.failed && "opacity-50", p.failed && "border-w-danger opacity-60")}
-            />
+    <AnimatePresence>
+      {show && (
+        <motion.div
+          key="drop"
+          aria-hidden
+          initial={{ opacity: 0, transform: "scale(0.985)" }}
+          animate={{ opacity: 1, transform: "scale(1)", transition: { type: "spring", bounce: 0, visualDuration: 0.2 } }}
+          exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_SNAP } }}
+          className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center gap-3 rounded-[inherit] border-2 border-dashed border-w-ink bg-w-paper/95 px-4"
+        >
+          <span className="grid size-10 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-teal text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] motion-safe:animate-w-rise">
+            <UploadSimple size={18} weight="bold" />
+          </span>
+          <span className="min-w-0">
+            <span className="block text-w-sm font-semibold text-w-strong">Drop to attach</span>
+            <span className="block text-w-xs text-w-muted">{`Images and files, up to ${ATTACH_LIMIT} at 10 MB each`}</span>
+          </span>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function ProgressRing({ value }: { value: number }) {
+  const r = 13;
+  const length = 2 * Math.PI * r;
+  return (
+    <svg viewBox="0 0 32 32" className="size-8 -rotate-90" aria-hidden>
+      <circle cx="16" cy="16" r={r} fill="none" strokeWidth="3" className="stroke-white/30" />
+      <circle cx="16" cy="16" r={r} fill="none" strokeWidth="3" strokeLinecap="round" strokeDasharray={length} strokeDashoffset={length * (1 - Math.max(0.04, value))} className="stroke-white transition-[stroke-dashoffset] duration-200 ease-w-out" />
+    </svg>
+  );
+}
+
+const TILE_MOTION = {
+  initial: { opacity: 0, scale: 0.85 },
+  animate: { opacity: 1, scale: 1, transition: { type: "spring" as const, bounce: 0.15, visualDuration: 0.26 } },
+  exit: { opacity: 0, scale: 0.85, transition: { duration: 0.14, ease: EASE_SNAP } },
+};
+
+function extensionOf(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && name.length - dot <= 6 ? name.slice(dot + 1).toUpperCase() : "FILE";
+}
+
+function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => void; onRetry?: () => void }) {
+  const busy = !p.attachment && !p.failed;
+  const done = !!p.attachment;
+  const canRetry = p.failed && p.error !== "Over 10 MB" && onRetry;
+  const label = p.failed ? `${p.name}, ${p.error ?? "upload failed"}` : busy ? `${p.name}, uploading ${Math.round(p.progress * 100)}%` : `${p.name}, ready`;
+  const close = (
+    <button
+      type="button"
+      aria-label={busy ? `Cancel upload of ${p.name}` : `Remove ${p.name}`}
+      title={busy ? "Cancel upload" : "Remove"}
+      onClick={onRemove}
+      className="absolute -right-2 -top-2 z-10 grid size-5 place-items-center rounded-full border-2 border-w-ink bg-w-field text-w-text transition-[transform,background-color] duration-150 ease-w-press hover:scale-110 hover:bg-w-sand active:scale-95 motion-reduce:transform-none"
+    >
+      <X size={10} weight="bold" />
+    </button>
+  );
+  if (p.preview) {
+    return (
+      <span role="group" aria-label={label} title={p.error ?? p.name} className="relative block">
+        <span className={cn("relative block size-16 overflow-hidden rounded-lg border-2 bg-w-sand", p.failed ? "border-w-danger" : "border-w-ink")}>
+          {p.mime.startsWith("video/") ? (
+            <video src={p.preview} muted playsInline preload="metadata" className="h-full w-full object-cover" />
           ) : (
-            <FileChip name={p.name} faded={!p.attachment && !p.failed} failed={p.failed} />
+            <img src={p.preview} alt="" className="h-full w-full object-cover" />
           )}
-          <button
-            type="button"
-            aria-label="Remove attachment"
-            onClick={() => onRemove(p.key)}
-            className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full border-2 border-w-ink bg-w-field hover:bg-w-sand"
-          >
-            <X size={10} weight="bold" />
-          </button>
+          <span className={cn("absolute inset-0 grid place-items-center bg-w-ink/45 transition-opacity duration-300 ease-w-out", busy ? "opacity-100" : "opacity-0")}>
+            <ProgressRing value={p.progress} />
+          </span>
+          {p.failed && (
+            <span className="absolute inset-0 grid place-items-center bg-w-danger/55 motion-safe:animate-w-fade">
+              {canRetry ? (
+                <button type="button" onClick={onRetry} aria-label={`Retry ${p.name}`} title="Retry" className="grid size-8 place-items-center rounded-lg border-2 border-w-ink bg-w-field text-w-strong transition-transform duration-150 ease-w-press hover:scale-105 active:scale-95">
+                  <ArrowClockwise size={14} weight="bold" />
+                </button>
+              ) : (
+                <span className="rounded-md bg-w-field px-1 text-w-3xs font-bold text-w-danger">10 MB+</span>
+              )}
+            </span>
+          )}
+          {done && (
+            <motion.span initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: [0, 1, 1, 0], scale: [0.6, 1, 1, 0.9], transition: { duration: 1.1, times: [0, 0.2, 0.75, 1] } }} className="absolute bottom-1 right-1 grid size-4 place-items-center rounded-full bg-w-teal text-w-strong" aria-hidden>
+              <Check size={9} weight="bold" />
+            </motion.span>
+          )}
         </span>
-      ))}
-    </div>
+        {close}
+      </span>
+    );
+  }
+  return (
+    <span role="group" aria-label={label} title={p.error ?? p.name} className="relative block">
+      <span className={cn("relative flex h-16 w-56 items-center gap-2.5 overflow-hidden rounded-lg border-2 bg-w-field px-2.5", p.failed ? "border-w-danger" : "border-w-ink")}>
+        <span className={cn("grid size-10 shrink-0 place-items-center rounded-md border-2 text-w-3xs font-bold", p.failed ? "border-w-danger/50 bg-w-rose text-w-danger" : "border-w-line2 bg-w-sand text-w-text2")}>{extensionOf(p.name)}</span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-w-xs font-semibold text-w-strong">{p.name}</span>
+          <span className={cn("block truncate text-w-2xs tabular-nums", p.failed ? "text-w-danger" : "text-w-muted")}>
+            {p.failed ? p.error : busy ? `${Math.round(p.progress * 100)}% of ${fileSize(p.size)}` : fileSize(p.size)}
+          </span>
+        </span>
+        {canRetry && (
+          <button type="button" onClick={onRetry} aria-label={`Retry ${p.name}`} title="Retry" className="grid size-7 shrink-0 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong">
+            <ArrowClockwise size={14} weight="bold" />
+          </button>
+        )}
+        <span aria-hidden className={cn("absolute inset-x-0 bottom-0 h-0.5 origin-left bg-w-teal transition-[transform,opacity] duration-200 ease-w-out", busy ? "opacity-100" : "opacity-0")} style={{ transform: `scaleX(${Math.max(0.03, p.progress)})` }} />
+      </span>
+      {close}
+    </span>
+  );
+}
+
+export function PendingStrip({ pending, onRemove, onRetry, notice }: { pending: Pending[]; onRemove: (key: string) => void; onRetry?: (key: string) => void; notice?: string | null }) {
+  const open = pending.length > 0 || !!notice;
+  return (
+    <AnimatePresence initial={false}>
+      {open && (
+        <motion.div
+          key="strip"
+          initial={{ height: 0, opacity: 0 }}
+          animate={{ height: "auto", opacity: 1, transition: { type: "spring", bounce: 0, visualDuration: 0.24 } }}
+          exit={{ height: 0, opacity: 0, transition: { duration: 0.16, ease: EASE_SNAP } }}
+          className="overflow-hidden"
+        >
+          <div className="flex flex-wrap items-center gap-2.5 px-3 pb-0.5 pt-3.5">
+            <AnimatePresence initial={false} mode="popLayout">
+              {pending.map((p) => (
+                <motion.span key={p.key} layout="position" {...TILE_MOTION} className="block">
+                  <PendingTile p={p} onRemove={() => onRemove(p.key)} onRetry={onRetry ? () => onRetry(p.key) : undefined} />
+                </motion.span>
+              ))}
+            </AnimatePresence>
+          </div>
+          <AnimatePresence initial={false}>
+            {notice && (
+              <motion.p key={notice} role="status" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="px-3 pt-1.5 text-w-xs text-w-warn">
+                {notice}
+              </motion.p>
+            )}
+          </AnimatePresence>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -1532,6 +2001,8 @@ export function useTurnOptions(agent: WorldAgent) {
   return { options, update, effective };
 }
 
+const NO_BACKENDS: Record<string, BackendModels> = {};
+
 export function TurnControls({
   agent,
   options,
@@ -1545,14 +2016,13 @@ export function TurnControls({
   onAgentUpdated?: (agent: WorldAgent) => void;
   compact?: boolean;
 }) {
-  const [backends, setBackends] = useState<Record<string, BackendModels>>({});
+  const backendsQuery = useQuery({ queryKey: qk.backends(), queryFn: () => worldApi.backends(), staleTime: 5 * 60_000 });
+  const backends: Record<string, BackendModels> = backendsQuery.data ?? NO_BACKENDS;
+  const backendsKnown = backendsQuery.data !== undefined || backendsQuery.isError;
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState("");
   const targetCli = agent.pending_switch?.cli ?? agent.cli;
   const [ompModels, setOmpModels] = useState<string[]>([]);
-  useEffect(() => {
-    worldApi.backends().then(setBackends).catch(() => {});
-  }, []);
   useEffect(() => {
     if (agent.cli !== "omp") return;
     worldApi.ompConfig(agent.id).then((c) => setOmpModels(c.models.map((m) => m.id))).catch(() => {});
@@ -1577,7 +2047,7 @@ export function TurnControls({
   };
   return (
     <div className={cn("flex items-center gap-2 border-b border-w-line px-2.5 py-2 text-w-xs text-w-muted", compact ? "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : "flex-wrap")}>
-      {onAgentUpdated && clis.length > 1 && !compact && (
+      {onAgentUpdated && (clis.length > 1 || !backendsKnown) && !compact && (
         <span className="flex" title="Switching CLI moves memory to a new session">
           <WSelect
             size="sm"
@@ -1667,10 +2137,7 @@ export function useAsideChoice(agent: WorldAgent) {
 }
 
 export function AsideControls({ agent, choice, onChange }: { agent: WorldAgent; choice: AsideChoice; onChange: (next: AsideChoice) => void }) {
-  const [backends, setBackends] = useState<Record<string, BackendModels>>({});
-  useEffect(() => {
-    worldApi.backends().then(setBackends).catch(() => {});
-  }, []);
+  const backends: Record<string, BackendModels> = useQuery({ queryKey: qk.backends(), queryFn: () => worldApi.backends(), staleTime: 5 * 60_000 }).data ?? NO_BACKENDS;
   const cli = choice.cli || agent.cli;
   const own = cli === agent.cli;
   const models = Array.from(new Set([...(backends[cli]?.models ?? []), ...(cli === "claude" ? ["haiku", "sonnet", "opus"] : [])]));

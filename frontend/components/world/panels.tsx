@@ -51,10 +51,11 @@ import { escapeTaken } from "@/lib/escape";
 import { EMBED_DRAG, embedDragData } from "@/lib/canvas-embeds";
 import { questNeedsYou } from "@/lib/quest-status";
 import { useLiveQuests, useSetLiveQuests } from "./live-quests";
+import { toolTimingAxis, toolTimingSpans } from "@/lib/run-timings";
 
 export function useEscape(onClose: () => void) {
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !escapeTaken(e) && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !escapeTaken(e) && !(e.target instanceof Element && e.target.closest("[data-companion]")) && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
@@ -395,6 +396,96 @@ export interface Progress {
   at: number;
 }
 
+function runDuration(milliseconds: number): string {
+  const seconds = Math.max(0, Math.round(milliseconds / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+}
+
+function toolDuration(milliseconds: number): string {
+  if (milliseconds < 1000) return `${milliseconds}ms`;
+  if (milliseconds < 10000) return `${(milliseconds / 1000).toFixed(milliseconds % 1000 ? 1 : 0)}s`;
+  return runDuration(milliseconds);
+}
+
+export function RunTiming({ run, events }: { run: SessionRun; events: RunEvent[] | undefined }) {
+  const [allTools, setAllTools] = useState(false);
+  const tools = useMemo(() => toolTimingSpans(events), [events]);
+  const created = Date.parse(run.created_at);
+  const started = run.started_at ? Date.parse(run.started_at) : Number.NaN;
+  const finished = run.finished_at ? Date.parse(run.finished_at) : Number.NaN;
+  const phase = [created, started, finished].every(Number.isFinite) && started >= created && finished >= started
+    ? { createdMs: created, startedMs: started, finishedMs: finished }
+    : null;
+  const axis = toolTimingAxis(tools, phase);
+  if (!phase && !axis) return null;
+  const before = phase ? phase.startedMs - phase.createdMs : 0;
+  const running = phase ? phase.finishedMs - phase.startedMs : 0;
+  const total = before + running;
+  const start = total ? (before / total) * 100 : 0;
+  const axisDuration = axis ? Math.max(1, axis.endMs - axis.startMs) : 1;
+  const shownTools = allTools ? tools : tools.slice(0, 30);
+  return (
+    <figure aria-label="Measured run timing" className="ml-auto w-full max-w-[24rem] rounded-md border border-w-line bg-w-paper/65 px-2.5 py-2 text-w-2xs text-w-muted">
+      {phase && (
+        <dl className="grid gap-y-1.5">
+          <div className="grid grid-cols-[5.5rem_minmax(0,1fr)_3.5rem] items-center gap-x-2">
+            <dt>Before start</dt>
+            <dd className="contents">
+              <span aria-hidden className="relative h-2 bg-w-line/60">
+                <span className="absolute inset-y-0 left-0 bg-w-gold" style={{ width: total ? `${start}%` : "0%" }} />
+              </span>
+              <span className="text-right tabular-nums text-w-text2">{runDuration(before)}</span>
+            </dd>
+          </div>
+          <div className="grid grid-cols-[5.5rem_minmax(0,1fr)_3.5rem] items-center gap-x-2">
+            <dt>Run</dt>
+            <dd className="contents">
+              <span aria-hidden className="relative h-2 bg-w-line/60">
+                <span className="absolute inset-y-0 bg-w-teal" style={{ left: `${start}%`, width: total ? `${100 - start}%` : "0%" }} />
+              </span>
+              <span className="text-right tabular-nums text-w-text2">{runDuration(running)}</span>
+            </dd>
+          </div>
+        </dl>
+      )}
+      {axis && (
+        <details className={cn("group/tool", phase && "mt-2 border-t border-w-line pt-1.5")}>
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 font-semibold text-w-text2 marker:hidden">
+            <CaretRight aria-hidden size={10} weight="bold" className="shrink-0 transition-transform duration-150 group-open/tool:rotate-90 motion-reduce:transition-none" />
+            <span>Tool timings ({tools.length})</span>
+          </summary>
+          {phase && !axis.sharesRun && <p className="mt-1 text-w-faint">Scaled to recorded tools</p>}
+          <dl className="mt-1.5 grid gap-y-1.5">
+            {shownTools.map((tool) => {
+              const left = ((tool.startedAtMs - axis.startMs) / axisDuration) * 100;
+              const width = (tool.durationMs / axisDuration) * 100;
+              return (
+                <div key={tool.id} className="grid grid-cols-[5.5rem_minmax(0,1fr)_3.5rem] items-center gap-x-2">
+                  <dt className="truncate" title={tool.name}>{tool.name}</dt>
+                  <dd className="contents">
+                    <span aria-hidden className="relative h-2 bg-w-line/60">
+                      <span className="absolute inset-y-0 min-w-px bg-w-text2/75" style={{ left: `${left}%`, width: `${width}%` }} />
+                    </span>
+                    <span className="sr-only">Starts {toolDuration(tool.startedAtMs - axis.startMs)} after the axis start.</span>
+                    <span className="text-right tabular-nums text-w-text2">{toolDuration(tool.durationMs)}</span>
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+          {tools.length > 30 && (
+            <button type="button" onClick={() => setAllTools((value) => !value)} className="mt-2 font-semibold text-w-link underline decoration-w-link/30 underline-offset-4 hover:decoration-w-link">
+              {allTools ? "Show fewer tools" : `Show ${tools.length - 30} more tools`}
+            </button>
+          )}
+        </details>
+      )}
+    </figure>
+  );
+}
+
 export function StatusLine({ text }: { text: string }) {
   return (
     <p role="status" aria-live="polite" className="flex items-center gap-2 px-1.5 text-w-xs text-w-text2">
@@ -483,6 +574,7 @@ export function RunTurn({
           <MessageStamp createdAt={run.created_at} />
         </div>
       </div>
+      {!live && <RunTiming run={run} events={events} />}
       {items.map((item, i) => {
         if (item.kind === "tools") return <ToolGroup key={item.id} events={item.events} />;
         if (item.kind === "error")
@@ -591,7 +683,7 @@ export function SessionDetail({
       fetching.current.add(run.id);
       const after = lastEvent.current[run.id];
       worldApi
-        .runEvents(run.id, after)
+        .runEvents(run.id, after, !live)
         .then((fresh) => {
           if (fresh.length) lastEvent.current[run.id] = fresh[fresh.length - 1].id;
           if (!live) loaded.current.add(run.id);
@@ -858,7 +950,7 @@ export function SessionDetail({
         ))}
       </div>
       {canTalk ? (
-        <div className="space-y-2 border-t-2 border-dashed border-w-line2 bg-w-card/70 px-4 py-3">
+        <div className="space-y-2 border-t-2 border-w-line bg-w-card/70 px-4 py-3">
           {showReview && session.role === "task" && (
             <div className="flex flex-wrap gap-2">
               <WSelect
@@ -996,7 +1088,7 @@ export function HistoryPanel({
         <div
           style={historyPane.style}
           className={cn(
-            "flex max-h-[35%] shrink-0 flex-col border-b-2 border-dashed border-w-line2 sm:max-h-none sm:border-b-0 sm:border-r-2",
+            "flex max-h-[35%] shrink-0 flex-col border-b-2 border-w-line sm:max-h-none sm:border-b-0 sm:border-r-2",
             historyPane.custom ? "sm:w-[var(--pane-w)]" : "sm:w-[30%] sm:min-w-[15rem] sm:max-w-[22rem]",
             SIDEBAR,
           )}
@@ -1065,12 +1157,12 @@ export function HistoryPanel({
 }
 
 const COLUMN_EMPTY: Record<string, string> = {
-  todo: "No quests waiting",
-  in_progress: "Nobody is on a quest",
-  review: "Nothing needs you",
+  todo: "New quests wait here until an agent starts",
+  in_progress: "Quests an agent is working on show here",
+  review: "Anything that needs your answer shows here",
   done: "Finished quests land here",
-  failed: "Nothing stuck",
-  cancelled: "Nothing cancelled",
+  failed: "Quests that get stuck show here",
+  cancelled: "Quests you cancel move here",
 };
 
 export function QuestBoard({
@@ -1517,7 +1609,11 @@ export function NotificationsPanel({
         )}
       </header>
       <ul className="min-h-0 flex-1 divide-y divide-w-line overflow-y-auto">
-        {list.length === 0 && (
+        {view === "cleared" && history === null ? (
+          <li role="status" className="grid min-h-[10rem] place-items-center p-4 text-w-sm text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_120ms_both]">
+            <Shimmer>Loading cleared items</Shimmer>
+          </li>
+        ) : list.length === 0 && (
           <li className="p-4">
             {view === "open" ? (
               <EmptyState icon={BellSimple} title="Nothing needs you" description="Questions wait here until you answer them. Messages, mentions, reminders and quest results clear once you open the bell." />

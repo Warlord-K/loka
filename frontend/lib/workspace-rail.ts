@@ -2,12 +2,20 @@ import type { RailTab } from "./workspace-layout";
 
 export type BoardConversation = { kind: "quest"; taskId: string } | { kind: "channel"; channelId: string } | { kind: "main" };
 
+export type ChatPane = "room" | "chat";
+
 export type BoardAccess = {
   access?: "owner" | "admin" | "member" | "org" | null;
   member_role?: "view" | "edit" | null;
   can_manage?: boolean | null;
   can_edit?: boolean | null;
 };
+
+export interface Decided {
+  id: string;
+  kind: string;
+  label: string;
+}
 
 const text = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value : null);
 
@@ -19,35 +27,24 @@ export function boardConversation(report: { task_id?: string | null; channel_id?
   return { kind: "main" };
 }
 
-export function railTabs(conversation: BoardConversation, privateChat: boolean): RailTab[] {
-  const tabs: RailTab[] = ["room"];
-  if (conversation.kind === "quest") tabs.push("decisions", "people");
-  if (privateChat && conversation.kind !== "main") tabs.push("chat");
-  return tabs;
-}
-
-export function railTab(saved: RailTab | null | undefined, tabs: RailTab[]): RailTab {
-  return saved && tabs.includes(saved) ? saved : tabs[0] ?? "room";
-}
-
-export function sharedConversation(conversation: BoardConversation): boolean {
-  return conversation.kind !== "main";
+export function chatPane(saved: RailTab | null | undefined): ChatPane {
+  return saved === "chat" ? "chat" : "room";
 }
 
 export function roomReadOnly(access: BoardAccess | null | undefined): boolean {
   return access?.member_role === "view";
 }
 
-export function canAttachChannel(access: BoardAccess | null | undefined): boolean {
-  return access?.can_manage === true;
-}
-
-export function roomAudience(conversation: BoardConversation, channelName?: string | null): string {
+export function roomAudience(conversation: BoardConversation, channel?: { name?: string | null; kind?: string | null } | null): string {
   if (conversation.kind === "quest") return "Everyone on this board sees this quest room.";
-  if (conversation.kind === "channel") return channelName ? `Everyone in #${channelName} sees this channel. Board members who are not in it see a note instead.` : "Everyone in the attached channel sees it. Board members who are not in it see a note instead.";
-  return "Only you see this chat. Others on the board see their own.";
+  if (channel?.kind === "room") return "Everyone on this board sees this room.";
+  if (conversation.kind === "channel") return channel?.name ? `Everyone in #${channel.name} sees this channel.` : "Everyone in the attached channel sees it.";
+  return "Everyone on this board will see this room.";
 }
 
-export function railTabLabel(tab: RailTab): string {
-  return tab === "room" ? "Room" : tab === "decisions" ? "Decisions" : tab === "people" ? "People" : "My chat";
+export function decidedItems<T extends { id: string; locked?: boolean }>(items: T[] | null | undefined, describe: (item: T) => { kind: string; label: string }, limit = 12): Decided[] {
+  return (items ?? [])
+    .filter((item) => item.locked)
+    .slice(0, limit)
+    .map((item) => ({ id: item.id, ...describe(item) }));
 }

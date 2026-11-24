@@ -13,7 +13,7 @@ import { ConfirmDelete, WCombobox, WSelect } from "./controls";
 import { VoiceField } from "./voice-ui";
 import { SlackMark, useWorldRefresh } from "./panels";
 import { modelName } from "@/lib/model-names";
-import { EmptyState, SEARCH_ROW_FOCUS, SEARCH_ROW_RING } from "./settings-shell";
+import { EmptyState, SEARCH_ROW_FOCUS, SEARCH_ROW_RING, SwitchMark } from "./settings-shell";
 import { CornerCopy } from "./chat-kit";
 import { CrewMix } from "./crew-ui";
 import { ASKING_MODES, askingServed, cleanVariants, MAX_CREW } from "@/lib/quest-room-api";
@@ -100,7 +100,7 @@ export function TagChips({
             }}
             placeholder="tag"
             aria-label="New tag"
-            className="w-24 rounded-[0.3rem] border-[1.5px] border-w-ink bg-w-field px-2 py-0.5 text-w-2xs outline-none focus:ring-2 focus:ring-w-teal"
+            className="w-24 rounded-[0.3rem] border-[1.5px] border-w-ink bg-w-field px-2 py-0.5 text-w-2xs outline-none focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
           />
         ) : (
           <button
@@ -453,9 +453,7 @@ export function PowersSection({ agent, onUpdated }: { agent: WorldAgent; onUpdat
                   on ? "border-w-teal bg-w-teal/10" : "border-w-line bg-w-field/70 opacity-70",
                 )}
               >
-                <span className={cn("mt-0.5 h-3.5 w-6 shrink-0 rounded-[0.25rem] border-2 border-w-ink p-px", on ? "bg-w-teal" : "bg-w-line")}>
-                  <span className={cn("block h-full w-2 rounded-[1px] bg-w-field transition-transform duration-200", on && "translate-x-2")} />
-                </span>
+                <SwitchMark checked={on} className="mt-0.5" />
                 <span className="min-w-0">
                   <span className="block text-w-sm font-medium">{p.label}</span>
                   <span className="block text-w-xs text-w-muted">{p.detail}</span>
@@ -524,9 +522,7 @@ export function SubscriptionsSection({ agentId, agentName, canChange }: { agentI
                   on ? "border-w-teal bg-w-teal/10" : "border-w-line bg-w-field/70 opacity-70",
                 )}
               >
-                <span className={cn("mt-0.5 h-3.5 w-6 shrink-0 rounded-[0.25rem] border-2 border-w-ink p-px", on ? "bg-w-teal" : "bg-w-line")}>
-                  <span className={cn("block h-full w-2 rounded-[1px] bg-w-field transition-transform duration-200", on && "translate-x-2")} />
-                </span>
+                <SwitchMark checked={on} className="mt-0.5" />
                 <span className="min-w-0">
                   <span className="flex items-center gap-1.5 text-w-sm font-medium">
                     {ev.id === "slack.notification" && <SlackMark size={13} />}
@@ -920,7 +916,7 @@ export function FeedsSection({ agentId, agentName, canChange, focusId }: { agent
       <ul className="space-y-1.5">
         {feeds.length === 0 && (
           <li>
-            <EmptyState icon={Rss} title="No feeds" description="Add an RSS feed or a webhook and they wake on new items." />
+            <EmptyState icon={Rss} title="Feeds will live here" description="An RSS feed or webhook wakes this agent when something new arrives." />
           </li>
         )}
         {feeds.map((f) => {
@@ -1212,7 +1208,7 @@ const ACTION_TONES = { ok: "text-w-ok", warn: "text-w-warn", danger: "text-w-dan
 function PrActions({ agentId, agentName, actions, focusId, onChanged }: { agentId: string; agentName: string; actions: AgentSchedule[]; focusId?: string; onChanged: () => void }) {
   const newestFirst = [...actions].reverse();
   return (
-    <div className="space-y-1.5 border-t-2 border-dashed border-w-line pt-3">
+    <div className="space-y-1.5 border-t-2 border-w-line pt-3">
       <p className="text-w-sm font-semibold text-w-strong">Pull request actions</p>
       <p className="text-w-xs text-w-muted">Merges, branch clean-ups, closes and check reruns {agentName} asked Loka to do without AI. Loka checks the rules again right before each one and skips it when anything changed.</p>
       <ul className="space-y-1.5">
@@ -1290,7 +1286,7 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
       <ul className="space-y-1.5">
         {routines.length === 0 && (
           <li>
-            <EmptyState icon={CalendarBlank} title="No routines" description="Schedule recurring work and it runs on its own." />
+            <EmptyState icon={CalendarBlank} title="Routines will live here" description="Recurring work you schedule runs on its own, on time." />
           </li>
         )}
         {routines.map((s) => (
@@ -1315,7 +1311,7 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
         ))}
       </ul>
       {actions.length > 0 && <PrActions agentId={agentId} agentName={agentName} actions={actions} focusId={focusId} onChanged={refresh} />}
-      <form onSubmit={add} className="space-y-2 border-t-2 border-dashed border-w-line pt-3">
+      <form onSubmit={add} className="space-y-2 border-t-2 border-w-line pt-3">
         <div className="flex gap-2">
           <input className={INPUT} placeholder="Morning standup" value={name} onChange={(e) => setName(e.target.value)} aria-label="Routine name" />
           <WSelect ariaLabel="Repeat" className="w-48" value={repeat} onChange={setRepeat} options={REPEATS} />
@@ -1411,7 +1407,7 @@ export function UsageSection({ agent, canChange, onUpdated }: { agent: WorldAgen
         </>
       )}
       {canChange && (
-        <form onSubmit={saveBudget} className="space-y-1 border-t-2 border-dashed border-w-line pt-3">
+        <form onSubmit={saveBudget} className="space-y-1 border-t-2 border-w-line pt-3">
           <div className="flex flex-wrap items-center gap-2">
             <label htmlFor={`budget-${agentId}`} className="text-w-sm text-w-text2">Daily budget (USD)</label>
             <input id={`budget-${agentId}`} className={cn(INPUT, "w-24")} inputMode="decimal" placeholder="No cap" value={budget} onChange={(e) => setBudget(e.target.value)} />
@@ -1525,7 +1521,7 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
       <ul className="space-y-1.5">
         {servers.length === 0 && (
           <li>
-            <EmptyState icon={Plugs} title="No MCP servers" description="Install one to give this agent new tools." />
+            <EmptyState icon={Plugs} title="This agent's tools will live here" description="Install an MCP server to give it new tools." />
           </li>
         )}
         {servers.map((s) => row(hasServer.has(s.id), s.scope === "global", s.name, s.duplicate_of ? `Same as ${s.duplicate_of}, so agents get it once. Remove one.` : describeServer(s), () => void toggle("mcp-servers", s.id, !hasServer.has(s.id)), s.id, "mcp"))}
@@ -1534,13 +1530,13 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
       <ul className="space-y-1.5">
         {skills.length === 0 && (
           <li>
-            <EmptyState icon={BookOpen} title="No skills" description="Skills teach this agent how you like things done." />
+            <EmptyState icon={BookOpen} title="This agent's skills will live here" description="Skills teach it how you like things done." />
           </li>
         )}
         {skills.map((s) => row(hasSkill.has(s.id), s.scope === "global", s.name, s.description || s.source_url || "", () => void toggle("skills", s.id, !hasSkill.has(s.id)), s.id, "skill"))}
       </ul>
       {canInstall && (
-        <div className="space-y-2 border-t-2 border-dashed border-w-line pt-3">
+        <div className="space-y-2 border-t-2 border-w-line pt-3">
           <form onSubmit={installMcp} className="flex gap-2">
             <input className={cn(INPUT, "max-w-[9rem]")} placeholder="github" value={mcpName} onChange={(e) => setMcpName(e.target.value)} aria-label="Server name" />
             <input className={cn(INPUT, "font-mono text-w-sm")} placeholder="npx -y @modelcontextprotocol/server-github or https://..." value={mcpTarget} onChange={(e) => setMcpTarget(e.target.value)} aria-label="Command or URL" />

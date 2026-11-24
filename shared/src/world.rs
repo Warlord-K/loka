@@ -3771,7 +3771,9 @@ impl WorldStore {
     }
 
     pub async fn run_events_tail(&self, run_id: Uuid, limit: i64) -> Result<Vec<RunEvent>> {
-        let mut rows = sqlx::query_as::<_, RunEvent>("SELECT * FROM session_run_events WHERE run_id = $1 ORDER BY id DESC LIMIT $2")
+        let mut rows = sqlx::query_as::<_, RunEvent>(
+            "SELECT * FROM session_run_events WHERE run_id = $1 AND kind <> 'tool_timing' ORDER BY id DESC LIMIT $2",
+        )
             .bind(run_id)
             .bind(limit)
             .fetch_all(&self.pool)

@@ -4,18 +4,24 @@ export const EASE_SMOOTH = [0.22, 1, 0.36, 1] as const;
 export const EASE_SNAP = [0.23, 1, 0.32, 1] as const;
 
 const OPEN: Transition = { type: "spring", bounce: 0, visualDuration: 0.26 };
-const CLOSE: Transition = { duration: 0.12, ease: EASE_SNAP };
+const CLOSE: Transition = { duration: 0.2, ease: EASE_SMOOTH };
 
 export const MODAL_MOTION = {
   initial: { opacity: 0, transform: "translateY(10px) scale(0.97)" },
   animate: { opacity: 1, transform: "translateY(0px) scale(1)", transition: { ...OPEN, opacity: { duration: 0.14, ease: "linear" } } },
-  exit: { opacity: 0, transform: "translateY(0px) scale(0.985)", transition: CLOSE },
+  exit: { opacity: 0, transform: "translateY(6px) scale(0.975)", transition: { ...CLOSE, opacity: { duration: 0.16, ease: EASE_SMOOTH } } },
 };
 
 export const VIEW_MOTION = {
-  initial: { opacity: 0, transform: "translateY(6px)" },
-  animate: { opacity: 1, transform: "translateY(0px)", transition: { ...OPEN, opacity: { duration: 0.16, ease: "linear" } } },
-  exit: { opacity: 0, transform: "translateY(0px)", transition: CLOSE },
+  initial: { opacity: 0 },
+  animate: { opacity: 1, transition: { duration: 0.16, ease: EASE_SMOOTH } },
+  exit: { opacity: 0, transition: CLOSE },
+};
+
+export const REVEAL_MOTION = {
+  initial: { opacity: 0 },
+  animate: { opacity: 1, transition: { duration: 0.18, ease: EASE_SMOOTH } },
+  exit: { opacity: 0, transition: { duration: 0.1, ease: EASE_SNAP } },
 };
 
 export function scrimMotion(blur = 2) {
@@ -40,7 +46,7 @@ export const NOTICE_MOTION = {
 };
 
 const DRAWER: Transition = { type: "spring", bounce: 0, visualDuration: 0.36 };
-const DRAWER_OUT: Transition = { duration: 0.18 };
+const DRAWER_OUT: Transition = { duration: 0.26 };
 
 export const SIDE_PANE_MOTION = {
   initial: { opacity: 1 },
@@ -51,13 +57,13 @@ export const SIDE_PANE_MOTION = {
 export const SIDE_CONTENT_MOTION = {
   initial: { opacity: 0, transform: "translateX(48px)" },
   animate: { opacity: 1, transform: "translateX(0px)", transition: { ...DRAWER, opacity: { duration: 0.18 } } },
-  exit: { opacity: 0, transform: "translateX(48px)", transition: { duration: 0.18, ease: EASE_SNAP } },
+  exit: { opacity: 0, transform: "translateX(64px)", transition: { duration: 0.26, ease: EASE_SMOOTH, opacity: { duration: 0.2, ease: EASE_SMOOTH } } },
 };
 
 export const SWAP_MOTION = {
-  initial: { opacity: 0, y: 4 },
-  animate: { opacity: 1, y: 0, transition: { duration: 0.2, ease: EASE_SMOOTH } },
-  exit: { opacity: 0, y: -4, transition: { duration: 0.12, ease: EASE_SMOOTH } },
+  initial: { opacity: 0 },
+  animate: { opacity: 1, transition: { duration: 0.2, ease: EASE_SMOOTH } },
+  exit: { opacity: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } },
 };
 
 const POP_IN: Transition = { type: "spring", bounce: 0, visualDuration: 0.16, opacity: { duration: 0.1, ease: "linear" } };
@@ -65,13 +71,13 @@ const POP_IN: Transition = { type: "spring", bounce: 0, visualDuration: 0.16, op
 export const POPOVER_MOTION = {
   initial: { opacity: 0, transform: "translateY(-4px) scale(0.96)" },
   animate: { opacity: 1, transform: "translateY(0px) scale(1)", transition: POP_IN },
-  exit: { opacity: 0, transform: "translateY(0px) scale(0.98)", transition: { duration: 0.1, ease: EASE_SNAP } },
+  exit: { opacity: 0, transform: "translateY(-2px) scale(0.98)", transition: { duration: 0.14, ease: EASE_SMOOTH } },
 };
 
 export const POPOVER_LAYOUT_MOTION = {
   initial: { opacity: 0, scale: 0.96, y: -4 },
   animate: { opacity: 1, scale: 1, y: 0, transition: POP_IN },
-  exit: { opacity: 0, scale: 0.98, transition: { duration: 0.1, ease: EASE_SNAP } },
+  exit: { opacity: 0, scale: 0.98, transition: { duration: 0.14, ease: EASE_SMOOTH } },
 };
 
 export const CARD_LAYOUT: Transition = { layout: { type: "spring", bounce: 0, visualDuration: 0.3 } };

@@ -2,20 +2,22 @@
 
 import { TabUnderline } from "./glide";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Alarm, ArrowLeft, ArrowsOutLineHorizontal, CaretDown, Check, CheckSquare, CheckSquareOffset, Copy, DotsSixVertical, LinkSimple, Notepad, PaintBucket, Plus, Robot, Square, Trash } from "@phosphor-icons/react";
+import { AnimatePresence, motion } from "framer-motion";
+import { Alarm, ArrowLeft, ArrowsOutLineHorizontal, CaretDown, Check, CheckSquareOffset, Copy, DotsSixVertical, LinkSimple, Notepad, PaintBucket, Plus, Robot, Trash } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { guardedDetailLoader, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
 import { useNow } from "@/lib/clock";
 import { checklistMarkdown, useCopy } from "@/lib/copy";
 import { matchesQuery, worldApi, type WorldAgent, type WorldItem } from "@/lib/world";
-import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, PIXEL, TAB, TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW } from "./styles";
+import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, PANEL, TAB, TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW } from "./styles";
+import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { Keys } from "./keycap";
 import { FilterField } from "./filter-field";
 import { TodoBoard } from "./todos-ui";
 import { ownsItem, ScopeToggle, useEveryone } from "./scope";
 import { EmptyState, WindowHeader, ListEmpty } from "./settings-shell";
-import { escapeTaken } from "@/lib/escape";
+import { escapeTaken, takeEscape } from "@/lib/escape";
 import { WorldLinkButton, worldUrl } from "./message-links";
 import { quoteProps } from "./quote";
 
@@ -177,9 +179,32 @@ function noteOf(list: WorldItem): NoteStyle {
   return note && typeof note === "object" ? (note as NoteStyle) : {};
 }
 
+function tiltOf(id: string) {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 1009;
+  return ((h % 9) - 4) * 0.45;
+}
+
+function ListCheck({ done }: { done: boolean }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "mt-[0.09375rem] grid size-[1.0625rem] shrink-0 place-items-center rounded-[0.3125rem] border-2 transition-[background-color,border-color] duration-200 ease-w-out motion-reduce:transition-none",
+        done ? "border-w-teal bg-w-teal text-w-paper" : "border-w-ink/30 bg-w-field/70",
+      )}
+    >
+      <Check size={10} weight="bold" className={cn("transition-[opacity,transform] duration-200 ease-w-out motion-reduce:transition-none", done ? "scale-100 opacity-100" : "scale-50 opacity-0")} />
+    </span>
+  );
+}
+
+const PIN_COLORS = ["bg-w-alert", "bg-w-teal", "bg-w-gold", "bg-w-chart-2"];
+
 function StickyNote({
   list,
   index,
+  board = false,
   maker,
   meId,
   canWrite,
@@ -193,6 +218,7 @@ function StickyNote({
 }: {
   list: WorldItem;
   index: number;
+  board?: boolean;
   maker?: string;
   meId: string | null;
   canWrite: boolean;
@@ -229,16 +255,18 @@ function StickyNote({
         setOver(false);
         onDrop();
       }}
+      style={board ? ({ "--tilt": `${tiltOf(list.id)}deg`, animationDelay: `${Math.min(index, 10) * 45}ms` } as React.CSSProperties) : undefined}
       className={cn(
-        "group flex select-text flex-col rounded-md border-2 border-w-ink p-3 shadow-[0_3px_0_rgb(var(--w-ink))]",
+        "group relative flex select-text flex-col rounded-md border-2 border-w-ink px-4 pb-4 pt-5 shadow-[0_3px_0_rgb(var(--w-ink))]",
         NOTE_COLORS[color],
         size === "large" && "sm:col-span-2",
-        index % 3 === 0 ? "-rotate-[0.6deg]" : index % 3 === 1 ? "rotate-[0.5deg]" : "",
-        dragging === list.id && "opacity-50",
-        over && "ring-4 ring-w-teal ring-offset-2 ring-offset-w-paper",
+        board && "origin-top [rotate:var(--tilt)] transition-[rotate,transform,box-shadow,opacity] duration-300 ease-w-out motion-safe:animate-w-pin hover:[rotate:0deg] hover:-translate-y-1 hover:shadow-[0_8px_0_-2px_rgb(var(--w-ink)),0_14px_24px_-12px_rgb(var(--w-ink)/0.5)] focus-within:[rotate:0deg] motion-reduce:transition-none",
+        dragging === list.id && "scale-[0.98] opacity-50",
+        over && "ring-4 ring-w-teal ring-offset-2 ring-offset-w-sand",
       )}
     >
-      <div className="mb-2 flex items-start gap-1.5">
+      {board && <span aria-hidden className={cn("absolute -top-2 left-1/2 h-4 w-4 -translate-x-1/2 rounded-full border-2 border-w-ink shadow-[0_2px_0_rgb(var(--w-ink)/0.6)]", PIN_COLORS[index % PIN_COLORS.length])} />}
+      <div className="mb-2.5 flex items-start gap-1.5 pl-1.5">
         {canWrite && (
           <span
             draggable
@@ -248,20 +276,20 @@ function StickyNote({
               onDragStart();
             }}
             onDragEnd={onDragEnd}
-            className="mt-0.5 shrink-0 cursor-grab text-w-muted"
+            className="absolute left-0.5 top-[1.375rem] cursor-grab text-w-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
             aria-hidden
           >
             <DotsSixVertical size={16} weight="bold" />
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <p className="text-w-md font-semibold leading-snug [overflow-wrap:anywhere]">{list.name}</p>
-          <p className="text-w-xs text-w-muted">
+          <p className="text-w-md font-semibold leading-snug tracking-[-0.01em] text-w-strong [overflow-wrap:anywhere]">{list.name}</p>
+          <p className="mt-0.5 text-w-xs text-w-muted">
             {done}/{entries.length} done
             {maker ? ` · made by ${maker}` : ""}
           </p>
         </div>
-        <div className="flex shrink-0 items-center opacity-60 group-hover:opacity-100 group-focus-within:opacity-100">
+        <div className="flex shrink-0 items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
           {canReference && <WorldLinkButton kind="list" id={list.id} label={list.name} className="p-1" />}
           {canWrite && (
             <>
@@ -289,18 +317,25 @@ function StickyNote({
           )}
         </div>
       </div>
+      {entries.length > 0 && (
+        <span aria-hidden className="-mt-0.5 mb-2.5 ml-1.5 block h-1 overflow-hidden rounded-[0.125rem] bg-w-ink/10">
+          <span className="block h-full rounded-[0.125rem] bg-w-ok transition-[width] duration-500 ease-w-out motion-reduce:transition-none" style={{ width: `${(done / entries.length) * 100}%` }} />
+        </span>
+      )}
       <ul className={cn("space-y-1", size === "small" && "max-h-56 overflow-y-auto pr-1", size === "large" && "sm:columns-2 sm:gap-4")}>
         {entries.map((e, i) => (
           <li key={i} className="break-inside-avoid">
             {canWrite ? (
-              <button type="button" onClick={() => onToggle(i)} className="flex w-full items-start gap-2 rounded-md px-1 py-0.5 text-left text-w-base hover:bg-w-field/50">
-                {e.done ? <CheckSquare size={17} weight="fill" className="mt-0.5 shrink-0 text-w-ok" /> : <Square size={17} weight="bold" className="mt-0.5 shrink-0 text-w-muted" />}
-                <span className={cn("min-w-0 [overflow-wrap:anywhere]", e.done && "text-w-muted line-through")}>{e.text}</span>
+              <button type="button" onClick={() => onToggle(i)} className="group/entry flex w-full items-start gap-2.5 rounded-md px-1.5 py-1 text-left text-w-sm leading-5 transition-colors duration-150 hover:bg-w-field/50 active:bg-w-field/70">
+                <span className="shrink-0 transition-transform duration-150 ease-w-press group-active/entry:scale-90 motion-reduce:transform-none">
+                  <ListCheck done={!!e.done} />
+                </span>
+                <span className={cn("min-w-0 transition-colors duration-200 [overflow-wrap:anywhere]", e.done ? "text-w-muted line-through decoration-w-muted/60" : "text-w-text")}>{e.text}</span>
               </button>
             ) : (
-              <div className="flex w-full items-start gap-2 px-1 py-0.5 text-w-base">
-                {e.done ? <CheckSquare size={17} weight="fill" className="mt-0.5 shrink-0 text-w-ok" /> : <Square size={17} weight="bold" className="mt-0.5 shrink-0 text-w-muted" />}
-                <span className={cn("min-w-0 [overflow-wrap:anywhere]", e.done && "text-w-muted line-through")}>{e.text}</span>
+              <div className="flex w-full items-start gap-2.5 px-1.5 py-1 text-w-sm leading-5">
+                <ListCheck done={!!e.done} />
+                <span className={cn("min-w-0 [overflow-wrap:anywhere]", e.done ? "text-w-muted line-through decoration-w-muted/60" : "text-w-text")}>{e.text}</span>
               </div>
             )}
           </li>
@@ -313,16 +348,28 @@ function StickyNote({
 function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { onCancel: () => void; onCreated: (item: WorldItem, request?: NavigationRequest) => void; onBeginNavigation?: () => NavigationRequest; onChanged: () => void }) {
   const [title, setTitle] = useState("");
   const [items, setItems] = useState("");
+  const [color, setColor] = useState("lemon");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const live = useRef(true);
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   useEffect(() => {
     live.current = true;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || escapeTaken(e)) return;
+      takeEscape(e);
+      if (!busyRef.current) cancel.current();
+    };
+    window.addEventListener("keydown", onKey, true);
     return () => {
       live.current = false;
+      window.removeEventListener("keydown", onKey, true);
     };
   }, []);
-  const lines = items.split("\n").filter((line) => line.trim()).length;
+  const entries = items.split("\n").map((line) => line.trim()).filter(Boolean);
   const submit = async (event: FormEvent | React.KeyboardEvent) => {
     event.preventDefault();
     if (!title.trim() || busy) return;
@@ -330,7 +377,8 @@ function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { on
     setBusy(true);
     setError(null);
     try {
-      const item = await worldApi.createList(title, items.split("\n"));
+      const made = await worldApi.createList(title, items.split("\n"));
+      const item = color === "lemon" ? made : await worldApi.updateItem(made.id, { data: { ...made.data, note: { ...noteOf(made), color } } }).catch(() => made);
       onChanged();
       if (!live.current) return;
       if (request && !request.current()) {
@@ -346,41 +394,94 @@ function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { on
     }
   };
   return (
-    <form
-      onSubmit={submit}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void submit(event);
+    <motion.div
+      {...SCRIM_MOTION}
+      className="absolute inset-0 z-40 flex items-center justify-center bg-w-scrim/55 p-3 sm:p-6"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) onCancel();
       }}
-      className="mx-auto flex w-full max-w-3xl flex-col overflow-hidden rounded-xl border-2 border-w-line bg-w-card motion-safe:animate-w-rise"
     >
-      <div className="border-b-2 border-dashed border-w-line px-5 py-4">
-        <h2 className={cn(PIXEL, "text-w-xl leading-none text-w-strong")}>New list</h2>
-        <p className="mt-1.5 text-w-xs text-w-muted">Name it, then add one item per line.</p>
-      </div>
-      <div className="space-y-4 px-5 py-5">
-        <label className="block">
-          <span className="mb-1.5 block text-w-xs font-semibold text-w-muted">Name</span>
-          <input autoFocus className={cn(INPUT, "w-full")} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Groceries, launch checklist, reading list" aria-label="List name" />
-        </label>
-        <label className="block">
-          <span className="mb-1.5 flex items-baseline justify-between gap-2 text-w-xs font-semibold text-w-muted">
-            Items
-            <span className="font-normal tabular-nums text-w-faint">{lines === 1 ? "1 item" : `${lines} items`}</span>
-          </span>
-          <textarea className={cn(INPUT, "h-auto min-h-[16rem] w-full resize-y py-3 leading-relaxed")} value={items} onChange={(event) => setItems(event.target.value)} placeholder={"Milk\nBread\nCoffee"} aria-label="List items, one per line" />
-        </label>
-        {error && <p role="alert" className="text-w-sm text-w-danger">{error}</p>}
-      </div>
-      <div className="flex items-center justify-between gap-3 border-t-2 border-dashed border-w-line px-5 py-3.5">
-        <span className="hidden items-center gap-1.5 text-w-xs text-w-muted sm:flex">
-          <Keys keys={["⌘", "↵"]} size="sm" /> to make it
-        </span>
-        <div className="ml-auto flex gap-2">
-          <button type="button" onClick={onCancel} className={BTN_SECONDARY}>Cancel</button>
-          <button type="submit" disabled={busy || !title.trim()} className={BTN_PRIMARY}>{busy ? "Making" : "Make list"}</button>
+      <motion.form
+        {...MODAL_MOTION}
+        role="dialog"
+        aria-modal="true"
+        aria-label="New list"
+        onSubmit={submit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void submit(event);
+        }}
+        className={cn(PANEL, "flex max-h-full w-full max-w-3xl flex-col overflow-hidden @container")}
+      >
+        <WindowHeader title="New list" subtitle="Name it, then add one item per line." onClose={busy ? undefined : onCancel} />
+        <div className="grid min-h-0 flex-1 gap-6 overflow-y-auto px-5 py-5 @2xl:grid-cols-[minmax(0,1fr)_16rem]">
+          <div className="space-y-4">
+            <label className="block">
+              <span className="mb-1.5 block text-w-xs font-semibold text-w-muted">Name</span>
+              <input autoFocus className={cn(INPUT, "w-full")} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Groceries, launch checklist, reading list" aria-label="List name" />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 flex items-baseline justify-between gap-2 text-w-xs font-semibold text-w-muted">
+                Items
+                <span className="font-normal tabular-nums text-w-faint">{entries.length === 1 ? "1 item" : `${entries.length} items`}</span>
+              </span>
+              <textarea className={cn(INPUT, "h-auto min-h-[12rem] w-full resize-y py-3 leading-relaxed")} value={items} onChange={(event) => setItems(event.target.value)} placeholder={"Milk\nBread\nCoffee"} aria-label="List items, one per line" />
+            </label>
+            <div>
+              <span className="mb-1.5 block text-w-xs font-semibold text-w-muted">Colour</span>
+              <div role="radiogroup" aria-label="Note colour" className="flex flex-wrap gap-2">
+                {NOTE_COLOR_NAMES.map((name) => (
+                  <button
+                    key={name}
+                    type="button"
+                    role="radio"
+                    aria-checked={color === name}
+                    aria-label={name}
+                    title={name}
+                    onClick={() => setColor(name)}
+                    className={cn(
+                      "grid h-8 w-8 place-items-center rounded-md border-2 border-w-ink transition-[transform,box-shadow] duration-150 ease-w-press active:scale-90 motion-reduce:transform-none",
+                      NOTE_COLORS[name],
+                      color === name ? "shadow-[0_2px_0_rgb(var(--w-ink))] ring-2 ring-w-teal ring-offset-2 ring-offset-w-paper" : "shadow-none",
+                    )}
+                  >
+                    <Check size={12} weight="bold" className={cn("text-w-strong transition-opacity duration-150", color === name ? "opacity-100" : "opacity-0")} />
+                  </button>
+                ))}
+              </div>
+            </div>
+            {error && <p role="alert" className="text-w-sm text-w-danger">{error}</p>}
+          </div>
+          <div className="hidden @2xl:block">
+            <span className="mb-1.5 block text-w-xs font-semibold text-w-muted">Preview</span>
+            <div className="rounded-xl border-2 border-w-line bg-w-sand/60 bg-[radial-gradient(rgb(var(--w-line2))_1px,transparent_1.2px)] p-5 pt-6 [background-size:1.25rem_1.25rem]">
+              <div className={cn("relative rotate-[-1deg] rounded-md border-2 border-w-ink px-4 pb-4 pt-5 shadow-[0_3px_0_rgb(var(--w-ink))] transition-colors duration-200", NOTE_COLORS[color])}>
+                <span aria-hidden className="absolute -top-2 left-1/2 h-4 w-4 -translate-x-1/2 rounded-full border-2 border-w-ink bg-w-alert shadow-[0_2px_0_rgb(var(--w-ink)/0.6)]" />
+                <p className={cn("text-w-md font-semibold leading-snug tracking-[-0.01em] [overflow-wrap:anywhere]", title.trim() ? "text-w-strong" : "text-w-faint")}>{title.trim() || "Your list"}</p>
+                <p className="mt-0.5 text-w-xs text-w-muted">0/{entries.length} done</p>
+                <ul className="mt-2.5 space-y-1">
+                  {(entries.length ? entries.slice(0, 6) : ["First item"]).map((line, i) => (
+                    <li key={`${i}-${line}`} className={cn("flex items-start gap-2.5 text-w-sm leading-5 motion-safe:animate-w-fade", entries.length ? "text-w-text" : "text-w-faint")}>
+                      <ListCheck done={false} />
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{line}</span>
+                    </li>
+                  ))}
+                  {entries.length > 6 && <li className="pl-7 text-w-xs text-w-muted">and {entries.length - 6} more</li>}
+                </ul>
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
-    </form>
+        <div className="flex items-center justify-between gap-3 border-t-2 border-w-line px-5 py-3.5">
+          <span className="hidden items-center gap-1.5 text-w-xs text-w-muted sm:flex">
+            <Keys keys={["⌘", "↵"]} size="sm" /> to make it
+          </span>
+          <div className="ml-auto flex gap-2">
+            <button type="button" onClick={onCancel} disabled={busy} className={BTN_SECONDARY}>Cancel</button>
+            <button type="submit" disabled={busy || !title.trim()} className={BTN_PRIMARY}>{busy ? "Making" : "Make list"}</button>
+          </div>
+        </div>
+      </motion.form>
+    </motion.div>
   );
 }
 
@@ -516,7 +617,7 @@ export function ListsPanel({
   };
   const timerList = (groups: TimerGroup[], empty: string, showAgent: boolean) => (
     <ul className="space-y-2">
-      {groups.length === 0 && <li className="text-w-base text-w-muted">{empty}</li>}
+      {groups.length === 0 && <ListEmpty as="li">{empty}</ListEmpty>}
       {groups.map((g) => (
         <li key={g.key} className="flex items-center gap-2 rounded-lg border-2 border-w-line bg-w-field/60 px-3 py-2 text-w-base">
           <Alarm size={16} weight="bold" className={g.active ? "text-w-alert" : "text-w-muted"} />
@@ -541,7 +642,7 @@ export function ListsPanel({
   );
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Your lists" className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden @container")}>
+    <div role="dialog" aria-modal="true" aria-label="Your lists" className={cn(WINDOW, "pointer-events-auto relative flex h-full w-full flex-col overflow-hidden @container")}>
       <WindowHeader
         title={focused?.name ?? "Lists"}
         subtitle={focusId ? "A checklist from your Lists board." : 'To-dos and timers. Type "stretch 20m" to add one with a timer.'}
@@ -617,20 +718,7 @@ export function ListsPanel({
           <FilterField value={filter} onChange={setFilter} placeholder="Filter your lists" className="flex-1" />
           <ScopeToggle others={othersCount} />
         </div>}
-        {creating && !focusId ? (
-          <NewListForm
-            onCancel={() => { onBeginNavigation?.(); setCreating(false); }}
-            onBeginNavigation={onBeginNavigation}
-            onChanged={onChanged}
-            onCreated={(item, request) => {
-              if (request && !request.current()) return;
-              setCreating(false);
-              setFocused(item);
-              if (onNavigateList) onNavigateList(item, request);
-              else onFocusChange?.(item.id);
-            }}
-          />
-        ) : focusId ? (
+        {focusId ? (
           focused === undefined ? (
             <p className="text-w-sm text-w-muted">Opening list...</p>
           ) : focused === null || (focused.kind !== "list" && focused.kind !== "timer") ? (
@@ -672,12 +760,14 @@ export function ListsPanel({
           </div>
         ) : (
           <div className="min-h-0 flex-1 @4xl:overflow-y-auto">
-            <div className="grid grid-flow-row-dense grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] items-start gap-4">
+            <div className="min-h-full rounded-xl border-2 border-w-line bg-w-sand/60 bg-[radial-gradient(rgb(var(--w-line2))_1px,transparent_1.2px)] p-5 shadow-[inset_0_2px_10px_-4px_rgb(var(--w-ink)/0.25)] [background-size:1.25rem_1.25rem] @xl:p-7">
+            <div className="grid grid-flow-row-dense grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] items-start gap-x-6 gap-y-8">
               {lists.map((l, n) => (
                 <StickyNote
                   key={l.id}
                   list={l}
                   index={n}
+                  board
                   maker={by(l.created_by_agent)?.name}
                   meId={meId}
                   canWrite={canWrite}
@@ -696,19 +786,37 @@ export function ListsPanel({
               {yours.length > 0 && (
                 <div>
                   <Fold title="Older timers" count={yours.length} open={timersOpen} onToggle={() => setTimersOpen((v) => !v)}>
-                    {timerList(yours, "No timers.", false)}
+                    {timerList(yours, "Finished timers you set land here.", false)}
                   </Fold>
                 </div>
               )}
               {lists.length === 0 && yours.length === 0 && (filter.trim() ? (
                 <ListEmpty search className="px-0">No lists match.</ListEmpty>
               ) : (
-                <EmptyState icon={Notepad} title="No lists yet" description="Ask any agent to make a checklist for you, or start one with New list." />
+                <EmptyState icon={Notepad} title="Your checklists will live here" description="Ask any agent to make one, or start one with New list." />
               ))}
+            </div>
             </div>
           </div>
         )}
       </div>
+      <AnimatePresence>
+        {creating && !focusId && (
+          <NewListForm
+            key="new-list"
+            onCancel={() => { onBeginNavigation?.(); setCreating(false); }}
+            onBeginNavigation={onBeginNavigation}
+            onChanged={onChanged}
+            onCreated={(item, request) => {
+              if (request && !request.current()) return;
+              setCreating(false);
+              setFocused(item);
+              if (onNavigateList) onNavigateList(item, request);
+              else onFocusChange?.(item.id);
+            }}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }

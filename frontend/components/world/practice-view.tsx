@@ -592,7 +592,7 @@ export function PracticeView({
               resend={!readOnly && !resendGone ? { busy: resending, run: () => void resendAttempt(panelAttempt) } : null}
               onOpenAgent={onOpenAgent}
             />
-            {panelAttempt.note && <p className="mt-3 border-t-2 border-dashed border-w-line pt-2 text-w-xs text-w-text2">{readOnly ? "Note" : "Your note"}: {panelAttempt.note}</p>}
+            {panelAttempt.note && <p className="mt-3 border-t-2 border-w-line pt-2 text-w-xs text-w-text2">{readOnly ? "Note" : "Your note"}: {panelAttempt.note}</p>}
           </>
         ) : locked ? (
           <p className="text-w-sm text-w-text2">Only the person practising can see the attempts in this practice workspace.</p>
@@ -673,7 +673,7 @@ export function PracticeView({
             }
           }}
           aria-label="Practice title"
-          className="min-w-0 flex-1 basis-40 rounded-md bg-transparent px-1 py-0.5 text-w-md font-semibold text-w-strong outline-none hover:bg-w-sand/60 focus:bg-w-field focus:ring-2 focus:ring-w-teal"
+          className="min-w-0 flex-1 basis-40 rounded-md bg-transparent px-1 py-0.5 text-w-md font-semibold text-w-strong outline-none hover:bg-w-sand/60 focus:bg-w-field focus:ring-1 focus:ring-inset focus:ring-w-ink/40"
         />
         )}
         {subject &&

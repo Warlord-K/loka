@@ -351,6 +351,7 @@ impl AppServer {
         let mut steering: std::collections::HashMap<u64, String> = std::collections::HashMap::new();
         let mut interrupting = false;
         let mut commands: std::collections::HashMap<String, Instant> = std::collections::HashMap::new();
+        let mut tool_timings = crate::cli::ToolTimings::default();
         let server_pid = self.pid();
 
         loop {
@@ -392,7 +393,7 @@ impl AppServer {
                                     commands.insert(id.to_string(), Instant::now());
                                 }
                             }
-                            emit_item(opts.event_tx.as_ref(), &item, false);
+                            emit_item(opts.event_tx.as_ref(), &item, false, &mut tool_timings);
                         }
                         "item/completed" => {
                             let item = params.get("item").cloned().unwrap_or(Value::Null);
@@ -416,7 +417,7 @@ impl AppServer {
                                 "commandExecution" | "mcpToolCall" | "fileChange" | "webSearch" => timing.tool_calls += 1,
                                 _ => {}
                             }
-                            emit_item(opts.event_tx.as_ref(), &item, true);
+                            emit_item(opts.event_tx.as_ref(), &item, true, &mut tool_timings);
                         }
                         "thread/tokenUsage/updated" => {
                             if let Some(total) = thread_usage(&params, &thread_id) {
@@ -765,12 +766,27 @@ fn stop_commands(server_pid: Option<u32>, commands: &mut std::collections::HashM
     }
 }
 
-fn emit_item(events: Option<&crate::cli::EventSender>, item: &Value, completed: bool) {
+fn emit_item(
+    events: Option<&crate::cli::EventSender>,
+    item: &Value,
+    completed: bool,
+    tool_timings: &mut crate::cli::ToolTimings,
+) {
     let Some(tx) = events else {
         return;
     };
     let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or("");
     let mcp_tool = || format!("{}/{}", item.get("server").and_then(Value::as_str).unwrap_or("mcp"), text("tool"));
+    let timed_tool = match text("type") {
+        "commandExecution" => Some("Bash".to_string()),
+        "mcpToolCall" => Some(mcp_tool()),
+        _ => None,
+    };
+    if !completed {
+        if let (Some(id), Some(tool)) = (item.get("id").and_then(Value::as_str), timed_tool.as_deref()) {
+            tool_timings.start(id, tool);
+        }
+    }
     match (text("type"), completed) {
         ("commandExecution", false) => {
             let _ = tx.send(StreamEvent::ToolUse {
@@ -823,6 +839,15 @@ fn emit_item(events: Option<&crate::cli::EventSender>, item: &Value, completed: 
             }
         }
         _ => {}
+    }
+    if completed && timed_tool.is_some() {
+        if let Some(timing) = item
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| tool_timings.finish(id))
+        {
+            let _ = tx.send(timing);
+        }
     }
 }
 
@@ -1068,10 +1093,11 @@ mod redaction_tests {
     fn the_app_server_parser_sends_whole_text_so_a_secret_across_any_cut_is_hidden() {
         for pad in pads() {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            super::emit_item(Some(&tx), &json!({"type": "commandExecution", "command": around(pad)}), false);
-            super::emit_item(Some(&tx), &json!({"type": "commandExecution", "aggregatedOutput": around(pad)}), true);
-            super::emit_item(Some(&tx), &json!({"type": "agentMessage", "text": around(pad)}), true);
-            super::emit_item(Some(&tx), &json!({"type": "mcpToolCall", "server": "s", "tool": "t", "result": around(pad)}), true);
+            let mut timings = crate::cli::ToolTimings::default();
+            super::emit_item(Some(&tx), &json!({"type": "commandExecution", "command": around(pad)}), false, &mut timings);
+            super::emit_item(Some(&tx), &json!({"type": "commandExecution", "aggregatedOutput": around(pad)}), true, &mut timings);
+            super::emit_item(Some(&tx), &json!({"type": "agentMessage", "text": around(pad)}), true, &mut timings);
+            super::emit_item(Some(&tx), &json!({"type": "mcpToolCall", "server": "s", "tool": "t", "result": around(pad)}), true, &mut timings);
             drop(tx);
             assert_whole_then_hidden(drain(rx), 4, "codex app-server", pad);
         }

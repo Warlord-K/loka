@@ -61,7 +61,7 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
     vec![
         tool(
             "create_canvas",
-            "Make a workspace: a board in your person's Workspaces library where you place images, videos, 3D models, notes, stickies, live cards of Loka things (quests, reports, chat messages, to-dos, agents, ui cards) and runnable steps, joined by arrows. Use it instead of a written report when the work is visual or a set of options to compare. To link it to a quest, set workspace true and seed useful items. Loka reuses that quest's workspace. Your person can pan, zoom, move things, add stickies and pin marks on items; each mark wakes you with the item it points at. After creation, give them the returned Open workspace link in the same reply.",
+            "Make a workspace: a board in your person's Workspaces library where you place images, videos, 3D models, notes, stickies, live cards of Loka things (quests, reports, chat messages, to-dos, agents, ui cards) and runnable steps, joined by arrows. Use it instead of a written report when the work is visual or a set of options to compare. To link it to a quest, set workspace true and seed useful items. Loka reuses that quest's workspace. Your person can pan, zoom, move things, add stickies and pin marks on items; each mark wakes you with the item it points at. A main reply has only a few steps, so when asked to build a workspace out, or it needs more than a handful of items, start a quest for it and link this workspace to it (workspace true) so the quest session fills it; give your person the returned Open workspace link right away so they can watch you build.",
             json!({
                 "title": s("Short, specific title"),
                 "items": items(true, "Items to start with"),
@@ -336,7 +336,7 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, quest: Option<Uuid>, 
             if workspace {
                 let action = if created { "Made" } else { "Reused" };
                 let next = if created {
-                    "Tell your person in a line or two and include this exact link in the same reply."
+                    "Tell your person in a line or two and include this exact link in the same reply, so they can watch the quest build it out."
                 } else {
                     "Its current items were preserved. Use read_canvas, then canvas_add_items to seed anything missing before sharing this link in the same reply. This retry added nothing."
                 };
@@ -348,7 +348,7 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, quest: Option<Uuid>, 
                 ));
             }
             Ok(format!(
-                "Made workspace report:{} \"{}\". Items:\n{}{}\nTell your person in a line or two and include [Open workspace]({}) in the same reply.",
+                "Made workspace report:{} \"{}\". Items:\n{}{}\nTell your person in a line or two and include [Open workspace]({}) in the same reply. If it needs more than a few more items, start a quest linked to it (workspace true) to keep building instead of stopping here.",
                 report.id,
                 report.title,
                 made.outline(),

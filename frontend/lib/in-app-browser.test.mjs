@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addPane, addressFor, browserShowFrom, handOffMessage, pageQuote, paneTitle, shownPanes, BROWSER_HOME, browserLastKey, crewChannelName, DEFAULT_PROFILE, loadPanes, loadProfiles, paneLastKey, saveProfiles } from "./in-app-browser.ts";
+import { addPane, addressFor, addressParts, canGoBack, canGoForward, freshHistory, landHistory, loadRecent, rememberRecent, stepHistory, browserShowFrom, handOffMessage, pageQuote, paneTitle, shownPanes, BROWSER_HOME, browserLastKey, crewChannelName, DEFAULT_PROFILE, loadPanes, loadProfiles, paneLastKey, saveProfiles } from "./in-app-browser.ts";
 
 test("addresses become pages, anything else becomes a search", () => {
   assert.equal(addressFor("example.com/docs"), "https://example.com/docs");
@@ -77,4 +77,44 @@ test("a page becomes a quote with its address first and a hand-off names the pag
   const message = handOffMessage(" buy it ", "https://shop.example/cart", "Personal", true);
   assert.ok(message.includes("open https://shop.example/cart") && message.includes("buy it") && message.includes("my Personal logins"));
   assert.ok(handOffMessage("", "https://a.b", "Work", false).includes("Carry on from where I am."));
+});
+
+test("back and forward follow the pages a pane really visited", () => {
+  let h = freshHistory("https://a.dev/", true);
+  assert.equal(canGoBack(h), false);
+  h = landHistory(h, "https://b.dev/");
+  h = landHistory(h, "https://c.dev/");
+  assert.equal(canGoBack(h), true);
+  assert.equal(canGoForward(h), false);
+  h = landHistory(stepHistory(h, "back"), "https://b.dev/");
+  assert.equal(canGoForward(h), true);
+  h = landHistory(h, "https://d.dev/");
+  assert.equal(canGoForward(h), false);
+  assert.deepEqual(h.stack, ["https://a.dev/", "https://b.dev/", "https://d.dev/"]);
+  h = landHistory(stepHistory(h, "reload"), "https://d.dev/");
+  assert.equal(h.at, 2);
+});
+
+test("a resumed page with unknown history keeps back available", () => {
+  const h = freshHistory("https://a.dev/", false);
+  assert.equal(canGoBack(h), true);
+  const back = landHistory(stepHistory(h, "back"), "https://z.dev/");
+  assert.equal(back.at, 0);
+  assert.equal(canGoBack(back), true);
+  assert.equal(canGoForward(back), true);
+});
+
+test("the address splits into a secure mark, a host and the rest", () => {
+  assert.deepEqual(addressParts("https://www.github.com/loka/world?tab=1"), { secure: true, host: "github.com", rest: "/loka/world?tab=1" });
+  assert.deepEqual(addressParts("http://example.com/"), { secure: false, host: "example.com", rest: "" });
+  assert.equal(addressParts("javascript:alert(1)"), null);
+});
+
+test("recent sites keep one page per host, newest first", () => {
+  let list = rememberRecent([], "https://a.dev/1");
+  list = rememberRecent(list, "https://b.dev/");
+  list = rememberRecent(list, "https://a.dev/2");
+  assert.deepEqual(list, ["https://a.dev/2", "https://b.dev/"]);
+  assert.deepEqual(loadRecent('["https://x.dev/", 3, "file:///etc"]'), ["https://x.dev/"]);
+  assert.deepEqual(loadRecent("nope"), []);
 });

@@ -21,7 +21,7 @@ export function FilterField({
   findTarget?: boolean;
 }) {
   return (
-    <label className={cn("flex h-10 items-center gap-2 rounded-lg border-2 border-w-line2 bg-w-card px-3 transition-colors focus-within:border-w-ink focus-within:ring-2 focus-within:ring-w-teal/30", className)}>
+    <label className={cn("flex h-10 items-center gap-2 rounded-lg border-2 border-w-line2 bg-w-card px-3 transition-[border-color,box-shadow] duration-150 ease-w-out focus-within:border-w-ink focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]", className)}>
       <MagnifyingGlass size={15} weight="bold" className="shrink-0 text-w-muted" />
       <input
         type="text"

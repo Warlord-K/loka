@@ -244,6 +244,7 @@ export const reportsApi = {
     send(`/api/world/reports/${id}/presence`, "POST", at, opts).then(() => undefined, () => undefined),
   here: (id: string) => fetch(`/api/world/reports/${id}/presence`, { cache: "no-store" }).then((r) => json<{ here: HereRow[] }>(r)),
   members: (id: string) => fetch(`/api/world/reports/${id}/members`, { cache: "no-store" }).then((r) => json<ReportMembers>(r)),
+  room: (id: string) => send(`/api/world/reports/${id}/room`, "POST", {}).then((r) => json<{ channel_id: string | null }>(r)),
   setMember: (id: string, userId: string, role: MemberRole) => send(`/api/world/reports/${id}/members/${userId}`, "PUT", { role }).then((r) => json<ReportMember>(r)),
   removeMember: async (id: string, userId: string) => {
     const res = await send(`/api/world/reports/${id}/members/${userId}`, "DELETE");
@@ -265,8 +266,8 @@ export const reportsApi = {
   restore: (id: string, n: number) => send(`/api/world/reports/${id}/revisions/${n}/restore`, "POST").then((r) => json<Report>(r)),
 };
 
-export function openReport(id?: string | null, item?: string | null) {
-  window.dispatchEvent(new CustomEvent("world:open-report", { detail: { id: id ?? null, item: item ?? null } }));
+export function openReport(id?: string | null, item?: string | null, primary = false) {
+  window.dispatchEvent(new CustomEvent("world:open-report", { detail: { id: id ?? null, item: item ?? null, primary } }));
 }
 
 export function canvasItemLabel(item: CanvasItem): string {

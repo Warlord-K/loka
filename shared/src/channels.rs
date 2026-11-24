@@ -139,6 +139,36 @@ pub fn mention_tokens(body: &str) -> Vec<String> {
     out
 }
 
+pub fn spell_out_mentions(body: &str, names: &[(String, String)]) -> String {
+    let mut spaced: Vec<&(String, String)> = names.iter().filter(|(name, handle)| name.trim().contains(char::is_whitespace) && !handle.is_empty()).collect();
+    spaced.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    let mut out = body.to_string();
+    for (name, handle) in spaced {
+        let wanted: Vec<char> = format!("@{}", name.trim()).chars().flat_map(char::to_lowercase).collect();
+        let chars: Vec<char> = out.chars().collect();
+        let mut result = String::with_capacity(out.len());
+        let mut i = 0;
+        while i < chars.len() {
+            let starts = chars[i] == '@' && (i == 0 || !chars[i - 1].is_alphanumeric());
+            let end = i + wanted.len();
+            let matches = starts
+                && end <= chars.len()
+                && chars[i..end].iter().flat_map(|c| c.to_lowercase()).eq(wanted.iter().copied())
+                && chars.get(end).is_none_or(|c| !c.is_alphanumeric());
+            if matches {
+                result.push('@');
+                result.push_str(handle);
+                i = end;
+            } else {
+                result.push(chars[i]);
+                i += 1;
+            }
+        }
+        out = result;
+    }
+    out
+}
+
 pub fn broadcast_reaches(broadcast: &str, agent: &crate::world::WorldAgent) -> bool {
     agent.paused_reason.is_none() && (broadcast == "channel" || !matches!(agent.status.as_str(), "away" | "error"))
 }
@@ -569,7 +599,6 @@ impl WorldStore {
         if body.is_empty() && attachments.as_array().is_none_or(|a| a.is_empty()) {
             bail!("empty message");
         }
-        let tokens = mention_tokens(body);
         let agents = self.list_agents_in(channel.org_id).await?;
         let users: Vec<MentionUser> = sqlx::query_as(
             "SELECT u.id, u.name, u.email, CASE WHEN u.mention_wakes_main THEN m.main_agent_id END
@@ -578,6 +607,14 @@ impl WorldStore {
         .bind(channel.org_id)
         .fetch_all(self.pool())
         .await?;
+        let names: Vec<(String, String)> = agents
+            .iter()
+            .map(|a| (a.name.clone(), a.slug.clone()))
+            .chain(users.iter().filter_map(|(_, name, _, _)| name.as_ref().map(|n| (n.clone(), handle(n)))))
+            .collect();
+        let body = spell_out_mentions(body, &names);
+        let body = body.as_str();
+        let tokens = mention_tokens(body);
         let broadcast = broadcast_token(&tokens);
         let everyone = broadcast.is_some();
         let poster = match &author {
@@ -596,8 +633,22 @@ impl WorldStore {
                     map
                 })
         };
+        let board_people: Option<Vec<Uuid>> = if channel.kind == "room" {
+            Some(
+                sqlx::query_scalar(
+                    "SELECT r.owner_user_id FROM channels c JOIN world_reports r ON r.id = c.report_id WHERE c.id = $1
+                     UNION SELECT wm.user_id FROM channels c JOIN world_report_members wm ON wm.report_id = c.report_id WHERE c.id = $1",
+                )
+                .bind(channel.id)
+                .fetch_all(self.pool())
+                .await?,
+            )
+        } else {
+            None
+        };
         let mut mentioned_agents: Vec<_> = agents
             .iter()
+            .filter(|a| board_people.as_ref().is_none_or(|people| a.owner_user_id.is_some_and(|owner| people.contains(&owner))))
             .filter(|a| {
                 tokens.contains(&handle(&a.slug))
                     || tokens.contains(&handle(&a.name))
@@ -706,6 +757,13 @@ impl WorldStore {
                 .execute(&mut *tx)
                 .await?;
         }
+        if channel.kind == "room" && !mentioned_agents.is_empty() {
+            sqlx::query("INSERT INTO channel_members (channel_id, member_kind, member_id) SELECT $1, 'agent', a FROM unnest($2::uuid[]) a ON CONFLICT DO NOTHING")
+                .bind(channel.id)
+                .bind(mentioned_agents.iter().map(|a| a.id).collect::<Vec<_>>())
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         let message = sqlx::query_as::<_, ChannelMessage>(&format!("{MESSAGE_SELECT} WHERE m.id = $1"))
             .bind(id)
@@ -791,6 +849,21 @@ impl WorldStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_names_become_handles() {
+        let names = vec![
+            ("Bezier Bastion".to_string(), "bezier-bastion".to_string()),
+            ("Bezier".to_string(), "bezier".to_string()),
+            ("Priya Shah".to_string(), "priyashah".to_string()),
+        ];
+        assert_eq!(
+            spell_out_mentions("@Bezier Bastion and @bezier bastion, ask @Priya Shah. @Bezier too", &names),
+            "@bezier-bastion and @bezier-bastion, ask @priyashah. @Bezier too"
+        );
+        assert_eq!(spell_out_mentions("@Bezier Bastions and mail@Bezier Bastion", &names), "@Bezier Bastions and mail@Bezier Bastion");
+        assert_eq!(mention_tokens(&spell_out_mentions("ping @Bezier Bastion", &names)), vec!["bezierbastion"]);
+    }
 
     #[test]
     fn finds_mentions() {

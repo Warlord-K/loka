@@ -474,7 +474,7 @@ export function AcademySheet({
       ) : cards.length === 0 && adventures.length === 0 ? (
         <EmptyState
           icon={GraduationCap}
-          title="No courses yet"
+          title="Your courses will live here"
           description={`Ask your main agent for a course on anything you want to learn, a practice workspace to write or draw in, a coding problem, a system design prompt or a quiz.${progress?.academy_on === false ? " Challenges while you wait are off; turn them on under Progress." : " A mentor may also stop by while a quest runs."}`}
         />
       ) : (
@@ -891,7 +891,7 @@ function ProgressView({ progress, meId, onChange }: { progress: Progress; meId: 
       </SettingsCard>
       <SettingsGroup title="Skills" description="Experience you earned in each area.">
         {skills.length === 0 ? (
-          <EmptyState icon={Books} title="No skills yet" description="Pass a challenge to start a skill." />
+          <EmptyState icon={Books} title="Your skills will grow here" description="Each challenge you pass starts or levels up a skill." />
         ) : (
           <SettingsCard>
             <ul className="space-y-3">
@@ -910,7 +910,7 @@ function ProgressView({ progress, meId, onChange }: { progress: Progress; meId: 
       </SettingsGroup>
       <SettingsGroup title="Unlocks" description="Cosmetics you earned. Equip them to show them off.">
         {ready.length === 0 ? (
-          <EmptyState icon={LockSimple} title="Nothing unlocked yet" description="Level 2 unlocks a lantern post, level 3 a scholar's cap. A 3 day streak lights a campfire." />
+          <EmptyState icon={LockSimple} title="Your rewards will show up here" description="Level 2 unlocks a lantern post, level 3 a scholar's cap. A 3 day streak lights a campfire." />
         ) : (
           <ul className="grid gap-2 sm:grid-cols-2">
             {ready.map((u) => {

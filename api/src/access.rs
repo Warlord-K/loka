@@ -38,6 +38,7 @@ pub fn min_role(method: &Method, path: &str) -> Role {
         ["world", "todos", ..] => Role::View,
         ["world", "reports", ..] if get => Role::View,
         ["world", "reports", _, "presence"] => Role::View,
+        ["world", "reports", _, "room"] => Role::View,
         ["world", "reports", _, "members", _] if method == Method::DELETE => Role::View,
         ["world", "reports", ..] => Role::Write,
         ["world", "practice", ..] if get => Role::View,

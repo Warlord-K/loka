@@ -10,8 +10,9 @@ import { runtimeName } from "@/lib/model-names";
 import { latestOnly, startRechecks } from "@/lib/latest";
 import { chatWaiting } from "@/lib/thread-wait";
 import { AgentFace, PersonAvatar } from "./channel-ui";
-import { AskChoices, AttachButton, AttachmentGrid, NewMessagesPill, PendingStrip, RichText, useAgentHandles, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
+import { AskChoices, AttachButton, AttachmentGrid, DropHint, NewMessagesPill, PendingStrip, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
 import { useDraft } from "./drafts";
+import { WSelect } from "./controls";
 import { MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { useEscape } from "./panels";
@@ -28,6 +29,10 @@ const CHATS = createRetainedCache<QuickChat>(8, 6 * 1024 * 1024);
 let LIST: QuickBrief[] | null = null;
 
 export const QUICK_CHAT_EVENT = "world:open-quick";
+
+const NEW_CHAT = "new";
+
+const NO_ESCAPE = () => {};
 
 export function openQuickChat(detail: { agentId?: string; sessionId?: string } = {}) {
   window.dispatchEvent(new CustomEvent(QUICK_CHAT_EVENT, { detail }));
@@ -47,7 +52,9 @@ export function QuickChatWindow({
   onCall,
   onHangUp,
   onCallSlot,
+  embedded = false,
 }: {
+  embedded?: boolean;
   agents: WorldAgent[];
   mainAgentId: string | null;
   meId: string | null;
@@ -62,7 +69,7 @@ export function QuickChatWindow({
   onHangUp: () => void;
   onCallSlot: (el: HTMLElement, on: boolean) => void;
 }) {
-  useEscape(onClose);
+  useEscape(embedded ? NO_ESCAPE : onClose);
   const [agentId, setAgentId] = useState(() => initialAgentId ?? mainAgentId ?? agents[0]?.id ?? "");
   const [sessionId, setSessionId] = useState<string | null>(initialSessionId ?? null);
   const [list, setList] = useState<QuickBrief[] | null>(LIST);
@@ -170,6 +177,60 @@ export function QuickChatWindow({
     if (chat?.status === "archived" && call.quickId === chat.id) onHangUp();
   }, [chat?.status, chat?.id, call.quickId, onHangUp]);
 
+  const conversation = (
+    <Conversation
+      key={sessionId ?? `new:${agentId}`}
+      agents={agents}
+      agent={chatAgent}
+      agentId={agentId}
+      onPickAgent={(id) => onNavigate(() => setAgentId(id))}
+      chat={sessionId ? chat : null}
+      sessionId={sessionId}
+      loadFailed={loadFailed}
+      meId={meId}
+      handles={handles}
+      onOpenAgent={onOpenAgent}
+      calling={call.quickId !== null && call.quickId === sessionId ? (call.minimised ? "away" : "here") : null}
+      onCall={() => sessionId && chatAgent && onCall(chatAgent.id, sessionId)}
+      onCallSlot={onCallSlot}
+      onBeginNavigation={onBeginNavigation}
+      onStarted={(id, first, request) => {
+        CHATS.delete(id);
+        loadList();
+        onNavigate(() => {
+          setSessionId(id);
+          if (first) setChat({ id, agent_id: agentId, title: null, backend: "", model: "", status: "active", thread_root: null, busy: true, messages: [first] });
+        }, request);
+      }}
+      onRefresh={() => sessionId && loadChat(sessionId)}
+    />
+  );
+
+  if (embedded) {
+    const mine = (list ?? []).filter((q) => q.agent_id === agentId);
+    return (
+      <section aria-label="Quick chat" className="flex min-h-0 flex-1 flex-col">
+        <div className="flex shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 px-3 py-1.5">
+          <Lightning size={14} weight="bold" className="shrink-0 text-w-text2" />
+          <WSelect
+            size="sm"
+            ariaLabel="Quick chat"
+            value={sessionId ?? NEW_CHAT}
+            onChange={(value) => onNavigate(() => (value === NEW_CHAT ? startNew() : pickChat(value)))}
+            className="min-w-0 flex-1"
+            options={[{ value: NEW_CHAT, label: "New quick chat" }, ...mine.map((q) => ({ value: q.id, label: q.title || "Quick chat", hint: q.busy ? "thinking" : undefined }))]}
+          />
+          {sessionId && (
+            <button type="button" onClick={() => void close(sessionId)} aria-label="Close this quick chat" title="Close this quick chat" className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-muted hover:bg-w-paper hover:text-w-text">
+              <X size={12} weight="bold" />
+            </button>
+          )}
+        </div>
+        {conversation}
+      </section>
+    );
+  }
+
   return (
     <div role="dialog" aria-modal="true" aria-label="Quick chat" className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
@@ -182,7 +243,7 @@ export function QuickChatWindow({
         <div
           style={pane.style}
           className={cn(
-            "flex max-h-[30%] shrink-0 flex-col border-b-2 border-dashed border-w-line2 sm:max-h-none sm:border-b-0 sm:border-r-2",
+            "flex max-h-[30%] shrink-0 flex-col border-b-2 border-w-line sm:max-h-none sm:border-b-0 sm:border-r-2",
             pane.custom ? "sm:w-[var(--pane-w)]" : "sm:w-[28%] sm:min-w-[14rem] sm:max-w-[20rem]",
             SIDEBAR,
           )}
@@ -233,32 +294,7 @@ export function QuickChatWindow({
           </ul>
         </div>
         <PaneResizer pane={pane} edge="right" label="Resize the chat list" className="hidden sm:block" />
-        <Conversation
-          key={sessionId ?? `new:${agentId}`}
-          agents={agents}
-          agent={chatAgent}
-          agentId={agentId}
-          onPickAgent={(id) => onNavigate(() => setAgentId(id))}
-          chat={sessionId ? chat : null}
-          sessionId={sessionId}
-          loadFailed={loadFailed}
-          meId={meId}
-          handles={handles}
-          onOpenAgent={onOpenAgent}
-          calling={call.quickId !== null && call.quickId === sessionId ? (call.minimised ? "away" : "here") : null}
-          onCall={() => sessionId && chatAgent && onCall(chatAgent.id, sessionId)}
-          onCallSlot={onCallSlot}
-          onBeginNavigation={onBeginNavigation}
-          onStarted={(id, first, request) => {
-            CHATS.delete(id);
-            loadList();
-            onNavigate(() => {
-              setSessionId(id);
-              if (first) setChat({ id, agent_id: agentId, title: null, backend: "", model: "", status: "active", thread_root: null, busy: true, messages: [first] });
-            }, request);
-          }}
-          onRefresh={() => sessionId && loadChat(sessionId)}
-        />
+        {conversation}
       </div>
     </div>
   );
@@ -463,13 +499,17 @@ function Conversation({
         <p className="shrink-0 px-4 pb-4 text-w-sm text-w-muted">This chat is closed. Start a new one to keep talking.</p>
       ) : (
         <div className="shrink-0 px-3 pb-3 pt-1" {...files.dropProps}>
-          <div className="relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors focus-within:border-w-teal focus-within:ring-2 focus-within:ring-w-teal/25">
+          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors duration-150 ease-w-out focus-within:border-w-ink">
             {quote && <QuotePreview quote={quote} onClear={() => setQuote(null)} />}
-            <PendingStrip pending={files.pending} onRemove={files.remove} />
-            <form onSubmit={submit} className="flex items-end gap-2 p-2">
-              <AttachButton onFiles={files.add} />
+            <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />
+            <DropHint show={files.dragging} />
+            <form onSubmit={submit} className="flex">
               <VoiceField
                 composer
+                tools={{
+                  start: <AttachButton onFiles={files.add} />,
+                  end: <SendButton busy={sending} disabled={sending || files.uploading || !draft.trim() || !agentId} />,
+                }}
                 inputRef={inputRef}
                 value={draft}
                 onChange={(v) => {
@@ -479,15 +519,7 @@ function Conversation({
                 onDictated={() => setDictated(true)}
                 placeholder={sessionId ? `Message ${name}` : `Ask ${name} anything`}
                 ariaLabel="Message"
-                className="[&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:!shadow-none [&_textarea]:!ring-0"
               />
-              <button
-                type="submit"
-                disabled={sending || files.uploading || !draft.trim() || !agentId}
-                className={cn(CHUNKY, "h-10 bg-w-teal px-3 text-w-base font-semibold text-w-strong hover:bg-w-teal2")}
-              >
-                Send
-              </button>
             </form>
           </div>
         </div>

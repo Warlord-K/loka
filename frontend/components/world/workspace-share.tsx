@@ -14,7 +14,7 @@ import { worldApi, type Person } from "@/lib/world";
 import { PersonAvatar } from "./channel-ui";
 import { WSelect } from "./controls";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
-import { InfoNote, WindowHeader } from "./settings-shell";
+import { InfoNote, ListEmpty, WindowHeader } from "./settings-shell";
 import { BTN_DANGER_GHOST, BTN_GHOST, BTN_SECONDARY, BTN_SM, PANEL, PILL_NEUTRAL, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
 import { Shimmer } from "./work-ui";
 
@@ -180,7 +180,7 @@ export function ShareDialog({
                 );
               })}
               {members !== null && members.length === 0 && (
-                <li className="px-1 py-1 text-w-sm text-w-muted">{manage ? "Not shared with anyone yet." : "No one else has been added."}</li>
+                <ListEmpty as="li" className="px-1 py-1">{manage ? "People you share this board with show up here." : "No one else has been added."}</ListEmpty>
               )}
             </ul>
           </section>
@@ -214,7 +214,7 @@ export function ShareDialog({
 
           {error && <p role="alert" className="rounded-lg bg-w-rose px-3 py-2 text-w-sm text-w-danger">{error}</p>}
         </div>
-        <footer className="flex shrink-0 items-center justify-between gap-2 border-t-2 border-dashed border-w-line2 px-4 py-3 sm:px-5">
+        <footer className="flex shrink-0 items-center justify-between gap-2 border-t-2 border-w-line px-4 py-3 sm:px-5">
           <button type="button" onClick={() => copy(workspaceHref(window.location.origin, report.id))} className={cn(BTN_SECONDARY, BTN_SM)}>
             {copied ? <Check size={14} weight="bold" /> : <LinkIcon size={14} weight="bold" />}
             {copied ? "Link copied" : "Copy link"}

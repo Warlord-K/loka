@@ -170,7 +170,7 @@ export function SharedKeysPanel({ embedded = false }: { embedded?: boolean } = {
       <ul className="flex flex-col gap-2">
         {data?.keys.length === 0 && configured && (
           <li>
-            <EmptyState icon={ShareNetwork} title="No shared keys" description="Add one above, then pick the agents that may use it." />
+            <EmptyState icon={ShareNetwork} title="Shared keys will live here" description="Add a key once and pick which agents across the team may use it." />
           </li>
         )}
         {data?.keys.map((key) => (

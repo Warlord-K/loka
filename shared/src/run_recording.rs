@@ -10,6 +10,7 @@ use crate::runners::{RunnerUsage, WORK_RUN_KINDS};
 use crate::world::{emit_in, NewEvent, SESSION_STARTED_LIKE};
 
 pub const EVENT_MAX_CHARS: usize = 4_000;
+pub const TOOL_MAX_CHARS: usize = 200;
 pub const SPACE_RETRY_SECONDS: i64 = 60;
 pub const LOW_DISK_BYTES: f64 = 5.0 * 1024.0 * 1024.0 * 1024.0;
 

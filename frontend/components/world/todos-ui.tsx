@@ -359,7 +359,7 @@ function ColumnAdd({ column, onAdd }: { column: Column; onAdd: (text: string, co
         onBlur={() => !draft.trim() && setOpen(false)}
         placeholder="New to-do, add 10m for a timer"
         aria-label="New to-do"
-        className="w-full rounded-lg border-2 border-w-line2 bg-w-field px-3 py-2 text-w-sm outline-none placeholder:text-w-faint focus:border-w-teal focus:ring-2 focus:ring-w-teal/30"
+        className="w-full rounded-lg border-2 border-w-line2 bg-w-field px-3 py-2 text-w-sm outline-none placeholder:text-w-faint focus:border-w-ink focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
       />
     </form>
   );

@@ -271,7 +271,7 @@ export function PlaceSheetView({
             ))}
           </ul>
         ) : (
-          <EmptyState icon={Notebook} title="No notes yet" description="Agents write notes here as they learn how you work." />
+          <EmptyState icon={Notebook} title="Your agents' notes will live here" description="As agents learn how you work, they write it down here so they remember next time." />
         )}
       </Shell>
     );

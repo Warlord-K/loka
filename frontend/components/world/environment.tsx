@@ -259,52 +259,57 @@ export function EnvironmentPanel({ ownerId, embedded = false }: { ownerId: strin
         </div>
       )}
       {environment?.providers && environment.providers.length > 0 && (
-        <div className="mb-4 rounded-lg border-2 border-w-line2 bg-w-card p-3">
-          <p className="mb-1 text-w-sm font-semibold text-w-strong">Provider keys</p>
-          <p className="mb-2 text-w-xs text-w-text2">
-            Your private agents use these automatically for features like live voice. Your own key always wins over the shared server key. Your Mac keeps using its own CLI logins.
-          </p>
-          <ul className="flex flex-col gap-2">
+        <div className="mb-6">
+          <div className="mb-2.5 px-1">
+            <p className="text-w-sm font-semibold text-w-strong">Provider keys</p>
+            <p className="mt-0.5 text-w-xs leading-relaxed text-w-muted">Your private agents use these for live voice. Your own key wins over the shared one, and your Mac keeps its own logins.</p>
+          </div>
+          <ul className="divide-y-2 divide-w-line overflow-hidden rounded-xl border-2 border-w-line bg-w-card/70">
             {environment.providers.map((provider) => {
               const check = checks[provider.id];
               return (
-                <li key={provider.id} className="flex flex-col gap-1 rounded-lg border-2 border-w-line bg-w-field/70 p-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="min-w-0 flex-1">
-                      <b className="text-w-sm">{provider.label}</b> <span className="font-mono text-w-2xs text-w-muted">{provider.env}</span>
-                    </span>
-                    <span className={cn("rounded-md px-1.5 py-0.5 text-w-2xs", STATUS_STYLE[provider.status])}>{STATUS_LABEL[provider.status]}</span>
+                <li key={provider.id} className="flex items-start gap-3 px-4 py-3">
+                  <span aria-hidden className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-w-sand text-w-sm font-semibold text-w-text2">{provider.label.charAt(0)}</span>
+                  <div className="min-w-0 flex-1">
+                    <p className="flex flex-wrap items-baseline gap-x-2 text-w-sm font-medium text-w-text">
+                      {provider.label}
+                      <span className="font-mono text-w-2xs font-normal text-w-faint">{provider.env}</span>
+                    </p>
+                    <p className="mt-0.5 text-w-xs leading-relaxed text-w-muted">
+                      {provider.unlocks}.{" "}
+                      <a href={provider.docs} target="_blank" rel="noreferrer" className="font-medium text-w-link underline decoration-w-link/30 underline-offset-4 transition-[text-decoration-color] hover:decoration-w-link">
+                        Get a key
+                      </a>
+                    </p>
+                    {check && (
+                      <p role="status" className={cn("mt-1 text-w-xs", check.live === "ok" && !check.problem ? "text-w-ok" : "text-w-warn")}>
+                        {check.live === "ok" ? "The key works." : check.detail ?? "The key did not pass the test."}
+                        {check.problem ? ` ${check.problem}.` : ""}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className={cn("rounded-md px-1.5 py-0.5 text-w-2xs font-medium", STATUS_STYLE[provider.status])}>{STATUS_LABEL[provider.status]}</span>
                     {provider.status === "own" && provider.testable && (
                       <button type="button" disabled={testing !== null} onClick={() => void testKey(provider)} className={BTN_SECONDARY_SM}>
                         {testing === provider.id ? <Shimmer>Testing</Shimmer> : "Test"}
                       </button>
                     )}
-                    <button type="button" disabled={!configured || pending} onClick={() => startAdding(provider.env)} className={BTN_PRIMARY_SM}>
-                      {provider.status === "own" ? "Replace" : "Add yours"}
+                    <button type="button" disabled={!configured || pending} onClick={() => startAdding(provider.env)} className={BTN_SECONDARY_SM}>
+                      {provider.status === "own" ? "Replace" : "Add"}
                     </button>
                   </div>
-                  <p className="text-w-xs text-w-text2">
-                    {provider.status === "missing" ? `Add your ${provider.label} key to unlock: ` : "Unlocks: "}
-                    {provider.unlocks}.{" "}
-                    <a href={provider.docs} target="_blank" rel="noreferrer" className="text-w-link underline">
-                      Get a key
-                    </a>
-                  </p>
-                  {check && (
-                    <p role="status" className={cn("text-w-xs", check.live === "ok" && !check.problem ? "text-w-ok" : "text-w-warn")}>
-                      {check.live === "ok" ? "The key works." : check.detail ?? "The key did not pass the test."}
-                      {check.problem ? ` ${check.problem}.` : ""}
-                    </p>
-                  )}
                 </li>
               );
             })}
           </ul>
         </div>
       )}
-      <form onSubmit={save} className="mb-4 flex flex-col gap-2 rounded-lg border-2 border-w-line2 bg-w-card p-3">
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-w-sm font-semibold text-w-strong">{replacing ? `Replace ${replacing}` : "Add a value"}</p>
+      <div className="mb-2.5 flex items-end justify-between gap-3 px-1">
+        <div className="min-w-0">
+          <p className="text-w-sm font-semibold text-w-strong">Your keys</p>
+          <p className="mt-0.5 text-w-xs text-w-muted">Any other value an agent needs, like a Linear or Stripe token.</p>
+        </div>
           <button
             type="button"
             className={cn(BTN_SECONDARY_SM, "gap-1.5")}
@@ -315,7 +320,10 @@ export function EnvironmentPanel({ ownerId, embedded = false }: { ownerId: strin
             <FileArrowUp size={14} weight="bold" />
             Import
           </button>
-        </div>
+      </div>
+      <form onSubmit={save} className="mb-3 flex flex-col gap-2 rounded-xl border-2 border-w-line bg-w-card/70 p-3">
+        {replacing && <p className="px-0.5 text-w-xs font-semibold text-w-text2">Replace {replacing}</p>}
+        <div className="grid gap-2 @lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
         <input
           className={cn(INPUT, "font-mono text-w-sm")}
           aria-label="Environment name"
@@ -342,14 +350,15 @@ export function EnvironmentPanel({ ownerId, embedded = false }: { ownerId: strin
             setWarning(null);
           }}
         />
-        <p className="text-w-xs text-w-muted">
-          Or paste a 1Password reference such as <span className="font-mono">op://Work/GitHub/token</span>. Your Mac reads it with op when a run starts, and Loka never stores the value.
+        </div>
+        <p className="px-0.5 text-w-xs text-w-muted">
+          Values are never shown again. A 1Password reference like <span className="font-mono">op://Work/GitHub/token</span> also works.
         </p>
         {providerFor(name.trim()) && !warning && (
           <p className="text-w-xs text-w-muted">{providerFor(name.trim())?.label} keys usually {providerFor(name.trim())?.hint.replace(/^starts/, "start").replace(/^looks/, "look")}.</p>
         )}
         {warning && <p role="alert" className="text-w-xs text-w-warn">{warning}. Save again to keep it anyway.</p>}
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex items-center justify-end gap-2 empty:hidden">
           {(name || value || replacing) && (
             <button type="button" onClick={clearDraft} disabled={pending} className={BTN_SECONDARY_SM}>Cancel</button>
           )}
@@ -361,7 +370,7 @@ export function EnvironmentPanel({ ownerId, embedded = false }: { ownerId: strin
       <ul className="flex flex-col gap-2">
         {environment?.entries.length === 0 && configured && (
           <li>
-            <EmptyState icon={Key} title="No saved keys" description="Add one above, then choose which agents can use it." />
+            <EmptyState icon={Key} title="Your keys will live here" description="Save a key once, then choose which agents can use it." />
           </li>
         )}
         {environment?.entries.map((entry) => (

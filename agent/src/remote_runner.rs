@@ -1941,8 +1941,17 @@ async fn execute_job_inner(
     let secrets = Redactor::new(secret_values);
     let event_secrets = secrets.clone();
     let observed_session_id = started_session_id.clone();
+    let tool_timing = job.tool_timing;
     let drain_task = tokio::spawn(async move {
-        drain_events(event_rx, upload, event_secrets, observed_session_id, pids).await;
+        drain_events(
+            event_rx,
+            upload,
+            event_secrets,
+            observed_session_id,
+            pids,
+            tool_timing,
+        )
+        .await;
     });
 
     let opts = CliOptions {
@@ -2399,6 +2408,7 @@ async fn drain_events(
     secrets: Redactor,
     started_session_id: Arc<Mutex<Option<String>>>,
     pids: SpawnedPids,
+    tool_timing: bool,
 ) {
     let mut last_usage: Option<Instant> = None;
     while let Some(event) = receiver.recv().await {
@@ -2418,7 +2428,7 @@ async fn drain_events(
             }
             _ => {}
         }
-        if let Some(event) = map_event(event, &secrets) {
+        if let Some(event) = map_event(event, &secrets, tool_timing) {
             sender.push(event);
         }
     }
@@ -2437,7 +2447,11 @@ fn select_session_id(
     })
 }
 
-pub(crate) fn map_event(event: StreamEvent, secrets: &Redactor) -> Option<RunnerEvent> {
+pub(crate) fn map_event(
+    event: StreamEvent,
+    secrets: &Redactor,
+    tool_timing: bool,
+) -> Option<RunnerEvent> {
     let (kind, tool, text) = match event.redacted_clip(secrets, loka_shared::run_recording::EVENT_MAX_CHARS) {
         StreamEvent::Spawned { .. } | StreamEvent::Usage(_) => return None,
         StreamEvent::SessionStarted { session_id } => (
@@ -2450,6 +2464,26 @@ pub(crate) fn map_event(event: StreamEvent, secrets: &Redactor) -> Option<Runner
             input_summary,
         } => ("tool".to_string(), Some(tool), input_summary),
         StreamEvent::ToolResult { tool, output } => ("result".to_string(), Some(tool), output),
+        StreamEvent::ToolTiming {
+            id,
+            tool,
+            started_at_ms,
+            duration_ms,
+        } => {
+            if !tool_timing {
+                return None;
+            }
+            (
+                loka_shared::runners::TOOL_TIMING_EVENT.to_string(),
+                Some(tool),
+                serde_json::json!({
+                    "id": id,
+                    "startedAtMs": started_at_ms,
+                    "durationMs": duration_ms,
+                })
+                .to_string(),
+            )
+        }
         StreamEvent::AssistantText(text) => ("text".to_string(), None, text),
         StreamEvent::Error(text) => ("error".to_string(), None, text),
     };

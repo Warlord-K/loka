@@ -177,12 +177,13 @@ export function ZoomImage({ src, alt, className }: { src: string; alt: string; c
   );
 }
 
-function Tile({ item, onOpen }: { item: Attachment; onOpen: () => void }) {
+function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; single: boolean }) {
   const url = mediaUrl(item);
+  const [loaded, setLoaded] = useState(false);
   if (isVideo(item.mime)) {
     return (
       <div className="relative">
-        <video src={url} controls preload="metadata" playsInline className="max-h-64 max-w-[20rem] rounded-lg border-2 border-w-ink bg-black" />
+        <video src={url} controls preload="metadata" playsInline className="aspect-video w-[min(20rem,100%)] rounded-lg border-2 border-w-ink bg-w-ink object-contain" />
         <button type="button" onClick={onOpen} className={cn(ICON_BTN, "absolute right-1 top-1 bg-w-paper/80")} title="Open larger" aria-label="Open larger">
           <ArrowSquareOut size={14} weight="bold" />
         </button>
@@ -190,8 +191,26 @@ function Tile({ item, onOpen }: { item: Attachment; onOpen: () => void }) {
     );
   }
   return (
-    <button type="button" onClick={onOpen} title={item.name || "Picture"} className="block cursor-zoom-in">
-      <img src={url} alt={item.name || "Attached picture"} loading="lazy" className="max-h-56 max-w-[16rem] rounded-lg border-2 border-w-ink bg-w-field object-contain" />
+    <button
+      type="button"
+      onClick={onOpen}
+      title={item.name || "Picture"}
+      className={cn(
+        "group relative block shrink-0 cursor-zoom-in overflow-hidden rounded-lg border-2 border-w-ink bg-w-sand/60 outline-none transition-transform duration-150 ease-w-press focus-visible:ring-2 focus-visible:ring-w-teal active:scale-[0.98] motion-reduce:transform-none",
+        single ? "h-52 w-[min(18rem,100%)]" : "size-32",
+      )}
+    >
+      <img
+        src={url}
+        alt={item.name || "Attached picture"}
+        loading="lazy"
+        decoding="async"
+        onLoad={() => setLoaded(true)}
+        ref={(el) => {
+          if (el?.complete && el.naturalWidth) setLoaded(true);
+        }}
+        className={cn("h-full w-full transition-[opacity,transform] duration-300 ease-w-out group-hover:scale-[1.02] motion-reduce:transform-none", single ? "object-contain" : "object-cover", loaded ? "opacity-100" : "opacity-0")}
+      />
     </button>
   );
 }
@@ -225,7 +244,7 @@ export function MediaGrid({ items, collapsed }: { items: Attachment[]; collapsed
       {open && (
         <div className="mt-1.5 flex flex-wrap gap-2">
           {items.map((a, i) => (
-            <Tile key={a.id} item={a} onOpen={() => setZoom(i)} />
+            <Tile key={a.id} item={a} single={items.length === 1} onOpen={() => setZoom(i)} />
           ))}
         </div>
       )}

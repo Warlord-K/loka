@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowSquareOut, Books, Buildings, CalendarDots, CheckSquare, Devices, FileText, FlowArrow, Hash, ListChecks, MapTrifold, Square, Student, Terminal, Timer, UserCircle, UsersThree } from "@phosphor-icons/react";
+import { ArrowSquareOut, Play, Books, Buildings, CalendarDots, CheckSquare, Devices, FileText, FlowArrow, Hash, ListChecks, MapTrifold, Square, Student, Terminal, Timer, UserCircle, UsersThree } from "@phosphor-icons/react";
 import { latestOnly } from "@/lib/latest";
 import { externalFeatureHref, featureLinkFromHref } from "@/lib/feature-links";
 import { cn, safeDecode } from "@/lib/utils";
@@ -26,7 +26,9 @@ import { Shimmer } from "./shimmer";
 import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
 import { OpenWorkshop } from "./workbench/open-workshop";
 import { OPEN_TERMINAL_EVENT } from "./run-command";
+import { ExternalLink } from "./external-link";
 import { EMBED_CARD_CLASS, plainReportExcerpt, ReportEmbedContent } from "./report-embed-content";
+import { milestoneProgress } from "./milestones-ui";
 
 const REF_SOURCE = "ch\\d{1,18}|[0-9a-fA-F][0-9a-fA-F-]{5,35}";
 const ID_SOURCE = "[0-9a-fA-F][0-9a-fA-F-]{5,35}";
@@ -56,10 +58,21 @@ export type Embed =
   | { kind: "channel"; id: string }
   | { kind: "slack"; url: string; workspace: string; thread: boolean }
   | { kind: "linear"; url: string; key: string; title: string }
+  | { kind: "youtube"; url: string; id: string; start: number }
   | { kind: "notion"; url: string; title: string; workspace: string; page: string; published: boolean };
 
 const SLACK = /^https:\/\/([a-z0-9-]+)\.slack\.com\/archives\/[A-Z0-9]+\/p\d{10,}/i;
 const NOTION = /^https:\/\/(?:www\.)?(?:([a-z0-9-]+)\.notion\.site|notion\.so)\/(?:([^/?#\s]+)\/)?([^/?#\s]*?)-?([0-9a-f]{32})(?:[/?#]|$)/i;
+const YOUTUBE = /^https:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?(?:[^#\s]*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/i;
+
+function youtubeStart(href: string): number {
+  const raw = href.match(/[?&#](?:t|start)=([0-9hms]+)/i)?.[1];
+  if (!raw) return 0;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  const part = (unit: string) => Number(raw.match(new RegExp(`(\\d+)${unit}`))?.[1] ?? 0);
+  return part("h") * 3600 + part("m") * 60 + part("s");
+}
+
 const LINEAR = /^https:\/\/linear\.app\/[^/\s]+\/issue\/([A-Z][A-Z0-9]*-\d+)(?:\/([^/?#\s]+))?/i;
 
 function titleFromSlug(slug?: string): string {
@@ -100,6 +113,8 @@ export function embedFromHref(href?: string | null): Embed | null {
   if (slack) return { kind: "slack", url: href, workspace: slack[1], thread: /[?&]thread_ts=/.test(href) };
   const notion = href.match(NOTION);
   if (notion) return { kind: "notion", url: href, workspace: notion[1] ?? notion[2] ?? "", title: titleFromSlug(notion[3]), page: notion[4].toLowerCase(), published: Boolean(notion[1]) };
+  const youtube = href.match(YOUTUBE);
+  if (youtube) return { kind: "youtube", url: href, id: youtube[1], start: youtubeStart(href) };
   const linear = href.match(LINEAR);
   if (linear) return { kind: "linear", url: href, key: linear[1].toUpperCase(), title: titleFromSlug(linear[2]) };
   return null;
@@ -121,7 +136,8 @@ export function linkEmbeds(text: string, channels: Map<string, string>): string 
   return text
     .replace(CARD_LINE, (whole, lead: string, target: string) => {
       const href = target.replace(/[.,;:!?)]+$/, "");
-      return embedFromHref(href) ? `${lead}[](${href} "card")` : whole;
+      if (embedFromHref(href)) return `${lead}[](${href} "card")`;
+      return /^https?:\/\//i.test(href) ? `${lead}[${href}](${href} "card")` : whole;
     })
     .replace(BARE, (whole, lead: string, scheme: string, ref: string, item: string | undefined, offset: number, all: string) => {
       if (lead === "(" && all[offset - 1] === "]") return whole;
@@ -216,16 +232,20 @@ function Shell({
   label,
   byline,
   body,
+  footer,
   onClick,
   href,
   muted,
   drag,
+  loading = false,
 }: {
   card: boolean;
+  loading?: boolean;
   icon: ReactNode;
   label: string;
   byline?: ReactNode;
   body?: ReactNode;
+  footer?: ReactNode;
   onClick?: () => void;
   href?: string;
   muted?: boolean;
@@ -237,7 +257,16 @@ function Shell({
         <span className="shrink-0">{icon}</span>
         <span className="min-w-0 truncate">{byline ?? label}</span>
       </span>
-      {body && <span className={cn("line-clamp-3 text-w-sm leading-snug text-w-text", muted && "text-w-muted line-through")}>{body}</span>}
+      {loading ? (
+        <span className="text-w-sm leading-snug">
+          <Shimmer>Loading</Shimmer>
+        </span>
+      ) : (
+        <>
+          {body && <span className={cn("line-clamp-3 text-w-sm leading-snug text-w-text motion-safe:animate-w-fade", muted && "text-w-muted line-through")}>{body}</span>}
+          {footer && <span className="truncate text-w-xs text-w-muted">{footer}</span>}
+        </>
+      )}
     </>
   ) : (
     <>
@@ -305,7 +334,7 @@ function TodoEmbed({ refId, label, card }: { refId: string; label?: string; card
     };
   }, [exactRequests, listed, refId, todos]);
   const pendingExact = Boolean(todos && !listed && EXACT_ID.test(refId) && exact?.id !== refId);
-  if (!todos || pendingExact) return <Shell card={card} icon={<Square size={12} weight="bold" />} label={label || "to-do"} />;
+  if (!todos || pendingExact) return <Shell card={card} loading icon={<Square size={12} weight="bold" />} label={label || "to-do"} />;
   const todo = listed ?? (exact?.id === refId ? exact.todo : null);
   if (!todo) return <Missing label={label || "a to-do you cannot open"} />;
   const timer = isTimerTodo(todo);
@@ -344,27 +373,27 @@ function QuestBadge({ quest }: { quest: TaskBrief }) {
 function QuestEmbed({ refId, label, card }: { refId: string; label?: string; card: boolean }) {
   const quests = useLiveQuests();
   const agents = useLoaded(agentsOnce, "agents");
-  if (!quests) return <Shell card={card} icon={<StatusIcon status="todo" size={12} />} label={label || "quest"} />;
+  if (!quests) return <Shell card={card} loading icon={<StatusIcon status="todo" size={12} />} label={label || "quest"} />;
   const quest = quests.find((q) => matchesId(q.id, refId));
   if (!quest) return <Missing label={label || "a quest you cannot open"} />;
   const lead = agents?.find((a) => a.id === quest.assigned_agent_id)?.name;
   const summary = summaryText(quest.decisions, lead);
+  const progress = milestoneProgress(quest.milestones);
+  const active = quest.milestones?.find((milestone) => milestone.status === "active")?.title;
+  const milestoneLine = [progress ? `${progress} complete` : null, active ? `Now: ${active}` : null].filter(Boolean).join(" · ");
   return (
     <Shell
       card={card}
       icon={<StatusIcon status={quest.status} size={12} />}
       label={label || quest.title}
       byline={<QuestBadge quest={quest} />}
-      body={
-        summary ? (
-          <>
-            <span className="block">{quest.title}</span>
-            <span className={cn("mt-0.5 block text-w-xs", quest.decisions?.passed_up ? "font-semibold text-w-alert" : "text-w-muted")}>{summary}</span>
-          </>
-        ) : (
-          quest.title
-        )
-      }
+      body={summary ? (
+        <>
+          <span className="block">{quest.title}</span>
+          <span className={cn("mt-0.5 block text-w-xs", quest.decisions?.passed_up ? "font-semibold text-w-alert" : "text-w-muted")}>{summary}</span>
+        </>
+      ) : quest.title}
+      footer={card && milestoneLine ? milestoneLine : undefined}
       drag={embedDragData({ kind: "quest", target: quest.id }, quest.title)}
       onClick={() =>
         window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: quest.id, agentId: quest.assigned_agent_id } }))
@@ -420,7 +449,7 @@ function WorldTargetEmbed({ kind, refId, label, card }: { kind: "team" | "list" 
   const target = state?.key === key ? state.target : undefined;
   const icon =
     kind === "team" ? <UsersThree size={12} weight="bold" /> : kind === "list" ? <ListChecks size={12} weight="bold" /> : kind === "place" ? <Buildings size={12} weight="bold" /> : <MapTrifold size={12} weight="bold" />;
-  if (target === undefined) return <Shell card={card} icon={icon} label={label || kind} />;
+  if (target === undefined) return <Shell card={card} loading icon={icon} label={label || kind} />;
   if (!target) return <Missing label={label || `a ${kind} you cannot open`} />;
   const name = "region" in target ? target.region.name : target.name;
   const detail =
@@ -464,7 +493,7 @@ function ScheduleEmbed({ refId, label, card }: { refId: string; label?: string; 
   }, [refId]);
   const found = state?.key === refId ? state.found : undefined;
   const icon = <CalendarDots size={12} weight="bold" />;
-  if (found === undefined) return <Shell card={card} icon={icon} label={label || "schedule"} />;
+  if (found === undefined) return <Shell card={card} loading icon={icon} label={label || "schedule"} />;
   if (!found) return <Missing label={label || "a schedule you cannot open"} />;
   const { schedule, agent } = found;
   const action = schedule.kind === "action";
@@ -532,7 +561,7 @@ function AcademyEmbed({ kind, refId, label, card }: { kind: "challenge" | "cours
   }, [key, kind, refId]);
   const icon = kind === "course" ? <Books size={12} weight="bold" /> : <Student size={12} weight="bold" />;
   const ref = state?.key === key ? state.ref : undefined;
-  if (ref === undefined) return <Shell card={card} icon={icon} label={label || (kind === "course" ? "course" : "lesson")} />;
+  if (ref === undefined) return <Shell card={card} loading icon={icon} label={label || (kind === "course" ? "course" : "lesson")} />;
   if (!ref) return <Missing label={label || `a ${kind === "course" ? "course" : "lesson"} you cannot open`} />;
   return <Shell card={card} icon={icon} label={label || ref.title} byline={ref.byline} body={ref.body} onClick={() => openAcademy(kind === "course" ? { courseId: refId } : { challengeId: refId })} />;
 }
@@ -540,7 +569,7 @@ function AcademyEmbed({ kind, refId, label, card }: { kind: "challenge" | "cours
 function AgentEmbed({ refId, label, card }: { refId: string; label?: string; card: boolean }) {
   const agents = useLoaded(agentsOnce, "agents");
   const icon = <UserCircle size={12} weight="bold" />;
-  if (!agents) return <Shell card={card} icon={icon} label={label || "agent"} />;
+  if (!agents) return <Shell card={card} loading icon={icon} label={label || "agent"} />;
   const agent = agents.find((a) => a.slug.toLowerCase() === refId || matchesId(a.id, refId));
   if (!agent) return <Missing label={label || "an agent you cannot open"} />;
   return (
@@ -660,7 +689,7 @@ function ReportEmbed({ refId, item, workspace = false, label, card }: { refId: s
     };
   }, [refId]);
   const icon = <FileText size={12} weight="bold" />;
-  if (!state || state.ref !== refId) return <Shell card={card} icon={icon} label={label || "report"} />;
+  if (!state || state.ref !== refId) return <Shell card={card} loading icon={icon} label={label || "report"} />;
   const report = state.report;
   if (!report) return <Missing label={label || "a report you cannot open"} />;
   const canvas = report.kind === "canvas";
@@ -786,7 +815,7 @@ function PracticeEmbed({ refId, label, card }: { refId: string; label?: string; 
     };
   }, [refId, stamp]);
   const icon = <Student size={12} weight="bold" />;
-  if (!state || state.ref !== refId) return <Shell card={card} icon={icon} label={label || "practice attempt"} />;
+  if (!state || state.ref !== refId) return <Shell card={card} loading icon={icon} label={label || "practice attempt"} />;
   const attempt = state.attempt;
   if (!attempt) return <Missing label="Attempt not found" />;
   const check = checkOf(attempt.check);
@@ -835,6 +864,88 @@ function ChannelEmbed({ id, label }: { id: string; label?: string }) {
       <Hash size={12} weight="bold" className="shrink-0" />
       {(label ?? "").replace(/^#/, "") || "channel"}
     </button>
+  );
+}
+
+type LinkDetail = { url: string; site: string; title: string | null; description: string | null; image: string | null };
+
+const linkCache = new Map<string, Promise<LinkDetail | null>>();
+const linkSeen = new Map<string, LinkDetail | null>();
+
+function linkDetail(url: string): Promise<LinkDetail | null> {
+  const hit = linkCache.get(url);
+  if (hit) return hit;
+  const pending = fetch(`/api/world/embeds/link?url=${encodeURIComponent(url)}`)
+    .then((r) => (r.ok ? (r.json() as Promise<LinkDetail>) : null))
+    .catch(() => null)
+    .then((d) => {
+      linkSeen.set(url, d);
+      return d;
+    });
+  linkCache.set(url, pending);
+  return pending;
+}
+
+export function LinkPreview({ url, children }: { url: string; children: ReactNode }) {
+  const known = linkSeen.has(url);
+  const [detail, setDetail] = useState<LinkDetail | null>(() => linkSeen.get(url) ?? null);
+  const [instant] = useState(known);
+  const [pictured, setPictured] = useState<"wait" | "shown" | "failed">("wait");
+  useEffect(() => {
+    if (linkSeen.has(url)) return;
+    let live = true;
+    void linkDetail(url).then((d) => live && setDetail(d));
+    return () => {
+      live = false;
+    };
+  }, [url]);
+  const open = !!detail?.title;
+  return (
+    <span className="block">
+      <ExternalLink href={url} className="break-words text-w-link underline decoration-w-teal/50 hover:decoration-w-link">
+        {children}
+      </ExternalLink>
+      <span
+        aria-hidden={!open}
+        className={cn("grid", !instant && "transition-[grid-template-rows,opacity] duration-300 ease-w-out motion-reduce:transition-none", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}
+      >
+        <span className="min-h-0 overflow-hidden">
+          {detail?.title && (
+            <ExternalLink
+              href={url}
+              tabIndex={open ? undefined : -1}
+              onClick={(e) => e.stopPropagation()}
+              className="group mt-1.5 block w-full max-w-[28rem] overflow-hidden rounded-xl border-2 border-w-ink bg-w-card no-underline shadow-[0_2px_0_rgb(var(--w-ink))] transition-transform duration-150 ease-w-press active:translate-y-px motion-reduce:transform-none"
+            >
+              {detail.image && pictured !== "failed" && (
+                <span className="relative block aspect-[1.91/1] w-full overflow-hidden border-b-2 border-w-ink bg-w-sand">
+                  <img
+                    src={`/api/world/embeds/link/image?url=${encodeURIComponent(detail.image)}`}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    onLoad={() => setPictured("shown")}
+                    onError={() => setPictured("failed")}
+                    ref={(el) => {
+                      if (el?.complete && el.naturalWidth) setPictured("shown");
+                    }}
+                    className={cn("absolute inset-0 h-full w-full object-cover transition-[opacity,transform] duration-500 ease-w-out group-hover:scale-[1.02] motion-reduce:transform-none", pictured === "shown" ? "opacity-100" : "opacity-0")}
+                  />
+                </span>
+              )}
+              <span className="flex flex-col gap-0.5 px-3 py-2">
+                <span className="flex min-w-0 items-center gap-1.5 text-w-xs font-semibold text-w-muted">
+                  <span className="min-w-0 truncate">{detail.site}</span>
+                  <ArrowSquareOut size={11} weight="bold" className="ml-auto shrink-0 transition-colors group-hover:text-w-text" />
+                </span>
+                <span className="line-clamp-2 text-w-sm font-semibold leading-snug text-w-strong group-hover:text-w-link">{detail.title}</span>
+                {detail.description && <span className="line-clamp-2 text-w-xs leading-snug text-w-text2">{detail.description}</span>}
+              </span>
+            </ExternalLink>
+          )}
+        </span>
+      </span>
+    </span>
   );
 }
 
@@ -964,6 +1075,61 @@ function LinearEmbed({ url, issue, title, label, card }: { url: string; issue: s
   );
 }
 
+export function YouTubeMark({ size = 12, className }: { size?: number; className?: string }) {
+  return (
+    <svg viewBox="0 0 28 20" width={Math.round(size * 1.4)} height={size} aria-hidden className={cn("shrink-0", className)}>
+      <path fill="#FF0000" d="M27.4 3.1A3.5 3.5 0 0 0 25 .6C22.8 0 14 0 14 0S5.2 0 3 .6A3.5 3.5 0 0 0 .6 3.1C0 5.3 0 10 0 10s0 4.7.6 6.9A3.5 3.5 0 0 0 3 19.4C5.2 20 14 20 14 20s8.8 0 11-.6a3.5 3.5 0 0 0 2.4-2.5c.6-2.2.6-6.9.6-6.9s0-4.7-.6-6.9Z" />
+      <path fill="#FFFFFF" d="M11.2 14.3 18.5 10l-7.3-4.3v8.6Z" />
+    </svg>
+  );
+}
+
+function YouTubeEmbed({ url, id, start, label, card }: { url: string; id: string; start: number; label?: string; card: boolean }) {
+  const [playing, setPlaying] = useState(false);
+  const [shown, setShown] = useState(false);
+  const name = label || "YouTube video";
+  if (!card) return <Shell card={false} href={url} icon={<YouTubeMark />} label={name} />;
+  return (
+    <span className="my-1.5 block w-full max-w-[28rem] overflow-hidden rounded-xl border-2 border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]" onClick={(e) => e.stopPropagation()}>
+      <span className="relative block aspect-video w-full overflow-hidden bg-w-ink">
+        {playing ? (
+          <iframe
+            {...{ credentialless: "" }}
+            src={`https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0&playsinline=1${start ? `&start=${start}` : ""}`}
+            title={name}
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allowFullScreen
+            referrerPolicy="strict-origin-when-cross-origin"
+            className="absolute inset-0 h-full w-full motion-safe:animate-w-fade"
+          />
+        ) : (
+          <button type="button" onClick={() => setPlaying(true)} aria-label={`Play ${name}`} className="group absolute inset-0 grid place-items-center outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-w-teal">
+            <img
+              src={`https://i.ytimg.com/vi/${id}/hqdefault.jpg`}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              onLoad={() => setShown(true)}
+              ref={(el) => {
+                if (el?.complete && el.naturalWidth) setShown(true);
+              }}
+              className={cn("absolute inset-0 h-full w-full object-cover transition-[opacity,transform] duration-500 ease-w-out group-hover:scale-[1.03] motion-reduce:transform-none", shown ? "opacity-100" : "opacity-0")}
+            />
+            <span className="relative grid h-12 w-16 place-items-center rounded-xl border-2 border-w-ink bg-w-paper/95 text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] transition-transform duration-150 ease-w-press group-hover:scale-105 group-active:scale-95 motion-reduce:transform-none">
+              <Play size={20} weight="fill" />
+            </span>
+          </button>
+        )}
+      </span>
+      <a href={url} target="_blank" rel="noopener noreferrer" className="flex min-w-0 items-center gap-1.5 border-t-2 border-w-ink px-3 py-2 text-w-xs font-semibold text-w-muted transition-colors hover:text-w-text">
+        <YouTubeMark size={13} />
+        <span className="min-w-0 truncate leading-none">{label || "Watch on YouTube"}</span>
+        <ArrowSquareOut size={11} weight="bold" className="ml-auto shrink-0" />
+      </a>
+    </span>
+  );
+}
+
 export function EmbedView({ embed, label, card }: { embed: Embed; label?: string; card: boolean }) {
   switch (embed.kind) {
     case "msg":
@@ -1004,5 +1170,7 @@ export function EmbedView({ embed, label, card }: { embed: Embed; label?: string
       return <NotionEmbed url={embed.url} title={embed.title} workspace={embed.workspace} page={embed.page} published={embed.published} label={label} card={card} />;
     case "linear":
       return <LinearEmbed url={embed.url} issue={embed.key} title={embed.title} label={label} card={card} />;
+    case "youtube":
+      return <YouTubeEmbed url={embed.url} id={embed.id} start={embed.start} label={label} card={card} />;
   }
 }

@@ -131,7 +131,7 @@ export function HereNow({ reportId, meId, agents }: { reportId: string; meId: st
             )}
             {working.length > 0 && (
               <>
-                <h3 className={cn("px-1.5 pb-1 text-w-xs font-semibold text-w-muted", people.length > 0 && "mt-2 border-t-2 border-dashed border-w-line pt-2")}>Agents at work</h3>
+                <h3 className={cn("px-1.5 pb-1 text-w-xs font-semibold text-w-muted", people.length > 0 && "mt-2 border-t-2 border-w-line pt-2")}>Agents at work</h3>
                 <ul className="space-y-0.5">
                   {working.map((a) => (
                     <li key={a.id} className="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1">

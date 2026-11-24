@@ -391,9 +391,11 @@ type FieldProps = {
   ariaLabel?: string;
   inputRef?: React.RefObject<HTMLTextAreaElement | HTMLInputElement | null>;
   onKey?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean;
+  tools?: { start?: React.ReactNode; end?: React.ReactNode };
 };
 
 const COMPOSER_MAX_HEIGHT = 200;
+const COMPOSER_MAX_SHARE = 0.4;
 
 function pushKeys(): string[] {
   return isMac() ? ["\u2325", "V"] : ["Alt", "V"];
@@ -413,7 +415,8 @@ export function PushToTalkKeys({ size = "sm" }: { size?: "sm" | "md" }) {
 
 const TAP_MS = 350;
 
-export function VoiceField({ value, onChange, onDictated, multiline, composer, className, placeholder, ariaLabel, inputRef, onKey }: FieldProps) {
+export function VoiceField({ value, onChange, onDictated, multiline, composer, className, placeholder, ariaLabel, inputRef, onKey, tools }: FieldProps) {
+  const stacked = !!composer && !!tools;
   const latest = useRef(value);
   latest.current = value;
   const area = useRef<HTMLTextAreaElement | null>(null);
@@ -423,7 +426,8 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
     const fit = () => {
       el.style.height = "";
       if (!el.value || !el.clientWidth) return;
-      el.style.height = `${Math.min(el.scrollHeight + 4, COMPOSER_MAX_HEIGHT)}px`;
+      const cap = Math.max(72, Math.min(COMPOSER_MAX_HEIGHT, window.innerHeight * COMPOSER_MAX_SHARE));
+      el.style.height = `${Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, cap)}px`;
     };
     fit();
     let width = el.clientWidth;
@@ -594,8 +598,9 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
   };
 
   const tip = error ?? (state === "transcribing" ? "Finishing the words" : state === "listening" ? "Tap to stop" : `Tap or hold to talk (${pushKeys().join(" ")} while typing)`);
-  const field =
-    "block w-full rounded-lg border-2 border-w-ink bg-w-field py-2 pl-3 pr-11 text-w-base outline-none placeholder:text-w-faint focus:ring-2 focus:ring-w-teal";
+  const field = stacked
+    ? "block min-h-[3.5rem] w-full rounded-lg bg-transparent px-3 pb-2 pt-3 text-w-base outline-none placeholder:text-w-faint [scrollbar-width:thin] [scrollbar-color:rgb(var(--w-line2))_transparent]"
+    : "block w-full rounded-lg border-2 border-w-ink bg-w-field py-2 pl-3 pr-11 text-w-base outline-none transition-shadow duration-150 ease-w-out placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]";
   const shape = composer ? "resize-none overflow-y-auto leading-snug" : multiline ? "min-h-[5rem] resize-y" : "";
   const look = cn(field, shape, provisional && "text-transparent caret-w-ink");
   const hint = viaKeys.current ? (
@@ -613,8 +618,57 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
     onChange: (e: React.ChangeEvent<HTMLTextAreaElement | HTMLInputElement>) => onChange(e.target.value),
     onScroll: syncMirror,
   };
+  const mic = (
+    <button
+      type="button"
+      title={tip}
+      aria-label={state === "listening" ? "Stop dictating" : "Talk"}
+      aria-pressed={state === "listening"}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        if (state === "transcribing") return;
+        if (latched.current) {
+          latched.current = false;
+          pressedAt.current = 0;
+          void stop();
+          return;
+        }
+        e.currentTarget.setPointerCapture(e.pointerId);
+        pressedAt.current = Date.now();
+        viaKeys.current = false;
+        begin();
+      }}
+      onPointerUp={() => {
+        if (!pressedAt.current) return;
+        const tapped = Date.now() - pressedAt.current < TAP_MS;
+        pressedAt.current = 0;
+        if (!tapped) void stop();
+        else if (live.current !== "idle") latched.current = true;
+      }}
+      onPointerCancel={() => {
+        pressedAt.current = 0;
+        if (!latched.current) void stop();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        if (busy) void stop();
+        else begin();
+      }}
+      className={cn(
+        "grid shrink-0 place-items-center transition-colors duration-150",
+        !stacked && "absolute",
+        stacked ? "size-10 rounded-lg" : composer ? "bottom-1 right-1 size-10 rounded-lg" : "right-1.5 h-7 w-7 rounded-md",
+        !composer && (multiline ? "top-1.5" : "top-1/2 -translate-y-1/2"),
+        state === "listening" ? "bg-w-coral text-w-strong" : busy ? "bg-w-sand text-w-muted" : "text-w-text2 hover:bg-w-sand hover:text-w-strong",
+      )}
+    >
+      <Microphone size={composer ? 17 : 15} weight={busy ? "fill" : "bold"} />
+    </button>
+  );
   return (
-    <div className={cn("relative min-w-0 flex-1", className)}>
+    <div className={cn("relative min-w-0 flex-1", stacked && "flex flex-col", className)}>
+      <div className={stacked ? "relative" : "contents"}>
       {composer ? (
         <textarea
           {...shared}
@@ -662,51 +716,17 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
           {"\u200b"}
         </div>
       )}
-      <button
-        type="button"
-        title={tip}
-        aria-label={state === "listening" ? "Stop dictating" : "Talk"}
-        aria-pressed={state === "listening"}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          if (state === "transcribing") return;
-          if (latched.current) {
-            latched.current = false;
-            pressedAt.current = 0;
-            void stop();
-            return;
-          }
-          e.currentTarget.setPointerCapture(e.pointerId);
-          pressedAt.current = Date.now();
-          viaKeys.current = false;
-          begin();
-        }}
-        onPointerUp={() => {
-          if (!pressedAt.current) return;
-          const tapped = Date.now() - pressedAt.current < TAP_MS;
-          pressedAt.current = 0;
-          if (!tapped) void stop();
-          else if (live.current !== "idle") latched.current = true;
-        }}
-        onPointerCancel={() => {
-          pressedAt.current = 0;
-          if (!latched.current) void stop();
-        }}
-        onKeyDown={(e) => {
-          if (e.key !== "Enter" && e.key !== " ") return;
-          e.preventDefault();
-          if (busy) void stop();
-          else begin();
-        }}
-        className={cn(
-          "absolute grid place-items-center transition-colors duration-150",
-          composer ? "bottom-1 right-1 h-8 w-8 rounded-lg" : "right-1.5 h-7 w-7 rounded-md",
-          !composer && (multiline ? "top-1.5" : "top-1/2 -translate-y-1/2"),
-          state === "listening" ? "bg-w-coral text-w-strong" : busy ? "bg-w-sand text-w-muted" : "text-w-text2 hover:bg-w-sand hover:text-w-strong",
-        )}
-      >
-        <Microphone size={composer ? 17 : 15} weight={busy ? "fill" : "bold"} />
-      </button>
+      </div>
+      {stacked ? (
+        <div className="flex items-center gap-1 border-t border-w-line px-2 py-2">
+          {tools?.start}
+          <span className="min-w-0 flex-1" />
+          {mic}
+          {tools?.end}
+        </div>
+      ) : (
+        mic
+      )}
       {busy && (
         <TalkStatus
           state={state}

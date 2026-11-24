@@ -39,13 +39,16 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   userScalable: false,
-  themeColor: "#141238",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#eef6fd" },
+    { media: "(prefers-color-scheme: dark)", color: "#161018" },
+  ],
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
-    <html lang="en" className={`dark overscroll-none ${GeistSans.variable} ${GeistMono.variable} ${terminalMono.variable}`} suppressHydrationWarning>
+    <html lang="en" className={`dark overscroll-none [&:has([data-landing])]:bg-white [&:has([data-landing])]:[color-scheme:light] [&:not(:has([data-landing]))_[class*=overflow-y-auto]]:[scrollbar-gutter:stable] [&:has([data-admin])]:[scrollbar-gutter:stable] ${GeistSans.variable} ${GeistMono.variable} ${terminalMono.variable}`} suppressHydrationWarning>
       <head>
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_SCRIPT + TEXT_SCALE_SCRIPT }} />
       </head>
