@@ -30,6 +30,7 @@ import { defaultDevice, devicePickerShown, devicesLoading } from "@/lib/run-devi
 import { Shimmer } from "./shimmer";
 import { useLiveQuests } from "./live-quests";
 import { summaryText } from "@/lib/quest-board";
+import { companionSourceProps, companionWebSource } from "./companion-source";
 import { QuestCardFrame } from "./quest-card-frame";
 
 function handleOf(name: string): string {
@@ -138,15 +139,18 @@ const PR = /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/;
 
 export function PrChip({ url }: { url: string }) {
   const m = url.match(PR);
+  const title = m ? `${m[1]}#${m[2]}` : "Pull request";
+  const source = companionWebSource(url, title);
   return (
     <a
+      {...(source ? companionSourceProps(source) : {})}
       href={url}
       target="_blank"
       rel="noopener noreferrer"
       className="inline-flex items-center gap-1 rounded-md border-2 border-w-ink bg-w-aqua px-1.5 py-0.5 align-middle text-w-xs font-semibold text-w-link no-underline shadow-[0_2px_0_rgb(var(--w-ink))] hover:bg-w-field"
     >
       <GitPullRequest size={13} weight="bold" />
-      {m ? `${m[1]}#${m[2]}` : "Pull request"}
+      {title}
     </a>
   );
 }
@@ -2046,7 +2050,7 @@ export function TurnControls({
     }
   };
   return (
-    <div className={cn("flex items-center gap-2 border-b border-w-line px-2.5 py-2 text-w-xs text-w-muted", compact ? "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : "flex-wrap")}>
+    <div className={cn("flex items-center gap-2 border-b border-w-line px-2.5 py-2 text-w-xs text-w-muted", compact ? "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : "overflow-x-auto [scrollbar-width:none] max-md:[&>*]:shrink-0 md:flex-wrap md:overflow-visible [&::-webkit-scrollbar]:hidden")}>
       {onAgentUpdated && (clis.length > 1 || !backendsKnown) && !compact && (
         <span className="flex" title="Switching CLI moves memory to a new session">
           <WSelect

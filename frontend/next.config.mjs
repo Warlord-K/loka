@@ -37,7 +37,7 @@ const nextConfig = {
       { key: 'Permissions-Policy', value: 'camera=(), geolocation=(), usb=(), payment=(), serial=(), hid=(), bluetooth=(), microphone=(self), display-capture=()' },
     ];
     return [
-      { source: '/:path*', headers: hardened },
+      { source: '/:path((?!api/page-frame/).*)', headers: hardened },
       { source: '/world', headers: isolated },
       { source: '/_next/static/:path*', headers: isolated },
       { source: '/docs', headers: [{ key: 'Link', value: '</docs.md>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby"; type="text/plain"' }] },

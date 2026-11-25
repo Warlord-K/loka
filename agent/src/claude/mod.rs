@@ -428,7 +428,12 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
             settings["autoMode"] = serde_json::json!({ "allow": owner_allow(&opts.environment, private_temp.as_deref(), stop.as_deref()) });
         }
         cmd.arg("--settings").arg(settings.to_string());
-        if let Some(token) = (sandbox_mode != sandbox::Mode::Off).then(|| sandbox::github_token(&opts.environment)).flatten() {
+        let brokered = opts.environment.get(crate::github_gate::SHIMS_ENV).filter(|_| sandbox_mode != sandbox::Mode::Off);
+        if let Some(shims) = brokered {
+            let path = cmd.as_std().get_envs().find(|(name, _)| *name == "PATH").and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string));
+            let path = crate::github_gate::path_with_shims(shims, path.as_deref().or(std::env::var_os("PATH").as_deref()));
+            cmd.env("PATH", path).env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN");
+        } else if let Some(token) = (sandbox_mode != sandbox::Mode::Off).then(|| sandbox::github_token(&opts.environment)).flatten() {
             cmd.env("GH_TOKEN", token);
         }
     }

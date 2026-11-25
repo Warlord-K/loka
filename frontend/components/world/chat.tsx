@@ -6,6 +6,7 @@ import { ArrowLeft, CaretRight, ChatsCircle, Hash, PencilSimple, Plus, SidebarSi
 import { latestOnly } from "@/lib/latest";
 import { conversationIsForeground, conversationIsForegroundNow, guardedDetailLoader, type ConversationForeground, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
+import { channelSide, sideTarget } from "@/lib/side-target";
 import type { Team } from "@/lib/teams";
 import { cn } from "@/lib/utils";
 import { Shimmer, StatusMark } from "./work-ui";
@@ -22,10 +23,11 @@ import {
 } from "@/lib/world";
 import { BTN_SECONDARY, CHUNKY, FOCUS, INPUT, NAV_GLIDE, NAV_HEADING, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, SIDEBAR, UNREAD, WINDOW } from "./styles";
 import Glide from "./glide";
-import { Keycap } from "./keycap";
+import { KeyHints } from "./keycap";
 import { EntityPicker } from "./entity-picker";
+import { ConversationPicker } from "./conversation-picker";
 import { FilterField } from "./filter-field";
-import { PushToTalkKeys, SpokenMark, VoiceField } from "./voice-ui";
+import { pushKeys, SpokenMark, VoiceField } from "./voice-ui";
 import { expectSpokenReply } from "./speech";
 import { useDraft, useDraftKeys } from "./drafts";
 import { channelRef, useMessageJump } from "./message-links";
@@ -116,12 +118,16 @@ export function ChatPanel({
   foreground: rootForeground,
   onClearMessageFocus,
   compact = false,
+  docked = false,
   locked = false,
+  companionTabKey,
 }: {
   foreground: ConversationForeground;
   onClearMessageFocus?: () => void;
   compact?: boolean;
+  docked?: boolean;
   locked?: boolean;
+  companionTabKey?: string;
   meId: string | null;
   agents: WorldAgent[];
   teams: Team[];
@@ -137,7 +143,7 @@ export function ChatPanel({
   agentUnread?: Record<string, number>;
   focusAgent?: { id: string; nonce: number } | null;
   focusChannel?: { id: string; nonce: number; thread?: { root: number; reply: number }; message?: ChannelMessage; detail?: ChannelDetail } | null;
-  onSelect?: (selection: { agentId: string | null; channelId: string | null }) => void;
+  onSelect?: (selection: { agentId: string | null; channelId: string | null; channel?: ChannelSummary }) => void;
   onNavigate?: (target: { kind: "channel" | "chat-agent" | "chat-person"; id: string; loaded?: boolean; detail?: ChannelDetail }, request?: NavigationRequest) => void;
   onBeginNavigation?: () => NavigationRequest;
 }) {
@@ -160,6 +166,7 @@ export function ChatPanel({
   const activeChannel = useRef<string | null>(null);
   activeChannel.current = agentId ? null : current;
   const [listOpen, setListOpen] = useState(false);
+  const listShown = listOpen || (!current && !agentId);
   const narrow = useSyncExternalStore(
     useCallback((notify) => {
       const query = window.matchMedia("not all and (min-width: 640px)");
@@ -170,8 +177,9 @@ export function ChatPanel({
     () => false,
   );
   const mobile = compact || narrow;
-  const conversationForeground = { ...rootForeground, mobileList: mobile && listOpen };
+  const conversationForeground = { ...rootForeground, mobileList: mobile && listShown };
   const conversationVisible = conversationIsForeground(conversationForeground, "chat");
+  const jumpVisible = companionTabKey ? conversationForeground.documentVisible : conversationVisible;
   const foreground = useRef(conversationForeground);
   foreground.current = conversationForeground;
   const wasForeground = useRef(conversationVisible);
@@ -229,6 +237,24 @@ export function ChatPanel({
     if (onNavigate && talkable.some((agent) => agent.id === id)) onNavigate({ kind: "chat-agent", id });
     else openAgentChat(id);
   };
+  const selectConversation = (value: string) => {
+    const target = sideTarget(value);
+    if (!target) return;
+    if (target.kind === "agent") {
+      if (target.id === agentId) {
+        setListOpen(false);
+        return;
+      }
+      selectAgent(target.id);
+      return;
+    }
+    if (!agentId && target.id === current) {
+      setListOpen(false);
+      return;
+    }
+    if (onNavigate) onNavigate({ kind: "channel", id: target.id, loaded: true });
+    else setCurrent(target.id);
+  };
   const focusedNonce = useRef(focusAgent?.nonce);
   useEffect(() => {
     if (!focusAgent || focusAgent.nonce === focusedNonce.current) return;
@@ -239,9 +265,10 @@ export function ChatPanel({
   unreadRef.current = onUnreadChange;
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const reportedChannel = compact && !agentId && current ? channels.find((channel) => channel.id === current) : undefined;
   useEffect(() => {
-    onSelectRef.current?.({ agentId, channelId: agentId ? null : current });
-  }, [agentId, current]);
+    onSelectRef.current?.({ agentId, channelId: agentId ? null : current, channel: reportedChannel });
+  }, [agentId, current, reportedChannel]);
   const selectedAgent = agentId ? talkable.find((a) => a.id === agentId) ?? null : null;
   const channelCache = useRef(new Map<string, CachedChannel>());
   const channelTenant = useMemo(() => `${meId ?? "guest"}:${agents.map((agent) => agent.id).sort().join(",")}`, [agents, meId]);
@@ -612,7 +639,7 @@ export function ChatPanel({
     return true;
   }, [current, rememberChannel]);
   const messageIds = useMemo(() => (agentId ? [] : messages.filter((m) => m.channel_id === current).map((m) => channelRef(m.id))), [messages, current, agentId]);
-  const highlighted = useMessageJump({ channelId: !conversationVisible || agentId ? null : current }, messageIds, loadOlder);
+  const highlighted = useMessageJump({ channelId: !jumpVisible || agentId ? null : current }, messageIds, loadOlder, undefined, companionTabKey);
 
   useEffect(() => {
     if (!current || !detail || window.matchMedia("(pointer: coarse)").matches) return;
@@ -904,9 +931,10 @@ export function ChatPanel({
         key: `agent:${a.id}`,
         handle: mentionHandle(a.slug || a.name),
         label: a.name,
-        hint: a.is_main && owner ? `${personName(owner)}'s main agent` : owner ? `${personName(owner)}'s agent` : "agent",
-        icon: <AgentAvatar portrait={portraits[a.id]} emoji={a.avatar_emoji} size={22} soft />,
+        hint: a.is_main && owner ? `${personName(owner)}'s main agent` : owner ? `${personName(owner)}'s agent` : a.is_main ? "Your main agent" : "",
+        icon: <AgentAvatar portrait={portraits[a.id]} emoji={a.avatar_emoji} size={24} soft />,
         member: members.has(`agent:${a.id}`),
+        section: "Agents",
       });
     }
     for (const p of people) {
@@ -915,15 +943,16 @@ export function ChatPanel({
         key: `user:${p.id}`,
         handle: mentionHandle(p.name || p.email?.split("@")[0] || ""),
         label: personName(p),
-        hint: "person",
-        icon: <PersonAvatar id={p.id} name={personName(p)} size={22} soft />,
+        hint: "",
+        icon: <PersonAvatar id={p.id} name={personName(p)} size={24} soft />,
         member: members.has(`user:${p.id}`),
+        section: "People",
       });
     }
     if (detail?.kind === "channel" || detail?.kind === "team") {
-      const at = <span className="inline-flex h-[1.375rem] w-[1.375rem] items-center justify-center rounded-md bg-w-gold/25 text-w-2xs font-bold text-w-warn">@</span>;
-      list.push({ key: "here", handle: "here", label: "Everyone here", hint: "agents that are around now", icon: at });
-      list.push({ key: "channel", handle: "channel", label: "The whole channel", hint: "every agent, away ones too", icon: at });
+      const at = <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-w-gold/25 text-w-xs font-bold text-w-warn ring-1 ring-inset ring-w-gold/40">@</span>;
+      list.push({ key: "here", handle: "here", label: "Everyone here", hint: "Agents around now", icon: at, section: "Everyone" });
+      list.push({ key: "channel", handle: "channel", label: "Whole channel", hint: "Every agent, away ones too", icon: at, section: "Everyone" });
     }
     return list.filter((c) => c.handle);
   }, [agents, people, detail, meId, portraits]);
@@ -984,6 +1013,7 @@ export function ChatPanel({
 
   return (
     <div
+      data-message-jump-tab={companionTabKey}
       role={compact ? "region" : "dialog"}
       aria-modal={compact ? undefined : true}
       aria-label={compact ? "Channels" : "Chat"}
@@ -992,6 +1022,7 @@ export function ChatPanel({
       {!compact && (
         <WindowHeader
           title="Chat"
+          className={cn(!listShown && (selectedAgent || detail) && "max-md:hidden [@media(max-height:500px)]:hidden")}
           subtitle="Channels, teams, agents and direct messages. @mention an agent to pull it in"
           leading={
             <button
@@ -1004,6 +1035,17 @@ export function ChatPanel({
             >
               <SidebarSimple size={18} weight={listHidden ? "regular" : "duotone"} />
             </button>
+          }
+          actions={
+            <ConversationPicker
+              agents={talkable}
+              channels={channels.filter((channel) => channel.kind !== "room")}
+              value={agentId ?? (current ? channelSide(current) : null)}
+              mainId={mainId}
+              agentUnread={agentUnread}
+              onSelect={selectConversation}
+              variant="header"
+            />
           }
           onClose={onClose}
         />
@@ -1026,7 +1068,7 @@ export function ChatPanel({
             !compact && (listHidden ? "sm:invisible sm:!w-0 sm:border-r-0 sm:px-0 sm:opacity-0" : listPane.custom ? "sm:w-[var(--pane-w)]" : "sm:w-60 xl:w-64"),
             NAV_GLIDE,
             SIDEBAR,
-            listOpen ? "flex w-full" : "hidden",
+            listShown ? "flex w-full" : "hidden",
           )}
         >
           <Glide hover=".nav-off" className={NAV_PILL} />
@@ -1120,14 +1162,14 @@ export function ChatPanel({
         </aside>
         {!compact && !listHidden && <PaneResizer pane={listPane} edge="right" label="Resize the chat list" className="hidden sm:block" />}
 
-        <section className={cn("@container/thread min-w-0 flex-1 flex-col", listOpen ? cn("hidden", !compact && "sm:flex") : "flex")}>
+        <section className={cn("@container/thread min-w-0 flex-1 flex-col", listShown ? cn("hidden", !compact && "sm:flex") : "flex")}>
           {selectedAgent && renderAgent ? (
             <div key={selectedAgent.id} className="flex min-h-0 flex-1 animate-[fade-in_160ms_ease-out] flex-col">
               {renderAgent(selectedAgent, { back: backToChats, open: selectAgent, foreground: conversationForeground })}
             </div>
           ) : detail ? (
             <>
-              <header className="flex items-center gap-3 border-b-2 border-dashed border-w-line2 px-3 py-3 sm:px-5">
+              <header className={cn("flex items-center border-b-2 border-dashed border-w-line2", docked ? "h-14 shrink-0 gap-2.5 pl-4 pr-3" : "gap-3 px-3 py-3 sm:px-5")}>
                 {!locked && (
                   <button type="button" onClick={backToChats} aria-label="Back to chats" className={cn(GHOST_ICON_BTN, !compact && "sm:hidden")}>
                     <ArrowLeft size={18} weight="bold" />
@@ -1149,16 +1191,16 @@ export function ChatPanel({
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  <div className="hidden -space-x-1.5 @xl/thread:flex">
+                  <div className="isolate hidden items-center -space-x-1.5 @xl/thread:flex">
                     {detail.members.slice(0, 6).map((m) => (
                       <button
                         key={`${m.member_kind}:${m.member_id}`}
                         type="button"
                         onClick={() => mention(m.name)}
                         title={`Mention ${m.name}`}
-                        className={cn("group/face relative rounded-md hover:z-10 focus-visible:z-10", FOCUS, "focus-visible:ring-offset-0")}
+                        className={cn("group/face relative flex rounded-lg hover:z-10 focus-visible:z-10", FOCUS, "focus-visible:ring-offset-0")}
                       >
-                        <span className="block rounded-md ring-2 ring-w-paper transition-transform duration-200 ease-w-out group-hover/face:-translate-y-1 group-focus-visible/face:-translate-y-1 motion-reduce:transform-none">
+                        <span className="flex rounded-lg bg-w-paper p-0.5 transition-transform duration-200 ease-w-out will-change-transform group-hover/face:-translate-y-0.5 group-hover/face:scale-110 group-focus-visible/face:-translate-y-0.5 group-focus-visible/face:scale-110 group-active/face:scale-100 group-active/face:duration-100 motion-reduce:transform-none">
                           {m.member_kind === "agent" ? (
                             <AgentAvatar portrait={portraits[m.member_id]} emoji={m.emoji} size={28} soft />
                           ) : (
@@ -1168,8 +1210,10 @@ export function ChatPanel({
                       </button>
                     ))}
                     {detail.members.length > 6 && (
-                      <span className="flex h-7 items-center rounded-md bg-w-sand px-1.5 text-w-2xs font-semibold text-w-text2 ring-2 ring-w-paper">
-                        +{detail.members.length - 6}
+                      <span className="relative flex rounded-lg bg-w-paper p-0.5">
+                        <span className="flex h-7 min-w-7 items-center justify-center rounded-md bg-w-sand px-1.5 text-w-2xs font-semibold tabular-nums text-w-text2">
+                          +{detail.members.length - 6}
+                        </span>
                       </span>
                     )}
                   </div>
@@ -1354,9 +1398,15 @@ export function ChatPanel({
                     ownerOf={typistOwner}
                     className="mt-1"
                     idle={
-                      <span className={cn("hidden items-center gap-1.5 whitespace-nowrap text-w-2xs text-w-faint", !compact && "sm:flex")}>
-                        <Keycap size="sm">Enter</Keycap> send <Keycap size="sm">Shift</Keycap><Keycap size="sm">Enter</Keycap> new line <Keycap size="sm">@</Keycap> mention <PushToTalkKeys /> talk
-                      </span>
+                      <KeyHints
+                        className={cn("hidden", !compact && "sm:inline-flex")}
+                        hints={[
+                          { keys: ["Enter"], label: "Send" },
+                          { keys: ["⇧", "Enter"], label: "New line" },
+                          { keys: ["@"], label: "Mention" },
+                          { keys: pushKeys(), label: "Hold to talk" },
+                        ]}
+                      />
                     }
                   />
                 </div>

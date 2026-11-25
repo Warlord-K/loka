@@ -15,7 +15,7 @@ import { PersonAvatar } from "./channel-ui";
 import { WSelect } from "./controls";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { InfoNote, ListEmpty, WindowHeader } from "./settings-shell";
-import { BTN_DANGER_GHOST, BTN_GHOST, BTN_SECONDARY, BTN_SM, PANEL, PILL_NEUTRAL, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
+import { BTN_DANGER_GHOST, BTN_GHOST, BTN_SECONDARY, BTN_SM, PANEL, PILL_NEUTRAL, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON, SCRIM_PHONE, SHEET_PHONE } from "./styles";
 import { Shimmer } from "./work-ui";
 
 const ROLE_OPTIONS = [
@@ -106,7 +106,7 @@ export function ShareDialog({
   const mine = detail.access === "member";
 
   return (
-    <motion.div {...SCRIM_MOTION} data-board-dialog className="absolute inset-0 z-40 flex items-center justify-center bg-w-scrim/55 p-3 sm:p-6" onClick={onClose}>
+    <motion.div {...SCRIM_MOTION} data-board-dialog className={cn("absolute inset-0 z-40 flex items-center justify-center bg-w-scrim/55 p-3 sm:p-6", SCRIM_PHONE)} onClick={onClose}>
       <motion.div
         {...MODAL_MOTION}
         ref={box}
@@ -114,7 +114,7 @@ export function ShareDialog({
         aria-modal="true"
         aria-label="Share this workspace"
         onClick={(e) => e.stopPropagation()}
-        className={cn(PANEL, "flex max-h-full w-full max-w-lg flex-col overflow-hidden")}
+        className={cn(PANEL, "flex max-h-full w-full max-w-lg flex-col overflow-hidden", SHEET_PHONE)}
       >
         <WindowHeader title="Share" subtitle={report.title} onClose={onClose} />
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 sm:px-5">

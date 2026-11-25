@@ -108,14 +108,16 @@ export function SplashScene({ children, label }: { children: React.ReactNode; la
   );
 }
 
+const LEAVE = [0.22, 1, 0.36, 1] as const;
+
 export function WorldSplash({ exit = false }: { exit?: boolean }) {
   const { clock, rise } = useSplashClock();
 
   return (
     <motion.div
       initial={false}
-      exit={exit ? { opacity: 0, pointerEvents: "none", transition: { duration: 0.14, ease: [0.22, 1, 0.36, 1] } } : undefined}
-      className="fixed inset-0 z-[70] overflow-hidden text-w-strong"
+      exit={exit ? { opacity: 0, transform: "scale(1.06)", pointerEvents: "none", transition: { duration: 0.6, ease: LEAVE, opacity: { duration: 0.42, delay: 0.1, ease: LEAVE } } } : undefined}
+      className="fixed inset-0 z-[200] origin-[50%_42%] overflow-hidden text-w-strong"
       style={SKY}
       role="status"
       aria-label="Loading Loka"
@@ -123,7 +125,11 @@ export function WorldSplash({ exit = false }: { exit?: boolean }) {
       <SplashBackdrop clock={clock} rise={rise} />
 
       <div className="relative grid h-full place-items-center pb-[150px]">
-        <div className="flex flex-col items-center">
+        <motion.div
+          initial={false}
+          exit={exit ? { opacity: 0, transform: "translateY(-0.75rem) scale(0.96)", transition: { duration: 0.24, ease: LEAVE } } : undefined}
+          className="flex flex-col items-center"
+        >
           <div className="flex items-center gap-3.5">
             <LokaMark style={rise(0, "motion-safe:animate-w-sunrise").style} className={cn("h-14 w-14", rise(0, "motion-safe:animate-w-sunrise").className)} />
             <span style={rise(1).style} className={cn(PIXEL, "text-5xl font-semibold leading-none tracking-[0.02em]", rise(1).className)}>
@@ -136,7 +142,7 @@ export function WorldSplash({ exit = false }: { exit?: boolean }) {
           >
             <Shimmer style={clock.shimmer}>Waking up the town</Shimmer>
           </div>
-        </div>
+        </motion.div>
       </div>
     </motion.div>
   );

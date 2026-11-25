@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { ArrowSquareOut, Play, Books, Buildings, CalendarDots, CheckSquare, Devices, FileText, FlowArrow, Hash, ListChecks, MapTrifold, Square, Student, Terminal, Timer, UserCircle, UsersThree } from "@phosphor-icons/react";
 import { latestOnly } from "@/lib/latest";
 import { externalFeatureHref, featureLinkFromHref } from "@/lib/feature-links";
@@ -29,6 +29,7 @@ import { OPEN_TERMINAL_EVENT } from "./run-command";
 import { ExternalLink } from "./external-link";
 import { EMBED_CARD_CLASS, plainReportExcerpt, ReportEmbedContent } from "./report-embed-content";
 import { milestoneProgress } from "./milestones-ui";
+import { companionSourceProps, companionWebSource, type CompanionSource } from "./companion-source";
 
 const REF_SOURCE = "ch\\d{1,18}|[0-9a-fA-F][0-9a-fA-F-]{5,35}";
 const ID_SOURCE = "[0-9a-fA-F][0-9a-fA-F-]{5,35}";
@@ -237,6 +238,7 @@ function Shell({
   href,
   muted,
   drag,
+  source,
   loading = false,
 }: {
   card: boolean;
@@ -250,6 +252,7 @@ function Shell({
   href?: string;
   muted?: boolean;
   drag?: string;
+  source?: CompanionSource;
 }) {
   const inner = card ? (
     <>
@@ -275,9 +278,23 @@ function Shell({
     </>
   );
   const cls = card ? CARD : CHIP;
+  const companion = source ?? companionWebSource(href, label);
+  const dragEmbed = drag
+    ? (event: DragEvent<HTMLElement>) => {
+        event.dataTransfer.effectAllowed = "copy";
+        event.dataTransfer.setData(EMBED_DRAG, drag);
+      }
+    : undefined;
+  const sourceProps = companion ? companionSourceProps(companion, dragEmbed) : null;
+  const dragProps = sourceProps ?? (drag
+    ? {
+        draggable: true,
+        onDragStart: dragEmbed,
+      }
+    : {});
   if (href) {
     return (
-      <a href={href} target="_blank" rel="noopener noreferrer" className={cls} onClick={(e) => e.stopPropagation()}>
+      <a {...dragProps} href={href} target="_blank" rel="noopener noreferrer" className={cls} onClick={(e) => e.stopPropagation()}>
         {inner}
       </a>
     );
@@ -285,16 +302,8 @@ function Shell({
   return (
     <button
       type="button"
+      {...dragProps}
       className={cls}
-      draggable={!!drag}
-      onDragStart={
-        drag
-          ? (e) => {
-              e.dataTransfer.effectAllowed = "copy";
-              e.dataTransfer.setData(EMBED_DRAG, drag);
-            }
-          : undefined
-      }
       onClick={(e) => {
         e.stopPropagation();
         onClick?.();
@@ -395,6 +404,7 @@ function QuestEmbed({ refId, label, card }: { refId: string; label?: string; car
       ) : quest.title}
       footer={card && milestoneLine ? milestoneLine : undefined}
       drag={embedDragData({ kind: "quest", target: quest.id }, quest.title)}
+      source={{ kind: "quest", id: quest.id, title: quest.title }}
       onClick={() =>
         window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: quest.id, agentId: quest.assigned_agent_id } }))
       }
@@ -584,6 +594,7 @@ function AgentEmbed({ refId, label, card }: { refId: string; label?: string; car
           {agent.expertise && <span className="block text-w-text2">{agent.expertise}</span>}
         </>
       }
+      source={{ kind: "agent", id: agent.id, title: agent.name }}
       onClick={() => window.dispatchEvent(new CustomEvent("world:open-agent", { detail: { id: agent.id } }))}
     />
   );
@@ -689,9 +700,9 @@ function ReportEmbed({ refId, item, workspace = false, label, card }: { refId: s
     };
   }, [refId]);
   const icon = <FileText size={12} weight="bold" />;
-  if (!state || state.ref !== refId) return <Shell card={card} loading icon={icon} label={label || "report"} />;
+  if (!state || state.ref !== refId) return <Shell card={card} loading icon={icon} label={label || "page"} />;
   const report = state.report;
-  if (!report) return <Missing label={label || "a report you cannot open"} />;
+  if (!report) return <Missing label={label || "a page you cannot open"} />;
   const canvas = report.kind === "canvas";
   if (report.practice) return <PracticeReportEmbed report={report} label={label} card={card} />;
   if (canvas && workspace) {
@@ -709,11 +720,11 @@ function ReportEmbed({ refId, item, workspace = false, label, card }: { refId: s
   if (canvas && item) return <CanvasItemEmbed report={report} itemId={item} label={label} card={card} />;
   const time = `${dayLabel(report.updated_at)} ${messageTime(report.updated_at)}`;
   if (!canvas && card) {
-    return <ReportEmbedContent title={report.title} excerpt={report.excerpt} folder={report.folder} time={time} onOpen={() => openReport(report.id)} />;
+    return <span {...companionSourceProps({ kind: "report", id: report.id, title: report.title })} className="block"><ReportEmbedContent title={report.title} excerpt={report.excerpt} folder={report.folder} time={time} onOpen={() => openReport(report.id)} /></span>;
   }
   const what = canvas
     ? [`Workspace · ${report.item_count} ${report.item_count === 1 ? "item" : "items"}`, report.open_marks ? `${report.open_marks} open ${report.open_marks === 1 ? "mark" : "marks"}` : null]
-    : ["Report"];
+    : [report.format === "html" ? "HTML page" : "Page", report.link_shared ? "public link" : null];
   return (
     <Shell
       card={card}
@@ -726,6 +737,7 @@ function ReportEmbed({ refId, item, workspace = false, label, card }: { refId: s
           <span className="block text-w-text2">{plainReportExcerpt(report.excerpt)}</span>
         </>
       }
+      source={{ kind: "report", id: report.id, title: report.title }}
       onClick={() => openReport(report.id)}
     />
   );
@@ -855,6 +867,7 @@ function ChannelEmbed({ id, label }: { id: string; label?: string }) {
   return (
     <button
       type="button"
+      {...companionSourceProps({ kind: "channel", id, title: label })}
       onClick={(e) => {
         e.stopPropagation();
         window.dispatchEvent(new CustomEvent("world:open-channel", { detail: { id } }));
@@ -886,11 +899,20 @@ function linkDetail(url: string): Promise<LinkDetail | null> {
   return pending;
 }
 
+const linkPictures = new Map<string, "shown" | "failed">();
+
 export function LinkPreview({ url, children }: { url: string; children: ReactNode }) {
   const known = linkSeen.has(url);
   const [detail, setDetail] = useState<LinkDetail | null>(() => linkSeen.get(url) ?? null);
   const [instant] = useState(known);
-  const [pictured, setPictured] = useState<"wait" | "shown" | "failed">("wait");
+  const [pictured, setPictureState] = useState<"wait" | "shown" | "failed">(() => {
+    const image = linkSeen.get(url)?.image;
+    return (image && linkPictures.get(image)) || "wait";
+  });
+  const setPictured = (state: "shown" | "failed") => {
+    if (detail?.image) linkPictures.set(detail.image, state);
+    setPictureState(state);
+  };
   useEffect(() => {
     if (linkSeen.has(url)) return;
     let live = true;
@@ -927,9 +949,9 @@ export function LinkPreview({ url, children }: { url: string; children: ReactNod
                     onLoad={() => setPictured("shown")}
                     onError={() => setPictured("failed")}
                     ref={(el) => {
-                      if (el?.complete && el.naturalWidth) setPictured("shown");
+                      if (el?.complete && el.naturalWidth && pictured !== "shown") setPictured("shown");
                     }}
-                    className={cn("absolute inset-0 h-full w-full object-cover transition-[opacity,transform] duration-500 ease-w-out group-hover:scale-[1.02] motion-reduce:transform-none", pictured === "shown" ? "opacity-100" : "opacity-0")}
+                    className={cn("absolute inset-0 h-full w-full object-cover duration-500 ease-w-out group-hover:scale-[1.02] motion-reduce:transform-none", instant ? "transition-transform" : "transition-[opacity,transform]", pictured === "shown" ? "opacity-100" : "opacity-0")}
                   />
                 </span>
               )}

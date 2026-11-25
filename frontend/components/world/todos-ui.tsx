@@ -19,6 +19,7 @@ import { AgentFace } from "./channel-ui";
 import { Shimmer } from "./work-ui";
 import { GHOST_ICON_BTN } from "./settings-shell";
 import { MENU, WSelect } from "./controls";
+import { KeyHints, isMac } from "./keycap";
 import { MeaningIcon } from "@/lib/meaning-icons";
 import { RichText, useAgentHandles } from "./chat-kit";
 
@@ -941,7 +942,17 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
           );
         })}
       </div>
-      <p className="mt-2 hidden text-w-2xs text-w-muted sm:block">{loaded ? `${openCount} open` : <Shimmer>Loading</Shimmer>} · Click a card to read or edit it, drag it or press Alt (Option) with an arrow key to move it</p>
+      <div className="mt-2 hidden flex-wrap items-center gap-x-3 gap-y-1 text-w-2xs font-medium text-w-muted sm:flex">
+        <span className="tabular-nums text-w-text2">{loaded ? `${openCount} open` : <Shimmer>Loading</Shimmer>}</span>
+        <span aria-hidden className="h-3 w-0.5 rounded-full bg-w-line2" />
+        <KeyHints
+          hints={[
+            { keys: ["Click"], label: "Read or edit" },
+            { keys: ["Drag"], label: "Move" },
+            { keys: [isMac() ? "⌥" : "Alt", "←", "→"], label: "Move with keys" },
+          ]}
+        />
+      </div>
       {failed && (
         <p role="alert" className="mt-2 rounded-lg bg-w-rose px-3 py-1.5 text-w-sm text-w-danger animate-[fade-in-up_180ms_ease-out_both] motion-reduce:animate-none">
           {failed}

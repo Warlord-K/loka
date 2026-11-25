@@ -39,7 +39,7 @@ export function contentSecurityPolicy(nonce: string | null, options: { dev: bool
     "media-src 'self' data: blob:",
     `connect-src ${connect.join(" ")}`,
     "worker-src 'self' blob:",
-    `frame-src ${FRAME_HOSTS.join(" ")}`,
+    `frame-src 'self' ${FRAME_HOSTS.join(" ")}`,
     "manifest-src 'self'",
     "form-action 'self'",
     "frame-ancestors 'none'",

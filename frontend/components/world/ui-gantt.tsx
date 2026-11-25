@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
-import { PILL_DANGER, PILL_NEUTRAL, PILL_OK } from "./styles";
+import { PILL_DANGER, PILL_NEUTRAL, PILL_OK, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
 
 export type GanttStatus = "planned" | "in-progress" | "done" | "blocked";
 
@@ -83,9 +83,9 @@ export function GanttView({ title, rows }: { title: string; rows: GanttRow[] }) 
           <h3 className="truncate text-w-sm font-semibold text-w-strong" title={title}>{title}</h3>
           <p className="text-w-2xs text-w-muted">{scheduled.length} scheduled{unscheduled.length ? `, ${unscheduled.length} unscheduled` : ""}</p>
         </div>
-        <div className="inline-flex rounded-lg border border-w-line2 bg-w-field p-0.5 text-w-2xs font-semibold" aria-label="Gantt view" role="group">
-          <button type="button" aria-pressed={mode === "timeline"} onClick={() => setMode("timeline")} className={cn("rounded-md px-2 py-1 text-w-text2 outline-none focus-visible:ring-2 focus-visible:ring-w-teal", mode === "timeline" && "bg-w-card text-w-strong shadow-[0_1px_0_rgb(var(--w-line))]")}>Timeline</button>
-          <button type="button" aria-pressed={mode === "list"} onClick={() => setMode("list")} className={cn("rounded-md px-2 py-1 text-w-text2 outline-none focus-visible:ring-2 focus-visible:ring-w-teal", mode === "list" && "bg-w-card text-w-strong shadow-[0_1px_0_rgb(var(--w-line))]")}>List</button>
+        <div className={cn(SEGMENT, "shrink-0 border-w-line2 shadow-none")} aria-label="Gantt view" role="group">
+          <button type="button" aria-pressed={mode === "timeline"} onClick={() => setMode("timeline")} className={cn(SEGMENT_ITEM, mode === "timeline" ? SEGMENT_ON : SEGMENT_OFF)}>Timeline</button>
+          <button type="button" aria-pressed={mode === "list"} onClick={() => setMode("list")} className={cn(SEGMENT_ITEM, mode === "list" ? SEGMENT_ON : SEGMENT_OFF)}>List</button>
         </div>
       </div>
       {mode === "timeline" ? (

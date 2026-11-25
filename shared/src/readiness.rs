@@ -201,6 +201,16 @@ fn terminal(s: &Signals) -> Feature {
             Some(Action::Devices),
         );
     }
+    let switched_off: Vec<&RunnerView> = s.own.iter().filter(|r| flag(r, "terminal") == Some(false)).collect();
+    if !switched_off.is_empty() {
+        return setup(
+            KEY,
+            LABEL,
+            format!("Terminals from other devices are off on {}.", names(switched_off.into_iter())),
+            "Turn on Allow terminals from other devices in the Loka app on that Mac, under Devices.",
+            Some(Action::Devices),
+        );
+    }
     setup(
         KEY,
         LABEL,
@@ -975,6 +985,15 @@ mod tests {
         assert!(key.ends_with(":loka") && body.contains("SHA256:xyz") && body.contains(LOKA_KEY_UPLOAD), "{body}");
         let own = runner("Air", "macos", "online", json!({ "signing": { "source": "configured" } }));
         assert!(signing_notice(&own).is_none(), "a working key of the owner needs no word");
+    }
+
+    #[test]
+    fn a_mac_with_terminals_switched_off_says_where_to_turn_them_on() {
+        let mac = runner("Air", "macos", "online", json!({ "terminal": false }));
+        let r = evaluate(&Signals { own: vec![mac], ..Signals::default() });
+        assert_eq!(state(&r, "terminal"), State::NeedsSetup);
+        let feature = find(&r, "terminal").unwrap();
+        assert!(feature.reason.contains("off on Air"), "{}", feature.reason);
     }
 
 }

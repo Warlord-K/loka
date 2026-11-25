@@ -121,7 +121,7 @@ export function civicRoom(id: CivicId, ctx: CivicContext): PlaceRoom {
       [{ id: "notes", kind: "chest", x: 11, y: 2, label: "Agents' notes" }, { kind: "notes-all" }],
       [{ id: "reading", kind: "desk", x: 5, y: 5, label: "Every session and rewind", tint: "#6c4f9e" }, { kind: "history", agentId: null }],
       [{ id: "lamp", kind: "lamp", x: 10, y: 5 }, null],
-      [{ id: "reports", kind: "desk", x: 1, y: 6, label: "Reports", tint: "#2f7a5a" }, s("reports")],
+      [{ id: "reports", kind: "desk", x: 1, y: 6, label: "Pages", tint: "#2f7a5a" }, s("reports")],
       ...plants,
     ]);
   }

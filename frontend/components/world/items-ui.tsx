@@ -10,7 +10,7 @@ import { navigationDetails } from "@/lib/navigation-details";
 import { useNow } from "@/lib/clock";
 import { checklistMarkdown, useCopy } from "@/lib/copy";
 import { matchesQuery, worldApi, type WorldAgent, type WorldItem } from "@/lib/world";
-import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, PANEL, TAB, TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW } from "./styles";
+import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, PANEL, TAB, TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW, SCRIM_PHONE, SHEET_PHONE } from "./styles";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { Keys } from "./keycap";
 import { FilterField } from "./filter-field";
@@ -100,10 +100,12 @@ function ReminderStack({ groups, now, by, canWrite, onArchive }: { groups: Timer
           {active.length > 1 && <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-md border border-w-ink bg-w-line" />}
           <Robot size={14} weight="bold" className="relative" />
         </span>
-        {active.length} agent {active.length === 1 ? "reminder" : "reminders"}
+        <span className="tabular-nums">{active.length}</span>
+        <span className="hidden @2xl:inline">agent {active.length === 1 ? "reminder" : "reminders"}</span>
+        <span className="sr-only @2xl:hidden">agent {active.length === 1 ? "reminder" : "reminders"}</span>
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-30 mt-2 max-h-[60vh] w-80 overflow-y-auto rounded-xl border-2 border-w-ink bg-w-paper p-2 shadow-[0_4px_0_rgb(var(--w-ink))]">
+        <div className="absolute right-0 top-full z-30 mt-2 max-h-[60vh] w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border-2 border-w-ink bg-w-paper p-2 shadow-[0_4px_0_rgb(var(--w-ink))]">
           <p className="px-1 pb-2 text-w-xs text-w-muted">Agents set these to check back on things themselves. They never ping you.</p>
           {shown.length === 0 && <EmptyState icon={Alarm} title="Nothing ticking right now" description="When an agent sets a reminder to check back, it waits here." className="border-0 px-1" />}
           <ul className="space-y-1.5">
@@ -396,7 +398,7 @@ function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { on
   return (
     <motion.div
       {...SCRIM_MOTION}
-      className="absolute inset-0 z-40 flex items-center justify-center bg-w-scrim/55 p-3 sm:p-6"
+      className={cn("absolute inset-0 z-40 flex items-center justify-center bg-w-scrim/55 p-3 sm:p-6", SCRIM_PHONE)}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
       }}
@@ -410,7 +412,7 @@ function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { on
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void submit(event);
         }}
-        className={cn(PANEL, "flex max-h-full w-full max-w-3xl flex-col overflow-hidden @container")}
+        className={cn(PANEL, "flex max-h-full w-full max-w-3xl flex-col overflow-hidden @container", SHEET_PHONE)}
       >
         <WindowHeader title="New list" subtitle="Name it, then add one item per line." onClose={busy ? undefined : onCancel} />
         <div className="grid min-h-0 flex-1 gap-6 overflow-y-auto px-5 py-5 @2xl:grid-cols-[minmax(0,1fr)_16rem]">
@@ -672,7 +674,7 @@ export function ListsPanel({
                 className={BTN_PRIMARY}
               >
                 <Plus size={14} weight="bold" />
-                New list
+                <span className="sr-only @lg:not-sr-only">New list</span>
               </button>
             )}
             <ScopeToggle others={othersCount} className="hidden @xl:inline-flex" />

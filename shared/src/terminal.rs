@@ -279,6 +279,14 @@ pub fn runner_shows_browsers(capabilities: &serde_json::Value) -> bool {
     capabilities.get("browser_view").and_then(serde_json::Value::as_bool) == Some(true)
 }
 
+pub fn runner_allows_shells(capabilities: &serde_json::Value) -> bool {
+    capabilities.get("terminal").and_then(serde_json::Value::as_bool) != Some(false)
+}
+
+pub fn shells_off_text(device: &str) -> String {
+    format!("Terminals from other devices are off on {device}. Turn them on in the Loka app on that Mac, under Devices.")
+}
+
 impl RunnerStore {
     pub async fn claim_terminal(&self, runner_id: Uuid, room: TerminalRoom) -> Result<Option<TerminalJob>> {
         let claimed = sqlx::query_as::<_, (Uuid, i32, i32, String, Option<Uuid>, Option<Uuid>)>(&format!(

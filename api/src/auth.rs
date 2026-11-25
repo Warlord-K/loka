@@ -146,12 +146,23 @@ fn app_session_ok(req: &Request, secret: &str) -> bool {
     if secret.len() < APP_SESSION_MIN_LEN {
         return false;
     }
-    let matches = |given: &str| constant_time_eq(given.trim().as_bytes(), secret.as_bytes());
-    if req.headers().get(APP_SESSION_HEADER).and_then(|v| v.to_str().ok()).is_some_and(matches) {
+    if req.headers().get(APP_SESSION_HEADER).and_then(|v| v.to_str().ok()).is_some_and(|given| constant_time_eq(given.trim().as_bytes(), secret.as_bytes())) {
         return true;
     }
+    let cookie = app_session_cookie_value(secret);
     let site = req.headers().get("sec-fetch-site").and_then(|v| v.to_str().ok());
-    site.is_none_or(|site| matches!(site, "same-origin" | "none")) && cookie_value(req, APP_SESSION_COOKIE).is_some_and(matches)
+    site.is_none_or(|site| matches!(site, "same-origin" | "none"))
+        && cookie_value(req, APP_SESSION_COOKIE).is_some_and(|given| !cookie.is_empty() && constant_time_eq(given.as_bytes(), cookie.as_bytes()))
+}
+
+fn app_session_cookie_value(secret: &str) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
+        return String::new();
+    };
+    mac.update(b"loka-app-session-cookie");
+    mac.finalize().into_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 const LOGIN_CODE_SECS: i64 = 120;
@@ -223,7 +234,7 @@ pub async fn app_session_handoff(Query(handoff): Query<AppSessionHandoff>, req: 
         tracing::warn!("Refused an app session handoff with a wrong, used or expired code; open Loka from the desktop app or run loka-api login-link for a fresh link");
         return (StatusCode::UNAUTHORIZED, "This link is wrong, used or expired. Open Loka from the desktop app, or run loka-api login-link for a fresh one.").into_response();
     }
-    let cookie = format!("{APP_SESSION_COOKIE}={secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age={APP_SESSION_MAX_AGE_SECS}");
+    let cookie = format!("{APP_SESSION_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age={APP_SESSION_MAX_AGE_SECS}", app_session_cookie_value(secret));
     let Ok(cookie) = HeaderValue::from_str(&cookie) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -426,10 +437,10 @@ fn cross_site_write(req: &Request) -> bool {
     if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
         return false;
     }
-    req.headers()
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|site| !matches!(site, "same-origin" | "none"))
+    if let Some(site) = req.headers().get("sec-fetch-site") {
+        return site.to_str().map_or(true, |site| !matches!(site, "same-origin" | "none"));
+    }
+    req.headers().get("origin").is_some_and(|origin| origin.to_str().map_or(true, |origin| !LocalPolicy::current().origin_ok(origin)))
 }
 
 fn extract_token(req: &Request) -> Option<(String, String)> {
@@ -650,11 +661,15 @@ mod tests {
         assert!(!app_session_ok(&with_headers(&[("authorization", &format!("Bearer {SECRET}"))]), SECRET), "the secret is never a bearer token");
         assert!(!app_session_ok(&with_headers(&[(APP_SESSION_HEADER, "")]), ""), "an empty secret never matches");
         assert!(app_session_ok(&with_headers(&[(APP_SESSION_HEADER, SECRET)]), SECRET), "the app's header");
-        let cookie = format!("authjs.csrf-token=x; {APP_SESSION_COOKIE}={SECRET}");
+        let raw = format!("authjs.csrf-token=x; {APP_SESSION_COOKIE}={SECRET}");
+        assert!(!app_session_ok(&with_headers(&[("cookie", &raw)]), SECRET), "the cookie never carries the secret itself");
+        let cookie = format!("authjs.csrf-token=x; {APP_SESSION_COOKIE}={}", app_session_cookie_value(SECRET));
+        assert_ne!(app_session_cookie_value(SECRET), SECRET);
+        assert!(!app_session_ok(&with_headers(&[(APP_SESSION_HEADER, &app_session_cookie_value(SECRET))]), SECRET), "the cookie value is not the header secret");
         assert!(app_session_ok(&with_headers(&[("cookie", &cookie)]), SECRET), "the handed-off cookie");
         assert!(app_session_ok(&with_headers(&[("cookie", &cookie), ("sec-fetch-site", "same-origin")]), SECRET));
         assert!(!app_session_ok(&with_headers(&[("cookie", &cookie), ("sec-fetch-site", "same-site")]), SECRET), "another localhost port riding the cookie");
-        assert!(!app_session_ok(&with_headers(&[("cookie", &format!("x{APP_SESSION_COOKIE}={SECRET}"))]), SECRET));
+        assert!(!app_session_ok(&with_headers(&[("cookie", &format!("x{APP_SESSION_COOKIE}={}", app_session_cookie_value(SECRET)))]), SECRET));
     }
 
     #[test]
@@ -713,6 +728,14 @@ mod tests {
         assert!(!cross_site_write(&request(Method::POST, Some("same-origin"), false)));
         assert!(!cross_site_write(&request(Method::POST, None, false)));
         assert!(!cross_site_write(&request(Method::GET, Some("cross-site"), false)));
+        let with_origin = |origin: &str| {
+            let mut req = request(Method::POST, None, false);
+            req.headers_mut().insert("origin", origin.parse().unwrap());
+            cross_site_write(&req)
+        };
+        assert!(with_origin("https://evil.example"), "a browser that sends no Sec-Fetch-Site still names a foreign origin");
+        assert!(with_origin("null"));
+        assert!(!with_origin("http://localhost:3000"), "the app's own origin may write");
         assert!(salt_is_cookie(&request(Method::POST, None, false)));
         assert!(!salt_is_cookie(&request(Method::POST, None, true)));
     }

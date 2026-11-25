@@ -39,6 +39,8 @@ export function atLeast(me: Me | null, role: Role): boolean {
   return RANK[me?.role ?? "view"] >= RANK[role];
 }
 
+export const OPEN_ADMIN = "world:open-admin";
+
 export type ProfileAction = "status" | "settings" | "progress" | "appearance" | "shortcuts" | "changelog";
 
 const PROFILE_ITEM = cn(

@@ -129,9 +129,9 @@ export function AgentAvatar({
       aria-hidden
       style={{ width, height }}
       className={cn(
-        "inline-flex shrink-0 items-end justify-center overflow-hidden bg-w-mint",
+        "relative inline-flex shrink-0 items-end justify-center overflow-hidden bg-w-mint",
         rounded ?? (soft ? "rounded-md" : "rounded-lg"),
-        soft ? "ring-1 ring-inset ring-w-line2" : "border-2 border-w-ink",
+        soft ? "after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-inset after:ring-w-line2" : "border-2 border-w-ink",
         className,
       )}
     >

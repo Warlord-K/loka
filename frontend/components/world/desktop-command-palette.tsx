@@ -12,6 +12,7 @@ import { AppleLogo, Globe, ArrowsClockwise, Crown, ArrowCounterClockwise, Bell, 
 import { openBrowser } from "./in-app-browser";
 import { openQuickChat } from "./quick-chat";
 import { cn } from "@/lib/utils";
+import { DragHandle, SHEET_ON_PHONE } from "./mobile-shell";
 import { worldApi, type SearchResults, type WorldAgent } from "@/lib/world";
 import { openMessage } from "./message-links";
 import { StatusIcon } from "./quest-ui";
@@ -22,7 +23,7 @@ import { openPractice, startPractice, subjectLabel } from "@/lib/practice";
 import { CHANGELOG, changelogDate, openChangelog } from "@/lib/changelog";
 import { desktopApi, isDesktopApp } from "@/lib/desktop";
 import { stepTextScale } from "@/lib/text-scale";
-import { Keys, hintKeys, isMac } from "./keycap";
+import { COARSE_HIDE, KeyHints, Keys, hintKeys, isMac } from "./keycap";
 import { useThemeMode } from "./theme";
 import { useSoundPrefs } from "./sounds";
 import { latestOnly } from "@/lib/latest";
@@ -398,7 +399,7 @@ export function DesktopCommandPalette({
     { id: "quest-assign", label: "Assign quest to", hint: "A", icon: UserSwitch, available: canWrite && questControls > 0, run: questCommand("assignee"), core: true },
     { id: "quests", label: "Open quests", hint: "Q", icon: Scroll, available: canRead, run: onOpenQuests, keywords: "board tasks work", core: true },
     { id: "lists", label: "Open your lists (to-dos, lists, timers)", hint: "L", icon: CheckSquare, available: canWrite, run: onOpenLists, keywords: "todos reminders checklist", core: true },
-    { id: "reports", label: "Open reports", hint: "R", icon: FileText, available: canRead, run: () => openReport(), keywords: "library wiki notes docs", core: true },
+    { id: "reports", label: "Open pages", hint: "R", icon: FileText, available: canRead, run: () => openReport(), keywords: "library wiki notes docs reports", core: true },
     { id: "browser", label: "Open the browser", hint: "", icon: Globe, available: canRead, run: () => openBrowser(), keywords: "web page site internet surf profile logins chrome safari", core: true },
     { id: "workspace", label: "Open workspaces", hint: "B", icon: SquaresFour, available: canRead, run: () => window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE)), keywords: "workspace canvas board live cursors agents team channels call", core: true },
     { id: "chat", label: "Open chat", hint: "C", icon: ChatCircleDots, available: canRead, run: onOpenChat, keywords: "channels messages dm post office", core: true },
@@ -558,7 +559,7 @@ export function DesktopCommandPalette({
     <Command.Item key={action.id} value={`action:${action.id}`} onSelect={() => select(action.run, `action:${action.id}`)} className={ITEM}>
       <action.icon size={17} weight="bold" className="text-w-link" />
       <span className="flex-1">{action.label}</span>
-      {action.hint && <Keys keys={hintKeys(action.hint)} size="sm" />}
+      {action.hint && <Keys keys={hintKeys(action.hint)} size="sm" className={COARSE_HIDE} />}
     </Command.Item>
   );
   const conversationGroup = agentMatches.length > 0 ? (
@@ -590,6 +591,7 @@ export function DesktopCommandPalette({
       open={open}
       onOpenChange={onOpenChange}
       label="Loka commands"
+      className="max-md:flex max-md:h-full max-md:min-h-0 max-md:flex-col"
       loop
       shouldFilter={false}
       value={selected}
@@ -601,9 +603,10 @@ export function DesktopCommandPalette({
           void tell();
         } else if (selected === TELL && pending) e.preventDefault();
       }}
-      overlayClassName="fixed inset-0 z-[80] bg-w-scrim/55 backdrop-blur-[2px] data-[state=open]:animate-w-fade-quick motion-reduce:!animate-none"
-      contentClassName="fixed inset-x-0 top-[12vh] z-[81] mx-auto w-[calc(100%-1.5rem)] max-w-xl data-[state=open]:animate-w-fade-quick motion-reduce:!animate-none overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none"
+      overlayClassName="fixed inset-0 z-[80] bg-w-scrim/55 backdrop-blur-[2px] data-[state=open]:animate-w-fade-quick max-md:data-[state=closed]:animate-out max-md:data-[state=closed]:fade-out-0 max-md:data-[state=closed]:duration-200 motion-reduce:!animate-none"
+      contentClassName={cn("fixed inset-x-0 top-[12vh] z-[81] mx-auto w-[calc(100%-1.5rem)] max-w-xl data-[state=open]:animate-w-fade-quick motion-reduce:!animate-none overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none", SHEET_ON_PHONE, "max-md:h-[calc(100svh-3rem)]")}
     >
+        <DragHandle onClose={() => onOpenChange(false)} panel="[cmdk-dialog]" className="-mb-1" />
         <div className="flex items-center gap-2 border-b-2 border-dashed border-w-line2 px-3">
           <MagnifyingGlass size={18} weight="bold" className="text-w-muted" />
           <Command.Input ref={inputRef} autoFocus value={search} onValueChange={setSearch} placeholder={tellTarget ? `Search everything, or type a message for ${tellTarget.name}` : "Search everything in Loka"} className="h-12 min-w-0 flex-1 bg-transparent text-w-md outline-none placeholder:text-w-faint" />
@@ -611,7 +614,7 @@ export function DesktopCommandPalette({
             <X size={14} weight="bold" />
           </button>
         </div>
-        <Command.List ref={listRef} className="max-h-[min(60vh,28rem)] overflow-y-auto p-2 [&_[cmdk-list-sizer]]:relative">
+        <Command.List ref={listRef} className="max-h-[min(60vh,28rem)] overflow-y-auto overscroll-contain p-2 max-md:max-h-none max-md:min-h-0 max-md:flex-1 [&_[cmdk-list-sizer]]:relative">
           <Glide target={"[cmdk-item][data-selected=\"true\"]"} className="rounded-lg bg-w-sand" />
           <Command.Empty className={cn("px-3 py-8 text-center text-w-sm text-w-muted", pending && "hidden")}>Nothing matches.</Command.Empty>
           {search.trim() ? (
@@ -623,7 +626,7 @@ export function DesktopCommandPalette({
           {results && (
             <>
               {(results.reports?.length ?? 0) > 0 && (
-                <HitGroup heading="Reports and workspaces">
+                <HitGroup heading="Pages and workspaces">
                   {results.reports?.map((report) => [
                     <Command.Item key={report.id} value={`hit:report:${report.id}`} onSelect={() => selectRecord(() => (report.practice ? openPractice(report.id) : openReport(report.id, null, true)))} className={cn(ITEM, "items-start")}>
                       {report.practice ? <Student size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-link" /> : report.kind === "canvas" ? <FlowArrow size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-link" /> : <FileText size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-link" />}
@@ -912,7 +915,7 @@ export function DesktopCommandPalette({
                   </span>
                   {tellError ? <span className="block text-w-xs text-w-alert">{tellError}</span> : <span className="block text-w-xs text-w-muted">{sending ? "Sending..." : "Sends this as a message and opens the chat"}</span>}
                 </span>
-                <Keys keys={["⌘", "↵"]} size="sm" className="shrink-0" />
+                <Keys keys={["⌘", "↵"]} size="sm" className={cn("shrink-0", COARSE_HIDE)} />
               </Command.Item>
             </Command.Group>
           )}
@@ -943,9 +946,16 @@ export function DesktopCommandPalette({
             </>
           )}
         </Command.List>
-        <p className="border-t-2 border-w-line px-3 py-2 text-w-2xs text-w-muted">
-          Use ↑↓ to move, Enter to open, Esc to close.{tellTarget ? ` ⌘Enter tells ${tellTarget.name}.` : ""}
-        </p>
+        <div className={cn("border-t-2 border-w-line px-3 py-2", COARSE_HIDE)}>
+          <KeyHints
+            hints={[
+              { keys: ["↑", "↓"], label: "Move" },
+              { keys: ["Enter"], label: "Open" },
+              { keys: ["Esc"], label: "Close" },
+              ...(tellTarget ? [{ keys: [isMac() ? "⌘" : "Ctrl", "Enter"], label: `Tell ${tellTarget.name}` }] : []),
+            ]}
+          />
+        </div>
     </Command.Dialog>
   );
 }

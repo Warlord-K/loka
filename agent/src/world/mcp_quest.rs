@@ -173,7 +173,7 @@ mod tests {
         assert!(pick(&work, "").is_none());
     }
 
-    const TOOL_SOURCES: [&str; 14] = [
+    const TOOL_SOURCES: [&str; 15] = [
         include_str!("mcp.rs"),
         include_str!("mcp_rooms.rs"),
         include_str!("mcp_control.rs"),
@@ -184,6 +184,7 @@ mod tests {
         include_str!("loka_tools.rs"),
         include_str!("music_tools.rs"),
         include_str!("browser_tools.rs"),
+        include_str!("tabs_tools.rs"),
         include_str!("reports_tools.rs"),
         include_str!("canvas_tools.rs"),
         include_str!("practice_tools.rs"),

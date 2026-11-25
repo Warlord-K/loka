@@ -53,18 +53,24 @@ export function niceScale(low: number, high: number, wanted = 4): { min: number;
   return { min, max, ticks };
 }
 
-function useBox<T extends HTMLElement>() {
+function useBox<T extends HTMLElement>(active: boolean, trackWidth: boolean) {
   const ref = useRef<T>(null);
   const [box, setBox] = useState({ width: 0, unit: 16 });
   useEffect(() => {
+    if (!active) return;
     const el = ref.current;
     if (!el) return;
-    const read = () => setBox({ width: el.clientWidth, unit: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16 });
-    read();
-    const observer = new ResizeObserver(read);
+    const observer = new ResizeObserver(([entry]) => {
+      const width = Math.round(entry.contentRect.width);
+      const unit = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      setBox((current) => {
+        const next = { width: trackWidth ? width : current.width, unit };
+        return next.width === current.width && next.unit === current.unit ? current : next;
+      });
+    });
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [active, trackWidth]);
   return [ref, box] as const;
 }
 
@@ -325,9 +331,9 @@ export function pieSlices(labels: string[], values: number[]): { name: string; v
 }
 
 export function ChartView({ kind, title, labels, series, unit, stacked }: ChartProps) {
-  const [ref, box] = useBox<HTMLDivElement>();
   const [table, setTable] = useState(false);
   const mode = kind ?? "bar";
+  const [ref, box] = useBox<HTMLDivElement>(!table, mode !== "pie");
   const clean = useMemo(() => series.slice(0, SLOTS).map((s) => ({ name: s.name, values: labels.map((_, i) => (Number.isFinite(s.values[i]) ? s.values[i] : 0)) })), [labels, series]);
   const stack = !!stacked && mode !== "line" && mode !== "pie" && clean.length > 1 && clean.every((s) => s.values.every((v) => v >= 0));
   const u = box.unit;

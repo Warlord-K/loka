@@ -28,7 +28,7 @@ export const SHORTCUTS: [string | string[], string][] = [
   ["H", "Session history"],
   ["O", "Workshop: work with an agent in a folder"],
   ["L", "Lists"],
-  ["R", "Reports"],
+  ["R", "Pages"],
   ["B", "Workspaces"],
   ["M", "Map"],
   ["T", "Terminal"],

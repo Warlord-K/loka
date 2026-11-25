@@ -6,17 +6,19 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { applyLatest, latestOnly } from "@/lib/latest";
 import { guardedDetailLoader, mergeReportCandidates, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
-import { ArrowCounterClockwise, ArrowRight, SquaresFour, Student, GraduationCap, ArrowLeft, CaretDown, CaretRight, Check, ClockCounterClockwise, FileText, Folder, FolderOpen, Globe, Link as LinkIcon, ListBullets, Lock, Code, Copy, DownloadSimple, PencilSimple, Plus, Trash, Clock, Files, FolderSimple, Hash, Notebook, PushPinSimple, UserCircle, UsersThree, type Icon as PhosphorIcon, SidebarSimple, Phone } from "@phosphor-icons/react";
+import { ArrowsOut, ArrowCounterClockwise, ArrowRight, SquaresFour, Student, GraduationCap, ArrowLeft, CaretDown, CaretRight, Check, ClockCounterClockwise, FileText, Folder, FolderOpen, Globe, Link as LinkIcon, ListBullets, Lock, Code, Copy, DownloadSimple, PencilSimple, Plus, Trash, Clock, Files, FolderSimple, Hash, Notebook, PushPinSimple, UserCircle, UsersThree, type Icon as PhosphorIcon, SidebarSimple, Phone } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { WindowHeader, EmptyState, GHOST_ICON_BTN, ListEmpty } from "./settings-shell";
 import { AgentFace } from "./channel-ui";
-import { Keycap } from "./keycap";
+import { KeyHints, isMac } from "./keycap";
 import { worldUrl } from "./message-links";
 import { workspaceHref } from "@/lib/feature-links";
 import { worldApi, type WorldAgent } from "@/lib/world";
 import {
   folderParts,
   headingsOf,
+  isHtmlPage,
+  pageFrameSrc,
   REPORTS_STALE,
   reportsApi,
   reportCollection,
@@ -36,6 +38,8 @@ import { RichText, useAgentHandles } from "./chat-kit";
 import { RunCommandContext, useRunCommand } from "./run-command";
 import { LocalPathContext } from "./local-path";
 import { UiCard } from "./lazy";
+import { PageFrame } from "./page-frame";
+import { PageShare } from "./page-share";
 import { FilterField } from "./filter-field";
 import { RelativeTime } from "./relative-time";
 import { ScopeToggle, useEveryone } from "./scope";
@@ -122,7 +126,7 @@ function rebaseDraft(mine: Draft, base: Draft, theirs: Draft): { draft: Draft; c
 
 function fieldList(fields: DraftField[]): string {
   const names = fields.map((f) => FIELD_NAMES[f]);
-  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0] ?? "report";
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0] ?? "page";
 }
 
 function same(a: Draft, b: Draft): boolean {
@@ -735,10 +739,10 @@ export function ReportsPanel({
           const kind = detailRef.current?.report.kind;
           setDetail(null);
           setMissing(true);
-          if (lost) accessEndedRef.current(kind === "canvas" ? "workspace" : "report");
+          if (lost) accessEndedRef.current(kind === "canvas" ? "workspace" : "page");
           setPanelFailure((failure) => failure?.kind === "detail" && failure.id === id ? null : failure);
         } else if (detailRef.current?.report.id !== id) {
-          setPanelFailure({ kind: "detail", id, message: `Could not open this ${collection === "workspaces" ? "workspace" : "report"}.` });
+          setPanelFailure({ kind: "detail", id, message: `Could not open this ${collection === "workspaces" ? "workspace" : "page"}.` });
         }
       });
   }, [collection, detailLoader]);
@@ -899,7 +903,7 @@ export function ReportsPanel({
       return false;
     }
     if (byteLength(snapshot.body) > MAX_BYTES) {
-      setError("Reports are at most 512 KB. Split it into linked reports with [[Title]] links.");
+      setError("Pages are at most 512 KB. Split it into linked pages with [[Title]] links.");
       return false;
     }
     setSaveState("saving");
@@ -991,7 +995,7 @@ export function ReportsPanel({
 
   const canLeaveEdit = useCallback(async () => {
     if (!dirty) return true;
-    return selectedRef.current ? persist() : window.confirm("Discard this new report?");
+    return selectedRef.current ? persist() : window.confirm("Discard this new page?");
   }, [dirty, persist]);
 
   const leaveEdit = useCallback(async () => {
@@ -1183,7 +1187,7 @@ export function ReportsPanel({
 
   const openWiki = (title: string) => {
     const missing = () => {
-      if (canWrite && detail?.can_edit !== false && window.confirm(`There is no report called "${title}" yet. Start it now?`)) {
+      if (canWrite && detail?.can_edit !== false && window.confirm(`There is no page called "${title}" yet. Start it now?`)) {
         requestSelection({ id: null, collection: "reports", draft: { title, folder: detail?.report.folder ?? "" } });
       }
     };
@@ -1321,7 +1325,7 @@ export function ReportsPanel({
       return;
     }
     if (byteLength(submission.body) > MAX_BYTES) {
-      setError("Reports are at most 512 KB. Split it into linked reports with [[Title]] links.");
+      setError("Pages are at most 512 KB. Split it into linked pages with [[Title]] links.");
       return;
     }
     onBeginNavigation?.();
@@ -1385,7 +1389,7 @@ export function ReportsPanel({
     try {
       await reportsApi.remove(id);
     } catch {
-      if (current()) setError("Could not delete this report. Try again.");
+      if (current()) setError("Could not delete this page. Try again.");
       return;
     }
     void loadAll();
@@ -1422,7 +1426,18 @@ export function ReportsPanel({
     if (detail) await copy(detail.report.kind === "canvas" ? workspaceHref(window.location.origin, detail.report.id) : worldUrl("report", detail.report.id));
   };
 
-  const shownMarkdown = () => (detail ? asMarkdown(revision?.title ?? detail.report.title, revision?.body ?? detail.report.body) : "");
+  const htmlPage = isHtmlPage(detail?.report);
+  const [fullPage, setFullPage] = useState(false);
+  useEffect(() => setFullPage(false), [detail?.report.id]);
+  useEffect(() => {
+    if (!fullPage) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFullPage(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fullPage]);
+  const shownMarkdown = () => (detail ? (htmlPage ? revision?.body ?? detail.report.body : asMarkdown(revision?.title ?? detail.report.title, revision?.body ?? detail.report.body)) : "");
 
   const copyMarkdown = async () => {
     if (detail) await copyText(shownMarkdown());
@@ -1431,7 +1446,9 @@ export function ReportsPanel({
   const downloadMarkdown = () => {
     if (!detail) return;
     const title = revision?.title ?? detail.report.title;
-    downloadText(shownMarkdown(), `${fileSlug(title, "report")}${revision ? `-revision-${revision.revision}` : ""}.md`);
+    const name = `${fileSlug(title, "page")}${revision ? `-revision-${revision.revision}` : ""}`;
+    if (htmlPage) downloadText(shownMarkdown(), `${name}.html`, "text/html;charset=utf-8");
+    else downloadText(shownMarkdown(), `${name}.md`);
   };
 
   const [activeHeading, setActiveHeading] = useState<string | null>(null);
@@ -1489,9 +1506,9 @@ export function ReportsPanel({
   const libraryCollapsed = libraryHidden && (readerOpen || visible.length > 0 || (all === null && lastLibraryEmpty[collection] === false));
 
   const sidebar = (
-    <nav aria-label={collection === "workspaces" ? "Workspace folders" : "Report folders"}>
+    <nav aria-label={collection === "workspaces" ? "Workspace folders" : "Page folders"}>
       <div className="space-y-0.5">
-        <ScopeButton active={scope.kind === "all"} onClick={() => setScope({ kind: "all" })} icon={Files} label={collection === "workspaces" ? "All workspaces" : "All reports"} count={visible.length} />
+        <ScopeButton active={scope.kind === "all"} onClick={() => setScope({ kind: "all" })} icon={Files} label={collection === "workspaces" ? "All workspaces" : "All pages"} count={visible.length} />
         {visible.some((r) => r.pinned) && (
           <ScopeButton active={scope.kind === "pinned"} onClick={() => setScope({ kind: "pinned" })} icon={PushPinSimple} label="Pinned" count={visible.filter((r) => r.pinned).length} />
         )}
@@ -1544,7 +1561,7 @@ export function ReportsPanel({
     if (all !== null && !listError) rememberLibraryEmpty(collection, collectionItems.length === 0);
   }, [all, listError, collection, collectionItems.length]);
   const libraryShut = libraryCollapsed || (libraryEmpty && !readerOpen);
-  const scopeLabel = scope.kind === "all" ? collection === "workspaces" ? "All workspaces" : "All reports" : scope.kind === "pinned" ? "Pinned" : scope.kind === "shared" ? "Shared with you" : scope.kind === "folder" ? folderParts(scope.path).slice(-1)[0] : `#${scope.tag}`;
+  const scopeLabel = scope.kind === "all" ? collection === "workspaces" ? "All workspaces" : "All pages" : scope.kind === "pinned" ? "Pinned" : scope.kind === "shared" ? "Shared with you" : scope.kind === "folder" ? folderParts(scope.path).slice(-1)[0] : `#${scope.tag}`;
   const searchPending = Boolean(query.trim() && !searchError && (searching || hitQuery !== query.trim() || hitScope !== scopeKey));
   const searchSettled = Boolean(query.trim() && !searchPending && !searchError);
 
@@ -1685,7 +1702,7 @@ export function ReportsPanel({
     ) : selected ? (
       <span>Changes save as you type</span>
     ) : (
-      <span>New report</span>
+      <span>New page</span>
     );
 
   const editor = draft && (
@@ -1718,7 +1735,7 @@ export function ReportsPanel({
                     Cancel
                   </button>
                   <button type="button" onClick={() => void save()} disabled={saving} className={BTN_PRIMARY}>
-                    {saving ? <Shimmer>Creating</Shimmer> : "Create report"}
+                    {saving ? <Shimmer>Creating</Shimmer> : "Create page"}
                   </button>
                 </>
               )}
@@ -1804,8 +1821,8 @@ export function ReportsPanel({
                 void save();
               }
             }}
-            placeholder="Write in markdown. Link other reports with [[Their title]]."
-            aria-label="Report markdown"
+            placeholder="Write in markdown. Link other pages with [[Their title]]."
+            aria-label="Page markdown"
             spellCheck
             className="block min-h-[40vh] w-full resize-none overflow-hidden bg-transparent font-mono text-w-base leading-relaxed text-w-text outline-none placeholder:text-w-faint"
           />
@@ -1816,7 +1833,7 @@ export function ReportsPanel({
             onChange={(body) => changeDraft((current) => ({ ...current, body }))}
             onLossy={() => {
               setSource(true);
-              setError("This report uses formatting the page view cannot keep, so it opened as markdown.");
+              setError("This page uses formatting the editor cannot keep, so it opened as markdown.");
             }}
             onSave={() => void save()}
             titles={titles}
@@ -1826,9 +1843,14 @@ export function ReportsPanel({
         )}
         {error && <p className="mt-4 text-w-sm text-w-danger">{error}</p>}
         <p className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 border-t-2 border-w-line pt-3 text-w-xs text-w-muted">
-          <span>Type / for blocks, [[ to link a report</span>
-          <span className="flex items-center gap-1"><Keycap size="sm">⌘</Keycap><Keycap size="sm">S</Keycap> saves</span>
-          <span className="flex items-center gap-1"><Keycap size="sm">Esc</Keycap> {selected ? "done" : "cancel"}</span>
+          <KeyHints
+            hints={[
+              { keys: ["/"], label: "Blocks" },
+              { keys: ["[", "["], label: "Link a page" },
+              { keys: [isMac() ? "⌘" : "Ctrl", "S"], label: "Save" },
+              { keys: ["Esc"], label: selected ? "Done" : "Cancel" },
+            ]}
+          />
           <span className="ml-auto tabular-nums">{sizeLabel(byteLength(draft.body))} of 512 KB</span>
         </p>
       </article>
@@ -1861,7 +1883,7 @@ export function ReportsPanel({
 
   const reader = report && (
     <div key={`${report.id}:${revision?.revision ?? "live"}`} className="mx-auto flex w-full max-w-[72rem] gap-12 px-5 pb-20 pt-5 motion-safe:animate-w-rise @xl/reader:px-10 @xl/reader:pt-6 @4xl/reader:px-14">
-      <article className="mx-auto min-w-0 max-w-[72ch] flex-1">
+      <article className={cn("mx-auto min-w-0 flex-1", !htmlPage && "max-w-[72ch]")}>
         <header className="mb-8">
           {practice.error && (
             <p role="alert" className="mb-2 text-w-sm text-w-danger">
@@ -1870,7 +1892,7 @@ export function ReportsPanel({
           )}
           <div className="mb-6 flex flex-wrap items-center gap-2">
             {report.folder ? (
-              <nav aria-label="Folder" className="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-w-sm text-w-muted">
+              <nav aria-label="Folder" className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-1 text-w-sm text-w-muted @lg/reader:basis-0">
                 <FolderSimple size={14} className="shrink-0" />
                 {folderParts(report.folder).map((part, i, parts) => (
                   <span key={i} className="flex items-center gap-1">
@@ -1884,15 +1906,21 @@ export function ReportsPanel({
             ) : (
               <span className="flex-1" />
             )}
-            <div className="flex items-center gap-0.5">
-              {detail.can_edit && !revision && report.kind !== "canvas" && (
+            <div className="-mx-1 flex max-w-full items-center gap-0.5 overflow-x-auto px-1 [scrollbar-width:none]">
+              {htmlPage && !revision && (
+                <button type="button" onClick={() => setFullPage(true)} className={TOOL_BTN} title="Show the page on its own">
+                  <ArrowsOut size={15} />
+                  <span>Full screen</span>
+                </button>
+              )}
+              {detail.can_edit && !revision && report.kind !== "canvas" && !htmlPage && (
                 <button type="button" onClick={() => startEdit()} className={TOOL_BTN} title="Edit (E, or double-click the page)">
                   <PencilSimple size={15} />
                   <span>Edit</span>
                 </button>
               )}
               <span aria-hidden className="mx-1 h-5 w-px bg-w-line" />
-              <button type="button" onClick={() => void copyMarkdown()} className={copiedText ? TOOL_BTN : TOOL_ICON} aria-label="Copy as Markdown" title={revision ? `Copy revision ${revision.revision} as Markdown` : "Copy the whole report as Markdown"}>
+              <button type="button" onClick={() => void copyMarkdown()} className={copiedText ? TOOL_BTN : TOOL_ICON} aria-label={htmlPage ? "Copy the HTML" : "Copy as Markdown"} title={htmlPage ? "Copy the page's HTML" : revision ? `Copy revision ${revision.revision} as Markdown` : "Copy the whole page as Markdown"}>
                 {copiedText ? <Check size={15} weight="bold" className="text-w-ok" /> : <Copy size={16} />}
                 {copiedText && <span>Copied</span>}
               </button>
@@ -1900,13 +1928,13 @@ export function ReportsPanel({
                 {copied ? <Check size={15} weight="bold" className="text-w-ok" /> : <LinkIcon size={16} />}
                 {copied && <span>Link copied</span>}
               </button>
-              {ownReport && !revision && (
+              {ownReport && !revision && !htmlPage && (
                 <button type="button" onClick={practice.run} disabled={practice.busy} className={practice.busy ? TOOL_BTN : TOOL_ICON} aria-label="Practice this" title={practice.error ?? PRACTICE_THIS_HINT}>
                   <GraduationCap size={16} />
                   {practice.busy && <span>Making the lesson</span>}
                 </button>
               )}
-              <button type="button" onClick={downloadMarkdown} title="Download as a Markdown file" aria-label="Download as a Markdown file" className={TOOL_ICON}>
+              <button type="button" onClick={downloadMarkdown} title={htmlPage ? "Download as an HTML file" : "Download as a Markdown file"} aria-label={htmlPage ? "Download as an HTML file" : "Download as a Markdown file"} className={TOOL_ICON}>
                 <DownloadSimple size={16} />
               </button>
               <button
@@ -1949,8 +1977,13 @@ export function ReportsPanel({
             <Property icon={UserCircle} label="Author">{author(report.author_agent_id, report.author_user_id)}</Property>
             <Property icon={Clock} label="Updated">
               <RelativeTime at={report.updated_at} />
-              <span className="text-w-muted">· {readMinutes(byteLength(report.body))} · revision {report.revision}</span>
+              <span className="text-w-muted">· {htmlPage ? "HTML page" : readMinutes(byteLength(report.body))} · revision {report.revision}</span>
             </Property>
+            {!SOLO && report.kind === "doc" && !report.practice && (detail.can_manage || detail.share_url) && (
+              <Property icon={LinkIcon} label="Public link">
+                <PageShare id={report.id} url={detail.share_url ?? null} canManage={Boolean(detail.can_manage)} onChange={() => loadDetail(report.id, () => selectedRef.current === report.id)} />
+              </Property>
+            )}
             {!SOLO && (
               <Property icon={report.visibility === "public" ? Globe : Lock} label="Access">
                 {detail.can_edit ? (
@@ -2043,6 +2076,15 @@ export function ReportsPanel({
             {tocOpen && <div className="mt-2 rounded-xl border-2 border-w-line bg-w-card/70 p-3">{toc}</div>}
           </div>
         )}
+        {htmlPage ? (
+          revision ? (
+            <pre className="max-h-[70vh] overflow-auto rounded-xl border-2 border-w-line bg-w-card p-4 font-mono text-w-xs leading-relaxed text-w-text2">{revision.body}</pre>
+          ) : (
+            <div className="overflow-hidden rounded-xl border-2 border-w-line bg-w-card">
+              <PageFrame src={pageFrameSrc(report.id)} title={report.title} />
+            </div>
+          )
+        ) : (
         <div
           className={PROSE}
           onDoubleClick={(e) => {
@@ -2064,10 +2106,24 @@ export function ReportsPanel({
                 Empty page. Click to start writing.
               </button>
             ) : (
-              <p className="text-w-muted">This report is empty.</p>
+              <p className="text-w-muted">This page is empty.</p>
             )
           )}
         </div>
+        )}
+        {fullPage && htmlPage && !revision && (
+          <div className="fixed inset-0 z-[80] flex flex-col bg-w-paper" role="dialog" aria-modal="true" aria-label={report.title}>
+            <div className="flex items-center gap-2 border-b-2 border-w-line px-4 py-2">
+              <span className="min-w-0 flex-1 truncate text-w-sm font-semibold text-w-strong">{report.title}</span>
+              <button type="button" onClick={() => setFullPage(false)} className={BTN_SECONDARY_SM}>
+                Close
+              </button>
+            </div>
+            <div className="min-h-0 flex-1">
+              <PageFrame src={pageFrameSrc(report.id)} title={report.title} fill />
+            </div>
+          </div>
+        )}
         {(detail.backlinks.length > 0 || detail.outlinks.length > 0) && (
           <footer className="mt-12 grid gap-4 border-t-2 border-w-line pt-5 @xl/reader:grid-cols-2 @4xl/reader:hidden">
             <LinkList title={`Linked from (${detail.backlinks.length})`} items={detail.backlinks} onOpen={(linked) => requestSelection({ id: linked.id, collection: reportCollection(linked) })} />
@@ -2081,7 +2137,7 @@ export function ReportsPanel({
         {detail.backlinks.length === 0 && (
           <>
             <h3 className="mb-1.5 mt-6 text-w-xs font-medium text-w-muted">Linked from</h3>
-            <ListEmpty className="px-2 py-1.5 text-w-xs">No other report links here yet.</ListEmpty>
+            <ListEmpty className="px-2 py-1.5 text-w-xs">No other page links here yet.</ListEmpty>
           </>
         )}
         <LinkList title={`Links to (${detail.outlinks.length})`} items={detail.outlinks} onOpen={(linked) => requestSelection({ id: linked.id, collection: reportCollection(linked) })} />
@@ -2091,7 +2147,7 @@ export function ReportsPanel({
 
   const workspaceMode = Boolean(workspace && selection.workspace && report?.kind === "canvas" && !report.practice && mode === "read");
   const openAsWorkspace = report?.kind === "canvas" && !report.practice && workspace ? () => requestSelection({ id: report.id, workspace: true, collection: "workspaces" }) : undefined;
-  const surfaceTitle = collection === "workspaces" ? "Workspaces" : "Reports";
+  const surfaceTitle = collection === "workspaces" ? "Workspaces" : "Pages";
   return (
     <div ref={rootRef} role={pane ? "region" : "dialog"} aria-modal={pane ? undefined : true} aria-label={workspaceMode ? "Workspace" : surfaceTitle} className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden @container", pane && "border-0 shadow-none")}>
       {pane ? null : workspaceMode && workspace && report ? (
@@ -2136,14 +2192,13 @@ export function ReportsPanel({
               <button
                 type="button"
                 onClick={toggleLibrary}
-                tabIndex={readerOpen || visible.length > 0 || all === null ? undefined : -1}
-                aria-hidden={readerOpen || visible.length > 0 || all === null ? undefined : true}
+                disabled={!(readerOpen || visible.length > 0 || all === null)}
                 aria-pressed={!libraryCollapsed}
                 aria-label={libraryCollapsed ? "Show the library" : "Hide the library"}
-                title={libraryCollapsed ? "Show the library" : "Hide the library"}
-                className={cn(GHOST_ICON_BTN, "hidden transition-opacity duration-200 @2xl:grid", !(readerOpen || visible.length > 0 || all === null) && "pointer-events-none opacity-0")}
+                title={!(readerOpen || visible.length > 0 || all === null) ? "Nothing in the library yet" : libraryCollapsed ? "Show the library" : "Hide the library"}
+                className={cn(GHOST_ICON_BTN, "hidden transition-opacity duration-200 disabled:pointer-events-none disabled:opacity-40 @2xl:grid")}
               >
-                <SidebarSimple size={18} weight={libraryCollapsed ? "regular" : "duotone"} />
+                <SidebarSimple size={18} weight={libraryShut ? "regular" : "duotone"} />
               </button>
             )}
           </>
@@ -2160,7 +2215,7 @@ export function ReportsPanel({
             ) : canWrite && collection === "reports" ? (
               <button type="button" onClick={() => startNew()} className={BTN_PRIMARY}>
                 <Plus size={14} weight="bold" />
-                <span className="hidden @lg:inline">New report</span>
+                <span className="hidden @lg:inline">New page</span>
               </button>
             ) : null}
             {sideToggle}
@@ -2202,7 +2257,7 @@ export function ReportsPanel({
                 setSearchError(false);
                 setSearching(Boolean(value.trim()));
               }}
-              placeholder={collection === "workspaces" ? "Search workspaces" : "Search reports"}
+              placeholder={collection === "workspaces" ? "Search workspaces" : "Search pages"}
               className="w-full"
               findTarget={!readerOpen}
               onEnter={() => shown[0] && requestSelection({ id: shown[0].id })}
@@ -2287,7 +2342,7 @@ export function ReportsPanel({
             reader
           ) : !selected && query.trim() ? (
             <div className="grid h-full animate-w-fade place-items-center p-6 text-w-base text-w-muted motion-reduce:animate-none">
-              {searchError ? "Could not search. Try again from the library." : searchPending ? <Shimmer>Searching the library</Shimmer> : shown.length ? `Pick a ${collection === "workspaces" ? "workspace" : "report"} to open` : `No ${collection} match.`}
+              {searchError ? "Could not search. Try again from the library." : searchPending ? <Shimmer>Searching the library</Shimmer> : shown.length ? `Pick a ${collection === "workspaces" ? "workspace" : "page"} to open` : `No ${collection} match.`}
             </div>
           ) : !selected && all === null && !listError && lastLibraryEmpty[collection] !== true ? (
             <div className="grid h-full animate-w-fade place-items-center p-6 text-w-base text-w-muted motion-reduce:animate-none"><Shimmer>Opening the library</Shimmer></div>
@@ -2298,18 +2353,18 @@ export function ReportsPanel({
               <EmptyState
                 size="lg"
                 icon={Lock}
-                title={`This ${collection === "workspaces" ? "workspace" : "report"} is not available`}
+                title={`This ${collection === "workspaces" ? "workspace" : "page"} is not available`}
                 description="It was deleted, or it is not shared with you. Ask the owner to share it with you, then open the link again."
                 action={
                   <button type="button" onClick={openLibrary} className={BTN_SECONDARY}>
-                    <ArrowLeft size={14} weight="bold" /> {collection === "workspaces" ? "All workspaces" : "All reports"}
+                    <ArrowLeft size={14} weight="bold" /> {collection === "workspaces" ? "All workspaces" : "All pages"}
                   </button>
                 }
               />
             </div>
           ) : selected && panelFailure?.kind !== "detail" ? (
             <div className="grid h-full animate-w-fade place-items-center p-6 text-w-base text-w-muted motion-reduce:animate-none">
-              <Shimmer>Opening the {collection === "workspaces" ? "workspace" : "report"}</Shimmer>
+              <Shimmer>Opening the {collection === "workspaces" ? "workspace" : "page"}</Shimmer>
             </div>
           ) : selected ? (
             <div className="h-full" />
@@ -2327,7 +2382,7 @@ export function ReportsPanel({
                 <EmptyState
                   size="lg"
                   icon={collection === "workspaces" ? SquaresFour : Notebook}
-                  title={collection === "workspaces" ? "No workspaces of yours yet" : "No reports of yours yet"}
+                  title={collection === "workspaces" ? "No workspaces of yours yet" : "No pages of yours yet"}
                   description={`Your team has ${othersCount} more. Switch to Everyone's at the top to see them.`}
                 />
               ) : collection === "workspaces" ? (
@@ -2341,8 +2396,8 @@ export function ReportsPanel({
                 <EmptyState
                   size="lg"
                   icon={Notebook}
-                  title="Your reports will live here"
-                  description="Agents write a report when their findings are too long for chat, then share it as a card. You can start one yourself too."
+                  title="Your pages will live here"
+                  description="Agents write a page when their findings are too long for chat, or when you ask for something to share, then post it as a card. You can start one yourself too."
                 />
               )}
               </div>

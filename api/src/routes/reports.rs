@@ -42,6 +42,14 @@ async fn readable_as(state: &AppState, user: Uuid, role: Role, id: Uuid) -> Resu
     Ok((report, member))
 }
 
+pub(crate) async fn readable_page(state: &AppState, user: Uuid, role: Role, id: Uuid) -> Result<Report, StatusCode> {
+    readable(state, user, role, id).await
+}
+
+pub(crate) async fn manageable_page(state: &AppState, user: Uuid, role: Role, id: Uuid) -> Result<Report, StatusCode> {
+    manageable(state, user, role, id).await
+}
+
 async fn readable(state: &AppState, user: Uuid, role: Role, id: Uuid) -> Result<Report, StatusCode> {
     readable_as(state, user, role, id).await.map(|(report, _)| report)
 }
@@ -149,6 +157,7 @@ pub struct ReportDetail {
     member_role: Option<MemberRole>,
     can_manage: bool,
     owner: Option<ReportOwner>,
+    share_url: Option<String>,
 }
 
 pub async fn get(
@@ -178,7 +187,8 @@ pub async fn get(
     let can_manage = role >= Role::Write && reports::can_manage(&report, user.0, role, org);
     let access = reports::access_of(&report, user.0, role, member_role);
     let owner = owner.map(|(id, name, image)| ReportOwner { id, name, image });
-    Ok(Json(ReportDetail { report, backlinks, outlinks, can_edit, marks, lesson, access, member_role, can_manage, owner }))
+    let share_url = if can_manage { report.share_token.as_deref().map(reports::share_url) } else { None };
+    Ok(Json(ReportDetail { report, backlinks, outlinks, can_edit, marks, lesson, access, member_role, can_manage, owner, share_url }))
 }
 
 #[allow(clippy::result_large_err)]

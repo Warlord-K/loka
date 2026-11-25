@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowSquareOut, CaretRight, Check, ClockCounterClockwise, Hourglass, Link as LinkIcon, Play, Robot, Scales } from "@phosphor-icons/react";
+import { CaretDown, ArrowSquareOut, CaretRight, Check, ClockCounterClockwise, Hourglass, Link as LinkIcon, Play, Robot, Scales } from "@phosphor-icons/react";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { cn } from "@/lib/utils";
 import { causeLabel, formatUsage, WAITING_FOR_DISK, worldApi, WorldApiError, type AgentMessage, type QuestPart, type QuestRoomPage, type QuestRoomTask, type QuestTiming, type RunEvent, type SessionBrief, type SessionRun, type WorldAgent, type WorldEvent } from "@/lib/world";
@@ -476,9 +476,10 @@ function QuestComposer({ taskId, canonicalTaskId, targets, executor, main, roomR
         key: entry.key,
         handle: unique[index],
         label: helper ? `${entry.name} (${helper})` : entry.name,
-        hint: entry.role === "lead" ? "lead" : entry.kind === "session" ? "helper" : entry.kind,
-        icon: agent ? <AgentFace agent={agent} size={20} /> : entry.kind === "person" ? <PersonAvatar id={entry.id} name={entry.name} size={20} soft /> : <Robot size={16} className="text-w-muted" />,
+        hint: entry.role === "lead" ? "Lead" : entry.kind === "session" ? "Helper" : "",
+        icon: agent ? <AgentFace agent={agent} size={24} /> : entry.kind === "person" ? <PersonAvatar id={entry.id} name={entry.name} size={24} soft /> : <span className="grid h-6 w-6 place-items-center rounded-md bg-w-sand"><Robot size={15} weight="duotone" className="text-w-muted" /></span>,
         member: true,
+        section: entry.kind === "person" ? "People" : "Crew",
       };
     });
   }, [crew, byId]);
@@ -526,8 +527,8 @@ function QuestComposer({ taskId, canonicalTaskId, targets, executor, main, roomR
       {targets.length > 0 ? (
         <>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-w-xs text-w-muted">Send to</span>
-            <WSelect ariaLabel="Who gets your message" size="sm" className="w-full flex-none sm:w-64" value={chosen} onChange={setTarget} options={targets} />
+            <span className="shrink-0 text-w-xs text-w-muted">Send to</span>
+            <WSelect ariaLabel="Who gets your message" size="sm" className="min-w-0 flex-1 sm:w-64 sm:flex-none" value={chosen} onChange={setTarget} options={targets} />
             {steering && (
               <label className="flex items-center gap-1.5 text-w-xs text-w-text2">
                 <input type="checkbox" checked={interrupt} onChange={(event) => setInterrupt(event.target.checked)} className="accent-w-alert" />
@@ -1138,6 +1139,7 @@ export function QuestRoom({
   const [note, setNote] = useState<string | null>(null);
 
   const [resuming, setResuming] = useState(false);
+  const [resumeOpen, setResumeOpen] = useState(false);
   const [resumeNote, setResumeNote] = useState<string | null>(null);
   const resumeState = !liveRun && task?.resume ? task.resume : null;
   const resumable = !!resumeState?.can;
@@ -1551,15 +1553,16 @@ export function QuestRoom({
     </>
   ) : null;
 
+  const resumeText = resumeNote ?? (task?.resume?.mode === "fresh" ? "Its session is gone. Resuming opens a fresh one on the same branch and hands over the last report." : "Resuming carries on in the same session and quest folder.");
   return (
-    <div role="dialog" aria-modal="true" aria-label="Quest room" className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
-      <header className="flex shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2 px-4 py-3 sm:px-5">
+    <div role={pane ? "region" : "dialog"} aria-modal={pane ? undefined : true} aria-label="Quest room" className={cn(WINDOW, "pointer-events-auto flex h-full w-full min-w-0 flex-col overflow-hidden", pane && "border-0 shadow-none ring-0")}>
+      <header className={cn("flex shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2", pane ? "h-14 px-3" : "px-4 py-3 sm:px-5")}>
         <div className="min-w-0 flex-1">
           <p className="flex min-w-0 items-center gap-1.5 text-w-xs font-medium text-w-muted">
             {task && <StatusIcon status={task.status} size={12} />}
-            <span className="truncate">Quest room{task ? ` · ${statusLabel(task.status)}` : ""}{task?.repo ? ` · ${task.repo}` : ""}</span>
+            <span className="truncate"><span className="hidden sm:inline">Quest room{task ? " · " : ""}</span>{task ? statusLabel(task.status) : <span className="sm:hidden">Quest room</span>}{task?.repo ? ` · ${task.repo}` : ""}</span>
           </p>
-          <h2 className="mt-0.5 truncate text-w-xl font-semibold leading-tight text-w-strong">{gone ? "Quest unavailable" : task?.title ?? <Shimmer>Opening the room</Shimmer>}</h2>
+          <h2 className={cn("truncate font-semibold leading-tight text-w-strong", pane ? "text-w-sm" : "mt-0.5 text-w-xl")}>{gone ? "Quest unavailable" : task?.title ?? <Shimmer>Opening the room</Shimmer>}</h2>
         </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {!gone && (
@@ -1577,7 +1580,7 @@ export function QuestRoom({
               </>
             )}
             {sideToggle}
-            <CloseButton onClose={onClose} className={APP_HIDE} />
+            {!pane && <CloseButton onClose={onClose} className={APP_HIDE} />}
           </div>
 
       </header>
@@ -1616,14 +1619,28 @@ export function QuestRoom({
         )}
 
         {resumable && task?.status !== "done" && (
-          <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border-2 border-w-line bg-w-card/70 px-2.5 py-1.5">
-            <span className="min-w-0 flex-1 text-w-sm">
-              {resumeNote ?? (task?.resume?.mode === "fresh" ? "Its session is gone. Resuming opens a fresh one on the same branch and hands over the last report." : "Resuming carries on in the same session and quest folder.")}
-            </span>
-            <button type="button" onClick={() => void resume()} disabled={resuming} className={BTN_PRIMARY_SM}>
-              <Play size={12} weight="fill" />
-              {resuming ? "Resuming..." : "Resume quest"}
-            </button>
+          <div className="mt-2 rounded-lg border-2 border-w-line bg-w-card/70 px-2.5 py-1.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setResumeOpen((open) => !open)}
+                aria-expanded={resumeOpen}
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-w-sm @lg:pointer-events-none @lg:cursor-default"
+              >
+                <span className="truncate font-medium @lg:hidden">{task?.resume?.mode === "fresh" ? "Its session is gone" : "Ready to resume"}</span>
+                <CaretDown size={12} weight="bold" className={cn("shrink-0 text-w-muted transition-transform duration-200 ease-w-out @lg:hidden", resumeOpen && "rotate-180")} />
+                <span className="hidden @lg:inline">{resumeText}</span>
+              </button>
+              <button type="button" onClick={() => void resume()} disabled={resuming} className={BTN_PRIMARY_SM}>
+                <Play size={12} weight="fill" />
+                {resuming ? "Resuming..." : "Resume quest"}
+              </button>
+            </div>
+            <div className={cn("grid transition-[grid-template-rows,opacity] duration-300 ease-w-out motion-reduce:transition-none @lg:hidden", resumeOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}>
+              <div className="min-h-0 overflow-hidden">
+                <p className="pb-0.5 pt-1.5 text-w-xs leading-relaxed text-w-text2">{resumeText}</p>
+              </div>
+            </div>
           </div>
         )}
         {resumeState && !resumeState.can && resumeState.reason && (

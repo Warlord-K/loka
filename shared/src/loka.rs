@@ -31,7 +31,7 @@ pub fn presets() -> Value {
         "visibility": "private"
     }])
 }
-pub(crate) const PRIVATE_PREFIXES: &[&str] = &["region.", "npc.", "challenge.", "adventure.", "academy.", "music.", "report.", "presence.", "team."];
+pub(crate) const PRIVATE_PREFIXES: &[&str] = &["region.", "npc.", "challenge.", "adventure.", "academy.", "music.", "report.", "presence.", "team.", "tabs."];
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct Region {
@@ -829,6 +829,7 @@ mod tests {
         let open_item = event("item.created", json!({ "owner_user_id": other, "private": false }));
         let team = event("team.updated", json!({ "audience": [me] }));
         let owner_only_team = event("team.updated", json!({ "owner_user_id": other }));
+        let tabs = event("tabs.manage", json!({ "owner_user_id": other, "quiet": true }));
         assert!(hidden_from(&private, me));
         assert!(!hidden_from(&private, other));
         assert!(!hidden_from(&public, me));
@@ -843,6 +844,8 @@ mod tests {
         assert!(!hidden_from(&presence("public"), me));
         assert!(crate::event_scope::org_visible(crate::canvas::PRESENCE_EVENT));
         assert!(hidden_from(&owner_only_team, me));
+        assert!(hidden_from(&tabs, me));
+        assert!(!hidden_from(&tabs, other));
         assert!(!hidden_from(&event("task.finished", json!({})), me));
     }
 

@@ -331,6 +331,11 @@ impl Server {
         !self.on_shared_device
     }
 
+    async fn tabs_gate(&self) -> Result<()> {
+        super::tabs_tools::gate(self.trusted_device(), false, true)?;
+        self.require_owner_asked().await
+    }
+
     async fn check_channel_reach(&self, channel: Uuid) -> Result<()> {
         if self.store.agent_reaches_channel(channel, self.caller.id, !self.read_only).await? {
             return Ok(());
@@ -900,6 +905,9 @@ impl Server {
         if self.caller.owner_user_id.is_some() {
             tools.extend(super::music_tools::tools(tool));
             tools.extend(super::browser_tools::tools(tool));
+            if self.trusted_device() {
+                tools.extend(super::tabs_tools::tools(tool));
+            }
             tools.extend(super::reports_tools::tools(tool));
             tools.extend(super::canvas_tools::tools(tool));
             tools.extend(super::practice_tools::tools(tool));
@@ -2065,6 +2073,10 @@ impl Server {
             }
             n if super::music_tools::MUSIC_TOOLS.contains(&n) => super::music_tools::call(&self.store, &self.caller, name, args).await,
             n if super::browser_tools::BROWSER_TOOLS.contains(&n) => super::browser_tools::call(&self.store, &self.caller, name, args).await,
+            n if super::tabs_tools::TABS_TOOLS.contains(&n) => {
+                self.tabs_gate().await?;
+                super::tabs_tools::call(&self.store, &self.caller, args).await
+            }
             n if super::reports_tools::REPORT_TOOLS.contains(&n) => super::reports_tools::call(&self.store, &self.caller, self.quest, name, args).await,
             n if super::canvas_tools::CANVAS_TOOLS.contains(&n) => super::canvas_tools::call(&self.store, &self.caller, self.quest, name, args).await,
             n if super::practice_tools::PRACTICE_TOOLS.contains(&n) => super::practice_tools::call(&self.store, &self.caller, self.quest, name, args).await,
@@ -4311,6 +4323,24 @@ mod tests {
         assert!(!names(&aside).iter().any(|n| n == "start_task"));
         assert!(names(&aside).iter().any(|n| n == "create_task"));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn manage_tabs_catalog_stays_owner_private_and_off_shared_devices() {
+        let names = |server: &Server| server.listed_tools().iter().filter_map(|tool| tool["name"].as_str().map(String::from)).collect::<Vec<_>>();
+        let main = offline_server(|server| server);
+        assert!(names(&main).iter().any(|name| name == "manage_tabs"));
+        let quick = offline_server(|server| server.in_quick(Some(Uuid::new_v4())));
+        assert!(names(&quick).iter().any(|name| name == "manage_tabs"));
+        let quest = offline_server(|server| server.in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).read_only());
+        assert!(!names(&quest).iter().any(|name| name == "manage_tabs"));
+        let shared = offline_server(|server| server.on_shared_device());
+        assert!(!names(&shared).iter().any(|name| name == "manage_tabs"));
+        let ownerless = offline_server(|server| {
+            let caller = WorldAgent { owner_user_id: None, ..server.caller };
+            Server::new(server.store, server.db, caller)
+        });
+        assert!(!names(&ownerless).iter().any(|name| name == "manage_tabs"));
     }
 
     #[tokio::test]

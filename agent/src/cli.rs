@@ -1544,7 +1544,7 @@ pub(crate) fn passed_on(name: &str) -> bool {
     inherits(name, &loka_shared::providers::env_names().collect::<Vec<_>>(), true)
 }
 
-const RUNTIME_ENV: [&str; 8] = [crate::browser::LAUNCHER_ENV, crate::browser::ROOT_ENV, crate::browser::SOCKET_ENV, crate::screen::LAUNCHER_ENV, crate::apps::LAUNCHER_ENV, crate::apps::LEASE_ENV, loka_shared::command_rules::ENV, loka_shared::approvals::ENV];
+const RUNTIME_ENV: [&str; 10] = [crate::browser::LAUNCHER_ENV, crate::browser::ROOT_ENV, crate::browser::SOCKET_ENV, crate::screen::LAUNCHER_ENV, crate::apps::LAUNCHER_ENV, crate::apps::LEASE_ENV, loka_shared::command_rules::ENV, loka_shared::approvals::ENV, crate::github_gate::SOCKET_ENV, crate::github_gate::SHIMS_ENV];
 
 fn runtime_name(name: &str) -> bool {
     RUNTIME_ENV.contains(&name)

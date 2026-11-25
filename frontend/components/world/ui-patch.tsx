@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { DiffView } from "./diff-view";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM } from "./styles";
 import { Shimmer } from "./work-ui";
+import { companionSourceProps } from "./companion-source";
 
 export const OPEN_PATCH = "world:open-patch";
 
@@ -124,15 +125,16 @@ export function PatchCard(props: PatchPresentation) {
     closeRef.current?.focus();
   }, [fallback]);
   const close = () => dialogRef.current?.close();
+  const source = { kind: "patch" as const, id: props.uploadId, title: props.title, summary: props.summary };
   return (
     <>
-      <section className="overflow-hidden rounded-xl border-2 border-w-line2 bg-w-card" aria-label={props.title}>
+      <section {...companionSourceProps(source)} className="overflow-hidden rounded-xl border-2 border-w-line2 bg-w-card" aria-label={props.title}>
         <div className="flex flex-wrap items-center justify-between gap-3 p-3">
           <div className="min-w-0">
             <h3 className="truncate text-w-sm font-semibold text-w-strong" title={props.title}>{props.title}</h3>
             <p className="mt-0.5 text-w-xs text-w-muted">{props.summary}</p>
           </div>
-          <button ref={triggerRef} type="button" onClick={open} className={BTN_PRIMARY_SM}>
+          <button {...companionSourceProps(source)} ref={triggerRef} type="button" onClick={open} className={BTN_PRIMARY_SM}>
             <FileCode size={14} weight="bold" aria-hidden />
             Open patch
           </button>

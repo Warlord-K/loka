@@ -12,8 +12,18 @@ import { BAR_ICON, FOCUS } from "./styles";
 
 export const SHELL_TOP = "3.25rem";
 export const SHELL_LEFT = "5rem";
+export const STAGE_LEFT = "var(--shell-left, 5rem)";
+export const STAGE_BOTTOM = "var(--shell-bottom, 0rem)";
+export const PHONE_HIDE = "max-md:hidden";
 
 const SHELL_FLOAT = "border-w-line bg-w-paper [background-image:linear-gradient(rgb(var(--w-sand)/0.5),rgb(var(--w-sand)/0.5))] shadow-[0_18px_40px_-18px_rgb(0_0_0/0.55)]";
+
+export type ShellBoot = "out" | "in" | "done";
+
+function bootClass(boot: ShellBoot, hidden: boolean, out: string, delay: string): string | false {
+  if (hidden || boot === "done") return false;
+  return boot === "out" ? cn("opacity-0", out) : cn("duration-[650ms] ease-w-out", delay);
+}
 
 const RAIL_MARK: Transition = { type: "spring", bounce: 0, visualDuration: 0.28 };
 
@@ -60,9 +70,9 @@ function RailItem({ slot, active, onClick }: { slot: Pick<Slot, "label" | "key" 
   );
 }
 
-export function AppRail({ slots, active, home, onHome, hidden = false, floating = false }: { slots: Slot[]; active: string | null; home: boolean; onHome: () => void; hidden?: boolean; floating?: boolean }) {
+export function AppRail({ slots, active, home, onHome, hidden = false, floating = false, boot = "done" }: { slots: Slot[]; active: string | null; home: boolean; onHome: () => void; hidden?: boolean; floating?: boolean; boot?: ShellBoot }) {
   return (
-    <nav aria-label="Loka" inert={hidden} style={{ top: floating ? `calc(${SHELL_TOP} - 2px)` : SHELL_TOP, width: SHELL_LEFT }} className={cn("absolute bottom-0 left-0 flex flex-col transition-[transform,box-shadow] duration-300 ease-w-drawer motion-reduce:transition-none", floating && SHELL_FLOAT, floating && "z-[2] border-r-2 pt-0.5", hidden && "-translate-x-[calc(100%+1.5rem)] shadow-none")}>
+    <nav aria-label="Loka" inert={hidden} style={{ top: floating ? `calc(${SHELL_TOP} - 2px)` : SHELL_TOP, width: SHELL_LEFT }} className={cn("absolute bottom-0 left-0 flex flex-col max-md:hidden transition-[transform,box-shadow,opacity] duration-300 ease-w-drawer motion-reduce:transition-none", floating && SHELL_FLOAT, floating && "z-[2] border-r-2 pt-0.5", hidden && "-translate-x-[calc(100%+1.5rem)] shadow-none", bootClass(boot, hidden, "-translate-x-4", "delay-[260ms]"))}>
       {floating && (
         <span aria-hidden className="pointer-events-none absolute left-[calc(100%-2px)] top-0 h-4 w-4 overflow-hidden">
           <span className="block h-8 w-8 rounded-tl-2xl border-l-2 border-t-2 border-w-line shadow-[0_0_0_2rem_rgb(var(--w-sand)/0.5),0_0_0_2rem_rgb(var(--w-paper))]" />
@@ -81,14 +91,14 @@ export function AppRail({ slots, active, home, onHome, hidden = false, floating 
   );
 }
 
-export function AppHeader({ org, search, children, hidden = false, floating = false }: { org: React.ReactNode; search: React.ReactNode; children: React.ReactNode; hidden?: boolean; floating?: boolean }) {
+export function AppHeader({ org, search, children, hidden = false, floating = false, boot = "done" }: { org: React.ReactNode; search: React.ReactNode; children: React.ReactNode; hidden?: boolean; floating?: boolean; boot?: ShellBoot }) {
   return (
-    <header inert={hidden} style={{ height: SHELL_TOP }} className={cn("absolute inset-x-0 top-0 flex items-center gap-2 px-3 transition-[transform,box-shadow] duration-300 ease-w-drawer motion-reduce:transition-none lg:gap-3", floating && SHELL_FLOAT, floating && "z-[1] border-b-2", hidden && "-translate-y-[calc(100%+1.5rem)] shadow-none")}>
+    <header inert={hidden} style={{ height: SHELL_TOP }} className={cn("absolute inset-x-0 top-0 flex items-center gap-2 px-3 max-md:gap-1.5 max-md:pl-[max(0.75rem,env(safe-area-inset-left))] max-md:pr-[max(0.75rem,env(safe-area-inset-right))] transition-[transform,box-shadow,opacity] duration-300 ease-w-drawer motion-reduce:transition-none lg:gap-3", floating && SHELL_FLOAT, floating && "z-[1] border-b-2", hidden && "-translate-y-[calc(100%+1.5rem)] shadow-none", bootClass(boot, hidden, "-translate-y-3", "delay-[180ms]"))}>
       <div className="flex min-w-0 flex-1 basis-0 items-center">
-        <div className="w-[clamp(9rem,22vw,13.5rem)] min-w-0">{org}</div>
+        <div className="w-[clamp(9rem,22vw,13.5rem)] min-w-0 max-md:w-auto max-md:max-w-full">{org}</div>
       </div>
-      <div className="flex min-w-9 shrink grow-0 basis-[clamp(14rem,30vw,21rem)] justify-center">{search}</div>
-      <div className="flex flex-1 basis-0 items-center justify-end gap-1.5">{children}</div>
+      <div className="flex min-w-9 shrink grow-0 basis-[clamp(14rem,30vw,21rem)] justify-center max-md:order-2 max-md:basis-9">{search}</div>
+      <div className="flex items-center justify-end gap-1.5 max-md:order-3 md:flex-1 md:basis-0">{children}</div>
     </header>
   );
 }

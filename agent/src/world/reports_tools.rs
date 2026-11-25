@@ -15,10 +15,12 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
     vec![
         tool(
             "write_report",
-            "Write a report: a lasting markdown document your person reads in the Reports library (Hilltop Library in Loka). Use it for anything long, like findings, analysis, research, comparisons, plans, postmortems or meeting notes, instead of pasting long text into chat. Use headings, lists, tables and code blocks. Link other reports with [[Their title]]; backlinks appear automatically. Afterwards post a two or three line summary in chat with report:<id> on its own line, which shows as a card. Reports are private to your person unless public is true. For dashboards, comparisons or choices, embed interactive cards: a fenced code block with language ui holding a JSON spec in the show_ui format (root, elements, state; same components and actions). Its reply and submit buttons send the reader's answer to you as a chat message naming the report, so a report can end with the decisions it argues for (start a quest, connect a tool, pick an option) and the person approves them in place. A fenced bash block gets a Run button for your owner (its output comes to your chat), and setup:<key> alone on a line shows a one-click setup card.",
+            "Write a page: a lasting document your person reads in the Pages library (Hilltop Library in Loka). Use it for anything long, like findings, analysis, research, comparisons, plans, postmortems or meeting notes, instead of pasting long text into chat. Pages are markdown by default: use headings, lists, tables and code blocks, and link other pages with [[Their title]]; backlinks appear automatically. Use format html only when the layout or interactivity is the point (a launch page, an explainer, a dashboard, a small tool or game): send one complete self-contained HTML document. It runs sandboxed with no access to Loka, cookies or local storage, so keep any state in memory; scripts and styles may load only from cdnjs.cloudflare.com, cdn.jsdelivr.net, unpkg.com, cdn.tailwindcss.com and code.jquery.com (pin exact versions), fonts from Google Fonts, images from any https URL or data: URIs; no network calls besides those hosts and no forms that ask for passwords or payment details. Loka adds its page kit first, so plain HTML already looks good and your own CSS wins: tokens --page-bg, --page-card, --page-text, --page-muted, --page-accent, --page-line, --page-radius, light and dark mode, and classes page (centered column, add wide), eyebrow, lead, muted, card, grid, row, stat (strong plus span), pill (ok, warn, danger), btn (primary), callout (warn, danger), bar with an i child sized by width. Make it work at phone width with no sideways scrolling and respect prefers-reduced-motion. Before saving, open the file in your browser if you have one and check it at desktop and phone widths. share_link true makes a link anyone can open without signing in; use it only when your person wants to share the page outside Loka. Afterwards post a two or three line summary in chat with report:<id> on its own line, which shows as a card. Pages are private to your person unless public is true. For dashboards, comparisons or choices, embed interactive cards: a fenced code block with language ui holding a JSON spec in the show_ui format (root, elements, state; same components and actions). Its reply and submit buttons send the reader's answer to you as a chat message naming the report, so a report can end with the decisions it argues for (start a quest, connect a tool, pick an option) and the person approves them in place. A fenced bash block gets a Run button for your owner (its output comes to your chat), and setup:<key> alone on a line shows a one-click setup card.",
             json!({
                 "title": s("Short, specific title; it is also how [[links]] find it"),
-                "body": s("The full markdown body, up to 512 KB"),
+                "body": s("The full markdown body, or the whole HTML document with format html, up to 512 KB"),
+                "format": { "type": "string", "enum": ["markdown", "html"], "description": "markdown (default) or html for a freeform page" },
+                "share_link": { "type": "boolean", "description": "true also makes a link anyone can open without signing in" },
                 "folder": s("Folder path like research/infra, optional"),
                 "tags": tags.clone(),
                 "pinned": { "type": "boolean", "description": "Pin it to the top of the library" },
@@ -28,7 +30,7 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
         ),
         tool(
             "update_report",
-            "Change a report: rewrite the body, append a section, retitle it, move it to another folder, retag, pin or change who can read it. Prefer append for adding findings to a running report. Every change keeps a revision your person can restore.",
+            "Change a page: rewrite the body, append a section, retitle it, move it to another folder, retag, pin, change who can read it or turn its share link on or off. Prefer append for adding findings to a running markdown page; an HTML page takes the whole new document as body. Every change keeps a revision your person can restore.",
             json!({
                 "report": s("report:<id>, its id or first characters, its exact title or slug"),
                 "body": s("Replace the whole body"),
@@ -38,13 +40,14 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
                 "tags": tags,
                 "pinned": { "type": "boolean" },
                 "visibility": s("private or public"),
+                "share_link": { "type": "boolean", "description": "true makes or keeps a link anyone can open without signing in, false turns it off" },
                 "restore_revision": { "type": "integer", "description": "Bring back this older revision's title, body, folder and tags (get_report with history lists them); the current text stays as a revision too. Not with body, append, title, folder or tags" }
             }),
             &["report"],
         ),
         tool(
             "get_report",
-            "Read a report with its links and backlinks. Long reports come in pages; pass offset to continue. revision reads an older version; history lists the kept revisions instead.",
+            "Read a page with its links and backlinks. Long pages come in parts; pass offset to continue. revision reads an older version; history lists the kept revisions instead.",
             json!({
                 "report": s("report:<id>, its id or first characters, its exact title or slug"),
                 "offset": { "type": "integer", "description": "Character offset to start reading from" },
@@ -55,12 +58,12 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
         ),
         tool(
             "list_reports",
-            "List or search your person's reports and workspaces (and public ones): title, id, folder, tags and when it changed. query searches titles, bodies and tags. Written pages live in Reports; workspace boards live in Workspaces.",
+            "List or search your person's pages and workspaces (and public ones): title, id, folder, tags and when it changed. query searches titles, bodies and tags. Written pages live in Pages; workspace boards live in Workspaces.",
             json!({
                 "query": s("Words to look for, optional"),
                 "folder": s("Only this folder and its subfolders, optional"),
                 "tag": s("Only reports with this tag, optional"),
-                "kind": { "type": "string", "enum": ["doc", "canvas"], "description": "doc lists written reports; canvas lists workspaces" },
+                "kind": { "type": "string", "enum": ["doc", "canvas"], "description": "doc lists written pages; canvas lists workspaces" },
                 "practice": { "type": "boolean", "description": "true lists only practice workspaces, false leaves them out" },
                 "limit": { "type": "integer", "description": "At most this many, default 30" }
             }),
@@ -68,7 +71,7 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
         ),
         tool(
             "delete_report",
-            "Delete a report for good, with its history. Only when your person asks or it is clearly a mistake or duplicate; links to it in other reports become plain text.",
+            "Delete a page for good, with its history. Only when your person asks or it is clearly a mistake or duplicate; links to it in other pages become plain text.",
             json!({ "report": s("report:<id>, its id or first characters, its exact title or slug") }),
             &["report"],
         ),
@@ -91,8 +94,14 @@ fn line(r: &ReportBrief) -> String {
     } else if r.kind == "canvas" {
         extra.push(if r.open_marks > 0 { format!("workspace, {} open marks", r.open_marks) } else { "workspace".into() });
     }
+    if r.format == "html" {
+        extra.push("html".into());
+    }
     if r.visibility == "public" {
         extra.push("public".into());
+    }
+    if r.link_shared {
+        extra.push("shared by link".into());
     }
     format!("- report:{} \"{}\" ({})", r.id, r.title, extra.join(", "))
 }
@@ -109,6 +118,20 @@ fn page(body: &str, offset: usize) -> (String, Option<usize>) {
 async fn find(store: &WorldStore, owner: uuid::Uuid, org: uuid::Uuid, key: Option<&str>) -> Result<Report> {
     let key = key.ok_or_else(|| anyhow!("report is required"))?;
     store.find_report(owner, org, key).await?.ok_or_else(|| anyhow!("no report matches {key}; see list_reports"))
+}
+
+async fn share_note(store: &WorldStore, report: &Report, sharing: Option<bool>) -> Result<String> {
+    Ok(match sharing {
+        None => String::new(),
+        Some(true) => match store.share_link(report.id, true).await? {
+            Some(token) => format!(" Anyone with this link can open it without signing in: {}", loka_shared::reports::share_url(&token)),
+            None => " It could not get a share link.".into(),
+        },
+        Some(false) => {
+            store.share_link(report.id, false).await?;
+            " Its share link is off now.".into()
+        }
+    })
 }
 
 fn tags_arg(args: &Value) -> Option<Vec<String>> {
@@ -128,23 +151,30 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, quest: Option<Uuid>, 
     };
     match name {
         "write_report" => {
+            let html = match arg("format").unwrap_or("markdown") {
+                "markdown" => false,
+                "html" => true,
+                _ => bail!("format is markdown or html"),
+            };
             let body = super::prompts::plain_dashes(arg("body").ok_or_else(|| anyhow!("body is required"))?);
-            loka_shared::ui_cards::check_markdown(&body)?;
-            let report = store
-                .create_report(NewReport {
-                    owner_user_id: owner,
-                    by,
-                    title: arg("title").unwrap_or("").to_string(),
-                    body,
-                    folder: arg("folder").map(String::from),
-                    tags: tags_arg(args).unwrap_or_default(),
-                    visibility: args.get("public").and_then(Value::as_bool).filter(|p| *p).map(|_| "public".to_string()),
-                    pinned: args.get("pinned").and_then(Value::as_bool).unwrap_or(false),
-                    task_id: quest,
-                })
-                .await?;
+            if !html {
+                loka_shared::ui_cards::check_markdown(&body)?;
+            }
+            let new = NewReport {
+                owner_user_id: owner,
+                by,
+                title: arg("title").unwrap_or("").to_string(),
+                body,
+                folder: arg("folder").map(String::from),
+                tags: tags_arg(args).unwrap_or_default(),
+                visibility: args.get("public").and_then(Value::as_bool).filter(|p| *p).map(|_| "public".to_string()),
+                pinned: args.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+                task_id: quest,
+            };
+            let report = if html { store.create_html_page(new).await? } else { store.create_report(new).await? };
+            let link = share_note(store, &report, args.get("share_link").and_then(Value::as_bool)).await?;
             Ok(format!(
-                "Saved report:{} \"{}\"{} ({} links). Tell your person in two or three lines what it says and put report:{} on its own line so it shows as a card.",
+                "Saved report:{} \"{}\"{} ({} links).{link} Tell your person in two or three lines what it says and put report:{} on its own line so it shows as a card.",
                 report.id,
                 report.title,
                 if report.folder.is_empty() { String::new() } else { format!(" in {}", report.folder) },
@@ -165,11 +195,20 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, quest: Option<Uuid>, 
                     .ok_or_else(|| anyhow!("revision {n} is not kept; get_report with history lists the kept ones"))?;
                 return Ok(format!("Restored report:{} \"{}\" to revision {n}, now revision {}.", restored.id, restored.title, restored.revision));
             }
+            let sharing = args.get("share_link").and_then(Value::as_bool);
+            let only_sharing = sharing.is_some()
+                && ["body", "append", "title", "folder", "tags", "pinned", "visibility"].iter().all(|k| args.get(*k).is_none_or(Value::is_null));
+            if only_sharing {
+                let link = share_note(store, &report, sharing).await?;
+                return Ok(format!("report:{} \"{}\":{link}", report.id, report.title));
+            }
             if report.kind == "canvas" && (arg("body").is_some() || arg("append").is_some()) {
                 bail!("\"{}\" is a workspace; change it with canvas_add_items, canvas_update_items, canvas_connect and canvas_layout", report.title);
             }
-            for text in [arg("body"), arg("append")].into_iter().flatten() {
-                loka_shared::ui_cards::check_markdown(text)?;
+            if !report.is_html() {
+                for text in [arg("body"), arg("append")].into_iter().flatten() {
+                    loka_shared::ui_cards::check_markdown(text)?;
+                }
             }
             let patch = ReportPatch {
                 title: arg("title").map(String::from),
@@ -183,8 +222,9 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, quest: Option<Uuid>, 
                 channel_id: None,
                 canvas: None,
             };
-            let updated = store.update_report(report.id, by, &patch).await?.ok_or_else(|| anyhow!("that report is gone"))?;
-            Ok(format!("Updated report:{} \"{}\", now revision {}.", updated.id, updated.title, updated.revision))
+            let updated = store.update_report(report.id, by, &patch).await?.ok_or_else(|| anyhow!("that page is gone"))?;
+            let link = share_note(store, &updated, sharing).await?;
+            Ok(format!("Updated report:{} \"{}\", now revision {}.{link}", updated.id, updated.title, updated.revision))
         }
         "get_report" => {
             let report = find(store, owner, org, arg("report")).await?;

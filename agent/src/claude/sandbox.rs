@@ -267,6 +267,10 @@ pub fn settings(
     if let Some(hub) = crate::cmd_hub::get() {
         sockets.extend(agent_sockets(Some(hub.socket())));
     }
+    if let Some(gate) = granted.get(crate::github_gate::SOCKET_ENV) {
+        sockets.extend(agent_sockets(Some(Path::new(gate))));
+        deny_read.extend(crate::github_gate::HIDDEN_LOGINS.iter().map(|path| path.to_string()));
+    }
     deny_read.extend(crate::cli::runner_private_paths().iter().map(|path| path.display().to_string()));
     for name in crate::cli::CREDENTIAL_FILE_ENV {
         for value in [granted.get(*name).map(std::ffi::OsString::from), std::env::var_os(name)].into_iter().flatten() {

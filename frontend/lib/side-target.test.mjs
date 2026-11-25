@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { channelSide, sideChannelOptions, sideQuoteTarget, sideTarget } from "./side-target.ts";
+import { channelSide, reachableSideChannels, sideQuoteTarget, sideTarget } from "./side-target.ts";
 
 test("a side target is an agent id or a channel", () => {
   assert.deepEqual(sideTarget("a1"), { kind: "agent", id: "a1" });
@@ -16,21 +16,15 @@ test("quotes follow the side chat to a channel, else to the agent or the main ag
   assert.equal(sideQuoteTarget(null, null), null);
 });
 
-test("the picker lists joined channels, then teams, then direct messages by who is in them", () => {
-  const options = sideChannelOptions([
-    { id: "d", name: "dm-x", kind: "dm", member: false, peers: "Ana, Raj" },
-    { id: "z", name: "zeta", kind: "channel", member: true },
-    { id: "t", name: "builders", kind: "team", member: true },
-    { id: "a", name: "alpha", kind: "channel", member: true },
-    { id: "o", name: "outside", kind: "channel", member: false },
-  ]);
-  assert.deepEqual(
-    options.map((o) => [o.value, o.label, o.hint]),
-    [
-      ["channel:a", "#alpha", undefined],
-      ["channel:z", "#zeta", undefined],
-      ["channel:t", "#builders", "team"],
-      ["channel:d", "Ana, Raj", "direct"],
-    ],
-  );
+test("the picker keeps full reachable records ordered by kind and label", () => {
+  const direct = { id: "d", name: "dm-x", kind: "dm", member: false, peers: "Ana, Raj", unread: 2 };
+  const zeta = { id: "z", name: "zeta", kind: "channel", member: true, topic: "Z work" };
+  const team = { id: "t", name: "builders", kind: "team", member: true, unread: 3 };
+  const alpha = { id: "a", name: "alpha", kind: "channel", member: true, topic: "A work" };
+  const room = { id: "r", name: "roadmap", kind: "room", member: true, topic: "Planning" };
+  const outside = { id: "o", name: "outside", kind: "channel", member: false, unread: 9 };
+  const reachable = reachableSideChannels([direct, zeta, team, alpha, room, outside]);
+
+  assert.deepEqual(reachable, [alpha, zeta, team, room, direct]);
+  assert.equal(reachable.includes(outside), false);
 });

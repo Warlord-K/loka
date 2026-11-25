@@ -482,6 +482,7 @@ export function YouPanel({
   return (
     <SettingsShell
       title="Settings"
+      startOnPage={Boolean(focusSection)}
       items={items}
       active={active}
       onSelect={select}

@@ -24,9 +24,30 @@ export interface ReportBrief {
   practice?: { subject: string; coach_agent_id?: string | null } | null;
   challenge_id?: string | null;
   shared?: boolean;
+  format?: PageFormat;
+  link_shared?: boolean;
 }
 
 export type ReportKind = "doc" | "canvas";
+
+export type PageFormat = "markdown" | "html";
+
+export function isHtmlPage(report: { format?: PageFormat } | null | undefined): boolean {
+  return report?.format === "html";
+}
+
+export function pageFrameSrc(id: string): string {
+  return `/api/page-frame/${encodeURIComponent(id)}`;
+}
+
+export function sharedFrameSrc(token: string): string {
+  return `/api/page-frame/link/${encodeURIComponent(token)}`;
+}
+
+export function shareToken(url: string | null | undefined): string | null {
+  const match = url ? /\/p\/([A-Za-z0-9]{32,64})$/.exec(url) : null;
+  return match ? match[1] : null;
+}
 
 export type CanvasKind = "image" | "video" | "model" | "note" | "sticky" | "ref" | "run" | "frame" | "ink" | "ui" | "embed";
 
@@ -88,7 +109,7 @@ export interface CanvasMark {
   resolved_at: string | null;
 }
 
-export interface Report extends Omit<ReportBrief, "excerpt" | "size" | "open_marks" | "item_count"> {
+export interface Report extends Omit<ReportBrief, "excerpt" | "size" | "open_marks" | "item_count" | "link_shared"> {
   body: string;
   links: string[];
   canvas: CanvasDoc | null;
@@ -114,6 +135,7 @@ export interface ReportDetail {
   member_role?: MemberRole | null;
   can_manage?: boolean;
   owner?: ReportOwner | null;
+  share_url?: string | null;
 }
 
 export interface ReportMember {
@@ -256,6 +278,7 @@ export const reportsApi = {
     const res = await send(`/api/world/reports/${id}/marks/${mark}`, "DELETE", undefined, opts);
     if (!res.ok) throw new ReportError(res.status, res.statusText);
   },
+  share: (id: string, on: boolean) => send(`/api/world/reports/${id}/share`, "PUT", { on }).then((r) => json<{ url: string | null }>(r)),
   update: (id: string, patch: ReportPatch) => send(`/api/world/reports/${id}`, "PATCH", patch).then(updated),
   remove: async (id: string) => {
     const res = await send(`/api/world/reports/${id}`, "DELETE");

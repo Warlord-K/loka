@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, CaretLeft, CaretRight, HandPalm, ListChecks, PauseCircle, PencilSimple, Plus, Robot, UsersThree, X } from "@phosphor-icons/react";
+import { ArrowRight, CaretLeft, CaretRight, HandPalm, ListChecks, PauseCircle, PencilSimple, Robot, UsersThree, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { SOLO } from "@/lib/edition";
 import { formatUsage, worldApi, WorldApiError, type AgentMessage, type SessionBrief, type WorldAgent } from "@/lib/world";
@@ -16,7 +16,7 @@ import { HIGHLIGHT } from "./message-links";
 import { MAIN_TARGET, quoteProps, sendQuote } from "./quote";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, PILL_NEUTRAL, PILL_WARN } from "./styles";
 import { Shimmer } from "./work-ui";
-import { WSelect } from "./controls";
+import { EntityPicker } from "./entity-picker";
 import { UiCard } from "./lazy";
 
 export type AnswerCard = (card: AgentMessage, text: string) => Promise<boolean>;
@@ -124,16 +124,16 @@ export function AddMember({
   const [people] = useState<{ id: string; name: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const inRoom = new Set(crew.map((c) => (c.kind === "session" ? "" : `${c.kind}:${c.id}`)));
-  const options = [
-    ...agents
-      .filter((a) => a.owner_user_id === ownerId && !a.archived_at && !inRoom.has(`agent:${a.id}`))
-      .map((a) => ({ value: `agent:${a.id}`, label: a.name, hint: a.paused_reason ? "agent, paused" : "agent" })),
-    ...(!SOLO ? people.filter((p) => !inRoom.has(`person:${p.id}`)).map((p) => ({ value: `person:${p.id}`, label: p.name, hint: "person" })) : []),
-  ];
+  const addAgents = agents
+    .filter((a) => a.owner_user_id === ownerId && !a.archived_at && !inRoom.has(`agent:${a.id}`))
+    .map((agent) => ({ value: `agent:${agent.id}`, agent, detail: agent.paused_reason ? "Paused" : undefined }));
+  const addPeople = !SOLO
+    ? people.filter((person) => !inRoom.has(`person:${person.id}`)).map((person) => ({ value: `person:${person.id}`, person, label: person.name }))
+    : [];
   const pick = async (value: string) => {
     if (!value || busy) return;
     const [kind, id] = value.split(":") as ["agent" | "person", string];
-    const name = options.find((o) => o.value === value)?.label ?? "They";
+    const name = (kind === "agent" ? addAgents.find((option) => option.value === value)?.agent.name : addPeople.find((option) => option.value === value)?.label) ?? "They";
     setBusy(true);
     try {
       await roomApi.addMember(taskId, kind, id);
@@ -144,9 +144,18 @@ export function AddMember({
       setBusy(false);
     }
   };
-  if (!options.length) return null;
+  if (!addAgents.length && !addPeople.length) return null;
   return (
-    <WSelect size="sm" ariaLabel={SOLO ? "Add an agent to this room" : "Add an agent or a person to this room"} value="" placeholder={SOLO ? "Add an agent" : "Add an agent or person"} disabled={busy} onChange={(v) => void pick(v)} className="w-full" options={options} icon={<Plus size={12} weight="bold" />} />
+    <EntityPicker
+      agents={addAgents}
+      people={addPeople}
+      disabled={busy}
+      agentsOnly={SOLO}
+      ariaLabel={SOLO ? "Add an agent to this room" : "Add an agent or a person to this room"}
+      triggerLabel={SOLO ? "Add an agent" : "Add an agent or person"}
+      className="w-full"
+      onSelect={(value) => void pick(value)}
+    />
   );
 }
 

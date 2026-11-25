@@ -535,7 +535,10 @@ test("room membership follows edition and canonical ownership", () => {
   const boardUi = readFileSync(new URL("../components/world/quest-board-ui.tsx", import.meta.url), "utf8");
   assert.match(room, /member\.default && member\.member_kind === "person" && member\.role === "owner"/);
   assert.match(room, /ownerId=\{roomOwnerId\}/);
-  assert.match(boardUi, /\.\.\.\(!SOLO \? people\.filter/);
+  assert.match(boardUi, /a\.owner_user_id === ownerId && !a\.archived_at/);
+  assert.match(boardUi, /const addPeople = !SOLO\s*\? people\.filter/);
+  assert.match(boardUi, /people=\{addPeople\}/);
+  assert.match(boardUi, /agentsOnly=\{SOLO\}/);
   assert.match(boardUi, /SOLO \? "Add an agent to this room"/);
   assert.match(boardUi, /Choose Ask to get a quick answer\./);
 });

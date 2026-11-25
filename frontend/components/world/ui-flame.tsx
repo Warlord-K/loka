@@ -6,6 +6,7 @@ import { MAX_PROFILE_BYTES, parseSpeedscopeProfile, type ProfileNode, type Sampl
 import { cn } from "@/lib/utils";
 import { ListEmpty } from "./settings-shell";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM } from "./styles";
+import { WorldDataTable } from "./ui-data-table";
 import { Shimmer } from "./work-ui";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -186,26 +187,23 @@ function FunctionsTable({ profile }: { profile: SampledProfile }) {
   const measure = selfLabel(profile.unit);
   if (!rows.length) return <ListEmpty>No function frames were sampled.</ListEmpty>;
   return (
-    <div role="region" aria-label={`Top functions by ${measure}`} tabIndex={0} className="max-h-72 overflow-auto rounded-lg border-2 border-w-line bg-w-paper outline-none [scrollbar-width:thin] focus-visible:ring-2 focus-visible:ring-w-teal">
-      <table className="min-w-full border-collapse text-left text-w-xs">
-        <thead className="sticky top-0 z-[1] bg-w-sand/70">
-          <tr className="border-b-2 border-w-line">
-            <th scope="col" className="px-3 py-2 font-semibold text-w-text2">Function</th>
-            <th scope="col" className="whitespace-nowrap px-3 py-2 text-right font-semibold text-w-text2">{measure[0].toUpperCase() + measure.slice(1)}</th>
-            <th scope="col" className="whitespace-nowrap px-3 py-2 text-right font-semibold text-w-text2">Share</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.frame} className="border-t border-w-line first:border-t-0">
-              <th scope="row" className="max-w-[24rem] px-3 py-2 font-medium text-w-strong [overflow-wrap:anywhere]">{row.name}</th>
-              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-w-text">{valueLabel(row.self, profile.unit)}</td>
-              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-w-muted">{NUMBER.format((row.self / profile.total) * 100)}%</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <WorldDataTable
+      ariaLabel={`Top functions by ${measure}`}
+      maxHeight="max-h-72"
+      columns={[
+        { label: "Function" },
+        { label: measure[0].toUpperCase() + measure.slice(1), numeric: true },
+        { label: "Share", numeric: true },
+      ]}
+      rows={rows.map((row) => ({
+        id: row.frame,
+        cells: [
+          { value: row.name },
+          { value: row.self, text: valueLabel(row.self, profile.unit) },
+          { value: (row.self / profile.total) * 100, text: `${NUMBER.format((row.self / profile.total) * 100)}%` },
+        ],
+      }))}
+    />
   );
 }
 

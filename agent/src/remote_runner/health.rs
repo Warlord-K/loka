@@ -29,17 +29,26 @@ pub async fn start_from_env(state: RunnerState) -> Result<Option<JoinHandle<Resu
     if port == 0 {
         bail!("invalid PORT");
     }
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
+    let host = bind_host(|name| std::env::var(name).ok());
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
     let app = Router::new()
         .route("/health", get(health))
         .route("/metrics", get(metrics))
         .with_state(state);
-    info!(port, "Runner health server starting");
+    info!(port, host, "Runner health server starting");
     Ok(Some(tokio::spawn(async move {
         axum::serve(listener, app)
             .await
             .context("health server failed")
     })))
+}
+
+fn bind_host(env: impl Fn(&str) -> Option<String>) -> String {
+    if let Some(host) = env("WORLD_RUNNER_HEALTH_HOST").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        return host;
+    }
+    let hosted = ["KUBERNETES_SERVICE_HOST", "RENDER"].iter().any(|name| env(name).is_some_and(|v| !v.is_empty()));
+    if hosted { "0.0.0.0" } else { "127.0.0.1" }.to_string()
 }
 
 async fn health(State(state): State<RunnerState>) -> StatusCode {
@@ -124,5 +133,14 @@ mod tests {
         let body = metrics(State(state)).await;
         assert!(body.contains("\nworld_runner_slots 3\n"));
         assert!(body.contains("\nworld_runner_busy_slots 1\n"));
+    }
+
+    #[test]
+    fn the_health_server_stays_on_loopback_outside_a_cluster() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string());
+        assert_eq!(bind_host(env(&[])), "127.0.0.1");
+        assert_eq!(bind_host(env(&[("KUBERNETES_SERVICE_HOST", "10.0.0.1")])), "0.0.0.0");
+        assert_eq!(bind_host(env(&[("RENDER", "true")])), "0.0.0.0");
+        assert_eq!(bind_host(env(&[("RENDER", "true"), ("WORLD_RUNNER_HEALTH_HOST", "127.0.0.1")])), "127.0.0.1");
     }
 }

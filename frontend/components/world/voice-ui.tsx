@@ -397,7 +397,7 @@ type FieldProps = {
 const COMPOSER_MAX_HEIGHT = 200;
 const COMPOSER_MAX_SHARE = 0.4;
 
-function pushKeys(): string[] {
+export function pushKeys(): string[] {
   return isMac() ? ["\u2325", "V"] : ["Alt", "V"];
 }
 

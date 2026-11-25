@@ -9,6 +9,8 @@ use crate::access::Role;
 use crate::world::{NewEvent, WorldStore};
 
 pub const MAX_BODY: usize = 512 * 1024;
+pub const PAGE_KIT: &str = include_str!("page_kit.css");
+const PAGE_HEIGHT: &str = "(()=>{let t=0;const s=()=>{cancelAnimationFrame(t);t=requestAnimationFrame(()=>parent.postMessage({lokaPageHeight:document.documentElement.scrollHeight},\"*\"))};const o=new ResizeObserver(s);o.observe(document.documentElement);addEventListener(\"DOMContentLoaded\",()=>document.body&&o.observe(document.body));addEventListener(\"load\",s)})()";
 pub const MAX_TAGS: usize = 12;
 const MAX_TITLE: usize = 200;
 const MAX_FOLDER_DEPTH: usize = 6;
@@ -82,7 +84,9 @@ pub enum MemberChange {
     Refused(&'static str),
 }
 pub(crate) const BRIEF_COLUMNS: &str = "r.id, r.owner_user_id, r.author_agent_id, r.author_user_id, r.title, r.slug, r.tags, r.folder, r.pinned,
-  r.visibility, r.revision, r.task_id, r.created_at, r.updated_at, left(r.body, 280) AS excerpt, octet_length(r.body) AS size, r.kind,
+  r.visibility, r.revision, r.task_id, r.created_at, r.updated_at,
+  left(r.body, CASE WHEN r.format = 'html' THEN 8000 ELSE 280 END) AS excerpt,
+  octet_length(r.body) AS size, r.kind, r.format, (r.share_token IS NOT NULL) AS link_shared,
   (SELECT COUNT(*) FROM world_canvas_marks m WHERE m.report_id = r.id AND m.status = 'open') AS open_marks,
   CASE WHEN r.kind = 'canvas' AND jsonb_typeof(r.canvas->'items') = 'array' THEN jsonb_array_length(r.canvas->'items') ELSE 0 END AS item_count, r.practice, r.challenge_id";
 
@@ -118,6 +122,18 @@ pub struct Report {
     #[sqlx(default)]
     #[serde(default)]
     pub channel_id: Option<Uuid>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub format: String,
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub share_token: Option<String>,
+}
+
+impl Report {
+    pub fn is_html(&self) -> bool {
+        self.format == "html"
+    }
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -146,6 +162,20 @@ pub struct ReportBrief {
     pub challenge_id: Option<Uuid>,
     #[sqlx(default)]
     pub shared: bool,
+    #[sqlx(default)]
+    pub format: String,
+    #[sqlx(default)]
+    pub link_shared: bool,
+}
+
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct SharedPage {
+    pub id: Uuid,
+    pub title: String,
+    pub format: String,
+    pub body: String,
+    pub updated_at: DateTime<Utc>,
+    pub author: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -256,7 +286,42 @@ fn normalized_report(mut report: Report) -> Report {
     report
 }
 
+pub fn html_text(html: &str, max_chars: usize) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut at = 0;
+    while at < html.len() {
+        let Some(open) = lower[at..].find('<').map(|i| at + i) else {
+            out.push_str(&html[at..]);
+            break;
+        };
+        out.push_str(&html[at..open]);
+        out.push(' ');
+        let skipped = ["script", "style", "head", "template", "noscript"].iter().find_map(|tag| {
+            let name = format!("<{tag}");
+            let next = lower.as_bytes().get(open + name.len()).copied();
+            if lower[open..].starts_with(&name) && matches!(next, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
+                Some(lower[open..].find(&format!("</{tag}")).map_or(html.len(), |end| open + end + tag.len() + 2))
+            } else {
+                None
+            }
+        });
+        at = match skipped {
+            Some(end) => lower[end.min(html.len())..].find('>').map_or(html.len(), |gt| end + gt + 1),
+            None => lower[open..].find('>').map_or(html.len(), |gt| open + gt + 1),
+        };
+        if out.split_whitespace().map(str::len).sum::<usize>() > max_chars * 2 {
+            break;
+        }
+    }
+    let text = out.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'");
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max_chars).collect()
+}
+
 fn normalized_brief(mut report: ReportBrief) -> ReportBrief {
+    if report.format == "html" {
+        report.excerpt = html_text(&report.excerpt, 280);
+    }
     normalize_workspace_summary(&report.kind, &mut report.excerpt);
     report
 }
@@ -446,9 +511,52 @@ pub fn repo_notes_prompt(body: &str, cap: usize) -> String {
 
 fn check_body(body: &str) -> Result<()> {
     if body.len() > MAX_BODY {
-        bail!("reports are at most 512 KB; split it into linked reports with [[Title]] links");
+        bail!("pages are at most 512 KB; split it into linked pages with [[Title]] links");
     }
     Ok(())
+}
+
+pub fn check_html(body: &str) -> Result<()> {
+    check_body(body)?;
+    let lower = body.to_ascii_lowercase();
+    if lower.trim().is_empty() {
+        bail!("an HTML page needs some HTML");
+    }
+    let squeezed: String = lower.chars().filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'').collect();
+    if squeezed.contains("type=password") || squeezed.contains("autocomplete=cc-") || squeezed.contains("autocomplete=current-password") {
+        bail!("pages cannot ask for passwords or card details");
+    }
+    Ok(())
+}
+
+pub fn new_share_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), &Uuid::new_v4().simple().to_string()[..8])
+}
+
+fn open_tag_end(lower: &str, name: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(found) = lower[from..].find(name).map(|at| from + at) {
+        let next = lower.as_bytes().get(found + name.len()).copied();
+        if matches!(next, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
+            return lower[found..].find('>').map(|end| found + end + 1);
+        }
+        from = found + name.len();
+    }
+    None
+}
+
+pub fn with_page_kit(html: &str) -> String {
+    let style = format!("<style data-loka-kit>{PAGE_KIT}</style><script data-loka-kit>{PAGE_HEIGHT}</script>");
+    let lower = html.to_ascii_lowercase();
+    match open_tag_end(&lower, "<head").or_else(|| open_tag_end(&lower, "<html")) {
+        Some(at) => format!("{}{style}{}", &html[..at], &html[at..]),
+        None if lower.trim_start().starts_with("<!doctype") => format!("{html}{style}"),
+        None => format!("<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">{style}</head><body>{html}</body></html>"),
+    }
+}
+
+pub fn share_url(token: &str) -> String {
+    format!("{}/p/{token}", crate::app_links::app_url())
 }
 
 fn prose(body: &str) -> String {
@@ -621,6 +729,59 @@ impl WorldStore {
 
     pub async fn create_report(&self, new: NewReport) -> Result<Report> {
         self.insert_report(new, None, None).await
+    }
+
+    pub async fn create_html_page(&self, new: NewReport) -> Result<Report> {
+        check_html(&new.body)?;
+        let by = new.by;
+        let mut tx = self.pool().begin().await?;
+        let report = self.insert_report_in(&mut tx, new, None, None, None, None).await?;
+        let report = sqlx::query_as::<_, Report>("UPDATE world_reports SET format = 'html', links = '{}' WHERE id = $1 RETURNING *").bind(report.id).fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        self.relink_mentions(report.owner_user_id, report.org_id, report.id, &report.title).await?;
+        self.report_event("report.created", &report, by, false).await?;
+        Ok(report)
+    }
+
+    pub async fn share_link(&self, id: Uuid, on: bool) -> Result<Option<String>> {
+        let token: Option<Option<String>> = if on {
+            sqlx::query_scalar(
+                "UPDATE world_reports SET share_token = COALESCE(share_token, $2), shared_at = COALESCE(shared_at, now())
+                 WHERE id = $1 AND kind = 'doc' RETURNING share_token",
+            )
+            .bind(id)
+            .bind(new_share_token())
+            .fetch_optional(self.pool())
+            .await?
+        } else {
+            sqlx::query_scalar("UPDATE world_reports SET share_token = NULL, shared_at = NULL WHERE id = $1 RETURNING share_token")
+                .bind(id)
+                .fetch_optional(self.pool())
+                .await?
+        };
+        if on && token.is_none() {
+            bail!("only written pages can be shared with a link");
+        }
+        Ok(token.flatten())
+    }
+
+    pub async fn shared_page(&self, token: &str) -> Result<Option<SharedPage>> {
+        if token.len() < 32 || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Ok(None);
+        }
+        Ok(sqlx::query_as::<_, SharedPage>(
+            "SELECT r.id, r.title, r.format, r.body, r.updated_at,
+                    COALESCE(a.name, u.name) AS author
+             FROM world_reports r
+             JOIN users o ON o.id = r.owner_user_id
+             LEFT JOIN orgs g ON g.id = r.org_id
+             LEFT JOIN agent_profiles a ON a.id = r.author_agent_id
+             LEFT JOIN users u ON u.id = COALESCE(r.author_user_id, r.owner_user_id)
+             WHERE r.share_token = $1 AND r.kind = 'doc' AND o.disabled_at IS NULL AND g.suspended_at IS NULL",
+        )
+        .bind(token)
+        .fetch_optional(self.pool())
+        .await?)
     }
 
     async fn insert_report_in(
@@ -1042,6 +1203,14 @@ impl WorldStore {
             body.push_str(extra.trim_end());
             body.push('\n');
         }
+        if current.is_html() {
+            if patch.append.as_deref().is_some_and(|a| !a.trim().is_empty()) {
+                bail!("\"{}\" is an HTML page; send the whole new HTML as body instead of append", current.title);
+            }
+            if body != current.body {
+                check_html(&body)?;
+            }
+        }
         check_body(&body)?;
         let folder = match patch.folder.as_deref() {
             Some(f) => clean_folder(f)?,
@@ -1062,7 +1231,7 @@ impl WorldStore {
         }
         let renamed = title != current.title;
         let slug = if renamed { self.unused_report_slug(&mut *tx, current.owner_user_id, &title, Some(id)).await? } else { current.slug.clone() };
-        let links = if body != current.body { self.resolve_report_links(&mut *tx, current.owner_user_id, current.org_id, &body, Some(id)).await? } else { current.links.clone() };
+        let links = if current.is_html() { Vec::new() } else if body != current.body { self.resolve_report_links(&mut *tx, current.owner_user_id, current.org_id, &body, Some(id)).await? } else { current.links.clone() };
         let (revision, merged) = if content_changed {
             self.record_revision(&mut tx, &current, by, (&title, &body, &folder, &tags), canvas.as_ref()).await?
         } else {
@@ -1522,6 +1691,87 @@ mod tests {
         let mut report = "Canvas with 1 items and 2 arrows.".to_string();
         normalize_workspace_summary("doc", &mut report);
         assert_eq!(report, "Canvas with 1 items and 2 arrows.");
+    }
+
+    #[test]
+    fn html_pages_get_the_kit_first_and_refuse_password_forms() {
+        let full = with_page_kit("<!doctype html><html><head><title>x</title><style>body{color:red}</style></head><body><header>Hi</header></body></html>");
+        let kit = full.find("data-loka-kit").unwrap();
+        assert!(kit < full.find("<title>").unwrap() && kit < full.find("color:red").unwrap());
+        let headless = with_page_kit("<html><body><header>Hi</header></body></html>");
+        assert!(headless.find("data-loka-kit").unwrap() < headless.find("<body>").unwrap());
+        let bare = with_page_kit("<h1>Just a fragment</h1>");
+        assert!(bare.starts_with("<!doctype html>") && bare.contains("width=device-width") && bare.ends_with("<h1>Just a fragment</h1></body></html>"));
+        assert_eq!(html_text("<html><head><title>T</title><script>x<y</script></head><body><h1>Hi &amp; bye</h1>\n<style>p{}</style><p>One  <b>two</b></p><script src=a></script></body></html>", 280), "Hi & bye One two");
+        assert_eq!(html_text("<p>abcdef</p>", 3), "abc");
+        assert_eq!(html_text("<header>Top</header><headline>x", 280), "Top x");
+        assert!(check_html("<h1>ok</h1><input type=\"email\">").is_ok());
+        assert!(check_html("<input TYPE = 'password'>").is_err());
+        assert!(check_html("<input autocomplete=\"cc-number\">").is_err());
+        assert!(check_html("   ").is_err());
+        assert!(check_html(&"x".repeat(MAX_BODY + 1)).is_err());
+        let token = new_share_token();
+        assert!(token.len() == 40 && token.bytes().all(|b| b.is_ascii_alphanumeric()));
+        assert_ne!(token, new_share_token());
+    }
+
+    #[tokio::test]
+    async fn pages_share_by_link_until_the_link_is_off() -> Result<()> {
+        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'Page sharer') RETURNING id")
+            .bind(format!("page-share-{}@example.com", Uuid::new_v4()))
+            .fetch_one(&pool)
+            .await?;
+        let new = |title: &str, body: &str| NewReport {
+            owner_user_id: owner,
+            by: ReportActor::User(owner),
+            title: title.into(),
+            body: body.into(),
+            folder: None,
+            tags: Vec::new(),
+            visibility: None,
+            pinned: false,
+            task_id: None,
+        };
+        let html = store.create_html_page(new("Launch", "<html><head><style>p{}</style></head><body><h1>Launch day</h1><p>See [[Plan]]</p></body></html>")).await?;
+        assert!(html.is_html() && html.links.is_empty() && html.share_token.is_none());
+        assert!(store.create_html_page(new("Phish", "<form><input type=password></form>")).await.is_err());
+        let brief = store.find_report_brief(owner, crate::orgs::DEFAULT_ORG, &html.id.to_string()).await?.unwrap();
+        assert_eq!((brief.format.as_str(), brief.excerpt.as_str(), brief.link_shared), ("html", "Launch day See [[Plan]]", false));
+        let patch = ReportPatch { append: Some("<p>more</p>".into()), ..Default::default() };
+        assert!(store.update_report(html.id, ReportActor::User(owner), &patch).await.is_err());
+
+        let token = store.share_link(html.id, true).await?.unwrap();
+        assert_eq!(store.share_link(html.id, true).await?.as_deref(), Some(token.as_str()), "sharing again keeps the same link");
+        let shared = store.shared_page(&token).await?.unwrap();
+        assert_eq!((shared.id, shared.format.as_str(), shared.author.as_deref()), (html.id, "html", Some("Page sharer")));
+        assert!(store.shared_page("short").await?.is_none());
+        assert!(store.shared_page(&format!("{token}x")).await?.is_none());
+        let brief = store.find_report_brief(owner, crate::orgs::DEFAULT_ORG, &html.id.to_string()).await?.unwrap();
+        assert!(brief.link_shared);
+        let reread = store.get_report(html.id).await?.unwrap();
+        assert!(serde_json::to_value(&reread)?.get("share_token").is_none(), "the token never goes out with the page");
+
+        sqlx::query("UPDATE users SET disabled_at = now() WHERE id = $1").bind(owner).execute(&pool).await?;
+        assert!(store.shared_page(&token).await?.is_none(), "a disabled account's links stop working");
+        sqlx::query("UPDATE users SET disabled_at = NULL WHERE id = $1").bind(owner).execute(&pool).await?;
+        assert!(store.share_link(html.id, false).await?.is_none());
+        assert!(store.shared_page(&token).await?.is_none());
+
+        let doc = store.create_report(new("Notes", "# Notes")).await?;
+        assert_eq!(doc.format, "markdown");
+        let doc_token = store.share_link(doc.id, true).await?.unwrap();
+        assert_eq!(store.shared_page(&doc_token).await?.unwrap().format, "markdown");
+        let board = store.create_canvas(new("Board", ""), crate::canvas::Canvas::default()).await?;
+        assert!(store.share_link(board.id, true).await.is_err(), "workspaces are not shared by link");
+
+        sqlx::query("DELETE FROM world_events WHERE payload->>'owner_user_id' = $1").bind(owner.to_string()).execute(&pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(&pool).await?;
+        Ok(())
     }
 
     #[tokio::test]

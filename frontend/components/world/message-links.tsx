@@ -8,6 +8,7 @@ import type { RoomMessageKind } from "@/lib/quest-board";
 import { scrollWithin } from "@/lib/scroll";
 import { ATTEMPT_ID } from "@/lib/practice";
 import { validFeatureItem } from "@/lib/feature-links";
+import { companionSourceProps } from "./companion-source";
 
 export type LinkedMessage = {
   ref: string;
@@ -123,11 +124,11 @@ export function openMessage(link: LinkedMessage) {
   window.dispatchEvent(new CustomEvent<LinkedMessage>("world:open-message", { detail: link }));
 }
 
-type Jump = { id: string; agentId: string | null; channelId: string | null; current: () => boolean };
+type Jump = { id: string; agentId: string | null; channelId: string | null; current: () => boolean; tabKey?: string };
 let pendingJump: Jump | null = null;
 
-export function requestJump(link: LinkedMessage, current: () => boolean = () => true) {
-  pendingJump = { id: link.ref, agentId: link.agent_id, channelId: link.channel_id, current };
+export function requestJump(link: LinkedMessage, current: () => boolean = () => true, tabKey?: string) {
+  pendingJump = { id: link.ref, agentId: link.agent_id, channelId: link.channel_id, current, ...(tabKey ? { tabKey } : {}) };
   window.dispatchEvent(new Event("world:message-jump"));
 }
 
@@ -138,6 +139,7 @@ export function useMessageJump(
   ids: string[],
   loadOlder: () => Promise<boolean>,
   onFound?: (id: string) => void,
+  tabKey?: string,
 ): string | null {
   const [tick, setTick] = useState(0);
   const [highlight, setHighlight] = useState<string | null>(null);
@@ -162,6 +164,7 @@ export function useMessageJump(
       if (pendingJump === target) pendingJump = null;
       return;
     }
+    if (target.tabKey && target.tabKey !== tabKey) return;
     const mine = scope.agentId ? target.agentId === scope.agentId : !!scope.channelId && target.channelId === scope.channelId;
     if (!mine) return;
     if (ids.includes(target.id)) {
@@ -170,7 +173,8 @@ export function useMessageJump(
       foundRef.current?.(target.id);
       window.setTimeout(() => {
         if (!target.current() || pendingJump && pendingJump !== target) return;
-        const el = document.querySelector(`[data-message-id="${CSS.escape(target.id)}"]`);
+        const scope = target.tabKey ? document.querySelector(`[data-message-jump-tab="${CSS.escape(target.tabKey)}"]`) : document;
+        const el = scope?.querySelector(`[data-message-id="${CSS.escape(target.id)}"]`);
         if (!el) return;
         const far = Math.abs(el.getBoundingClientRect().top - window.innerHeight / 2) > window.innerHeight * 1.5;
         scrollWithin(el, { block: "center", smooth: !far });
@@ -200,7 +204,7 @@ export function useMessageJump(
           setTick((t) => t + 1);
         }
       });
-  }, [tick, key, scope.agentId, scope.channelId, loadOlder]);
+  }, [tick, key, scope.agentId, scope.channelId, loadOlder, tabKey]);
   return highlight;
 }
 
@@ -230,6 +234,7 @@ function Byline({ link }: { link: LinkedMessage }) {
 
 export function MessageLink({ reference, label, card = false }: { reference: string; label?: string; card?: boolean }) {
   const link = useLinkedMessage(reference);
+  const sourceProps = link ? companionSourceProps({ kind: "message", link }) : {};
   const open = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (link) openMessage(link);
@@ -245,6 +250,7 @@ export function MessageLink({ reference, label, card = false }: { reference: str
     return (
       <button
         type="button"
+        {...sourceProps}
         onClick={open}
         disabled={!link}
         aria-label={link ? `Open ${link.author}'s message` : "Loading message"}
@@ -266,6 +272,7 @@ export function MessageLink({ reference, label, card = false }: { reference: str
     <span className="group/link relative inline-block max-w-full align-bottom">
       <button
         type="button"
+        {...sourceProps}
         onClick={open}
         disabled={!link}
         className="inline-flex max-w-[min(22rem,80vw)] items-center gap-1 rounded-md border-2 border-w-ink bg-w-sand px-1.5 py-px align-middle text-w-xs font-semibold text-w-warn shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,background-color] duration-100 hover:bg-w-field active:translate-y-px"

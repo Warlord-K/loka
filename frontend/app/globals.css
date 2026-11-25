@@ -5,6 +5,9 @@
 @layer base {
   html { font-size: calc(100% * var(--w-text-scale, 1)); text-wrap: pretty; }
   :where(h1, h2, h3, h4, h5, h6, dt, figcaption, button, summary, legend, .text-center) { text-wrap: balance; }
+  @media (max-width: 767px) {
+    html:not(:has([data-landing])) { font-size: calc(15px * var(--w-text-scale, 1)); }
+  }
   @media (min-width: 1440px) and (min-height: 760px) {
     html { font-size: calc(16.5px * var(--w-text-scale, 1)); }
   }

@@ -422,6 +422,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/reports/{id}/marks/{mark}", patch(routes::reports::change_mark).delete(routes::reports::delete_mark))
         .route("/world/reports/{id}/revisions/{revision}", get(routes::reports::revision))
         .route("/world/reports/{id}/revisions/{revision}/restore", post(routes::reports::restore))
+        .route("/world/reports/{id}/share", put(routes::pages::share))
+        .route("/page-frame/{id}", get(routes::pages::frame))
         .route("/world/practice", get(routes::practice::list).post(routes::practice::create))
         .route("/world/practice/coaches", get(routes::practice::coaches))
         .route("/world/practice/attempts/{id}", get(routes::practice::attempt))
@@ -492,6 +494,9 @@ async fn main() -> anyhow::Result<()> {
             )),
         )
         .merge(mcp_api)
+        .route("/api/pages/{token}", get(routes::pages::link))
+        .route("/api/page-frame/link/{token}", get(routes::pages::link_frame))
+        .route("/api/page-kit.css", get(routes::pages::kit))
         .route("/api/terminal/socket", get(routes::terminal::browser_socket))
         .route("/api/app-session", get(auth::app_session_handoff))
         .nest("/api/runner", runner_api)

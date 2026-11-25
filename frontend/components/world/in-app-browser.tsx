@@ -160,6 +160,7 @@ export function InAppBrowser({
   agents = [],
   onTalk,
   show = null,
+  inTab = false,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -168,6 +169,7 @@ export function InAppBrowser({
   agents?: WorldAgent[];
   onTalk?: Talk;
   show?: BrowserShow | null;
+  inTab?: boolean;
 }) {
   const desktop = isDesktopApp();
   const [profiles, setProfiles] = useState<string[]>(() => (typeof window === "undefined" ? [DEFAULT_PROFILE] : loadProfiles(read(PROFILES_KEY))));
@@ -344,14 +346,14 @@ export function InAppBrowser({
         <UsersThree size={16} weight="bold" />
       </button>
       {sideToggle}
-      <CloseButton onClose={onClose} label="Close the browser" />
+      {!inTab && <CloseButton onClose={onClose} label="Close the browser" />}
     </>
   );
 
   if (!desktop) {
     return (
       <section className="flex h-full min-h-0 w-full flex-col">
-        <WindowHeader title="Browser" onClose={onClose} />
+        <WindowHeader title="Browser" onClose={inTab ? undefined : onClose} />
         <div className="grid flex-1 place-items-center p-6">
           <EmptyState icon={Globe} title="The browser lives in the Loka Mac app" description="Open Loka on your Mac to browse here with your agents and channels beside you." />
         </div>
@@ -566,7 +568,7 @@ function PaneChooser({ pane, profiles, agents, onChange, onNewProfile, onDone, e
   );
 }
 
-function WebPane(props: PaneProps & { profile: string; visible: boolean; startUrl: string | null }) {
+function WebPane(props: PaneProps & { profile: string; visible: boolean; startUrl: string | null; onStartConsumed?: () => void }) {
   const { pane, profile, visible, startUrl } = props;
   const slot = pane.slot;
   const desktop = isDesktopApp();
@@ -590,6 +592,7 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
   const lifecycle = useRef(0);
   const lastPlaced = useRef<string | null>(null);
   const startIntent = useRef({ value: startUrl, consumed: false });
+  const clearedStart = useRef(false);
 
   if (profileRef.current !== profile) {
     profileRef.current = profile;
@@ -600,6 +603,10 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
   }
   visibleRef.current = shown;
   if (startIntent.current.value !== startUrl) startIntent.current = { value: startUrl, consumed: false };
+
+  useEffect(() => {
+    if (startUrl) setBlank(false);
+  }, [startUrl]);
 
   useLayoutEffect(() => {
     const onPage = (e: Event) => {
@@ -631,6 +638,10 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
 
   useLayoutEffect(() => {
     if (!desktop || !shown || blank) return;
+    if (!startUrl && clearedStart.current) {
+      clearedStart.current = false;
+      return;
+    }
     let frame = 0;
     let gone = false;
     setReady(false);
@@ -649,6 +660,10 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
       lastPlaced.current = `${profile}:${at.x}:${at.y}:${at.width}:${at.height}:${at.viewport}`;
       browserApi.open(profile, wanted, at, !explicit, slot).then(
         () => {
+          if (explicit) {
+            clearedStart.current = true;
+            props.onStartConsumed?.();
+          }
           if (request === lifecycle.current && profileRef.current === profile && visibleRef.current) {
             readyProfile.current = profile;
             setReady(true);
@@ -1089,5 +1104,64 @@ function AgentPane(props: PaneProps & { agent: WorldAgent | null; visible: boole
         )}
       </div>
     </>
+  );
+}
+
+export function webTabTitle(url: string): string | null {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, "");
+    return host || null;
+  } catch {
+    return null;
+  }
+}
+
+export function WebTab({ slot, visible, startUrl = null, onStartConsumed, onTitle }: { slot: number; visible: boolean; startUrl?: string | null; onStartConsumed?: () => void; onTitle?: (title: string) => void }) {
+  const [profiles, setProfiles] = useState<string[]>(() => (typeof window === "undefined" ? [DEFAULT_PROFILE] : loadProfiles(read(PROFILES_KEY))));
+  const [profile, setProfile] = useState(() => (typeof window === "undefined" ? DEFAULT_PROFILE : read(PROFILE_KEY) ?? DEFAULT_PROFILE));
+  const titled = useRef(onTitle);
+  titled.current = onTitle;
+  useEffect(() => {
+    const onPage = (e: Event) => {
+      const page = (e as CustomEvent<BrowserPage>).detail;
+      if (!page?.url || (page.pane ?? 0) !== slot || page.loading) return;
+      const title = webTabTitle(page.url);
+      if (title) titled.current?.(title);
+    };
+    window.addEventListener(BROWSER_EVENT, onPage);
+    return () => window.removeEventListener(BROWSER_EVENT, onPage);
+  }, [slot]);
+  const newProfile = (name: string): string | null => {
+    const clean = name.trim();
+    if (!clean || clean.length > 40) return null;
+    const next = profiles.includes(clean) ? profiles : [...profiles, clean];
+    setProfiles(next);
+    write(PROFILES_KEY, saveProfiles(next));
+    return clean;
+  };
+  return (
+    <section aria-label="Browser tab" className="flex min-h-0 min-w-0 flex-1 flex-col bg-w-paper">
+      <WebPane
+        pane={{ slot, kind: "web", profile }}
+        profiles={profiles}
+        agents={[]}
+        grants={{}}
+        onGrant={async () => false}
+        removable={false}
+        active={false}
+        trailing={null}
+        onChange={(next) => {
+          if (next.kind !== "web") return;
+          write(PROFILE_KEY, next.profile);
+          setProfile(next.profile);
+        }}
+        onRemove={() => {}}
+        onNewProfile={newProfile}
+        profile={profile}
+        visible={visible}
+        startUrl={startUrl}
+        onStartConsumed={onStartConsumed}
+      />
+    </section>
   );
 }

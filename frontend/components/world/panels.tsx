@@ -31,7 +31,7 @@ import {
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PIXEL, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD, WINDOW } from "./styles";
 import { AgentFace } from "./channel-ui";
 import { BoardColumn, BoardHint } from "./board-kit";
-import { Keycap } from "./keycap";
+import { KeyHints } from "./keycap";
 import { requestSetup } from "./setup-hint";
 import { milestoneProgress } from "./milestones-ui";
 import { isDesktopApp } from "@/lib/desktop";
@@ -1384,11 +1384,16 @@ export function QuestBoard({
         ))}
       </div>
       <BoardHint>
-        <span className="flex items-center gap-1.5">Hover a quest, then</span>
-        <span className="flex items-center gap-1.5"><Keycap size="sm">S</Keycap> status</span>
-        <span className="flex items-center gap-1.5"><Keycap size="sm">A</Keycap> assignee</span>
-        <span className="flex items-center gap-1.5"><Keycap size="sm">X</Keycap> select</span>
-        <span className="flex items-center gap-1.5"><Keycap size="sm">Shift</Keycap> click for a range, drag to move</span>
+        <span className="text-w-text2">Hover a quest, then</span>
+        <KeyHints
+          hints={[
+            { keys: ["S"], label: "Status" },
+            { keys: ["A"], label: "Assignee" },
+            { keys: ["X"], label: "Select" },
+            { keys: ["⇧", "Click"], label: "Select a range" },
+            { keys: ["Drag"], label: "Move" },
+          ]}
+        />
       </BoardHint>
       <SelectionBar
         count={q.selected.size}
@@ -1442,9 +1447,9 @@ export function describeNotification(e: WorldEvent, names: Map<string, string>):
     case "timer.done":
       return `Timer done: ${str("label")}`;
     case "report.shared":
-      return `${str("by_name") || "Someone"} shared ${p.report_kind === "doc" ? "a report" : "a workspace"} with you: ${str("title")}`;
+      return `${str("by_name") || "Someone"} shared ${p.report_kind === "doc" ? "a page" : "a workspace"} with you: ${str("title")}`;
     case "report.created":
-      return p.report_kind === "canvas" ? `${who} made a workspace: ${str("title")}` : `${who} wrote a report: ${str("title")}`;
+      return p.report_kind === "canvas" ? `${who} made a workspace: ${str("title")}` : `${who} wrote a page: ${str("title")}`;
     case "todo.nudge":
       if (p.timer) return `Time's up: ${str("text")}`;
       return `${p.overdue ? "Overdue" : "Still open"}: ${str("text")}${str("age") ? ` (${str("age")} old${str("added_by") ? `, from ${str("added_by")}` : ""})` : ""}`;

@@ -237,7 +237,7 @@ const COMMANDS: Command[] = [
   { id: "code", label: "Code", hint: "A block of code", icon: CodeBlock, keys: ["code", "snippet", "pre"], run: (e) => e.chain().focus().toggleCodeBlock().run() },
   { id: "table", label: "Table", hint: "Rows and columns", icon: TableIcon, keys: ["table", "grid"], run: (e) => e.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
   { id: "divider", label: "Divider", hint: "A line between sections", icon: Minus, keys: ["divider", "hr", "line", "rule", "separator"], run: (e) => e.chain().focus().setHorizontalRule().run() },
-  { id: "report", label: "Link to report or workspace", hint: "Type a report or workspace title", icon: FileText, keys: ["link", "report", "workspace", "wiki", "page"], run: (e) => e.chain().focus().insertContent("[[").run() },
+  { id: "report", label: "Link to a page or workspace", hint: "Type a page or workspace title", icon: FileText, keys: ["link", "report", "workspace", "wiki", "page"], run: (e) => e.chain().focus().insertContent("[[").run() },
 ];
 
 type Popup = { kind: "slash" | "wiki"; from: number; query: string; top: number; left: number };
@@ -332,7 +332,7 @@ export const DocEditor = forwardRef<
     content: value,
     autofocus: false,
     editorProps: {
-      attributes: { spellcheck: "true", "aria-label": "Report body", role: "textbox", "aria-multiline": "true" },
+      attributes: { spellcheck: "true", "aria-label": "Page body", role: "textbox", "aria-multiline": "true" },
       handleKeyDown: (view, event) => {
         const mod = event.metaKey || event.ctrlKey;
         if (mod && event.key.toLowerCase() === "s") {
@@ -428,7 +428,7 @@ export const DocEditor = forwardRef<
         .slice(0, 8);
       const exact = titles.some((t) => t.toLowerCase() === q);
       const list = found.map<Item>((t) => ({ key: `r:${t}`, label: t, icon: FileText, apply: (e, p) => insertWiki(e, p, t) }));
-      if (q && !exact) list.push({ key: "new", label: popup.query.trim(), hint: "New report link", icon: FileText, apply: (e, p) => insertWiki(e, p, popup.query.trim()) });
+      if (q && !exact) list.push({ key: "new", label: popup.query.trim(), hint: "New page link", icon: FileText, apply: (e, p) => insertWiki(e, p, popup.query.trim()) });
       return list;
     }
     return COMMANDS.map((c) => ({ c, score: rank(c.label, c.keys, popup.query) }))
@@ -586,7 +586,7 @@ function PopupMenu({ popup, items, index, onHover, onPick }: { popup: Popup; ite
     <div
       ref={listRef}
       role="listbox"
-      aria-label={popup.kind === "wiki" ? "Reports and workspaces" : "Blocks"}
+      aria-label={popup.kind === "wiki" ? "Pages and workspaces" : "Blocks"}
       style={style}
       className={cn(MENU, "fixed z-[80] max-h-80 w-72 overflow-y-auto")}
       onMouseDown={(e) => e.preventDefault()}

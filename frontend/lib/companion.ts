@@ -1,4 +1,4 @@
-export const COMPANION_KINDS = ["report", "quest", "browser", "terminal", "patch"] as const;
+export const COMPANION_KINDS = ["main", "report", "quest", "browser", "terminal", "patch", "agent", "channel", "shell", "agentbrowser", "web"] as const;
 
 export type CompanionKind = (typeof COMPANION_KINDS)[number];
 
@@ -7,11 +7,22 @@ export interface CompanionTab {
   kind: CompanionKind;
   id: string | null;
   title: string | null;
+  target?: string | null;
 }
+
+export const DOCK_REGIONS = ["center", "right", "left", "bottom"] as const;
+
+export type DockRegion = (typeof DOCK_REGIONS)[number];
+
+export type SplitDir = "right" | "down";
 
 export interface CompanionPane {
   tabs: CompanionTab[];
   active: string;
+  region: DockRegion;
+  column: number;
+  w: number;
+  h: number;
 }
 
 export interface Companion {
@@ -22,15 +33,27 @@ export interface Companion {
 
 export const CHAT_TAB = "chat";
 
-export const MAX_TABS = 8;
+export const MAIN_TAB = "main";
 
-export const MAX_PANES = 3;
+export const MAX_TABS = 24;
 
-export const EMPTY_COMPANION: Companion = { panes: [{ tabs: [], active: CHAT_TAB }], focus: 0, open: false };
+export const MAX_PANES = 8;
+
+export const WEB_SLOTS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
 
 const ID = /^[A-Za-z0-9-]{6,64}$/;
 
-const SINGLE: readonly CompanionKind[] = ["browser", "terminal"];
+const DEVICE = /^[0-9a-f-]{32,36}$/i;
+
+const SINGLE: readonly CompanionKind[] = ["main", "browser", "terminal"];
+
+const MAIN: CompanionTab = { key: MAIN_TAB, kind: "main", id: null, title: null };
+
+function pane(region: DockRegion, tabs: CompanionTab[] = [], active: string = CHAT_TAB, column = 0): CompanionPane {
+  return { tabs, active, region, column, w: 1, h: 1 };
+}
+
+export const EMPTY_COMPANION: Companion = { panes: [pane("right"), pane("center", [MAIN], MAIN_TAB)], focus: 1, open: false };
 
 export function companionKey(userId: string | null): string {
   return `world.companion.${userId ?? "anon"}`;
@@ -45,10 +68,42 @@ function cleanTitle(title: unknown): string | null {
   return clean || null;
 }
 
-export function makeTab(kind: CompanionKind, id: string | null, title?: string | null): CompanionTab | null {
+function validTarget(kind: CompanionKind, target: string | null | undefined): boolean {
+  if (kind === "shell") return !!target && DEVICE.test(target);
+  if (kind === "web") return !!target && (WEB_SLOTS as readonly number[]).includes(Number(target)) && String(Number(target)) === target;
+  return true;
+}
+
+export function makeTab(kind: CompanionKind, id: string | null, title?: string | null, target?: string | null): CompanionTab | null {
   const single = SINGLE.includes(kind);
   if (!single && !(id && ID.test(id))) return null;
-  return { key: tabKey(kind, single ? null : id), kind, id: single ? null : id, title: cleanTitle(title) };
+  if (!validTarget(kind, target)) return null;
+  const tab: CompanionTab = { key: tabKey(kind, single ? null : id), kind, id: single ? null : id, title: cleanTitle(title) };
+  return kind === "shell" || kind === "web" ? { ...tab, target } : tab;
+}
+
+function randomId(): string {
+  const bytes = new Uint8Array(9);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function newShellTab(device: string, title?: string | null): CompanionTab | null {
+  return makeTab("shell", randomId(), title ?? "Terminal", device);
+}
+
+export function webSlot(tab: CompanionTab): number | null {
+  return tab.kind === "web" && tab.target ? Number(tab.target) : null;
+}
+
+export function newWebTab(state: Companion, title?: string | null): CompanionTab | null {
+  const used = new Set(allTabs(state).flatMap((tab) => (tab.kind === "web" && tab.target ? [Number(tab.target)] : [])));
+  const slot = WEB_SLOTS.find((n) => !used.has(n));
+  return slot === undefined ? null : makeTab("web", randomId(), title ?? "New tab", String(slot));
+}
+
+export function shellIds(state: Companion): string[] {
+  return allTabs(state).flatMap((tab) => (tab.kind === "shell" && tab.id ? [tab.id] : []));
 }
 
 export function allTabs(state: Companion): CompanionTab[] {
@@ -59,15 +114,49 @@ export function paneOf(state: Companion, key: string): number {
   return state.panes.findIndex((p) => p.tabs.some((t) => t.key === key));
 }
 
+export function stageCompanionTab(state: Companion, tab: CompanionTab): Companion | null {
+  if (tab.kind === "main") return null;
+  if (paneOf(state, tab.key) >= 0) return state;
+  if (allTabs(state).length >= MAX_TABS) return null;
+  const right = state.panes[0];
+  if (!right) return null;
+  return { ...state, panes: [{ ...right, tabs: [...right.tabs, tab] }, ...state.panes.slice(1)] };
+}
+
+export function stageChatTab(state: Companion, tab: CompanionTab): Companion | null {
+  return tab.kind === "agent" || tab.kind === "channel" ? stageCompanionTab(state, tab) : null;
+}
+
+function weight(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(Math.max(value, 0.15), 8) : 1;
+}
+
 function tidy(panes: CompanionPane[], focus: number, open: boolean): Companion {
-  const kept = panes.filter((p, i) => i === 0 || p.tabs.length > 0);
-  const first = kept[0] ?? { tabs: [], active: CHAT_TAB };
-  const fixed = [first, ...kept.slice(1)].map((p, i) => ({
+  const focused = panes[focus];
+  let kept = panes.filter((p, i) => i === 0 || p.tabs.length > 0);
+  const right = kept[0] ?? pane("right");
+  kept = [{ ...right, region: "right" as const }, ...kept.slice(1)];
+  if (!kept.some((p) => p.tabs.some((t) => t.key === MAIN_TAB))) {
+    const center = kept.findIndex((p, i) => i > 0 && p.region === "center");
+    if (center > 0) kept = kept.map((p, i) => (i === center ? { ...p, tabs: [MAIN, ...p.tabs] } : p));
+    else kept = [...kept, pane("center", [MAIN], MAIN_TAB)];
+  }
+  const columns = [...new Set(kept.filter((p) => p.region === "center").map((p) => p.column))].sort((a, b) => a - b);
+  const fixed = kept.map((p, i) => ({
     tabs: p.tabs,
     active: p.tabs.some((t) => t.key === p.active) || (i === 0 && p.active === CHAT_TAB) ? p.active : (p.tabs[0]?.key ?? CHAT_TAB),
+    region: p.region,
+    column: p.region === "center" ? columns.indexOf(p.column) : 0,
+    w: weight(p.w),
+    h: weight(p.h),
   }));
-  const any = fixed.some((p) => p.tabs.length > 0);
-  return { panes: fixed, focus: Math.min(Math.max(focus, 0), fixed.length - 1), open: open && any };
+  const at = focused ? fixed.findIndex((p) => p.tabs.length > 0 && focused.tabs.length > 0 && p.tabs[0].key === focused.tabs[0].key) : -1;
+  const sideTabs = fixed.some((p) => p.region !== "center" && p.tabs.length > 0);
+  return { panes: fixed, focus: at >= 0 ? at : Math.min(Math.max(focus, 0), fixed.length - 1), open: open && sideTabs };
+}
+
+export function normalize(state: Companion): Companion {
+  return tidy(state.panes, state.focus, state.open);
 }
 
 function dropTab(panes: CompanionPane[], key: string): CompanionPane[] {
@@ -76,64 +165,137 @@ function dropTab(panes: CompanionPane[], key: string): CompanionPane[] {
     if (index < 0) return p;
     const tabs = p.tabs.filter((t) => t.key !== key);
     const active = p.active === key ? (tabs[index] ?? tabs[index - 1])?.key ?? CHAT_TAB : p.active;
-    return { tabs, active };
+    return { ...p, tabs, active };
   });
 }
 
 export function openTab(state: Companion, tab: CompanionTab, target?: number): Companion {
   const at = paneOf(state, tab.key);
   if (at >= 0) {
-    const panes = state.panes.map((p, i) =>
-      i === at ? { tabs: p.tabs.map((t) => (t.key === tab.key ? { ...t, title: tab.title ?? t.title } : t)), active: tab.key } : p,
-    );
-    return tidy(panes, at, true);
+    const panes = state.panes.map((p, i) => (i === at ? { ...p, tabs: p.tabs.map((t) => (t.key === tab.key ? { ...t, title: tab.title ?? t.title } : t)), active: tab.key } : p));
+    return tidy(panes, at, state.open || state.panes[at].region !== "center");
   }
   const into = Math.min(Math.max(target ?? state.focus, 0), state.panes.length - 1);
-  let panes = state.panes.map((p, i) => (i === into ? { tabs: [...p.tabs, tab], active: tab.key } : p));
+  let panes = state.panes.map((p, i) => (i === into ? { ...p, tabs: [...p.tabs, tab], active: tab.key } : p));
   while (allTabs({ ...state, panes }).length > MAX_TABS) {
-    const oldest = allTabs({ ...state, panes }).find((t) => t.key !== tab.key);
+    const oldest = allTabs({ ...state, panes }).find((t) => t.key !== tab.key && t.key !== MAIN_TAB);
     if (!oldest) break;
     panes = dropTab(panes, oldest.key);
   }
-  return tidy(panes, into, true);
+  const intoRegion = state.panes[into]?.region;
+  return tidy(panes, into, state.open || intoRegion !== "center");
 }
 
 export function closeTab(state: Companion, key: string): Companion {
+  if (key === MAIN_TAB) return state;
   const at = paneOf(state, key);
   if (at < 0) return state;
   return tidy(dropTab(state.panes, key), state.focus, state.open);
 }
 
-export function showTab(state: Companion, pane: number, key: string): Companion {
-  const target = state.panes[pane];
-  if (!target || !(target.tabs.some((t) => t.key === key) || (pane === 0 && key === CHAT_TAB))) return state;
-  if (target.active === key && state.focus === pane) return state;
-  return { ...state, panes: state.panes.map((p, i) => (i === pane ? { ...p, active: key } : p)), focus: pane };
+export function showTab(state: Companion, index: number, key: string): Companion {
+  const target = state.panes[index];
+  if (!target || !(target.tabs.some((t) => t.key === key) || (index === 0 && key === CHAT_TAB))) return state;
+  if (target.active === key && state.focus === index) return state;
+  return { ...state, panes: state.panes.map((p, i) => (i === index ? { ...p, active: key } : p)), focus: index };
 }
 
-export function moveTab(state: Companion, key: string, pane: number, index?: number): Companion {
+export function showMain(state: Companion): Companion {
+  const at = paneOf(state, MAIN_TAB);
+  return at < 0 ? state : showTab(state, at, MAIN_TAB);
+}
+
+export function moveTab(state: Companion, key: string, index: number, position?: number, region?: DockRegion, column?: number): Companion {
   const from = paneOf(state, key);
   if (from < 0) return state;
-  const tab = state.panes[from].tabs.find((t) => t.key === key)!;
-  const opening = pane >= state.panes.length;
-  if (opening && state.panes.length >= MAX_PANES) return state;
-  if (opening && from > 0 && state.panes[from].tabs.length === 1) return state;
+  const source = state.panes[from];
+  const tab = source.tabs.find((t) => t.key === key)!;
+  const opening = index >= state.panes.length;
+  const intoRegion = opening ? (region ?? source.region) : state.panes[index].region;
+  if (key === MAIN_TAB && intoRegion !== "center") return state;
+  const emptiesSource = from > 0 && source.tabs.length === 1;
+  const sameSpot = intoRegion === source.region && (intoRegion !== "center" || (column ?? source.column) === source.column);
+  if (opening && emptiesSource && sameSpot && intoRegion !== "center") return state;
+  if (opening && state.panes.length >= MAX_PANES && !emptiesSource) return state;
   let panes = dropTab(state.panes, key);
-  if (opening) panes = [...panes, { tabs: [], active: CHAT_TAB }];
-  const into = opening ? panes.length - 1 : pane;
+  let into = index;
+  if (opening) {
+    const fresh = pane(intoRegion, [], CHAT_TAB, intoRegion === "center" ? (column ?? source.column + 0.5) : 0);
+    if (intoRegion === "center" && column === undefined) {
+      panes = [...panes.slice(0, from + 1), fresh, ...panes.slice(from + 1)];
+      into = from + 1;
+    } else {
+      panes = [...panes, fresh];
+      into = panes.length - 1;
+    }
+  }
   panes = panes.map((p, i) => {
     if (i !== into) return p;
     const tabs = [...p.tabs];
-    tabs.splice(Math.min(Math.max(index ?? tabs.length, 0), tabs.length), 0, tab);
-    return { tabs, active: key };
+    tabs.splice(Math.min(Math.max(position ?? tabs.length, 0), tabs.length), 0, tab);
+    return { ...p, tabs, active: key };
   });
-  const result = tidy(panes, into, true);
+  const landedRegion = panes[into].region;
+  const result = tidy(panes, into, state.open || landedRegion !== "center");
   const landed = paneOf(result, key);
   return { ...result, focus: landed < 0 ? result.focus : landed };
 }
 
-export function splitTab(state: Companion, key: string): Companion {
-  return moveTab(state, key, state.panes.length);
+export function splitTab(state: Companion, key: string, dir: SplitDir = "right"): Companion {
+  const from = paneOf(state, key);
+  if (from < 0) return state;
+  const source = state.panes[from];
+  if (source.region !== "center") return moveTab(state, key, state.panes.length);
+  if (source.tabs.length === 1) return state;
+  return moveTab(state, key, state.panes.length, undefined, "center", dir === "right" ? source.column + 0.5 : source.column);
+}
+
+export function regionPanes(state: Companion, region: DockRegion): number[] {
+  return state.panes.flatMap((p, i) => (p.region === region ? [i] : []));
+}
+
+export function centerColumns(state: Companion): number[][] {
+  const columns: number[][] = [];
+  state.panes.forEach((p, i) => {
+    if (p.region !== "center") return;
+    (columns[p.column] ??= []).push(i);
+  });
+  return columns.filter(Boolean);
+}
+
+export function dockTab(state: Companion, key: string, region: DockRegion): Companion {
+  const from = paneOf(state, key);
+  if (from < 0 || state.panes[from].region === region) return state;
+  if (key === MAIN_TAB && region !== "center") return state;
+  const there = regionPanes(state, region);
+  const focused = state.panes[state.focus]?.region === region ? state.focus : -1;
+  const target = focused >= 0 ? focused : there.length > 0 ? there[there.length - 1] : state.panes.length;
+  return moveTab(state, key, target, undefined, region);
+}
+
+export function resizePanes(state: Companion, sizes: { index: number; w?: number; h?: number }[]): Companion {
+  const byIndex = new Map(sizes.map((s) => [s.index, s]));
+  return { ...state, panes: state.panes.map((p, i) => { const s = byIndex.get(i); return s ? { ...p, w: s.w === undefined ? p.w : weight(s.w), h: s.h === undefined ? p.h : weight(s.h) } : p; }) };
+}
+
+export function activeKey(state: Companion): string | null {
+  const focused = state.panes[state.focus];
+  return focused && focused.active !== CHAT_TAB && focused.tabs.some((t) => t.key === focused.active) ? focused.active : null;
+}
+
+export function cycleTab(state: Companion, delta: number): Companion {
+  const focused = state.panes[state.focus];
+  if (!focused) return state;
+  const keys = [...(state.focus === 0 ? [CHAT_TAB] : []), ...focused.tabs.map((t) => t.key)];
+  if (keys.length < 2) return state;
+  const at = Math.max(keys.indexOf(focused.active), 0);
+  const next = keys[(at + delta + keys.length) % keys.length];
+  return { ...state, open: state.open || focused.region !== "center", panes: state.panes.map((p, i) => (i === state.focus ? { ...p, active: next } : p)) };
+}
+
+export function focusPane(state: Companion, index: number): Companion {
+  if (index < 0 || index >= state.panes.length || index === state.focus) return state;
+  return { ...state, focus: index };
 }
 
 export function titleTab(state: Companion, key: string, title: string | null | undefined): Companion {
@@ -150,36 +312,48 @@ export function hasTab(state: Companion, key: string): boolean {
 }
 
 export function tabShown(state: Companion, key: string): boolean {
-  return state.open && state.panes.some((p) => p.active === key);
+  const at = paneOf(state, key);
+  if (at < 0) return false;
+  const holder = state.panes[at];
+  return holder.active === key && (holder.region === "center" || state.open);
 }
 
 export function tabLabel(tab: CompanionTab): string {
   if (tab.title) return tab.title;
-  return tab.kind === "report" ? "Report" : tab.kind === "quest" ? "Quest" : tab.kind === "browser" ? "Browser" : tab.kind === "patch" ? "Patch" : "Terminal";
+  const labels: Record<CompanionKind, string> = { main: "Main", report: "Page", quest: "Quest", browser: "Browser", terminal: "Terminal", patch: "Patch", agent: "Agent", channel: "Channel", shell: "Terminal", agentbrowser: "Agent browser", web: "New tab" };
+  return labels[tab.kind];
 }
 
 function readTabs(raw: unknown, seen: Set<string>): CompanionTab[] {
   const tabs: CompanionTab[] = [];
+  const slots = new Set<string>();
   for (const item of Array.isArray(raw) ? raw : []) {
     if (!item || typeof item !== "object") continue;
-    const { kind, id, title } = item as { kind?: unknown; id?: unknown; title?: unknown };
+    const { kind, id, title, target } = item as { kind?: unknown; id?: unknown; title?: unknown; target?: unknown };
     if (typeof kind !== "string" || !(COMPANION_KINDS as readonly string[]).includes(kind)) continue;
     if (kind === "patch") continue;
-    const tab = makeTab(kind as CompanionKind, typeof id === "string" ? id : null, typeof title === "string" ? title : null);
-    if (tab && !seen.has(tab.key) && seen.size < MAX_TABS) {
-      seen.add(tab.key);
-      tabs.push(tab);
+    const tab = makeTab(kind as CompanionKind, typeof id === "string" ? id : null, typeof title === "string" ? title : null, typeof target === "string" ? target : null);
+    if (!tab || seen.has(tab.key) || seen.size >= MAX_TABS) continue;
+    if (tab.kind === "web" && tab.target) {
+      if (slots.has(tab.target)) continue;
+      slots.add(tab.target);
     }
+    seen.add(tab.key);
+    tabs.push(tab.kind === "main" ? MAIN : tab);
   }
   return tabs;
 }
 
 export function companionForStorage(state: Companion): Companion {
-  const panes = state.panes.map((pane) => {
-    const tabs = pane.tabs.filter((tab) => tab.kind !== "patch");
-    return { tabs, active: tabs.some((tab) => tab.key === pane.active) ? pane.active : CHAT_TAB };
+  const panes = state.panes.map((p) => {
+    const tabs = p.tabs.filter((tab) => tab.kind !== "patch");
+    return { ...p, tabs, active: tabs.some((tab) => tab.key === p.active) ? p.active : CHAT_TAB };
   });
   return tidy(panes, state.focus, state.open);
+}
+
+function isRegion(value: unknown): value is DockRegion {
+  return typeof value === "string" && (DOCK_REGIONS as readonly string[]).includes(value);
 }
 
 export function readCompanion(raw: string | null): Companion {
@@ -195,8 +369,27 @@ export function readCompanion(raw: string | null): Companion {
   const seen = new Set<string>();
   const rawPanes = Array.isArray(fields.panes) ? fields.panes.slice(0, MAX_PANES) : [{ tabs: fields.tabs, active: fields.active }];
   const panes = rawPanes.map((p) => {
-    const pane = p && typeof p === "object" ? (p as { tabs?: unknown; active?: unknown }) : {};
-    return { tabs: readTabs(pane.tabs, seen), active: typeof pane.active === "string" ? pane.active : CHAT_TAB };
+    const item = p && typeof p === "object" ? (p as { tabs?: unknown; active?: unknown; region?: unknown; column?: unknown; w?: unknown; h?: unknown }) : {};
+    const region = isRegion(item.region) ? item.region : ("right" as const);
+    const tabs = readTabs(item.tabs, seen).filter((tab) => tab.kind !== "main" || region === "center");
+    return {
+      tabs,
+      active: typeof item.active === "string" ? item.active : CHAT_TAB,
+      region,
+      column: typeof item.column === "number" && Number.isFinite(item.column) ? item.column : 0,
+      w: weight(item.w),
+      h: weight(item.h),
+    };
   });
   return tidy(panes, typeof fields.focus === "number" ? fields.focus : 0, fields.open === true);
+}
+
+export function sideIndex(state: Companion): number {
+  const focused = state.panes[state.focus];
+  return focused && focused.region !== "center" ? state.focus : 0;
+}
+
+export function centerIndex(state: Companion): number {
+  const focused = state.panes[state.focus];
+  return focused && focused.region === "center" ? state.focus : Math.max(paneOf(state, MAIN_TAB), 0);
 }

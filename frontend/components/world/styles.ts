@@ -1,6 +1,9 @@
 export const FOCUS =
   "outline-none focus-visible:ring-2 focus-visible:ring-w-teal focus-visible:ring-offset-2 focus-visible:ring-offset-w-paper";
 export const EASE = "duration-150 ease-w-press";
+export const MENU =
+  "z-[60] overflow-hidden rounded-xl border-2 border-w-ink bg-w-paper p-1.5 text-w-text shadow-[0_4px_0_rgb(var(--w-ink)),0_16px_36px_-14px_rgb(0_0_0/0.45)] [transform-origin:var(--radix-select-content-transform-origin,var(--radix-popover-content-transform-origin,top))] data-[state=open]:animate-w-menu-in data-[state=closed]:animate-w-menu-out motion-reduce:!animate-none";
+export const PANE_TAB_STRIP = "flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b-2 border-dashed border-w-line2 bg-w-sand px-2";
 
 export const PANEL =
   "rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_5px_0_rgb(var(--w-ink))] ring-2 ring-inset ring-w-line";
@@ -70,6 +73,9 @@ export const NAV_OFF = "nav-off font-medium text-w-text2 hover:bg-w-paper/60 hov
 export const NAV_GLIDE = "relative [&_.nav-off:hover]:bg-transparent";
 export const NAV_PILL = "rounded-lg bg-w-paper/70";
 
-export const SCRIM = "fixed inset-0 grid place-items-center bg-w-scrim/55 p-3 backdrop-blur-[2px]";
+export const SCRIM = "fixed inset-0 grid place-items-center bg-w-scrim/55 p-3 backdrop-blur-[2px] max-md:place-items-end max-md:p-0 max-md:pt-10";
+export const SCRIM_PHONE = "max-md:items-end max-md:p-0 max-md:pt-10";
+export const SHEET_PHONE =
+  "w-sheet max-md:max-h-[calc(100svh-2.5rem)] max-md:max-w-none max-md:rounded-b-none max-md:rounded-t-[1.25rem] max-md:border-x-2 max-md:border-b-0 max-md:border-t-2 max-md:pb-[max(1rem,env(safe-area-inset-bottom))] max-md:shadow-[0_-12px_40px_-12px_rgb(0_0_0/0.45)] max-md:before:mx-auto max-md:before:mt-2 max-md:before:mb-1 max-md:before:block max-md:before:h-1.5 max-md:before:w-10 max-md:before:shrink-0 max-md:before:rounded-full max-md:before:bg-w-line2 max-md:before:content-['']";
 export const MODAL =
-  "w-full origin-center overflow-y-auto rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))]";
+  `w-full origin-center overflow-y-auto rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] ${SHEET_PHONE}`;

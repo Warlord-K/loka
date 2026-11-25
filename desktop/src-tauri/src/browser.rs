@@ -13,7 +13,7 @@ pub const EVENT: &str = "loka:browser";
 const HIDDEN_AT: f64 = -20_000.0;
 const PROFILE_MAX: usize = 40;
 const WARM_PROFILES: usize = 2;
-pub const PANES: u8 = 4;
+pub const PANES: u8 = 16;
 const COMMAND_SCHEME: &str = "loka-command";
 const KEYS_SCRIPT: &str = "document.addEventListener('keydown', function (event) { if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && String(event.key).toLowerCase() === 'k') { event.preventDefault(); event.stopPropagation(); window.location.href = 'loka-command://palette'; } }, true);";
 
@@ -275,7 +275,7 @@ static BROWSERS: OnceLock<std::sync::Mutex<Panes>> = OnceLock::new();
 
 pub fn pane_of(pane: Option<u8>) -> Result<u8, String> {
     let pane = pane.unwrap_or(0);
-    if pane < PANES { Ok(pane) } else { Err("The browser shows at most four pages side by side.".into()) }
+    if pane < PANES { Ok(pane) } else { Err("Loka keeps at most sixteen browser pages open. Close one to open another.".into()) }
 }
 
 fn with_pane<T>(pane: u8, f: impl FnOnce(&mut BrowserState) -> T) -> Option<T> {

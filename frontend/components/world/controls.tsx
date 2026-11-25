@@ -2,18 +2,17 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import * as SelectPrimitive from "@radix-ui/react-select";
-import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { Command } from "cmdk";
 import { CaretDown, CaretUpDown, Check, Trash } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { CHUNKY } from "./styles";
+import { CHUNKY, MENU } from "./styles";
 import Glide from "./glide";
+import { SearchPicker, type SearchPickerGroup } from "./search-picker";
+
+export { MENU } from "./styles";
 
 const TRIGGER =
   "group inline-flex h-10 min-w-0 items-center justify-between gap-2 rounded-lg border-2 border-w-ink bg-w-field px-3 text-left text-w-sm text-w-text outline-none transition-[background-color,box-shadow] duration-150 hover:bg-w-paper focus-visible:ring-2 focus-visible:ring-w-teal data-[state=open]:bg-w-paper data-[state=open]:ring-2 data-[state=open]:ring-w-teal/60 data-[placeholder]:text-w-faint disabled:pointer-events-none disabled:opacity-50";
 const CARET = "shrink-0 text-w-muted transition-transform duration-200 ease-w-out group-data-[state=open]:rotate-180 motion-reduce:transition-none";
-export const MENU =
-  "z-[60] overflow-hidden rounded-xl border-2 border-w-ink bg-w-paper p-1.5 text-w-text shadow-[0_4px_0_rgb(var(--w-ink)),0_16px_36px_-14px_rgb(0_0_0/0.45)] [transform-origin:var(--radix-select-content-transform-origin,var(--radix-popover-content-transform-origin,top))] data-[state=open]:animate-w-menu-in data-[state=closed]:animate-w-menu-out motion-reduce:!animate-none";
 const CONTENT = `${MENU} max-h-[min(22rem,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] origin-[var(--radix-select-content-transform-origin)]`;
 export const MENU_ITEM =
   "relative flex cursor-pointer select-none items-center gap-2.5 rounded-lg py-2 pl-8 pr-3 text-w-sm font-medium text-w-text2 outline-none transition-colors duration-100 data-[disabled]:pointer-events-none data-[highlighted]:bg-w-sand data-[selected=true]:bg-w-sand data-[highlighted]:text-w-strong data-[selected=true]:text-w-strong data-[state=checked]:font-semibold data-[state=checked]:text-w-strong data-[disabled]:opacity-40";
@@ -110,66 +109,37 @@ export function WCombobox({
   ariaLabel?: string;
   placeholderIsValue?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const typed = query.trim();
-  const exact = options.some((o) => o.value === typed);
-  const pick = (v: string) => {
-    onChange(v);
-    setOpen(false);
-    setQuery("");
-  };
   const current = options.find((o) => o.value === value);
+  const groups: SearchPickerGroup[] = [{
+    value: "options",
+    items: options.map((option) => ({
+      value: option.value,
+      title: option.label,
+      hint: option.hint,
+      search: option.value,
+      icon: option.icon ? <span aria-hidden className="grid shrink-0 place-items-center">{option.icon}</span> : undefined,
+    })),
+  }];
   return (
-    <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
-      <PopoverPrimitive.Trigger asChild>
+    <SearchPicker
+      trigger={(
         <button type="button" aria-label={ariaLabel} className={cn(TRIGGER, "w-full", className)}>
           <span className={cn("truncate", !value && !placeholderIsValue && "text-w-faint")}>{current?.label ?? (value || placeholder)}</span>
           <CaretUpDown size={14} weight="bold" className="shrink-0 text-w-muted" />
         </button>
-      </PopoverPrimitive.Trigger>
-      <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
-          sideOffset={6}
-          align="start"
-          className={cn(MENU, "w-[var(--radix-popover-trigger-width)] min-w-[14rem] origin-[var(--radix-popover-content-transform-origin)] p-0")}
-        >
-          <Command loop>
-            <Command.Input
-              value={query}
-              onValueChange={setQuery}
-              placeholder={allowCustom ? "Search or type any name" : "Search"}
-              className="w-full border-b-2 border-dashed border-w-line2 bg-transparent px-3.5 py-2.5 text-w-sm outline-none placeholder:text-w-faint"
-            />
-            <Command.List className="max-h-64 overflow-y-auto p-1.5 [&_[cmdk-list-sizer]]:relative">
-              <Glide target={"[cmdk-item][data-selected=\"true\"]"} className={PILL} />
-              <Command.Empty className="px-3 py-2 text-w-sm text-w-muted">{allowCustom ? "Press enter to use what you typed." : "Nothing matches."}</Command.Empty>
-              {options.map((o) => (
-                <Command.Item
-                  key={o.value}
-                  value={`${o.value} ${o.label}`}
-                  onSelect={() => pick(o.value)}
-                  className={cn(ITEM, o.value === value && "font-semibold text-w-strong")}
-                >
-                  {o.value === value && <Check size={14} weight="bold" className="absolute left-2.5 text-w-link" />}
-                  {o.label}
-                  {o.hint && <span className="ml-auto pl-3 text-w-xs text-w-muted">{o.hint}</span>}
-                </Command.Item>
-              ))}
-              {allowCustom && typed && !exact && (
-                <Command.Item
-                  value={`__custom__ ${typed}`}
-                  onSelect={() => pick(typed)}
-                  className={cn(ITEM, "pl-3")}
-                >
-                  Use <span className="font-mono">{typed}</span>
-                </Command.Item>
-              )}
-            </Command.List>
-          </Command>
-        </PopoverPrimitive.Content>
-      </PopoverPrimitive.Portal>
-    </PopoverPrimitive.Root>
+      )}
+      groups={groups}
+      currentValue={value}
+      onSelect={onChange}
+      ariaLabel={ariaLabel ?? "Choose an option"}
+      searchLabel={allowCustom ? "Search or type any name" : "Search"}
+      emptyMessage={allowCustom ? "Type a name to use it." : "Nothing is available."}
+      noMatchesMessage={allowCustom ? "Type a name to use it." : "Nothing matches."}
+      align="start"
+      width="trigger"
+      filterMode="fuzzy"
+      allowCustom={allowCustom}
+    />
   );
 }
 

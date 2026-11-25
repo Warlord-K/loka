@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Glide from "./glide";
 import { AnimatePresence, motion } from "framer-motion";
-import { CaretRight, Info, MagnifyingGlass, Tray, X, type Icon } from "@phosphor-icons/react";
+import { CaretLeft, CaretRight, Info, MagnifyingGlass, Tray, X, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { APP_HIDE, EASE, FOCUS, PIXEL, WINDOW } from "./styles";
 import { EASE_SMOOTH } from "./motion";
@@ -89,10 +89,14 @@ export function SettingsShell({
   onSelect,
   onClose,
   footer,
+  wide = false,
+  startOnPage = false,
   children,
 }: {
   title: string;
   footer?: React.ReactNode;
+  wide?: boolean;
+  startOnPage?: boolean;
   items: SettingsNavItem[];
   active: string;
   onSelect: (id: string) => void;
@@ -100,6 +104,20 @@ export function SettingsShell({
   children: React.ReactNode;
 }) {
   const current = items.find((i) => i.id === active) ?? items[0];
+  const [level, setLevel] = useState<"menu" | "page">(startOnPage ? "page" : "menu");
+  const [moved, setMoved] = useState(false);
+  useEffect(() => {
+    if (startOnPage) setLevel("page");
+  }, [startOnPage]);
+  const openPage = (id: string) => {
+    setMoved(true);
+    setLevel("page");
+    onSelect(id);
+  };
+  const backToMenu = () => {
+    setMoved(true);
+    setLevel("menu");
+  };
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const shown = useMemo(() => {
@@ -205,17 +223,22 @@ export function SettingsShell({
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-[3.75rem] shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2 pl-4 pr-3 @2xl:pl-8">
+          {level === "page" && (
+            <button type="button" onClick={backToMenu} aria-label={`Back to ${title}`} className={cn("-ml-2 grid h-10 w-10 shrink-0 place-items-center rounded-lg text-w-text transition-colors hover:bg-w-sand active:bg-w-sand @2xl:hidden", FOCUS, "focus-visible:ring-offset-0")}>
+              <CaretLeft size={18} weight="bold" />
+            </button>
+          )}
           <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
             <ol className="flex min-w-0 items-center gap-2 text-w-base">
-              <li className="shrink-0">
-                <button type="button" onClick={() => onSelect(items[0].id)} className={cn("rounded text-w-muted transition-colors hover:text-w-text", FOCUS, "focus-visible:ring-offset-0")}>
+              <li className={cn("shrink-0", level === "page" && "hidden @2xl:block")}>
+                <button type="button" onClick={() => onSelect(items[0].id)} className={cn("rounded transition-colors hover:text-w-text", level === "menu" ? "font-semibold text-w-strong @2xl:font-normal @2xl:text-w-muted" : "text-w-muted", FOCUS, "focus-visible:ring-offset-0")}>
                   {title}
                 </button>
               </li>
-              <li aria-hidden className="shrink-0 text-w-faint">
+              <li aria-hidden className={cn("shrink-0 text-w-faint", level === "page" ? "hidden @2xl:block" : "hidden @2xl:block")}>
                 <CaretRight size={12} weight="bold" />
               </li>
-              <li aria-current="page" className="truncate font-semibold text-w-strong">
+              <li aria-current="page" className={cn("truncate font-semibold text-w-strong", level === "menu" && "hidden @2xl:block")}>
                 {current.label}
               </li>
             </ol>
@@ -223,39 +246,60 @@ export function SettingsShell({
           <CloseButton onClose={onClose} className="group-data-[app-rail]/app:hidden" />
         </header>
 
-        <div ref={strip} className="flex shrink-0 gap-1 overflow-x-auto border-b-2 border-dashed border-w-line2 bg-w-sand/50 px-3 py-2 [scrollbar-width:none] @2xl:hidden" aria-label={`${title} sections`}>
-          {items.map((item) => {
-            const on = item.id === current.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-nav={item.id}
-                aria-current={on ? "page" : undefined}
-                onClick={() => onSelect(item.id)}
-                className={cn(
-                  "flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-w-xs font-semibold transition-colors",
-                  EASE,
-                  FOCUS,
-                  "focus-visible:ring-offset-0",
-                  on ? "bg-w-paper text-w-strong ring-2 ring-inset ring-w-line2" : "font-medium text-w-text2 hover:bg-w-paper/60",
-                )}
-              >
-                <item.icon size={14} weight={on ? "duotone" : "bold"} />
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
+        {level === "menu" && (
+          <div key="menu" className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto @2xl:hidden", moved && "motion-safe:animate-w-pop-in")} aria-label={`${title} sections`}>
+            <div className="px-4 pb-2 pt-4">
+              <label className="flex h-11 items-center gap-2 rounded-xl border-2 border-w-line2 bg-w-field px-3 focus-within:border-w-ink">
+                <MagnifyingGlass size={16} weight="bold" className="shrink-0 text-w-muted" />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search"
+                  aria-label={`Search ${title.toLowerCase()} sections`}
+                  className="h-full min-w-0 flex-1 bg-transparent text-w-base text-w-text outline-none placeholder:text-w-muted"
+                />
+              </label>
+            </div>
+            <div className="space-y-5 px-4 pb-8 pt-4">
+              {groups.length === 0 && <ListEmpty search>Nothing matches.</ListEmpty>}
+              {groups.map((group) => (
+                <section key={group.name}>
+                  <p className="mb-1.5 px-3 text-w-xs font-semibold text-w-muted">{group.name}</p>
+                  <ul className="divide-y-2 divide-w-line overflow-hidden rounded-xl border-2 border-w-line bg-w-card/70">
+                    {group.items.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            openPage(item.id);
+                            setQuery("");
+                          }}
+                          className={cn("flex min-h-[3.25rem] w-full items-center gap-3 px-3 py-2 text-left transition-colors duration-100 active:bg-w-sand", FOCUS, "focus-visible:ring-inset focus-visible:ring-offset-0")}
+                        >
+                          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-w-sand text-w-link">
+                            <item.icon size={17} weight="duotone" />
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-w-base font-medium text-w-text">{item.label}</span>
+                          {item.badge}
+                          <CaretRight size={14} weight="bold" className="shrink-0 text-w-faint" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
+            </div>
+          </div>
+        )}
 
-        <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
+        <div ref={scroller} className={cn("min-h-0 flex-1 overflow-y-auto", level === "menu" ? "hidden @2xl:block" : moved && "motion-safe:animate-w-push-in @2xl:animate-none")}>
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={current.id}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1, transition: { duration: 0.18, ease: EASE_SMOOTH } }}
               exit={{ opacity: 0, transition: { duration: 0.1, ease: EASE_SMOOTH } }}
-              className="mx-auto w-full max-w-3xl space-y-8 px-4 pb-10 pt-6 @2xl:px-8 @2xl:pt-8 @7xl:max-w-5xl"
+              className={cn("mx-auto w-full space-y-8 px-4 pb-10 pt-6 @2xl:px-8 @2xl:pt-8", wide ? "max-w-6xl @7xl:max-w-7xl" : "max-w-3xl @7xl:max-w-5xl")}
             >
               {children}
             </motion.div>
@@ -400,7 +444,7 @@ function LargeEmptyState({ icon: StateIcon, title, description, action, classNam
   }, [title]);
   const play = (animation: string) => (enter ? animation : "");
   return (
-    <div className={cn("flex flex-col items-center px-6 py-14 text-center", className)}>
+    <div className={cn("flex flex-col items-center px-4 py-10 text-center sm:px-6 sm:py-14", className)}>
       <span aria-hidden className="relative h-[5.25rem] w-[7.5rem]">
         <span className={cn("absolute bottom-1 left-2 h-14 w-16 rounded-xl border-2 border-w-line2 bg-w-sand/70 [rotate:-9deg]", play("motion-safe:animate-[w-rise_420ms_cubic-bezier(0.2,0.8,0.2,1)_both]"))} />
         <span className={cn("absolute bottom-1 right-2 h-14 w-16 rounded-xl border-2 border-dashed border-w-line2 bg-w-paper [rotate:8deg]", play("motion-safe:animate-[w-rise_420ms_cubic-bezier(0.2,0.8,0.2,1)_70ms_both]"))} />
@@ -408,7 +452,7 @@ function LargeEmptyState({ icon: StateIcon, title, description, action, classNam
           <StateIcon size={28} weight="duotone" />
         </span>
       </span>
-      <p className={cn("mt-5 text-w-base font-semibold text-w-strong", play("motion-safe:animate-[w-rise_360ms_cubic-bezier(0.2,0.8,0.2,1)_170ms_both]"))}>{title}</p>
+      <p className={cn("mt-5 text-balance text-w-base font-semibold text-w-strong", play("motion-safe:animate-[w-rise_360ms_cubic-bezier(0.2,0.8,0.2,1)_170ms_both]"))}>{title}</p>
       {description && <p className={cn("mt-1.5 max-w-sm text-pretty text-w-sm leading-relaxed text-w-muted", play("motion-safe:animate-[w-rise_360ms_cubic-bezier(0.2,0.8,0.2,1)_220ms_both]"))}>{description}</p>}
       {action && <div className={cn("mt-5", play("motion-safe:animate-[w-rise_360ms_cubic-bezier(0.2,0.8,0.2,1)_270ms_both]"))}>{action}</div>}
     </div>
@@ -432,15 +476,15 @@ export function EmptyState({
 }) {
   if (size === "lg") return <LargeEmptyState icon={StateIcon} title={title} description={description} action={action} className={className} />;
   return (
-    <div className={cn("flex items-center gap-3 rounded-xl border-2 border-dashed border-w-line2 px-4 py-3.5", className)}>
+    <div className={cn("flex flex-wrap items-center gap-3 rounded-xl border-2 border-dashed border-w-line2 px-4 py-3.5", className)}>
       <span className="grid h-10 w-10 shrink-0 -rotate-3 place-items-center rounded-lg border-2 border-w-ink bg-w-paper text-w-text2 shadow-[0_2px_0_rgb(var(--w-ink))]">
         <StateIcon size={20} weight="duotone" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="text-w-sm font-medium text-w-text">{title}</p>
-        {description && <p className="mt-0.5 text-w-xs leading-relaxed text-w-muted">{description}</p>}
+        <p className="text-pretty text-w-sm font-medium text-w-text">{title}</p>
+        {description && <p className="mt-0.5 text-pretty text-w-xs leading-relaxed text-w-muted">{description}</p>}
       </div>
-      {action && <div className="shrink-0">{action}</div>}
+      {action && <div className="shrink-0 max-sm:basis-full max-sm:pl-[3.25rem]">{action}</div>}
     </div>
   );
 }

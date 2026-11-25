@@ -8,7 +8,7 @@ import { worldApi, type ChannelDetail, type WorldAgent } from "@/lib/world";
 import { REPORTS_STALE, canvasItemKind, canvasItemLabel, reportsApi, type ReportDetail } from "@/lib/reports";
 import { boardConversation, decidedItems, roomAudience, roomReadOnly, type BoardConversation, type ChatPane } from "@/lib/workspace-rail";
 import { QuestRoom } from "./quest-room";
-import { WSelect } from "./controls";
+import { ConversationPicker } from "./conversation-picker";
 import { AgentStatus, Shimmer } from "./work-ui";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { FOCUS } from "./styles";
@@ -192,6 +192,7 @@ export function WorkspaceRail({
   agents,
   talkable,
   mainId,
+  agentUnread = {},
   meId,
   renderChannel,
   renderAgent,
@@ -207,6 +208,7 @@ export function WorkspaceRail({
   agents: WorldAgent[];
   talkable: WorldAgent[];
   mainId: string | null;
+  agentUnread?: Record<string, number>;
   meId: string | null;
   renderChannel: (channelId: string, readOnly: boolean) => React.ReactNode;
   renderAgent: (agent: WorldAgent) => React.ReactNode;
@@ -220,10 +222,6 @@ export function WorkspaceRail({
   const channel = useBoardChannel(conversation.kind === "channel" ? conversation.channelId : null);
   const agent = pane === "chat" ? (talkable.find((a) => a.id === agentId) ?? talkable.find((a) => a.id === mainId) ?? talkable[0] ?? null) : null;
   const active = agent ? agent.id : ROOM;
-  const options = [
-    { value: ROOM, label: conversation.kind === "quest" ? "Quest room" : "Room", hint: "everyone on the board" },
-    ...talkable.map((a) => ({ value: a.id, label: a.name, hint: a.id === mainId ? "main" : undefined })),
-  ];
 
   const roomBody = () => {
     if (!detail) return <p className="p-4 text-w-sm text-w-muted"><Shimmer>Opening the board</Shimmer></p>;
@@ -240,14 +238,18 @@ export function WorkspaceRail({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-14 shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 bg-w-sand px-3">
-        {agent && <AgentFace agent={agent} size={22} />}
-        <WSelect
-          size="sm"
-          ariaLabel="Who to talk to"
+        <ConversationPicker
+          agents={talkable}
+          room={{ value: ROOM, label: conversation.kind === "quest" ? "Quest room" : "Room", detail: "Everyone on the board" }}
           value={active}
-          onChange={(value) => (value === ROOM ? onPane("room") : onPane("chat", value))}
-          className="min-w-0 flex-1 font-semibold"
-          options={options}
+          mainId={mainId}
+          agentUnread={agentUnread}
+          onSelect={(value) => {
+            if (value === active) return;
+            if (value === ROOM) onPane("room");
+            else onPane("chat", value);
+          }}
+          variant="inline"
         />
         <button type="button" onClick={onClose} aria-label="Hide the chat" title="Hide the chat" className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-text2 hover:bg-w-card", FOCUS)}>
           <X size={14} weight="bold" />

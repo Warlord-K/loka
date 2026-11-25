@@ -108,6 +108,18 @@ impl Drop for OpenBrowserRun {
     }
 }
 
+fn github_brokered(job: &RunnerJob, room_answer: bool, own_device: bool, environment: &BTreeMap<String, String>) -> Option<[(String, String); 2]> {
+    let brokered = cfg!(target_os = "macos")
+        && own_device
+        && !room_answer
+        && !job.lean
+        && job.cli == "claude"
+        && crate::claude::sandbox::mode() != crate::claude::sandbox::Mode::Off
+        && !environment.contains_key("GH_TOKEN")
+        && !environment.contains_key("GITHUB_TOKEN");
+    brokered.then(crate::github_gate::environment).flatten()
+}
+
 fn browser_grant(job: &RunnerJob, offered: bool) -> Option<crate::browser::Grant> {
     (offered && crate::browser::wanted(&job.kind)).then(|| crate::browser::Grant::for_run(job.agent_id, job.run_id, &job.kind, job.task_id))
 }
@@ -721,6 +733,11 @@ pub async fn run() -> Result<()> {
     if crate::cmd_hub::enabled() {
         crate::cmd_hub::start(root.join("cmd-hub").join("hub.sock"), root.join("cmd-hub")).await?;
     }
+    if cfg!(target_os = "macos") {
+        if let Err(error) = crate::github_gate::start(&root).await {
+            warn!(error = %format!("{error:#}"), "GitHub for quests on this Mac is off, its gate could not open");
+        }
+    }
 
     info!(runner_id = %runner_id, root = %root.display(), "Local runner starting");
     spawn_busy_file(&root, running.clone());
@@ -923,6 +940,7 @@ async fn runner_loop(
     let mut caches_requested = false;
     let mut beat_at: Option<Instant> = None;
     let mut reported_low = false;
+    let mut reported_shells = None;
     let mut poll_outage = Outage::new("poll");
     loop {
         if let Ok(error) = fatal_rx.try_recv() {
@@ -951,8 +969,9 @@ async fn runner_loop(
             take
         };
         let shell = want(claims.shell && shells.available_permits() > 0);
+        let shells_on = crate::terminal::shells_allowed(&root);
         let room = loka_shared::terminal::TerminalRoom {
-            shells: claims.terminal && terminals.available_permits() > 0,
+            shells: claims.terminal && shells_on && terminals.available_permits() > 0,
             views: claims.terminal && views.available_permits() > 0,
         };
         let terminal_room = want(room.any());
@@ -960,10 +979,10 @@ async fn runner_loop(
         let work_open = work.available_permits() > 0 && !disk_low;
         let chat_open = chat.available_permits() > 0;
         let kinds = if want(chat_open || work_open) { claimable_kinds(chat_open, work_open) } else { Vec::new() };
-        let beat = beat_at.is_none_or(|at| at.elapsed() >= HEARTBEAT_INTERVAL) || disk_low != reported_low;
+        let beat = beat_at.is_none_or(|at| at.elapsed() >= HEARTBEAT_INTERVAL) || disk_low != reported_low || reported_shells != Some(shells_on);
         let poll = RunnerPoll {
             heartbeat: beat.then(|| RunnerHeartbeat {
-                capabilities: capabilities(),
+                capabilities: with_shells(capabilities(), shells_on),
                 leases: held_leases(&running, &outbox),
                 disk_low,
             }),
@@ -1002,6 +1021,7 @@ async fn runner_loop(
                 if beat {
                     beat_at = Some(Instant::now());
                     reported_low = disk_low;
+                    reported_shells = Some(shells_on);
                 }
                 if let Some(on) = polled.github_feed {
                     github_switch.store(if on { github_feed::ON } else { github_feed::OFF }, Ordering::Relaxed);
@@ -1879,6 +1899,15 @@ async fn execute_job_inner(
     }
     add_gate_environment(&mut environment, root, job, browser, screen_launcher, apps_launcher);
     let browser_run = browser.map(|grant| OpenBrowserRun::new(job.lease_id, grant, pids.clone()));
+    let github_run = match github_brokered(job, room_answer, storage.is_none(), &environment) {
+        Some(gate) => {
+            environment.extend(gate);
+            let grant = crate::github_gate::grant_for(&workspace, job.workspace.repo.as_deref(), job.workspace.base_branch.as_deref()).await;
+            Some(crate::github_gate::OpenRun::new(job.lease_id, grant, pids.clone()))
+        }
+        None => None,
+    };
+    let prompt = if github_run.is_some() { format!("{prompt}\n\n{}", crate::github_gate::PROMPT_NOTE) } else { prompt };
     if std::env::var_os("COMPOSE_PROJECT_NAME").is_none() {
         environment
             .entry("COMPOSE_PROJECT_NAME".into())
@@ -2030,6 +2059,7 @@ async fn execute_job_inner(
     drop(cli);
     drop(mcp_lease);
     drop(browser_run);
+    drop(github_run);
     if let Some(watch) = keys_watch {
         watch.abort();
     }
@@ -3348,6 +3378,11 @@ async fn canonical_contained(root: &Path, target: &Path) -> Result<PathBuf> {
         bail!("workspace path escapes runner root");
     }
     Ok(target)
+}
+
+fn with_shells(mut capabilities: Value, shells_on: bool) -> Value {
+    capabilities["terminal"] = json!(shells_on);
+    capabilities
 }
 
 fn capabilities() -> Value {

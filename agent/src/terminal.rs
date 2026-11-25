@@ -18,6 +18,12 @@ const OUT_READ_MAX: usize = 32 * 1024;
 const OUT_QUEUE_CHUNKS: usize = 8;
 const EXIT_DRAIN_IDLE: Duration = Duration::from_millis(100);
 const PING_EVERY: Duration = Duration::from_secs(25);
+pub const SHELLS_OFF_FILE: &str = "terminals.off";
+pub const SHELLS_OFF_TEXT: &str = "Terminals from other devices are off on this Mac. Turn them on in the Loka app on it, under Devices.";
+
+pub fn shells_allowed(root: &Path) -> bool {
+    std::fs::symlink_metadata(root.join(SHELLS_OFF_FILE)).is_err()
+}
 
 fn start_dir(root: &Path) -> PathBuf {
     let workspaces = root.join("workspaces");
@@ -48,6 +54,11 @@ pub async fn run_session(api: &RunnerApi, root: &Path, job: TerminalJob) -> Resu
         return crate::browser_view::run_session(api, root, job).await;
     }
     let (mut ws_write, mut ws_read) = connect_api(api, job.id).await?.split();
+    if !shells_allowed(root) {
+        send_frame(&mut ws_write, &TermFrame::Error { message: SHELLS_OFF_TEXT.into() }).await?;
+        send_frame(&mut ws_write, &TermFrame::Bye { reason: SHELLS_OFF_TEXT.into() }).await?;
+        return Ok(());
+    }
     let cwd = start_dir(root);
     let pair = native_pty_system()
         .openpty(PtySize { rows: (job.rows as u16).max(2), cols: (job.cols as u16).max(10), pixel_width: 0, pixel_height: 0 })

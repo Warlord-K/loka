@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Keycap, shortcutKeys } from "@/components/world/keycap";
 
 type Tip = { text: string; x: number; y: number; side: "top" | "bottom"; open: boolean; glide: boolean };
 
@@ -41,7 +42,13 @@ function adopt(el: HTMLElement): string | null {
     } else el.removeAttribute("data-tip");
   }
   const tip = el.getAttribute("data-tip");
-  return tip && tip.trim() ? tipText(tip) : null;
+  return tip && tip.trim() ? tip.replace(/\s+/g, " ").trim() : null;
+}
+
+export function tipParts(raw: string): { label: string; keys: string[] | null } {
+  const match = raw.match(/^(.*\S)\s*\(([^()]+)\)$/);
+  const keys = match ? shortcutKeys(match[2]) : null;
+  return keys ? { label: tipText(match![1]), keys } : { label: tipText(raw), keys: null };
 }
 
 export function TooltipLayer() {
@@ -103,8 +110,9 @@ export function TooltipLayer() {
       s.leave = window.setTimeout(close, LEAVE_GRACE);
     };
 
+    const touchOnly = window.matchMedia("(hover: none), (pointer: coarse)");
     const onOver = (e: PointerEvent) => {
-      if (e.pointerType === "touch") return;
+      if (e.pointerType !== "mouse" || touchOnly.matches) return;
       const el = holderOf(e.target);
       if (el && el === s.target) {
         window.clearTimeout(s.leave);
@@ -120,6 +128,7 @@ export function TooltipLayer() {
       if (!to) leaveSoon();
     };
     const onFocus = (e: FocusEvent) => {
+      if (touchOnly.matches) return;
       const el = holderOf(e.target);
       if (!el || !(e.target instanceof HTMLElement) || !e.target.matches(":focus-visible")) return;
       show(el);
@@ -165,6 +174,7 @@ export function TooltipLayer() {
 
   if (!mounted) return null;
   const view = tip ?? { text: "", x: 0, y: 0, side: "top" as const, open: false, glide: false };
+  const parts = tipParts(view.text);
   return createPortal(
     <div
       ref={bubble}
@@ -184,8 +194,17 @@ export function TooltipLayer() {
         "motion-reduce:transition-opacity motion-reduce:[scale:1]",
       ].join(" ")}
     >
-      <span key={view.text} className="block truncate animate-tip-text motion-reduce:animate-none">
-        {view.text}
+      <span key={view.text} className="flex items-center gap-2 animate-tip-text motion-reduce:animate-none">
+        <span className="min-w-0 truncate">{parts.label}</span>
+        {parts.keys && (
+          <span className="flex shrink-0 items-center gap-0.5">
+            {parts.keys.map((k, i) => (
+              <Keycap key={`${k}-${i}`} size="sm" tone="invert">
+                {k}
+              </Keycap>
+            ))}
+          </span>
+        )}
       </span>
     </div>,
     document.body,

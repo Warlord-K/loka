@@ -6,11 +6,27 @@ export const EASE_SNAP = [0.23, 1, 0.32, 1] as const;
 const OPEN: Transition = { type: "spring", bounce: 0, visualDuration: 0.26 };
 const CLOSE: Transition = { duration: 0.2, ease: EASE_SMOOTH };
 
-export const MODAL_MOTION = {
+const DIALOG_MOTION = {
   initial: { opacity: 0, transform: "translateY(10px) scale(0.97)" },
   animate: { opacity: 1, transform: "translateY(0px) scale(1)", transition: { ...OPEN, opacity: { duration: 0.14, ease: "linear" } } },
   exit: { opacity: 0, transform: "translateY(6px) scale(0.975)", transition: { ...CLOSE, opacity: { duration: 0.16, ease: EASE_SMOOTH } } },
 };
+const SHEET_EASE = [0.32, 0.72, 0, 1] as const;
+export const SHEET_MOTION = {
+  initial: { opacity: 1, transform: "translateY(100%) scale(1)" },
+  animate: { opacity: 1, transform: "translateY(0%) scale(1)", transition: { duration: 0.36, ease: SHEET_EASE } },
+  exit: { opacity: 1, transform: "translateY(100%) scale(1)", transition: { duration: 0.24, ease: EASE_SMOOTH } },
+};
+
+export function isPhone(): boolean {
+  return typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
+}
+
+export const MODAL_MOTION = Object.defineProperties({} as typeof DIALOG_MOTION, {
+  initial: { enumerable: true, get: () => (isPhone() ? SHEET_MOTION : DIALOG_MOTION).initial },
+  animate: { enumerable: true, get: () => (isPhone() ? SHEET_MOTION : DIALOG_MOTION).animate },
+  exit: { enumerable: true, get: () => (isPhone() ? SHEET_MOTION : DIALOG_MOTION).exit },
+});
 
 export const VIEW_MOTION = {
   initial: { opacity: 0 },
@@ -81,3 +97,9 @@ export const POPOVER_LAYOUT_MOTION = {
 };
 
 export const CARD_LAYOUT: Transition = { layout: { type: "spring", bounce: 0, visualDuration: 0.3 } };
+
+export const SIDE_OVERLAY_MOTION = {
+  initial: { transform: "translateX(100%)" },
+  animate: { transform: "translateX(0%)", transition: { type: "spring", bounce: 0, visualDuration: 0.34 } },
+  exit: { transform: "translateX(100%)", transition: { type: "spring", bounce: 0, visualDuration: 0.26 } },
+} as const;

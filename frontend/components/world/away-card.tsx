@@ -200,7 +200,7 @@ export function AwayCard({ meId, agents, ready }: { meId: string | null; agents:
               )}
 
               {summary && summary.reports.length > 0 && (
-                <Section index={next()} title="New reports">
+                <Section index={next()} title="New pages">
                   {summary.reports.map((r) => {
                     const by = agentOf(r.author_agent_id);
                     return (

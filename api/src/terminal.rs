@@ -50,7 +50,7 @@ pub fn ticket_secret() -> Vec<u8> {
     use sha2::Digest;
     for name in ["WORLD_WORKSHOP_SECRET", "AUTH_SECRET"] {
         if let Ok(value) = std::env::var(name) {
-            if !value.is_empty() {
+            if value.trim().len() >= 16 {
                 return Sha256::digest(format!("terminal:{value}")).to_vec();
             }
         }
@@ -58,7 +58,7 @@ pub fn ticket_secret() -> Vec<u8> {
     static RANDOM: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     RANDOM
         .get_or_init(|| {
-            tracing::warn!("Neither WORLD_WORKSHOP_SECRET nor AUTH_SECRET is set; tickets only work on this API replica");
+            tracing::warn!("Neither WORLD_WORKSHOP_SECRET nor AUTH_SECRET is set to 16 or more characters; tickets only work on this API replica");
             uuid::Uuid::new_v4().as_bytes().iter().chain(uuid::Uuid::new_v4().as_bytes()).copied().collect()
         })
         .clone()

@@ -15,6 +15,7 @@ mod config;
 mod cursor;
 mod db;
 mod git;
+mod github_gate;
 mod grok;
 mod cmd_hub;
 mod key_proxy;
@@ -48,6 +49,9 @@ mod parity_live;
 fn main() -> anyhow::Result<()> {
     if cmd_hub::is_shell_invocation() {
         cmd_hub::run_shell();
+    }
+    if let Some(tool) = github_gate::invoked() {
+        std::process::exit(github_gate::shim(tool));
     }
     loka_shared::limits::hide_process_memory();
     cli::capture_host_secrets();

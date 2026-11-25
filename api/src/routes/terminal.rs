@@ -96,6 +96,9 @@ pub async fn open_session(
     if let Some(refusal) = view.as_ref().and_then(|_| view_refusal(&runner.name, &runner.capabilities)) {
         return Err(problem(StatusCode::CONFLICT, "no_browser_view", refusal));
     }
+    if view.is_none() && !loka_shared::terminal::runner_allows_shells(&runner.capabilities) {
+        return Err(problem(StatusCode::CONFLICT, "terminals_off", loka_shared::terminal::shells_off_text(&runner.name)));
+    }
     let cols = request.cols.unwrap_or(80).clamp(20, 400);
     let rows = request.rows.unwrap_or(24).clamp(5, 120);
     let cap = if view.is_some() { loka_shared::terminal::max_views_per_device() } else { loka_shared::terminal::max_per_device() };

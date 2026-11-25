@@ -76,7 +76,7 @@ export function eventGlyph(type: string, error = false): EventGlyph {
     case "todo.nudge":
       return { icon: PushPinSimple, tone: "info", label: "To do" };
     case "report.created":
-      return { icon: BookOpenText, tone: "info", label: "Report" };
+      return { icon: BookOpenText, tone: "info", label: "Page" };
     case "report.shared":
       return { icon: UsersThree, tone: "info", label: "Shared with you" };
     case "agent.budget":

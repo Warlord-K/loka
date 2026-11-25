@@ -21,17 +21,15 @@ export function WorldLoader() {
     () => true,
     () => false,
   );
-  const eligible = client;
   useEffect(() => {
-    if (!eligible || requestStarted.current) return;
+    if (!client || requestStarted.current) return;
     requestStarted.current = true;
     const request = fetch("/api/world/me", { cache: "no-store" })
       .then((response) => (response.ok ? (response.json() as Promise<Me>) : null))
       .catch(() => null);
     setBootstrap({ me: request, world: request.then(startWorldSnapshot) });
     void loadWorldGame();
-  }, [eligible]);
-  if (!client) return <WorldSplash />;
-  if (!bootstrap) return <WorldSplash />;
+  }, [client]);
+  if (!client || !bootstrap) return <WorldSplash />;
   return <WorldGame initialMe={bootstrap.me} initialWorld={bootstrap.world} />;
 }

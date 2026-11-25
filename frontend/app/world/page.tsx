@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 export default function WorldPage() {
   return (
-    <div data-world className={`${pixel.variable} tabular-nums`}>
+    <div data-world className={`${pixel.variable} tabular-nums [--shell-bottom:calc(3.75rem+env(safe-area-inset-bottom))] [--shell-left:0rem] md:[--shell-bottom:0rem] md:[--shell-left:5rem]`}>
       <style>{`:root{--font-pixel:${pixel.style.fontFamily}}`}</style>
       <WorldLoader />
     </div>

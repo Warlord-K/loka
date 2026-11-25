@@ -24,12 +24,11 @@ export function sideQuoteTarget(value: string | null | undefined, fallbackAgent:
 
 export type SideChannel = { id: string; name: string; kind: "channel" | "dm" | "team" | "room"; member: boolean; peers?: string | null };
 
-export function sideChannelOptions(channels: SideChannel[]): { value: string; label: string; hint?: string }[] {
+export function reachableSideChannels<T extends SideChannel>(channels: T[]): T[] {
   const reachable = channels.filter((c) => c.member || c.kind === "dm");
   const order = { channel: 0, team: 1, room: 2, dm: 3 } as const;
   return [...reachable]
-    .sort((a, b) => order[a.kind] - order[b.kind] || channelLabel(a).localeCompare(channelLabel(b)))
-    .map((c) => ({ value: channelSide(c.id), label: channelLabel(c), hint: c.kind === "dm" ? "direct" : c.kind === "team" ? "team" : c.kind === "room" ? "workspace" : undefined }));
+    .sort((a, b) => order[a.kind] - order[b.kind] || channelLabel(a).localeCompare(channelLabel(b)));
 }
 
 export function channelLabel(c: SideChannel): string {
