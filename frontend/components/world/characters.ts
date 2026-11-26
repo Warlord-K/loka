@@ -451,17 +451,21 @@ function accessorize(g: Grid, look: LokaLook, dir: "down" | "up" | "side"): void
 }
 
 function palette(look: LokaLook): Record<string, string> {
-  const accent = look.accent ?? look.shirt;
+  const skin = typeof look.skin === "string" ? look.skin : "#f1c7a1";
+  const hair = typeof look.hair === "string" ? look.hair : "#2b1d16";
+  const shirt = typeof look.shirt === "string" ? look.shirt : "#e8b64a";
+  const pants = typeof look.pants === "string" ? look.pants : "#35506e";
+  const accent = typeof look.accent === "string" ? look.accent : shirt;
   return {
-    H: look.hair,
-    h: shade(look.hair, -0.25),
-    S: look.skin,
-    s: shade(look.skin, -0.16),
-    r: mix(look.skin, "#ff7a7a", 0.32),
+    H: hair,
+    h: shade(hair, -0.25),
+    S: skin,
+    s: shade(skin, -0.16),
+    r: mix(skin, "#ff7a7a", 0.32),
     E: "#2a1d2e",
-    C: look.shirt,
-    c: shade(look.shirt, -0.22),
-    P: look.pants,
+    C: shirt,
+    c: shade(shirt, -0.22),
+    P: pants,
     B: "#3a2a26",
     A: accent,
     a: shade(accent, -0.25),

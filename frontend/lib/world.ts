@@ -3,6 +3,12 @@ import { gearAccessories, hash, lookFor, pick, text } from "./looks";
 import type { AwaySummary } from "./away";
 import type { Asking, DecisionStatus, DecisionSummary, MixSlot, Party, QuestionMeta, RoomAsking, RoomMember, RoomMessageKind } from "./quest-board";
 import { collectRunEventPages } from "./run-event-pages";
+import { rememberAvatars } from "./avatars";
+
+function withAvatars<T extends { id: string; avatar?: string | null }>(people: T[]): T[] {
+  rememberAvatars(people);
+  return people;
+}
 
 export { lookFor };
 export type { AwaySummary };
@@ -15,7 +21,7 @@ export type ApprovalMode = "auto" | "full" | "read_only";
 
 export const APPROVAL_MODES: { value: ApprovalMode; label: string; hint: string }[] = [
   { value: "auto", label: "Auto approve", hint: "A safety check approves each action" },
-  { value: "full", label: "Full access", hint: "Skips every permission check" },
+  { value: "full", label: "Full access", hint: "No safety check, sandbox still applies" },
   { value: "read_only", label: "Read only", hint: "Can look, cannot change anything" },
 ];
 
@@ -229,6 +235,8 @@ export interface ReplyAuthor {
   user_id: string | null;
   agent_id: string | null;
   name: string | null;
+  look?: LokaLook | null;
+  emoji?: string | null;
 }
 
 export interface Attachment {
@@ -528,6 +536,7 @@ export interface ChannelSummary {
   unread: number;
   last_message_at: string | null;
   peers?: string | null;
+  peer_id?: string | null;
 }
 
 export interface ChannelMember {
@@ -568,6 +577,7 @@ export interface Person {
   id: string;
   name: string | null;
   email: string | null;
+  avatar?: string | null;
 }
 
 export interface Todo {
@@ -1087,12 +1097,20 @@ export type ApiToken = {
 
 export type CreatedApiToken = ApiToken & { secret: string };
 
+export const AUTH_LOST_EVENT = "world:auth-lost";
+
+function noteAuth(res: Response) {
+  if (res.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event(AUTH_LOST_EVENT));
+}
+
 async function json<T>(res: Response): Promise<T> {
+  noteAuth(res);
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return res.json() as Promise<T>;
 }
 
 async function sendJson<T>(res: Response): Promise<T> {
+  noteAuth(res);
   if (!res.ok) {
     const raw = (await res.text().catch(() => "")).trim();
     let reason = "";
@@ -1651,7 +1669,7 @@ export const worldApi = {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ body, attachments, reply_to: replyTo, spoken, quote: quote ?? undefined }),
-    }).then((r) => json<ChannelMessage>(r)),
+    }).then((r) => sendJson<ChannelMessage>(r)),
   channelReplies: (id: string, messageId: number) =>
     fetch(`/api/world/channels/${id}/messages/${messageId}/replies`, { cache: "no-store" }).then((r) => json<ChannelMessage[]>(r)),
   editChannelMessage: (id: string, messageId: number, body: string) =>
@@ -1676,7 +1694,16 @@ export const worldApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ last_id: lastId }),
     }),
-  people: () => fetch("/api/users", { cache: "no-store" }).then((r) => json<Person[]>(r)),
+  people: () => fetch("/api/users", { cache: "no-store" }).then((r) => json<Person[]>(r)).then(withAvatars),
+  setAvatar: (picture: Blob) =>
+    fetch("/api/world/me/avatar", { method: "PUT", headers: { "content-type": picture.type }, body: picture }).then((r) => {
+      if (r.status === 413) throw new Error("That picture is too big. Try a smaller one.");
+      if (r.status === 415) throw new Error("Use a PNG, JPEG, WebP or GIF picture.");
+      return json<{ avatar: string | null }>(r);
+    }),
+  clearAvatar: () => fetch("/api/world/me/avatar", { method: "DELETE" }).then((r) => {
+    if (!r.ok) throw new Error("Could not remove the picture. Try again.");
+  }),
   apiTokens: () => fetch("/api/world/tokens", { cache: "no-store" }).then((r) => json<ApiToken[]>(r)),
   createApiToken: async (name: string, scope: "read" | "write", agentIds: string[] | null, expiresInDays: number) => {
     const res = await fetch("/api/world/tokens", {

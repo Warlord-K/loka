@@ -6,13 +6,15 @@ export const COMPANION_SOURCE_DRAG = "application/x-loka-companion-source";
 
 export type CompanionSource =
   | { kind: "report" | "quest" | "agent" | "channel"; id: string; title?: string }
+  | { kind: "thread"; scope: "channel" | "agent"; scopeId: string; rootId: string; title?: string }
   | { kind: "patch"; id: string; title: string; summary: string }
   | { kind: "web"; url: string; title?: string }
   | { kind: "message"; link: LinkedMessage };
 
 export type CompanionSourceEvent =
-  | { type: "menu"; source: CompanionSource; trigger: HTMLElement; x: number; y: number }
-  | { type: "drag"; source: CompanionSource }
+  | { type: "menu"; source: CompanionSource; trigger: HTMLElement; x: number; y: number; onPlaced?: () => void }
+  | { type: "open"; source: CompanionSource; onPlaced?: () => void }
+  | { type: "drag"; source: CompanionSource; onPlaced?: () => void }
   | { type: "end" };
 
 export function companionWebSource(url: string | undefined, title?: string): Extract<CompanionSource, { kind: "web" }> | null {
@@ -31,7 +33,7 @@ function dispatch(detail: CompanionSourceEvent): boolean {
 
 const acceptedDrags = new WeakSet<EventTarget>();
 
-function openMenu(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>, source: CompanionSource): void {
+function openMenu(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>, source: CompanionSource, onPlaced?: () => void): void {
   const keyboard = "key" in event;
   if (keyboard && event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
   const nested = event.target && "closest" in event.target ? (event.target as Element).closest<HTMLElement>("button,a,[tabindex]") : null;
@@ -39,20 +41,24 @@ function openMenu(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>, s
   const box = trigger.getBoundingClientRect();
   const x = keyboard ? box.left : event.clientX;
   const y = keyboard ? box.bottom : event.clientY;
-  if (!dispatch({ type: "menu", source, trigger, x, y })) return;
+  if (!dispatch({ type: "menu", source, trigger, x, y, ...(onPlaced ? { onPlaced } : {}) })) return;
   event.preventDefault();
   event.stopPropagation();
 }
 
-export function companionSourceProps<T extends HTMLElement>(source: CompanionSource, drag?: (event: DragEvent<T>) => void): HTMLAttributes<T> {
+export function openCompanionSource(source: CompanionSource, onPlaced?: () => void): boolean {
+  return dispatch({ type: "open", source, ...(onPlaced ? { onPlaced } : {}) });
+}
+
+export function companionSourceProps<T extends HTMLElement>(source: CompanionSource, drag?: (event: DragEvent<T>) => void, onPlaced?: () => void): HTMLAttributes<T> {
   return {
     draggable: true,
-    onContextMenu: (event) => openMenu(event, source),
-    onKeyDown: (event) => openMenu(event, source),
+    onContextMenu: (event) => openMenu(event, source, onPlaced),
+    onKeyDown: (event) => openMenu(event, source, onPlaced),
     onDragStart: (event) => {
       acceptedDrags.delete(event.currentTarget);
       drag?.(event);
-      if (!dispatch({ type: "drag", source })) return;
+      if (!dispatch({ type: "drag", source, ...(onPlaced ? { onPlaced } : {}) })) return;
       acceptedDrags.add(event.currentTarget);
       event.stopPropagation();
       event.dataTransfer.effectAllowed = "copy";

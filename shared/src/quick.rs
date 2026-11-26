@@ -13,6 +13,10 @@ pub const MAX_TURNS: u32 = 80;
 pub const KEEP: &str = "Remember";
 pub const SKIP: &str = "Not now";
 pub const MEMORY_LINE_MAX: usize = 300;
+
+pub fn effort_for(backend: &str) -> Option<String> {
+    matches!(backend, "claude" | "codex" | "omp").then(|| "medium".to_string())
+}
 const MEMORY_SECTION: &str = "## Remembered from quick chats";
 const THREAD_CONTEXT: i64 = 16;
 const RUN_COLUMNS: &str = "id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
@@ -159,13 +163,15 @@ impl WorldStore {
         if switches && o.choice.model.is_none() {
             bail!("pick a model for {}", o.choice.cli.as_deref().unwrap_or_default());
         }
+        let fresh = switches
+            || self.inherited_context_tokens(&main).await? >= crate::context::auto_fork_limit(&main.backend, &main.model);
         let (backend, model, baseline) = if switches {
             (o.choice.cli.clone().unwrap_or(cli), o.choice.model.clone().unwrap_or(model), json!({}))
         } else {
-            (main.backend.clone(), o.choice.model.clone().unwrap_or_else(|| main.model.clone()), main.usage_baseline.clone())
+            (main.backend.clone(), o.choice.model.clone().unwrap_or_else(|| main.model.clone()), if fresh { json!({}) } else { main.usage_baseline.clone() })
         };
         let mut asked_by = json!({ "kind": "user", "user_id": o.user_id, "name": o.asker, "quick": true });
-        if switches {
+        if fresh {
             asked_by["switched"] = json!(true);
         }
         if let Some(root) = o.thread_root {

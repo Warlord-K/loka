@@ -85,7 +85,7 @@ pub async fn run(
     let run_total = budget.work_slots;
     let bus = Arc::new(Bus::default());
     let ctx = Arc::new(Ctx {
-        max_review_rounds: env_num("WORLD_MAX_REVIEW_ROUNDS", 2) as i32,
+        max_review_rounds: env_num("WORLD_MAX_REVIEW_ROUNDS", 1) as i32,
         reviews_enabled: std::env::var("WORLD_REVIEWS").map(|v| v != "off").unwrap_or(true),
         owner: std::env::var("WORLD_OWNER_NAME").unwrap_or_else(|_| "the team".to_string()),
         warm: warm::Pool::new(budget.warm_sessions),

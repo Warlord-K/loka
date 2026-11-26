@@ -175,10 +175,10 @@ export function PaneResizer({
       className={cn(
         "group relative z-10 shrink-0 touch-none select-none outline-none",
         edge === "top"
-          ? "h-0 w-full cursor-row-resize before:absolute before:inset-x-0 before:-top-1.5 before:h-3 before:content-[''] after:pointer-events-none after:absolute after:inset-x-0 after:-top-px after:h-0.5 after:rounded-full after:bg-w-teal after:opacity-0 after:transition-opacity after:duration-150 after:content-['']"
-          : "w-0 cursor-col-resize before:absolute before:inset-y-0 before:-left-1.5 before:w-3 before:content-[''] after:pointer-events-none after:absolute after:inset-y-0 after:-left-px after:w-0.5 after:rounded-full after:bg-w-teal after:opacity-0 after:transition-opacity after:duration-150 after:content-['']",
+          ? "h-0 w-full cursor-row-resize before:absolute before:inset-x-0 before:-top-1.5 before:h-3 before:content-[''] after:pointer-events-none after:absolute after:inset-x-0 after:-top-px after:h-0.5 after:rounded-full after:bg-w-teal after:opacity-0 after:scale-x-[0.4] after:transition-[opacity,transform] after:duration-200 after:ease-w-out after:content-[''] hover:after:scale-x-100 focus-visible:after:scale-x-100"
+          : "w-0 cursor-col-resize before:absolute before:inset-y-0 before:-left-1.5 before:w-3 before:content-[''] after:pointer-events-none after:absolute after:inset-y-0 after:-left-px after:w-0.5 after:rounded-full after:bg-w-teal after:opacity-0 after:scale-y-[0.4] after:transition-[opacity,transform] after:duration-200 after:ease-w-out after:content-[''] hover:after:scale-y-100 focus-visible:after:scale-y-100",
         "hover:after:opacity-60 focus-visible:after:opacity-100",
-        dragging && "after:opacity-100",
+        dragging && "after:scale-100 after:opacity-100",
         className,
       )}
     />

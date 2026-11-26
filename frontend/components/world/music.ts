@@ -119,7 +119,7 @@ function loadPrefs(): MusicPrefs {
   try {
     const raw = JSON.parse(window.localStorage.getItem(KEY) ?? "null") as (Partial<MusicPrefs> & { v?: number }) | null;
     prefs = {
-      on: typeof raw?.on === "boolean" ? raw.on : DEFAULTS.on,
+      on: raw?.v === PREFS_VERSION && typeof raw?.on === "boolean" ? raw.on : DEFAULTS.on,
       volume: typeof raw?.volume === "number" && Number.isFinite(raw.volume) ? Math.min(1, Math.max(0, raw.volume)) : DEFAULTS.volume,
       shuffle: raw?.v === PREFS_VERSION && typeof raw.shuffle === "boolean" ? raw.shuffle : DEFAULTS.shuffle,
     };

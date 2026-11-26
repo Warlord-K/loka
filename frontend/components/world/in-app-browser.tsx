@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowClockwise, ArrowLeft, ArrowRight, ArrowSquareOut, CaretDown, ChatsCircle, ClockCounterClockwise, Globe, HandPointing, LockSimple, Plus, Quotes, SquareSplitHorizontal, UsersThree, WarningCircle, X } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowLeft, ArrowRight, ArrowSquareOut, CaretDown, ChatsCircle, ClockCounterClockwise, Globe, HandPointing, LockSimple, MagnifyingGlass, Plus, Quotes, SquareSplitHorizontal, UsersThree, WarningCircle, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
+import { InlineError } from "./error-ui";
+import { SiteIcon } from "./site-icon";
 import { BROWSER_EVENT, browserApi, isDesktopApp, type BrowserBox, type BrowserPage } from "@/lib/desktop";
 import { worldApi, type WorldAgent, type WorldEvent } from "@/lib/world";
 import {
@@ -42,7 +44,8 @@ import { BrowserTile } from "./browser-view";
 import { saveDraft } from "./drafts";
 import { useWorldEvent } from "./loka-client";
 import { MAIN_TARGET, sendQuote } from "./quote";
-import { FOCUS, INPUT } from "./styles";
+import { FOCUS, INPUT, PIXEL } from "./styles";
+import { REVEAL_MOTION } from "./motion";
 import { WSelect } from "./controls";
 import { Keycap } from "./keycap";
 import { Shimmer } from "./shimmer";
@@ -120,15 +123,9 @@ function Reveal({ show, children }: { show: boolean; children: ReactNode }) {
 
 function Notice({ text, onRetry }: { text: string; onRetry?: () => void }) {
   return (
-    <div role="alert" className="mx-3 my-2 flex shrink-0 items-center gap-2.5 rounded-lg border-2 border-w-danger/40 bg-w-rose px-3 py-2 text-w-sm motion-safe:animate-w-rise">
-      <WarningCircle size={16} weight="duotone" className="shrink-0 text-w-danger" />
-      <span className="min-w-0 flex-1 font-medium text-w-danger">{text}</span>
-      {onRetry && (
-        <button type="button" onClick={onRetry} className="shrink-0 rounded-md px-2 py-1 text-w-xs font-semibold text-w-danger underline decoration-w-danger/30 underline-offset-4 transition-[text-decoration-color] hover:decoration-w-danger">
-          Try again
-        </button>
-      )}
-    </div>
+    <InlineError onRetry={onRetry} retryLabel="Try again" className="mx-3 my-2 shrink-0">
+      {text}
+    </InlineError>
   );
 }
 
@@ -474,7 +471,7 @@ function PaneBar({
   children,
 }: PaneProps & { label: string; icon: ReactNode; choosing: boolean; onChoose: () => void; loading?: boolean; children: ReactNode }) {
   return (
-    <div className={cn("relative flex shrink-0 items-center gap-1 border-b-2 border-w-line bg-w-paper px-2.5", trailing ? "h-14" : "h-12")}>
+    <div className={cn("@container/bar relative flex shrink-0 items-center gap-0.5 border-b-2 border-dashed border-w-line2 bg-w-paper px-2", trailing ? "h-[3.75rem]" : "h-12")}>
       <button
         type="button"
         aria-expanded={choosing}
@@ -483,7 +480,7 @@ function PaneBar({
         className={cn("mr-1 flex h-9 max-w-44 shrink-0 items-center gap-1.5 rounded-lg border-2 px-2 text-w-xs font-semibold transition-colors duration-150", choosing ? CHIP_ON : CHIP_OFF, FOCUS)}
       >
         {icon}
-        <span className="truncate">{label}</span>
+        <span className="hidden truncate @[34rem]/bar:inline">{label}</span>
         <CaretDown size={12} weight="bold" className={cn("shrink-0 transition-transform duration-200 ease-w-out", choosing && "rotate-180")} />
       </button>
       {children}
@@ -644,7 +641,7 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
     }
     let frame = 0;
     let gone = false;
-    setReady(false);
+    if (readyProfile.current !== profile) setReady(false);
     const open = () => {
       if (gone) return;
       const at = box();
@@ -692,6 +689,7 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
     if (!shown || blank) {
       lifecycle.current += 1;
       lastPlaced.current = null;
+      readyProfile.current = null;
       void browserApi.hide(slot).catch(() => {});
       return;
     }
@@ -789,7 +787,7 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
         <button type="button" aria-label="Back" title="Back" disabled={blank || !canGoBack(history)} onClick={() => step("back")} className={GHOST_ICON_BTN}>
           <ArrowLeft size={16} weight="bold" />
         </button>
-        <button type="button" aria-label="Forward" title="Forward" disabled={blank || !canGoForward(history)} onClick={() => step("forward")} className={GHOST_ICON_BTN}>
+        <button type="button" aria-label="Forward" title="Forward" disabled={blank || !canGoForward(history)} onClick={() => step("forward")} className={cn(GHOST_ICON_BTN, "hidden @[30rem]/bar:grid")}>
           <ArrowRight size={16} weight="bold" />
         </button>
         <button type="button" aria-label={loading ? "Stop loading" : "Reload"} title={loading ? "Stop loading" : "Reload"} disabled={blank} onClick={() => step(loading ? "stop" : "reload")} className={GHOST_ICON_BTN}>
@@ -810,7 +808,7 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
             field.current?.blur();
           }}
         />
-        <button type="button" aria-label="Ask about this page" title="Ask about this page" disabled={asking || blank} onClick={() => void ask()} className={GHOST_ICON_BTN}>
+        <button type="button" aria-label="Ask about this page" title="Ask about this page" disabled={asking || blank} onClick={() => void ask()} className={cn(GHOST_ICON_BTN, "hidden @[26rem]/bar:grid")}>
           <Quotes size={16} weight="bold" />
         </button>
         <button
@@ -828,7 +826,7 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
           <HandPointing size={16} weight="bold" />
         </button>
         {page?.url && !blank && (
-          <a href={page.url} target="_blank" rel="noopener noreferrer" aria-label="Open in your default browser" title="Open in your default browser" className={GHOST_ICON_BTN}>
+          <a href={page.url} target="_blank" rel="noopener noreferrer" aria-label="Open in your default browser" title="Open in your default browser" className={cn(GHOST_ICON_BTN, "hidden @[38rem]/bar:grid")}>
             <ArrowSquareOut size={16} weight="bold" />
           </a>
         )}
@@ -858,10 +856,12 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
       )}
       <div ref={host} className="relative min-h-0 flex-1 bg-w-card">
         {blank ? (
-          <StartPage recent={recent} onOpen={visit} onSearch={() => field.current?.focus()} />
+          <motion.div key="start" {...REVEAL_MOTION} className="h-full">
+            <StartPage recent={recent} onOpen={visit} onSearch={() => field.current?.focus()} />
+          </motion.div>
         ) : (
           !ready && (
-            <div className="absolute inset-0 flex flex-col gap-3 p-6">
+            <div className="absolute inset-0 flex flex-col gap-3 p-6 motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">
               <p className="text-w-sm font-semibold text-w-text2">
                 <Shimmer>Opening the page</Shimmer>
               </p>
@@ -960,7 +960,8 @@ function AddressField({
   onBlur: () => void;
   onCancel: () => void;
 }) {
-  const parts = editing ? null : addressParts(shown);
+  const display = addressParts(shown);
+  const parts = editing ? null : display;
   return (
     <form onSubmit={onSubmit} className="relative mx-1 min-w-0 flex-1">
       <input
@@ -983,22 +984,22 @@ function AddressField({
         spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"
-        className={cn(INPUT, "h-9 w-full pl-8 font-medium", parts && "text-transparent caret-transparent selection:bg-transparent")}
+        className={cn(INPUT, "h-9 w-full pl-8 font-medium transition-[color,box-shadow,background-color] duration-150", parts && "text-transparent caret-transparent selection:bg-transparent")}
       />
       <span aria-hidden className="pointer-events-none absolute inset-y-0 left-2.5 grid place-items-center text-w-muted">
-        {parts?.secure === false ? (
+        {display?.secure === false ? (
           <WarningCircle size={14} weight="bold" className="text-w-warn" />
-        ) : parts ? (
-          <LockSimple size={14} weight="bold" />
+        ) : display ? (
+          <SiteIcon host={display.host} size={14} fallback={<LockSimple size={14} weight="bold" />} />
         ) : (
           <Globe size={14} weight="bold" />
         )}
       </span>
-      {parts && (
-        <span aria-hidden className="pointer-events-none absolute inset-y-0 left-8 right-3 flex items-center truncate text-w-sm">
-          {!parts.secure && <span className="mr-1.5 font-semibold text-w-warn">Not secure</span>}
-          <span className="font-semibold text-w-strong">{parts.host}</span>
-          <span className="truncate text-w-muted">{parts.rest}</span>
+      {display && (
+        <span aria-hidden className={cn("pointer-events-none absolute inset-y-0 left-8 right-3 flex items-center truncate text-w-sm transition-opacity duration-150 ease-w-out", parts ? "opacity-100" : "opacity-0")}>
+          {!display.secure && <span className="mr-1.5 font-semibold text-w-warn">Not secure</span>}
+          <span className="font-semibold text-w-strong">{display.host}</span>
+          <span className="truncate text-w-muted">{display.rest}</span>
         </span>
       )}
     </form>
@@ -1006,50 +1007,55 @@ function AddressField({
 }
 
 function StartPage({ recent, onOpen, onSearch }: { recent: string[]; onOpen: (url: string) => void; onSearch: () => void }) {
+  const sites = recent.map((url) => ({ url, parts: addressParts(url) })).filter((site) => site.parts);
   return (
-    <div className="grid h-full place-items-center overflow-y-auto p-6">
-      <div className="w-full max-w-lg motion-safe:animate-w-rise">
+    <div className="relative flex h-full flex-col overflow-y-auto">
+      <div className="relative z-[1] mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-6 pb-40 pt-10 motion-safe:animate-w-rise">
+        <h2 className={cn(PIXEL, "text-center text-w-xl leading-tight text-w-strong")}>Where to next?</h2>
+        <p className="mt-1.5 text-center text-w-sm text-w-text2">Browse beside your agents. Quote any page into a chat, or hand it to an agent to work on.</p>
         <button
           type="button"
           onClick={onSearch}
-          className={cn("flex h-12 w-full items-center gap-3 rounded-xl border-2 border-w-ink bg-w-paper px-4 text-left text-w-base text-w-faint shadow-[0_3px_0_rgb(var(--w-ink))] transition-transform duration-150 ease-w-out hover:-translate-y-px", FOCUS)}
+          className={cn("mt-6 flex h-12 w-full items-center gap-3 rounded-xl border-2 border-w-ink bg-w-field px-4 text-left text-w-base text-w-faint shadow-[0_3px_0_rgb(var(--w-ink))] transition-[transform,box-shadow] duration-150 ease-w-out hover:-translate-y-px hover:shadow-[0_4px_0_rgb(var(--w-ink))] active:translate-y-[2px] active:shadow-[0_1px_0_rgb(var(--w-ink))]", FOCUS)}
         >
-          <Globe size={18} weight="duotone" className="text-w-text2" />
+          <MagnifyingGlass size={18} weight="bold" className="text-w-text2" />
           <span className="flex-1">Search or type a web address</span>
           <span className="flex gap-0.5">
             <Keycap size="sm">{"\u2318"}</Keycap>
             <Keycap size="sm">L</Keycap>
           </span>
         </button>
-        {recent.length > 0 ? (
-          <div className="mt-6">
-            <p className="flex items-center gap-1.5 text-w-sm font-semibold text-w-text">
-              <ClockCounterClockwise size={15} weight="bold" className="text-w-muted" />
+        {sites.length > 0 ? (
+          <section className="mt-8" aria-label="Recent sites">
+            <p className="flex items-center gap-1.5 text-w-xs font-medium text-w-muted">
+              <ClockCounterClockwise size={13} weight="bold" />
               Recent
             </p>
             <div className="mt-2 grid grid-cols-2 gap-2 @lg:grid-cols-4">
-              {recent.map((url) => {
-                const parts = addressParts(url);
-                if (!parts) return null;
-                return (
-                  <button
-                    key={url}
-                    type="button"
-                    onClick={() => onOpen(url)}
-                    title={url}
-                    className={cn("group/site flex min-w-0 flex-col items-start gap-2 rounded-lg border-2 border-w-line bg-w-paper p-3 text-left transition-[border-color,transform,box-shadow] duration-150 ease-w-out hover:-translate-y-0.5 hover:border-w-line2 hover:shadow-[0_2px_0_rgb(var(--w-line2))]", FOCUS)}
-                  >
-                    <span className="grid size-8 place-items-center rounded-lg bg-w-aqua text-w-sm font-bold uppercase text-w-link">{parts.host.charAt(0)}</span>
-                    <span className="w-full truncate text-w-sm font-semibold text-w-strong">{parts.host}</span>
-                  </button>
-                );
-              })}
+              {sites.map(({ url, parts }) => (
+                <button
+                  key={url}
+                  type="button"
+                  onClick={() => onOpen(url)}
+                  title={url}
+                  className={cn("flex min-w-0 items-center gap-2.5 rounded-xl border-2 border-w-line bg-w-card px-3 py-2.5 text-left transition-[border-color,background-color,transform] duration-150 ease-w-out hover:border-w-line2 hover:bg-w-paper active:scale-[0.98] motion-reduce:transform-none", FOCUS)}
+                >
+                  <span className="grid size-8 shrink-0 place-items-center rounded-lg border-2 border-w-line bg-w-paper">
+                    <SiteIcon host={parts!.host} size={18} fallback={<span className="text-w-sm font-bold text-w-link">{parts!.host.replace(/^www\./, "").charAt(0).toUpperCase()}</span>} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-w-sm font-semibold text-w-strong">{parts!.host.replace(/^www\./, "")}</span>
+                    {parts!.rest && parts!.rest !== "/" && <span className="block truncate text-w-2xs text-w-muted">{parts!.rest}</span>}
+                  </span>
+                </button>
+              ))}
             </div>
-          </div>
+          </section>
         ) : (
-          <p className="mt-4 text-center text-w-sm text-w-text2">Pages you open here show up for one click next time.</p>
+          <p className="mt-6 text-center text-w-sm text-w-muted">Sites you open here show up for one click next time.</p>
         )}
       </div>
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-36 bg-[url('/landing/town-strip.webp')] bg-[length:auto_100%] bg-bottom bg-repeat-x [image-rendering:pixelated] [mask-image:linear-gradient(to_bottom,transparent,black_45%)]" />
     </div>
   );
 }

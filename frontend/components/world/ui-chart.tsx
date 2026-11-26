@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
-import { SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
+import { Segmented } from "./controls";
 import { WorldDataTable } from "./ui-data-table";
 
 export type ChartSeries = { name: string; values: number[] };
@@ -344,14 +344,7 @@ export function ChartView({ kind, title, labels, series, unit, stacked }: ChartP
         <div className="min-w-0 flex-1">
           <span className="block truncate text-w-sm font-semibold leading-tight text-w-strong">{caption}</span>
         </div>
-        <div role="group" aria-label="Chart view" className={cn(SEGMENT, "shrink-0 border-w-line2 shadow-none")}>
-          <button type="button" onClick={() => setTable(false)} aria-pressed={!table} className={cn(SEGMENT_ITEM, !table ? SEGMENT_ON : SEGMENT_OFF)}>
-            Chart
-          </button>
-          <button type="button" onClick={() => setTable(true)} aria-pressed={table} className={cn(SEGMENT_ITEM, table ? SEGMENT_ON : SEGMENT_OFF)}>
-            Data
-          </button>
-        </div>
+        <Segmented kind="toggle" ariaLabel="Chart view" value={table ? "data" : "chart"} onChange={(v) => setTable(v === "data")} className="shrink-0 border-w-line2 shadow-none" options={[{ value: "chart", label: "Chart" }, { value: "data", label: "Data" }]} />
       </figcaption>
       <div ref={ref} className="flex w-full min-w-0 flex-col gap-3 overflow-hidden">
         {table ? (

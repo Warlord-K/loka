@@ -12,7 +12,7 @@
 
 <p align="center"><img src="docs/screens/town.jpg" alt="The home town of Loka" width="900" /></p>
 
-Loka runs persistent coding agents on top of the CLIs you already use (Claude Code, Codex, Cursor, oh-my-pi, OpenCode). Each agent lives in a pixel town and keeps one long-running **main session** that remembers your conversations. When it takes on a quest it forks that session into a task session with full tools in its own git worktree, optionally gets an independent review, and the runtime commits, pushes, opens the pull request and reports back.
+Loka runs persistent coding agents on top of the CLIs you already use (Claude Code, Codex, Cursor, oh-my-pi, OpenCode). Each agent lives in a pixel town and keeps one long-running **main session** that remembers your conversations. When it takes on a quest it forks that session into a task session with full tools in its own git worktree, optionally gets an independent review, and the runtime commits, pushes the quest branch and reports back. Agents open a pull request when the work needs one.
 
 Loka is one person, one Mac, everything local. The app bundles its own Postgres, the Loka API, the web app and a runner that drives the agent CLIs on your machine. There is no sign-in, and nothing leaves your Mac except the calls your agent CLIs and `gh` make themselves.
 

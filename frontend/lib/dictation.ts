@@ -15,7 +15,7 @@ export interface Spliced {
   end: number;
 }
 
-const HUGS_LEFT = /^[\s.,!?;:)\]}'"]/;
+export const HUGS_LEFT = /^[\s.,!?;:)\]}'"]/;
 
 export function joinWords(a: string, b: string): string {
   if (!a) return b;

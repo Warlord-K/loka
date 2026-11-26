@@ -139,6 +139,7 @@ export function MessageToolbar({ actions, className }: { actions: MessageActions
 export function MessageAuthor({
   name,
   onOpen,
+  renderName,
   agent,
   you,
   createdAt,
@@ -148,6 +149,7 @@ export function MessageAuthor({
 }: {
   name: string;
   onOpen?: () => void;
+  renderName?: (label: string) => ReactNode;
   agent?: boolean;
   you?: boolean;
   createdAt: string;
@@ -156,16 +158,18 @@ export function MessageAuthor({
   children?: ReactNode;
 }) {
   return (
-    <p className="flex flex-wrap items-baseline gap-x-1.5 text-w-sm">
-      {onOpen ? (
-        <button type="button" onClick={onOpen} className="font-semibold text-w-strong transition-colors hover:text-w-link">
+    <p className="flex flex-wrap items-baseline gap-x-2 text-w-md">
+      {renderName ? (
+        renderName(name)
+      ) : onOpen ? (
+        <button type="button" onClick={onOpen} className="font-semibold tracking-[-0.015em] text-w-strong transition-colors hover:text-w-link">
           {name}
         </button>
       ) : (
-        <span className="font-semibold text-w-strong">{name}</span>
+        <span className="font-semibold tracking-[-0.015em] text-w-strong">{name}</span>
       )}
-      {agent && <span className="rounded bg-w-sand px-1 py-px text-w-3xs font-semibold text-w-muted">Agent</span>}
-      {you && <span className="text-w-2xs text-w-faint">you</span>}
+      {agent && <span className="self-center rounded-[0.25rem] bg-w-sand px-1.5 py-[0.0625rem] text-[0.625rem] font-semibold uppercase tracking-[0.03em] text-w-muted">Agent</span>}
+      {you && <span className="text-w-2xs font-medium text-w-faint">you</span>}
       {badges}
       <MessageStamp createdAt={createdAt} editedAt={editedAt} />
       {children}
@@ -206,20 +210,20 @@ export function MessageRow({
     <div
       data-message-id={id}
       className={cn(
-        "group relative flex select-text gap-3 px-4 text-w-base leading-relaxed transition-colors data-[menu=open]:bg-w-sand/50",
+        "group relative flex select-text gap-3.5 px-4 font-normal text-w-md leading-[1.375] tracking-[-0.01em] transition-colors data-[menu=open]:bg-w-sand/50",
         fresh === "in" && MSG_IN,
         fresh === "out" && MSG_OUT,
         hover && "hover:bg-w-sand/50",
-        flat ? "py-1.5" : first ? "mt-3 pb-1 pt-1.5" : "py-0.5",
+        flat ? "py-1.5" : first ? "mt-3.5 pb-[0.1875rem] pt-1" : "py-[0.125rem]",
         highlighted && HIGHLIGHT,
         className,
       )}
     >
-      <div className="w-9 shrink-0">
+      <div className="relative w-9 shrink-0">
         {first ? (
           avatar
         ) : (
-          <time dateTime={createdAt} className="invisible block pt-1 text-right text-w-3xs tabular-nums text-w-faint group-hover:visible">
+          <time dateTime={createdAt} className="invisible absolute right-0 top-0 whitespace-nowrap pt-1 text-right text-w-3xs tabular-nums text-w-faint group-hover:visible">
             {messageTime(createdAt)}
           </time>
         )}

@@ -48,14 +48,14 @@ import type { ReportDetail } from "@/lib/reports";
 import { AgentFace } from "./channel-ui";
 import { RichText } from "./chat-kit";
 import { CopyButton } from "./chat-kit";
-import { WSelect } from "./controls";
+import { WSelect, Segmented } from "./controls";
 import { Keycap, isMac } from "./keycap";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { PracticePad, type PadHandle, type PadState } from "./practice-pad";
 import { quoteProps } from "./quote";
 import { RelativeTime } from "./relative-time";
 import { Shimmer } from "./shimmer";
-import { BTN_GHOST, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, EASE, FOCUS, ICON_BTN, INPUT, MODAL, PILL_INFO, PILL_NEUTRAL, PILL_OK, SCRIM, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
+import { BTN_GHOST, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, EASE, FOCUS, ICON_BTN, INPUT, MODAL, PILL_INFO, PILL_NEUTRAL, PILL_OK, SCRIM, SEGMENT } from "./styles";
 import { VoiceField } from "./voice-ui";
 import { MeaningIcon } from "@/lib/meaning-icons";
 
@@ -438,36 +438,27 @@ export function PracticeView({
 
   const toolbar = (
     <div className="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Drawing tools">
-      <div className={SEGMENT} role="group" aria-label="Tool">
-        {TOOLS.map(({ tool, label, icon: ToolIcon }) => (
-          <button
-            key={tool}
-            type="button"
-            aria-pressed={prefs.tool === tool}
-            title={label}
-            aria-label={label}
-            onClick={() => setPrefs((p) => ({ ...p, tool }))}
-            className={cn(SEGMENT_ITEM, "grid h-8 w-9 place-items-center px-0 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-11", prefs.tool === tool ? SEGMENT_ON : SEGMENT_OFF)}
-          >
-            <ToolIcon size={16} weight={prefs.tool === tool ? "fill" : "bold"} />
-          </button>
-        ))}
-      </div>
-      <div className={SEGMENT} role="group" aria-label="Size">
-        {TOOL_SIZES[prefs.tool].map((s, i) => (
-          <button
-            key={s}
-            type="button"
-            aria-pressed={prefs.sizes[prefs.tool] === i}
-            aria-label={["Thin", "Medium", "Thick"][i]}
-            title={["Thin", "Medium", "Thick"][i]}
-            onClick={() => setPrefs((p) => ({ ...p, sizes: { ...p.sizes, [p.tool]: i } }))}
-            className={cn(SEGMENT_ITEM, "grid h-8 w-8 place-items-center px-0 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10", prefs.sizes[prefs.tool] === i ? SEGMENT_ON : SEGMENT_OFF)}
-          >
-            <span aria-hidden className="block rounded-full bg-current" style={{ width: `${0.25 + i * 0.2}rem`, height: `${0.25 + i * 0.2}rem` }} />
-          </button>
-        ))}
-      </div>
+      <Segmented
+        kind="toggle"
+        ariaLabel="Tool"
+        value={prefs.tool}
+        onChange={(tool) => setPrefs((p) => ({ ...p, tool }))}
+        itemClassName="grid h-8 w-9 place-items-center px-0 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-11"
+        options={TOOLS.map(({ tool, label, icon: ToolIcon }) => ({ value: tool, title: label, ariaLabel: label, label: (on: boolean) => <ToolIcon size={16} weight={on ? "fill" : "bold"} /> }))}
+      />
+      <Segmented
+        kind="toggle"
+        ariaLabel="Size"
+        value={prefs.sizes[prefs.tool]}
+        onChange={(i) => setPrefs((p) => ({ ...p, sizes: { ...p.sizes, [p.tool]: i } }))}
+        itemClassName="grid h-8 w-8 place-items-center px-0 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10"
+        options={TOOL_SIZES[prefs.tool].map((_, i) => ({
+          value: i,
+          title: ["Thin", "Medium", "Thick"][i],
+          ariaLabel: ["Thin", "Medium", "Thick"][i],
+          label: <span aria-hidden className="block rounded-full bg-current" style={{ width: `${0.25 + i * 0.2}rem`, height: `${0.25 + i * 0.2}rem` }} />,
+        }))}
+      />
       {prefs.tool !== "eraser" && (
         <div className={cn(SEGMENT, "gap-0.5")} role="group" aria-label="Colour">
           {INK_COLORS.map((c) => (
@@ -846,19 +837,15 @@ export function NewPracticeDialog({ agents, onClose, onCreated }: { agents: Worl
         </div>
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-1.5 text-w-xs font-semibold text-w-text2">What are you practising?</legend>
-          <div className={cn(SEGMENT, "w-full")}>
-            {[...SUBJECTS, { value: "other", label: "Something else" }].map((s) => (
-              <button
-                key={s.value}
-                type="button"
-                aria-pressed={choice === s.value}
-                onClick={() => setChoice(s.value)}
-                className={cn(SEGMENT_ITEM, "flex-1 py-1.5", choice === s.value ? SEGMENT_ON : SEGMENT_OFF)}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            kind="toggle"
+            ariaLabel="What are you practising?"
+            value={choice}
+            onChange={setChoice}
+            className="w-full"
+            itemClassName="flex-1 py-1.5"
+            options={[...SUBJECTS, { value: "other", label: "Something else" }].map((s) => ({ value: s.value, label: s.label }))}
+          />
           {choice === "other" && <input autoFocus value={other} onChange={(e) => setOther(e.target.value)} placeholder="Calligraphy, figure drawing, chess notation" aria-label="Subject" maxLength={40} className={INPUT} />}
         </fieldset>
         <label className="flex flex-col gap-1.5">

@@ -2,20 +2,22 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { Microphone, MicrophoneSlash, PhoneDisconnect, SpeakerHigh, X } from "@phosphor-icons/react";
-import { cn, steadyPercent } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { worldApi, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { listen, micProblem, MODEL_PROBLEM, SOUND_BLOCKED, speech, voiceFor, type Vad } from "./speech";
 import { Shimmer } from "./work-ui";
 import { LiveUnavailable, primeLiveAudio, startLive, type LiveCall } from "./live-voice";
 import { useSpeechStatus } from "./voice-ui";
-import { CHUNKY, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
+import { Segmented } from "./controls";
+import { CHUNKY } from "./styles";
 import { CloseButton } from "./settings-shell";
 import { SetupHint, useFeature } from "./setup-hint";
 import { callClock } from "@/lib/call-state";
 import { AgentFace } from "./channel-ui";
 import { NOTICE_MOTION } from "./motion";
+import { ProgressCircle } from "./context-control";
 
 type Phase = "starting" | "connecting" | "listening" | "hearing" | "transcribing" | "thinking" | "speaking" | "error";
 type Engine = "live" | "device";
@@ -269,7 +271,7 @@ export function VoiceMode({
   const elapsed = callClock(clock.seconds);
   const statusText = ended
     ? problem ? `Call ended. ${problem}` : "Call ended"
-    : silent ? NOT_HEARD : problem ?? note ?? (muted ? "Muted" : loading !== null ? `Setting up on-device voice (${steadyPercent(loading)})` : LABEL[phase]);
+    : silent ? NOT_HEARD : problem ?? note ?? (muted ? "Muted" : loading !== null ? "Setting up on-device voice" : LABEL[phase]);
   const statusLive = !ended && !silent && !problem && !note && !muted && (loading !== null || LIVE_PHASES.has(phase));
   const hear = () => (engine === "live" ? liveRef.current?.hear() : speech().hear());
   const latest = lines[lines.length - 1];
@@ -287,25 +289,24 @@ export function VoiceMode({
             {!ended && <span className="shrink-0 font-normal tabular-nums text-w-text2">{elapsed}</span>}
             {engine === "live" && clock.usd > 0 && <span className="hidden shrink-0 text-w-xs font-normal text-w-muted @md:inline">{`about $${clock.usd.toFixed(3)}`}</span>}
           </p>
-          <p className={cn("truncate text-w-xs", problem || silent ? "text-w-danger" : "text-w-text2")} aria-live="polite" title={ended ? statusText : undefined}>
-            {statusLive ? <Shimmer>{statusText}</Shimmer> : statusText}
+          <p className={cn("flex items-center gap-1.5 truncate text-w-xs", problem || silent ? "text-w-danger" : "text-w-text2")} aria-live="polite" title={ended ? statusText : undefined}>
+            {!ended && !silent && !problem && !note && !muted && loading !== null && (
+              <ProgressCircle value={loading / 100} size={14} title={`${Math.round(loading)}% ready`} />
+            )}
+            <span className="min-w-0 truncate">{statusLive ? <Shimmer>{statusText}</Shimmer> : statusText}</span>
           </p>
         </div>
-        <div role="radiogroup" aria-label="Voice engine" className={cn(SEGMENT, "hidden shrink-0 @lg:inline-flex", quickId && "@lg:hidden")}>
-          {(live?.state === "unavailable" ? (["device"] as const) : (["live", "device"] as const)).map((e) => (
-            <button
-              key={e}
-              type="button"
-              role="radio"
-              aria-checked={engine === e}
-              onClick={() => engine !== e && pick(e)}
-              title={e === "live" ? "Realtime voice through Grok on fal" : "Free, runs on this device"}
-              className={cn(SEGMENT_ITEM, engine === e ? SEGMENT_ON : SEGMENT_OFF)}
-            >
-              {e === "live" ? "Live" : "On-device"}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          ariaLabel="Voice engine"
+          value={engine}
+          onChange={pick}
+          className={cn("hidden shrink-0 @lg:inline-flex", quickId && "@lg:hidden")}
+          options={(live?.state === "unavailable" ? (["device"] as const) : (["live", "device"] as const)).map((e) => ({
+            value: e,
+            label: e === "live" ? "Live" : "On-device",
+            title: e === "live" ? "Realtime voice through Grok on fal" : "Free, runs on this device",
+          }))}
+        />
         {silent && (
           <button
             type="button"
@@ -360,18 +361,19 @@ export function VoiceMode({
   return (
     <>
       {docked && createPortal(bar, slot)}
-      <AnimatePresence>
-        {showPill && (
-          <motion.div
-            key="pill"
-            {...NOTICE_MOTION}
-            className="pointer-events-none absolute inset-x-0 top-[max(0.5rem,env(safe-area-inset-top))] z-40 flex justify-center px-3"
-          >
-            <div
-              role="group"
-              aria-label={`Call with ${agent.name}`}
-              className="pointer-events-auto flex h-11 max-w-full items-stretch overflow-hidden rounded-lg border-2 border-w-ink bg-w-paper text-w-sm text-w-text shadow-[0_3px_0_rgb(var(--w-ink))]"
+      <MotionConfig reducedMotion="user">
+        <AnimatePresence>
+          {showPill && (
+            <motion.div
+              key="pill"
+              {...NOTICE_MOTION}
+              className="pointer-events-none absolute inset-x-0 top-[max(0.5rem,env(safe-area-inset-top))] z-40 flex justify-center px-3"
             >
+              <div
+                role="group"
+                aria-label={`Call with ${agent.name}`}
+                className="pointer-events-auto flex h-12 max-w-[min(25rem,calc(100vw-1.5rem))] items-stretch overflow-hidden rounded-2xl border-2 border-w-ink bg-w-paper text-w-sm text-w-text shadow-[0_3px_0_rgb(var(--w-ink)),0_16px_32px_-12px_rgb(0_0_0/0.24)]"
+              >
               <button
                 type="button"
                 onClick={() => {
@@ -411,6 +413,7 @@ export function VoiceMode({
           </motion.div>
         )}
       </AnimatePresence>
+      </MotionConfig>
     </>
   );
 }

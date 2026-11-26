@@ -1,70 +1,186 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { ArrowClockwise, WifiHigh, WifiSlash } from "@phosphor-icons/react";
 import { isDesktopApp } from "@/lib/desktop";
+import { useOnline } from "@/lib/use-online";
 import { cn } from "@/lib/utils";
 import { ConnectionMark } from "./connection-mark";
 import { NOTICE_MOTION, SWAP_MOTION } from "./motion";
 import { Shimmer } from "./shimmer";
+import { BTN_SECONDARY_SM } from "./styles";
+import { TOAST_CARD, TOAST_INNER, TOAST_TILE, TOAST_WIDTH, ToastDismissButton, ToastTimedBar, useToastHold } from "./toast-kit";
 
 const SHOW_AFTER_MS = 8_000;
-const BACK_FOR_MS = 1_800;
+const BACK_FOR_MS = 2_500;
+
+export const RECONNECT_EVENT = "world:reconnect";
 
 type Phase = "hidden" | "down" | "back";
 
-const CHIP =
-  "pointer-events-auto flex min-h-12 max-w-full items-center gap-2.5 overflow-hidden rounded-xl border-2 border-w-ink bg-w-paper py-1.5 pl-1.5 pr-4 text-left shadow-[0_3px_0_rgb(var(--w-ink)),0_16px_32px_-16px_rgb(0_0_0/0.45)]";
-
-export function OfflineBanner({ controlPlane }: { controlPlane: "connecting" | "online" | "offline" }) {
+export function OfflineBanner({
+  controlPlane,
+  onHeightChange,
+}: {
+  controlPlane: "connecting" | "online" | "offline";
+  onHeightChange?: (height: number) => void;
+}) {
   const [phase, setPhase] = useState<Phase>("hidden");
+  const [trying, setTrying] = useState(false);
+  const [recovering, setRecovering] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const [backCount, setBackCount] = useState(0);
+  const wasOffline = useRef(false);
   const shownRef = useRef(false);
-  const down = controlPlane !== "online";
+  const cardRef = useRef<HTMLDivElement>(null);
+  const network = useOnline();
+  const down = !network || controlPlane !== "online";
+  const { paused, bind } = useToastHold(phase !== "back");
+
+  useLayoutEffect(() => {
+    if (phase === "hidden") {
+      onHeightChange?.(0);
+      return;
+    }
+    const el = cardRef.current;
+    if (!el) return;
+    const report = () => {
+      const h = el.offsetHeight;
+      if (h > 0) onHeightChange?.(h);
+    };
+    report();
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+    };
+  }, [phase, onHeightChange]);
+
+  useEffect(() => () => onHeightChange?.(0), [onHeightChange]);
 
   useEffect(() => {
     if (down) {
-      const timer = window.setTimeout(() => {
-        shownRef.current = true;
-        setPhase("down");
-      }, SHOW_AFTER_MS);
+      if (dismissed) return;
+      const timer = window.setTimeout(
+        () => {
+          shownRef.current = true;
+          setPhase("down");
+        },
+        network ? SHOW_AFTER_MS : 0,
+      );
       return () => window.clearTimeout(timer);
     }
+    setDismissed(false);
     if (!shownRef.current) return;
     shownRef.current = false;
+    setBackCount((n) => n + 1);
     setPhase("back");
-    const timer = window.setTimeout(() => setPhase("hidden"), BACK_FOR_MS);
+  }, [down, network, dismissed]);
+
+  useEffect(() => {
+    if (!network) {
+      wasOffline.current = true;
+      setRecovering(false);
+      return;
+    }
+    if (!wasOffline.current) return;
+    wasOffline.current = false;
+    setRecovering(true);
+    const timer = window.setTimeout(() => setRecovering(false), SHOW_AFTER_MS);
     return () => window.clearTimeout(timer);
-  }, [down]);
+  }, [network]);
+
+  useEffect(() => {
+    if (!trying) return;
+    const timer = window.setTimeout(() => setTrying(false), 2_500);
+    return () => window.clearTimeout(timer);
+  }, [trying]);
+
+  const tryNow = () => {
+    setTrying(true);
+    window.dispatchEvent(new Event(RECONNECT_EVENT));
+  };
+
+  const dismiss = () => {
+    if (phase === "down") setDismissed(true);
+    shownRef.current = false;
+    setPhase("hidden");
+  };
 
   const back = phase === "back";
-  const who = isDesktopApp() ? "Agents on this Mac keep working" : "Agents keep working";
+  const who = isDesktopApp() ? "Mac stays active" : "Agents stay on";
+  const title = !network ? "No internet" : recovering ? "Connection is back" : "Can’t reach Loka";
+  const detail = !network ? "Drafts send when back" : recovering ? "Catching up now" : who;
+  const mark = back ? "ok" : !network ? "off" : recovering || controlPlane === "connecting" || trying ? "connecting" : "off";
+  const bodyKey = back ? "back" : !network ? "network" : recovering ? "recovering" : "server";
   return (
     <MotionConfig reducedMotion="user">
-      <AnimatePresence>
+      <AnimatePresence mode="wait" initial={false}>
         {phase !== "hidden" && (
-          <motion.div key="offline" {...NOTICE_MOTION} layout role="status" aria-live="polite" className={CHIP}>
-            <motion.span
-              layout="position"
-              className={cn("grid h-9 w-9 shrink-0 place-items-center rounded-lg border-2 transition-colors duration-200", back ? "border-w-ok/40 bg-w-mint" : "border-w-line bg-w-sand")}
-            >
-              <ConnectionMark state={back ? "ok" : controlPlane === "connecting" ? "connecting" : "off"} size={16} />
-            </motion.span>
-            <AnimatePresence mode="popLayout" initial={false}>
-              {back ? (
-                <motion.span key="back" {...SWAP_MOTION} className="flex min-w-0 flex-col leading-tight">
-                  <span className="whitespace-nowrap text-w-sm font-semibold text-w-strong">Back online</span>
-                  <span className="whitespace-nowrap text-w-xs text-w-muted">Everything is up to date</span>
-                </motion.span>
-              ) : (
-                <motion.span key="down" {...SWAP_MOTION} className="flex min-w-0 flex-col leading-tight">
-                  <span className="whitespace-nowrap text-w-sm font-semibold text-w-strong">You’re offline</span>
-                  <span className="flex min-w-0 items-center gap-1 whitespace-nowrap text-w-xs text-w-muted">
-                    <span className="truncate">{who}.</span>
-                    <Shimmer className="shrink-0">Reconnecting</Shimmer>
-                  </span>
-                </motion.span>
+          <motion.div
+            ref={cardRef}
+            key="offline-banner"
+            {...NOTICE_MOTION}
+            {...bind}
+            role="status"
+            aria-live="polite"
+            className={cn(TOAST_CARD, TOAST_WIDTH)}
+          >
+            <ToastDismissButton onClick={dismiss} />
+            <div className={TOAST_INNER}>
+              <div className="flex items-center gap-2.5 p-2 text-left">
+                <span
+                  className={cn(
+                    TOAST_TILE,
+                    "transition-colors duration-200",
+                    back ? "bg-w-mint text-w-ok" : !network ? "bg-w-rose text-w-danger" : mark === "connecting" ? "bg-w-lemon" : "bg-w-rose",
+                  )}
+                >
+                  {back ? (
+                    <WifiHigh size={16} weight="bold" aria-hidden />
+                  ) : !network ? (
+                    <WifiSlash size={16} weight="bold" aria-hidden />
+                  ) : (
+                    <ConnectionMark state={mark} size={16} />
+                  )}
+                </span>
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.div key={bodyKey} {...SWAP_MOTION} className="flex min-w-0 flex-1 items-center gap-2">
+                    {back ? (
+                      <span className="flex min-w-0 flex-1 flex-col py-0.5 pr-1 leading-tight">
+                        <span className="truncate text-w-sm font-semibold leading-snug text-w-strong">Back online</span>
+                        <span className="truncate text-w-xs leading-snug text-w-muted">Everything up to date</span>
+                      </span>
+                    ) : (
+                      <>
+                        <span className="flex min-w-0 flex-1 flex-col py-0.5 leading-tight">
+                          <span className="flex min-w-0 items-baseline gap-1.5">
+                            <span className="truncate text-w-sm font-semibold leading-snug text-w-strong">{title}</span>
+                            {network && !recovering && <Shimmer className="shrink-0 text-w-xs font-medium">{trying ? "Retrying" : "Reconnecting"}</Shimmer>}
+                          </span>
+                          <span className="truncate text-w-xs leading-snug text-w-muted">{detail}</span>
+                        </span>
+                        {network && !recovering && (
+                          <button type="button" onClick={tryNow} disabled={trying} className={cn(BTN_SECONDARY_SM, "shrink-0 whitespace-nowrap px-2.5")}>
+                            <ArrowClockwise size={13} weight="bold" aria-hidden />
+                            Try now
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </motion.div>
+                </AnimatePresence>
+              </div>
+              {back && (
+                <ToastTimedBar
+                  durationMs={BACK_FOR_MS}
+                  paused={paused}
+                  resetKey={backCount}
+                  onExpire={() => setPhase("hidden")}
+                />
               )}
-            </AnimatePresence>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

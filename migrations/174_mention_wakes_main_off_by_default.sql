@@ -1,0 +1,1 @@
+ALTER TABLE users ALTER COLUMN mention_wakes_main SET DEFAULT FALSE;

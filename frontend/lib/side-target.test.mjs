@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { channelSide, reachableSideChannels, sideQuoteTarget, sideTarget } from "./side-target.ts";
+import { channelSide, dmPeerId, formatDmTitle, reachableSideChannels, sideQuoteTarget, sideTarget } from "./side-target.ts";
 
 test("a side target is an agent id or a channel", () => {
   assert.deepEqual(sideTarget("a1"), { kind: "agent", id: "a1" });
@@ -27,4 +27,29 @@ test("the picker keeps full reachable records ordered by kind and label", () => 
 
   assert.deepEqual(reachable, [alpha, zeta, team, room, direct]);
   assert.equal(reachable.includes(outside), false);
+});
+
+test("direct messages show only the other person's name and avatar id", () => {
+  const detail = {
+    id: "dm-channel-1",
+    kind: "dm",
+    members: [
+      { member_kind: "user", member_id: "u-ben", name: "ben" },
+      { member_kind: "user", member_id: "u-ana", name: "Ana Lima" },
+    ],
+  };
+  const summaryBen = { id: "dm-channel-1", peers: "Ana Lima", peer_id: "u-ana" };
+  const summaryAna = { id: "dm-channel-1", peers: "ben", peer_id: "u-ben" };
+
+  assert.equal(formatDmTitle(summaryBen, detail, "u-ben"), "Ana Lima");
+  assert.equal(formatDmTitle(summaryAna, detail, "u-ana"), "ben");
+  assert.equal(dmPeerId(summaryBen, detail, "u-ben"), "u-ana");
+  assert.equal(dmPeerId(summaryAna, detail, "u-ana"), "u-ben");
+
+  const people = [
+    { id: "u-ben", name: "ben", email: "ben@example.com" },
+    { id: "u-ana", name: "Ana Lima", email: "ana@example.com" },
+  ];
+  assert.equal(dmPeerId({ id: "dm-channel-1", peers: "Ana Lima" }, null, "u-ben", people), "u-ana");
+  assert.equal(dmPeerId({ id: "dm-channel-1", peers: "ben" }, null, "u-ana", people), "u-ben");
 });

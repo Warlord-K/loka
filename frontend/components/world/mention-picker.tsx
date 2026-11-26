@@ -4,8 +4,16 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { AnimatePresence, motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { scrollWithin } from "@/lib/scroll";
+import {
+  findMentionMarks,
+  mentionQuery,
+  type MentionTrigger,
+} from "@/lib/composer-markdown";
+import type { ChannelDetail, Person, WorldAgent } from "@/lib/world";
+import { AgentAvatar, PersonAvatar, type Portrait } from "./channel-ui";
 import Glide from "./glide";
-import { Keycap } from "./keycap";
+import { Hash } from "@phosphor-icons/react";
+import { useChannelNames } from "./embeds";
 import { EASE_SMOOTH } from "./motion";
 
 export interface MentionCandidate {
@@ -18,8 +26,91 @@ export interface MentionCandidate {
   section?: string;
 }
 
+export interface MentionSets {
+  people: Set<string>;
+  broadcasts: Set<string>;
+  channels: Set<string>;
+}
+
+export interface MentionRange {
+  from: number;
+  to: number;
+  query: string;
+  trigger: MentionTrigger;
+}
+
+export interface MentionPickerHandle {
+  popover: ReactNode;
+  onKey: (e: KeyboardEvent<HTMLElement> | globalThis.KeyboardEvent) => boolean;
+  marks: (text: string) => [number, number][];
+  sets: MentionSets;
+  onQuery: (range: MentionRange | null) => void;
+  open: boolean;
+}
+
 export function mentionHandle(name: string): string {
   return name.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+}
+
+function personDisplayName(p: Person): string {
+  return p.name || p.email?.split("@")[0] || "someone";
+}
+
+export function buildMentionCandidates({
+  agents,
+  people = [],
+  detail = null,
+  meId,
+  portraits,
+}: {
+  agents: WorldAgent[];
+  people?: Person[];
+  detail?: ChannelDetail | null;
+  meId: string | null;
+  portraits?: Record<string, Portrait | null>;
+}): MentionCandidate[] {
+  const members = new Set((detail?.members ?? []).map((m) => `${m.member_kind}:${m.member_id}`));
+  const list: MentionCandidate[] = [];
+  for (const a of agents) {
+    if (!(a.visibility === "public" || a.owner_user_id === meId || a.is_main)) continue;
+    const owner = a.owner_user_id && a.owner_user_id !== meId ? people.find((p) => p.id === a.owner_user_id) : undefined;
+    list.push({
+      key: `agent:${a.id}`,
+      handle: mentionHandle(a.slug || a.name),
+      label: a.name,
+      hint: a.is_main && owner ? `${personDisplayName(owner)}'s main agent` : owner ? `${personDisplayName(owner)}'s agent` : a.is_main ? "Your main agent" : "",
+      icon: <AgentAvatar portrait={portraits?.[a.id]} emoji={a.avatar_emoji} size={24} soft />,
+      member: members.has(`agent:${a.id}`),
+      section: "Agents",
+    });
+  }
+  for (const p of people) {
+    if (p.id === meId) continue;
+    list.push({
+      key: `user:${p.id}`,
+      handle: mentionHandle(p.name || p.email?.split("@")[0] || ""),
+      label: personDisplayName(p),
+      hint: "",
+      icon: <PersonAvatar id={p.id} name={personDisplayName(p)} size={24} soft />,
+      member: members.has(`user:${p.id}`),
+      section: "People",
+    });
+  }
+  if (detail?.kind === "channel" || detail?.kind === "team") {
+    const at = <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-w-gold/25 text-w-xs font-bold text-w-warn ring-1 ring-inset ring-w-gold/40">@</span>;
+    list.push({ key: "here", handle: "here", label: "Everyone here", hint: "Agents around now", icon: at, section: "Everyone" });
+    list.push({ key: "channel", handle: "channel", label: "Whole channel", hint: "Every agent, away ones too", icon: at, section: "Everyone" });
+  }
+  return list.filter((c) => c.handle);
+}
+
+const mentionTargets = new WeakMap<HTMLElement, (from: number, to: number, text: string) => void>();
+
+export function registerMentionTarget(
+  el: HTMLElement,
+  replace: (from: number, to: number, text: string) => void,
+) {
+  mentionTargets.set(el, replace);
 }
 
 const LIMIT = 8;
@@ -44,11 +135,16 @@ function grouped(list: MentionCandidate[]): MentionCandidate[] {
   return order.flatMap((key) => bySection.get(key)!);
 }
 
-function activeQuery(value: string, caret: number): { start: number; query: string } | null {
-  const before = value.slice(0, caret);
-  const match = /(^|\s)@([a-zA-Z0-9]*)$/.exec(before);
-  if (!match) return null;
-  return { start: caret - match[2].length - 1, query: match[2].toLowerCase() };
+export function mentionMarks(text: string, people: Set<string>, channels: Set<string>): [number, number][] {
+  return findMentionMarks(text, people, channels).map((span) => [span.start, span.end]);
+}
+
+function channelIcon() {
+  return <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-w-aqua text-w-link ring-1 ring-inset ring-w-teal/40"><Hash size={14} weight="bold" /></span>;
+}
+
+function isTextInput(el: HTMLElement | null): el is HTMLTextAreaElement | HTMLInputElement {
+  return el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement;
 }
 
 export function useMentionPicker({
@@ -59,16 +155,36 @@ export function useMentionPicker({
 }: {
   value: string;
   onChange: (value: string) => void;
-  inputRef: RefObject<HTMLTextAreaElement | HTMLInputElement | null>;
+  inputRef: RefObject<HTMLElement | null>;
   candidates: MentionCandidate[];
-}) {
+}): MentionPickerHandle {
+  const channelNames = useChannelNames();
+  const channelCandidates = useMemo<MentionCandidate[]>(
+    () => [...channelNames.keys()].sort().map((name) => ({ key: `channel:${name}`, handle: name, label: `#${name}`, hint: "", icon: channelIcon(), section: "Channels" })),
+    [channelNames],
+  );
+  const sets = useMemo<MentionSets>(() => {
+    const people = new Set<string>();
+    const broadcasts = new Set<string>();
+    for (const c of candidates) {
+      const h = c.handle.toLowerCase();
+      if (c.key === "here" || c.key === "channel") broadcasts.add(h);
+      else people.add(h);
+    }
+    return { people, broadcasts, channels: new Set(channelNames.keys()) };
+  }, [candidates, channelNames]);
+  const marks = useCallback(
+    (text: string): [number, number][] => findMentionMarks(text, sets.people, sets.channels, sets.broadcasts).map((s) => [s.start, s.end]),
+    [sets],
+  );
   const [moved, setMoved] = useState(0);
   const [index, setIndex] = useState(0);
   const [dismissed, setDismissed] = useState<number | null>(null);
+  const [editorRange, setEditorRange] = useState<MentionRange | null>(null);
 
   useEffect(() => {
     const el = inputRef.current;
-    if (!el) return;
+    if (!isTextInput(el)) return;
     let frame = 0;
     const later = () => {
       cancelAnimationFrame(frame);
@@ -89,19 +205,28 @@ export function useMentionPicker({
   useLayoutEffect(() => {
     const at = placeCaret.current;
     const node = inputRef.current;
-    if (at === null || !node || node.value !== value) return;
+    if (at === null || !isTextInput(node) || node.value !== value) return;
     placeCaret.current = null;
     node.focus();
     node.setSelectionRange(at, at);
   }, [value, inputRef]);
 
   const el = inputRef.current;
-  const caret = el && el.value === value ? (el.selectionStart ?? value.length) : value.length;
-  const active = useMemo(() => activeQuery(value, Math.min(caret, value.length)), [value, caret, moved]);
+  const textMode = isTextInput(el);
+  const caret = textMode && el.value === value ? (el.selectionStart ?? value.length) : value.length;
+  const textActive = useMemo(
+    () => (textMode ? mentionQuery(value, Math.min(caret, value.length)) : null),
+    [textMode, value, caret, moved],
+  );
+  const active = editorRange
+    ? { start: editorRange.from, end: editorRange.to, query: editorRange.query, trigger: editorRange.trigger }
+    : textActive
+      ? { start: textActive.start, end: textActive.start + 1 + textActive.query.length, query: textActive.query, trigger: textActive.trigger }
+      : null;
   const matches = useMemo(() => {
     if (!active) return [];
     const q = active.query;
-    const scored = candidates
+    const scored = (active.trigger === "#" ? channelCandidates : candidates)
       .map((c) => {
         const label = c.label.toLowerCase();
         const score = !q
@@ -118,28 +243,39 @@ export function useMentionPicker({
       .filter((s) => s.score > 0.5 || (!q && s.score > 0));
     scored.sort((a, b) => b.score - a.score || a.c.label.localeCompare(b.c.label));
     return grouped(scored.slice(0, LIMIT).map((s) => s.c));
-  }, [active, candidates]);
+  }, [active, candidates, channelCandidates]);
 
   const open = !!active && matches.length > 0 && dismissed !== active.start;
 
   useEffect(() => setIndex(0), [active?.query, active?.start]);
+  useEffect(() => {
+    if (!active && dismissed !== null) setDismissed(null);
+  }, [active, dismissed]);
 
   const pick = useCallback(
     (candidate: MentionCandidate) => {
       if (!active) return;
+      const inserted = `${active.trigger}${candidate.handle} `;
+      const target = inputRef.current;
+      const replace = target ? mentionTargets.get(target) : undefined;
+      if (replace) {
+        replace(active.start, active.end, inserted);
+        setEditorRange(null);
+        return;
+      }
       const before = value.slice(0, active.start);
-      const after = value.slice(active.start + 1 + active.query.length).replace(/^\s*/, "");
-      const inserted = `${before}@${candidate.handle} `;
-      placeCaret.current = inserted.length;
-      onChange(`${inserted}${after}`);
+      const after = value.slice(active.end).replace(/^\s*/, "");
+      placeCaret.current = before.length + inserted.length;
+      onChange(`${before}${inserted}${after}`);
       setMoved((n) => n + 1);
     },
-    [active, value, onChange],
+    [active, inputRef, value, onChange],
   );
 
   const onKey = useCallback(
-    (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    (e: KeyboardEvent<HTMLElement> | globalThis.KeyboardEvent): boolean => {
       if (!open) return false;
+      const composing = "nativeEvent" in e ? e.nativeEvent.isComposing : e.isComposing;
       if (e.key === "ArrowDown" || (e.key === "n" && e.ctrlKey)) {
         e.preventDefault();
         setIndex((i) => (i + 1) % matches.length);
@@ -150,7 +286,7 @@ export function useMentionPicker({
         setIndex((i) => (i - 1 + matches.length) % matches.length);
         return true;
       }
-      if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey && !e.nativeEvent.isComposing) {
+      if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey && !composing) {
         e.preventDefault();
         pick(matches[Math.min(index, matches.length - 1)]);
         return true;
@@ -170,17 +306,55 @@ export function useMentionPicker({
   if (open) shown.current = matches;
   const rows = open ? matches : shown.current;
   const selected = Math.min(index, Math.max(rows.length - 1, 0));
+  const popoverRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const [listMaxH, setListMaxH] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!open) {
+      setListMaxH(null);
+      return;
+    }
+    const measure = () => {
+      const pop = popoverRef.current;
+      if (!pop) return;
+      const anchor = pop.parentElement ?? pop;
+      const anchorRect = anchor.getBoundingClientRect();
+      const clip = anchor.closest<HTMLElement>("[data-companion-pane], .app-window, [role='dialog'], main");
+      const clipTop = Math.max(8, clip ? clip.getBoundingClientRect().top + 8 : 8);
+      const available = Math.floor(anchorRect.top - clipTop - 12);
+      setListMaxH(Math.max(96, Math.min(352, available)));
+    };
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    const anchor = popoverRef.current?.parentElement;
+    if (ro && anchor) {
+      ro.observe(anchor);
+      const clip = anchor.closest<HTMLElement>("[data-companion-pane], .app-window, [role='dialog'], main");
+      if (clip) ro.observe(clip);
+    }
+    const vv = window.visualViewport;
+    window.addEventListener("resize", measure);
+    vv?.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+      vv?.removeEventListener("resize", measure);
+    };
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     scrollWithin(listRef.current?.querySelector('[aria-selected="true"]'), { block: "nearest" });
   }, [open, selected]);
   const sectioned = rows.some((c) => c.section);
+  const shownTrigger = useRef<MentionTrigger>("@");
+  if (open && active) shownTrigger.current = active.trigger;
+  const channelMode = shownTrigger.current === "#";
 
   const popover = (
     <AnimatePresence>
       {open && (
         <motion.div
+          ref={popoverRef}
           key="mentions"
           {...PICKER_MOTION}
           className="absolute inset-x-0 bottom-full z-30 mb-2 origin-bottom overflow-hidden rounded-xl border-2 border-w-ink bg-w-paper text-w-text shadow-[0_4px_0_rgb(var(--w-ink)),0_18px_40px_-16px_rgb(0_0_0/0.45)]"
@@ -188,10 +362,11 @@ export function useMentionPicker({
           <div
             ref={listRef}
             role="listbox"
-            aria-label="Mention someone"
-            className="relative max-h-[min(22rem,45vh)] overflow-y-auto overscroll-contain p-1.5 [scrollbar-width:thin]"
+            aria-label={channelMode ? "Link a channel" : "Mention someone"}
+            style={listMaxH !== null ? { maxHeight: `${listMaxH}px` } : undefined}
+            className="relative max-h-[min(22rem,42dvh)] overflow-y-auto overscroll-contain p-1.5 [scrollbar-width:thin]"
           >
-            <Glide target='[role="option"][aria-selected="true"]' className="rounded-lg bg-w-sand shadow-[inset_0_0_0_1px_rgb(var(--w-line2))] duration-150" />
+            <Glide target='[role="option"][aria-selected="true"]' className="rounded-lg bg-w-sand shadow-[inset_0_0_0_1px_rgb(var(--w-line2))]" />
             {rows.map((c, i) => (
               <Fragment key={c.key}>
                 {sectioned && c.section && c.section !== rows[i - 1]?.section && (
@@ -205,12 +380,12 @@ export function useMentionPicker({
                   onMouseDown={(e) => e.preventDefault()}
                   onMouseMove={() => i !== selected && setIndex(i)}
                   onClick={() => pick(c)}
-                  className="relative z-[1] flex h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left outline-none"
+                  className="relative z-[1] flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none @[22rem]/composer:h-10 @[22rem]/composer:gap-2.5 @[22rem]/composer:px-2.5 @[22rem]/composer:py-0 [@media(pointer:coarse)]:min-h-11"
                 >
                   <span className="flex shrink-0">{c.icon}</span>
                   <span className="flex min-w-0 flex-1 items-baseline gap-2">
                     <span className="min-w-0 max-w-[70%] shrink-0 truncate text-w-sm font-semibold text-w-strong">{c.label}</span>
-                    <span className="min-w-0 flex-1 truncate text-w-xs text-w-muted">@{c.handle}</span>
+                    {!channelMode && <span className="hidden min-w-0 flex-1 truncate text-w-xs text-w-muted @[16rem]/composer:inline">@{c.handle}</span>}
                   </span>
                   {c.hint && (
                     <span className="hidden max-w-[45%] shrink-0 truncate text-w-2xs text-w-faint @[26rem]/composer:block">{c.hint}</span>
@@ -219,15 +394,10 @@ export function useMentionPicker({
               </Fragment>
             ))}
           </div>
-          <div className="flex items-center gap-3 border-t-2 border-dashed border-w-line2 px-3 py-1.5 text-w-3xs font-medium text-w-muted">
-            <span className="flex items-center gap-1"><Keycap size="sm">↑</Keycap><Keycap size="sm">↓</Keycap> to move</span>
-            <span className="flex items-center gap-1"><Keycap size="sm">Tab</Keycap> to mention</span>
-            <span className="ml-auto hidden items-center gap-1 @[22rem]/composer:flex"><Keycap size="sm">Esc</Keycap> to close</span>
-          </div>
         </motion.div>
       )}
     </AnimatePresence>
   );
 
-  return { popover, onKey };
+  return { popover, onKey, marks, sets, onQuery: setEditorRange, open };
 }

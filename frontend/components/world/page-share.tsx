@@ -6,6 +6,7 @@ import { reportsApi } from "@/lib/reports";
 import { useCopy } from "@/lib/copy";
 import { cn } from "@/lib/utils";
 import { PILL_INFO, PILL_NEUTRAL } from "./styles";
+import { confirmAction } from "./confirm-dialog";
 
 const ACTION = "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-w-xs text-w-muted transition-colors hover:bg-w-sand hover:text-w-text disabled:opacity-60";
 
@@ -14,7 +15,7 @@ export function PageShare({ id, url, canManage, onChange }: { id: string; url: s
   const [error, setError] = useState<string | null>(null);
   const [copied, copy] = useCopy();
   const toggle = async (on: boolean) => {
-    if (!on && !window.confirm("Turn off the link? Anyone who has it will stop seeing this page.")) return;
+    if (!on && !(await confirmAction("Turn off the link? Anyone who has it will stop seeing this page.", { action: "Turn off", danger: true }))) return;
     setBusy(true);
     setError(null);
     try {

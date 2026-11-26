@@ -10,6 +10,7 @@ pub struct UserSummary {
     pub id: Uuid,
     pub name: Option<String>,
     pub email: Option<String>,
+    pub avatar: Option<String>,
 }
 
 pub async fn list(State(state): State<AppState>, Extension(viewer): Extension<Viewer>) -> Result<Json<Vec<UserSummary>>, StatusCode> {
@@ -21,7 +22,7 @@ pub async fn list(State(state): State<AppState>, Extension(viewer): Extension<Vi
     let admin = viewer.role == loka_shared::access::Role::Admin;
     let users = rows
         .into_iter()
-        .map(|p| UserSummary { id: p.id, name: p.name, email: if admin || p.id == viewer.user { p.email } else { None } })
+        .map(|p| UserSummary { id: p.id, avatar: loka_shared::avatars::avatar_url(p.id, p.avatar_at), name: p.name, email: if admin || p.id == viewer.user { p.email } else { None } })
         .collect();
 
     Ok(Json(users))

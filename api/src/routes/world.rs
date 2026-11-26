@@ -3561,6 +3561,7 @@ pub struct Me {
     new_art: bool,
     onboarding: bool,
     org: Option<MeOrg>,
+    avatar: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -3584,11 +3585,12 @@ fn me_view((id, name, email, main_agent_id, status_emoji, status_text, before_bi
         main_agent_id,
         status_emoji,
         status_text,
-        mention_wakes_main: true,
+        mention_wakes_main: false,
         before_big_work: loka_shared::world::BeforeBigWork::parse(&before_big_work).unwrap_or_default(),
         new_art: false,
         onboarding: false,
         org: None,
+        avatar: None,
     }
 }
 
@@ -3616,7 +3618,56 @@ pub async fn get_me(
     me.mention_wakes_main = state.world.mention_wakes_main(user.0).await.map_err(internal)?;
     me.new_art = state.world.new_art(user.0).await.map_err(internal)?;
     me.onboarding = role >= Role::Write && state.world.onboarding_pending(user.0).await.map_err(internal)?;
+    me.avatar = loka_shared::avatars::avatar_url(user.0, state.world.avatar_at(user.0).await.map_err(internal)?);
     Ok(Json(me))
+}
+
+pub async fn set_avatar(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    headers: axum::http::HeaderMap,
+    bytes: axum::body::Bytes,
+) -> Result<Json<Value>, StatusCode> {
+    let mime = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !loka_shared::avatars::AVATAR_TYPES.contains(&mime.as_str()) {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    if bytes.is_empty() || bytes.len() > loka_shared::avatars::MAX_AVATAR_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let at = state.world.set_avatar(user.0, &mime, &bytes).await.map_err(internal)?;
+    Ok(Json(json!({ "avatar": loka_shared::avatars::avatar_url(user.0, Some(at)) })))
+}
+
+pub async fn clear_avatar(State(state): State<AppState>, Extension(user): Extension<UserId>) -> Result<StatusCode, StatusCode> {
+    state.world.clear_avatar(user.0).await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn get_avatar(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Path(id): Path<Uuid>,
+) -> Result<axum::response::Response, StatusCode> {
+    use axum::http::header;
+    let (mime, bytes) = state.world.avatar_for_viewer(id, user.0).await.map_err(internal)?.ok_or(StatusCode::NOT_FOUND)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
@@ -3681,6 +3732,7 @@ pub async fn set_me(
     me.mention_wakes_main = state.world.mention_wakes_main(user.0).await.map_err(internal)?;
     me.new_art = state.world.new_art(user.0).await.map_err(internal)?;
     me.onboarding = role >= Role::Write && state.world.onboarding_pending(user.0).await.map_err(internal)?;
+    me.avatar = loka_shared::avatars::avatar_url(user.0, state.world.avatar_at(user.0).await.map_err(internal)?);
     Ok(Json(me))
 }
 

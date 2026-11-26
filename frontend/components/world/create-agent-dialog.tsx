@@ -3,8 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { CLI_OPTIONS, OPENCODE_OFF_NOTE, cliOptions, worldApi, type BackendModels, type WorldAgent } from "@/lib/world";
-import { WCombobox, WSelect } from "./controls";
+import { CLI_OPTIONS, OPENCODE_OFF_NOTE, worldApi, type BackendModels, type WorldAgent } from "@/lib/world";
+import { WSelect } from "./controls";
+import { CliPicker, ModelPicker, cliModelsFor } from "./runtime-controls";
 import { BTN_PRIMARY, CHUNKY, ICON_BTN, INPUT, PANEL, PIXEL, TITLE } from "./styles";
 import { VoiceField } from "./voice-ui";
 import { TagChips } from "./agent-manage";
@@ -121,14 +122,15 @@ export function CreateAgentDialog({ onBeginNavigation, onCreated, onClose }: { o
           <span className="mb-1.5 block text-w-sm font-medium text-w-text2">Tags (help agents pick who does what)</span>
           <TagChips tags={tags} editable onChange={setTags} />
         </div>
-        <div className="flex gap-2">
-          <label className="block w-36">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[12rem_minmax(0,1fr)]">
+          <label className="block min-w-0">
             <span className="mb-1.5 block text-w-sm font-medium text-w-text2">CLI</span>
-            <WSelect ariaLabel="CLI" className="w-full" value={cli} onChange={changeCli} options={cliOptions("opencode" in backends)} />
+            <CliPicker ariaLabel="CLI" className="w-full" value={cli} onChange={changeCli} />
           </label>
-          <label className="block flex-1">
+          <label className="block min-w-0">
             <span className="mb-1.5 block text-w-sm font-medium text-w-text2">Model</span>
-            <WCombobox
+            <ModelPicker
+              cli={cli}
               ariaLabel="Model"
               value={model}
               onChange={(value) => {
@@ -136,7 +138,9 @@ export function CreateAgentDialog({ onBeginNavigation, onCreated, onClose }: { o
                 setModel(value);
               }}
               placeholder={backends[cli] ? "Pick or type a model" : "Configure this backend first"}
-              options={models.map((value) => ({ value, label: value, hint: value === backends[cli]?.default_model ? "default" : backends[cli]?.labels?.[value] }))}
+              options={models}
+              defaultModel={backends[cli]?.default_model}
+              labels={backends[cli]?.labels}
             />
           </label>
         </div>

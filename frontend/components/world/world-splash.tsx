@@ -11,7 +11,7 @@ import { PIXEL } from "./styles";
 const SHIMMER_MS = 2400;
 const HOP_MS = 700;
 const DRIFT_MS = 28000;
-const SHOW_AFTER_MS = 250;
+const SHOW_AFTER_MS = 0;
 let startedAt: number | null = null;
 
 const CREW = [
@@ -57,13 +57,13 @@ function useSplashClock() {
     startedAt ??= performance.now();
   }, []);
   const rise = (step: number, kind = "motion-safe:animate-w-splash-in") =>
-    entering ? { className: `${kind} motion-reduce:animate-w-fade`, style: { animationDelay: `${SHOW_AFTER_MS + step * 90}ms` } } : { className: "", style: undefined };
+    entering ? { className: `${kind} motion-reduce:animate-w-fade`, style: { animationDelay: `${SHOW_AFTER_MS + step * 60}ms` } } : { className: "", style: undefined };
   return { clock, rise };
 }
 
 type Rise = ReturnType<typeof useSplashClock>["rise"];
 
-function SplashBackdrop({ clock, rise }: { clock: ReturnType<typeof useSplashClock>["clock"]; rise: Rise }) {
+function SplashBackdrop({ clock }: { clock: ReturnType<typeof useSplashClock>["clock"]; rise?: Rise }) {
   return (
     <>
       <div aria-hidden className="pointer-events-none absolute inset-0 [[data-theme=dark]_&]:opacity-[0.12]">
@@ -76,7 +76,7 @@ function SplashBackdrop({ clock, rise }: { clock: ReturnType<typeof useSplashClo
         ))}
       </div>
 
-      <div aria-hidden style={rise(4, "motion-safe:animate-w-fade").style} className={cn("pointer-events-none absolute inset-x-0 bottom-0 h-[300px]", rise(4, "motion-safe:animate-w-fade").className)}>
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-[300px]">
         <div className={DAY_TOWN} />
         <div className={NIGHT_TOWN} />
         <div className="absolute inset-x-0 bottom-[22px] mx-auto h-[34px] max-w-[52rem]">
@@ -109,15 +109,37 @@ export function SplashScene({ children, label }: { children: React.ReactNode; la
 }
 
 const LEAVE = [0.22, 1, 0.36, 1] as const;
+const WIPE = [0.76, 0, 0.24, 1] as const;
+
+function isReloadVisit(): boolean {
+  if (typeof window === "undefined") return false;
+  const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  if (nav?.type === "reload") return true;
+  try {
+    return window.sessionStorage.getItem("world.visited") === "1";
+  } catch {
+    return false;
+  }
+}
 
 export function WorldSplash({ exit = false }: { exit?: boolean }) {
   const { clock, rise } = useSplashClock();
+  const [reload, setReload] = useState(false);
+  useEffect(() => {
+    setReload(isReloadVisit());
+    const id = window.setTimeout(() => {
+      try {
+        window.sessionStorage.setItem("world.visited", "1");
+      } catch {}
+    }, 1000);
+    return () => window.clearTimeout(id);
+  }, []);
 
   return (
     <motion.div
       initial={false}
-      exit={exit ? { opacity: 0, transform: "scale(1.06)", pointerEvents: "none", transition: { duration: 0.6, ease: LEAVE, opacity: { duration: 0.42, delay: 0.1, ease: LEAVE } } } : undefined}
-      className="fixed inset-0 z-[200] origin-[50%_42%] overflow-hidden text-w-strong"
+      exit={exit ? { transform: "translateY(-100%)", pointerEvents: "none", transition: { duration: 0.46, delay: 0.06, ease: WIPE } } : undefined}
+      className="fixed inset-0 z-[200] overflow-hidden text-w-strong shadow-[0_2px_0_rgb(var(--w-ink)),0_16px_40px_-10px_rgb(var(--w-ink)/0.32)] will-change-transform"
       style={SKY}
       role="status"
       aria-label="Loading Loka"
@@ -127,7 +149,7 @@ export function WorldSplash({ exit = false }: { exit?: boolean }) {
       <div className="relative grid h-full place-items-center pb-[150px]">
         <motion.div
           initial={false}
-          exit={exit ? { opacity: 0, transform: "translateY(-0.75rem) scale(0.96)", transition: { duration: 0.24, ease: LEAVE } } : undefined}
+          exit={exit ? { opacity: 0, transform: "translateY(-0.75rem) scale(0.97)", transition: { duration: 0.16, ease: LEAVE } } : undefined}
           className="flex flex-col items-center"
         >
           <div className="flex items-center gap-3.5">
@@ -140,7 +162,7 @@ export function WorldSplash({ exit = false }: { exit?: boolean }) {
             style={rise(2).style}
             className={cn("mt-7 rounded-xl bg-w-field/80 px-4 py-2 text-w-sm font-medium shadow-[0_10px_30px_-14px_rgb(var(--w-ink)/0.35)] backdrop-blur-sm", rise(2).className)}
           >
-            <Shimmer style={clock.shimmer}>Waking up the town</Shimmer>
+            <Shimmer style={clock.shimmer}>{reload ? "Rebuilding your world" : "Building your world"}</Shimmer>
           </div>
         </motion.div>
       </div>

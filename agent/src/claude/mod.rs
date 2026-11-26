@@ -36,7 +36,7 @@ Git commit rules:\n\
 Permissions:\n\
 - When the person you work for, or one of their rules, allows something such as force-pushing or rewriting history, do it; that is the approval. Prefer --force-with-lease.\n\
 - Rewriting your own quest branch and pushing it with --force-with-lease needs no approval. Force pushing any other branch does.\n\
-- If a sandbox blocks a host your work needs, re-run the command with that host in allowed_domains.";
+- If a sandbox blocks a host your work needs, re-run the command with that host in allowed_domains. That host reaches only that one command, never processes it leaves running in the background.";
 
 pub async fn run(opts: CliOptions<'_>) -> Result<CliResult> {
     Ok(run_timed(opts).await?.0)

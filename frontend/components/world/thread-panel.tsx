@@ -1,15 +1,17 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { CaretRight, ChatsCircle } from "@phosphor-icons/react";
+import { CaretRight, ChatsCircle, SquareSplitHorizontal } from "@phosphor-icons/react";
 import { motion } from "framer-motion";
+import { companionSourceProps, openCompanionSource, type CompanionSource } from "./companion-source";
 import { SIDE_CONTENT_MOTION } from "./motion";
 import { cn } from "@/lib/utils";
 import type { Attachment, Person, ReplyAuthor, WorldAgent, WorldEvent } from "@/lib/world";
-import { AgentFace, PersonAvatar } from "./channel-ui";
+import { AgentAvatar, AgentFace, PersonAvatar, lookPortrait } from "./channel-ui";
 import { RelativeTime } from "./relative-time";
 import { AttachButton, AttachmentGrid, DropHint, MessageEditor, NewMessagesPill, PendingStrip, RichText, SendButton, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
 import { MSG_IN, MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
+import { AuthorProfilePopover, type ProfileSubject } from "./profile-card";
 export { ReplyButton } from "./message-row";
 import { useDraft } from "./drafts";
 import { useMentionPicker, type MentionCandidate } from "./mention-picker";
@@ -21,6 +23,8 @@ import { QuotedBlock, QuotePreview, quoteProps, useQuote, type MessageQuote } fr
 import { takeEscape } from "@/lib/escape";
 import { RunCommandContext, type RunCommand } from "./run-command";
 import { notSent, sendFailure } from "@/lib/send-failure";
+import { browserOnline } from "@/lib/use-online";
+import { InlineError } from "./error-ui";
 import { scrollWithin } from "@/lib/scroll";
 import { startRechecks } from "@/lib/latest";
 import { threadWaiting } from "@/lib/thread-wait";
@@ -36,6 +40,7 @@ export interface ThreadItem {
   editedAt?: string | null;
   attachments?: Attachment[];
   agent?: boolean;
+  subject?: ProfileSubject;
   spoken?: boolean;
   call?: boolean;
   quote?: MessageQuote;
@@ -72,7 +77,7 @@ export function RepliesButton({
   onOpen: () => void;
 }) {
   if (!count) return null;
-  const faces = (authors ?? []).slice(0, 4);
+  const faces = (Array.isArray(authors) ? authors : []).filter(Boolean).slice(0, 4);
   const names = faces.map((a) => a.name).filter(Boolean).join(", ");
   return (
     <button
@@ -84,13 +89,17 @@ export function RepliesButton({
       {faces.length > 0 ? (
         <span className="flex shrink-0 -space-x-0.5">
           {faces.map((a) => {
-            const agent = a.agent_id ? agents.find((x) => x.id === a.agent_id) : undefined;
+            const agent =
+              (a.agent_id ? agents.find((x) => x.id === a.agent_id) : undefined) ??
+              (a.kind === "agent" && a.name ? agents.find((x) => x.name.trim().toLowerCase() === a.name!.trim().toLowerCase()) : undefined);
             const key = `${a.kind}:${a.agent_id ?? a.user_id ?? a.name}`;
-            return agent ? (
-              <AgentFace key={key} agent={agent} size={20} rounded="rounded-md" className="ring-2 ring-w-paper group-hover/replies:ring-w-card" />
-            ) : (
-              <PersonAvatar key={key} id={a.user_id ?? a.agent_id ?? key} name={a.name ?? "?"} size={20} soft className="ring-2 ring-w-paper group-hover/replies:ring-w-card" />
-            );
+            if (agent) {
+              return <AgentFace key={key} agent={agent} size={20} rounded="rounded-md" className="ring-2 ring-w-paper group-hover/replies:ring-w-card" />;
+            }
+            if (a.kind === "agent") {
+              return <AgentAvatar key={key} portrait={a.look ? lookPortrait(a.look, 3) : null} emoji={a.emoji} size={20} rounded="rounded-md" soft className="ring-2 ring-w-paper group-hover/replies:ring-w-card" />;
+            }
+            return <PersonAvatar key={key} id={a.user_id ?? a.agent_id ?? key} name={a.name ?? "?"} size={20} soft className="ring-2 ring-w-paper group-hover/replies:ring-w-card" />;
           })}
         </span>
       ) : (
@@ -137,12 +146,16 @@ export function ThreadPanel({
   typing,
   focus,
   visible,
+  inTab = false,
+  dock,
 }: {
   waitingFor?: string;
   note?: ReactNode;
   typing?: ReactNode;
   focus?: { id: string; nonce: number } | null;
   visible: boolean;
+  inTab?: boolean;
+  dock?: { source: CompanionSource; onDocked?: () => void };
   title: string;
   subtitle?: string;
   draftKey: string;
@@ -167,7 +180,7 @@ export function ThreadPanel({
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useDraft(draftKey);
   const [quote, setQuote] = useQuote(quoteTarget ?? null);
-  const inputRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLElement | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const [highlighted, setHighlighted] = useState<string | null>(null);
@@ -344,6 +357,7 @@ export function ThreadPanel({
   };
 
   const [dictated, setDictated] = useState(false);
+  const [retryable, setRetryable] = useState(false);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = draft.trim();
@@ -351,6 +365,7 @@ export function ThreadPanel({
     if ((!text && !attachments.length) || sending || files.uploading) return;
     setSending(true);
     setError(null);
+    setRetryable(false);
     setDraft("");
     follow.stick();
     try {
@@ -363,6 +378,7 @@ export function ThreadPanel({
     } catch (err) {
       setDraft(text);
       setError(notSent(sendFailure(err), "reply"));
+      setRetryable(true);
     } finally {
       setSending(false);
     }
@@ -417,17 +433,35 @@ export function ThreadPanel({
         onClose();
       }}
       style={style}
-      className={cn("flex min-h-0 flex-col bg-w-paper", className)}
+      className={cn("flex min-h-0 min-w-0 flex-col bg-w-paper", className)}
     >
-      <header className="flex shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 px-4 py-3">
+      <header
+        {...(dock ? companionSourceProps(dock.source, undefined, dock.onDocked) : {})}
+        className={cn("flex shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 px-4 py-3", dock && "lg:cursor-grab lg:active:cursor-grabbing")}
+      >
         <ChatsCircle size={18} weight="bold" className="shrink-0 text-w-link" />
         <div className="min-w-0 flex-1">
           <p className="truncate text-w-md font-semibold text-w-strong">{title}</p>
           {subtitle && <p className="truncate text-w-xs text-w-muted">{subtitle}</p>}
         </div>
-        <CloseButton onClose={onClose} label="Close thread" />
+        {dock && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              openCompanionSource(dock.source, dock.onDocked);
+            }}
+            aria-label="Open thread in a tab"
+            title="Open in a tab, or drag onto a dock"
+            className="hidden h-8 w-8 shrink-0 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong lg:grid"
+          >
+            <SquareSplitHorizontal size={15} weight="bold" />
+          </button>
+        )}
+        {!inTab && <CloseButton onClose={onClose} label="Close thread" />}
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2 pt-3">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1 overflow-y-auto pb-4 pt-3 [mask-image:linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)]">
         {items === null ? (
           <p className="px-4 text-w-sm text-w-muted">{failed ? "Could not load this thread." : <Shimmer>Loading the thread</Shimmer>}</p>
         ) : !root ? (
@@ -452,10 +486,23 @@ export function ThreadPanel({
             {note && <div className="mx-4 mt-2">{note}</div>}
           </>
         )}
-        <NewMessagesPill show={follow.unseen} away={follow.away} onClick={follow.jump} />
         <div ref={endRef} />
+        </div>
+        <NewMessagesPill show={follow.unseen} away={follow.away} onClick={follow.jump} />
       </div>
-      {error && <p role="alert" className="mx-4 mb-2 rounded-lg border-2 border-w-danger bg-w-rose p-2 text-w-sm text-w-danger">{error}</p>}
+      {error && (
+        <InlineError
+          className="mx-4 mb-2"
+          offline={!browserOnline()}
+          onRetry={retryable && draft.trim() ? () => submit({ preventDefault() {} } as React.FormEvent) : undefined}
+          onDismiss={() => {
+            setError(null);
+            setRetryable(false);
+          }}
+        >
+          {error}
+        </InlineError>
+      )}
       {trash && (
         <div role="status" className="mx-4 mb-2 flex items-center gap-3 rounded-lg border-2 border-w-line2 bg-w-sand px-3 py-1.5 text-w-sm text-w-text2">
           <span className="min-w-0 flex-1">Reply deleted.</span>
@@ -465,8 +512,8 @@ export function ThreadPanel({
         </div>
       )}
       {canPost && (
-        <div className="shrink-0 px-3 pb-3 pt-1" {...files.dropProps}>
-          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors duration-150 ease-w-out focus-within:border-w-ink">
+        <div className="shrink-0 px-3 pb-3 pt-1 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:pt-0.5" {...files.dropProps}>
+          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] transition-[border-color,box-shadow] duration-150 ease-w-out focus-within:border-w-ink focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]">
             {picker.popover}
             {quote && <QuotePreview quote={quote} onClear={() => setQuote(null)} />}
             <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />
@@ -485,8 +532,8 @@ export function ThreadPanel({
                   if (!v) setDictated(false);
                 }}
                 onDictated={() => setDictated(true)}
-                onKey={picker.onKey}
-                placeholder="Reply in thread"
+                mention={picker}
+                placeholder={subtitle ? `Message ${subtitle}` : "Message thread"}
                 ariaLabel="Reply"
               />
             </form>
@@ -529,12 +576,38 @@ function Row({
       id={item.key}
       flat
       createdAt={item.createdAt}
-      avatar={item.avatar}
+      avatar={
+        item.subject ? (
+          <AuthorProfilePopover subject={item.subject}>
+            <button type="button" aria-label={`Inspect ${item.name}`} className="block rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-w-teal">
+              {item.avatar}
+            </button>
+          </AuthorProfilePopover>
+        ) : (
+          item.avatar
+        )
+      }
       editing={editing}
       fresh={fresh && "in"}
       highlighted={highlighted}
       header={
-        <MessageAuthor name={item.name} agent={item.agent} createdAt={item.createdAt} editedAt={item.editedAt}>
+        <MessageAuthor
+          name={item.name}
+          agent={item.agent}
+          createdAt={item.createdAt}
+          editedAt={item.editedAt}
+          renderName={
+            item.subject
+              ? (label) => (
+                  <AuthorProfilePopover subject={item.subject!}>
+                    <button type="button" className="font-semibold text-w-strong transition-colors hover:text-w-link">
+                      {label}
+                    </button>
+                  </AuthorProfilePopover>
+                )
+              : undefined
+          }
+        >
           {(item.spoken || item.call) && <SpokenMark call={item.call} />}
         </MessageAuthor>
       }

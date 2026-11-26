@@ -3,7 +3,7 @@ export const FOCUS =
 export const EASE = "duration-150 ease-w-press";
 export const MENU =
   "z-[60] overflow-hidden rounded-xl border-2 border-w-ink bg-w-paper p-1.5 text-w-text shadow-[0_4px_0_rgb(var(--w-ink)),0_16px_36px_-14px_rgb(0_0_0/0.45)] [transform-origin:var(--radix-select-content-transform-origin,var(--radix-popover-content-transform-origin,top))] data-[state=open]:animate-w-menu-in data-[state=closed]:animate-w-menu-out motion-reduce:!animate-none";
-export const PANE_TAB_STRIP = "flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b-2 border-dashed border-w-line2 bg-w-sand px-2";
+export const PANE_TAB_STRIP = "@container/strip flex h-10 shrink-0 items-center gap-1 overflow-hidden border-b-2 border-dashed border-w-line2 bg-w-sand pl-2.5 pr-2";
 
 export const PANEL =
   "rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_5px_0_rgb(var(--w-ink))] ring-2 ring-inset ring-w-line";
@@ -27,14 +27,14 @@ export const ICON_BTN_MD = `${CHUNKY} grid h-10 w-10 shrink-0 place-items-center
 export const ICON_BTN = `${CHUNKY} grid h-8 w-8 shrink-0 place-items-center bg-w-card text-w-text hover:bg-w-sand [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10`;
 
 export const TABS =
-  "relative flex shrink-0 gap-1 overflow-x-auto border-b-2 border-w-line px-3 [scrollbar-width:none] sm:px-5 [&:has(>[data-glide=tabs])>[aria-selected=true]]:after:bg-transparent";
-export const TAB = `relative flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-t-md px-2.5 py-3 text-w-sm font-medium transition-colors after:absolute after:inset-x-1.5 after:bottom-0 after:h-[2px] after:rounded-full after:transition-colors ${EASE} ${FOCUS} focus-visible:ring-inset focus-visible:ring-offset-0`;
-export const TAB_ON = "text-w-strong after:bg-w-teal [&_svg]:text-w-link";
-export const TAB_OFF = "text-w-muted after:bg-transparent hover:text-w-text hover:after:bg-w-line2";
+  "relative flex h-12 shrink-0 items-center gap-1 overflow-x-auto border-b-2 border-w-line bg-w-sand/25 px-3 [scrollbar-width:none] sm:px-5 [&::-webkit-scrollbar]:hidden [&:has(>[data-glide=tabs])>[aria-selected=true]]:after:bg-transparent";
+export const TAB = `relative flex shrink-0 self-stretch items-center gap-1.5 whitespace-nowrap rounded-t-md px-2.5 py-0 text-w-sm font-medium transition-colors after:absolute after:inset-x-2 after:bottom-0 after:h-[2.5px] after:rounded-t-sm after:transition-colors ${EASE} ${FOCUS} focus-visible:ring-inset focus-visible:ring-offset-0`;
+export const TAB_ON = "bg-w-paper/70 font-semibold text-w-strong after:bg-w-teal [&_svg]:text-w-link";
+export const TAB_OFF = "text-w-muted after:bg-transparent hover:bg-w-paper/40 hover:text-w-text hover:after:bg-w-line2";
 export const TAB_COUNT = "grid h-[1.125rem] min-w-[1.125rem] place-items-center rounded-[0.3rem] bg-w-sand px-1.5 text-w-3xs font-semibold tabular-nums text-w-text2";
 
 export const SEGMENT = "inline-flex rounded-lg border-2 border-w-ink bg-w-card p-0.5 shadow-[0_2px_0_rgb(var(--w-ink))]";
-export const SEGMENT_ITEM = `rounded-md px-2.5 py-1 text-w-xs font-semibold transition-colors ${EASE} ${FOCUS} focus-visible:ring-offset-0`;
+export const SEGMENT_ITEM = `whitespace-nowrap rounded-md px-2.5 py-1 text-w-xs font-semibold transition-colors ${EASE} ${FOCUS} focus-visible:ring-offset-0`;
 export const SEGMENT_ON = "bg-w-invert text-w-oninvert";
 export const SEGMENT_OFF = "text-w-text2 hover:bg-w-sand hover:text-w-text";
 
@@ -66,16 +66,17 @@ export const COUNT = "inline-grid h-5 min-w-5 place-items-center rounded-[0.3rem
 export const UNREAD = "inline-grid h-[1.125rem] min-w-[1.125rem] shrink-0 place-items-center rounded-[0.3rem] bg-w-alert px-1 text-w-3xs font-bold tabular-nums text-w-onalert";
 
 export const SIDEBAR = "bg-w-sand/50";
-export const NAV_HEADING = "mb-1 flex items-center gap-2 px-2.5 text-w-xs font-medium text-w-muted";
+export const NAV_HEADING = "mb-1.5 flex items-center gap-2 px-2.5 text-w-xs font-semibold tracking-[0.02em] text-w-text2";
 export const NAV_ITEM = `relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-w-sm transition-colors ${EASE} ${FOCUS} focus-visible:ring-offset-0`;
 export const NAV_ON = "bg-w-paper font-semibold text-w-strong ring-2 ring-inset ring-w-line2";
 export const NAV_OFF = "nav-off font-medium text-w-text2 hover:bg-w-paper/60 hover:text-w-text";
 export const NAV_GLIDE = "relative [&_.nav-off:hover]:bg-transparent";
 export const NAV_PILL = "rounded-lg bg-w-paper/70";
 
-export const SCRIM = "fixed inset-0 grid place-items-center bg-w-scrim/55 p-3 backdrop-blur-[2px] max-md:place-items-end max-md:p-0 max-md:pt-10";
+export const SCRIM = "fixed inset-0 grid place-items-center bg-w-scrim/45 p-3 backdrop-blur-[6px] max-md:place-items-end max-md:p-0 max-md:pt-10";
 export const SCRIM_PHONE = "max-md:items-end max-md:p-0 max-md:pt-10";
 export const SHEET_PHONE =
   "w-sheet max-md:max-h-[calc(100svh-2.5rem)] max-md:max-w-none max-md:rounded-b-none max-md:rounded-t-[1.25rem] max-md:border-x-2 max-md:border-b-0 max-md:border-t-2 max-md:pb-[max(1rem,env(safe-area-inset-bottom))] max-md:shadow-[0_-12px_40px_-12px_rgb(0_0_0/0.45)] max-md:before:mx-auto max-md:before:mt-2 max-md:before:mb-1 max-md:before:block max-md:before:h-1.5 max-md:before:w-10 max-md:before:shrink-0 max-md:before:rounded-full max-md:before:bg-w-line2 max-md:before:content-['']";
+export const CENTER_CARD = "w-full origin-center overflow-y-auto rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))]";
 export const MODAL =
   `w-full origin-center overflow-y-auto rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] ${SHEET_PHONE}`;

@@ -41,6 +41,8 @@ pub struct Person {
     pub name: Option<String>,
     pub email: Option<String>,
     pub world_role: Option<String>,
+    #[serde(default)]
+    pub avatar_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 pub use crate::orgs::Viewer;
@@ -65,8 +67,9 @@ pub fn can_manage(v: &Viewer, agent: &WorldAgent) -> bool {
 impl WorldStore {
     pub async fn people_in(&self, org: Uuid) -> Result<Vec<Person>> {
         Ok(sqlx::query_as::<_, Person>(
-            "SELECT u.id, u.name, u.email, world_ladder_role(m.role) AS world_role
+            "SELECT u.id, u.name, u.email, world_ladder_role(m.role) AS world_role, av.updated_at AS avatar_at
              FROM org_members m JOIN users u ON u.id = m.user_id
+             LEFT JOIN user_avatars av ON av.user_id = u.id
              WHERE m.org_id = $1
              ORDER BY u.name NULLS LAST, u.email",
         )

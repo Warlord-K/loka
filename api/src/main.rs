@@ -353,6 +353,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/embeds/slack", get(routes::world::slack_embed))
         .route("/world/embeds/link", get(routes::link_preview::link_embed))
         .route("/world/embeds/link/image", get(routes::link_preview::link_image))
+        .route("/world/embeds/site-icon", get(routes::link_preview::site_icon))
         .route("/world/channels/{id}", get(routes::world::get_channel))
         .route(
             "/world/channels/{id}/messages",
@@ -368,6 +369,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/channels/{id}/read", post(routes::world::read_channel))
         .route("/world/me", get(routes::world::get_me).patch(routes::world::set_me))
         .route("/world/me/move-out", post(routes::move_out::move_out))
+        .route("/world/me/avatar", axum::routing::put(routes::world::set_avatar).delete(routes::world::clear_avatar))
+        .route("/world/people/{id}/avatar", get(routes::world::get_avatar))
         .route("/world/storage", get(routes::cleanup::report))
         .route("/world/storage/cleanup", post(routes::cleanup::cleanup))
         .route("/world/tokens", get(routes::tokens::list).post(routes::tokens::create))

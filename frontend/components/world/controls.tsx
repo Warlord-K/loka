@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
+import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { CaretDown, CaretUpDown, Check, Trash } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { CHUNKY, MENU } from "./styles";
+import { CHUNKY, MENU, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF } from "./styles";
+import { EASE_SMOOTH, SEGMENT_SPRING } from "./motion";
 import Glide from "./glide";
 import { SearchPicker, type SearchPickerGroup } from "./search-picker";
 
@@ -171,5 +173,99 @@ export function ConfirmDelete({ label, onConfirm, className, size = 13 }: { labe
       <Trash size={size} weight="bold" />
       {armed && "Delete?"}
     </button>
+  );
+}
+
+export type SegmentOption<T extends string | number> = {
+  value: T;
+  label: ReactNode | ((on: boolean) => ReactNode);
+  title?: string;
+  ariaLabel?: string;
+  disabled?: boolean;
+  className?: string;
+};
+
+export function Segmented<T extends string | number>({
+  value,
+  onChange,
+  options,
+  ariaLabel,
+  kind = "radio",
+  disabled,
+  className,
+  itemClassName,
+  knobClassName,
+  offClassName = SEGMENT_OFF,
+}: {
+  value: T;
+  onChange: (value: T) => void;
+  options: readonly SegmentOption<T>[];
+  ariaLabel: string;
+  kind?: "radio" | "tab" | "toggle";
+  disabled?: boolean;
+  className?: string;
+  itemClassName?: string;
+  knobClassName?: string;
+  offClassName?: string;
+}) {
+  const id = useId();
+  return (
+    <div role={kind === "tab" ? "tablist" : kind === "radio" ? "radiogroup" : "group"} aria-label={ariaLabel} className={cn(SEGMENT, className)}>
+      <LayoutGroup id={id}>
+        {options.map((option) => {
+          const on = option.value === value;
+          const state = kind === "tab" ? { "aria-selected": on } : kind === "radio" ? { "aria-checked": on } : { "aria-pressed": on };
+          return (
+            <button
+              key={String(option.value)}
+              type="button"
+              role={kind === "toggle" ? undefined : kind}
+              {...state}
+              title={option.title}
+              aria-label={option.ariaLabel}
+              disabled={disabled || option.disabled}
+              onClick={() => !on && onChange(option.value)}
+              className={cn(SEGMENT_ITEM, "relative isolate disabled:opacity-50", on ? "text-w-oninvert" : offClassName, itemClassName, option.className)}
+            >
+              {on && <motion.span layoutId="knob" transition={SEGMENT_SPRING} aria-hidden className={cn("absolute inset-0 -z-10 rounded-md bg-w-invert", knobClassName)} />}
+              {typeof option.label === "function" ? option.label(on) : option.label}
+            </button>
+          );
+        })}
+      </LayoutGroup>
+    </div>
+  );
+}
+
+export function CollapsibleContent({
+  open,
+  className,
+  children,
+}: {
+  open: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <AnimatePresence initial={false}>
+      {open && (
+        <motion.div
+          initial={{ height: 0, opacity: 0 }}
+          animate={{
+            height: "auto",
+            opacity: 1,
+            transition: { height: { duration: 0.22, ease: EASE_SMOOTH }, opacity: { duration: 0.16, delay: 0.04, ease: EASE_SMOOTH } },
+          }}
+          exit={{
+            height: 0,
+            opacity: 0,
+            transition: { height: { duration: 0.18, ease: EASE_SMOOTH }, opacity: { duration: 0.12, ease: EASE_SMOOTH } },
+          }}
+          className={cn("overflow-hidden motion-reduce:transition-none", className)}
+        >
+          {children}
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

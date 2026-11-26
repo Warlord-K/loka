@@ -104,6 +104,7 @@ export type NavigationApplication = {
 
 export type NavigationApplicationOptions = {
   keepSideChat?: boolean;
+  keepConversations?: boolean;
   preservePanels?: boolean;
   loadedList?: boolean;
   messageTarget?: "agent" | "channel";
@@ -153,7 +154,12 @@ export function applyNavigationDestination<T extends NavigationApplication>(
     : applyNavigationTransition(policyKind, current, actions, options.loadedList);
   if (!transition) {
     if (options.keepSideChat && current.wide) actions.showSideChat();
-    actions.closePanels(true);
+    const keep = options.keepConversations ?? true;
+    actions.closePanels(keep);
+    if (!keep) actions.closeTerminal();
+  } else if (options.keepConversations === false) {
+    actions.closePanels(false);
+    actions.closeTerminal();
   }
   if (!transition?.overlay) actions.prepare();
   if (destination.kind === "surface") actions.surface(destination as T & { kind: "surface" });

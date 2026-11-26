@@ -47,6 +47,15 @@ pub fn budget(cli: &str, model: &str) -> i64 {
     budget_with(window(cli, model), fixed_limit())
 }
 
+pub fn request_budget_with(kind: &str, window: Option<i64>, fixed: Option<i64>) -> i64 {
+    let budget = budget_with(window, fixed);
+    if kind == "followup" {
+        budget.min(window.map_or(FORK_LIMIT_FALLBACK, |tokens| tokens * crate::context::FORK_SHARE_PERCENT / 100))
+    } else {
+        budget
+    }
+}
+
 pub fn main_compact_limit(cli: &str, model: &str) -> Option<i64> {
     (fixed_limit() != Some(0)).then(|| budget(cli, model))
 }
@@ -388,7 +397,7 @@ impl WorldStore {
         }
         let measured = self.measure_session(&session, run.id).await?;
         let need = need(measured.used, run.prompt.len() as i64);
-        let budget = budget(&session.backend, &session.model);
+        let budget = request_budget_with(&run.kind, window(&session.backend, &session.model), fixed_limit());
         let native = compact_unsupported(&session.backend).is_none();
         let plan = request_plan(need, budget, native, measured.compacted_last);
         let note = json!({
@@ -993,6 +1002,14 @@ mod tests {
         assert_eq!(budget_with(Some(200_000), Some(120_000)), 120_000, "a fixed limit that fits wins");
         assert_eq!(budget_with(Some(200_000), Some(500_000)), 170_000, "a fixed limit past the window does not");
         assert_eq!(budget_with(Some(200_000), Some(0)), 170_000);
+    }
+
+    #[test]
+    fn follow_ups_compact_once_the_session_fills_most_of_the_window() {
+        assert_eq!(request_budget_with("followup", Some(200_000), None), 140_000);
+        assert_eq!(request_budget_with("review", Some(200_000), None), 170_000);
+        assert_eq!(request_budget_with("followup", Some(200_000), Some(100_000)), 100_000, "a smaller fixed limit still wins");
+        assert_eq!(request_budget_with("followup", None, None), FORK_LIMIT_FALLBACK);
     }
 
     #[test]

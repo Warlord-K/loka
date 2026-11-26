@@ -335,6 +335,7 @@ pub async fn serve_browser(socket: WebSocket, hub: Arc<TermHub>, world: WorldSto
                     let Ok(frame) = serde_json::from_str::<TermFrame>(text.as_str()) else { continue };
                     match &frame {
                         TermFrame::Close { .. } => break,
+                        TermFrame::Ping => hub.touch(grant.session),
                         _ if frame.viewer_input_fits() => hub.on_browser_frame(grant.session, frame_value(&frame)).await,
                         _ => {}
                     }
@@ -416,5 +417,16 @@ mod tests {
         assert_eq!(newest_picture_only(vec![page.clone(), out.clone()]), vec![page, out]);
         assert_eq!(newest_picture_only(vec![picture(7)]), vec![picture(7)]);
         assert!(newest_picture_only(Vec::new()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn ping_resets_terminal_idle_timer() {
+        let hub = TermHub::new();
+        let session = Uuid::new_v4();
+        let (_runner, ..) = hub.register(session, true);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert!(hub.idle_for(session) >= Duration::from_millis(20));
+        hub.touch(session);
+        assert!(hub.idle_for(session) < Duration::from_millis(20));
     }
 }

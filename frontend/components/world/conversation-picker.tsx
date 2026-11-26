@@ -19,7 +19,7 @@ function channelIdentity(kind: SideChannel["kind"]): string {
 }
 
 function ChannelFace({ channel }: { channel: ConversationChannel }) {
-  if (channel.kind === "dm") return <PersonAvatar id={channel.id} name={channelLabel(channel)} size={28} soft />;
+  if (channel.kind === "dm") return <PersonAvatar id={channel.peer_id || channel.id} name={channelLabel(channel)} size={28} soft />;
   const Icon = channel.kind === "team" ? UsersThree : channel.kind === "room" ? Rows : Hash;
   return (
     <span aria-hidden className="grid size-7 shrink-0 place-items-center rounded-md bg-w-field text-w-muted ring-1 ring-inset ring-w-line2">
@@ -123,7 +123,7 @@ export function ConversationPicker({
       <CaretDown size={12} weight="bold" aria-hidden className="text-w-muted transition-transform duration-150 group-data-[state=open]:rotate-180 motion-reduce:transition-none" />
     </button>
   ) : variant === "tab" ? (
-    <button type="button" aria-label={`Switch chat, current: ${selectedTitle}`} title="Switch chat" className={cn("group grid h-6 w-6 shrink-0 place-items-center rounded text-w-muted transition-colors hover:bg-w-paper hover:text-w-text", FOCUS, "focus-visible:ring-offset-0")}>
+    <button type="button" aria-label={`Switch chat, current: ${selectedTitle}`} title="Switch chat" className={cn("group mr-0.5 grid h-5 w-5 shrink-0 place-items-center rounded text-w-muted transition-colors hover:bg-w-paper hover:text-w-text", FOCUS, "focus-visible:ring-offset-0")}>
       <CaretDown size={10} weight="bold" aria-hidden className="transition-transform duration-150 group-data-[state=open]:rotate-180 motion-reduce:transition-none" />
     </button>
   ) : (

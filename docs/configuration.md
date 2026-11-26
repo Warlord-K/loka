@@ -78,7 +78,7 @@ Everything has a working default.
 | `WORLD_TASK_SANDBOX` | `auto` | `auto` (owner quests stay sandboxed), `strict` (fail if the sandbox cannot start) or `off` |
 | `WORLD_CLAUDE_EFFORT` | `medium` for chat, `high` for work | Claude Code effort when a message does not pick one |
 | `WORLD_REVIEWS` | on | `off` disables independent reviews |
-| `WORLD_MAX_REVIEW_ROUNDS` | 2 | Fix rounds after a review asks for changes |
+| `WORLD_MAX_REVIEW_ROUNDS` | 1 | Reviews per quest: each review that asks for changes gets one fix, and the last fix publishes without another review |
 | `WORLD_COMPACT_TOKENS` | model window minus 15% (at least 16k) | Context budget for every session: a resumed request over it compacts natively or continues from a checkpoint. A smaller value wins; `0` turns off the after-turn compaction of main sessions |
 | `WORLD_WARM_SESSIONS`, `WORLD_WARM_IDLE_SECS` | sized from CPU and memory, 1800 | Long-lived main-session processes and their idle timeout |
 | `WORLD_INBOX_CONCURRENCY`, `WORLD_RUN_CONCURRENCY` | sized from CPU and memory | Agents answering at once, and tasks running at once |

@@ -3,13 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Command } from "cmdk";
-import { MagnifyingGlass, User, UserCircleDashed, X } from "@phosphor-icons/react";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { MagnifyingGlass, User, UserCircleDashed, WarningCircle, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type Person, type QuestPatch, type QuestTiming, type TaskBrief, type WorldAgent } from "@/lib/world";
 import type { Role } from "./hud";
+import { BOTTOM_TOAST_MOTION } from "./motion";
 import { BTN, BTN_SECONDARY_SM } from "./styles";
 import { Keycap } from "./keycap";
 import { AgentFace, PersonAvatar } from "./channel-ui";
+import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
 
 export interface QuestViewer {
   id: string | null;
@@ -462,11 +465,29 @@ export function useQuestControls({
           onClose={() => setPicker(null)}
         />
       )}
-      {active && notice && (
-        <div role="status" className="pointer-events-none fixed inset-x-0 bottom-24 z-[94] flex justify-center px-3">
-          <p className="pointer-events-auto rounded-lg border-2 border-w-ink bg-w-lemon px-3 py-1.5 text-w-sm shadow-[0_3px_0_rgb(var(--w-ink))]">{notice}</p>
-        </div>
-      )}
+      <MotionConfig reducedMotion="user">
+        <AnimatePresence>
+          {active && notice && (
+            <motion.div
+              key="selection-notice"
+              role="status"
+              {...BOTTOM_TOAST_MOTION}
+              className="pointer-events-none fixed inset-x-0 bottom-[max(5.5rem,calc(5rem+env(safe-area-inset-bottom)))] z-[94] flex justify-center px-3 sm:bottom-24"
+            >
+              <div className={cn(TOAST_CARD, "max-w-[min(25rem,calc(100vw-1.5rem))] sm:w-auto")}>
+                <div className={TOAST_INNER}>
+                  <div className="flex items-center gap-2.5 p-2 text-w-sm font-medium text-w-strong">
+                    <span aria-hidden className={cn(TOAST_TILE, "bg-w-lemon text-w-warn")}>
+                      <WarningCircle size={15} weight="duotone" />
+                    </span>
+                    <span className="min-w-0 pr-1 leading-snug">{notice}</span>
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </MotionConfig>
     </>
   );
 
@@ -488,21 +509,32 @@ export function useQuestControls({
 }
 
 export function SelectionBar({ count, onStatus, onAssignee, onClear }: { count: number; onStatus: (el: Element) => void; onAssignee: (el: Element) => void; onClear: () => void }) {
-  if (!count) return null;
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-3">
-      <div className={cn("pointer-events-auto flex items-center gap-2 rounded-xl border-[3px] border-w-ink bg-w-paper px-3 py-2 shadow-[0_4px_0_rgb(var(--w-ink))] animate-[pop-in_140ms_ease-out_both] motion-reduce:animate-none")}>
-        <span className="pl-1 pr-1 text-w-sm font-semibold tabular-nums text-w-strong">{count} selected</span>
-        <button type="button" onClick={(e) => onStatus(e.currentTarget)} className={BTN_SECONDARY_SM}>
-          Status <Keycap size="sm">S</Keycap>
-        </button>
-        <button type="button" onClick={(e) => onAssignee(e.currentTarget)} className={BTN_SECONDARY_SM}>
-          Assignee <Keycap size="sm">A</Keycap>
-        </button>
-        <button type="button" onClick={onClear} aria-label="Clear selection" className={cn(BTN, "h-8 w-8 bg-w-card hover:bg-w-sand")}>
-          <X size={13} weight="bold" />
-        </button>
+    <MotionConfig reducedMotion="user">
+      <div className="pointer-events-none absolute inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-10 flex justify-center px-3 sm:bottom-3">
+        <AnimatePresence>
+          {count > 0 && (
+            <motion.div
+              key="selection-bar"
+              {...BOTTOM_TOAST_MOTION}
+              className={cn(TOAST_CARD, "w-auto max-w-[calc(100vw-1.5rem)] bg-w-paper/95 backdrop-blur-md")}
+            >
+              <div className={cn(TOAST_INNER, "flex flex-wrap items-center gap-2 px-3 py-2")}>
+                <span className="pl-1 pr-1 text-w-sm font-semibold tabular-nums text-w-strong">{count} selected</span>
+                <button type="button" onClick={(e) => onStatus(e.currentTarget)} className={BTN_SECONDARY_SM}>
+                  Status <Keycap size="sm">S</Keycap>
+                </button>
+                <button type="button" onClick={(e) => onAssignee(e.currentTarget)} className={BTN_SECONDARY_SM}>
+                  Assignee <Keycap size="sm">A</Keycap>
+                </button>
+                <button type="button" onClick={onClear} aria-label="Clear selection" className={cn(BTN, "h-8 w-8 bg-w-card hover:bg-w-sand")}>
+                  <X size={13} weight="bold" />
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
-    </div>
+    </MotionConfig>
   );
 }

@@ -17,6 +17,7 @@ import { sendQuote, type MessageQuote } from "../quote";
 import type { TerminalReader } from "../terminal";
 import { scrollWithin } from "@/lib/scroll";
 import { consumeDiffHref } from "@/lib/feature-links";
+import { confirmAction } from "../confirm-dialog";
 
 interface Layout {
   tabs: Tab[];
@@ -345,7 +346,7 @@ export function Workbench({
   renderAgent: (agent: WorldAgent, attach: { on: string; off: string; read: () => MessageQuote | null }) => React.ReactNode;
   onOpenAgent: (id: string) => void;
   onClose: () => void;
-  closeRequest: RefObject<(() => boolean) | null>;
+  closeRequest: RefObject<(() => Promise<boolean>) | null>;
 }) {
   const frameStyle: CSSProperties | undefined = frame ? { right: 0, bottom: 0, ...frame } : undefined;
   const frameClass = frame ? cn("z-[40] overflow-hidden", framed && "rounded-tl-2xl") : "inset-0 z-[70]";
@@ -721,9 +722,9 @@ export function Workbench({
     [changes, layout.active, openChange],
   );
 
-  const attemptClose = useCallback(() => {
+  const attemptClose = useCallback(async () => {
     const unsaved = editor.current?.dirtyPaths() ?? [];
-    if (unsaved.length && !window.confirm(`${unsaved.length} file${unsaved.length === 1 ? " has" : "s have"} unsaved changes. Leave the workshop anyway?`)) return false;
+    if (unsaved.length && !(await confirmAction(`${unsaved.length} file${unsaved.length === 1 ? " has" : "s have"} unsaved changes. Leave the workshop anyway?`, { action: "Leave", danger: true }))) return false;
     onClose();
     return true;
   }, [onClose]);

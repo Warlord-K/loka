@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { Command, defaultFilter } from "cmdk";
 import { Check, MagnifyingGlass } from "@phosphor-icons/react";
@@ -60,13 +60,19 @@ export function SearchPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const clearTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(clearTimer.current), []);
   const hasItems = groups.some((group) => group.items.length > 0);
   const typed = query.trim();
   const exact = groups.some((group) => group.items.some((item) => item.value === typed));
   const customValue = allowCustom && typed && !exact ? typed : null;
+  const resetAfterClose = () => {
+    window.clearTimeout(clearTimer.current);
+    clearTimer.current = window.setTimeout(() => setQuery(""), 140);
+  };
   const close = () => {
     setOpen(false);
-    setQuery("");
+    resetAfterClose();
   };
   const pick = (value: string) => {
     close();
@@ -78,7 +84,12 @@ export function SearchPicker({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (!next) setQuery("");
+        if (next) {
+          window.clearTimeout(clearTimer.current);
+          setQuery("");
+        } else {
+          resetAfterClose();
+        }
       }}
     >
       <PopoverPrimitive.Trigger asChild>{trigger}</PopoverPrimitive.Trigger>

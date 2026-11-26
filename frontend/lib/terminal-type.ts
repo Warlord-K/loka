@@ -47,7 +47,7 @@ export function planRequest(at: { phase: ShellPhase; current: string | null; tar
   return at.phase === "live" ? "type" : "queue";
 }
 
-export type TypedReport = { result: Typed; device: string; note: string; context: string };
+export type TypedReport = { result: Typed; device: string; note: string; context: string; ran?: Promise<string | null> };
 
 export function typedReport(result: Typed, device: string): TypedReport | null {
   if (result === "typed") return { result, device, note: `Typed at the prompt on ${device}. Nothing runs until you press Enter.`, context: `Typed at the prompt in the terminal on ${device}, not run yet.` };

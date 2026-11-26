@@ -34,6 +34,9 @@ pub struct ChannelSummary {
     pub unread: i64,
     pub last_message_at: Option<DateTime<Utc>>,
     pub peers: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub peer_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
@@ -94,15 +97,16 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.channel_id, m.author_kind, m.author
         COALESCE(a.name, u.name, u.email, 'system') AS author_name, a.avatar_emoji AS author_emoji,
         m.body, m.mentions, m.created_at, m.meta, m.edited_at, m.reply_to, m.reply_count, m.last_reply_at,
         CASE WHEN m.reply_count > 0 THEN (
-          SELECT jsonb_agg(jsonb_build_object('kind', p.author_kind, 'user_id', p.author_user_id, 'agent_id', p.author_agent_id, 'name', p.name) ORDER BY p.at DESC)
+          SELECT jsonb_agg(jsonb_build_object('kind', p.author_kind, 'user_id', p.author_user_id, 'agent_id', p.author_agent_id, 'name', p.name, 'look', p.look, 'emoji', p.emoji) ORDER BY p.at DESC)
           FROM (
             SELECT r.author_kind, r.author_user_id, r.author_agent_id,
-                   COALESCE(ra.name, ru.name, split_part(ru.email, '@', 1)) AS name, MAX(r.created_at) AS at
+                   COALESCE(ra.name, ru.name, split_part(ru.email, '@', 1)) AS name,
+                   ra.look AS look, ra.avatar_emoji AS emoji, MAX(r.created_at) AS at
             FROM channel_messages r
             LEFT JOIN agent_profiles ra ON ra.id = r.author_agent_id
             LEFT JOIN users ru ON ru.id = r.author_user_id
             WHERE r.reply_to = m.id
-            GROUP BY 1, 2, 3, 4 ORDER BY at DESC LIMIT 4
+            GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY at DESC LIMIT 4
           ) p
         ) END AS reply_authors,
         CASE WHEN m.author_kind = 'user' THEN COALESCE((SELECT jsonb_agg(s.agent_id ORDER BY s.seen_at) FROM channel_message_seen s WHERE s.message_id = m.id), '[]'::jsonb) ELSE '[]'::jsonb END AS seen_by
@@ -219,7 +223,13 @@ impl WorldStore {
                       (SELECT string_agg(COALESCE(u.name, split_part(u.email, '@', 1)), ', ' ORDER BY u.name)
                        FROM channel_members cm JOIN users u ON u.id = cm.member_id
                        WHERE cm.channel_id = c.id AND cm.member_kind = 'user' AND cm.member_id <> $1)
-                    END AS peers
+                    END AS peers,
+                    CASE WHEN c.kind = 'dm' THEN
+                      (SELECT cm.member_id
+                       FROM channel_members cm JOIN users u ON u.id = cm.member_id
+                       WHERE cm.channel_id = c.id AND cm.member_kind = 'user' AND cm.member_id <> $1
+                       ORDER BY u.name, cm.member_id LIMIT 1)
+                    END AS peer_id
              FROM channels c
              WHERE c.org_id = $2 AND (c.kind = 'channel'
                 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.member_kind = 'user' AND cm.member_id = $1))
@@ -561,14 +571,16 @@ impl WorldStore {
         self.post_channel_reply(channel, author, body, meta, None).await
     }
 
-    pub async fn thread_agents(&self, channel_id: Uuid, root: i64) -> Result<Vec<Uuid>> {
+    pub async fn thread_agents(&self, channel_id: Uuid, root: i64, poster: Option<Uuid>) -> Result<Vec<Uuid>> {
         let last: Option<Uuid> = sqlx::query_scalar(
             "SELECT author_agent_id FROM channel_messages
              WHERE channel_id = $1 AND (id = $2 OR reply_to = $2) AND author_agent_id IS NOT NULL
+               AND author_agent_id IS DISTINCT FROM $3
              ORDER BY id DESC LIMIT 1",
         )
         .bind(channel_id)
         .bind(root)
+        .bind(poster)
         .fetch_optional(self.pool())
         .await?
         .flatten();
@@ -586,6 +598,7 @@ impl WorldStore {
             .unwrap_or_default()
             .iter()
             .filter_map(|v| v.as_str().and_then(|s| s.parse().ok()))
+            .filter(|id| Some(*id) != poster)
             .collect())
     }
 
@@ -676,9 +689,13 @@ impl WorldStore {
                 mentioned_agents.push(agent);
             }
         }
-        if let (Some(root), Author::User(_)) = (reply_to, &author) {
+        if let Some(root) = reply_to {
             if mentioned_agents.is_empty() && mentioned_users.is_empty() && !everyone {
-                for id in self.thread_agents(channel.id, root).await? {
+                let speaker = match author {
+                    Author::Agent(id) => Some(id),
+                    Author::User(_) => None,
+                };
+                for id in self.thread_agents(channel.id, root, speaker).await? {
                     if let Some(agent) = agents
                         .iter()
                         .find(|a| a.id == id)
@@ -1002,7 +1019,9 @@ mod tests {
         let rook_now = mentions(rook).await?;
         assert_eq!(rook_now.len(), rook_before + 1, "an untagged reply wakes the agent the thread was for");
         assert_eq!(rook_now.last().expect("thread wake")["reply_to"], json!(ask.id));
+        let rook_before = mentions(rook).await?.len();
         store.post_channel_reply(&channel, Author::Agent(ada), "I can take the docs", Value::Null, Some(ask.id)).await?;
+        assert_eq!(mentions(rook).await?.len(), rook_before + 1, "another agent's untagged reply wakes the agent the thread was for");
         let (ada_before, rook_before) = (mentions(ada).await?.len(), mentions(rook).await?.len());
         store.post_channel_reply(&channel, Author::User(owner), "great, go", Value::Null, Some(ask.id)).await?;
         assert_eq!(mentions(ada).await?.len(), ada_before + 1, "the agent who spoke last in the thread hears the next reply");

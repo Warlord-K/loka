@@ -124,8 +124,9 @@ export function TypingLine({ agentId, channelId, replyTo = null, agents, ownerOf
   const faces = agents ? here.map((t) => agents.find((a) => a.id === t.agentId)).filter((a): a is WorldAgent => !!a).slice(0, 3) : [];
   const owners = here.map((t) => ownerOf?.(t.agentId) ?? null);
   const key = names.map((n, i) => `${owners[i] ?? ""}:${n}`).join("|");
+  const open = names.length > 0 || !!idle;
   return (
-    <div role="status" aria-live="polite" className={cn("relative flex h-6 items-center overflow-hidden px-1 text-w-2xs", className)}>
+    <div role="status" aria-live="polite" className={cn("relative flex items-center overflow-hidden px-1 text-w-2xs transition-[height,margin] duration-150 ease-w-out", open ? cn("mt-1 h-6", className) : "mt-0 h-0")}>
       <AnimatePresence initial={false} mode="popLayout">
         {names.length === 0 && idle && (
           <motion.span key="idle" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} className="flex min-w-0 items-center">

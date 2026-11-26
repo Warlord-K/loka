@@ -4,6 +4,7 @@ import { useId, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { User, UsersThree } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
+import { SEGMENT_SPRING } from "./motion";
 import type { TaskBrief, WorldAgent, WorldItem } from "@/lib/world";
 
 const KEY = "world.everyone";
@@ -58,7 +59,7 @@ export function ownsQuest(task: TaskBrief, byId: Map<string, WorldAgent>, meId: 
   return !task.user_id && !task.assignee_user_id;
 }
 
-const GLIDE = { type: "spring", bounce: 0, visualDuration: 0.26 } as const;
+const GLIDE = SEGMENT_SPRING;
 const ENTER = {
   initial: { opacity: 0, transform: "scale(0.96)" },
   animate: { opacity: 1, transform: "scale(1)", transition: { type: "spring", bounce: 0, visualDuration: 0.2, opacity: { duration: 0.14, ease: "linear" } } },

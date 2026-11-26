@@ -96,7 +96,11 @@ export function MessageMenu({ at, onClose, actions }: { at: Point | null; onClos
   const [hi, setHi] = useState<string | null>(null);
   const closing = useRef<number | undefined>(undefined);
   const point = useRef<Point>({ x: 0, y: 0 });
-  if (at) point.current = at;
+  const kept = useRef<MessageActions>(actions);
+  if (at) {
+    point.current = at;
+    kept.current = actions;
+  }
   const anchor = useMemo(
     () => ({
       current: {
@@ -105,7 +109,7 @@ export function MessageMenu({ at, onClose, actions }: { at: Point | null; onClos
     }),
     [],
   );
-  const sections = groups(actions, copyText);
+  const sections = groups(at !== null ? actions : kept.current, copyText);
   const open = at !== null;
 
   useEffect(() => {

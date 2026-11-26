@@ -53,6 +53,13 @@ pub const CHANNEL_INBOX: &str = "agent_inbox";
 pub const CHANNEL_RUNS: &str = "session_runs";
 pub const CHANNEL_SCHEDULES: &str = "schedules_changed";
 pub const PR_CLOSED_ERROR: &str = "The pull request was closed without merging";
+const SUPERSEDED_RUN: &str = "EXISTS (
+    SELECT 1 FROM session_runs failing JOIN session_runs later
+      ON later.created_at > failing.created_at AND later.id <> failing.id
+    WHERE failing.id = $2 AND later.kind IN ('task', 'followup', 'review', 'publish')
+      AND (later.task_id = $1 OR later.session_id IN (SELECT id FROM agent_sessions WHERE task_id = $1))
+      AND NOT (later.kind = 'followup' AND later.status = 'queued' AND later.session_id = failing.session_id)
+  )";
 
 #[derive(Debug, Clone)]
 pub struct ClosedPullRequest<'a> {
@@ -533,7 +540,7 @@ impl AsideChoice {
 pub const FOLLOWUP_ASK: &str =
     "Answer briefly. If you change anything in the quest folder, describe it and end with an updated report block. Loka publishes the work after a done report, so a pull request that is not open yet is never a reason to report blocked.";
 
-pub const REOPENED_ASK: &str = "Answer briefly. This quest ended without being finished and is open again: do what the message asks, then end with the full report block from your task prompt: status done once the work is finished, or blocked with what still stops you. Loka commits, pushes and opens the pull request itself after a done report, so a pull request that is not open yet is never a reason to report blocked.";
+pub const REOPENED_ASK: &str = "Answer briefly. This quest ended without being finished and is open again: do what the message asks, then end with the full report block from your task prompt: status done once the work is finished, or blocked with what still stops you. Loka commits and pushes your quest branch after a done report and never opens a pull request, so a pull request that is not open yet is never a reason to report blocked.";
 
 pub const REPORT_NUDGE: &str = "[report missing]\nYour last message ended without the report block, so the Loka cannot tell whether this quest is finished. Do not start over and do not redo finished steps. If you started any command in the background, wait for it to finish and read its output. If the work is not finished, keep going from where you stopped. When it is finished, or you are blocked, end your final message with the report block in exactly this form (an HTML comment holding one JSON object, not a markdown section or a YAML code fence), with status done or blocked and the other fields from the task prompt:\n<!-- report\n{\"status\": \"done\", \"summary\": \"What you did in 2-4 sentences\", \"pr_title\": \"...\", \"commit_message\": \"...\", \"checks\": [{\"check\": \"...\", \"how\": \"...\", \"result\": \"pass\"}], \"milestones_done\": [1, 2]}\nreport -->";
 
@@ -2491,7 +2498,7 @@ impl WorldStore {
                 .execute(&mut *tx)
                 .await?;
         }
-        crate::milestones::complete_work_in(&mut tx, task_id, milestone_positions, milestone_titles, error.is_none()).await?;
+        crate::milestones::complete_work_in(&mut tx, task_id, milestone_positions, milestone_titles, status == "done").await?;
         let watching = if error.is_none() || pr_url.is_some() {
             crate::milestones::arm_merge_in(&mut tx, task_id).await?
         } else {
@@ -4128,10 +4135,17 @@ impl WorldStore {
         .bind(current.3)
         .fetch_one(&mut *tx)
         .await?;
+        let starting = current.0 == "task"
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM session_runs WHERE session_id = $1 AND kind = 'task' AND status = 'queued')",
+            )
+            .bind(session.id)
+            .fetch_one(&mut *tx)
+            .await?;
         let ready = if current.0 == "review" {
             (current.4 == Some(true) || task_finished) && (running || current.1.is_some())
         } else {
-            running || current.1.is_some() && (current.2 == "active" || task_finished || !review_active)
+            running || starting || current.1.is_some() && (current.2 == "active" || task_finished || !review_active)
         };
         if !ready {
             if current.1.is_some() || current.0 == "review" && running {
@@ -5220,8 +5234,8 @@ impl WorldStore {
 
     pub async fn task_failure_is_stale(&self, task_id: Uuid, run_id: Uuid) -> Result<bool> {
         Ok(sqlx::query_scalar::<_, bool>(
-            "SELECT CASE
-                 WHEN t.status = 'cancelled' THEN TRUE
+            &format!("SELECT CASE
+                 WHEN t.status IN ('cancelled', 'todo') OR {SUPERSEDED_RUN} THEN TRUE
                  WHEN t.status <> 'done' THEN FALSE
                  ELSE EXISTS (
                    SELECT 1 FROM session_runs r
@@ -5234,7 +5248,7 @@ impl WorldStore {
                    )
                  )
                END
-             FROM agent_tasks t WHERE t.id = $1",
+             FROM agent_tasks t WHERE t.id = $1"),
         )
         .bind(task_id)
         .bind(run_id)
@@ -6001,6 +6015,9 @@ impl WorldStore {
             clarification_agents.extend(cleanup.clarification_agents);
         } else if status != from_status {
             let note = format!("Quest moved to {status} by {by}");
+            if status == "todo" {
+                running.extend(halt_task_runs(&mut tx, task_id, &note).await?.1);
+            }
             clarification_agents.extend(retire_task_continuations(&mut tx, task_id, None, &note).await?);
             if matches!(status.as_str(), "todo" | "planning" | "plan_review" | "review" | "failed") {
                 clarification_agents.extend(settle_task_clarifications(&mut tx, task_id, None, None, None, &note).await?);
@@ -6025,6 +6042,8 @@ impl WorldStore {
         tx.commit().await?;
         clarification_agents.sort_unstable();
         clarification_agents.dedup();
+        running.sort_unstable();
+        running.dedup();
         let _ = self.clear_clarification_waiting(&clarification_agents).await;
         Ok(QuestEdited { status, running })
     }
@@ -6112,7 +6131,7 @@ impl WorldStore {
         Ok(())
     }
 
-    pub async fn fail_task_session(&self, task_id: Uuid, session_id: Uuid, error: &str) -> Result<bool> {
+    pub async fn fail_task_session(&self, task_id: Uuid, session_id: Uuid, run_id: Uuid, error: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
         let task_status = sqlx::query_scalar::<_, String>(
             "SELECT status FROM agent_tasks WHERE id = $1 FOR UPDATE",
@@ -6120,7 +6139,15 @@ impl WorldStore {
         .bind(task_id)
         .fetch_optional(&mut *tx)
         .await?;
-        if task_status.as_deref().is_none_or(|status| matches!(status, "done" | "cancelled")) {
+        if task_status.as_deref().is_none_or(|status| matches!(status, "done" | "cancelled" | "todo")) {
+            return Ok(false);
+        }
+        let superseded = sqlx::query_scalar::<_, bool>(&format!("SELECT {SUPERSEDED_RUN}"))
+            .bind(task_id)
+            .bind(run_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if superseded {
             return Ok(false);
         }
         let session = sqlx::query_scalar::<_, Uuid>(
@@ -7117,7 +7144,7 @@ impl WorldStore {
 
     pub async fn repend_inbox(&self, ids: &[i64]) -> Result<()> {
         sqlx::query(
-            "UPDATE agent_inbox SET status = 'pending', attempts = GREATEST(attempts - 1, 0)
+            "UPDATE agent_inbox SET status = 'pending', attempts = GREATEST(attempts - 1, 0), retry_at = NOW()
              WHERE id = ANY($1) AND status = 'processing'",
         )
         .bind(ids)
@@ -7179,7 +7206,7 @@ impl WorldStore {
         .await?;
         if !runs.is_empty() {
             sqlx::query(
-                "UPDATE agent_inbox SET status = 'pending', attempts = GREATEST(attempts - 1, 0)
+                "UPDATE agent_inbox SET status = 'pending', attempts = GREATEST(attempts - 1, 0), retry_at = NOW()
                  WHERE status = 'processing' AND id IN (SELECT inbox_id FROM runner_run_inbox WHERE run_id = ANY($1))",
             )
             .bind(&runs)
@@ -8614,14 +8641,16 @@ impl WorldStore {
         if roots.is_empty() {
             return Ok(());
         }
-        let authors = sqlx::query_as::<_, (Uuid, String, Option<Uuid>, Option<Uuid>, Option<String>)>(&format!(
-            "SELECT m.reply_to, m.author_kind, m.author_user_id, m.author_agent_id,
-                    COALESCE(a.name, u.name, split_part(u.email, '@', 1)) AS name
+        let authors = sqlx::query_as::<_, (Uuid, String, Option<Uuid>, Option<Uuid>, Option<String>, Option<Value>, Option<String>)>(&format!(
+            "SELECT m.reply_to, m.author_kind, m.author_user_id,
+                    COALESCE(m.author_agent_id, CASE WHEN m.author_kind = 'agent' THEN m.agent_id END) AS author_agent_id,
+                    COALESCE(a.name, u.name, split_part(u.email, '@', 1)) AS name,
+                    a.look AS look, a.avatar_emoji AS emoji
              FROM agent_messages m
-             LEFT JOIN agent_profiles a ON a.id = m.author_agent_id
+             LEFT JOIN agent_profiles a ON a.id = COALESCE(m.author_agent_id, CASE WHEN m.author_kind = 'agent' THEN m.agent_id END)
              LEFT JOIN users u ON u.id = m.author_user_id
              WHERE m.reply_to = ANY($1) AND {}
-             GROUP BY 1, 2, 3, 4, 5
+             GROUP BY 1, 2, 3, 4, 5, 6, 7
              ORDER BY MAX(m.created_at) DESC",
             crate::guests::thread_filter_known(viewer_owns_agent, "$2")
         ))
@@ -8630,10 +8659,10 @@ impl WorldStore {
         .fetch_all(&self.pool)
         .await?;
         let mut by_root: HashMap<Uuid, Vec<Value>> = HashMap::new();
-        for (root, kind, user_id, agent_id, name) in authors {
+        for (root, kind, user_id, agent_id, name, look, emoji) in authors {
             let list = by_root.entry(root).or_default();
             if list.len() < 4 {
-                list.push(json!({ "kind": kind, "user_id": user_id, "agent_id": agent_id, "name": name }));
+                list.push(json!({ "kind": kind, "user_id": user_id, "agent_id": agent_id, "name": name, "look": look, "emoji": emoji }));
             }
         }
         for row in rows.iter_mut() {
@@ -9166,7 +9195,7 @@ async fn lock_task(tx: &mut Transaction<'_, Postgres>, task_id: Uuid) -> Result<
         .ok_or_else(|| anyhow::anyhow!("task not found"))
 }
 
-async fn clean_up_task(tx: &mut Transaction<'_, Postgres>, task_id: Uuid, note: &str) -> Result<TaskCleanup> {
+async fn halt_task_runs(tx: &mut Transaction<'_, Postgres>, task_id: Uuid, note: &str) -> Result<(u64, Vec<Uuid>)> {
     let work = "r.kind IN ('task', 'followup', 'review', 'publish')
                 AND (r.task_id = $1 OR r.session_id IN (SELECT id FROM agent_sessions WHERE task_id = $1))";
     let dropped = sqlx::query(&format!(
@@ -9184,6 +9213,11 @@ async fn clean_up_task(tx: &mut Transaction<'_, Postgres>, task_id: Uuid, note: 
     .bind(task_id)
     .fetch_all(&mut **tx)
     .await?;
+    Ok((dropped, running))
+}
+
+async fn clean_up_task(tx: &mut Transaction<'_, Postgres>, task_id: Uuid, note: &str) -> Result<TaskCleanup> {
+    let (dropped, running) = halt_task_runs(tx, task_id, note).await?;
     let archived = sqlx::query(
         "UPDATE agent_sessions SET status = 'archived', updated_at = NOW()
          WHERE task_id = $1 AND role IN ('task', 'review') AND status <> 'archived'",
@@ -16767,7 +16801,7 @@ pub(crate) mod tests {
         insert_session(&pool, failed_session, agent, "task", "active", Some(failed_task), None, Some("fail-session"), None, None).await?;
         let failed_queued = insert_run(&pool, failed_session, agent, Some(failed_task), "followup", "queued", None).await?;
         let failed_running = insert_run(&pool, failed_session, agent, Some(failed_task), "followup", "running", None).await?;
-        assert!(store.fail_task_session(failed_task, failed_session, "terminal failure").await?);
+        assert!(store.fail_task_session(failed_task, failed_session, failed_running, "terminal failure").await?);
         let failure: (String, Option<String>, String, String, String) = sqlx::query_as(
             "SELECT t.status, t.error_message, s.status, q.status, r.status
              FROM agent_tasks t
@@ -16787,7 +16821,7 @@ pub(crate) mod tests {
             .bind(failed_task)
             .execute(&pool)
             .await?;
-        assert!(!store.fail_task_session(failed_task, failed_session, "late failure").await?);
+        assert!(!store.fail_task_session(failed_task, failed_session, failed_running, "late failure").await?);
         Ok(())
     }
 
@@ -17349,6 +17383,16 @@ mod heartbeat_tests {
                guest BOOLEAN NOT NULL DEFAULT false, retry_at TIMESTAMPTZ, done_at TIMESTAMPTZ, error TEXT,
                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
              );
+             CREATE FUNCTION world_inbox_retry_delay() RETURNS trigger AS $$
+             BEGIN
+               IF NEW.status = 'pending' AND OLD.status = 'processing' AND NEW.retry_at IS NOT DISTINCT FROM OLD.retry_at THEN
+                 NEW.retry_at := NOW() + make_interval(secs => 60 * GREATEST(NEW.attempts, 1));
+               END IF;
+               RETURN NEW;
+             END;
+             $$ LANGUAGE plpgsql;
+             CREATE TRIGGER agent_inbox_retry_delay BEFORE UPDATE ON agent_inbox
+               FOR EACH ROW EXECUTE FUNCTION world_inbox_retry_delay();
              CREATE TABLE agent_sessions (
                id UUID PRIMARY KEY DEFAULT gen_random_uuid(), agent_id UUID NOT NULL, role TEXT NOT NULL, backend TEXT NOT NULL,
                model TEXT NOT NULL, cli_session_id TEXT, parent_session_id UUID, task_id UUID,
@@ -17368,7 +17412,7 @@ mod heartbeat_tests {
                id UUID PRIMARY KEY DEFAULT gen_random_uuid(), agent_id UUID NOT NULL, session_id UUID,
                run_id UUID, author_kind TEXT NOT NULL, author_user_id UUID, author_agent_id UUID,
                body TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), edited_at TIMESTAMPTZ,
-               meta JSONB NOT NULL DEFAULT '{}', reply_to UUID
+               meta JSONB NOT NULL DEFAULT '{}', reply_to UUID, kind TEXT NOT NULL DEFAULT 'chat'
              );
              CREATE TABLE session_runs (
                id UUID PRIMARY KEY DEFAULT gen_random_uuid(), session_id UUID NOT NULL, agent_id UUID NOT NULL,

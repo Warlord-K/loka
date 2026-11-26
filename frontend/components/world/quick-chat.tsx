@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { LayoutGroup, motion } from "framer-motion";
 import { BookmarkSimple, Lightning, Phone, Plus, User, X } from "@phosphor-icons/react";
 import { createRetainedCache } from "@/lib/agent-chat";
 import type { NavigationRequest } from "@/lib/exact-world-navigation";
@@ -9,17 +10,22 @@ import { QUICK_KEEP, QUICK_SKIP, WorldApiError, worldApi, type AgentMessage, typ
 import { runtimeName } from "@/lib/model-names";
 import { latestOnly, startRechecks } from "@/lib/latest";
 import { chatWaiting } from "@/lib/thread-wait";
-import { AgentFace, PersonAvatar } from "./channel-ui";
+import { AgentFace, PersonAvatar, portraitOf, useArtVersion } from "./channel-ui";
 import { AskChoices, AttachButton, AttachmentGrid, DropHint, NewMessagesPill, PendingStrip, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
 import { useDraft } from "./drafts";
 import { WSelect } from "./controls";
 import { MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
+import { AuthorProfilePopover, type ProfileSubject } from "./profile-card";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { useEscape } from "./panels";
 import { QuotedBlock, QuotePreview, quoteProps, useQuote } from "./quote";
 import { RelativeTime } from "./relative-time";
-import { EmptyState, InfoNote, WindowHeader, ListEmpty } from "./settings-shell";
-import { CHUNKY, NAV_OFF, NAV_ON, SIDEBAR, WINDOW } from "./styles";
+import { InlineError } from "./error-ui";
+import { EmptyState, InfoNote, SidebarEdgeToggle, WindowHeader, ListEmpty } from "./settings-shell";
+import { BTN_SECONDARY_SM, CHUNKY, NAV_GLIDE, NAV_OFF, NAV_ON, NAV_PILL, SIDEBAR, WINDOW } from "./styles";
+import { EASE_SMOOTH, SEGMENT_SPRING } from "./motion";
+import Glide from "./glide";
+import { buildMentionCandidates, useMentionPicker } from "./mention-picker";
 import { SpokenMark, VoiceField } from "./voice-ui";
 import { AgentStatus, Shimmer } from "./work-ui";
 import { LocalPathContext } from "./local-path";
@@ -40,6 +46,7 @@ export function openQuickChat(detail: { agentId?: string; sessionId?: string } =
 
 export function QuickChatWindow({
   agents,
+  mentionAgents,
   mainAgentId,
   meId,
   initialAgentId,
@@ -56,6 +63,7 @@ export function QuickChatWindow({
 }: {
   embedded?: boolean;
   agents: WorldAgent[];
+  mentionAgents?: WorldAgent[];
   mainAgentId: string | null;
   meId: string | null;
   initialAgentId?: string | null;
@@ -78,7 +86,31 @@ export function QuickChatWindow({
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
   const reads = useRef(latestOnly());
-  const pane = usePaneWidth("quick.list", 17, 13, 30);
+  const pane = usePaneWidth("quick.list", 16, 13, 28);
+  const [listHidden, setListHidden] = useState(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      return window.localStorage.getItem("world.quick.list") !== "shown";
+    } catch {
+      return true;
+    }
+  });
+  const [listMoving, setListMoving] = useState(false);
+  const listMoveTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (listMoveTimer.current) window.clearTimeout(listMoveTimer.current);
+  }, []);
+  const toggleList = () => {
+    setListMoving(true);
+    if (listMoveTimer.current) window.clearTimeout(listMoveTimer.current);
+    listMoveTimer.current = window.setTimeout(() => setListMoving(false), 360);
+    setListHidden((hidden) => {
+      try {
+        window.localStorage.setItem("world.quick.list", hidden ? "shown" : "hidden");
+      } catch {}
+      return !hidden;
+    });
+  };
   const handles = useAgentHandles(agents);
 
   const loadList = useCallback(() => {
@@ -179,8 +211,9 @@ export function QuickChatWindow({
 
   const conversation = (
     <Conversation
-      key={sessionId ?? `new:${agentId}`}
+      embedded={embedded}
       agents={agents}
+      mentionAgents={mentionAgents ?? agents}
       agent={chatAgent}
       agentId={agentId}
       onPickAgent={(id) => onNavigate(() => setAgentId(id))}
@@ -208,23 +241,57 @@ export function QuickChatWindow({
 
   if (embedded) {
     const mine = (list ?? []).filter((q) => q.agent_id === agentId);
+    const activeCanCall = !!sessionId && !!chat && chat.status !== "archived" && !chat.thread_root && !!chatAgent && call.quickId !== sessionId;
     return (
-      <section aria-label="Quick chat" className="flex min-h-0 flex-1 flex-col">
-        <div className="flex shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 px-3 py-1.5">
-          <Lightning size={14} weight="bold" className="shrink-0 text-w-text2" />
-          <WSelect
-            size="sm"
-            ariaLabel="Quick chat"
-            value={sessionId ?? NEW_CHAT}
-            onChange={(value) => onNavigate(() => (value === NEW_CHAT ? startNew() : pickChat(value)))}
-            className="min-w-0 flex-1"
-            options={[{ value: NEW_CHAT, label: "New quick chat" }, ...mine.map((q) => ({ value: q.id, label: q.title || "Quick chat", hint: q.busy ? "thinking" : undefined }))]}
-          />
-          {sessionId && (
-            <button type="button" onClick={() => void close(sessionId)} aria-label="Close this quick chat" title="Close this quick chat" className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-muted hover:bg-w-paper hover:text-w-text">
-              <X size={12} weight="bold" />
-            </button>
-          )}
+      <section aria-label="Quick chat" className="flex min-h-0 flex-1 flex-col @container/quick">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-w-line bg-w-paper/60 px-3 py-2 @lg/quick:px-5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <WSelect
+              size="sm"
+              icon={<Lightning size={13} weight="bold" />}
+              ariaLabel="Quick chat"
+              value={sessionId ?? NEW_CHAT}
+              onChange={(value) => onNavigate(() => (value === NEW_CHAT ? startNew() : pickChat(value)))}
+              className="w-auto min-w-[10.5rem] max-w-[min(22rem,100%)]"
+              options={[{ value: NEW_CHAT, label: "New quick chat" }, ...mine.map((q) => ({ value: q.id, label: q.title || "Quick chat", hint: q.busy ? "thinking" : undefined }))]}
+            />
+            {sessionId && (
+              <button
+                type="button"
+                onClick={() => onNavigate(() => startNew())}
+                className={cn(BTN_SECONDARY_SM, "shrink-0")}
+                title="Start a fresh quick chat"
+              >
+                <Plus size={12} weight="bold" />
+                <span className="hidden @md/quick:inline">New</span>
+              </button>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {activeCanCall && chatAgent && (
+              <button
+                type="button"
+                onClick={() => onCall(chatAgent.id, sessionId)}
+                aria-label={`Call ${chatAgent.name} from this chat`}
+                title="Call from this chat"
+                className={cn(CHUNKY, "inline-flex h-8 items-center gap-1.5 rounded-md bg-w-teal px-2.5 text-w-xs font-semibold text-w-strong hover:bg-w-teal2")}
+              >
+                <Phone size={13} weight="bold" />
+                <span className="hidden @sm/quick:inline">Call</span>
+              </button>
+            )}
+            {sessionId && (
+              <button
+                type="button"
+                onClick={() => void close(sessionId)}
+                aria-label="Close this quick chat"
+                title="Close this quick chat"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong"
+              >
+                <X size={13} weight="bold" />
+              </button>
+            )}
+          </div>
         </div>
         {conversation}
       </section>
@@ -232,25 +299,48 @@ export function QuickChatWindow({
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Quick chat" className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
+    <div role="dialog" aria-modal="true" aria-label="Quick chat" className={cn(WINDOW, "@container pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
         title="Quick chat"
         icon={Lightning}
+        className="group-data-[tabs]/app:hidden"
         subtitle="Talk with an agent's memory on the side. Their work carries on, and nothing is kept unless you say so."
         onClose={onClose}
       />
-      <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+      <div className="relative flex min-h-0 flex-1 flex-row">
+        {!listHidden && (
+          <div
+            aria-hidden
+            onClick={toggleList}
+            className="absolute inset-0 z-10 animate-w-fade bg-w-scrim/30 @2xl:hidden"
+          />
+        )}
         <div
           style={pane.style}
           className={cn(
-            "flex max-h-[30%] shrink-0 flex-col border-b-2 border-w-line sm:max-h-none sm:border-b-0 sm:border-r-2",
-            pane.custom ? "sm:w-[var(--pane-w)]" : "sm:w-[28%] sm:min-w-[14rem] sm:max-w-[20rem]",
+            "absolute inset-y-0 left-0 z-20 flex min-h-0 shrink-0 @2xl:relative @2xl:inset-auto @2xl:z-auto",
+            listMoving && "transition-[transform,width] duration-300 ease-w-drawer motion-reduce:transition-none",
+            listHidden
+              ? "w-[min(16rem,82cqw)] -translate-x-full @2xl:w-0 @2xl:translate-x-0"
+              : cn(
+                  "w-[min(16rem,82cqw)] translate-x-0 @2xl:translate-x-0",
+                  pane.custom ? "@2xl:w-[var(--pane-w)]" : "@2xl:w-64",
+                ),
+          )}
+        >
+        <div
+          aria-hidden={listHidden || undefined}
+          className={cn(
+            "flex h-full w-full min-w-0 flex-1 flex-col overflow-hidden border-r-2 border-w-line shadow-[8px_0_24px_-12px_rgb(0_0_0/0.3)] @2xl:shadow-none [&>*]:min-w-[14rem]",
+            listMoving && "transition-[opacity,visibility,border-color] duration-300 ease-w-drawer motion-reduce:transition-none",
+            listHidden && "invisible border-r-transparent opacity-0",
             SIDEBAR,
           )}
         >
-          <ul className="flex-1 space-y-0.5 overflow-y-auto p-2">
+          <ul className={cn("relative flex-1 space-y-0.5 overflow-y-auto p-2", NAV_GLIDE)}>
+            <Glide hover=".nav-off" className={NAV_PILL} />
             <li>
-              <button type="button" onClick={() => onNavigate(() => startNew())} className={cn("w-full rounded-lg px-2.5 py-2 text-left text-w-sm transition-colors", sessionId === null ? NAV_ON : NAV_OFF)}>
+              <button type="button" onClick={() => onNavigate(() => startNew())} className={cn("relative z-[1] w-full rounded-lg px-2.5 py-2 text-left text-w-sm transition-colors", sessionId === null ? NAV_ON : NAV_OFF)}>
                 <span className="flex items-center gap-2 font-semibold">
                   <Plus size={14} weight="bold" />
                   New chat
@@ -270,7 +360,7 @@ export function QuickChatWindow({
                   <button
                     type="button"
                     onClick={() => onNavigate(() => pickChat(q.id))}
-                    className={cn("w-full rounded-lg px-2.5 py-2 pr-8 text-left text-w-sm transition-colors", sessionId === q.id ? NAV_ON : NAV_OFF)}
+                    className={cn("relative z-[1] w-full rounded-lg px-2.5 py-2 pr-8 text-left text-w-sm transition-colors", sessionId === q.id ? NAV_ON : NAV_OFF)}
                   >
                     <span className="block truncate font-semibold text-w-strong">{q.title || "Quick chat"}</span>
                     <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-w-xs font-normal text-w-muted">
@@ -293,7 +383,14 @@ export function QuickChatWindow({
             })}
           </ul>
         </div>
-        <PaneResizer pane={pane} edge="right" label="Resize the chat list" className="hidden sm:block" />
+        {!listHidden && <PaneResizer pane={pane} edge="right" label="Resize the chat list" className="hidden @2xl:block" />}
+        <SidebarEdgeToggle
+          open={!listHidden}
+          onToggle={toggleList}
+          showLabel="Show your quick chats"
+          hideLabel="Hide your quick chats"
+        />
+        </div>
         {conversation}
       </div>
     </div>
@@ -301,7 +398,9 @@ export function QuickChatWindow({
 }
 
 function Conversation({
+  embedded = false,
   agents,
+  mentionAgents,
   agent,
   agentId,
   onPickAgent,
@@ -318,7 +417,9 @@ function Conversation({
   onStarted,
   onRefresh,
 }: {
+  embedded?: boolean;
   agents: WorldAgent[];
+  mentionAgents: WorldAgent[];
   agent: WorldAgent | null;
   agentId: string;
   onPickAgent: (id: string) => void;
@@ -341,7 +442,20 @@ function Conversation({
   const [quote, setQuote] = useQuote(sessionId ? `quick:${sessionId}` : null);
   const [error, setError] = useState<string | null>(null);
   const [answering, setAnswering] = useState<Set<string>>(new Set());
-  const inputRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
+  const switchId = useId();
+  useEffect(() => {
+    setError(null);
+    setDictated(false);
+    setAnswering(new Set());
+  }, [sessionId, agentId]);
+  const inputRef = useRef<HTMLElement | null>(null);
+  const artVersion = useArtVersion();
+  const portraits = useMemo(() => Object.fromEntries(mentionAgents.map((a) => [a.id, portraitOf(a)])), [mentionAgents, artVersion]);
+  const candidates = useMemo(
+    () => buildMentionCandidates({ agents: mentionAgents, meId, portraits }),
+    [mentionAgents, meId, portraits],
+  );
+  const picker = useMentionPicker({ value: draft, onChange: setDraft, inputRef, candidates });
   const endRef = useRef<HTMLDivElement>(null);
   const files = useAttachments();
   const messages = useMemo(() => (chat?.messages ?? []).filter((m) => !(m.author_kind === "user" && (m.meta?.answers || m.meta?.voice_request))), [chat]);
@@ -419,61 +533,72 @@ function Conversation({
   const name = agent?.name ?? "your agent";
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="shrink-0 border-b-2 border-dashed border-w-line2 px-4 py-3">
-        {agent && (
-          <div className="flex items-center gap-3">
-            <AgentFace agent={agent} size="2.75rem" rounded="rounded-xl" />
-            <div className="min-w-0 flex-1">
-              <button type="button" onClick={() => onOpenAgent(agent.id)} className="max-w-full truncate text-left text-w-lg font-semibold leading-tight text-w-strong transition-colors hover:text-w-link">
-                {name}
-              </button>
-              <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-w-xs text-w-muted">
-                <AgentStatus agent={agent} />
-                <span aria-hidden>·</span>
-                <span className="shrink-0">{runtimeName(chat?.backend ?? agent.cli, chat?.model ?? agent.model)}</span>
-              </p>
-            </div>
-            {canCall && (
-              <button
-                type="button"
-                onClick={onCall}
-                aria-label={calling === "away" ? `Back to the call with ${name}` : `Call ${name} from this chat`}
-                title={calling === "away" ? "Back to the call" : "Call from this chat"}
-                className={cn(CHUNKY, "grid h-10 w-10 shrink-0 place-items-center bg-w-teal text-w-strong hover:bg-w-teal2")}
-              >
-                <Phone size={17} weight="bold" />
-              </button>
-            )}
-          </div>
-        )}
-        {!sessionId && agents.length > 1 && (
-          <div role="radiogroup" aria-label="Agent for this chat" className="-mx-1 mt-2.5 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5">
-            {agents.map((a) => {
-              const on = a.id === agentId;
-              return (
-                <button
-                  key={a.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  onClick={() => onPickAgent(a.id)}
-                  title={`Chat with ${a.name}`}
-                  className={cn(
-                    "inline-flex shrink-0 items-center gap-1.5 rounded-lg border-2 py-1 pl-1 pr-2 text-w-xs font-semibold transition-colors",
-                    on ? "border-w-teal bg-w-teal/15 text-w-strong" : "border-w-line2 text-w-text2 hover:border-w-ink hover:text-w-strong",
-                  )}
-                >
-                  <AgentFace agent={a} size={20} />
-                  {a.name}
+    <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden [@media(max-height:500px)]:overflow-y-auto">
+      {!embedded && (
+        <div className="shrink-0 border-b-2 border-dashed border-w-line2 px-3 py-2.5 @lg:px-4 @lg:py-3 [@media(max-height:500px)]:py-1.5">
+          {agent && (
+            <div className="flex items-center gap-3">
+              <AgentFace agent={agent} size="2.75rem" rounded="rounded-xl" />
+              <div className="min-w-0 flex-1">
+                <button type="button" onClick={() => onOpenAgent(agent.id)} className="max-w-full truncate text-left text-w-lg font-semibold leading-tight text-w-strong transition-colors hover:text-w-link">
+                  {name}
                 </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                <p className="mt-0.5 flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-w-xs text-w-muted">
+                  <AgentStatus agent={agent} />
+                  <span aria-hidden className="shrink-0">·</span>
+                  <span className="min-w-0 truncate">{runtimeName(chat?.backend ?? agent.cli, chat?.model ?? agent.model)}</span>
+                </p>
+              </div>
+              {canCall && (
+                <button
+                  type="button"
+                  onClick={onCall}
+                  aria-label={calling === "away" ? `Back to the call with ${name}` : `Call ${name} from this chat`}
+                  title={calling === "away" ? "Back to the call" : "Call from this chat"}
+                  className={cn(CHUNKY, "grid h-10 w-10 shrink-0 place-items-center bg-w-teal text-w-strong hover:bg-w-teal2")}
+                >
+                  <Phone size={17} weight="bold" />
+                </button>
+              )}
+            </div>
+          )}
+          {!sessionId && agents.length > 1 && (
+            <LayoutGroup id={`quick-agents-${switchId}`}>
+            <div role="radiogroup" aria-label="Agent for this chat" className="-mx-1 mt-2.5 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none]">
+              {agents.map((a) => {
+                const on = a.id === agentId;
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    onClick={() => onPickAgent(a.id)}
+                    title={`Chat with ${a.name}`}
+                    className={cn(
+                      "relative isolate inline-flex shrink-0 items-center gap-1.5 rounded-lg border-2 py-1 pl-1 pr-2 text-w-xs font-semibold transition-colors duration-150",
+                      on ? "border-transparent text-w-strong" : "border-w-line2 text-w-text2 hover:border-w-ink hover:text-w-strong",
+                    )}
+                  >
+                    {on && <motion.span layoutId="quick-agent-pill" transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute -inset-[2px] -z-10 rounded-lg border-2 border-w-teal bg-w-teal/15" />}
+                    <AgentFace agent={a} size={20} />
+                    {a.name}
+                  </button>
+                );
+              })}
+            </div>
+            </LayoutGroup>
+          )}
+        </div>
+      )}
       {calling === "here" && <div ref={callSlotRef} className="shrink-0" />}
-      <div className="relative min-h-0 flex-1 overflow-y-auto pb-2 pt-3">
+      <div className="relative flex min-h-0 flex-1 flex-col [@media(max-height:500px)]:min-h-[6rem]">
+        <motion.div
+          key={sessionId ?? `new:${agentId}`}
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0, transition: { duration: 0.16, ease: EASE_SMOOTH } }}
+          className="min-h-0 flex-1 overflow-y-auto pb-4 pt-3 [mask-image:linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)]"
+        >
         <InfoNote className="mx-4 mb-3">
           {`Starts from ${name}'s memory. ${name} keeps working on everything else, and nothing here is remembered unless you tap Remember.`}
         </InfoNote>
@@ -491,15 +616,21 @@ function Conversation({
             <Shimmer>{`${name} is thinking`}</Shimmer>
           </p>
         )}
-        <NewMessagesPill show={follow.unseen} away={follow.away} onClick={follow.jump} />
         <div ref={endRef} />
+        </motion.div>
+        <NewMessagesPill show={follow.unseen} away={follow.away} onClick={follow.jump} />
       </div>
-      {error && <p role="alert" className="mx-4 mb-2 rounded-lg border-2 border-w-danger bg-w-rose p-2 text-w-sm text-w-danger">{error}</p>}
+      {error && (
+        <InlineError className="mx-4 mb-2" onDismiss={() => setError(null)}>
+          {error}
+        </InlineError>
+      )}
       {chat?.status === "archived" ? (
         <p className="shrink-0 px-4 pb-4 text-w-sm text-w-muted">This chat is closed. Start a new one to keep talking.</p>
       ) : (
-        <div className="shrink-0 px-3 pb-3 pt-1" {...files.dropProps}>
-          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors duration-150 ease-w-out focus-within:border-w-ink">
+        <div className="shrink-0 px-3 pb-2.5 pt-1 @lg:px-4 @lg:pb-3 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:pt-0.5" {...files.dropProps}>
+          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] transition-[border-color,box-shadow] duration-150 ease-w-out focus-within:border-w-ink focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]">
+            {picker.popover}
             {quote && <QuotePreview quote={quote} onClear={() => setQuote(null)} />}
             <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />
             <DropHint show={files.dragging} />
@@ -511,13 +642,14 @@ function Conversation({
                   end: <SendButton busy={sending} disabled={sending || files.uploading || !draft.trim() || !agentId} />,
                 }}
                 inputRef={inputRef}
+                mention={picker}
                 value={draft}
                 onChange={(v) => {
                   setDraft(v);
                   if (!v) setDictated(false);
                 }}
                 onDictated={() => setDictated(true)}
-                placeholder={sessionId ? `Message ${name}` : `Ask ${name} anything`}
+                placeholder={`Message ${name}`}
                 ariaLabel="Message"
               />
             </form>
@@ -561,6 +693,10 @@ function QuickRow({
   }
   const you = m.author_kind === "user";
   const label = you ? (meId && m.author_user_id === meId ? "You" : "Someone") : agent?.name ?? "Agent";
+  const agentSubject: ProfileSubject | null =
+    !you && agent
+      ? { kind: "agent", agent, onOpen: () => onOpenAgent(agent.id) }
+      : null;
   const avatar = !you && agent ? (
     <AgentFace agent={agent} size={36} />
   ) : label === "You" ? (
@@ -576,9 +712,34 @@ function QuickRow({
       flat
       fresh={fresh && "in"}
       createdAt={m.created_at}
-      avatar={avatar}
+      avatar={
+        agentSubject ? (
+          <AuthorProfilePopover subject={agentSubject}>
+            <button type="button" aria-label={`Inspect ${label}`} className="block rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-w-teal">
+              {avatar}
+            </button>
+          </AuthorProfilePopover>
+        ) : (
+          avatar
+        )
+      }
       header={
-        <MessageAuthor name={label} agent={!you} createdAt={m.created_at} onOpen={!you && agent ? () => onOpenAgent(agent.id) : undefined}>
+        <MessageAuthor
+          name={label}
+          agent={!you}
+          createdAt={m.created_at}
+          renderName={
+            agentSubject
+              ? (nameText) => (
+                  <AuthorProfilePopover subject={agentSubject}>
+                    <button type="button" className="font-semibold text-w-strong transition-colors hover:text-w-link">
+                      {nameText}
+                    </button>
+                  </AuthorProfilePopover>
+                )
+              : undefined
+          }
+        >
           {(m.meta?.spoken || m.meta?.kind === "voice") && <SpokenMark />}
         </MessageAuthor>
       }

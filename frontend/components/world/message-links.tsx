@@ -176,11 +176,10 @@ export function useMessageJump(
         const scope = target.tabKey ? document.querySelector(`[data-message-jump-tab="${CSS.escape(target.tabKey)}"]`) : document;
         const el = scope?.querySelector(`[data-message-id="${CSS.escape(target.id)}"]`);
         if (!el) return;
-        const far = Math.abs(el.getBoundingClientRect().top - window.innerHeight / 2) > window.innerHeight * 1.5;
-        scrollWithin(el, { block: "center", smooth: !far });
+        scrollWithin(el, { block: "center", smooth: true });
         setHighlight(target.id);
         if (timer.current) window.clearTimeout(timer.current);
-        timer.current = window.setTimeout(() => setHighlight((h) => (h === target.id ? null : h)), 2600);
+        timer.current = window.setTimeout(() => setHighlight((h) => (h === target.id ? null : h)), 2800);
       }, 60);
       return;
     }
@@ -208,7 +207,20 @@ export function useMessageJump(
   return highlight;
 }
 
-export const HIGHLIGHT = "ring-4 ring-w-gold ring-offset-2 ring-offset-w-paper transition-shadow duration-300";
+export const HIGHLIGHT = "motion-safe:animate-w-flash motion-reduce:shadow-[0_0_0_3px_rgb(var(--w-gold))]";
+
+export function plainExcerpt(text: string | null | undefined): string {
+  return (text ?? "")
+    .replace(/```[^\n]*\n?([\s\S]*?)(```|$)/g, "$1")
+    .replace(/^[ \t]{0,3}(>[ \t]?)+/gm, "")
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "")
+    .replace(/^[ \t]*([-*+]|\d+[.)])[ \t]+(\[[ xX]\][ \t]+)?/gm, "")
+    .replace(/(\*\*|__)(.+?)\1/g, "$2")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function placeOf(link: LinkedMessage): string {
   if (link.kind === "channel") return link.channel_kind === "dm" ? "in a direct message" : `in #${link.channel_name ?? "a channel"}`;
@@ -259,7 +271,7 @@ export function MessageLink({ reference, label, card = false }: { reference: str
         {link ? (
           <>
             <Byline link={link} />
-            <span className="line-clamp-3 text-w-sm leading-snug text-w-text">{link.excerpt || "(no text)"}</span>
+            <span className="line-clamp-3 text-w-sm leading-snug text-w-text">{plainExcerpt(link.excerpt) || "(no text)"}</span>
           </>
         ) : (
           <span className="h-9 w-full animate-[fade-in_200ms_ease-out] rounded-md bg-w-sand/70" />
@@ -267,7 +279,7 @@ export function MessageLink({ reference, label, card = false }: { reference: str
       </button>
     );
   }
-  const text = label || (link ? `${link.author}: ${link.excerpt}` : "message");
+  const text = label || (link ? `${link.author}: ${plainExcerpt(link.excerpt)}` : "message");
   return (
     <span className="group/link relative inline-block max-w-full align-bottom">
       <button
@@ -286,7 +298,7 @@ export function MessageLink({ reference, label, card = false }: { reference: str
           className="pointer-events-none invisible absolute bottom-full left-0 z-30 mb-1.5 flex w-72 max-w-[80vw] flex-col gap-1 rounded-lg border-2 border-w-ink bg-w-card p-2 text-left font-normal opacity-0 shadow-[0_3px_0_rgb(var(--w-ink))] transition-opacity duration-150 group-focus-within/link:visible group-focus-within/link:opacity-100 group-hover/link:visible group-hover/link:opacity-100 [@media(hover:none)]:hidden"
         >
           <Byline link={link} />
-          <span className="line-clamp-4 text-w-sm leading-snug text-w-text">{link.excerpt || "(no text)"}</span>
+          <span className="line-clamp-4 text-w-sm leading-snug text-w-text">{plainExcerpt(link.excerpt) || "(no text)"}</span>
         </span>
       )}
     </span>

@@ -1,11 +1,11 @@
 "use client";
 
-import { steadyPercent } from "@/lib/utils";
 import { useEffect, useState } from "react";
 import { desktopApi, isDesktopApp, UPDATE_EVENT, type UpdateView } from "@/lib/desktop";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM } from "./styles";
 import { Shimmer } from "./shimmer";
 import { SettingsCard, SettingsGroup, SettingsRow, Switch } from "./settings-shell";
+import { ProgressCircle } from "./context-control";
 
 export type UpdatesState = { view: UpdateView | null; canAuto: boolean; setView: (view: UpdateView) => void };
 
@@ -47,7 +47,12 @@ function Status({ view }: { view: UpdateView }) {
     case "checking":
       return <Shimmer>Checking for updates</Shimmer>;
     case "downloading":
-      return <Shimmer>{`Downloading ${next}${view.progress != null ? ` (${steadyPercent(view.progress * 100)})` : ""}`}</Shimmer>;
+      return (
+        <span className="inline-flex items-center gap-2">
+          <ProgressCircle value={view.progress} size={16} title={view.progress != null ? `${Math.round(view.progress * 100)}% downloaded` : "Downloading update"} />
+          <Shimmer>{`Downloading ${next}`}</Shimmer>
+        </span>
+      );
     case "installing":
       return <Shimmer>{`Installing ${next} and restarting`}</Shimmer>;
     case "waiting":

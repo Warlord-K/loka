@@ -9,6 +9,7 @@ import { APP_HIDE, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, ICON_BTN, ICON_BTN_
 import { AskChoices, AttachButton, AttachmentGrid, CornerCopy, DropHint, DayDivider, DayPill, MessageStamp, NewMessagesPill, PendingStrip, PrChip, QuestCard, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom } from "./chat-kit";
 import { ReportCard, ROLE_LABEL, RunTurn, runIsLive, StatusLine, useEscape, useWorldRefresh, type Progress } from "./panels";
 import { formatTiming, paceLabel, StatusIcon, statusLabel } from "./quest-ui";
+import { ContextMeter, QuestContextPill, useAgentContext } from "./context-control";
 import { Shimmer } from "./work-ui";
 import { VoiceField } from "./voice-ui";
 import { WSelect } from "./controls";
@@ -18,6 +19,7 @@ import { WatchBrowserButton } from "./browser-view";
 import { useFeature } from "./setup-hint";
 import { MilestoneList } from "./milestones-ui";
 import { CloseButton, EmptyState, ListEmpty } from "./settings-shell";
+import { StatusNotice } from "./error-ui";
 import { MessageToolbar } from "./message-row";
 import { worldUrl } from "./message-links";
 import { useCopy } from "@/lib/copy";
@@ -42,6 +44,7 @@ import {
   type QuestSendSnapshot,
 } from "@/lib/quest-room-state";
 import { questAwaitsPlan, questEventTaskId, questNeedsYou, sessionAwaitsPlan } from "@/lib/quest-status";
+import { confirmAction } from "./confirm-dialog";
 
 type RoomRun = QuestRoomPage["room"]["runs"][number];
 
@@ -217,12 +220,19 @@ function eventCards(e: WorldEvent, deliveredSummary = false): { kind: string; da
   return cards;
 }
 
-function duration(run: SessionRun): string {
-  const end = run.finished_at ? Date.parse(run.finished_at) : Date.now();
-  const secs = Math.max(0, Math.round((end - Date.parse(run.created_at)) / 1000));
+function span(from: number, to: number): string {
+  const secs = Math.max(0, Math.round((to - from) / 1000));
   if (secs < 60) return `${secs}s`;
   if (secs < 3600) return `${Math.round(secs / 60)}m`;
   return `${Math.floor(secs / 3600)}h ${Math.round((secs % 3600) / 60)}m`;
+}
+
+function duration(run: SessionRun): string {
+  const end = run.finished_at ? Date.parse(run.finished_at) : Date.now();
+  const queued = Date.parse(run.created_at);
+  if (!run.started_at) return `queued ${span(queued, end)}`;
+  const started = Date.parse(run.started_at);
+  return started - queued >= 60_000 ? `${span(started, end)} after ${span(queued, started)} queued` : span(started, end);
 }
 
 const LIVE_STEPS_MS = 15_000;
@@ -430,7 +440,7 @@ function ClarificationComposer({ taskId, card, onSettled }: { taskId: string; ca
       <fieldset disabled={sending} className="disabled:opacity-60">
         <AskChoices choices={card.meta?.choices ?? []} answered={false} onAnswer={setText} />
       </fieldset>
-      <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors duration-150 ease-w-out focus-within:border-w-ink" {...files.dropProps}>
+      <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] transition-[border-color,box-shadow] duration-150 ease-w-out focus-within:border-w-ink focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]" {...files.dropProps}>
         <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />
         <DropHint show={files.dragging} />
         <form onSubmit={send} className="flex">
@@ -483,7 +493,7 @@ function QuestComposer({ taskId, canonicalTaskId, targets, executor, main, roomR
       };
     });
   }, [crew, byId]);
-  const inputRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLElement | null>(null);
   const picker = useMentionPicker({ value: text, onChange: setText, inputRef, candidates });
 
   const send = async (event: React.FormEvent) => {
@@ -528,7 +538,7 @@ function QuestComposer({ taskId, canonicalTaskId, targets, executor, main, roomR
         <>
           <div className="flex flex-wrap items-center gap-2">
             <span className="shrink-0 text-w-xs text-w-muted">Send to</span>
-            <WSelect ariaLabel="Who gets your message" size="sm" className="min-w-0 flex-1 sm:w-64 sm:flex-none" value={chosen} onChange={setTarget} options={targets} />
+            <WSelect ariaLabel="Who gets your message" size="sm" className="min-w-0 flex-1 @lg:w-64 @lg:flex-none" value={chosen} onChange={setTarget} options={targets} />
             {steering && (
               <label className="flex items-center gap-1.5 text-w-xs text-w-text2">
                 <input type="checkbox" checked={interrupt} onChange={(event) => setInterrupt(event.target.checked)} className="accent-w-alert" />
@@ -536,7 +546,7 @@ function QuestComposer({ taskId, canonicalTaskId, targets, executor, main, roomR
               </label>
             )}
           </div>
-          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card transition-colors duration-150 ease-w-out focus-within:border-w-ink" {...(chosen === "main" ? files.dropProps : {})}>
+          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] transition-[border-color,box-shadow] duration-150 ease-w-out focus-within:border-w-ink focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]" {...(chosen === "main" ? files.dropProps : {})}>
           {chosen === "main" && <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />}
           {chosen === "main" && <DropHint show={files.dragging} />}
           {picker.popover}
@@ -547,12 +557,22 @@ function QuestComposer({ taskId, canonicalTaskId, targets, executor, main, roomR
                 start: chosen === "main" ? <AttachButton onFiles={files.add} /> : undefined,
                 end: <SendButton busy={sending} disabled={(!text.trim() && !(chosen === "main" && files.ready.length)) || sending || files.uploading} />,
               }}
-              placeholder={chosen === "room" ? `Write to the room${candidates.length ? ", or @ someone" : ""}` : chosen === "main" ? `Tell ${main?.name ?? "the agent"} about this quest` : chosen.startsWith("ask:") ? "Ask a quick question" : steering ? "Steer the work: a correction, a hint, a question" : "Ask a question or ask for a change"}
+              placeholder={
+                chosen === "room"
+                  ? "Message room"
+                  : chosen === "main"
+                    ? `Message ${main?.name ?? "agent"}`
+                    : chosen.startsWith("ask:")
+                      ? `Message ${quickAgents.find((agent) => agent.id === chosen.slice(4))?.name ?? "agent"}`
+                      : steering
+                        ? "Message executor"
+                        : "Message agent"
+              }
               ariaLabel="Message for the quest"
               value={text}
               onChange={setText}
               inputRef={inputRef}
-              onKey={picker.onKey}
+              mention={picker}
             />
           </form>
           </div>
@@ -960,6 +980,7 @@ export function QuestRoom({
   const { unseen, away, jump, stick } = useFollowBottom(endRef, tailKey, taskId);
 
   const main = task?.assigned_agent_id ? byId.get(task.assigned_agent_id) : undefined;
+  const { context: mainContext, loading: mainContextLoading } = useAgentContext(main?.id ?? "", Boolean(main?.id), task?.status ?? "");
   const owner = !!main && !!meId && main.owner_user_id === meId;
   const canonicalLead = members?.find((member) => member.default && member.member_kind === "agent" && member.role === "lead")?.member_id;
   const roomOwnerId = members?.find((member) => member.default && member.member_kind === "person" && member.role === "owner")?.member_id ?? (canonicalLead ? byId.get(canonicalLead)?.owner_user_id : undefined) ?? main?.owner_user_id ?? null;
@@ -1162,7 +1183,7 @@ export function QuestRoom({
   const [stopping, setStopping] = useState<"step" | "run" | null>(null);
   const stop = async (mode: "step" | "run") => {
     if (goneRef.current || !liveRun || liveRun.status !== "running" || stopping) return;
-    if (mode === "run" && !window.confirm("Stop this run? The work so far stays, and it can be resumed later.")) return;
+    if (mode === "run" && !(await confirmAction("Stop this run? The work so far stays, and it can be resumed later.", { action: "Stop run", danger: true }))) return;
     setStopping(mode);
     try {
       await worldApi.stopRun(liveRun.id, mode);
@@ -1179,7 +1200,7 @@ export function QuestRoom({
   const [withdrawing, setWithdrawing] = useState<string | null>(null);
   const withdraw = async (run: RoomRun) => {
     if (run.status !== "queued" || withdrawing) return;
-    if (!window.confirm("Withdraw this waiting run? It will not start.")) return;
+    if (!(await confirmAction("Withdraw this waiting run? It will not start.", { action: "Withdraw", danger: true }))) return;
     setWithdrawing(run.id);
     try {
       await worldApi.withdrawRun(run.id);
@@ -1224,7 +1245,6 @@ export function QuestRoom({
 
   const feedList = (
     <div className="space-y-2">
-      <DayPill endRef={endRef} />
       {failed && <p className="text-w-sm text-w-danger">{failed}</p>}
       {task && entries.length === 0 && !clarification && <EmptyState icon={Hourglass} title="Nothing has happened on this quest yet" description="Messages, work and reviews show up here as they happen." />}
       {entries.map((entry, i) => {
@@ -1360,7 +1380,7 @@ export function QuestRoom({
             Quest room{task ? ` · ${statusLabel(task.status)}` : ""}
           </p>
           <div className="mt-0.5 flex items-center gap-2">
-            <h3 className="min-w-0 flex-1 truncate text-w-base font-semibold text-w-strong">{gone ? "Quest unavailable" : task?.title ?? <Shimmer>Opening the room</Shimmer>}</h3>
+            <h3 className="min-w-0 flex-1 truncate text-w-base font-semibold text-w-strong">{gone ? "Quest unavailable" : task?.title ?? <span className="inline-block motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]"><Shimmer>Opening the room</Shimmer></span>}</h3>
             {!gone && (
               <button type="button" onClick={rail.onOpenFull} title="Open the full quest room" aria-label="Open the full quest room" className={ICON_BTN}>
                 <ArrowSquareOut size={14} weight="bold" />
@@ -1373,8 +1393,11 @@ export function QuestRoom({
             </p>
           )}
         </div>
-        <div ref={feedRef} className={cn("relative min-h-0 flex-1 overflow-y-auto px-3 py-2", rail.tab !== "room" && "hidden")}>
-          {feedList}
+        <div className={cn("relative flex min-h-0 flex-1 flex-col", rail.tab !== "room" && "hidden")}>
+          <div ref={feedRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+            {feedList}
+          </div>
+          <DayPill endRef={endRef} />
           {!gone && <NewMessagesPill show={unseen} away={away} onClick={jump} />}
         </div>
         {rail.tab === "room" && !gone && (
@@ -1468,6 +1491,15 @@ export function QuestRoom({
           {!!task.attempts && task.attempts > 1 && (<><dt className="text-w-muted">Approach</dt><dd>Best of {task.attempts}</dd></>)}
           {task.plan_first && (<><dt className="text-w-muted">Plan</dt><dd>Plan first</dd></>)}
           {task.pace && task.pace !== "normal" && (<><dt className="text-w-muted">Pace</dt><dd>{paceLabel(task.pace)}</dd></>)}
+          {main && (
+            <>
+              <dt className="text-w-muted">Context</dt>
+              <dd className="flex flex-wrap items-center gap-2">
+                <QuestContextPill level={main.quest_context ?? "lean"} inherited />
+                {(mainContext || mainContextLoading) && <ContextMeter context={mainContext} loading={mainContextLoading} className="text-w-xs" />}
+              </dd>
+            </>
+          )}
           {usage && (<><dt className="text-w-muted">Spent</dt><dd className="font-mono text-w-xs text-w-text2">{usage} so far</dd></>)}
         </dl>
       </section>
@@ -1562,7 +1594,7 @@ export function QuestRoom({
             {task && <StatusIcon status={task.status} size={12} />}
             <span className="truncate"><span className="hidden sm:inline">Quest room{task ? " · " : ""}</span>{task ? statusLabel(task.status) : <span className="sm:hidden">Quest room</span>}{task?.repo ? ` · ${task.repo}` : ""}</span>
           </p>
-          <h2 className={cn("truncate font-semibold leading-tight text-w-strong", pane ? "text-w-sm" : "mt-0.5 text-w-xl")}>{gone ? "Quest unavailable" : task?.title ?? <Shimmer>Opening the room</Shimmer>}</h2>
+          <h2 className={cn("truncate font-semibold leading-tight text-w-strong", pane ? "text-w-sm" : "mt-0.5 text-w-xl")}>{gone ? "Quest unavailable" : task?.title ?? <span className="inline-block motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]"><Shimmer>Opening the room</Shimmer></span>}</h2>
         </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {!gone && (
@@ -1609,13 +1641,10 @@ export function QuestRoom({
               </p>
             )}
         {stopReason && (
-          <div className="mt-2 rounded-lg border-2 border-w-ink bg-w-rose px-2.5 py-1.5 text-w-sm">
-            <span className="text-w-xs font-semibold text-w-danger">Why it stopped</span>
-            <p className="mt-0.5">
-              <span className="font-semibold">{stopReason.label}.</span> {stopReason.reason}
-              {stopReason.retried && " Loka had already tried again once, so it needs a look."}
-            </p>
-          </div>
+          <StatusNotice className="mt-2 max-w-2xl" label="Why it stopped" compact>
+            <span className="font-semibold">{stopReason.label}.</span> {stopReason.reason}
+            {stopReason.retried && " Loka had already tried again once, so it needs a look."}
+          </StatusNotice>
         )}
 
         {resumable && task?.status !== "done" && (
@@ -1669,14 +1698,17 @@ export function QuestRoom({
           {!gone && <div className="shrink-0 px-4 empty:hidden sm:px-6">
         {!gone && <NeedsYouStrip items={board.needsYou} threads={board.all} byId={byId} meId={meId} focus={focus} onAnswer={answerRoomCard} onPark={park} parking={parking} onOpenAgent={onOpenAgent} handles={handles} />}
           </div>}
-      <div ref={feedRef} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
-        {!gone && task && !wide && (
-          <details className="mb-4 rounded-xl border-2 border-w-line bg-w-card/70 px-3.5 py-2.5">
-            <summary className="cursor-pointer text-w-sm font-semibold text-w-text2">Quest details</summary>
-            <div className="mt-3 space-y-5">{details}</div>
-          </details>
-        )}
-        {feedList}
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div ref={feedRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+          {!gone && task && !wide && (
+            <details className="mb-4 rounded-xl border-2 border-w-line bg-w-card/70 px-3.5 py-2.5">
+              <summary className="cursor-pointer text-w-sm font-semibold text-w-text2">Quest details</summary>
+              <div className="mt-3 space-y-5">{details}</div>
+            </details>
+          )}
+          {feedList}
+        </div>
+        <DayPill endRef={endRef} />
         {!gone && <NewMessagesPill show={unseen} away={away} onClick={jump} />}
       </div>
 

@@ -36,7 +36,10 @@ export function ellipse(ctx: Ctx, cx: number, cy: number, rx: number, ry: number
 }
 
 function parse(hex: string): [number, number, number] {
-  const n = parseInt(hex.slice(1), 16);
+  if (typeof hex !== "string") return [0, 0, 0];
+  const raw = hex.startsWith("#") ? hex.slice(1) : hex;
+  const full = raw.length === 3 ? raw.replace(/./g, "$&$&") : raw;
+  const n = /^[0-9a-fA-F]{6}$/.test(full) ? parseInt(full, 16) : 0;
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 

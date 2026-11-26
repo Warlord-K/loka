@@ -7,12 +7,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
 import { Archive, ArrowCounterClockwise, Broom, Stack, Star, Globe, HandArrowUp, LockSimple, MagnifyingGlass, Plus, ShieldCheck, Trash, X, Rss, CalendarBlank, Plugs, BookOpen, ChartBar, GithubLogo, UsersThree } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { APPROVAL_MODES, QUEST_CONTEXTS, cliOptions, compactNumber, formatUsage, reviewerLabel, type AgentUsageRow, type BackendModels, POWERS, SUBSCRIPTION_EVENTS, worldApi, WorldApiError, type AgentFeed, type FeedSecret, type AgentSchedule, prActionState, type AgentWatch, type WorldEvent, type AgentUsage, type ApprovalMode, type QuestContext, type McpServer, type Person, type Skill, type WorldAgent } from "@/lib/world";
+import { APPROVAL_MODES, compactNumber, formatUsage, reviewerLabel, type AgentUsageRow, POWERS, SUBSCRIPTION_EVENTS, worldApi, WorldApiError, type AgentFeed, type FeedSecret, type AgentSchedule, prActionState, type AgentWatch, type WorldEvent, type AgentUsage, type ApprovalMode, type QuestContext, type McpServer, type Person, type Skill, type WorldAgent } from "@/lib/world";
 import { BTN, BTN_MD, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT } from "./styles";
-import { ConfirmDelete, WCombobox, WSelect } from "./controls";
+import { ConfirmDelete, WSelect } from "./controls";
+import { CliPicker, ModelPicker, cliModelsFor, useBackendCatalog } from "./runtime-controls";
+import { QuestContextPicker } from "./context-control";
 import { VoiceField } from "./voice-ui";
 import { SlackMark, useWorldRefresh } from "./panels";
-import { modelName } from "@/lib/model-names";
 import { EmptyState, SEARCH_ROW_FOCUS, SEARCH_ROW_RING, SwitchMark } from "./settings-shell";
 import { CornerCopy } from "./chat-kit";
 import { CrewMix } from "./crew-ui";
@@ -20,10 +21,10 @@ import { ASKING_MODES, askingServed, cleanVariants, MAX_CREW } from "@/lib/quest
 import { mixProblem } from "@/lib/quest-board";
 import type { Asking, MixSlot } from "@/lib/quest-board";
 
-const LABEL = "mb-1.5 block text-w-sm font-medium text-w-text2";
-const SECTION = "space-y-3 rounded-xl border-2 border-w-line bg-w-card/70 p-4";
+const LABEL = "mb-1.5 block text-w-xs font-semibold text-w-muted";
+const SECTION = "space-y-3 rounded-xl border-2 border-w-line bg-w-card/70 p-4 shadow-[0_1px_0_rgb(var(--w-line))]";
+const ROW_ICON = "grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-w-line2 bg-w-paper";
 
-const EMPTY_BACKENDS: Record<string, BackendModels> = {};
 const EMPTY_STRINGS: string[] = [];
 const EMPTY_FEEDS: AgentFeed[] = [];
 const EMPTY_SCHEDULES: AgentSchedule[] = [];
@@ -166,17 +167,20 @@ export function ApprovalRow({ agent, canChange, onUpdated }: { agent: WorldAgent
       setBusy(false);
     }
   };
-  const fallback = agent.cli === "claude" ? "Haiku models have no safety check, so auto approve gives them full access." : agent.cli === "codex" ? null : `${agent.cli} has no safety check, so it always runs with full access.`;
+  const fallback = agent.cli === "claude" ? "Haiku models cannot run auto approve, so pick Sonnet or Opus, or Full access." : agent.cli === "codex" ? null : `${agent.cli} has no safety check, so it always runs with full access.`;
   return (
     <section className={cn(SECTION, "flex flex-wrap items-center gap-3 space-y-0")}>
-      <ShieldCheck size={20} weight="bold" className="text-w-teal" />
+      <span aria-hidden className={cn(ROW_ICON, "text-w-link")}>
+        <ShieldCheck size={17} weight="duotone" />
+      </span>
       <span className="min-w-0 flex-1 text-w-sm text-w-text2">
-        {failed ? "Could not change approvals." : `How ${agent.name}'s quests get permission to run commands and edit files.`}
-        {fallback && <span className="block text-w-xs text-w-muted">{fallback}</span>}
+        <span className="block font-semibold text-w-strong">Quest approvals</span>
+        {failed ? <span className="text-w-danger">Could not change approvals.</span> : `How ${agent.name}'s quests get permission to run commands and edit files.`}
+        {fallback && <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">{fallback}</span>}
       </span>
       <WSelect
         ariaLabel="Approval mode"
-        className="w-44"
+        className="w-full max-w-[12rem] @md:w-44"
         value={mode}
         disabled={busy}
         onChange={(v) => void pick(v as ApprovalMode)}
@@ -204,20 +208,22 @@ export function QuestContextRow({ agent, canChange, onUpdated }: { agent: WorldA
     }
   };
   return (
-    <section className={cn(SECTION, "flex flex-wrap items-center gap-3 space-y-0")}>
-      <Stack size={20} weight="bold" className="text-w-teal" />
-      <span className="min-w-0 flex-1 text-w-sm text-w-text2">
-        {failed ? "Could not change quest context." : `How much of ${agent.name}'s main chat a new quest starts with.`}
-        <span className="block text-w-xs text-w-muted">{QUEST_CONTEXTS.find((c) => c.value === level)?.hint}.</span>
+    <section className={cn(SECTION, "flex flex-wrap items-start gap-3 space-y-0")}>
+      <span aria-hidden className={cn(ROW_ICON, "text-w-link")}>
+        <Stack size={17} weight="duotone" />
       </span>
-      <WSelect
-        ariaLabel="Quest context"
-        className="w-44"
-        value={level}
-        disabled={busy}
-        onChange={(v) => void pick(v as QuestContext)}
-        options={QUEST_CONTEXTS.map((c) => ({ value: c.value, label: c.label, hint: c.hint }))}
-      />
+      <div className="min-w-0 flex-1 space-y-2">
+        <span className="block text-w-sm text-w-text2">
+          <span className="block font-semibold text-w-strong">Quest context</span>
+          {failed ? <span className="text-w-danger">Could not change quest context.</span> : `How much of ${agent.name}'s main chat a new quest starts with.`}
+        </span>
+        <QuestContextPicker
+          ariaLabel="Quest context"
+          value={level}
+          busy={busy}
+          onChange={(v) => void pick(v as QuestContext)}
+        />
+      </div>
     </section>
   );
 }
@@ -245,14 +251,17 @@ export function AskingRow({ agent, canChange, onUpdated }: { agent: WorldAgent; 
   return (
     <section className={SECTION}>
       <div className="flex flex-wrap items-center gap-3">
-        <UsersThree size={20} weight="bold" className="text-w-teal" />
+        <span aria-hidden className={cn(ROW_ICON, "text-w-link")}>
+          <UsersThree size={17} weight="duotone" />
+        </span>
         <span className="min-w-0 flex-1 text-w-sm text-w-text2">
-          {failed ? "Could not change access." : `Who ${agent.name}'s quests ask when they are missing something.`}
-          <span className="block text-w-xs text-w-muted">{ASKING_MODES.find((m) => m.value === mode)?.hint}. Only taste, keys, money or anything that can&apos;t be undone reaches you.</span>
+          <span className="block font-semibold text-w-strong">Questions while working</span>
+          {failed ? <span className="text-w-danger">Could not change access.</span> : `Who ${agent.name}'s quests ask when they are missing something.`}
+          <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">{ASKING_MODES.find((m) => m.value === mode)?.hint}. Only taste, keys, money or anything that can&apos;t be undone reaches you.</span>
         </span>
         <WSelect
           ariaLabel="Access"
-          className="w-44"
+          className="w-full max-w-[12rem] @md:w-44"
           value={mode}
           disabled={busy}
           onChange={(v) => v !== mode && void save({ asking: v as Asking })}
@@ -275,7 +284,7 @@ export function AskingRow({ agent, canChange, onUpdated }: { agent: WorldAgent; 
 export function ReviewerRow({ agent, canChange, onUpdated }: { agent: WorldAgent; canChange: boolean; onUpdated: (agent: WorldAgent) => void }) {
   const [cli, setCli] = useState(agent.reviewer?.cli ?? "");
   const [model, setModel] = useState(agent.reviewer?.model ?? "");
-  const backends: Record<string, BackendModels> = useQuery({ queryKey: qk.backends(), queryFn: () => worldApi.backends() }).data ?? EMPTY_BACKENDS;
+  const { backends, loading } = useBackendCatalog();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -284,7 +293,8 @@ export function ReviewerRow({ agent, canChange, onUpdated }: { agent: WorldAgent
   }, [agent.reviewer?.cli, agent.reviewer?.model]);
   if (!canChange) return null;
   const effectiveCli = cli || agent.cli;
-  const suggestions = Array.from(new Set([...(backends[effectiveCli]?.models ?? []), ...(effectiveCli === "claude" ? ["fable", "opus", "sonnet", "haiku"] : [])]));
+  const suggestions = cliModelsFor(effectiveCli, backends, effectiveCli === "claude" ? ["fable"] : []);
+  const clis = Object.keys(backends).length ? Array.from(new Set([agent.cli, ...Object.keys(backends)])) : ["claude", "codex", "cursor", "omp"];
   const saved = agent.reviewer ?? null;
   const dirty = (saved?.cli ?? "") !== cli || (saved?.model ?? "") !== model.trim();
   const save = async (next: { cli?: string; model: string } | null) => {
@@ -301,28 +311,39 @@ export function ReviewerRow({ agent, canChange, onUpdated }: { agent: WorldAgent
   return (
     <section className={SECTION}>
       <div className="flex items-start gap-3">
-        <MagnifyingGlass size={20} weight="bold" className="mt-0.5 text-w-teal" />
+        <span aria-hidden className={cn(ROW_ICON, "text-w-link")}>
+          <MagnifyingGlass size={17} weight="duotone" />
+        </span>
         <span className="min-w-0 flex-1 text-w-sm text-w-text2">
-          {failed ? "Could not change the reviewer." : `Who reviews ${agent.name}'s quests when a review is on. Now: ${reviewerLabel(saved, agent)}${saved ? "" : " (their own model)"}.`}
-          <span className="block text-w-xs text-w-muted">Reviews start fresh, so any CLI on their device works. A quest can still pick its own reviewer.</span>
+          <span className="block font-semibold text-w-strong">Independent reviewer</span>
+          {failed ? <span className="text-w-danger">Could not change the reviewer.</span> : `Now: ${reviewerLabel(saved, agent)}${saved ? "" : " (their own model)"}.`}
+          <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">Reviews start fresh, so any CLI on their device works. A quest can still pick its own reviewer.</span>
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <WSelect
+        <CliPicker
           ariaLabel="Reviewer CLI"
-          className="w-40"
+          className="w-full sm:w-44"
           value={cli}
           disabled={busy}
+          loading={loading}
           onChange={setCli}
-          options={[{ value: "", label: "Quest's CLI", hint: agent.cli }, ...cliOptions("opencode" in backends, agent.reviewer?.cli)]}
+          options={[
+            { value: "", label: "Quest's CLI", hint: agent.cli },
+            ...clis.map((c) => ({ value: c, label: c === "claude" ? "Claude Code" : c === "codex" ? "Codex" : c === "cursor" ? "Cursor" : c === "opencode" ? "OpenCode" : "oh-my-pi" })),
+          ]}
         />
-        <div className="min-w-40 flex-1">
-          <WCombobox
+        <div className="min-w-44 flex-1">
+          <ModelPicker
+            cli={effectiveCli}
             ariaLabel="Reviewer model"
             value={model}
             onChange={setModel}
             placeholder="Their own model"
-            options={suggestions.map((m) => ({ value: m, label: modelName(m), hint: m === backends[effectiveCli]?.default_model ? "default" : backends[effectiveCli]?.labels?.[m] }))}
+            options={suggestions}
+            loading={loading}
+            defaultModel={backends[effectiveCli]?.default_model}
+            labels={backends[effectiveCli]?.labels}
           />
         </div>
         <button
@@ -359,12 +380,17 @@ export function TidyHistoryRow({ agent, canTidy }: { agent: WorldAgent; canTidy:
     }
   };
   return (
-    <section className={cn(SECTION, "flex items-center gap-3 space-y-0")}>
-      <Broom size={20} weight="bold" className="text-w-text2" />
-      <span className="min-w-0 flex-1 text-w-sm text-w-text2">
-        {note ?? `Clear ${agent.name}'s failed turns that did nothing, so their history loads fast. Replies, quests and memory stay.`}
+    <section className={cn(SECTION, "flex flex-wrap items-center gap-3 space-y-0")}>
+      <span aria-hidden className={cn(ROW_ICON, "text-w-text2")}>
+        <Broom size={17} weight="duotone" />
       </span>
-      <button type="button" disabled={busy} onClick={() => void tidy()} className={BTN_SECONDARY}>
+      <span className="min-w-0 flex-1 text-w-sm text-w-text2">
+        <span className="block font-semibold text-w-strong">Tidy history</span>
+        <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">
+          {note ?? `Clear ${agent.name}'s failed turns that did nothing, so their history loads fast. Replies, quests and memory stay.`}
+        </span>
+      </span>
+      <button type="button" disabled={busy} onClick={() => void tidy()} className={cn(BTN_SECONDARY, "shrink-0")}>
         {busy ? "Tidying" : "Tidy history"}
       </button>
     </section>
@@ -391,12 +417,17 @@ export function ResetContextRow({ agent, canReset }: { agent: WorldAgent; canRes
     }
   };
   return (
-    <section className={cn(SECTION, "flex items-center gap-3 space-y-0")}>
-      <ArrowCounterClockwise size={20} weight="bold" className="text-w-text2" />
+    <section className={cn(SECTION, "flex flex-wrap items-center gap-3 space-y-0")}>
+      <span aria-hidden className={cn(ROW_ICON, "text-w-text2")}>
+        <ArrowCounterClockwise size={17} weight="bold" />
+      </span>
       <span className="min-w-0 flex-1 text-w-sm text-w-text2">
-        {note ?? (confirm
-          ? `Really reset ${agent.name}'s mind? Their notes get rewritten first, then the conversation memory starts over.`
-          : `Start ${agent.name} with a fresh mind: notes are rewritten first, the chat memory resets, old messages stay visible.`)}
+        <span className="block font-semibold text-w-strong">Reset memory</span>
+        <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">
+          {note ?? (confirm
+            ? `Really reset ${agent.name}'s mind? Their notes get rewritten first, then the conversation memory starts over.`
+            : `Start ${agent.name} with a fresh mind: notes are rewritten first, the chat memory resets, old messages stay visible.`)}
+        </span>
       </span>
       {confirm ? (
         <span className="flex shrink-0 gap-2">
@@ -432,13 +463,21 @@ export function PowersSection({ agent, onUpdated }: { agent: WorldAgent; onUpdat
       setError("Could not change that power.");
     }
   };
+  const activeCount = POWERS.length - revoked.length;
   return (
-    <section className={SECTION}>
-      <p className="text-w-sm font-semibold text-w-strong">Powers</p>
-      <p className="text-w-xs text-w-muted">
-        Every agent starts with every power. Switch one off to take it away. You can also ask any agent with Manage powers to do it for you.
-      </p>
-      <ul className="grid gap-1.5 sm:grid-cols-2">
+    <section className="overflow-hidden rounded-xl border-2 border-w-line bg-w-card/70 shadow-[0_1px_0_rgb(var(--w-line))]">
+      <div className="flex flex-wrap items-start justify-between gap-2 px-4 py-3.5">
+        <div className="min-w-0 flex-1">
+          <p className="text-w-sm font-semibold text-w-strong">Powers</p>
+          <p className="mt-0.5 max-w-prose text-w-xs leading-relaxed text-w-muted">
+            Every agent starts with every power. Switch one off to take it away, or ask any agent with Manage powers.
+          </p>
+        </div>
+        <span className="shrink-0 rounded-md border border-w-line2 bg-w-paper px-2 py-0.5 text-w-2xs font-semibold tabular-nums text-w-text2">
+          {activeCount} / {POWERS.length} on
+        </span>
+      </div>
+      <ul className="divide-y divide-w-line/80 border-t-2 border-w-line">
         {POWERS.map((p) => {
           const on = !revoked.includes(p.id);
           return (
@@ -449,21 +488,28 @@ export function PowersSection({ agent, onUpdated }: { agent: WorldAgent; onUpdat
                 aria-checked={on}
                 onClick={() => void toggle(p.id)}
                 className={cn(
-                  "flex w-full items-start gap-2 rounded-md border px-2.5 py-1.5 text-left transition-colors",
-                  on ? "border-w-teal bg-w-teal/10" : "border-w-line bg-w-field/70 opacity-70",
+                  "flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors duration-150",
+                  on ? "hover:bg-w-sand/35" : "bg-w-sand/20 hover:bg-w-sand/40",
                 )}
               >
-                <SwitchMark checked={on} className="mt-0.5" />
-                <span className="min-w-0">
-                  <span className="block text-w-sm font-medium">{p.label}</span>
-                  <span className="block text-w-xs text-w-muted">{p.detail}</span>
+                <span className={cn("min-w-0 flex-1 transition-opacity duration-150", !on && "opacity-70")}>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="text-w-sm font-semibold text-w-strong">{p.label}</span>
+                    {!on && (
+                      <span className="rounded bg-w-sand px-1.5 py-0.5 text-w-3xs font-semibold text-w-muted">
+                        Off
+                      </span>
+                    )}
+                  </span>
+                  <span className="mt-0.5 block max-w-prose text-w-xs leading-relaxed text-w-muted">{p.detail}</span>
                 </span>
+                <SwitchMark checked={on} className="shrink-0" />
               </button>
             </li>
           );
         })}
       </ul>
-      {error && <p role="alert" className="text-w-xs text-w-danger">{error}</p>}
+      {error && <p role="alert" className="border-t border-w-danger/30 bg-w-rose/40 px-4 py-2 text-w-xs text-w-danger">{error}</p>}
     </section>
   );
 }
@@ -502,11 +548,18 @@ export function SubscriptionsSection({ agentId, agentName, canChange }: { agentI
   };
   return (
     <section className={SECTION}>
-      <p className="text-w-sm font-semibold text-w-strong">Subscriptions</p>
-      <p className="text-w-xs text-w-muted">
-        {agentName} hears about these as they happen and decides whether they matter, instead of checking on a timer. Only events from your own agents, your Slack, your GitHub and your timers reach it.
-      </p>
-      <ul className="grid gap-1.5 sm:grid-cols-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="text-w-sm font-semibold text-w-strong">Subscriptions</p>
+          <p className="mt-0.5 max-w-prose text-w-xs leading-relaxed text-w-muted">
+            {agentName} hears about these as they happen and decides whether they matter. Only events from your own agents, Slack, GitHub and timers reach it.
+          </p>
+        </div>
+        <span className="shrink-0 rounded-md border border-w-line2 bg-w-paper px-2 py-0.5 text-w-2xs font-semibold tabular-nums text-w-text2">
+          {subs.length} active
+        </span>
+      </div>
+      <ul className="divide-y divide-w-line/80 overflow-hidden rounded-xl border-2 border-w-line bg-w-paper/55">
         {SUBSCRIPTION_EVENTS.map((ev) => {
           const on = subs.includes(ev.id);
           return (
@@ -518,19 +571,19 @@ export function SubscriptionsSection({ agentId, agentName, canChange }: { agentI
                 disabled={!canChange}
                 onClick={() => toggle(ev.id)}
                 className={cn(
-                  "flex w-full items-start gap-2 rounded-md border px-2.5 py-1.5 text-left transition-colors disabled:cursor-default",
-                  on ? "border-w-teal bg-w-teal/10" : "border-w-line bg-w-field/70 opacity-70",
+                  "flex w-full items-center justify-between gap-4 px-3.5 py-2.5 text-left transition-colors duration-150 disabled:cursor-default",
+                  on ? "hover:bg-w-sand/35" : "bg-w-sand/15 hover:bg-w-sand/30",
                 )}
               >
-                <SwitchMark checked={on} className="mt-0.5" />
-                <span className="min-w-0">
-                  <span className="flex items-center gap-1.5 text-w-sm font-medium">
+                <span className={cn("min-w-0 flex-1 transition-opacity duration-150", !on && "opacity-70")}>
+                  <span className="flex items-center gap-1.5 text-w-sm font-semibold text-w-strong">
                     {ev.id === "slack.notification" && <SlackMark size={13} />}
                     {ev.id === "github." && <GithubLogo size={13} weight="duotone" />}
                     {ev.label}
                   </span>
-                  <span className="block text-w-xs text-w-muted">{ev.detail}</span>
+                  <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">{ev.detail}</span>
                 </span>
+                <SwitchMark checked={on} className="shrink-0" />
               </button>
             </li>
           );
@@ -539,10 +592,10 @@ export function SubscriptionsSection({ agentId, agentName, canChange }: { agentI
       {extra.length > 0 && (
         <ul className="flex flex-wrap gap-1.5">
           {extra.map((t) => (
-            <li key={t} className="flex items-center gap-1 rounded-md border border-w-teal bg-w-teal/10 px-2 py-0.5 font-mono text-w-xs">
+            <li key={t} className="flex items-center gap-1 rounded-md border border-w-teal bg-w-aqua/45 px-2 py-0.5 font-mono text-w-xs text-w-strong">
               {t}
               {canChange && (
-                <button type="button" aria-label={`Unsubscribe from ${t}`} onClick={() => toggle(t)} className="rounded-md p-0.5 hover:bg-w-teal/20">
+                <button type="button" aria-label={`Unsubscribe from ${t}`} onClick={() => toggle(t)} className="rounded-md p-0.5 text-w-muted hover:bg-w-paper hover:text-w-danger">
                   <X size={11} weight="bold" />
                 </button>
               )}
@@ -551,8 +604,8 @@ export function SubscriptionsSection({ agentId, agentName, canChange }: { agentI
         </ul>
       )}
       {canChange && (
-        <form onSubmit={addCustom} className="flex gap-2">
-          <input className={cn(INPUT, "font-mono")} placeholder="task.merged or task." value={custom} onChange={(e) => setCustom(e.target.value)} aria-label="Other event type" />
+        <form onSubmit={addCustom} className="flex flex-wrap gap-2">
+          <input className={cn(INPUT, "min-w-[12rem] font-mono text-w-sm")} placeholder="task.merged or task." value={custom} onChange={(e) => setCustom(e.target.value)} aria-label="Other event type" />
           <button type="submit" disabled={!custom.trim()} className={BTN_SECONDARY_SM}>
             <Plus size={12} weight="bold" />
             Add
@@ -1491,13 +1544,13 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
   };
 
   const row = (on: boolean, global: boolean, title: string, sub: string, onToggle: () => void, key: string, kind: "skill" | "mcp") => (
-    <li key={key} {...(focus?.kind === kind && focus.id === key ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-center gap-2 rounded-md border border-w-line bg-w-field/70 px-2.5 py-1.5", SEARCH_ROW_RING)}>
+    <li key={key} {...(focus?.kind === kind && focus.id === key ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-w-sand/30", SEARCH_ROW_RING)}>
       <span className="min-w-0 flex-1">
-        <span className="block font-medium">{title}</span>
-        <span className="block truncate font-mono text-w-2xs text-w-muted">{sub}</span>
+        <span className="block text-w-sm font-semibold text-w-strong">{title}</span>
+        <span className="mt-0.5 block truncate font-mono text-w-2xs text-w-muted">{sub}</span>
       </span>
       {global ? (
-        <span className="text-w-2xs text-w-muted">Everyone has this</span>
+        <span className="shrink-0 rounded bg-w-sand px-2 py-0.5 text-w-2xs font-medium text-w-muted">Everyone has this</span>
       ) : (
         <button
           type="button"
@@ -1505,7 +1558,7 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
           aria-checked={on}
           aria-label={`${on ? "Remove" : "Give"} ${title}`}
           onClick={onToggle}
-          className={cn(CHUNKY, "px-2 py-0.5 text-w-xs", on ? "bg-w-seafoam" : "bg-w-card hover:bg-w-sand")}
+          className={cn(CHUNKY, "shrink-0 px-2.5 py-1 text-w-xs font-semibold", on ? "bg-w-seafoam text-w-strong" : "bg-w-card hover:bg-w-sand")}
         >
           {on ? "Equipped" : "Equip"}
         </button>
@@ -1515,38 +1568,42 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
 
   return (
     <section className={SECTION}>
-      <p className="text-w-sm font-semibold text-w-strong">Kit</p>
-      <p className="text-w-xs text-w-muted">Tools and skills {agentName} carries on every quest.</p>
-      <p className={LABEL}>MCP servers</p>
-      <ul className="space-y-1.5">
-        {servers.length === 0 && (
-          <li>
-            <EmptyState icon={Plugs} title="This agent's tools will live here" description="Install an MCP server to give it new tools." />
-          </li>
+      <div>
+        <p className="text-w-sm font-semibold text-w-strong">Kit</p>
+        <p className="mt-0.5 text-w-xs leading-relaxed text-w-muted">Tools and skills {agentName} carries on every quest.</p>
+      </div>
+      <div>
+        <p className={LABEL}>MCP servers</p>
+        {servers.length === 0 ? (
+          <EmptyState icon={Plugs} title="This agent's tools will live here" description="Install an MCP server to give it new tools." />
+        ) : (
+          <ul className="divide-y divide-w-line/80 overflow-hidden rounded-xl border-2 border-w-line bg-w-paper/55">
+            {servers.map((s) => row(hasServer.has(s.id), s.scope === "global", s.name, s.duplicate_of ? `Same as ${s.duplicate_of}, so agents get it once. Remove one.` : describeServer(s), () => void toggle("mcp-servers", s.id, !hasServer.has(s.id)), s.id, "mcp"))}
+          </ul>
         )}
-        {servers.map((s) => row(hasServer.has(s.id), s.scope === "global", s.name, s.duplicate_of ? `Same as ${s.duplicate_of}, so agents get it once. Remove one.` : describeServer(s), () => void toggle("mcp-servers", s.id, !hasServer.has(s.id)), s.id, "mcp"))}
-      </ul>
-      <p className={LABEL}>Skills</p>
-      <ul className="space-y-1.5">
-        {skills.length === 0 && (
-          <li>
-            <EmptyState icon={BookOpen} title="This agent's skills will live here" description="Skills teach it how you like things done." />
-          </li>
+      </div>
+      <div>
+        <p className={LABEL}>Skills</p>
+        {skills.length === 0 ? (
+          <EmptyState icon={BookOpen} title="This agent's skills will live here" description="Skills teach it how you like things done." />
+        ) : (
+          <ul className="divide-y divide-w-line/80 overflow-hidden rounded-xl border-2 border-w-line bg-w-paper/55">
+            {skills.map((s) => row(hasSkill.has(s.id), s.scope === "global", s.name, s.description || s.source_url || "", () => void toggle("skills", s.id, !hasSkill.has(s.id)), s.id, "skill"))}
+          </ul>
         )}
-        {skills.map((s) => row(hasSkill.has(s.id), s.scope === "global", s.name, s.description || s.source_url || "", () => void toggle("skills", s.id, !hasSkill.has(s.id)), s.id, "skill"))}
-      </ul>
+      </div>
       {canInstall && (
         <div className="space-y-2 border-t-2 border-w-line pt-3">
-          <form onSubmit={installMcp} className="flex gap-2">
-            <input className={cn(INPUT, "max-w-[9rem]")} placeholder="github" value={mcpName} onChange={(e) => setMcpName(e.target.value)} aria-label="Server name" />
-            <input className={cn(INPUT, "font-mono text-w-sm")} placeholder="npx -y @modelcontextprotocol/server-github or https://..." value={mcpTarget} onChange={(e) => setMcpTarget(e.target.value)} aria-label="Command or URL" />
-            <button type="submit" disabled={!mcpName.trim() || !mcpTarget.trim()} className={BTN_PRIMARY}>
+          <form onSubmit={installMcp} className="flex flex-wrap gap-2">
+            <input className={cn(INPUT, "w-full @md:max-w-[9rem]")} placeholder="github" value={mcpName} onChange={(e) => setMcpName(e.target.value)} aria-label="Server name" />
+            <input className={cn(INPUT, "min-w-[12rem] font-mono text-w-sm")} placeholder="npx -y @modelcontextprotocol/server-github or https://..." value={mcpTarget} onChange={(e) => setMcpTarget(e.target.value)} aria-label="Command or URL" />
+            <button type="submit" disabled={!mcpName.trim() || !mcpTarget.trim()} className={cn(BTN_PRIMARY, "shrink-0")}>
               Install
             </button>
           </form>
-          <form onSubmit={installSkill} className="flex gap-2">
-            <input className={cn(INPUT, "font-mono text-w-sm")} placeholder="https://raw.githubusercontent.com/.../SKILL.md" value={skillUrl} onChange={(e) => setSkillUrl(e.target.value)} aria-label="Skill URL" />
-            <button type="submit" disabled={!skillUrl.trim()} className={BTN_PRIMARY}>
+          <form onSubmit={installSkill} className="flex flex-wrap gap-2">
+            <input className={cn(INPUT, "min-w-[12rem] font-mono text-w-sm")} placeholder="https://raw.githubusercontent.com/.../SKILL.md" value={skillUrl} onChange={(e) => setSkillUrl(e.target.value)} aria-label="Skill URL" />
+            <button type="submit" disabled={!skillUrl.trim()} className={cn(BTN_PRIMARY, "shrink-0")}>
               Add skill
             </button>
           </form>

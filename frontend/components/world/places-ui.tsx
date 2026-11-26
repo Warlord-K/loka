@@ -38,11 +38,12 @@ export function useEscape(onClose: () => void) {
 export function Shell({ eyebrow, title, onClose, onBack, children }: { eyebrow: string; title: string; onClose: () => void; onBack?: () => void; children: React.ReactNode }) {
   useEscape(onClose);
   return (
-    <div role="dialog" aria-modal="true" aria-label={title} className={cn(WINDOW, "@container pointer-events-auto flex max-h-full w-full flex-col overflow-hidden")}>
+    <div role="dialog" aria-modal="true" aria-label={title} className={cn(WINDOW, "@container pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
         title={title}
         subtitle={eyebrow && eyebrow !== "Loka" ? eyebrow : undefined}
         onClose={onClose}
+        className={!onBack ? "group-data-[tabs]/app:hidden" : undefined}
         actions={
           onBack ? (
             <button type="button" onClick={onBack} className={cn(BTN_GHOST, "order-first")}>

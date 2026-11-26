@@ -45,7 +45,7 @@ export function sendFailure(err: unknown): SendFailure {
     case 408:
       return transient("Loka is slow to answer, retrying...", "Loka took too long to answer.");
     case 429:
-      return stopped("You are sending messages too fast. Wait a minute.");
+      return stopped("Sending too fast. Wait a minute.");
     case 401:
       return stopped("You are signed out. Sign in again.");
     case 403:
@@ -55,7 +55,7 @@ export function sendFailure(err: unknown): SendFailure {
     case 409:
       return stopped(said ?? "This agent can't take messages right now.");
     case 413:
-      return stopped("Too large to send. Remove an attachment or shorten it.");
+      return stopped("Too large. Remove a file or shorten it.");
     case 400:
     case 422:
       return stopped(said ?? "Loka could not read this message.");
@@ -65,5 +65,5 @@ export function sendFailure(err: unknown): SendFailure {
 }
 
 export function notSent(failure: SendFailure, what = "message"): string {
-  return `Not sent. ${failure.reason} Your ${what} is back in the box, press Send to try again.`;
+  return `Not sent. ${failure.reason}`;
 }

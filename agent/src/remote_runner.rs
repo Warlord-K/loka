@@ -2320,64 +2320,35 @@ async fn publish_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
         });
     }
     let mut publish_pr_state = None;
+    let mut pushed_to_pr = false;
     let target = crate::git::workspace::PublishTarget {
         repo,
         base: &publish.base_branch,
         onto: &publish.base_branch,
         quest_branch,
     };
-    let pr = if let Some((branch, body, _)) = &carried {
+    let pr = if let Some((branch, _, _)) = &carried {
         crate::git::workspace::publish_commits(&workspace, &committed.carried(), &target, branch).await?;
-        crate::git::github::create_pr(&workspace, repo, branch, &publish.base_branch, &publish.pr_title, body).await?
-    } else {
-        match crate::git::github::open_pr_containing_head(&workspace, repo, &publish.base_branch, quest_branch, publish.stack_onto_pr).await? {
-            crate::git::github::HeadPr::Extends(pr, head_ref)
-                if ahead
-                    && tracked_pr_matches_workspace
-                    && crate::git::github::extends_recorded_pr(
-                        tracked_pr.map(|tracked| i64::from(tracked.number())),
-                        pr.number,
-                    ) =>
-            {
-                info!(pr = %pr.url, "Work extends an open pull request, pushing to its branch instead of opening another");
-                let extending = crate::git::workspace::PublishTarget { quest_branch: &head_ref, ..target };
-                crate::git::workspace::publish_commits(&workspace, &committed, &extending, &head_ref).await?;
-                Some(pr)
-            }
-            crate::git::github::HeadPr::Own(pr, head) if ahead => {
-                crate::git::workspace::publish_commits(&workspace, &committed, &target, &head).await?;
-                Some(pr)
-            }
-            crate::git::github::HeadPr::Elsewhere(pr) => {
-                info!(pr = %pr.url, "Work already sits in another branch's pull request, not attaching it");
-                publish_pr_state = Some(loka_shared::runners::PUBLISH_ELSEWHERE.to_string());
-                None
-            }
-            crate::git::github::HeadPr::Missing | crate::git::github::HeadPr::Extends(..) if ahead => 'missing: {
-                if !crate::git::workspace::ahead_of_fresh_base(&workspace, &publish.base_branch).await? {
-                    info!("The base branch caught up with this work while publishing, not opening a pull request");
-                    break 'missing None;
-                }
-                let branch =
-                    crate::git::workspace::publish_branch(&workspace, Some(quest_branch)).await?;
-                if branch == publish.base_branch {
-                    bail!("publish workspace is on the base branch");
-                }
-                let into = crate::git::github::stack_base(&workspace, repo, &publish.base_branch, quest_branch, publish.stack_onto_pr).await;
-                let target = crate::git::workspace::PublishTarget { onto: &into, ..target };
-                crate::git::workspace::publish_commits(&workspace, &committed, &target, &branch).await?;
-                crate::git::github::create_pr(
-                    &workspace,
-                    repo,
-                    &branch,
-                    &into,
-                    &publish.pr_title,
-                    &publish.pr_body,
-                )
-                .await?
-            }
-            _ => None,
+        None
+    } else if ahead {
+        let branch = crate::git::workspace::publish_branch(&workspace, Some(quest_branch)).await?;
+        if branch == publish.base_branch {
+            bail!("publish workspace is on the base branch");
         }
+        crate::git::workspace::publish_commits(&workspace, &committed, &target, &branch).await?;
+        let tracked = tracked_pr.filter(|_| tracked_pr_matches_workspace);
+        let hint = tracked.map(|tracked| i64::from(tracked.number())).or(publish.reported_pr_number);
+        let on_branch = crate::git::github::recover_pr(&workspace, repo, &branch, hint)
+            .await?
+            .filter(|found| found.state == "OPEN")
+            .map(|found| found.info);
+        pushed_to_pr = on_branch.as_ref().is_some_and(|found| tracked.is_none_or(|tracked| found.number == tracked.number()));
+        match tracked {
+            Some(tracked) => Some(crate::git::github::PrInfo { url: tracked.url().to_string(), number: tracked.number() }),
+            None => on_branch,
+        }
+    } else {
+        None
     };
     if let Err(error) = run_git(
         &workspace,
@@ -2416,9 +2387,9 @@ async fn publish_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
             usage: crate::cli::Usage::default(),
             checkpoint: None,
         },
-        published_head: match &pr {
-            Some(_) => crate::git::github::head_commit(&workspace).await,
-            None => None,
+        published_head: match pushed_to_pr {
+            true => crate::git::github::head_commit(&workspace).await,
+            false => None,
         },
         pr_url: pr.as_ref().map(|pr| pr.url.clone()),
         pr_number: pr.as_ref().map(|pr| i64::from(pr.number)),

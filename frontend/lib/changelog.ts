@@ -6,6 +6,20 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-11-26",
+    title: "Rich formatting, profile pictures, clearer controls",
+    items: [
+      "**Format messages as you type**: every chat box supports lists, headings, quotes, bold, italics, strikethrough, links and code blocks. Pick people with @ and channels with #, using Tab or Enter, and both are highlighted as you type.",
+      "**Profile pictures**: pick a built-in Loka character or crop your own picture in Settings > Profile with a live preview. It shows in your top bar, on the welcome card and next to your messages.",
+      "**Clearer model, tool and context controls**: coding tools, models, reasoning effort and devices use the same pickers in chats, quests and settings, and context meters say in plain words how much room is left.",
+      "**Clearer when something goes wrong**: Loka tells you right away when your connection drops and when it is back. A message that fails to send stays in the chat with Retry, Edit and Discard, and a view that hits a problem offers Try again while the rest of the town keeps working.",
+      "**Tabs like a browser**: everything you open from the sidebar becomes its own tab that can split beside any other, splits stay put, and a group of tabs can be named or closed in one go. Move any thread into its own tab, and the browser has a home page with your recent sites.",
+      "**Quests stay in your hands**: finished quests push to their own branch and agents open pull requests only when the work needs one. Moving a quest back to To Do pauses it, reviews ask for changes once, and approved actions reach quests in full.",
+      "Quests can make GitHub-verified commits, move or delete their own branches and resolve review threads. Open in terminal types into the terminal you have open, and quick chats answer faster when your agent's main chat is long.",
+      "Minor fixes for quests, chats and terminals, and smaller UI fixes and polish.",
+    ],
+  },
+  {
     date: "2026-11-25",
     title: "Pages, tabs everywhere, one chat switcher",
     items: [

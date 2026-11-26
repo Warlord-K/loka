@@ -5,6 +5,7 @@ import { ArrowsClockwise, CaretDown, CaretRight, FilePlus, FolderPlus, PencilSim
 import { cn } from "@/lib/utils";
 import { PIXEL } from "../styles";
 import { wb, type WbChange, type WbEntry } from "./bridge";
+import { confirmAction } from "../confirm-dialog";
 
 export const STATUS_COLOR: Record<string, string> = {
   M: "text-[#e8b64a]",
@@ -155,7 +156,7 @@ export function FileTree({
   };
 
   const remove = async (entry: WbEntry) => {
-    if (!window.confirm(`Delete ${entry.path}${entry.is_dir ? " and everything in it" : ""}? This cannot be undone.`)) return;
+    if (!(await confirmAction(`Delete ${entry.path}${entry.is_dir ? " and everything in it" : ""}? This cannot be undone.`, { action: "Delete", danger: true }))) return;
     try {
       await wb.remove(sessionKey, entry.path);
       onDeleted(entry.path);

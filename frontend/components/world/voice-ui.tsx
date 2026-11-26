@@ -1,14 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Microphone, Phone, SpeakerHigh, X } from "@phosphor-icons/react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { Microphone, Phone, SpeakerHigh, WarningCircle, X } from "@phosphor-icons/react";
 import { escapeTaken, takeEscape } from "@/lib/escape";
-import { cn, steadyPercent } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { BOTTOM_TOAST_MOTION, SWAP_MOTION } from "./motion";
 import { Keycap, isMac } from "./keycap";
 import { anchorAt, shouldCut, splice, spokenText, type DictationAnchor, type Spliced } from "@/lib/dictation";
 import { MODEL_PROBLEM, capture, downsample, joinFrames, micProblem, record, resample, speech, type Capture, type Recording, type SpeechStatus } from "./speech";
-import { BTN_SECONDARY_SM } from "./styles";
+import { BTN_SECONDARY_SM, FOCUS } from "./styles";
 import { Shimmer } from "./work-ui";
+import { ComposerEditor, type ComposerDictationHandle } from "./composer-editor";
+import type { MentionPickerHandle } from "./mention-picker";
+import { ProgressCircle } from "./context-control";
+import { TOAST_CARD, TOAST_INNER, TOAST_TILE, ToastDismissButton } from "./toast-kit";
 
 export function useSpeechStatus(): SpeechStatus {
   const [status, setStatus] = useState<SpeechStatus>(speech().status);
@@ -76,7 +82,7 @@ export function useHoldToTalk(onText: (text: string) => void) {
       setState("idle");
       if (cancelled.current) return;
       if (text) deliver.current(text);
-      else setError("Did not catch that. Try again a little closer to the microphone.");
+      else setError("Didn't catch that. Try again");
     } catch {
       setState("idle");
       if (!cancelled.current) setError(MODEL_PROBLEM);
@@ -150,7 +156,7 @@ export function useDictation(handlers: DictationHandlers) {
     setState("idle");
     on.current.onDone(firm, problem !== null);
     if (problem) setError(problem);
-    else if (!firm && spokenSeconds >= MIN_SPOKEN_SECONDS) setError("Did not catch that. Try again a little closer to the microphone.");
+    else if (!firm && spokenSeconds >= MIN_SPOKEN_SECONDS) setError("Didn't catch that. Try again");
   };
 
   const pump = (d: Dictation) => {
@@ -334,50 +340,77 @@ export function SpokenMark({ call = false, className }: { call?: boolean; classN
 
 export function SpeechPill({ status, talk, onCancel }: { status: SpeechStatus; talk: TalkState; onCancel: () => void }) {
   const load = status.loading.stt ?? status.loading.tts;
-  const box = "absolute bottom-24 right-4 z-30 flex max-w-[calc(100%-2rem)] items-center gap-2 rounded-lg border-2 border-w-ink bg-w-paper/95 px-3 py-1.5 text-w-sm shadow-[0_3px_0_rgb(var(--w-ink))] sm:bottom-28";
-  if (talk !== "idle") {
-    return (
-      <TalkStatus
-        state={talk}
-        onCancel={onCancel}
-        hint={
-          <>
-            Release <Keycap size="sm">V</Keycap> to add the words
-          </>
-        }
-        className={cn(box, "pointer-events-auto")}
-      />
-    );
-  }
-  if (load !== null) {
-    return (
-      <div role="status" className={cn(box, "pointer-events-none")}>
-        <Shimmer>{`Setting up on-device voice (${status.loading.stt !== null ? "listening" : "speaking"} model ${steadyPercent(load)})`}</Shimmer>
+  const key = talk !== "idle" ? `talk-${talk}` : load !== null ? "speech-load" : status.speaking ? "speech-speaking" : status.error ? "speech-error" : "idle";
+  const show = key !== "idle";
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="pointer-events-none fixed bottom-[max(5.5rem,calc(5rem+env(safe-area-inset-bottom)))] right-[max(0.75rem,env(safe-area-inset-right))] z-30 flex max-w-[calc(100vw-1.5rem)] justify-end sm:absolute sm:bottom-24 sm:right-4">
+        <AnimatePresence>
+          {show && (
+            <motion.div
+              key="speech-pill"
+              role={status.error && talk === "idle" && load === null && !status.speaking ? "alert" : "status"}
+              {...BOTTOM_TOAST_MOTION}
+              className={cn(
+                TOAST_CARD,
+                "w-full max-w-[min(25rem,calc(100vw-1.5rem))] sm:w-auto",
+                load !== null && talk === "idle" ? "pointer-events-none" : "pointer-events-auto",
+              )}
+            >
+              {status.error && talk === "idle" && load === null && !status.speaking && (
+                <ToastDismissButton onClick={() => speech().clearError()} />
+              )}
+              <div className={TOAST_INNER}>
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.div key={key} {...SWAP_MOTION} className="flex items-center gap-2.5 p-2">
+                    {talk !== "idle" ? (
+                      <TalkStatus
+                        state={talk}
+                        onCancel={onCancel}
+                        hint={
+                          <>
+                            Release <Keycap size="sm">V</Keycap> to add the words
+                          </>
+                        }
+                        className="w-full px-1 py-0.5"
+                      />
+                    ) : load !== null ? (
+                      <>
+                        <span className={cn(TOAST_TILE, "bg-w-card")}>
+                          <ProgressCircle value={load / 100} size={18} title={`${Math.round(load)}% ready`} />
+                        </span>
+                        <span className="min-w-0 flex-1 py-0.5 pr-1 leading-tight">
+                          <Shimmer className="block truncate text-w-sm font-semibold text-w-strong">Setting up on-device voice</Shimmer>
+                          <span className="block truncate text-w-xs text-w-muted">{status.loading.stt !== null ? "Listening model" : "Speaking model"}</span>
+                        </span>
+                      </>
+                    ) : status.speaking ? (
+                      <>
+                        <span className={cn(TOAST_TILE, "bg-w-mint text-w-ok")}>
+                          <SpeakerHigh size={15} weight="duotone" />
+                        </span>
+                        <Shimmer className="text-w-sm font-semibold text-w-strong">Speaking</Shimmer>
+                        <button type="button" onClick={() => speech().stop()} className={cn(BTN_SECONDARY_SM, "ml-1 h-7 px-2.5")}>
+                          Stop
+                        </button>
+                      </>
+                    ) : status.error ? (
+                      <>
+                        <span className={cn(TOAST_TILE, "bg-w-rose text-w-danger")}>
+                          <WarningCircle size={15} weight="duotone" />
+                        </span>
+                        <span className="min-w-0 flex-1 pr-1 truncate text-w-sm font-medium text-w-strong">{status.error}</span>
+                      </>
+                    ) : null}
+                  </motion.div>
+                </AnimatePresence>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
-    );
-  }
-  if (status.speaking) {
-    return (
-      <div role="status" className={cn(box, "pointer-events-auto")}>
-        <SpeakerHigh size={14} weight="fill" className="shrink-0 text-w-teal" />
-        <Shimmer className="font-semibold">Speaking</Shimmer>
-        <button type="button" onClick={() => speech().stop()} className="ml-1 rounded-md px-1.5 py-0.5 text-w-xs text-w-muted hover:bg-w-sand hover:text-w-strong">
-          Stop
-        </button>
-      </div>
-    );
-  }
-  if (status.error) {
-    return (
-      <div role="alert" className={cn(box, "pointer-events-auto")}>
-        <span className="min-w-0 text-w-text2">{status.error}</span>
-        <button type="button" aria-label="Dismiss" onClick={() => speech().clearError()} className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-w-muted hover:bg-w-sand hover:text-w-strong">
-          <X size={12} weight="bold" />
-        </button>
-      </div>
-    );
-  }
-  return null;
+    </MotionConfig>
+  );
 }
 
 type FieldProps = {
@@ -389,13 +422,14 @@ type FieldProps = {
   className?: string;
   placeholder?: string;
   ariaLabel?: string;
-  inputRef?: React.RefObject<HTMLTextAreaElement | HTMLInputElement | null>;
-  onKey?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean;
+  inputRef?: React.RefObject<HTMLElement | null>;
+  onKey?: (e: React.KeyboardEvent<HTMLElement>) => boolean;
   tools?: { start?: React.ReactNode; end?: React.ReactNode };
+  mention?: MentionPickerHandle;
 };
 
-const COMPOSER_MAX_HEIGHT = 200;
-const COMPOSER_MAX_SHARE = 0.4;
+const COMPOSER_MAX_HEIGHT = 176;
+const COMPOSER_MAX_SHARE = 0.36;
 
 export function pushKeys(): string[] {
   return isMac() ? ["\u2325", "V"] : ["Alt", "V"];
@@ -415,43 +449,28 @@ export function PushToTalkKeys({ size = "sm" }: { size?: "sm" | "md" }) {
 
 const TAP_MS = 350;
 
-export function VoiceField({ value, onChange, onDictated, multiline, composer, className, placeholder, ariaLabel, inputRef, onKey, tools }: FieldProps) {
-  const stacked = !!composer && !!tools;
+export function VoiceField({ value, onChange, onDictated, multiline, composer, className, placeholder, ariaLabel, inputRef, onKey, tools, mention }: FieldProps) {
+  const stacked = !!composer && (!!tools || !!mention);
   const latest = useRef(value);
   latest.current = value;
-  const area = useRef<HTMLTextAreaElement | null>(null);
-  useEffect(() => {
-    const el = area.current;
-    if (!composer || !el) return;
-    const fit = () => {
-      el.style.height = "";
-      if (!el.value || !el.clientWidth) return;
-      const cap = Math.max(72, Math.min(COMPOSER_MAX_HEIGHT, window.innerHeight * COMPOSER_MAX_SHARE));
-      el.style.height = `${Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, cap)}px`;
-    };
-    fit();
-    let width = el.clientWidth;
-    const watch = new ResizeObserver(() => {
-      if (el.clientWidth === width) return;
-      width = el.clientWidth;
-      fit();
-    });
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, [composer, value]);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const composerHandle = useRef<ComposerDictationHandle | null>(null);
   const box = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
   const mirror = useRef<HTMLDivElement | null>(null);
   const anchor = useRef<DictationAnchor | null>(null);
+  const composerDictating = useRef(false);
   const original = useRef("");
   const caretTo = useRef<number | null>(null);
   const written = useRef<string | null>(null);
   const sendAfter = useRef(false);
   const [shown, setShown] = useState<Spliced | null>(null);
-  const attach = (el: HTMLTextAreaElement | HTMLInputElement | null) => {
-    box.current = el;
-    if (composer) area.current = el as HTMLTextAreaElement | null;
-    if (inputRef) inputRef.current = el;
-  };
+  const attach = useCallback(
+    (el: HTMLTextAreaElement | HTMLInputElement | null) => {
+      box.current = el;
+      if (inputRef) inputRef.current = el;
+    },
+    [inputRef],
+  );
   const write = (next: Spliced) => {
     caretTo.current = next.end;
     written.current = next.value;
@@ -459,12 +478,23 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
   };
   const { state, start, stop, cancel, error, clearError } = useDictation({
     onText: (firm, provisional) => {
+      if (composerDictating.current) {
+        composerHandle.current?.update(firm, provisional);
+        return;
+      }
       if (!anchor.current) return;
       const next = splice(anchor.current, firm, provisional);
       setShown(next);
       write(next);
     },
     onDone: (text, failed) => {
+      if (composerDictating.current) {
+        composerDictating.current = false;
+        if (failed) sendAfter.current = false;
+        composerHandle.current?.finish(text, failed);
+        if (text && !failed) onDictated?.();
+        return;
+      }
       const at = anchor.current;
       anchor.current = null;
       written.current = null;
@@ -480,6 +510,12 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
       onDictated?.();
     },
     onCancel: () => {
+      if (composerDictating.current) {
+        composerDictating.current = false;
+        sendAfter.current = false;
+        composerHandle.current?.cancel();
+        return;
+      }
       const had = anchor.current;
       anchor.current = null;
       written.current = null;
@@ -490,6 +526,13 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
     },
   });
   const begin = () => {
+    if (composer) {
+      if (composerDictating.current) return;
+      composerDictating.current = true;
+      composerHandle.current?.begin();
+      start();
+      return;
+    }
     if (anchor.current) return;
     const el = box.current;
     const now = latest.current;
@@ -504,15 +547,16 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
     stop();
   };
   useEffect(() => {
+    if (composer) return;
     if (!anchor.current || written.current === null || value === written.current) return;
     anchor.current = null;
     written.current = null;
     sendAfter.current = false;
     setShown(null);
     cancel();
-  }, [value, cancel]);
+  }, [composer, value, cancel]);
   useEffect(() => {
-    const form = box.current?.form;
+    const form = composer ? rootRef.current?.closest("form") : box.current?.form;
     if (!busy || !form) return;
     const hold = (e: SubmitEvent) => {
       e.preventDefault();
@@ -525,9 +569,10 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
   useEffect(() => {
     if (busy || !sendAfter.current) return;
     sendAfter.current = false;
-    box.current?.form?.requestSubmit();
-  }, [busy, value]);
-  useEffect(() => {
+    if (composer) composerHandle.current?.submitForm();
+    else box.current?.form?.requestSubmit();
+  }, [busy, value, composer]);
+  useLayoutEffect(() => {
     const el = box.current;
     const caret = caretTo.current;
     if (el && caret !== null) {
@@ -536,6 +581,11 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
       else if (anchor.current && !anchor.current.after) el.scrollTop = el.scrollHeight;
     }
     if (el && mirror.current) {
+      const look = getComputedStyle(el);
+      for (const side of ["Top", "Right", "Bottom", "Left"] as const) {
+        mirror.current.style[`border${side}Width`] = look[`border${side}Width`];
+        mirror.current.style[`padding${side}`] = look[`padding${side}`];
+      }
       mirror.current.scrollTop = el.scrollTop;
       mirror.current.scrollLeft = el.scrollLeft;
     }
@@ -557,7 +607,7 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
     div.scrollTop = el.scrollTop;
     div.scrollLeft = el.scrollLeft;
   };
-  const provisional = shown && shown.provisionalStart < shown.end && shown.value === value ? shown : null;
+  const provisional = !composer && shown && shown.provisionalStart < shown.end && shown.value === value ? shown : null;
   const pressedAt = useRef(0);
   const latched = useRef(false);
   const viaKeys = useRef(false);
@@ -569,7 +619,7 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
       latched.current = false;
       return;
     }
-    const onKey = (e: KeyboardEvent) => {
+    const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || escapeTaken(e)) return;
       takeEscape(e);
       e.stopPropagation();
@@ -580,15 +630,15 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
       viaKeys.current = false;
       void stop();
     };
-    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onUp, true);
     return () => {
-      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onUp, true);
     };
   }, [busy, cancel, stop]);
 
-  const pushToTalk = (e: React.KeyboardEvent): boolean => {
+  const pushToTalk = (e: { altKey: boolean; code: string; metaKey: boolean; ctrlKey: boolean; repeat: boolean; preventDefault: () => void }): boolean => {
     if (!e.altKey || e.code !== "KeyV" || e.metaKey || e.ctrlKey) return false;
     e.preventDefault();
     if (e.repeat || busy) return true;
@@ -598,10 +648,8 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
   };
 
   const tip = error ?? (state === "transcribing" ? "Finishing the words" : state === "listening" ? "Tap to stop" : `Tap or hold to talk (${pushKeys().join(" ")} while typing)`);
-  const field = stacked
-    ? "block min-h-[3.5rem] w-full rounded-lg bg-transparent px-3 pb-2 pt-3 text-w-base outline-none placeholder:text-w-faint [scrollbar-width:thin] [scrollbar-color:rgb(var(--w-line2))_transparent]"
-    : "block w-full rounded-lg border-2 border-w-ink bg-w-field py-2 pl-3 pr-11 text-w-base outline-none transition-shadow duration-150 ease-w-out placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]";
-  const shape = composer ? "resize-none overflow-y-auto leading-snug" : multiline ? "min-h-[5rem] resize-y" : "";
+  const field = "block w-full rounded-lg border-2 border-w-ink bg-w-field py-2 pl-3 pr-11 text-w-base outline-none transition-shadow duration-150 ease-w-out placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]";
+  const shape = multiline ? "min-h-[5rem] resize-y" : "";
   const look = cn(field, shape, provisional && "text-transparent caret-w-ink");
   const hint = viaKeys.current ? (
     <>
@@ -658,43 +706,35 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
       className={cn(
         "grid shrink-0 place-items-center transition-colors duration-150",
         !stacked && "absolute",
-        stacked ? "size-10 rounded-lg" : composer ? "bottom-1 right-1 size-10 rounded-lg" : "right-1.5 h-7 w-7 rounded-md",
+        stacked ? "size-7 rounded-lg [@media(pointer:coarse)]:size-9" : composer ? "bottom-1 right-1 size-7 rounded-lg [@media(pointer:coarse)]:size-9" : "right-1.5 h-7 w-7 rounded-md",
         !composer && (multiline ? "top-1.5" : "top-1/2 -translate-y-1/2"),
         state === "listening" ? "bg-w-coral text-w-strong" : busy ? "bg-w-sand text-w-muted" : "text-w-text2 hover:bg-w-sand hover:text-w-strong",
       )}
     >
-      <Microphone size={composer ? 17 : 15} weight={busy ? "fill" : "bold"} />
+      <Microphone size={15} weight={busy ? "fill" : "bold"} />
     </button>
   );
   return (
-    <div className={cn("relative min-w-0 flex-1", stacked && "flex flex-col", className)}>
+    <div ref={rootRef} data-composer-shell="" className={cn("relative min-w-0 flex-1", stacked && "flex flex-col", className)}>
       <div className={stacked ? "relative" : "contents"}>
       {composer ? (
-        <textarea
-          {...shared}
-          ref={attach}
-          rows={1}
-          onKeyDown={(e) => {
-            if (pushToTalk(e)) return;
-            if (onKey?.(e)) return;
-            if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-            if (e.shiftKey) return;
-            e.preventDefault();
-            if (busy) {
-              sendWhenDone();
-              return;
-            }
-            const el = e.currentTarget;
-            if (e.ctrlKey || e.altKey) {
-              const { selectionStart: from, selectionEnd: to } = el;
-              const next = `${el.value.slice(0, from)}\n${el.value.slice(to)}`;
-              onChange(next);
-              requestAnimationFrame(() => el.setSelectionRange(from + 1, from + 1));
-              return;
-            }
-            el.form?.requestSubmit();
+        <ComposerEditor
+          ref={composerHandle}
+          value={value}
+          onChange={onChange}
+          readOnly={busy}
+          placeholder={busy ? `${TALK_TEXT[state]}...` : placeholder}
+          ariaLabel={ariaLabel}
+          inputRef={inputRef}
+          onRawKey={pushToTalk}
+          onKey={onKey ?? mention?.onKey}
+          mentionSets={mention?.sets}
+          onMentionQuery={mention?.onQuery}
+          onSubmit={() => {
+            if (busy) sendWhenDone();
+            else composerHandle.current?.submitForm();
           }}
-          className={look}
+          className={cn(!stacked && "[&_.ProseMirror]:pr-11")}
         />
       ) : multiline ? (
         <textarea {...shared} ref={attach} onKeyDown={(e) => void pushToTalk(e)} className={look} />
@@ -707,7 +747,7 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
           aria-hidden
           className={cn(
             "pointer-events-none absolute inset-0 overflow-hidden rounded-lg border-solid border-transparent text-w-base",
-            composer ? "whitespace-pre-wrap break-words leading-snug" : multiline ? "whitespace-pre-wrap break-words" : "whitespace-pre",
+            multiline ? "whitespace-pre-wrap break-words" : "whitespace-pre",
           )}
         >
           {provisional.value.slice(0, provisional.provisionalStart)}
@@ -718,8 +758,31 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
       )}
       </div>
       {stacked ? (
-        <div className="flex items-center gap-1 border-t border-w-line px-2 py-2">
+        <div data-composer-bar="" className="flex items-center gap-0.5 px-1.5 pb-1.5 pt-0.5 @[22rem]/composer:gap-1 @[22rem]/composer:px-2">
           {tools?.start}
+          {mention && (
+            <button
+              type="button"
+              disabled={busy}
+              aria-label="Mention someone"
+              aria-pressed={mention.open}
+              title={mention.open ? "Close mentions" : "Mention agent or teammate (@)"}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => composerHandle.current?.triggerMention("@")}
+              className={cn(
+                "grid size-7 shrink-0 place-items-center rounded-lg outline-none transition-colors duration-150 disabled:pointer-events-none disabled:opacity-45 [@media(pointer:coarse)]:size-9",
+                mention.open
+                  ? "bg-w-sand text-w-strong shadow-[inset_0_0_0_1px_rgb(var(--w-line2))]"
+                  : "text-w-text2 hover:bg-w-sand hover:text-w-strong",
+                FOCUS,
+              )}
+            >
+              <svg viewBox="0 0 16 16" width={15} height={15} fill="none" stroke="currentColor" strokeWidth={1.65} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <circle cx="8" cy="8" r="2.65" />
+                <path d="M10.65 5.35V8.3a1.75 1.75 0 0 0 3.5 0V8a6.15 6.15 0 1 0-2.65 5.05" />
+              </svg>
+            </button>
+          )}
           <span className="min-w-0 flex-1" />
           {mic}
           {tools?.end}

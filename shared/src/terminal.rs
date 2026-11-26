@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::runners::RunnerStore;
 use crate::world::WorldStore;
 
-pub const DEFAULT_IDLE_SECS: u64 = 900;
+pub const DEFAULT_IDLE_SECS: u64 = 4 * 3600;
 pub const DEFAULT_MAX_PER_DEVICE: i64 = 5;
 pub const BROWSER_FRAME_MAX: usize = 1024 * 1024;
 pub const RUNNER_FRAME_MAX: usize = 640 * 1024;

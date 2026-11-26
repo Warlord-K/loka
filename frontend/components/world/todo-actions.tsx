@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { ChatCircleText, CheckCircle, PaperPlaneTilt, Rocket } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type Todo, type TodoProposal, type WorldAgent } from "@/lib/world";
-import { BTN_PRIMARY, BTN_PRIMARY_SM } from "./styles";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY } from "./styles";
 import { LinkedText } from "./review-draft";
 import { MeaningIcon } from "@/lib/meaning-icons";
 
@@ -53,28 +53,34 @@ export function ProposalStrip({ todo, agents, onDecided, onOpen }: { todo: Todo;
       setBusy(false);
     }
   };
+  const who = agentName(todo, agents);
+  const line = choose ? proposals.map(describe).join(" or ") : describe(first);
   return (
-    <span className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg bg-w-sand/70 py-1.5 pl-2.5 pr-1.5 text-w-xs font-medium text-w-text">
-      <span className="flex min-w-[8rem] flex-1 items-center gap-2">
-        <Icon size={13} weight="bold" className="shrink-0 text-w-warn" />
-        <span className="line-clamp-2 min-w-0 flex-1 break-words leading-tight" title={`${agentName(todo, agents)} suggests: ${first.label}`}>
-          {failed ? "Did not go through" : first.label}
-        </span>
+    <span className="mt-2.5 flex flex-col gap-1.5 rounded-lg bg-w-sand/70 px-2.5 py-2 text-w-xs text-w-text">
+      <span className="flex items-center gap-1.5 text-w-2xs font-semibold text-w-muted">
+        <Icon size={12} weight="bold" className="shrink-0 text-w-warn" />
+        <span className="truncate">{choose ? `${who} suggests ${proposals.length} actions` : `${who} suggests`}</span>
       </span>
-      <span className="ml-auto flex shrink-0 items-center gap-2">
-      {proposals.length > 1 && <span className="shrink-0 tabular-nums text-w-muted">+{proposals.length - 1} more</span>}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={(e) => void approve(e)}
-        title={choose ? `Pick which of the ${proposals.length} suggestions to approve` : `Approve and send to ${agentName(todo, agents)}`}
-        className={cn(BTN_PRIMARY_SM, "shrink-0")}
-      >
-        {busy ? "..." : choose ? "Choose" : "Approve"}
-      </button>
+      <span className="flex items-end gap-2">
+        <span className="line-clamp-2 min-w-0 flex-1 break-words text-w-sm font-medium leading-snug text-w-strong">{failed ? "That did not go through. Try again." : line}</span>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={(e) => void approve(e)}
+          title={choose ? `Pick which of the ${proposals.length} suggestions to approve` : `Approve and send to ${who}`}
+          className={cn(BTN_PRIMARY_SM, "shrink-0")}
+        >
+          {busy ? "Sending..." : choose ? "Review" : "Approve"}
+        </button>
       </span>
     </span>
   );
+}
+
+function describe(p: TodoProposal): string {
+  if (p.kind === "task" && p.title) return `Start a quest: ${p.title}`;
+  if ((p.kind === "reply" || p.kind === "message") && p.to && !(p.label ?? "").toLowerCase().includes(p.to.toLowerCase())) return `${p.label || (p.kind === "reply" ? "Reply" : "Message")} to ${p.to}`;
+  return p.label || p.title || "Suggested action";
 }
 
 const FIELD = "w-full rounded-md border-2 border-w-line bg-w-field px-2 py-1 text-w-sm outline-none focus:border-w-ink";
@@ -245,14 +251,14 @@ export function ProposalPanel({ todo, agents, onDecided }: { todo: Todo; agents:
         >
           {busy ? "Sending..." : many ? (picks.length === 0 ? "Tick an action" : `Approve ${picks.length === proposals.length ? "all " : ""}${picks.length}${anyEdited ? " with edits" : ""}`) : edited ? "Approve with edits" : "Approve"}
         </button>
+        <button type="button" disabled={busy} onClick={() => void dismiss()} className={BTN_SECONDARY}>
+          {many ? "Skip all" : "Not now"}
+        </button>
         {edited && (
-          <button type="button" onClick={() => set(original)} className="text-w-xs text-w-muted underline hover:text-w-strong">
+          <button type="button" onClick={() => set(original)} className="ml-auto text-w-xs text-w-muted underline decoration-w-muted/30 underline-offset-4 transition-[color,text-decoration-color] duration-150 hover:text-w-strong hover:decoration-w-strong">
             Undo edits
           </button>
         )}
-        <button type="button" disabled={busy} onClick={() => void dismiss()} className="ml-auto text-w-xs text-w-muted hover:text-w-danger">
-          {many ? "Skip all" : "Not now"}
-        </button>
       </div>
     </div>
   );

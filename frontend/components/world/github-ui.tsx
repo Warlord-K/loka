@@ -52,7 +52,7 @@ export function GithubSection() {
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
-  if (!settings) return settingsQuery.isError ? <InfoNote>GitHub settings could not load. Try again in a moment.</InfoNote> : <Loaded ready={false} label="Loading GitHub">{null}</Loaded>;
+  if (!settings) return <Loaded ready={false} error={settingsQuery.isError ? "GitHub settings could not load" : null} onRetry={() => settingsQuery.refetch()} label="Loading GitHub">{null}</Loaded>;
 
   const toggle = async (enabled: boolean) => {
     setSaving(true);

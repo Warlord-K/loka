@@ -2,7 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
-import { PILL_DANGER, PILL_NEUTRAL, PILL_OK, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
+import { Segmented } from "./controls";
+import { PILL_DANGER, PILL_NEUTRAL, PILL_OK } from "./styles";
 
 export type GanttStatus = "planned" | "in-progress" | "done" | "blocked";
 
@@ -83,10 +84,7 @@ export function GanttView({ title, rows }: { title: string; rows: GanttRow[] }) 
           <h3 className="truncate text-w-sm font-semibold text-w-strong" title={title}>{title}</h3>
           <p className="text-w-2xs text-w-muted">{scheduled.length} scheduled{unscheduled.length ? `, ${unscheduled.length} unscheduled` : ""}</p>
         </div>
-        <div className={cn(SEGMENT, "shrink-0 border-w-line2 shadow-none")} aria-label="Gantt view" role="group">
-          <button type="button" aria-pressed={mode === "timeline"} onClick={() => setMode("timeline")} className={cn(SEGMENT_ITEM, mode === "timeline" ? SEGMENT_ON : SEGMENT_OFF)}>Timeline</button>
-          <button type="button" aria-pressed={mode === "list"} onClick={() => setMode("list")} className={cn(SEGMENT_ITEM, mode === "list" ? SEGMENT_ON : SEGMENT_OFF)}>List</button>
-        </div>
+        <Segmented kind="toggle" ariaLabel="Gantt view" value={mode} onChange={setMode} className="shrink-0 border-w-line2 shadow-none" options={[{ value: "timeline", label: "Timeline" }, { value: "list", label: "List" }]} />
       </div>
       {mode === "timeline" ? (
         <div className="min-w-0 max-w-full max-h-[28rem] overflow-auto [scrollbar-width:thin]" role="region" aria-label={`${title} timeline`} tabIndex={0}>

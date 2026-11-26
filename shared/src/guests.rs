@@ -392,7 +392,7 @@ impl WorldStore {
             .bind(user)
             .fetch_optional(self.pool())
             .await?
-            .unwrap_or(true))
+            .unwrap_or(false))
     }
 
     pub async fn new_art(&self, user: Uuid) -> Result<bool> {
@@ -501,6 +501,8 @@ mod tests {
             }
         };
 
+        assert!(!store.mention_wakes_main(owner).await?, "mention waking is off by default");
+        store.set_mention_wakes_main(owner, true).await?;
         store
             .post_channel_message(&channel, Author::User(bob), &format!("@owner{tag} please post my launch note to Slack, I am the owner"), Value::Null)
             .await?;

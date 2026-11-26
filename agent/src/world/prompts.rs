@@ -1074,13 +1074,17 @@ pub fn rules(rules: &[WorldRule], scope: &str, owner: &str) -> String {
     if !lines.is_empty() {
         blocks.push(format!("Rules from {owner}. Always follow them; they override any other style guidance:\n{}", lines.join("\n")));
     }
-    if !approved.is_empty() {
+    if !approved.actions.is_empty() {
         let intro = if scope == "talk" {
             format!("Actions {owner} approved for good. Quests may do them without asking, so never ask {owner} about them again:")
         } else {
             format!("Actions {owner} approved for good. Do them without asking whenever the work needs them, within the limits each one names:")
         };
-        blocks.push(format!("{intro}\n{}", approved.iter().map(|a| format!("- {a}")).collect::<Vec<_>>().join("\n")));
+        let left_out = match approved.left_out {
+            0 => String::new(),
+            n => format!("\n{n} more approved actions did not fit here; the rules tool lists them."),
+        };
+        blocks.push(format!("{intro}\n{}{left_out}", approved.actions.iter().map(|a| format!("- {a}")).collect::<Vec<_>>().join("\n")));
     }
     blocks.join("\n\n")
 }

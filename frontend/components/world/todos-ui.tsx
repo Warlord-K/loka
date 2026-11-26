@@ -1,11 +1,13 @@
 "use client";
 
+import { ErrorState, InlineError } from "./error-ui";
+import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { Alarm, BellRinging, CalendarBlank, CaretRight, CheckSquare, CircleHalf, Clock, Copy, Flag, LinkSimple, Notepad, Plus, Quotes, Square, UserCircle, X, Check, type Icon } from "@phosphor-icons/react";
 import { MAIN_TARGET, sendQuote } from "./quote";
 import { AnimatePresence, motion } from "framer-motion";
-import { MODAL_MOTION, scrimMotion, CARD_LAYOUT } from "./motion";
+import { BOTTOM_TOAST_MOTION, MODAL_MOTION, scrimMotion, CARD_LAYOUT } from "./motion";
 import { cn } from "@/lib/utils";
 import { useNow } from "@/lib/clock";
 import { ProposalPanel, ProposalStrip } from "./todo-actions";
@@ -16,10 +18,8 @@ import { StatusIcon } from "./quest-ui";
 import { MOVE_FAILED, moveFailureNote, placeOpenTodo } from "@/lib/todo-board";
 import { createTrailingLoader, latestOnly, type TrailingLoader } from "@/lib/latest";
 import { AgentFace } from "./channel-ui";
-import { Shimmer } from "./work-ui";
 import { GHOST_ICON_BTN } from "./settings-shell";
 import { MENU, WSelect } from "./controls";
-import { KeyHints, isMac } from "./keycap";
 import { MeaningIcon } from "@/lib/meaning-icons";
 import { RichText, useAgentHandles } from "./chat-kit";
 
@@ -456,7 +456,7 @@ function TodoDetail({
         aria-label="To-do"
         className={cn(MODAL, "flex h-full max-w-[80rem] flex-col overflow-hidden p-0 outline-none @container")}
       >
-        <div className="flex h-14 shrink-0 items-center gap-3 border-b-2 border-w-line px-4">
+        <div className="flex h-[3.75rem] shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2 px-4 sm:px-5">
           <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-2 text-w-sm">
             <span className="flex items-center gap-1.5 text-w-muted">
               <Notepad size={16} weight="duotone" />
@@ -660,9 +660,14 @@ export function focusTodo(id: string) {
   window.dispatchEvent(new CustomEvent("world:todo-focus", { detail: { id } }));
 }
 
-export function TodoBoard({ active = true, agents, filter = "", focus, onNavigate }: { active?: boolean; agents: WorldAgent[]; filter?: string; focus?: { todo: Todo; nonce: number } | null; onNavigate?: (todo: Todo) => void }) {
+export function TodoBoard({ active = true, agents, filter = "", focus, onNavigate, onFailed }: { active?: boolean; agents: WorldAgent[]; filter?: string; focus?: { todo: Todo; nonce: number } | null; onNavigate?: (todo: Todo) => void; onFailed?: (failed: boolean) => void }) {
   const [todos, setTodos] = useState<Todo[]>(() => todoCache.list ?? []);
   const [loaded, setLoaded] = useState(() => todoCache.list !== null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const failedShown = loadFailed && !todos.length;
+  useEffect(() => {
+    onFailed?.(failedShown);
+  }, [failedShown, onFailed]);
   useEffect(() => {
     if (loaded) todoCache.list = todos;
   }, [todos, loaded]);
@@ -708,7 +713,11 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
     const current = createTrailingLoader(worldApi.todos, (next) => {
       setTodos(next);
       setLoaded(true);
-    }, () => setLoaded(true));
+      setLoadFailed(false);
+    }, () => {
+      setLoadFailed(todoCache.list === null);
+      setLoaded(true);
+    });
     loader.current = current;
     current.request();
     window.addEventListener("world:todos-stale", load);
@@ -865,7 +874,6 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
   }, [refocus, todos]);
 
   const struck = Object.keys(pending).length;
-  const openCount = byColumn.todo.length + byColumn.progress.length - struck;
   const detail = opened ? todos.find((t) => t.id === opened) ?? (outsideBoard?.id === opened ? outsideBoard : undefined) : undefined;
   const dragProps = (column: Column) => {
     const accept = (e: React.DragEvent) => {
@@ -886,6 +894,13 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
       },
     };
   };
+
+  if (loadFailed && !todos.length)
+    return (
+      <section className="grid min-h-0 flex-1 place-items-center">
+        <ErrorState size="lg" title="Your to-dos could not load" description="Check your connection and try again." onRetry={() => loader.current?.request()} />
+      </section>
+    );
 
   return (
     <section ref={boardRef} className="relative flex min-h-0 flex-1 flex-col">
@@ -942,37 +957,36 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
           );
         })}
       </div>
-      <div className="mt-2 hidden flex-wrap items-center gap-x-3 gap-y-1 text-w-2xs font-medium text-w-muted sm:flex">
-        <span className="tabular-nums text-w-text2">{loaded ? `${openCount} open` : <Shimmer>Loading</Shimmer>}</span>
-        <span aria-hidden className="h-3 w-0.5 rounded-full bg-w-line2" />
-        <KeyHints
-          hints={[
-            { keys: ["Click"], label: "Read or edit" },
-            { keys: ["Drag"], label: "Move" },
-            { keys: [isMac() ? "⌥" : "Alt", "←", "→"], label: "Move with keys" },
-          ]}
-        />
-      </div>
       {failed && (
-        <p role="alert" className="mt-2 rounded-lg bg-w-rose px-3 py-1.5 text-w-sm text-w-danger animate-[fade-in-up_180ms_ease-out_both] motion-reduce:animate-none">
-          {failed}
-        </p>
+        <InlineError className="mt-2">{failed}</InlineError>
       )}
-      {struck > 0 && (
-        <div role="status" className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-w-invert px-3 py-1.5 text-w-sm text-w-oninvert animate-[fade-in-up_180ms_ease-out_both] motion-reduce:animate-none">
-          <span>{struck === 1 ? "Struck off" : `${struck} struck off`}</span>
-          <button
-            type="button"
-            onClick={() => {
-              Object.values(pending).forEach((t) => window.clearTimeout(t));
-              setPending({});
-            }}
-            className="font-semibold text-w-honey underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-honey/30 hover:decoration-w-honey"
+      <AnimatePresence>
+        {struck > 0 && (
+          <motion.div
+            key="struck-undo"
+            role="status"
+            {...BOTTOM_TOAST_MOTION}
+            className={cn(TOAST_CARD, "mt-2 w-auto max-w-sm")}
           >
-            Undo
-          </button>
-        </div>
-      )}
+            <div className={cn(TOAST_INNER, "flex items-center justify-between gap-2.5 p-2 text-w-sm font-medium text-w-strong")}>
+              <span aria-hidden className={cn(TOAST_TILE, "bg-w-mint text-w-ok")}>
+                <Check size={14} weight="bold" />
+              </span>
+              <span className="min-w-0 flex-1">{struck === 1 ? "Struck off" : `${struck} struck off`}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  Object.values(pending).forEach((t) => window.clearTimeout(t));
+                  setPending({});
+                }}
+                className={BTN_SECONDARY_SM}
+              >
+                Undo
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
       <AnimatePresence>
       {detail && (
         <TodoDetail

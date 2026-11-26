@@ -35,7 +35,9 @@ import { RichText } from "./chat-kit";
 import { Shell } from "./places-ui";
 import { DISTRICTS } from "./districts";
 import { lookOfNpc, staffOf } from "./regions";
-import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, ITEM_CARD, PILL_NEUTRAL, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
+import { Segmented } from "./controls";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, ITEM_CARD, PILL_NEUTRAL } from "./styles";
+import { TOAST_CARD, TOAST_INNER, TOAST_TILE, TOAST_WIDTH, ToastDismissButton } from "./toast-kit";
 import { SettingsCard, SettingsGroup, SettingsRow, Switch, ListEmpty } from "./settings-shell";
 import { Shimmer } from "./work-ui";
 import { quoteProps } from "./quote";
@@ -434,13 +436,14 @@ export function AcademySheet({
   return (
     <Shell eyebrow="University" title="Academy" onClose={onClose}>
       <div className="mb-6 flex items-center gap-3">
-        <div role="tablist" aria-label="Academy" className={SEGMENT}>
-          {(["courses", "progress"] as const).map((t) => (
-            <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => { onNavigate(); setResolving(null); setTab(t); }} className={cn(SEGMENT_ITEM, "px-3.5 py-1.5 text-w-sm", tab === t ? SEGMENT_ON : SEGMENT_OFF)}>
-              {t === "courses" ? "Courses" : "Progress"}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          kind="tab"
+          ariaLabel="Academy"
+          value={tab}
+          onChange={(t) => { onNavigate(); setResolving(null); setTab(t); }}
+          itemClassName="px-3.5 py-1.5 text-w-sm"
+          options={[{ value: "courses", label: "Courses" }, { value: "progress", label: "Progress" }]}
+        />
         {progress && (
           <span className={cn(PILL_NEUTRAL, "ml-auto py-1 tabular-nums")}>
             <Star size={11} weight="fill" className="text-w-warn" />
@@ -1005,26 +1008,28 @@ export function OfferCard({
   onDismiss: () => void;
 }) {
   return (
-    <div role="dialog" aria-label="A challenge while you wait" className="pointer-events-auto w-[min(24rem,calc(100vw-1.5rem))] rounded-xl border-[3px] border-w-ink bg-w-paper p-3 shadow-[0_5px_0_rgb(var(--w-ink))]">
-      <div className="flex items-start gap-2">
-        <Lightbulb size={20} weight="fill" className="mt-0.5 shrink-0 text-w-warn" />
-        <div className="min-w-0 flex-1">
-          <p className="text-w-xs font-semibold text-w-ok">{from} has an idea</p>
-          <p className="mt-1 text-w-md">
-            While your quest runs: <span className="font-semibold">{name}</span>, about {minutes} min.
-          </p>
+    <div role="dialog" aria-label="A challenge while you wait" className={cn(TOAST_CARD, TOAST_WIDTH)}>
+      <ToastDismissButton onClick={onDismiss} />
+      <div className={TOAST_INNER}>
+        <div className="flex items-start gap-2.5 p-2 text-left">
+          <span aria-hidden className={cn(TOAST_TILE, "bg-w-lemon text-w-warn")}>
+            <Lightbulb size={16} weight="duotone" />
+          </span>
+          <div className="min-w-0 flex-1 py-0.5 leading-tight">
+            <p className="text-w-xs font-semibold leading-snug text-w-ok">{from} has an idea</p>
+            <p className="mt-0.5 text-w-sm leading-snug text-w-text">
+              While your quest runs: <span className="font-semibold text-w-strong">{name}</span>, about {minutes} min.
+            </p>
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              <button type="button" onClick={onAccept} className={BTN_PRIMARY_SM}>
+                Accept
+              </button>
+              <button type="button" onClick={onDismiss} className={BTN_SECONDARY_SM}>
+                Not now
+              </button>
+            </div>
+          </div>
         </div>
-        <button type="button" onClick={onDismiss} aria-label="Dismiss" className="p-0.5 text-w-muted hover:text-w-text">
-          <X size={15} weight="bold" />
-        </button>
-      </div>
-      <div className="mt-3 flex justify-end gap-2">
-        <button type="button" onClick={onDismiss} className={BTN_SECONDARY}>
-          Not now
-        </button>
-        <button type="button" onClick={onAccept} className={BTN_PRIMARY}>
-          Accept
-        </button>
       </div>
     </div>
   );

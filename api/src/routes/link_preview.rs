@@ -81,3 +81,46 @@ pub async fn link_image(Extension(_user): Extension<UserId>, Query(q): Query<Lin
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }
+
+type IconEntry = (Instant, Option<(String, Vec<u8>)>);
+
+static ICONS: LazyLock<Mutex<HashMap<String, IconEntry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+const ICON_ENTRIES: usize = 1000;
+
+#[derive(Deserialize)]
+pub struct IconQuery {
+    host: String,
+}
+
+pub async fn site_icon(Extension(_user): Extension<UserId>, Query(q): Query<IconQuery>) -> Response {
+    let Some(host) = link_preview::icon_host(&q.host) else { return StatusCode::BAD_REQUEST.into_response() };
+    let hit = ICONS.lock().ok().and_then(|icons| {
+        icons.get(&host).and_then(|(at, icon)| (at.elapsed() < if icon.is_some() { KEEP } else { KEEP_MISS }).then(|| icon.clone()))
+    });
+    let icon = match hit {
+        Some(icon) => icon,
+        None => {
+            let fresh = link_preview::favicon(&host).await.ok();
+            if let Ok(mut icons) = ICONS.lock() {
+                if icons.len() >= ICON_ENTRIES {
+                    icons.clear();
+                }
+                icons.insert(host.clone(), (Instant::now(), fresh.clone()));
+            }
+            fresh
+        }
+    };
+    match icon {
+        Some((mime, bytes)) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                (header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox".to_string()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}

@@ -350,8 +350,12 @@ function lightAtLeast(hex: string, floor: number): string {
 }
 
 function coloursOf(look: LokaLook): Record<string, string> {
-  const accent = look.accent ?? look.shirt;
-  return { skin: look.skin, hair: lightAtLeast(look.hair, HAIR_FLOOR), shirt: look.shirt, pants: look.pants, accent, suit: look.pants, tie: accent };
+  const skin = typeof look.skin === "string" ? look.skin : "#f1c7a1";
+  const hair = typeof look.hair === "string" ? look.hair : "#2b1d16";
+  const shirt = typeof look.shirt === "string" ? look.shirt : "#e8b64a";
+  const pants = typeof look.pants === "string" ? look.pants : "#35506e";
+  const accent = typeof look.accent === "string" ? look.accent : shirt;
+  return { skin, hair: lightAtLeast(hair, HAIR_FLOOR), shirt, pants, accent, suit: pants, tie: accent };
 }
 
 interface Worn {

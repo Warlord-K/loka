@@ -142,7 +142,7 @@ export function PathLink({ agent, target, children }: { agent: WorldAgent; targe
           align="start"
           sideOffset={6}
           collisionPadding={12}
-          className={cn(MENU, "w-72 animate-w-modal-in data-[state=closed]:animate-w-modal-out")}
+          className={cn(MENU, "w-72")}
           onClick={(e) => e.stopPropagation()}
         >
           <p className="truncate px-2.5 pb-1.5 pt-1 font-mono text-w-2xs text-w-muted" title={target.path}>

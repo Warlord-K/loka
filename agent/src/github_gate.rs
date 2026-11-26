@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::warn;
 use uuid::Uuid;
@@ -13,7 +14,7 @@ use uuid::Uuid;
 pub const SOCKET_ENV: &str = "WORLD_GITHUB_GATE";
 pub const SHIMS_ENV: &str = "WORLD_GITHUB_SHIMS";
 pub const HIDDEN_LOGINS: &[&str] = &["~/.config/gh", "~/.git-credentials"];
-pub const PROMPT_NOTE: &str = "GitHub in this run goes through Loka: `gh` and `git` work only for this quest's repository. Use `gh` for pull requests, issues, checks, workflow runs and `gh api repos/{owner}/{repo}/...`. `git fetch`, `git ls-remote` and `git push` of your own branches work; `git pull` does not (fetch, then merge or rebase), and pushing the default branch or tags is refused. When a command is refused, the message says what is allowed: do not look for another way around it.";
+pub const PROMPT_NOTE: &str = "GitHub in this run goes through Loka: `gh` and `git` work only for this quest's repository. Use `gh` for pull requests, issues, checks, workflow runs, `gh api repos/{owner}/{repo}/...` and `gh api graphql` on this repository, which also make commits, move or delete branches, change files and resolve review threads through GitHub (createCommitOnBranch and contents commits are signed by GitHub, REST git/commits ones are not). `git fetch`, `git ls-remote` and `git push` of your own branches work; `git pull` does not (fetch, then merge or rebase), and pushing the default branch or tags is refused. When a command is refused, the message says what is allowed: do not look for another way around it.";
 
 const TOOLS: [&str; 2] = ["gh", "git"];
 const NETWORK: [&str; 4] = ["fetch", "push", "ls-remote", "pull"];
@@ -24,7 +25,7 @@ const COMMAND_WAIT: Duration = Duration::from_secs(30 * 60);
 const SILENT: &str = "Loka's GitHub service on this Mac is not answering, so GitHub cannot be reached in this run. Say so in your report; it comes back when Loka restarts.";
 const OUTSIDE_A_RUN: &str = "GitHub here only works inside a Loka run that was given it.";
 const NO_REPO: &str = "This run has no GitHub repository, so gh cannot be used here.";
-const ALLOWED: &str = "gh here works only on this quest's repository: pr (not checkout), issue (not delete, transfer or develop), run view/list/watch/rerun/download/cancel, workflow view/list/run, release view/list/download, repo view, label list/create/edit, and api under repos/{owner}/{repo}.";
+const ALLOWED: &str = "gh here works only on this quest's repository: pr (not checkout), issue (not delete, transfer or develop), run view/list/watch/rerun/download/cancel, workflow view/list/run, release view/list/download, repo view, label list/create/edit, api under repos/{owner}/{repo} and api graphql on this repository.";
 const NO_BROWSER: &str = "Opening a browser on this Mac is not available from a run.";
 const OUTSIDE_FILES: &str = "Files given to gh must be inside the quest folder or your temp folder.";
 const NO_PULL: &str = "git pull is not available here: run git fetch, then git merge or git rebase.";
@@ -242,12 +243,26 @@ async fn serve_gh(grant: &Grant, cwd: &Path, args: &[String], stdin: Option<Stri
     if !inside(cwd, &grant.files) {
         return refused("Run gh from inside the quest folder.");
     }
-    if let Err(message) = vet_gh(args, repo, &|value, write| file_allowed(cwd, &grant.files, value, write)) {
-        return refused(message);
-    }
+    let vetted = async {
+        let (owned, dir, name, roots) = (args.to_vec(), cwd.to_path_buf(), repo.to_string(), grant.files.clone());
+        let ((args, stdin), scope) = tokio::task::spawn_blocking(move || vetted_request(&owned, &dir, stdin, &name, &roots)).await.map_err(|error| error.to_string())??;
+        if let Some(scope) = scope {
+            vet_graphql(cwd, repo, &scope).await?;
+        }
+        Ok::<_, String>((args, stdin))
+    };
+    let (args, stdin) = match vetted.await {
+        Ok(vetted) => vetted,
+        Err(message) => return refused(message),
+    };
+    let mut cmd = gh_command(cwd, repo).await;
+    cmd.args(args);
+    run(cmd, stdin).await
+}
+
+async fn gh_command(cwd: &Path, repo: &str) -> tokio::process::Command {
     let mut cmd = crate::cli::workspace_command("gh", cwd).await;
-    cmd.args(args)
-        .env("GH_REPO", repo)
+    cmd.env("GH_REPO", repo)
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -257,7 +272,7 @@ async fn serve_gh(grant: &Grant, cwd: &Path, args: &[String], stdin: Option<Stri
         .env("NO_COLOR", "1")
         .env_remove("GH_ENTERPRISE_TOKEN")
         .env_remove("GITHUB_ENTERPRISE_TOKEN");
-    run(cmd, stdin).await
+    cmd
 }
 
 async fn serve_git(grant: &Grant, cwd: &Path, args: &[String]) -> Reply {
@@ -452,12 +467,12 @@ fn field_file(value: &str) -> Option<&str> {
     value.split_once('=').and_then(|(_, rest)| rest.strip_prefix('@'))
 }
 
-fn vet_gh(args: &[String], repo: &str, file_ok: &dyn Fn(&str, bool) -> bool) -> Result<(), String> {
+fn vet_gh(args: &[String], repo: &str, file_ok: &dyn Fn(&str, bool) -> bool) -> Result<Option<ApiCall>, String> {
     let Some(group) = args.first().map(String::as_str) else {
         return Err(ALLOWED.into());
     };
     if matches!(group, "--version" | "version" | "help" | "--help" | "-h") {
-        return Ok(());
+        return Ok(None);
     }
     let sub = args.get(1).map(String::as_str).unwrap_or_default();
     let fields = matches!(group, "api" | "workflow");
@@ -505,7 +520,7 @@ fn vet_gh(args: &[String], repo: &str, file_ok: &dyn Fn(&str, bool) -> bool) -> 
         }
     }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        return Ok(());
+        return Ok(None);
     }
     let allowed = match group {
         "pr" => !sub.is_empty() && sub != "checkout",
@@ -523,32 +538,45 @@ fn vet_gh(args: &[String], repo: &str, file_ok: &dyn Fn(&str, bool) -> bool) -> 
                 true
             }
         }
-        "api" => return vet_api(&args[1..], repo),
+        "api" => return vet_api(args, repo),
         _ => false,
     };
     if allowed {
-        Ok(())
+        Ok(None)
     } else {
         Err(ALLOWED.into())
     }
 }
 
-fn vet_api(args: &[String], repo: &str) -> Result<(), String> {
+const API_VALUE_FLAGS: &[&str] = &["-X", "--method", "-f", "--raw-field", "-F", "--field", "--input", "-H", "--header", "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview", "--hostname"];
+
+fn api_flag(arg: &str) -> (&str, Option<&str>) {
+    match arg.split_once('=') {
+        Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
+        _ => (arg, None),
+    }
+}
+
+struct ApiCall {
+    fields: Vec<(bool, String)>,
+    input: Option<String>,
+    field_args: Vec<usize>,
+    paginate: bool,
+    method: String,
+    graphql: bool,
+}
+
+fn vet_api(args: &[String], repo: &str) -> Result<Option<ApiCall>, String> {
     let mut method: Option<String> = None;
     let mut body = false;
+    let mut call = ApiCall { fields: Vec::new(), input: None, field_args: Vec::new(), paginate: false, method: String::new(), graphql: false };
     let mut endpoint: Option<&str> = None;
-    let mut index = 0;
+    let mut index = 1;
     while index < args.len() {
+        let start = index;
         let arg = args[index].as_str();
-        let (flag, attached) = match arg.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
-            _ => (arg, None),
-        };
-        let takes_value = matches!(
-            flag,
-            "-X" | "--method" | "-f" | "--raw-field" | "-F" | "--field" | "--input" | "-H" | "--header" | "-q" | "--jq" | "-t" | "--template" | "--cache" | "-p" | "--preview" | "--hostname"
-        );
-        if takes_value {
+        let (flag, attached) = api_flag(arg);
+        if API_VALUE_FLAGS.contains(&flag) {
             let value = match attached {
                 Some(value) => value,
                 None => {
@@ -558,7 +586,15 @@ fn vet_api(args: &[String], repo: &str) -> Result<(), String> {
             };
             match flag {
                 "-X" | "--method" => method = Some(value.to_ascii_uppercase()),
-                "-f" | "--raw-field" | "-F" | "--field" | "--input" => body = true,
+                "-f" | "--raw-field" | "-F" | "--field" => {
+                    body = true;
+                    call.fields.push((matches!(flag, "-F" | "--field"), value.to_string()));
+                    call.field_args.extend(start..=index);
+                }
+                "--input" => {
+                    body = true;
+                    call.input = Some(value.to_string());
+                }
                 _ => {}
             }
         } else if let Some(value) = arg.strip_prefix("-X").filter(|value| !value.is_empty() && !arg.starts_with("--")) {
@@ -566,6 +602,7 @@ fn vet_api(args: &[String], repo: &str) -> Result<(), String> {
         } else if arg.starts_with('-') && !matches!(flag, "--paginate" | "--slurp" | "-i" | "--include" | "--silent" | "--verbose") {
             return Err(format!("gh api {arg} is not available here."));
         } else if arg.starts_with('-') {
+            call.paginate |= flag == "--paginate";
         } else if endpoint.is_none() {
             endpoint = Some(arg);
         } else {
@@ -574,12 +611,703 @@ fn vet_api(args: &[String], repo: &str) -> Result<(), String> {
         index += 1;
     }
     let endpoint = endpoint.ok_or_else(|| "gh api needs an endpoint under repos/{owner}/{repo}.".to_string())?;
-    let method = method.unwrap_or_else(|| if body { "POST".into() } else { "GET".into() });
-    let rest = api_rest(endpoint, repo)?;
-    api_allowed(&method, &rest)
+    call.method = method.unwrap_or_else(|| if body { "POST".into() } else { "GET".into() });
+    match api_rest(endpoint, repo)? {
+        Some(rest) => api_allowed(&call.method, &rest)?,
+        None => call.graphql = true,
+    }
+    Ok(Some(call))
 }
 
-fn api_rest(endpoint: &str, repo: &str) -> Result<Vec<String>, String> {
+const MAX_GRAPHQL_DEPTH: usize = 32;
+const QUERY_ROOTS: &[&str] = &["repository", "node", "nodes", "rateLimit"];
+const GRAPHQL_PATHS: &[&str] = &[
+    "pullRequest",
+    "pullRequests",
+    "issue",
+    "issues",
+    "issueOrPullRequest",
+    "reviewThreads",
+    "thread",
+    "reviews",
+    "latestReviews",
+    "pullRequestReview",
+    "reviewRequests",
+    "comments",
+    "comment",
+    "labels",
+    "milestone",
+    "files",
+    "commits",
+    "commit",
+    "originalCommit",
+    "parents",
+    "history",
+    "tree",
+    "entries",
+    "object",
+    "ref",
+    "refs",
+    "target",
+    "defaultBranchRef",
+    "baseRef",
+    "statusCheckRollup",
+    "status",
+    "contexts",
+    "signature",
+    "nodes",
+    "edges",
+    "node",
+    "pageInfo",
+];
+const PEOPLE: &[&str] = &["author", "editor", "committer", "mergedBy", "resolvedBy", "requestedReviewer", "actor", "signer"];
+const ACTORS: &[&str] = &["User", "Bot", "Team", "Mannequin"];
+const NODE_REPOSITORIES: &str = "query($ids:[ID!]!){nodes(ids:$ids){__typename ... on Repository{nameWithOwner} ... on RepositoryNode{repository{nameWithOwner}} ... on PullRequestReviewThread{repository{nameWithOwner}} ... on Ref{repository{nameWithOwner}} ... on GitObject{repository{nameWithOwner}} ... on Label{repository{nameWithOwner}} ... on Milestone{repository{nameWithOwner}}}}";
+
+type GhCall = (Vec<String>, Option<String>);
+const MAX_ARGV_FIELDS: usize = 64 * 1024;
+
+fn vetted_request(args: &[String], cwd: &Path, stdin: Option<String>, repo: &str, roots: &[PathBuf]) -> Result<(GhCall, Option<GraphqlScope>), String> {
+    let (args, stdin) = resolved_args(args, cwd, stdin, repo, roots)?;
+    let file_ok = |value: &str, write: bool| file_allowed(cwd, roots, value, write);
+    let Some(call) = vet_gh(&args, repo, &file_ok)? else {
+        return Ok(((args, stdin), None));
+    };
+    let scope = if call.graphql {
+        let (query, variables) = graphql_body(&call, stdin.as_deref())?;
+        Some(graphql_scope(&query, &variables, repo)?)
+    } else {
+        None
+    };
+    let field_bytes: usize = call.fields.iter().map(|(_, field)| field.len()).sum();
+    if call.input.is_some() || call.paginate || call.method == "GET" || field_bytes <= MAX_ARGV_FIELDS {
+        return Ok(((args, stdin), scope));
+    }
+    let body = field_payload(&call.fields, call.graphql, stdin.as_deref())?;
+    let args = args.into_iter().enumerate().filter(|(index, _)| !call.field_args.contains(index)).map(|(_, arg)| arg).chain(["--input".to_string(), "-".to_string()]).collect();
+    Ok(((args, Some(body.to_string())), scope))
+}
+
+fn resolved_args(args: &[String], cwd: &Path, stdin: Option<String>, repo: &str, roots: &[PathBuf]) -> Result<GhCall, String> {
+    let group = args.first().map(String::as_str).unwrap_or_default();
+    let fields = matches!(group, "api" | "workflow");
+    let names: &[&str] = if fields { &["--field", "-F", "--input"] } else { &["--body-file", "-F"] };
+    let read = |path: &str| confined_read(&cwd.join(path), roots).ok_or_else(|| format!("gh could not read {path} inside the quest folder."));
+    let mut stdin = stdin;
+    let mut resolved = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        let Some(Some(value)) = flag_value(args, index, names) else {
+            resolved.push(arg.clone());
+            if group == "api" && API_VALUE_FLAGS.contains(&arg.as_str()) {
+                index += 1;
+                resolved.extend(args.get(index).cloned());
+            }
+            index += 1;
+            continue;
+        };
+        let separate = names.contains(&arg.as_str());
+        index += 1 + usize::from(separate);
+        if value == "-" {
+            resolved.push(arg.clone());
+            resolved.extend(separate.then(|| value.to_string()));
+        } else if !fields {
+            resolved.push(format!("--body={}", read(value)?));
+        } else if arg.starts_with("--input") {
+            stdin = Some(read(value)?);
+            resolved.extend(["--input".to_string(), "-".to_string()]);
+        } else {
+            resolved.push(match value.split_once('=') {
+                Some((key, raw)) => match raw.strip_prefix('@') {
+                    Some(path) if path != "-" => format!("--raw-field={key}={}", read(path)?),
+                    None if group == "api" => format!("--field={key}={}", placeholders_filled(raw, repo)),
+                    _ => format!("--field={value}"),
+                },
+                None => format!("--field={value}"),
+            });
+        }
+    }
+    Ok((resolved, stdin))
+}
+
+fn placeholders_filled(value: &str, repo: &str) -> String {
+    let (owner, name) = repo.split_once('/').unwrap_or_default();
+    let mut filled = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(at) = rest.find(['{', ':']) {
+        filled.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let ends_word = |tail: &str| !tail.starts_with(|c: char| c == '_' || c.is_ascii_alphanumeric());
+        let found = [("{owner}", owner, false), ("{repo}", name, false), (":owner", owner, true), (":repo", name, true)]
+            .into_iter()
+            .find(|(placeholder, _, word)| rest.strip_prefix(placeholder).is_some_and(|tail| !word || ends_word(tail)));
+        match found {
+            Some((placeholder, replacement, _)) => {
+                filled.push_str(replacement);
+                rest = &rest[placeholder.len()..];
+            }
+            None => {
+                filled.push_str(&rest[..1]);
+                rest = &rest[1..];
+            }
+        }
+    }
+    filled.push_str(rest);
+    filled
+}
+
+fn confined_read(path: &Path, roots: &[PathBuf]) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.nlink() != 1 || !inside(&opened_path(&file)?, roots) {
+        return None;
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+#[cfg(target_os = "macos")]
+fn opened_path(file: &std::fs::File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let mut buffer = vec![0u8; libc::PATH_MAX as usize];
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) } == -1 {
+        return None;
+    }
+    let length = buffer.iter().position(|byte| *byte == 0)?;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buffer[..length])))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn opened_path(file: &std::fs::File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+}
+
+async fn vet_graphql(cwd: &Path, repo: &str, scope: &GraphqlScope) -> Result<(), String> {
+    let mut ids: Vec<String> = scope.reads.iter().chain(scope.writes.iter().flat_map(|write| &write.ids)).cloned().collect();
+    ids.sort();
+    ids.dedup();
+    let owners = if ids.is_empty() { BTreeMap::new() } else { node_owners(cwd, repo, &ids).await? };
+    scope.allowed(&owners, repo)
+}
+
+fn graphql_body(call: &ApiCall, stdin: Option<&str>) -> Result<(String, Value), String> {
+    let unreadable = || "gh api graphql could not read its query.".to_string();
+    let body: Value = match &call.input {
+        Some(_) if !call.fields.is_empty() => return Err("gh api graphql here takes either --input or fields, not both.".into()),
+        Some(path) if path == "-" => serde_json::from_str(stdin.ok_or_else(unreadable)?).map_err(|_| unreadable())?,
+        Some(_) => return Err(unreadable()),
+        None => field_payload(&call.fields, true, stdin)?,
+    };
+    let query = body["query"].as_str().ok_or("gh api graphql needs a query.")?.to_string();
+    Ok((query, body["variables"].clone()))
+}
+
+fn field_payload(fields: &[(bool, String)], graphql: bool, stdin: Option<&str>) -> Result<Value, String> {
+    let read = |path: &str| if path == "-" { stdin.map(str::to_string).ok_or_else(|| "gh api could not read stdin.".to_string()) } else { Err(format!("gh could not read {path} inside the quest folder.")) };
+    let mut body = Value::Null;
+    for (typed, field) in fields {
+        let (key, raw) = field.split_once('=').ok_or_else(|| format!("{field} needs key=value"))?;
+        let value = match (typed, raw.strip_prefix('@'), raw) {
+            (true, Some(path), _) => Value::String(read(path)?),
+            (true, None, "true" | "false" | "null") => serde_json::from_str(raw).unwrap_or_default(),
+            (true, None, _) => raw.parse::<i64>().map_or_else(|_| Value::String(raw.into()), Value::from),
+            (false, ..) => Value::String(raw.into()),
+        };
+        let parts: Vec<&str> = key.split('[').map(|part| part.trim_end_matches(']')).collect();
+        if parts.len() > MAX_GRAPHQL_DEPTH {
+            return Err(format!("gh api: {key} nests too deep."));
+        }
+        let target = if !graphql || matches!(key, "query" | "operationName") { &mut body } else { &mut body["variables"] };
+        let mut slot = &mut target[parts[0]];
+        for part in &parts[1..] {
+            if part.is_empty() {
+                if !slot.is_array() {
+                    *slot = Value::Array(Vec::new());
+                }
+                let items = slot.as_array_mut().expect("just made an array");
+                items.push(Value::Null);
+                slot = items.last_mut().expect("just pushed");
+            } else {
+                if !slot.is_object() {
+                    *slot = Value::Object(serde_json::Map::new());
+                }
+                slot = &mut slot[*part];
+            }
+        }
+        *slot = value;
+    }
+    Ok(body)
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct GraphqlScope {
+    reads: Vec<String>,
+    writes: Vec<GraphqlWrite>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct GraphqlWrite {
+    ids: Vec<String>,
+    names_repo: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum NodeOwner {
+    Repository(String),
+    Inside(String),
+    Actor,
+    Other,
+}
+
+impl GraphqlScope {
+    fn allowed(&self, owners: &BTreeMap<String, NodeOwner>, repo: &str) -> Result<(), String> {
+        let ours = |name: &str| name.eq_ignore_ascii_case(repo);
+        let inside = |id: &String| matches!(owners.get(id), Some(NodeOwner::Inside(name)) if ours(name));
+        let readable = |id: &String| inside(id) || matches!(owners.get(id), Some(NodeOwner::Repository(name)) if ours(name));
+        if !self.reads.iter().all(readable) {
+            return Err(format!("gh api graphql here only reaches {repo}."));
+        }
+        for write in &self.writes {
+            let changeable = write.ids.iter().all(|id| inside(id) || owners.get(id) == Some(&NodeOwner::Actor));
+            if !changeable || !(write.names_repo || write.ids.iter().any(inside)) {
+                return Err(format!("gh api graphql here only changes commits, branches, issues, pull requests, reviews, review threads, comments and labels inside {repo}."));
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn node_owners(cwd: &Path, repo: &str, ids: &[String]) -> Result<BTreeMap<String, NodeOwner>, String> {
+    let failed = || "gh api graphql could not check which repository its ids belong to.".to_string();
+    let mut cmd = gh_command(cwd, repo).await;
+    cmd.args(["api", "graphql", "--input", "-"]);
+    let body = serde_json::json!({ "query": NODE_REPOSITORIES, "variables": { "ids": ids } }).to_string();
+    let Reply::Done { code: 0, stdout, .. } = run(cmd, Some(body)).await else {
+        return Err(failed());
+    };
+    let answer: Value = serde_json::from_str(&stdout).map_err(|_| failed())?;
+    let nodes = answer["data"]["nodes"].as_array().filter(|nodes| nodes.len() == ids.len()).ok_or_else(failed)?;
+    Ok(ids.iter().cloned().zip(nodes.iter().map(node_owner)).collect())
+}
+
+fn node_owner(node: &Value) -> NodeOwner {
+    let named = |value: &Value| value.as_str().map(str::to_string);
+    match node["__typename"].as_str() {
+        Some("Repository") => named(&node["nameWithOwner"]).map_or(NodeOwner::Other, NodeOwner::Repository),
+        Some(kind) if ACTORS.contains(&kind) => NodeOwner::Actor,
+        _ => named(&node["repository"]["nameWithOwner"]).map_or(NodeOwner::Other, NodeOwner::Inside),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Token {
+    Punct(char),
+    Spread,
+    Name(String),
+    Text(String),
+}
+
+fn graphql_tokens(source: &str) -> Result<Vec<Token>, String> {
+    let chars: Vec<char> = source.chars().collect();
+    let unclosed = || "gh api graphql: the query has an unclosed string.".to_string();
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while let Some(&c) = chars.get(at) {
+        match c {
+            _ if c.is_whitespace() || c == ',' || c == '\u{feff}' => at += 1,
+            '#' => {
+                while chars.get(at).is_some_and(|c| *c != '\n' && *c != '\r') {
+                    at += 1;
+                }
+            }
+            '.' if chars[at..].starts_with(&['.', '.', '.']) => {
+                tokens.push(Token::Spread);
+                at += 3;
+            }
+            '!' | '$' | '&' | '(' | ')' | ':' | '=' | '@' | '[' | ']' | '{' | '}' | '|' => {
+                tokens.push(Token::Punct(c));
+                at += 1;
+            }
+            '"' if chars[at..].starts_with(&['"', '"', '"']) => {
+                let start = at + 3;
+                let mut end = start;
+                while !chars[end..].starts_with(&['"', '"', '"']) || chars[end - 1] == '\\' {
+                    end += 1;
+                    if end >= chars.len() {
+                        return Err(unclosed());
+                    }
+                }
+                tokens.push(Token::Text(chars[start..end].iter().collect()));
+                at = end + 3;
+            }
+            '"' => {
+                let mut text = String::new();
+                at += 1;
+                loop {
+                    match chars.get(at) {
+                        Some('"') => break,
+                        Some('\\') => {
+                            text.push('\\');
+                            text.extend(chars.get(at + 1));
+                            at += 2;
+                        }
+                        Some('\n') | Some('\r') | None => return Err(unclosed()),
+                        Some(c) => {
+                            text.push(*c);
+                            at += 1;
+                        }
+                    }
+                }
+                tokens.push(Token::Text(text));
+                at += 1;
+            }
+            _ if c == '_' || c.is_ascii_alphanumeric() || c == '-' => {
+                let start = at;
+                while chars.get(at).is_some_and(|c| *c == '_' || c.is_ascii_alphanumeric() || matches!(c, '-' | '+' | '.') && !chars[at..].starts_with(&['.', '.', '.'])) {
+                    at += 1;
+                }
+                tokens.push(Token::Name(chars[start..at].iter().collect()));
+            }
+            _ => return Err(format!("gh api graphql: unexpected {c:?} in the query.")),
+        }
+    }
+    Ok(tokens)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Level {
+    Query,
+    Mutation,
+    Inside,
+    Plain,
+}
+
+struct GraphqlDoc<'a> {
+    tokens: Vec<Token>,
+    at: usize,
+    depth: usize,
+    variables: serde_json::Map<String, Value>,
+    fragments: HashMap<String, usize>,
+    checked: HashSet<(String, Level)>,
+    repo: &'a str,
+    scope: GraphqlScope,
+}
+
+fn graphql_scope(query: &str, variables: &Value, repo: &str) -> Result<GraphqlScope, String> {
+    let mut doc = GraphqlDoc {
+        tokens: graphql_tokens(query)?,
+        at: 0,
+        depth: 0,
+        variables: serde_json::Map::new(),
+        fragments: HashMap::new(),
+        checked: HashSet::new(),
+        repo,
+        scope: GraphqlScope::default(),
+    };
+    let mut operations = Vec::new();
+    while let Some(token) = doc.peek() {
+        match token {
+            Token::Punct('{') => operations.push((doc.at, Level::Query)),
+            Token::Name(word) if word == "query" => operations.push((doc.at, Level::Query)),
+            Token::Name(word) if word == "mutation" => operations.push((doc.at, Level::Mutation)),
+            Token::Name(word) if word == "fragment" => {
+                doc.at += 1;
+                let name = doc.name()?;
+                doc.expect(Token::Name("on".into()))?;
+                doc.name()?;
+                doc.directives()?;
+                if doc.fragments.insert(name, doc.at).is_some() {
+                    return Err("gh api graphql: the query names one fragment twice.".into());
+                }
+            }
+            _ => return Err("gh api graphql here takes queries, mutations and fragments.".into()),
+        }
+        doc.skip_definition()?;
+    }
+    for (start, level) in operations {
+        doc.at = start;
+        doc.variables = variables.as_object().cloned().unwrap_or_default();
+        doc.checked.clear();
+        if !doc.is(&Token::Punct('{')) {
+            doc.at += 1;
+            if matches!(doc.peek(), Some(Token::Name(_))) {
+                doc.at += 1;
+            }
+            if doc.is(&Token::Punct('(')) {
+                doc.variable_definitions()?;
+            }
+            doc.directives()?;
+        }
+        doc.selection_set(level)?;
+    }
+    Ok(doc.scope)
+}
+
+impl GraphqlDoc<'_> {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.at)
+    }
+
+    fn is(&self, token: &Token) -> bool {
+        self.peek() == Some(token)
+    }
+
+    fn next(&mut self) -> Result<&Token, String> {
+        self.at += 1;
+        self.tokens.get(self.at - 1).ok_or_else(|| "gh api graphql: the query ends too early.".to_string())
+    }
+
+    fn expect(&mut self, token: Token) -> Result<(), String> {
+        let found = self.next()?;
+        if *found == token {
+            Ok(())
+        } else {
+            Err(format!("gh api graphql: expected {token:?}, found {found:?}."))
+        }
+    }
+
+    fn name(&mut self) -> Result<String, String> {
+        match self.next()? {
+            Token::Name(name) => Ok(name.clone()),
+            other => Err(format!("gh api graphql: expected a name, found {other:?}.")),
+        }
+    }
+
+    fn deeper(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        if self.depth > MAX_GRAPHQL_DEPTH {
+            return Err("gh api graphql: the query nests too deep.".into());
+        }
+        Ok(())
+    }
+
+    fn skip_definition(&mut self) -> Result<(), String> {
+        let mut parens = 0usize;
+        while parens > 0 || !self.is(&Token::Punct('{')) {
+            match self.next()? {
+                Token::Punct('(') => parens += 1,
+                Token::Punct(')') => parens = parens.saturating_sub(1),
+                _ => {}
+            }
+        }
+        let mut braces = 0usize;
+        loop {
+            match self.next()? {
+                Token::Punct('{') => braces += 1,
+                Token::Punct('}') if braces == 1 => return Ok(()),
+                Token::Punct('}') => braces -= 1,
+                _ => {}
+            }
+        }
+    }
+
+    fn variable_definitions(&mut self) -> Result<(), String> {
+        self.expect(Token::Punct('('))?;
+        while !self.is(&Token::Punct(')')) {
+            self.expect(Token::Punct('$'))?;
+            let name = self.name()?;
+            self.expect(Token::Punct(':'))?;
+            while self.is(&Token::Punct('[')) {
+                self.at += 1;
+            }
+            self.name()?;
+            while matches!(self.peek(), Some(Token::Punct(']' | '!'))) {
+                self.at += 1;
+            }
+            if self.is(&Token::Punct('=')) {
+                self.at += 1;
+                let default = self.value()?;
+                self.variables.entry(name).or_insert(default);
+            }
+            self.directives()?;
+        }
+        self.at += 1;
+        Ok(())
+    }
+
+    fn fragment(&mut self, name: String, level: Level) -> Result<(), String> {
+        let start = *self.fragments.get(&name).ok_or_else(|| format!("gh api graphql: the query has no fragment {name}."))?;
+        if !self.checked.insert((name, level)) {
+            return Ok(());
+        }
+        let resume = self.at;
+        self.at = start;
+        self.selection_set(level)?;
+        self.at = resume;
+        Ok(())
+    }
+
+    fn directives(&mut self) -> Result<(), String> {
+        while self.is(&Token::Punct('@')) {
+            self.at += 1;
+            self.name()?;
+            if self.is(&Token::Punct('(')) {
+                let arguments = self.arguments()?;
+                self.read(&arguments)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn selection_set(&mut self, level: Level) -> Result<(), String> {
+        self.deeper()?;
+        self.expect(Token::Punct('{'))?;
+        while !self.is(&Token::Punct('}')) {
+            self.selection(level)?;
+        }
+        self.at += 1;
+        self.depth -= 1;
+        Ok(())
+    }
+
+    fn selection(&mut self, level: Level) -> Result<(), String> {
+        if self.is(&Token::Spread) {
+            self.at += 1;
+            if self.is(&Token::Name("on".into())) {
+                self.at += 1;
+                self.name()?;
+            } else if matches!(self.peek(), Some(Token::Name(_))) {
+                let name = self.name()?;
+                self.directives()?;
+                return self.fragment(name, level);
+            }
+            self.directives()?;
+            return self.selection_set(level);
+        }
+        let mut field = self.name()?;
+        if self.is(&Token::Punct(':')) {
+            self.at += 1;
+            field = self.name()?;
+        }
+        if level == Level::Query && !QUERY_ROOTS.contains(&field.as_str()) {
+            return Err(format!("gh api graphql here reads only repository, node, nodes and rateLimit at the top of a query, not {field}."));
+        }
+        let arguments = if self.is(&Token::Punct('(')) { self.arguments()? } else { Vec::new() };
+        if field == "repository" {
+            let (owner, name) = self.repo.split_once('/').unwrap_or_default();
+            let named = |key: &str, want: &str| {
+                let mut values = arguments.iter().filter(|(found, _)| found == key).map(|(_, value)| value).peekable();
+                values.peek().is_some() && values.all(|value| value.as_str().is_some_and(|value| value.eq_ignore_ascii_case(want)))
+            };
+            if !named("owner", owner) || !named("name", name) {
+                return Err(format!("gh api graphql here only reaches {}.", self.repo));
+            }
+        }
+        if level == Level::Mutation {
+            let mut write = GraphqlWrite::default();
+            for (key, value) in &arguments {
+                graphql_values(key, value, self.repo, &mut write)?;
+            }
+            self.scope.writes.push(write);
+        } else {
+            self.read(&arguments)?;
+        }
+        self.directives()?;
+        if self.is(&Token::Punct('{')) {
+            let inner = match level {
+                Level::Query if field == "rateLimit" => Level::Plain,
+                Level::Query | Level::Mutation => Level::Inside,
+                Level::Inside if GRAPHQL_PATHS.contains(&field.as_str()) => Level::Inside,
+                Level::Inside if PEOPLE.contains(&field.as_str()) => Level::Plain,
+                _ => return Err(format!("gh api graphql here does not follow {field}: queries reach the issues, pull requests, reviews, comments, commits and branches of {}, and only the plain fields of people.", self.repo)),
+            };
+            self.selection_set(inner)?;
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, arguments: &[(String, Value)]) -> Result<(), String> {
+        let mut write = GraphqlWrite::default();
+        for (key, value) in arguments {
+            graphql_values(key, value, self.repo, &mut write)?;
+        }
+        self.scope.reads.extend(write.ids);
+        Ok(())
+    }
+
+    fn arguments(&mut self) -> Result<Vec<(String, Value)>, String> {
+        self.expect(Token::Punct('('))?;
+        let mut arguments = Vec::new();
+        while !self.is(&Token::Punct(')')) {
+            let key = self.name()?;
+            self.expect(Token::Punct(':'))?;
+            arguments.push((key, self.value()?));
+        }
+        self.at += 1;
+        Ok(arguments)
+    }
+
+    fn value(&mut self) -> Result<Value, String> {
+        Ok(match self.next()? {
+            Token::Punct('$') => {
+                let name = self.name()?;
+                self.variables.get(&name).cloned().unwrap_or_default()
+            }
+            Token::Text(text) => Value::String(text.clone()),
+            Token::Name(word) if word.starts_with(|c: char| c == '-' || c.is_ascii_digit()) => Value::String(word.clone()),
+            Token::Name(_) => Value::Null,
+            Token::Punct('[') => {
+                self.deeper()?;
+                let mut items = Vec::new();
+                while !self.is(&Token::Punct(']')) {
+                    items.push(self.value()?);
+                }
+                self.at += 1;
+                self.depth -= 1;
+                Value::Array(items)
+            }
+            Token::Punct('{') => {
+                self.deeper()?;
+                let mut fields = serde_json::Map::new();
+                while !self.is(&Token::Punct('}')) {
+                    let key = self.name()?;
+                    self.expect(Token::Punct(':'))?;
+                    let value = self.value()?;
+                    fields.insert(key, value);
+                }
+                self.at += 1;
+                self.depth -= 1;
+                Value::Object(fields)
+            }
+            other => return Err(format!("gh api graphql: unexpected {other:?} in the query.")),
+        })
+    }
+}
+
+fn graphql_values(key: &str, value: &Value, repo: &str, write: &mut GraphqlWrite) -> Result<(), String> {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                graphql_values(key, value, repo, write)?;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                graphql_values(key, item, repo, write)?;
+            }
+        }
+        Value::Null | Value::Bool(_) => {}
+        scalar => {
+            let text = scalar.as_str().map_or_else(|| scalar.to_string(), str::to_string);
+            if key == "repositoryNameWithOwner" {
+                if !text.eq_ignore_ascii_case(repo) {
+                    return Err(format!("gh api graphql here only reaches {repo}."));
+                }
+                write.names_repo = true;
+            } else if key != "clientMutationId" && (matches!(key, "id" | "ids") || key.ends_with("Id") || key.ends_with("Ids")) {
+                write.ids.push(text);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn api_rest(endpoint: &str, repo: &str) -> Result<Option<Vec<String>>, String> {
     let outside = || format!("gh api here only reaches repos/{repo}/... (or repos/{{owner}}/{{repo}}/...).");
     let trimmed = endpoint.trim();
     let path = match trimmed.get(..23) {
@@ -587,25 +1315,37 @@ fn api_rest(endpoint: &str, repo: &str) -> Result<Vec<String>, String> {
         _ if trimmed.contains("://") => return Err(outside()),
         _ => trimmed,
     };
-    let path = path.split(['?', '#']).next().unwrap_or_default();
-    if path.contains('%') || path.contains('\\') {
-        return Err(outside());
-    }
-    let path = path.trim_start_matches('/');
+    let path = path.split(['?', '#']).next().unwrap_or_default().trim_start_matches('/');
     if path.eq_ignore_ascii_case("graphql") {
-        return Err("gh api graphql is not available here, use the REST endpoints under repos/{owner}/{repo}.".into());
+        return Ok(None);
     }
-    let segments: Vec<&str> = path.split('/').collect();
+    let segments: Vec<String> = path.split('/').map(unescaped).collect::<Option<_>>().ok_or_else(outside)?;
     if segments.len() < 3 || segments.iter().any(|segment| segment.is_empty() || *segment == "." || *segment == "..") || !segments[0].eq_ignore_ascii_case("repos") {
         return Err(outside());
     }
     let (owner, name) = repo.split_once('/').ok_or_else(outside)?;
-    let owner_ok = matches!(segments[1], "{owner}" | ":owner") || segments[1].eq_ignore_ascii_case(owner);
-    let name_ok = matches!(segments[2], "{repo}" | ":repo") || segments[2].eq_ignore_ascii_case(name);
+    let owner_ok = matches!(segments[1].as_str(), "{owner}" | ":owner") || segments[1].eq_ignore_ascii_case(owner);
+    let name_ok = matches!(segments[2].as_str(), "{repo}" | ":repo") || segments[2].eq_ignore_ascii_case(name);
     if !owner_ok || !name_ok {
         return Err(outside());
     }
-    Ok(segments[3..].iter().map(|segment| segment.to_ascii_lowercase()).collect())
+    Ok(Some(segments[3..].iter().map(|segment| segment.to_ascii_lowercase()).collect()))
+}
+
+fn unescaped(segment: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(segment.len());
+    let mut rest = segment.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        rest = tail;
+        if byte != b'%' {
+            bytes.push(byte);
+            continue;
+        }
+        let hex = rest.get(..2).filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))?;
+        bytes.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+        rest = &rest[2..];
+    }
+    String::from_utf8(bytes).ok().filter(|text| !text.contains(['/', '\\', '%']))
 }
 
 const NEVER: &[&str] = &[
@@ -654,6 +1394,12 @@ const WRITES: &[(&[&str], &[&str])] = &[
     (&["POST"], &["actions", "workflows", "*", "dispatches"]),
     (&["POST"], &["labels"]),
     (&["PATCH"], &["labels", "*"]),
+    (&["POST"], &["git", "blobs"]),
+    (&["POST"], &["git", "trees"]),
+    (&["POST"], &["git", "commits"]),
+    (&["POST"], &["git", "refs"]),
+    (&["PATCH", "DELETE"], &["git", "refs", "heads", "**"]),
+    (&["PUT", "DELETE"], &["contents", "**"]),
 ];
 
 fn api_allowed(method: &str, rest: &[String]) -> Result<(), String> {
@@ -671,11 +1417,17 @@ fn api_allowed(method: &str, rest: &[String]) -> Result<(), String> {
     if rest.is_empty() {
         return Err("Changing the repository itself is not available from a run.".into());
     }
-    let matches = |shape: &[&str]| shape.len() == rest.len() && shape.iter().zip(rest).all(|(want, got)| *want == "*" || want == got);
+    let matches = |shape: &[&str]| {
+        let (fixed, open) = match shape.split_last() {
+            Some((&"**", fixed)) => (fixed, true),
+            _ => (shape, false),
+        };
+        (if open { rest.len() > fixed.len() } else { rest.len() == fixed.len() }) && fixed.iter().zip(rest).all(|(want, got)| *want == "*" || want == got)
+    };
     if WRITES.iter().any(|(methods, shape)| methods.contains(&method) && matches(shape)) {
         Ok(())
     } else {
-        Err(format!("gh api {method} on that path is not available from a run: only issues, pull requests, reviews, comments, labels, statuses, check runs, workflow reruns and dispatches can change."))
+        Err(format!("gh api {method} on that path is not available from a run: only issues, pull requests, reviews, comments, labels, statuses, check runs, workflow reruns, dispatches, commits, branches and files can change."))
     }
 }
 
@@ -903,7 +1655,7 @@ mod tests {
     }
 
     fn gh(text: &str) -> Result<(), String> {
-        vet_gh(&words(text), REPO, &|value, _| value == "-" || value.starts_with("body") || value.starts_with("out"))
+        vet_gh(&words(text), REPO, &|value, _| value == "-" || value.starts_with("body") || value.starts_with("out")).map(|_| ())
     }
 
     #[test]
@@ -973,7 +1725,7 @@ mod tests {
     }
 
     #[test]
-    fn gh_api_stays_under_this_repository_and_changes_only_work_items() {
+    fn gh_api_stays_under_this_repository_and_changes_only_work_items_commits_branches_and_files() {
         for allowed in [
             "api repos/acme/widgets/pulls",
             "api /repos/Acme/Widgets/pulls/3/comments",
@@ -987,18 +1739,34 @@ mod tests {
             "api repos/acme/widgets/pulls/3/reviews --input body.json",
             "api -X DELETE repos/acme/widgets/issues/3/labels/bug",
             "api repos/acme/widgets/contents/README.md -H Accept:application/vnd.github.raw",
+            "api graphql -f query=x",
+            "api /graphql -F query=@body.graphql",
+            "api https://api.github.com/graphql --input body.json",
+            "api -X POST repos/acme/widgets/git/blobs -f content=x",
+            "api -X POST repos/acme/widgets/git/trees --input body.json",
+            "api -X POST repos/acme/widgets/git/commits --input body.json",
+            "api -X POST repos/acme/widgets/git/refs -f ref=refs/heads/fix -f sha=x",
+            "api -X PATCH repos/acme/widgets/git/refs/heads/plat-1/fix -F force=true -f sha=x",
+            "api -X DELETE repos/acme/widgets/git/refs/heads/fix",
+            "api -X PUT repos/acme/widgets/contents/src/x.rs -f content=y -f branch=fix",
+            "api -X DELETE repos/acme/widgets/contents/x -f sha=y -f branch=fix",
+            "api -X PUT repos/acme/widgets/contents/docs/release%20notes.md -f content=y",
         ] {
             assert_eq!(gh(allowed), Ok(()), "{allowed}");
         }
         for refused in [
-            "api graphql -f query=x",
-            "api /graphql",
+            "api graphql -F query=@/etc/passwd",
+            "api graphql --hostname evil.example",
             "api user",
             "api repos/other/widgets/pulls",
             "api repos/acme/other/pulls",
             "api repos/acme/widgets/../other/pulls",
             "api repos/acme/widgets/./hooks",
             "api repos/acme/widgets/%2e%2e/x",
+            "api repos/acme/widgets/contents%2f..%2fhooks",
+            "api repos/acme/widgets/%252e%252e/hooks",
+            "api repos/acme/widgets/contents/a%zz",
+            "api repos/acme/widgets/contents/a%5c..",
             "api repos/acme/widgets//pulls",
             "api https://evil.example/repos/acme/widgets/pulls",
             "api repos/acme/widgets/hooks",
@@ -1012,9 +1780,11 @@ mod tests {
             "api -X DELETE repos/acme/widgets",
             "api -X PATCH repos/acme/widgets -f private=false",
             "api repos/acme/widgets/transfer -f new_owner=x",
-            "api -X POST repos/acme/widgets/git/refs -f ref=refs/heads/main",
-            "api -X PATCH repos/acme/widgets/git/refs/heads/main -f sha=x",
-            "api -X PUT repos/acme/widgets/contents/x -f content=y",
+            "api -X PATCH repos/acme/widgets/git/refs/heads -f sha=x",
+            "api -X PATCH repos/acme/widgets/git/refs/tags/v1 -f sha=x",
+            "api -X DELETE repos/acme/widgets/git/refs/tags/v1",
+            "api -X PUT repos/acme/widgets/contents -f content=y",
+            "api -X POST repos/acme/widgets/git/tags --input body.json",
             "api -X DELETE repos/acme/widgets/issues/3",
             "api repos/acme/widgets/forks -X POST",
             "api repos/acme/widgets/issues -F body=@/etc/passwd",
@@ -1026,6 +1796,159 @@ mod tests {
         ] {
             assert!(gh(refused).is_err(), "{refused}");
         }
+
+        let scope = |query: &str, variables: Value| graphql_scope(query, &variables, REPO);
+        let commit = "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }";
+        let branch = |repo: &str| serde_json::json!({ "input": { "branch": { "repositoryNameWithOwner": repo, "branchName": "fix" }, "expectedHeadOid": "abc", "message": { "headline": "fix: x" } } });
+        let write = |ids: &[&str], names_repo| GraphqlScope { reads: Vec::new(), writes: vec![GraphqlWrite { ids: ids.iter().map(|id| id.to_string()).collect(), names_repo }] };
+        let read = |ids: &[&str]| GraphqlScope { reads: ids.iter().map(|id| id.to_string()).collect(), writes: Vec::new() };
+        assert_eq!(scope(commit, branch("acme/widgets")), Ok(write(&[], true)));
+        assert_eq!(scope(r#"mutation { resolveReviewThread(input: {threadId: "PRRT_1", clientMutationId: "x"}) { thread { id isResolved } } }"#, Value::Null), Ok(write(&["PRRT_1"], false)));
+        assert_eq!(
+            scope(
+                "query($o: String!, $n: String!, $pr: Int!) { repository(owner: $o, name: $n) { pullRequest(number: $pr) { reviewThreads(first: 100) { pageInfo { hasNextPage endCursor } nodes { id isResolved path comments(first: 10) { nodes { body author { login ... on User { name } } } } } } } } }",
+                serde_json::json!({ "o": "Acme", "n": "Widgets", "pr": 3 })
+            ),
+            Ok(GraphqlScope::default())
+        );
+        assert_eq!(scope(r#"{ node(id: "PR_1") { ... on PullRequest { title headRefOid commits(last: 1) { nodes { commit { oid signature { isValid state wasSignedByGitHub signer { login } } status { state } } } } } } rateLimit { remaining } }"#, Value::Null), Ok(read(&["PR_1"])));
+        assert_eq!(
+            scope(
+                r#"query($o: String = "acme", $n: String! = "widgets") { repository(owner: $o, name: $n) { ...Threads } } fragment Threads on Repository { pullRequest(number: 1) { reviewThreads(first: 10) { nodes { ...Thread } } } } fragment Thread on PullRequestReviewThread { id isResolved }"#,
+                Value::Null
+            ),
+            Ok(GraphqlScope::default())
+        );
+        assert_eq!(scope(r#"mutation { ...Resolve } fragment Resolve on Mutation { resolveReviewThread(input: {threadId: "PRRT_1"}) { thread { id } } }"#, Value::Null), Ok(write(&["PRRT_1"], false)));
+        let fragment_chain: String = (0..30).map(|level| format!(" fragment F{level} on Repository {{ ...F{next} ...F{next} }}", next = level + 1)).collect::<String>().replace("...F30 ...F30", "id");
+        assert_eq!(scope(&format!(r#"{{ repository(owner: "acme", name: "widgets") {{ ...F0 }} }}{fragment_chain}"#), Value::Null), Ok(GraphqlScope::default()));
+        let deep_selection = format!(r#"{{ repository(owner: "acme", name: "widgets") {{ {} }} }}"#, "pullRequest(number: 1) { ".repeat(20_000));
+        let deep_value = format!(r#"{{ repository(owner: "acme", name: "widgets") {{ issues(labels: {}) {{ totalCount }} }} }}"#, "[".repeat(200_000));
+        for (query, variables) in [
+            (commit, branch("other/widgets")),
+            ("mutation { createCommitOnBranch(input: {branch: {repositoryNameWithOwner: \"acme/widgets\"}}) { commit { repository { owner { login } } } } }", Value::Null),
+            (r#"{ repository(owner: "other", name: "widgets") { id } }"#, Value::Null),
+            (r#"{ repository(owner: "acme", name: "widgets", owner: "other") { id } }"#, Value::Null),
+            (r#"{ repository(owner: "acme", name: "widgets") { owner { ... on User { repositories(first: 5) { nodes { name } } } } } }"#, Value::Null),
+            (r#"{ repository(owner: "acme", name: "widgets") { forks(first: 5) { nodes { name } } } }"#, Value::Null),
+            (r#"{ repository(owner: "acme", name: "widgets") { pullRequest(number: 1) { headRepository { name } } } }"#, Value::Null),
+            (r#"{ repository(owner: "acme", name: "widgets") { pullRequest(number: 1) { author { ... on User { pullRequests(first: 1) { nodes { body } } } } } } }"#, Value::Null),
+            (r#"{ node(id: "PR_1") { ... on PullRequest { author { ... on User { repositories(first: 1) { totalCount } } } } } }"#, Value::Null),
+            (r#"{ node(id: "C_1") { ... on Commit { signature { signer { repositories(first: 1) { totalCount } } } } } }"#, Value::Null),
+            ("{ viewer { login } }", Value::Null),
+            (r#"{ search(query: "repo:other/x", type: REPOSITORY, first: 1) { repositoryCount } }"#, Value::Null),
+            ("query { ...F } fragment F on Query { viewer { login } }", Value::Null),
+            (r#"{ repository(owner: "acme", name: "widgets") { ...F } } fragment F on Repository { forks(first: 1) { totalCount } }"#, Value::Null),
+            (r#"{ repository(owner: "acme", name: "widgets") { ...Missing } }"#, Value::Null),
+            (r#"{ repository(owner: "acme", name: "widgets") { pullRequest(number: 1) { headRef { target { ... on Commit { history(first: 5) { nodes { oid } } } } } } } }"#, Value::Null),
+            ("mutation { ...F } fragment F on Mutation { createCommitOnBranch(input: {branch: {repositoryNameWithOwner: \"other/widgets\"}}) { clientMutationId } }", Value::Null),
+            (r#"query($o: String = "other") { repository(owner: $o, name: "widgets") { id } }"#, Value::Null),
+            (r#"query($o: String = "acme") { repository(owner: $o, name: "widgets") { id } }"#, serde_json::json!({ "o": "other" })),
+            ("subscription { x }", Value::Null),
+            (r#"mutation { createCommitOnBranch(input: {branch: {repositoryNameWithOwner: "acme/widgets""#, Value::Null),
+            (&deep_selection, Value::Null),
+            (&deep_value, Value::Null),
+        ] {
+            assert!(scope(query, variables).is_err(), "{}", &query[..query.len().min(200)]);
+        }
+
+        let owners = BTreeMap::from([
+            ("PRRT_1".to_string(), NodeOwner::Inside("Acme/Widgets".into())),
+            ("R_1".to_string(), NodeOwner::Repository("acme/widgets".into())),
+            ("U_1".to_string(), NodeOwner::Actor),
+            ("PRRT_2".to_string(), NodeOwner::Inside("other/widgets".into())),
+            ("R_2".to_string(), NodeOwner::Repository("other/widgets".into())),
+            ("BPR_1".to_string(), NodeOwner::Other),
+        ]);
+        for allowed in [write(&["PRRT_1"], false), write(&["PRRT_1", "U_1"], false), write(&[], true), read(&["R_1", "PRRT_1"])] {
+            assert_eq!(allowed.allowed(&owners, REPO), Ok(()), "{allowed:?}");
+        }
+        for refused in [write(&["PRRT_2"], false), write(&["U_1"], false), write(&["R_1"], false), write(&["BPR_1"], true), write(&["unknown"], true), write(&[], false), read(&["R_2"]), read(&["U_1"])] {
+            assert!(refused.allowed(&owners, REPO).is_err(), "{refused:?}");
+        }
+
+        let call = |fields: &[(bool, &str)], input: Option<&str>| ApiCall {
+            fields: fields.iter().map(|(typed, field)| (*typed, field.to_string())).collect(),
+            input: input.map(str::to_string),
+            field_args: Vec::new(),
+            paginate: false,
+            method: "POST".into(),
+            graphql: true,
+        };
+        assert_eq!(
+            graphql_body(&call(&[(false, "query=q"), (true, "input[threadId]=PRRT_1"), (true, "pr=3"), (false, "ids[]=a")], None), None),
+            Ok(("q".to_string(), serde_json::json!({ "input": { "threadId": "PRRT_1" }, "pr": 3, "ids": ["a"] })))
+        );
+        assert_eq!(graphql_body(&call(&[], Some("-")), Some(r#"{"query":"q","variables":{"a":1}}"#)), Ok(("q".to_string(), serde_json::json!({ "a": 1 }))));
+        assert!(graphql_body(&call(&[(false, "query=q")], Some("-")), Some(r#"{"query":"r"}"#)).is_err());
+        assert!(graphql_body(&call(&[], Some("query.graphql")), None).is_err());
+        assert!(graphql_body(&call(&[(false, "query=q"), (false, &format!("a{}=1", "[b]".repeat(10_000)))], None), None).is_err());
+
+        let dir = std::env::temp_dir().join(format!("loka-gate-graphql-{}", Uuid::new_v4()));
+        let outside = std::env::temp_dir().join(format!("loka-gate-outside-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let roots = [dir.canonicalize().unwrap()];
+        let resolve = r#"mutation { resolveReviewThread(input: {threadId: "PRRT_1"}) { thread { isResolved } } }"#;
+        let threads = "query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { reviewThreads(first: 100) { nodes { id isResolved } } } } }";
+        std::fs::write(dir.join("resolve.graphql"), resolve).unwrap();
+        std::fs::write(dir.join("threads.graphql"), threads).unwrap();
+        std::fs::write(dir.join("body.json"), serde_json::json!({ "query": commit, "variables": branch("acme/widgets") }).to_string()).unwrap();
+        std::fs::write(dir.join("note.md"), "https://github.com/other/repo/pull/1 looks related").unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        std::fs::write(outside.join("linked.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), dir.join("link.graphql")).unwrap();
+        std::fs::hard_link(outside.join("linked.txt"), dir.join("hard.md")).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("pipe.graphql")).status().unwrap().success());
+        let content = "QUFB".repeat(MAX_ARGV_FIELDS);
+        std::fs::write(dir.join("big.b64"), &content).unwrap();
+        let request = |line: &str, stdin: Option<&str>| vetted_request(&words(line), &dir, stdin.map(str::to_string), REPO, &roots);
+
+        let ((args, stdin), scope) = request("api graphql -F query=@resolve.graphql --jq .data", None).unwrap();
+        std::fs::write(dir.join("resolve.graphql"), r#"mutation { resolveReviewThread(input: {threadId: "PRRT_other"}) { clientMutationId } }"#).unwrap();
+        assert_eq!(args, ["api", "graphql", &format!("--raw-field=query={resolve}"), "--jq", ".data"]);
+        let scope = scope.unwrap();
+        assert_eq!((stdin, &scope), (None, &write(&["PRRT_1"], false)));
+        assert_eq!(scope.allowed(&owners, REPO), Ok(()));
+
+        let ((args, stdin), scope) = request("api graphql --input=body.json", Some("ignored")).unwrap();
+        std::fs::write(dir.join("body.json"), "{}").unwrap();
+        assert_eq!(args, ["api", "graphql", "--input", "-"]);
+        assert_eq!(serde_json::from_str::<Value>(&stdin.unwrap()).unwrap()["query"], commit);
+        let scope = scope.unwrap();
+        assert_eq!(scope, write(&[], true));
+        assert_eq!(scope.allowed(&owners, REPO), Ok(()));
+
+        let ((args, _), scope) = request("api graphql -F query=@threads.graphql -F owner={owner} --field name=:repo -F pr=3", None).unwrap();
+        assert_eq!(args, ["api", "graphql", &format!("--raw-field=query={threads}"), "--field=owner=Acme", "--field=name=Widgets", "--field=pr=3"]);
+        assert_eq!(scope, Some(GraphqlScope::default()));
+        assert_eq!(placeholders_filled("{owner}/{repo} :repo, :repository {branch}", REPO), "Acme/Widgets Widgets, :repository {branch}");
+
+        let ((args, stdin), scope) = request("pr comment 3 --body-file note.md", None).unwrap();
+        assert_eq!((args, stdin, scope), (words("pr comment 3").into_iter().chain(["--body=https://github.com/other/repo/pull/1 looks related".to_string()]).collect(), None, None));
+        let ((args, stdin), _) = request("api -X PUT repos/acme/widgets/contents/x --input body.json", None).unwrap();
+        assert_eq!((args, stdin.as_deref()), (words("api -X PUT repos/acme/widgets/contents/x --input -"), Some("{}")));
+        let ((args, stdin), _) = request("api -X PUT repos/acme/widgets/contents/big.bin -F content=@big.b64 -f message=add --field=sha=:repo -F size=3 --jq .commit.sha", None).unwrap();
+        assert_eq!(args, words("api -X PUT repos/acme/widgets/contents/big.bin --jq .commit.sha --input -"));
+        assert_eq!(serde_json::from_str::<Value>(&stdin.unwrap()).unwrap(), serde_json::json!({ "content": content, "message": "add", "sha": "Widgets", "size": 3 }));
+        let ((args, stdin), _) = request("api -X GET repos/acme/widgets/contents/big.bin -F ref=@big.b64", None).unwrap();
+        assert_eq!((args.len(), stdin), (5, None));
+
+        for refused in [
+            "api graphql -F query=@link.graphql",
+            "api repos/acme/widgets/issues/3/comments -F body=@link.graphql",
+            "api repos/acme/widgets/issues --input hard.md",
+            "pr comment 3 --body-file link.graphql",
+            "issue comment 3 -F hard.md",
+            "workflow run ci.yml -F notes=@link.graphql",
+            "api graphql -F query=@missing.graphql",
+            "api graphql -F query=@pipe.graphql",
+            "pr comment 3 --body-file pipe.graphql",
+        ] {
+            assert!(request(refused, None).is_err(), "{refused}");
+        }
+        std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

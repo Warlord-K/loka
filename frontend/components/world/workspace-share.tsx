@@ -12,10 +12,10 @@ import { workspaceHref } from "@/lib/feature-links";
 import { reportsApi, type MemberRole, type ReportDetail, type ReportMember } from "@/lib/reports";
 import { worldApi, type Person } from "@/lib/world";
 import { PersonAvatar } from "./channel-ui";
-import { WSelect } from "./controls";
+import { WSelect, Segmented } from "./controls";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { InfoNote, ListEmpty, WindowHeader } from "./settings-shell";
-import { BTN_DANGER_GHOST, BTN_GHOST, BTN_SECONDARY, BTN_SM, PANEL, PILL_NEUTRAL, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON, SCRIM_PHONE, SHEET_PHONE } from "./styles";
+import { BTN_DANGER_GHOST, BTN_GHOST, BTN_SECONDARY, BTN_SM, PANEL, PILL_NEUTRAL, SCRIM_PHONE, SHEET_PHONE } from "./styles";
 import { Shimmer } from "./work-ui";
 
 const ROLE_OPTIONS = [
@@ -188,14 +188,17 @@ export function ShareDialog({
           <section className="space-y-2">
             <h3 className="text-w-sm font-semibold text-w-strong">Who can read it</h3>
             {manage ? (
-              <div role="radiogroup" aria-label="Who can read it" className={SEGMENT}>
-                <button type="button" role="radio" aria-checked={report.visibility === "private"} disabled={busy !== null} onClick={() => setVisibility("private")} className={cn(SEGMENT_ITEM, "inline-flex items-center gap-1.5", report.visibility === "private" ? SEGMENT_ON : SEGMENT_OFF)}>
-                  <Lock size={12} weight="bold" /> Private
-                </button>
-                <button type="button" role="radio" aria-checked={report.visibility === "public"} disabled={busy !== null} onClick={() => setVisibility("public")} className={cn(SEGMENT_ITEM, "inline-flex items-center gap-1.5", report.visibility === "public" ? SEGMENT_ON : SEGMENT_OFF)}>
-                  <Globe size={12} weight="bold" /> Everyone in the org
-                </button>
-              </div>
+              <Segmented
+                ariaLabel="Who can read it"
+                value={report.visibility === "public" ? "public" : "private"}
+                onChange={setVisibility}
+                disabled={busy !== null}
+                itemClassName="inline-flex items-center gap-1.5"
+                options={[
+                  { value: "private", label: <><Lock size={12} weight="bold" /> Private</> },
+                  { value: "public", label: <><Globe size={12} weight="bold" /> Everyone in the org</> },
+                ]}
+              />
             ) : (
               <span className={PILL_NEUTRAL}>{report.visibility === "public" ? "Everyone in the org" : "Private"}</span>
             )}

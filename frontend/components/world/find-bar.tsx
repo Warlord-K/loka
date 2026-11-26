@@ -49,7 +49,7 @@ function search(scope: HTMLElement, query: string, skip: Element | null): Range[
       const parent = node.parentElement;
       if (!parent || !node.nodeValue || node.nodeValue.length < q.length) return NodeFilter.FILTER_REJECT;
       if (skip && skip.contains(parent)) return NodeFilter.FILTER_REJECT;
-      if (parent.closest("script,style,noscript,textarea,input,[aria-hidden=true],[data-find-skip]")) return NodeFilter.FILTER_REJECT;
+      if (parent.closest("script,style,noscript,textarea,input,[contenteditable=true],[aria-hidden=true],[data-find-skip]")) return NodeFilter.FILTER_REJECT;
       let ok = seen.get(parent);
       if (ok === undefined) {
         ok = visible(parent);

@@ -1,14 +1,16 @@
 "use client";
 
+import { ErrorState, InlineError } from "./error-ui";
 import { quoteProps } from "./quote";
 import { SOLO } from "@/lib/edition";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { applyLatest, latestOnly } from "@/lib/latest";
 import { guardedDetailLoader, mergeReportCandidates, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
-import { ArrowsOut, ArrowCounterClockwise, ArrowRight, SquaresFour, Student, GraduationCap, ArrowLeft, CaretDown, CaretRight, Check, ClockCounterClockwise, FileText, Folder, FolderOpen, Globe, Link as LinkIcon, ListBullets, Lock, Code, Copy, DownloadSimple, PencilSimple, Plus, Trash, Clock, Files, FolderSimple, Hash, Notebook, PushPinSimple, UserCircle, UsersThree, type Icon as PhosphorIcon, SidebarSimple, Phone } from "@phosphor-icons/react";
+import { ArrowsOut, ArrowCounterClockwise, ArrowRight, SquaresFour, Student, GraduationCap, ArrowLeft, CaretDown, CaretRight, Check, ClockCounterClockwise, FileText, Folder, FolderOpen, Globe, Link as LinkIcon, ListBullets, Lock, Code, Copy, DownloadSimple, PencilSimple, Plus, Trash, Clock, Files, FolderSimple, Hash, Notebook, PushPinSimple, UserCircle, UsersThree, type Icon as PhosphorIcon, Phone } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { WindowHeader, EmptyState, GHOST_ICON_BTN, ListEmpty } from "./settings-shell";
+import { WindowHeader, EmptyState, GHOST_ICON_BTN, ListEmpty, SidebarEdgeToggle } from "./settings-shell";
+import { CollapsibleContent } from "./controls";
 import { AgentFace } from "./channel-ui";
 import { KeyHints, isMac } from "./keycap";
 import { worldUrl } from "./message-links";
@@ -43,7 +45,7 @@ import { PageShare } from "./page-share";
 import { FilterField } from "./filter-field";
 import { RelativeTime } from "./relative-time";
 import { ScopeToggle, useEveryone } from "./scope";
-import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, COUNT, EASE, FOCUS, ICON_BTN, ICON_BTN_MD, NAV_GLIDE, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, WINDOW } from "./styles";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, COUNT, EASE, FOCUS, ICON_BTN, NAV_GLIDE, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, WINDOW } from "./styles";
 import Glide from "./glide";
 import { Shimmer } from "./work-ui";
 import { scrollWithin } from "@/lib/scroll";
@@ -57,11 +59,12 @@ import { attemptFromItem, keptInReport, subjectLabel } from "@/lib/practice";
 import { openAcademy } from "@/lib/loka";
 import { PRACTICE_THIS_HINT, usePracticeThis } from "./practice-this";
 import { fixedRefresh, type FixedRefresh } from "@/lib/fixed-refresh";
+import { confirmAction } from "./confirm-dialog";
 
 const ReportCanvas = dynamic(() => import("./report-canvas"), {
   ssr: false,
   loading: () => (
-    <div className="grid h-full place-items-center text-w-base text-w-muted">
+    <div className="grid h-full place-items-center text-w-base text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">
       <Shimmer>Opening the workspace</Shimmer>
     </div>
   ),
@@ -70,7 +73,7 @@ const ReportCanvas = dynamic(() => import("./report-canvas"), {
 const PracticeView = dynamic(() => import("./practice-view").then((m) => m.PracticeView), {
   ssr: false,
   loading: () => (
-    <div className="grid h-full place-items-center text-w-base text-w-muted">
+    <div className="grid h-full place-items-center text-w-base text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">
       <Shimmer>Opening the practice</Shimmer>
     </div>
   ),
@@ -80,7 +83,7 @@ const PracticeView = dynamic(() => import("./practice-view").then((m) => m.Pract
 const DocEditor = dynamic(() => import("./doc-editor").then((m) => m.DocEditor), {
   ssr: false,
   loading: () => (
-    <p className="min-h-[40vh] text-w-sm text-w-muted">
+    <p className="min-h-[40vh] text-w-sm text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">
       <Shimmer>Opening the editor</Shimmer>
     </p>
   ),
@@ -280,7 +283,7 @@ function FolderRow({ node, depth, scope, open, onToggle, onPick }: { node: Folde
           aria-label={expanded ? `Collapse ${node.name}` : `Expand ${node.name}`}
           className={cn("grid h-8 w-5 shrink-0 place-items-center text-w-muted", !node.children.length && (depth === 0 ? "hidden" : "invisible"))}
         >
-          {expanded ? <CaretDown size={11} weight="bold" /> : <CaretRight size={11} weight="bold" />}
+          <CaretRight size={11} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", expanded && "rotate-90")} />
         </button>
         <button type="button" onClick={() => onPick(node.path)} className="flex h-8 min-w-0 flex-1 items-center gap-2 text-left">
           {expanded || active ? <FolderOpen size={16} weight={active ? "fill" : "regular"} className={cn("shrink-0", active ? "text-w-link" : "text-w-muted")} /> : <Folder size={16} className="shrink-0 text-w-muted" />}
@@ -288,13 +291,13 @@ function FolderRow({ node, depth, scope, open, onToggle, onPick }: { node: Folde
           <span className="text-w-2xs font-normal tabular-nums text-w-muted">{node.count}</span>
         </button>
       </div>
-      {expanded && node.children.length > 0 && (
+      <CollapsibleContent open={expanded && node.children.length > 0}>
         <ul className="mt-0.5 space-y-0.5">
           {node.children.map((c) => (
             <FolderRow key={c.path} node={c} depth={depth + 1} scope={scope} open={open} onToggle={onToggle} onPick={onPick} />
           ))}
         </ul>
-      )}
+      </CollapsibleContent>
     </li>
   );
 }
@@ -605,15 +608,52 @@ export function ReportsPanel({
   const listRef = useRef<HTMLUListElement>(null);
   const libraryPane = usePaneWidth("reports.library", 18, 13, 34);
   const channelsPane = usePaneWidth("workspace.channels", 20, 16, 32);
+  const [roomHidden, setRoomHidden] = useState(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      return window.localStorage.getItem("world.workspace.side") !== "shown";
+    } catch {
+      return true;
+    }
+  });
+  const [roomMoving, setRoomMoving] = useState(false);
+  const roomMoveTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (roomMoveTimer.current) window.clearTimeout(roomMoveTimer.current);
+  }, []);
+  const toggleRoom = () => {
+    setRoomMoving(true);
+    if (roomMoveTimer.current) window.clearTimeout(roomMoveTimer.current);
+    roomMoveTimer.current = window.setTimeout(() => setRoomMoving(false), 360);
+    setRoomHidden((hidden) => {
+      try {
+        window.localStorage.setItem("world.workspace.side", hidden ? "shown" : "hidden");
+      } catch {}
+      return !hidden;
+    });
+  };
   const [workspaceList, setWorkspaceList] = useState(false);
   const workspaceReport = selection.workspace ? selection.id : null;
   useEffect(() => setWorkspaceList(false), [workspaceReport]);
-  const [libraryHidden, setLibraryHidden] = useState(false);
-  useEffect(() => {
+  const [libraryHidden, setLibraryHidden] = useState(() => {
+    if (typeof window === "undefined") return collection === "workspaces";
     try {
-      setLibraryHidden(window.localStorage.getItem(`world.${collection}.library`) === "hidden");
+      const stored = window.localStorage.getItem(`world.${collection}.library`);
+      return stored === "hidden" || (collection === "workspaces" && stored !== "shown");
     } catch {
-      setLibraryHidden(false);
+      return collection === "workspaces";
+    }
+  });
+  const readerOpenRef = useRef(false);
+  const libraryCollectionRef = useRef(collection);
+  useEffect(() => {
+    if (libraryCollectionRef.current === collection) return;
+    libraryCollectionRef.current = collection;
+    try {
+      const stored = window.localStorage.getItem(`world.${collection}.library`);
+      setLibraryHidden(stored === "hidden" || (collection === "workspaces" && stored !== "shown"));
+    } catch {
+      setLibraryHidden(collection === "workspaces");
     }
   }, [collection]);
   const [libraryMoving, setLibraryMoving] = useState(false);
@@ -621,10 +661,27 @@ export function ReportsPanel({
   useEffect(() => () => {
     if (libraryMoveTimer.current) window.clearTimeout(libraryMoveTimer.current);
   }, []);
+  const [readerLibrary, setReaderLibrary] = useState(false);
+  useEffect(() => {
+    try {
+      setReaderLibrary(window.localStorage.getItem(`world.${collection}.library.reader`) === "shown");
+    } catch {
+      setReaderLibrary(false);
+    }
+  }, [collection]);
   const toggleLibrary = () => {
     setLibraryMoving(true);
     if (libraryMoveTimer.current) window.clearTimeout(libraryMoveTimer.current);
     libraryMoveTimer.current = window.setTimeout(() => setLibraryMoving(false), 360);
+    if (readerOpenRef.current) {
+      setReaderLibrary((v) => {
+        try {
+          window.localStorage.setItem(`world.${collection}.library.reader`, v ? "hidden" : "shown");
+        } catch {}
+        return !v;
+      });
+      return;
+    }
     setLibraryHidden((v) => {
       try {
         window.localStorage.setItem(`world.${collection}.library`, v ? "shown" : "hidden");
@@ -995,7 +1052,7 @@ export function ReportsPanel({
 
   const canLeaveEdit = useCallback(async () => {
     if (!dirty) return true;
-    return selectedRef.current ? persist() : window.confirm("Discard this new page?");
+    return selectedRef.current ? persist() : confirmAction("Discard this new page?", { action: "Discard", danger: true });
   }, [dirty, persist]);
 
   const leaveEdit = useCallback(async () => {
@@ -1133,7 +1190,7 @@ export function ReportsPanel({
   };
   const openLibrary = () => requestSelection({ id: null, workspace: false });
   accessEndedRef.current = (noun: string) => {
-    onNotice?.(`Your access to this ${noun} ended`);
+    onNotice?.(`${noun === "workspace" ? "Workspace" : "Page"} access ended`);
     openLibrary();
   };
   useEffect(() => {
@@ -1186,8 +1243,8 @@ export function ReportsPanel({
   }, [detailLoader, revisionListLoader, revisionLoader, selectionRequests]);
 
   const openWiki = (title: string) => {
-    const missing = () => {
-      if (canWrite && detail?.can_edit !== false && window.confirm(`There is no page called "${title}" yet. Start it now?`)) {
+    const missing = async () => {
+      if (canWrite && detail?.can_edit !== false && (await confirmAction(`There is no page called "${title}" yet. Start it now?`, { action: "Start it" }))) {
         requestSelection({ id: null, collection: "reports", draft: { title, folder: detail?.report.folder ?? "" } });
       }
     };
@@ -1382,7 +1439,7 @@ export function ReportsPanel({
   };
 
   const remove = async () => {
-    if (!detail || !window.confirm(`Delete "${detail.report.title}" and its history for good?`)) return;
+    if (!detail || !(await confirmAction(`Delete "${detail.report.title}" and its history for good?`, { action: "Delete", danger: true }))) return;
     const id = detail.report.id;
     const current = beginReportAction(id);
     setError(null);
@@ -1404,7 +1461,7 @@ export function ReportsPanel({
   };
 
   const restore = async (n: number) => {
-    if (!detail || !window.confirm(`Restore revision ${n}? The current text stays in the history.`)) return;
+    if (!detail || !(await confirmAction(`Restore revision ${n}? The current text stays in the history.`, { action: "Restore" }))) return;
     const id = detail.report.id;
     const current = beginReportAction(id);
     setError(null);
@@ -1503,9 +1560,11 @@ export function ReportsPanel({
   };
 
   const readerOpen = Boolean(selected) || mode === "edit";
-  const libraryCollapsed = libraryHidden && (readerOpen || visible.length > 0 || (all === null && lastLibraryEmpty[collection] === false));
+  readerOpenRef.current = readerOpen;
+  const libraryCollapsed = readerOpen ? !readerLibrary : libraryHidden && (visible.length > 0 || (all === null && lastLibraryEmpty[collection] === false));
 
-  const sidebar = (
+  const firstLoadFailed = all === null && listError;
+  const sidebar = firstLoadFailed ? null : (
     <nav aria-label={collection === "workspaces" ? "Workspace folders" : "Page folders"}>
       <div className="space-y-0.5">
         <ScopeButton active={scope.kind === "all"} onClick={() => setScope({ kind: "all" })} icon={Files} label={collection === "workspaces" ? "All workspaces" : "All pages"} count={visible.length} />
@@ -1589,26 +1648,22 @@ export function ReportsPanel({
         }}
       >
         {!query.trim() && all === null && !listError ? (
-          <li className="px-2.5 py-2 text-w-sm text-w-muted"><Shimmer>Opening the library</Shimmer></li>
+          <li className="px-2.5 py-2 text-w-sm text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]"><Shimmer>Opening the library</Shimmer></li>
         ) : !query.trim() && listError ? (
-          <li role="alert" className="space-y-2 px-2.5 py-2 text-w-sm text-w-muted">
-            <p>{all === null ? "Could not open the library." : "Could not refresh the library."}</p>
-            <button type="button" onClick={() => void loadAll()} className={BTN_SECONDARY_SM}>Try again</button>
+          <li className="px-1 py-1">
+            <InlineError onRetry={() => loadAll()}>{all === null ? "Could not load." : "Could not refresh."}</InlineError>
           </li>
         ) : query.trim() && searchError ? (
-          <li role="alert" className="space-y-2 px-2.5 py-2 text-w-sm text-w-muted">
-            <p>Could not search. Try again.</p>
-            <button
-              type="button"
-              onClick={() => {
+          <li className="px-1 py-1">
+            <InlineError
+              onRetry={() => {
                 setSearchError(false);
                 setSearching(true);
                 setSearchRetry((value) => value + 1);
               }}
-              className={BTN_SECONDARY_SM}
             >
-              Try again
-            </button>
+              Could not search.
+            </InlineError>
           </li>
         ) : query.trim() && searchPending ? (
           <li className="px-2.5 py-2 text-w-sm text-w-muted"><Shimmer>Searching the library</Shimmer></li>
@@ -2182,31 +2237,18 @@ export function ReportsPanel({
         title={surfaceTitle}
         subtitle={collection === "workspaces" ? "Shared boards for notes, media and live work" : "Write-ups from your agents and you, linked like a notebook"}
         leading={
-          <>
-            {readerOpen && (
-              <button type="button" onClick={openLibrary} aria-label="Back to the library" className={cn(ICON_BTN_MD, "@2xl:hidden")}>
-                <ArrowLeft size={16} weight="bold" />
-              </button>
-            )}
-            {(
-              <button
-                type="button"
-                onClick={toggleLibrary}
-                disabled={!(readerOpen || visible.length > 0 || all === null)}
-                aria-pressed={!libraryCollapsed}
-                aria-label={libraryCollapsed ? "Show the library" : "Hide the library"}
-                title={!(readerOpen || visible.length > 0 || all === null) ? "Nothing in the library yet" : libraryCollapsed ? "Show the library" : "Hide the library"}
-                className={cn(GHOST_ICON_BTN, "hidden transition-opacity duration-200 disabled:pointer-events-none disabled:opacity-40 @2xl:grid")}
-              >
-                <SidebarSimple size={18} weight={libraryShut ? "regular" : "duotone"} />
-              </button>
-            )}
-          </>
+          readerOpen ? (
+            <button type="button" onClick={openLibrary} aria-label={collection === "workspaces" ? "Back to all workspaces" : "Back to all pages"} title={collection === "workspaces" ? "All workspaces" : "All pages"} className={GHOST_ICON_BTN}>
+              <ArrowLeft size={16} weight="bold" />
+            </button>
+          ) : (
+            <ScopeToggle others={othersCount} labelClassName="sr-only @lg:not-sr-only" />
+          )
         }
         onClose={onClose}
         actions={
           <>
-            <ScopeToggle others={othersCount} labelClassName="sr-only @3xl:not-sr-only" />
+            {readerOpen && <ScopeToggle others={othersCount} labelClassName="sr-only @3xl:not-sr-only" />}
             {canWrite && collection === "workspaces" ? (
               <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={BTN_PRIMARY} title="Start a workspace for images, notes and live cards">
                 <SquaresFour size={14} weight="bold" />
@@ -2224,32 +2266,45 @@ export function ReportsPanel({
       />
       )}
       {panelFailure && (
-        <div role="alert" className="flex shrink-0 items-center justify-between gap-3 border-b-2 border-w-danger/30 bg-w-rose px-3 py-2 text-w-sm text-w-danger">
-          <span>{panelFailure.message}</span>
-          <button type="button" onClick={retryPanelFailure} className={BTN_SECONDARY_SM}>Try again</button>
+        <div className="shrink-0 px-3 pt-2">
+          <InlineError onRetry={retryPanelFailure}>{panelFailure.message}</InlineError>
         </div>
       )}
       <div key={collection} className="flex min-h-0 flex-1 animate-w-fade motion-reduce:animate-none">
         {workspaceMode && workspace && !workspaceList && (
-          <>
-            <aside style={channelsPane.style} aria-label="This workspace" className={cn("hidden min-h-0 shrink-0 flex-col overflow-hidden border-r-2 border-w-line @3xl:flex", SIDEBAR, channelsPane.custom ? "w-[var(--pane-w)]" : "w-[18rem] 2xl:w-[20rem]")}>
+          <div className="relative hidden min-h-0 shrink-0 @3xl:flex">
+            <aside style={channelsPane.style} aria-label="This workspace" aria-hidden={roomHidden || undefined} className={cn("flex min-h-0 shrink-0 flex-col overflow-hidden border-r-2 border-w-line [&>*]:min-w-[16rem]", roomMoving && "transition-[width,opacity,visibility] duration-300 ease-w-drawer motion-reduce:transition-none", SIDEBAR, roomHidden ? "invisible !w-0 border-r-0 opacity-0" : channelsPane.custom ? "w-[var(--pane-w)]" : "w-[18rem] 2xl:w-[20rem]")}>
               {workspace.summary}
             </aside>
-            <PaneResizer pane={channelsPane} edge="right" label="Resize the side" className="hidden @3xl:block" />
-          </>
+            {!roomHidden && <PaneResizer pane={channelsPane} edge="right" label="Resize the side" />}
+            <SidebarEdgeToggle
+              open={!roomHidden}
+              onToggle={toggleRoom}
+              showLabel="Show this workspace's side"
+              hideLabel="Hide this workspace's side"
+            />
+          </div>
         )}
+        <div
+          className={cn(
+            "relative min-h-0 flex-col @2xl:w-auto @2xl:shrink-0 @2xl:flex-row",
+            workspaceMode && !workspaceList
+              ? "hidden"
+              : readerOpen || libraryEmpty
+                ? "hidden @2xl:flex"
+                : "flex w-full",
+          )}
+        >
         <div
           style={libraryPane.style}
           className={cn(
-            "flex min-h-0 w-full flex-col overflow-hidden border-w-line @2xl:shrink-0",
+            "flex min-h-0 w-full flex-1 flex-col overflow-hidden border-w-line @2xl:flex-initial @2xl:shrink-0",
             libraryMoving && "transition-[width,opacity,visibility] duration-300 ease-w-drawer motion-reduce:transition-none",
             libraryShut && !workspaceMode ? "@2xl:invisible @2xl:!w-0 @2xl:border-r-0 @2xl:opacity-0" : cn("@2xl:border-r-2", libraryPane.custom ? "@2xl:w-[var(--pane-w)]" : "@2xl:w-72 @5xl:w-80"),
             SIDEBAR,
-            (readerOpen || libraryEmpty) && "hidden @2xl:flex",
-            workspaceMode && !workspaceList && "!hidden",
           )}
         >
-          <div className={cn("shrink-0 p-3 @2xl:min-w-[16rem]", libraryEmpty && "hidden")}>
+          <div className={cn("shrink-0 p-3 @2xl:min-w-[16rem]", (libraryEmpty || firstLoadFailed) && "hidden")}>
             <FilterField
               value={query}
               onChange={(value) => {
@@ -2270,7 +2325,7 @@ export function ReportsPanel({
               <p className="px-2.5 py-2 text-w-sm leading-relaxed text-w-muted">{collection === "workspaces" ? "Workspaces you or your agents make show up here." : "Reports you or your agents write show up here."}</p>
             ) : (
               all === null && !listError && !query.trim() ? (
-                <div role="status" className="px-2.5 py-2 text-w-sm text-w-muted animate-w-fade [animation-delay:150ms] motion-reduce:animate-none">
+                <div role="status" className="px-2.5 py-2 text-w-sm text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">
                   <Shimmer>Opening the library</Shimmer>
                 </div>
               ) : (
@@ -2283,11 +2338,21 @@ export function ReportsPanel({
           </div>
         </div>
         {(workspaceMode ? workspaceList : !libraryShut) && <PaneResizer pane={libraryPane} edge="right" label="Resize the library" className="hidden @2xl:block" />}
+        {!workspaceMode && !libraryEmpty && (readerOpen || visible.length > 0 || all === null) && (
+          <SidebarEdgeToggle
+            open={!libraryCollapsed}
+            onToggle={toggleLibrary}
+            showLabel="Show the library"
+            hideLabel="Hide the library"
+            className="hidden @2xl:grid"
+          />
+        )}
+        </div>
         <div ref={readerRef} data-report-reader className={cn("min-h-0 flex-1 @container/reader", report?.kind === "canvas" && mode === "read" ? "overflow-hidden" : "overflow-y-auto", !readerOpen && !libraryEmpty && "hidden @2xl:block")}>
           {mode === "edit" ? (
             editor
           ) : lessonRedirect ? (
-            <div className="grid h-full animate-w-fade place-items-center p-6 text-w-base text-w-muted motion-reduce:animate-none">
+            <div className="grid h-full place-items-center p-6 text-w-base text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">
               <Shimmer>Opening the lesson in the Academy</Shimmer>
             </div>
           ) : detail && report?.practice && mode !== "history" ? (
@@ -2345,9 +2410,11 @@ export function ReportsPanel({
               {searchError ? "Could not search. Try again from the library." : searchPending ? <Shimmer>Searching the library</Shimmer> : shown.length ? `Pick a ${collection === "workspaces" ? "workspace" : "page"} to open` : `No ${collection} match.`}
             </div>
           ) : !selected && all === null && !listError && lastLibraryEmpty[collection] !== true ? (
-            <div className="grid h-full animate-w-fade place-items-center p-6 text-w-base text-w-muted motion-reduce:animate-none"><Shimmer>Opening the library</Shimmer></div>
+            <div className="grid h-full place-items-center p-6 text-w-base text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]"><Shimmer>Opening the library</Shimmer></div>
           ) : !selected && all === null && listError ? (
-            <div className="grid h-full animate-w-fade place-items-center p-6 text-w-base text-w-muted motion-reduce:animate-none">Could not open the library. Try again from the library.</div>
+            <div className="grid h-full place-items-center p-6">
+              <ErrorState size="lg" title={`Your ${collection === "workspaces" ? "workspaces" : "pages"} could not load`} description="Check your connection and try again." onRetry={() => loadAll()} />
+            </div>
           ) : missing ? (
             <div className="grid h-full place-items-center p-6">
               <EmptyState
@@ -2363,7 +2430,7 @@ export function ReportsPanel({
               />
             </div>
           ) : selected && panelFailure?.kind !== "detail" ? (
-            <div className="grid h-full animate-w-fade place-items-center p-6 text-w-base text-w-muted motion-reduce:animate-none">
+            <div className="grid h-full place-items-center p-6 text-w-base text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">
               <Shimmer>Opening the {collection === "workspaces" ? "workspace" : "page"}</Shimmer>
             </div>
           ) : selected ? (

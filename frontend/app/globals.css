@@ -205,6 +205,16 @@
     --w-chart-4: 201 133 0;
     --w-chart-5: 213 81 129;
   }
+  :root[data-world],
+  :root:has([data-world]) {
+    --background: 208 79% 96%;
+    background-color: rgb(var(--w-sky-1));
+  }
+  :root[data-world][data-theme="dark"],
+  :root[data-theme="dark"]:has([data-world]) {
+    --background: 285 20% 8%;
+    background-color: rgb(var(--w-sky-1));
+  }
 }
 
 @layer base {
@@ -419,6 +429,34 @@
   }
 }
 
+@keyframes vt-drift-up-out {
+  to {
+    opacity: 0;
+    transform: translateY(-1.5rem);
+  }
+}
+
+@keyframes vt-drift-down-out {
+  to {
+    opacity: 0;
+    transform: translateY(1.5rem);
+  }
+}
+
+@keyframes vt-rise-from-below {
+  from {
+    opacity: 0;
+    transform: translateY(2.5rem);
+  }
+}
+
+@keyframes vt-fall-from-above {
+  from {
+    opacity: 0;
+    transform: translateY(-2.5rem);
+  }
+}
+
 @keyframes vt-rise-in {
   from {
     opacity: 0;
@@ -445,6 +483,22 @@
 
   ::view-transition-new(.doc-in) {
     animation: 280ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both vt-rise-in;
+  }
+
+  ::view-transition-old(.doc-out-forward) {
+    animation: 180ms cubic-bezier(0.23, 1, 0.32, 1) both vt-drift-up-out;
+  }
+
+  ::view-transition-new(.doc-in-forward) {
+    animation: 360ms cubic-bezier(0.22, 1, 0.36, 1) 60ms both vt-rise-from-below;
+  }
+
+  ::view-transition-old(.doc-out-back) {
+    animation: 180ms cubic-bezier(0.23, 1, 0.32, 1) both vt-drift-down-out;
+  }
+
+  ::view-transition-new(.doc-in-back) {
+    animation: 360ms cubic-bezier(0.22, 1, 0.36, 1) 60ms both vt-fall-from-above;
   }
 
   ::view-transition-group(.chrome) {

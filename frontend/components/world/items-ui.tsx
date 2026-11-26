@@ -12,6 +12,7 @@ import { checklistMarkdown, useCopy } from "@/lib/copy";
 import { matchesQuery, worldApi, type WorldAgent, type WorldItem } from "@/lib/world";
 import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, PANEL, TAB, TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW, SCRIM_PHONE, SHEET_PHONE } from "./styles";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
+import { CollapsibleContent } from "./controls";
 import { Keys } from "./keycap";
 import { FilterField } from "./filter-field";
 import { TodoBoard } from "./todos-ui";
@@ -148,11 +149,13 @@ function Fold({ title, count, open, onToggle, children }: { title: string; count
   return (
     <section className="rounded-xl border-2 border-w-line bg-w-field/50 p-2.5">
       <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full items-center gap-1.5 text-left text-w-sm font-semibold text-w-strong">
-        <CaretDown size={12} weight="bold" className={cn("transition-transform", !open && "-rotate-90")} />
+        <CaretDown size={12} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", !open && "-rotate-90")} />
         {title}
         <span className="text-w-muted">{count}</span>
       </button>
-      {open && <div className="mt-2">{children}</div>}
+      <CollapsibleContent open={open}>
+        <div className="mt-2">{children}</div>
+      </CollapsibleContent>
     </section>
   );
 }
@@ -526,6 +529,7 @@ export function ListsPanel({
     return () => window.removeEventListener("keydown", onKey);
   }, [active, onClose]);
   const [filter, setFilter] = useState("");
+  const [todosFailed, setTodosFailed] = useState(false);
   const [creating, setCreating] = useState(false);
   const [focused, setFocused] = useState<WorldItem | null | undefined>(initialFocus);
   const focusIdRef = useRef(focusId);
@@ -647,6 +651,7 @@ export function ListsPanel({
     <div role="dialog" aria-modal="true" aria-label="Your lists" className={cn(WINDOW, "pointer-events-auto relative flex h-full w-full flex-col overflow-hidden @container")}>
       <WindowHeader
         title={focused?.name ?? "Lists"}
+        className={cn(!focusId && "group-data-[tabs]/app:hidden")}
         subtitle={focusId ? "A checklist from your Lists board." : 'To-dos and timers. Type "stretch 20m" to add one with a timer.'}
         onClose={onClose}
         actions={
@@ -712,11 +717,32 @@ export function ListsPanel({
               {count > 0 && <span className={TAB_COUNT}>{count}</span>}
             </button>
           ))}
-          {!creating && <FilterField value={filter} onChange={setFilter} placeholder="Filter lists" className="my-1.5 ml-auto hidden w-56 self-center @xl:flex" />}
+          <div className="ml-auto flex shrink-0 items-center gap-2 self-center">
+            {!creating && !(shown === "todos" && todosFailed) && <FilterField value={filter} onChange={setFilter} placeholder="Filter lists" className="hidden w-48 @xl:flex @3xl:w-56" />}
+            <div className="hidden items-center gap-2 group-data-[tabs]/app:flex">
+              <ScopeToggle others={othersCount} className="hidden @xl:inline-flex" />
+              <ReminderStack groups={reminders} now={now} by={by} canWrite={canWrite} onArchive={(...ids) => void archive(...ids)} />
+              {canWrite && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onBeginNavigation?.();
+                    setCreating(true);
+                    setView("lists");
+                  }}
+                  className={BTN_PRIMARY}
+                >
+                  <Plus size={14} weight="bold" />
+                  <span className="sr-only @lg:not-sr-only">New list</span>
+                </button>
+              )}
+              {sideToggle}
+            </div>
+          </div>
         </div>
       )}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 @xl:p-5 @4xl:overflow-hidden">
-        {!focusId && !creating && <div className="mb-2 flex items-center gap-2 @xl:hidden">
+      <div key={focusId ? `item:${focusId}` : shown} className="flex min-h-0 flex-1 animate-[fade-in_160ms_ease-out] flex-col overflow-y-auto p-4 motion-reduce:animate-none @xl:p-5 @4xl:overflow-hidden">
+        {!focusId && !creating && !(shown === "todos" && todosFailed) && <div className="mb-2 flex items-center gap-2 @xl:hidden">
           <FilterField value={filter} onChange={setFilter} placeholder="Filter your lists" className="flex-1" />
           <ScopeToggle others={othersCount} />
         </div>}
@@ -758,7 +784,7 @@ export function ListsPanel({
           )
         ) : shown === "todos" ? (
           <div className="flex min-h-[24rem] min-w-0 flex-1 flex-col @4xl:min-h-0">
-            <TodoBoard active={active} agents={agents} filter={filter} focus={todoFocus} onNavigate={onNavigateTodo} />
+            <TodoBoard active={active} agents={agents} filter={filter} focus={todoFocus} onNavigate={onNavigateTodo} onFailed={setTodosFailed} />
           </div>
         ) : (
           <div className="min-h-0 flex-1 @4xl:overflow-y-auto">

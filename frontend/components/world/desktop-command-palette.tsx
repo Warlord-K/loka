@@ -14,7 +14,7 @@ import { openQuickChat } from "./quick-chat";
 import { cn } from "@/lib/utils";
 import { DragHandle, SHEET_ON_PHONE } from "./mobile-shell";
 import { worldApi, type SearchResults, type WorldAgent } from "@/lib/world";
-import { openMessage } from "./message-links";
+import { openMessage, plainExcerpt } from "./message-links";
 import { StatusIcon } from "./quest-ui";
 import { CHUNKY } from "./styles";
 import { focusTodo } from "./todos-ui";
@@ -397,6 +397,7 @@ export function DesktopCommandPalette({
     })),
     { id: "quest-status", label: "Change quest status", hint: "S", icon: CircleHalf, available: canWrite && questControls > 0, run: questCommand("status"), core: true },
     { id: "quest-assign", label: "Assign quest to", hint: "A", icon: UserSwitch, available: canWrite && questControls > 0, run: questCommand("assignee"), core: true },
+    { id: "new-tab", label: "Open a new tab", hint: `${mod} ⌥ T`, icon: Plus, available: canRead, run: () => window.dispatchEvent(new CustomEvent("world:new-tab")), group: "Create", keywords: "new tab open split view chat page browser terminal", core: true },
     { id: "quests", label: "Open quests", hint: "Q", icon: Scroll, available: canRead, run: onOpenQuests, keywords: "board tasks work", core: true },
     { id: "lists", label: "Open your lists (to-dos, lists, timers)", hint: "L", icon: CheckSquare, available: canWrite, run: onOpenLists, keywords: "todos reminders checklist", core: true },
     { id: "reports", label: "Open pages", hint: "R", icon: FileText, available: canRead, run: () => openReport(), keywords: "library wiki notes docs reports", core: true },
@@ -603,8 +604,8 @@ export function DesktopCommandPalette({
           void tell();
         } else if (selected === TELL && pending) e.preventDefault();
       }}
-      overlayClassName="fixed inset-0 z-[80] bg-w-scrim/55 backdrop-blur-[2px] data-[state=open]:animate-w-fade-quick max-md:data-[state=closed]:animate-out max-md:data-[state=closed]:fade-out-0 max-md:data-[state=closed]:duration-200 motion-reduce:!animate-none"
-      contentClassName={cn("fixed inset-x-0 top-[12vh] z-[81] mx-auto w-[calc(100%-1.5rem)] max-w-xl data-[state=open]:animate-w-fade-quick motion-reduce:!animate-none overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none", SHEET_ON_PHONE, "max-md:h-[calc(100svh-3rem)]")}
+      overlayClassName="fixed inset-0 z-[80] bg-w-scrim/45 backdrop-blur-[6px] data-[state=open]:animate-w-fade-quick data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-100 max-md:data-[state=closed]:duration-200 motion-reduce:!animate-none"
+      contentClassName={cn("fixed inset-x-0 top-[12vh] z-[81] mx-auto w-[calc(100%-1.5rem)] max-w-xl origin-top data-[state=open]:animate-w-menu-in data-[state=closed]:animate-w-menu-out motion-reduce:!animate-none overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none", SHEET_ON_PHONE, "max-md:h-[calc(100svh-3rem)]")}
     >
         <DragHandle onClose={() => onOpenChange(false)} panel="[cmdk-dialog]" className="-mb-1" />
         <div className="flex items-center gap-2 border-b-2 border-dashed border-w-line2 px-3">
@@ -673,7 +674,7 @@ export function DesktopCommandPalette({
                           <span className="truncate font-medium text-w-text">{hit.room_kind && hit.room_kind !== "chat" ? ROOM_HIT[hit.room_kind] : hit.kind === "agent" ? hit.agent_name : hit.channel_kind === "dm" ? "Direct message" : `#${hit.channel_name}`}</span>
                           <span className="truncate">{hit.author}</span>
                         </span>
-                        <span className="line-clamp-2 text-w-sm leading-snug">{hit.excerpt}</span>
+                        <span className="line-clamp-2 text-w-sm leading-snug">{plainExcerpt(hit.excerpt)}</span>
                       </span>
                       <span className="shrink-0 pt-0.5 text-w-2xs text-w-muted">{shortDate(hit.created_at)}</span>
                     </Command.Item>

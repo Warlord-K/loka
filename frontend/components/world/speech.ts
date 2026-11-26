@@ -15,23 +15,23 @@ export function holdAudio(): () => void {
 
 export function micProblem(e: unknown): string {
   if (typeof window !== "undefined" && (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)) {
-    return "Voice needs a secure page (https or localhost), so the microphone is off here.";
+    return "Voice needs HTTPS or localhost";
   }
   const name = e instanceof DOMException || e instanceof Error ? e.name : "";
   const desktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   if (name === "NotAllowedError" || name === "SecurityError") {
     return desktop
-      ? "Loka cannot use your microphone. Allow it for Loka in System Settings, Privacy and Security, Microphone, then try again."
-      : "Your browser blocked the microphone. Allow it from the icon next to the address bar, then try again.";
+      ? "Allow microphone access in System Settings"
+      : "Allow microphone access in browser";
   }
-  if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone was found. Plug one in or pick one in your sound settings.";
-  if (name === "NotReadableError" || name === "AbortError") return "Another app is holding the microphone. Close it and try again.";
-  return "Could not start the microphone. Try again.";
+  if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone found";
+  if (name === "NotReadableError" || name === "AbortError") return "Microphone in use elsewhere";
+  return "Could not start microphone";
 }
 
-export const SOUND_BLOCKED = "This device is not playing sound right now. Click anywhere in Loka and check your speaker or headphones.";
+export const SOUND_BLOCKED = "Click anywhere and check your speaker";
 
-export const MODEL_PROBLEM = "On-device voice could not load its speech model. Check your connection and try again.";
+export const MODEL_PROBLEM = "Could not load voice model";
 
 export interface SpeechStatus {
   loading: { stt: number | null; tts: number | null };

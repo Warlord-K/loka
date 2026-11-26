@@ -628,7 +628,7 @@ pub fn prompt_block(milestones: &[Milestone]) -> String {
         lines.push("Work through them in order. In your report block add \"milestones_done\": [numbers] for every milestone you finished.".to_string());
     }
     if merge {
-        lines.push("After you report done, Loka opens the PR and watches it until it merges. Review feedback on the PR comes back to this session as a follow-up.".to_string());
+        lines.push("After you report done, Loka pushes your quest branch; it does not open a PR. Once a PR for that branch is in your report, Loka watches it until it merges, and review feedback on it comes back to this session as a follow-up.".to_string());
     }
     lines.join("\n")
 }

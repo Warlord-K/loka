@@ -363,9 +363,9 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
         }
     }
     let mut environment = environment;
-    if matches!(run.kind.as_str(), "task" | "followup" | "review" | "direct") {
+    if matches!(run.kind.as_str(), "task" | "followup" | "review" | "direct" | "quick") {
         if let Ok(rules) = ctx.store.rules_for(agent.owner_user_id, agent.org_id).await {
-            let approved = loka_shared::approvals::from_rules(&rules);
+            let approved = loka_shared::approvals::from_rules(&rules).actions;
             if !approved.is_empty() {
                 environment.insert(loka_shared::approvals::ENV.to_string(), serde_json::to_string(&approved).unwrap_or_default());
             }
@@ -442,10 +442,11 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
         Some(id) if matches!(run.kind.as_str(), "task" | "followup" | "review") => ctx.store.quest_options(id).await.ok(),
         _ => None,
     };
-    let effort = quest
-        .as_ref()
-        .filter(|_| run.kind != "review")
-        .and_then(|q| q.effort_for(&session.backend));
+    let effort = if run.kind == "quick" {
+        loka_shared::quick::effort_for(&session.backend)
+    } else {
+        quest.as_ref().filter(|_| run.kind != "review").and_then(|q| q.effort_for(&session.backend))
+    };
     let fast = quest.as_ref().is_some_and(|q| q.fast_for(&session.backend));
     let answer_payloads = ctx.store.run_answer_payloads(run.id).await?;
     let upload_home = super::agent_home(ctx, &agent.slug).join(run.id.to_string());
@@ -973,7 +974,7 @@ async fn handle_failure(
     }
     let mut stale_task_failure = false;
     if let (Some(task_id), true) = (run.task_id, task_failed) {
-        let failed = ctx.store.fail_task_session(task_id, session.id, error).await?;
+        let failed = ctx.store.fail_task_session(task_id, session.id, run.id, error).await?;
         if failed {
         } else {
             stale_task_failure = ctx.store.task_failure_is_stale(task_id, run.id).await?;
@@ -1047,7 +1048,7 @@ async fn advance_task(ctx: &Ctx, agent: &WorldAgent, session: &AgentSession, tas
         Some(id) => ctx.db.get_task(id).await?,
         None => None,
     };
-    let step = super::quests::finish_step(&report, ctx.reviews_enabled && session.wants_review(), None);
+    let step = super::quests::finish_step(&report, ctx.reviews_enabled && session.wants_review() && session.review_rounds < ctx.max_review_rounds, None);
     if session.racing() {
         return attempt_done(ctx, agent, session, !matches!(step, Finish::Fail(_))).await;
     }
@@ -1577,7 +1578,6 @@ async fn finalize(
                         pr_url = Some(url);
                         error = Some(loka_shared::world::PR_CLOSED_ERROR.to_string());
                     }
-                    Ok(PublishOutcome::Stale) => return Ok(()),
                     Err(e) if error.is_none() => error = Some(loka_shared::cli_errors::chain(&e)),
                     Err(e) => warn!(task = %task.id, error = %e, "Could not publish the work of a run that ended without its report"),
                 }
@@ -1685,7 +1685,6 @@ enum PublishOutcome {
     Open(Option<String>, bool, Option<chrono::DateTime<chrono::Utc>>),
     Merged(String, chrono::DateTime<chrono::Utc>),
     Closed(String, chrono::DateTime<chrono::Utc>),
-    Stale,
 }
 
 async fn open_pr(
@@ -1742,62 +1741,29 @@ async fn publish_pr(
             github::RecordedPr::Final { carried: None, .. } => {
                 return Ok(PublishOutcome::Closed(url, checked_at));
             }
-            github::RecordedPr::Final { state, carried: Some(branch) } => {
+            github::RecordedPr::Final { carried: Some(branch), .. } => {
                 workspace::publish_commits(wd, &committed.carried(), &target, &branch).await.context("push failed")?;
-                let title = report.pr_title.clone().unwrap_or_else(|| task.title.clone());
-                let body = report.pr_body.clone().or_else(|| report.summary.clone()).unwrap_or_default();
-                let body = github::follow_up_body(&body, i64::from(tracked.number()), &state);
-                let Some(pr) = github::create_pr(wd, repo, &branch, &base, &title, &body).await? else {
-                    return Ok(PublishOutcome::Open(Some(url), false, None));
-                };
-                let replaced = ctx
-                    .db
-                    .replace_current_pr(task.id, tracked.url(), tracked.number(), &pr.url, pr.number)
-                    .await?;
-                if replaced {
-                    return Ok(PublishOutcome::Open(Some(pr.url), true, None));
-                }
-                let current = ctx.db.get_task(task.id).await?.and_then(|task| task.pr_url);
-                let current_is_new = current
-                    .as_deref()
-                    .and_then(loka_shared::git_names::TrackedPr::parse)
-                    .zip(loka_shared::git_names::TrackedPr::parse(&pr.url))
-                    .is_some_and(|(current, created)| current.same_identity(created));
-                return Ok(if current_is_new {
-                    PublishOutcome::Open(Some(pr.url), false, None)
-                } else {
-                    PublishOutcome::Stale
-                });
+                return Ok(PublishOutcome::Open(None, false, None));
             }
         }
         if !workspace::ahead_of_fresh_base(wd, &base).await? {
             return Ok(PublishOutcome::Open(Some(url), false, recorded_pr_open_at));
         }
-        let parent_pr = loka_agent::runner_server::parent_quest_pr(&ctx.db, task).await;
-        let head = match github::open_pr_containing_head(wd, repo, &base, &task_branch, parent_pr).await? {
-            github::HeadPr::Own(_, head) => head,
-            github::HeadPr::Elsewhere(_) => return Ok(PublishOutcome::Open(Some(url), false, recorded_pr_open_at)),
-            github::HeadPr::Extends(pr, head_ref)
-                if github::extends_recorded_pr(Some(i64::from(tracked.number())), pr.number) =>
-            {
-                let extending = workspace::PublishTarget { quest_branch: &head_ref, ..target };
-                workspace::publish_commits(wd, &committed, &extending, &head_ref).await.context("push failed")?;
-                return Ok(PublishOutcome::Open(Some(url), true, recorded_pr_open_at));
-            }
-            github::HeadPr::Extends(..) | github::HeadPr::Missing => workspace::publish_branch(wd, Some(&task_branch)).await?,
-        };
+        let head = workspace::publish_branch(wd, Some(&task_branch)).await?;
         workspace::publish_commits(wd, &committed, &target, &head).await?;
-        return Ok(PublishOutcome::Open(Some(url), true, recorded_pr_open_at));
+        let pushed_to_pr = github::recover_pr(wd, repo, &head, Some(i64::from(tracked.number())))
+            .await?
+            .is_some_and(|found| found.state == "OPEN" && found.info.number == tracked.number());
+        return Ok(PublishOutcome::Open(Some(url), pushed_to_pr, recorded_pr_open_at));
     }
     let message = report
         .commit_message
         .clone()
         .unwrap_or_else(|| format!("feat: {}", task.title));
     let committed = workspace::commit_for_publish(wd, repo, &message, other_writer).await?;
-    let parent_pr = loka_agent::runner_server::parent_quest_pr(&ctx.db, task).await;
     let ahead = workspace::ahead_of_fresh_base(wd, &base).await?;
+    let reported = report.reported_pr(repo).map(|(_, number)| i64::from(number));
     if !ahead {
-        let reported = report.reported_pr(repo).map(|(_, number)| i64::from(number));
         let checked_at = chrono::Utc::now();
         let recovered = match task.branch.as_deref() {
             Some(branch) => github::recover_pr(wd, repo, branch, reported).await?,
@@ -1813,39 +1779,18 @@ async fn publish_pr(
             _ => Ok(PublishOutcome::Open(Some(recovered.info.url), false, Some(checked_at))),
         };
     }
-    let found = github::open_pr_containing_head(wd, repo, &base, &task_branch, parent_pr).await?;
-    match found {
-        github::HeadPr::Elsewhere(_) => return Ok(PublishOutcome::Open(None, false, None)),
-        github::HeadPr::Own(pr, head) => {
-            workspace::publish_commits(wd, &committed, &target, &head).await.context("push failed")?;
-            ctx.db.set_pr(task.id, &pr.url, pr.number).await?;
-            return Ok(PublishOutcome::Open(Some(pr.url), true, None));
-        }
-        github::HeadPr::Extends(pr, head_ref) => {
-            let extending = workspace::PublishTarget { quest_branch: &head_ref, ..target };
-            workspace::publish_commits(wd, &committed, &extending, &head_ref).await.context("push failed")?;
-            ctx.db.set_pr(task.id, &pr.url, pr.number).await?;
-            return Ok(PublishOutcome::Open(Some(pr.url), true, None));
-        }
-        github::HeadPr::Missing => {}
-    }
-    if !workspace::ahead_of_fresh_base(wd, &base).await? {
-        return Ok(PublishOutcome::Open(None, false, None));
-    }
     let branch = workspace::publish_branch(wd, Some(&task_branch)).await?;
     if branch == base {
         return Err(anyhow!("workspace is on the base branch {base}"));
     }
-    let into = github::stack_base(wd, repo, &base, &task_branch, parent_pr).await;
-    let target = workspace::PublishTarget { onto: &into, ..target };
     workspace::publish_commits(wd, &committed, &target, &branch).await.context("push failed")?;
-    let title = report.pr_title.clone().unwrap_or_else(|| task.title.clone());
-    let body = report.pr_body.clone().or_else(|| report.summary.clone()).unwrap_or_default();
-    let Some(pr) = github::create_pr(wd, repo, &branch, &into, &title, &body).await? else {
-        return Ok(PublishOutcome::Open(None, false, None));
-    };
-    ctx.db.set_pr(task.id, &pr.url, pr.number).await?;
-    Ok(PublishOutcome::Open(Some(pr.url), true, None))
+    match github::recover_pr(wd, repo, &branch, reported).await?.filter(|found| found.state == "OPEN") {
+        Some(found) => {
+            ctx.db.set_pr(task.id, &found.info.url, found.info.number).await?;
+            Ok(PublishOutcome::Open(Some(found.info.url), true, None))
+        }
+        None => Ok(PublishOutcome::Open(None, false, None)),
+    }
 }
 
 pub(super) fn record_pids(

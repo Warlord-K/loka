@@ -35,6 +35,7 @@ import { CaretRight, Columns, Rows, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { wb, type WbChange } from "./bridge";
 import { baseName, STATUS_COLOR, STATUS_WORD } from "./file-tree";
+import { confirmAction } from "../confirm-dialog";
 
 export type TabMode = "code" | "diff";
 export interface Tab {
@@ -542,9 +543,9 @@ export const EditorPane = forwardRef<
     [],
   );
 
-  const close = (path: string) => {
+  const close = async (path: string) => {
     const doc = docs.current.get(path);
-    if (doc?.dirty && !window.confirm(`${baseName(path)} has unsaved changes. Close it anyway?`)) return;
+    if (doc?.dirty && !(await confirmAction(`${baseName(path)} has unsaved changes. Close it anyway?`, { action: "Close", danger: true }))) return;
     onClose(path);
   };
 

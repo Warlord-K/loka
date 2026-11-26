@@ -2,29 +2,16 @@
 
 import { useId } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Terminal } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { modelName, runtimeName } from "@/lib/model-names";
+import { runtimeName } from "@/lib/model-names";
 import { qk } from "@/lib/query-keys";
-import { cliOptions, worldApi, type BackendModels, type WorldAgent } from "@/lib/world";
+import { cliOptions, worldApi, type WorldAgent } from "@/lib/world";
 import { mixProblem, resolveMix, slotRuntime, type MixSlot } from "@/lib/quest-board";
 import { roomApi } from "@/lib/quest-room-api";
-import { WCombobox, WSelect } from "./controls";
-import { PILL_NEUTRAL } from "./styles";
+import { CliPicker, ModelPicker, RuntimeBadge, cliModelsFor, useBackendCatalog } from "./runtime-controls";
 import { Shimmer } from "./shimmer";
 
-export function RuntimeBadge({ cli, model, className }: { cli: string | null | undefined; model: string | null | undefined; className?: string }) {
-  const label = runtimeName(cli, model);
-  if (!label) return null;
-  return (
-    <span title={`Runs on ${label}`} className={cn(PILL_NEUTRAL, "min-w-0 max-w-[12rem]", className)}>
-      <Terminal size={10} weight="bold" />
-      <span className="truncate">{label}</span>
-    </span>
-  );
-}
-
-const EMPTY_BACKENDS: Record<string, BackendModels> = {};
+export { RuntimeBadge } from "./runtime-controls";
 
 export function CrewMix({
   size,
@@ -42,7 +29,7 @@ export function CrewMix({
   disabled?: boolean;
 }) {
   const problemId = useId();
-  const backends: Record<string, BackendModels> = useQuery({ queryKey: qk.backends(), queryFn: () => worldApi.backends() }).data ?? EMPTY_BACKENDS;
+  const { backends, loading } = useBackendCatalog();
   const preview = useQuery({
     queryKey: qk.agent.crewPreview(agent.id, agent.runner_id, agent.cli, agent.model),
     queryFn: ({ signal }) => roomApi.crewPreview(agent.id, signal),
@@ -59,16 +46,17 @@ export function CrewMix({
       {rows.map((row, i) => {
         const picked = slotRuntime(row, lead);
         const cli = picked?.cli ?? "";
-        const models = cli ? Array.from(new Set([...(backends[cli]?.models ?? []), ...(cli === "claude" ? ["opus", "sonnet", "haiku"] : [])])) : [];
+        const models = cli ? cliModelsFor(cli, backends) : [];
         const fallback = defaults[i];
         return (
           <li key={i} className="flex flex-wrap items-center gap-2 text-w-xs text-w-muted">
             <span className="w-16 shrink-0 font-semibold text-w-text2">Helper {i + 1}</span>
-            <WSelect
+            <CliPicker
               size="sm"
               ariaLabel={`CLI for helper ${i + 1}`}
               className="w-44"
               disabled={disabled}
+              loading={loading}
               value={cli}
               onChange={(v) => set(i, !v ? null : v === lead.cli ? { cli: v, model: lead.model } : { cli: v, model: backends[v]?.default_model || backends[v]?.models[0] || "" })}
               options={[
@@ -77,14 +65,19 @@ export function CrewMix({
               ]}
             />
             {picked ? (
-              <div className="min-w-40 flex-1">
-                <WCombobox
+              <div className="min-w-44 flex-1">
+                <ModelPicker
+                  size="sm"
+                  cli={picked.cli}
                   ariaLabel={`Model for helper ${i + 1}`}
                   value={picked.model}
                   onChange={(v) => set(i, { cli: picked.cli, model: v })}
-                  placeholder="pick a model"
-                  options={models.map((m) => ({ value: m, label: modelName(m), hint: picked.cli === lead.cli && m === lead.model ? "the lead's" : backends[picked.cli]?.labels?.[m] }))}
-                  className="h-8 rounded-md px-2 text-w-xs"
+                  placeholder="Pick a model"
+                  options={models}
+                  loading={loading}
+                  defaultModel={backends[picked.cli]?.default_model}
+                  usualModel={picked.cli === lead.cli ? lead.model : undefined}
+                  labels={backends[picked.cli]?.labels}
                 />
               </div>
             ) : (

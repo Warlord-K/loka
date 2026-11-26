@@ -63,6 +63,38 @@ pub async fn image(url: &str) -> Result<(String, Vec<u8>)> {
     Ok((mime, body))
 }
 
+const ICON_LIMIT: usize = 256 * 1024;
+const ICON_TYPES: &[&str] = &["image/x-icon", "image/vnd.microsoft.icon", "image/png", "image/jpeg", "image/webp", "image/gif"];
+
+pub fn icon_host(host: &str) -> Option<String> {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let valid = !host.is_empty()
+        && host.len() <= 253
+        && host.contains('.')
+        && host.split('.').all(|label| !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-') && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    valid.then_some(host)
+}
+
+pub async fn favicon(host: &str) -> Result<(String, Vec<u8>)> {
+    let Some(host) = icon_host(host) else { bail!("not a site name") };
+    let resp = feeds::get_public_quick(&format!("https://{host}/favicon.ico"), Duration::from_secs(5), "image/x-icon,image/png,image/webp,image/*;q=0.8").await?;
+    if !resp.status().is_success() {
+        bail!("the site has no icon");
+    }
+    let mime = match content_type(&resp).as_str() {
+        "image/vnd.microsoft.icon" => "image/x-icon".to_string(),
+        other => other.to_string(),
+    };
+    if !ICON_TYPES.contains(&mime.as_str()) {
+        bail!("the site icon is not a supported picture");
+    }
+    let body = read_limited(resp, ICON_LIMIT, false).await?;
+    if body.is_empty() {
+        bail!("the site icon is empty");
+    }
+    Ok((mime, body))
+}
+
 pub fn parse(base: &reqwest::Url, html: &str) -> LinkPreview {
     let lower = html.to_ascii_lowercase();
     let head_end = lower.find("</head>").unwrap_or(html.len());
@@ -258,5 +290,19 @@ mod tests {
         let text = p.description.unwrap();
         assert!(text.chars().count() <= DESCRIPTION_MAX);
         assert!(text.ends_with('…'));
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::icon_host;
+
+    #[test]
+    fn only_plain_site_names_are_fetched() {
+        assert_eq!(icon_host("GitHub.com").as_deref(), Some("github.com"));
+        assert_eq!(icon_host("docs.rs.").as_deref(), Some("docs.rs"));
+        for bad in ["localhost", "", "a..b", "-x.com", "x.com/evil", "user@x.com", "x.com:8080", "10.0.0.1:80", "a b.com"] {
+            assert_eq!(icon_host(bad), None, "{bad}");
+        }
     }
 }

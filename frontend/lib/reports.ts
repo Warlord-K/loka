@@ -298,7 +298,7 @@ export function canvasItemLabel(item: CanvasItem): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 160);
 }
 
-const REF_LABEL: Record<string, string> = { quest: "Quest", report: "Report", todo: "To-do", msg: "Message", agent: "Agent" };
+const REF_LABEL: Record<string, string> = { quest: "Quest", report: "Page", todo: "To-do", msg: "Message", agent: "Agent" };
 
 export function canvasItemKind(item: CanvasItem): string {
   if (item.kind === "embed") return item.embed ? `Live ${EMBEDS[item.embed.kind]?.label.toLowerCase() ?? "embed"}` : CANVAS_KIND_LABEL.embed;

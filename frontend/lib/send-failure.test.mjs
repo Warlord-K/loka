@@ -42,9 +42,9 @@ test("client errors give a plain reason", () => {
   assert.equal(sendFailure(new ApiError(403, "Only the owner can answer this card")).reason, "Only the owner can answer this card.");
 });
 
-test("the message names the reason and keeps the text", () => {
+test("the message names the reason", () => {
   const text = notSent(sendFailure(new ApiError(507, "507 Insufficient Storage")));
-  assert.match(text, /^Not sent\. The server is out of disk space\..*back in the box/);
+  assert.match(text, /^Not sent\. The server is out of disk space\.$/);
   assert.doesNotMatch(text, /—/);
 });
 

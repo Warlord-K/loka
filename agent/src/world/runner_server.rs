@@ -75,7 +75,7 @@ impl RunnerCoordinator {
             reviews_enabled: std::env::var("WORLD_REVIEWS")
                 .map(|value| value != "off")
                 .unwrap_or(true),
-            max_review_rounds: env_i32("WORLD_MAX_REVIEW_ROUNDS", 2),
+            max_review_rounds: env_i32("WORLD_MAX_REVIEW_ROUNDS", 1),
         }
     }
 
@@ -572,6 +572,7 @@ impl RunnerCoordinator {
                             fast: quest.fast_for(&claimed.backend),
                         }
                     }
+                    ("quick", _) => TurnOptions { model: None, effort: loka_shared::quick::effort_for(&claimed.backend), fast: false },
                     _ => TurnOptions::default(),
                 })
             },
@@ -759,7 +760,7 @@ impl RunnerCoordinator {
             None
         };
         let approved_actions = if !lean && matches!(claimed.kind.as_str(), "task" | "followup" | "direct" | "review" | "quick") {
-            loka_shared::approvals::from_rules(&self.store.rules_for(agent.owner_user_id, agent.org_id).await?)
+            loka_shared::approvals::from_rules(&self.store.rules_for(agent.owner_user_id, agent.org_id).await?).actions
         } else {
             Vec::new()
         };
@@ -1596,7 +1597,7 @@ impl RunnerCoordinator {
             return self.attempt_done(agent, &session, run_id, incomplete_report(&report).is_none()).await;
         }
         let has_repo = self.quest_has_repo(&session).await?;
-        match finish_step(&report, self.reviews_enabled && session.wants_review(), None) {
+        match finish_step(&report, self.reviews_enabled && session.wants_review() && session.review_rounds < self.max_review_rounds, None) {
             Finish::Fail(_) if salvages(&report, has_repo) => self.queue_publish(agent, &session, run_id).await,
             Finish::Fail(error) => self.finalize_task(agent, &session, None, Some(error), None, None).await,
             Finish::Review => self.queue_review(agent, &session, run_id).await,
@@ -2812,7 +2813,7 @@ impl RunnerCoordinator {
         let mut stale_task_failure = false;
         if task_failed {
             if let Some(task_id) = session.task_id {
-                let failed = self.store.fail_task_session(task_id, session.id, error).await?;
+                let failed = self.store.fail_task_session(task_id, session.id, run_id, error).await?;
                 if failed {
                 } else {
                     stale_task_failure = self.store.task_failure_is_stale(task_id, run_id).await?;

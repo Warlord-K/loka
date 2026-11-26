@@ -636,7 +636,9 @@ impl WorldStore {
         let task_id = self.room_of(task_id).await?;
         Ok(sqlx::query_as::<_, RoomMember>(
             "WITH quest AS (
-               SELECT t.id, t.created_at, t.assigned_agent_id, COALESCE(a.owner_user_id, t.user_id) AS owner
+               SELECT t.id, t.created_at, t.assigned_agent_id, COALESCE(a.owner_user_id, t.user_id) AS owner,
+                      CASE WHEN t.attempts <= 1 THEN NULLIF(t.attempt_variants->0->>'model', '') END AS executor_model,
+                      CASE WHEN t.attempts <= 1 THEN t.attempt_variants->0->>'cli' END AS executor_cli
                FROM agent_tasks t LEFT JOIN agent_profiles a ON a.id = t.assigned_agent_id WHERE t.id = $1
              ),
              defaults AS (
@@ -645,7 +647,9 @@ impl WorldStore {
                       q.created_at AS added_at, NULL::text AS cli, NULL::text AS model, 0 AS ord
                FROM quest q JOIN users u ON u.id = q.owner
                UNION ALL
-               SELECT q.id, 'agent', a.id, 'lead', a.name, NULL, 'loka', q.created_at, a.cli, a.model, 1
+               SELECT q.id, 'agent', a.id, 'lead', a.name, NULL, 'loka', q.created_at,
+                      CASE WHEN q.executor_model IS NULL THEN a.cli ELSE COALESCE(q.executor_cli, a.cli) END,
+                      COALESCE(q.executor_model, a.model), 1
                FROM quest q JOIN agent_profiles a ON a.id = q.assigned_agent_id
                UNION ALL
                SELECT q.id, 'session', s.id, 'helper', COALESCE(s.title, a.name), NULL, 'loka', s.created_at, s.backend, s.model, 2

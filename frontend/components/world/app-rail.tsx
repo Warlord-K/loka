@@ -7,6 +7,7 @@ import { Check, DotsThree, MapTrifold, Microphone, type Icon } from "@phosphor-i
 import { cn } from "@/lib/utils";
 import { portraitRendering } from "./channel-ui";
 import { MENU } from "./controls";
+import Glide from "./glide";
 import type { Slot } from "./hud";
 import { BAR_ICON, FOCUS } from "./styles";
 
@@ -135,7 +136,7 @@ export type MoreToggle = { id: string; label: string; icon: Icon; on: boolean; o
 export type MoreChoice = { id: string; label: string; icon: Icon };
 
 const MORE_ROW = cn(
-  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm font-medium text-w-text2 outline-none transition-colors duration-100 hover:bg-w-sand hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
+  "relative z-[1] flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm font-medium text-w-text2 outline-none transition-colors duration-100 hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
 );
 
 export function MoreMenu({ times, time, onTime, toggles }: { times: MoreChoice[]; time: string; onTime: (id: string) => void; toggles: MoreToggle[] }) {
@@ -178,8 +179,10 @@ export function MoreMenu({ times, time, onTime, toggles }: { times: MoreChoice[]
             ))}
           </div>
           <div aria-hidden className="mx-1 my-1.5 h-0.5 rounded-full bg-w-line" />
+          <div className="relative">
+          <Glide hover="button[data-glide-item]" className="rounded-lg bg-w-sand" />
           {toggles.map((t) => (
-            <button key={t.id} type="button" role="menuitemcheckbox" aria-checked={t.on} onClick={t.onToggle} className={MORE_ROW}>
+            <button key={t.id} type="button" data-glide-item role="menuitemcheckbox" aria-checked={t.on} onClick={t.onToggle} className={MORE_ROW}>
               <t.icon size={16} weight="bold" className="shrink-0 text-w-muted" />
               <span className="min-w-0 flex-1 truncate">{t.label}</span>
               <span aria-hidden className={cn("grid h-4 w-4 place-items-center rounded-[0.3rem] border-2 transition-colors duration-150", t.on ? "border-w-ink bg-w-teal text-w-strong" : "border-w-line")}>
@@ -187,6 +190,7 @@ export function MoreMenu({ times, time, onTime, toggles }: { times: MoreChoice[]
               </span>
             </button>
           ))}
+          </div>
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>

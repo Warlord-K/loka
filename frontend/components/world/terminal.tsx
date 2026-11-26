@@ -5,6 +5,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ArrowClockwise, CaretDown, Columns, CornersOut, DotsSixVertical, Monitor, Plus, SidebarSimple, Skull, SquareHalfBottom, SquareSplitHorizontal, SquareSplitVertical, TerminalWindow, X } from "@phosphor-icons/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { cn } from "@/lib/utils";
+import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
+import { SEGMENT_SPRING } from "./motion";
 import type { TerminalQuote } from "@/lib/terminal-context";
 import { keyProfile, shortcutLabel, terminalShortcut, type LabelledAction, type TerminalAction } from "@/lib/terminal-keys";
 import { planRequest, typedReport, type TypedReport } from "@/lib/terminal-type";
@@ -924,7 +926,7 @@ export function TerminalPanel({
         const report = result ? typedReport(result, deviceNameRef.current(pane.device)) : null;
         if (report && report.result !== "typed") setTypedNote(report.note);
         else if (!workshop) setTypedNote(report?.note ?? null);
-        onTypedRef.current?.(request.id, report);
+        onTypedRef.current?.(request.id, report && report.result === "typed" ? { ...report, ran: pane.ranOutput() } : report);
       });
     };
     if (plan === "none" || !target) {
@@ -1072,37 +1074,41 @@ export function TerminalPanel({
       }}
     >
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
-        {layout.tabs.map((t) => (
-          <TabButton
-            key={t.id}
-            tab={t}
-            label={tabLabel(t)}
-            active={t.id === layout.active}
-            panes={panesIn(t.root).length}
-            renaming={renaming === t.id}
-            dragging={drag?.kind === "tab" && drag.id === t.id}
-            onSelect={() => {
-              requestFocus();
-              setLayout((prev) => selectTab(prev, t.id));
-            }}
-            onRename={() => setRenaming(t.id)}
-            onRenamed={(name) => {
-              setRenaming(null);
-              if (name !== null) setLayout((prev) => renameTab(prev, t.id, name));
-              requestFocus();
-            }}
-            onClose={() => closeMany(panesIn(t.root))}
-            onDragStart={(e) => {
-              startDrag({ kind: "tab", id: t.id });
-              const pane = layout.panes[t.focus];
-              const device = states[t.focus]?.device ?? pane?.device ?? null;
-              if (device) e.dataTransfer.setData(EMBED_DRAG, embedDragData({ kind: "terminal", target: terminalTarget(device, device === localRunner ? pane?.native ?? null : null) }, `Terminal on ${tabLabel(t)}`));
-            }}
-            onDragEnd={endDrag}
-            onDropBefore={() => dropOnTab(t.id)}
-            droppable={!!drag}
-          />
-        ))}
+        <LayoutGroup id="terminal-tabs">
+          <AnimatePresence initial={false} mode="popLayout">
+            {layout.tabs.map((t) => (
+              <TabButton
+                key={t.id}
+                tab={t}
+                label={tabLabel(t)}
+                active={t.id === layout.active}
+                panes={panesIn(t.root).length}
+                renaming={renaming === t.id}
+                dragging={drag?.kind === "tab" && drag.id === t.id}
+                onSelect={() => {
+                  requestFocus();
+                  setLayout((prev) => selectTab(prev, t.id));
+                }}
+                onRename={() => setRenaming(t.id)}
+                onRenamed={(name) => {
+                  setRenaming(null);
+                  if (name !== null) setLayout((prev) => renameTab(prev, t.id, name));
+                  requestFocus();
+                }}
+                onClose={() => closeMany(panesIn(t.root))}
+                onDragStart={(e) => {
+                  startDrag({ kind: "tab", id: t.id });
+                  const pane = layout.panes[t.focus];
+                  const device = states[t.focus]?.device ?? pane?.device ?? null;
+                  if (device) e.dataTransfer.setData(EMBED_DRAG, embedDragData({ kind: "terminal", target: terminalTarget(device, device === localRunner ? pane?.native ?? null : null) }, `Terminal on ${tabLabel(t)}`));
+                }}
+                onDragEnd={endDrag}
+                onDropBefore={() => dropOnTab(t.id)}
+                droppable={!!drag}
+              />
+            ))}
+          </AnimatePresence>
+        </LayoutGroup>
         <button type="button" onClick={() => run("new_tab")} aria-disabled={!!newBlock} aria-label="New terminal" title={newBlock ?? `New terminal (${hint("new_tab")})`} className={cn(CHROME_BTN, blockedBtn(newBlock))}>
           <Plus size={14} weight="bold" />
         </button>
@@ -1312,7 +1318,7 @@ function NewOnMenu({
         </button>
       </PopoverPrimitive.Trigger>
       <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content side="bottom" align="start" sideOffset={6} collisionPadding={12} className={cn(MENU, "z-[80] w-72 animate-w-modal-in data-[state=closed]:animate-w-modal-out")}>
+        <PopoverPrimitive.Content side="bottom" align="start" sideOffset={6} collisionPadding={12} className={cn(MENU, "z-[80] w-72")}>
           <p className="px-2.5 pb-1.5 pt-1 text-w-2xs text-w-muted">New terminal on</p>
           {choices.map((d) => {
             const full = blocked(d.id);
@@ -1378,7 +1384,11 @@ function TabButton({
     if (renaming) field.current?.select();
   }, [renaming]);
   return (
-    <div
+    <motion.div
+      layout="position"
+      initial={{ opacity: 0, scale: 0.96 }}
+      animate={{ opacity: 1, scale: 1, transition: { duration: 0.14 } }}
+      exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.1 } }}
       role="presentation"
       onDragEnter={(e) => {
         if (!droppable) return;
@@ -1400,12 +1410,13 @@ function TabButton({
         onDropBefore();
       }}
       className={cn(
-        "group/tab relative flex h-7 min-w-0 max-w-[14rem] shrink-0 items-center rounded-md text-w-sm transition-colors motion-safe:animate-w-fade motion-reduce:transition-none",
-        active ? "bg-w-term-raise text-w-term-text" : "text-w-term-dim hover:bg-w-term-raise/60 hover:text-w-term-text",
+        "group/tab relative isolate flex h-7 min-w-0 max-w-[14rem] shrink-0 items-center rounded-md text-w-sm transition-colors motion-reduce:transition-none",
+        active ? "text-w-term-text" : "text-w-term-dim hover:bg-w-term-raise/60 hover:text-w-term-text",
         dragging && "opacity-40",
         over && "shadow-[inset_2px_0_0_rgb(var(--w-term-focus))]",
       )}
     >
+      {active && <motion.span layoutId="term-tab-pill" transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute inset-0 -z-10 rounded-md bg-w-term-raise" />}
       {renaming ? (
         <input
           ref={field}
@@ -1455,7 +1466,7 @@ function TabButton({
           <X size={11} weight="bold" />
         </button>
       )}
-    </div>
+    </motion.div>
   );
 }
 
@@ -1547,6 +1558,14 @@ function Tree({ node, path, ...props }: TreeProps & { node: LayoutNode; path: st
     </div>
   );
 }
+
+const ZONE_BOX = {
+  left: { top: "0.25rem", left: "0.25rem", bottom: "0.25rem", right: "50%" },
+  right: { top: "0.25rem", left: "50%", bottom: "0.25rem", right: "0.25rem" },
+  top: { top: "0.25rem", left: "0.25rem", bottom: "50%", right: "0.25rem" },
+  bottom: { top: "50%", left: "0.25rem", bottom: "0.25rem", right: "0.25rem" },
+  center: { top: "0.25rem", left: "0.25rem", bottom: "0.25rem", right: "0.25rem" },
+} as const;
 
 function PaneView({ id, panes, shells, states, focus, many, drag, workshop, ready, slow, devices, localRunner, choices, restored, restoredPlan, fontScale, deviceName, onFocus, onDragPane, onDragEnd, onDrop, onOpen, onRetry, blocked, waiting, onReconnectAll, onSplit, onClosePane }: TreeProps & { id: string }) {
   const slot = useRef<HTMLDivElement>(null);
@@ -1754,19 +1773,19 @@ function PaneView({ id, panes, shells, states, focus, many, drag, workshop, read
             onDrop(id, at);
           }}
         >
-          {zone && (
-            <div
-              aria-hidden
-              className={cn(
-                "pointer-events-none absolute rounded-md border border-w-term-focus/70 bg-w-term-focus/15",
-                zone === "left" && "inset-y-1 left-1 w-[calc(50%-0.25rem)]",
-                zone === "right" && "inset-y-1 right-1 w-[calc(50%-0.25rem)]",
-                zone === "top" && "inset-x-1 top-1 h-[calc(50%-0.25rem)]",
-                zone === "bottom" && "inset-x-1 bottom-1 h-[calc(50%-0.25rem)]",
-                zone === "center" && "inset-1",
-              )}
-            />
-          )}
+          <AnimatePresence>
+            {zone && (
+              <motion.div
+                key="zone"
+                aria-hidden
+                initial={{ opacity: 0, scale: 0.97, ...ZONE_BOX[zone] }}
+                animate={{ opacity: 1, scale: 1, ...ZONE_BOX[zone] }}
+                exit={{ opacity: 0, transition: { duration: 0.1 } }}
+                transition={{ type: "spring", bounce: 0, visualDuration: 0.22, opacity: { duration: 0.1 } }}
+                className="pointer-events-none absolute rounded-md border-2 border-dashed border-w-term-focus/80 bg-w-term-focus/15"
+              />
+            )}
+          </AnimatePresence>
         </div>
       )}
     </div>

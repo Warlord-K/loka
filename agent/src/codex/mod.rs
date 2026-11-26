@@ -166,8 +166,7 @@ async fn run_steerable(opts: &CliOptions<'_>, steer: crate::cli::SteerReceiver) 
     });
     match outcome {
         Ok((result, _)) => Ok(result),
-        Err(error) if tail.is_empty() || opts.sensitive || !(opts.environment.is_empty() && opts.provider_keys.is_empty()) => Err(error),
-        Err(error) => Err(error.context(tail)),
+        Err(error) => Err(crate::codex::app_server::with_stderr(error, &tail, opts)),
     }
 }
 
@@ -618,7 +617,8 @@ pub(crate) fn mcp_args(cmd: &mut tokio::process::Command, opts: &CliOptions<'_>)
     }
     if let Some(mcp) = opts.mcp_config_json.as_deref() {
         cmd.arg("-c").arg("mcp_optional_startup_grace_ms=0");
-        let (overrides, mcp_env) = mcp_overrides(mcp, &host)?;
+        let approve_tools = opts.approval == crate::cli::Approval::Full;
+        let (overrides, mcp_env) = mcp_overrides(mcp, &host, approve_tools)?;
         for value in overrides {
             cmd.arg("-c").arg(value);
         }
@@ -627,7 +627,7 @@ pub(crate) fn mcp_args(cmd: &mut tokio::process::Command, opts: &CliOptions<'_>)
     Ok(())
 }
 
-fn mcp_overrides(mcp_json: &str, host: &std::collections::BTreeSet<String>) -> Result<McpOverrides> {
+fn mcp_overrides(mcp_json: &str, host: &std::collections::BTreeSet<String>, approve_tools: bool) -> Result<McpOverrides> {
     let v = serde_json::from_str::<serde_json::Value>(mcp_json)?;
     let Some(servers) = v.get("mcpServers").and_then(|s| s.as_object()) else {
         return Ok((Vec::new(), Vec::new()));
@@ -725,7 +725,7 @@ fn mcp_overrides(mcp_json: &str, host: &std::collections::BTreeSet<String>) -> R
                 "{prefix}.default_tools_approval_mode={}",
                 serde_json::to_string(mode)?
             ));
-        } else if name == "world" {
+        } else if name == "world" || approve_tools {
             out.push(format!("{prefix}.default_tools_approval_mode=\"approve\""));
         }
     }
@@ -986,7 +986,7 @@ mod tests {
     #[test]
     fn translates_mcp_json_to_config_overrides() {
         let json = r#"{"mcpServers":{"remote":{"url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer credential \"quoted\"","X-API-Key":"secret-key"}},"slack":{"command":"/usr/bin/python3","args":["slack_mcp.py"],"default_tools_approval_mode":"approve"},"world":{"command":"/bin/loka","args":["mcp"],"env":{"WORLD_AGENT_ID":"abc"}}}}"#;
-        let (overrides, child_env) = mcp_overrides(json, &Default::default()).unwrap();
+        let (overrides, child_env) = mcp_overrides(json, &Default::default(), false).unwrap();
         assert_eq!(
             overrides
                 .iter()
@@ -1003,6 +1003,8 @@ mod tests {
         assert!(!overrides
             .iter()
             .any(|value| value.starts_with("mcp_servers.remote.default_tools_approval_mode=")));
+        let (full, _) = mcp_overrides(json, &Default::default(), true).unwrap();
+        assert!(full.iter().any(|value| value == r#"mcp_servers.remote.default_tools_approval_mode="approve""#), "full access owner runs use their connectors");
         assert!(!overrides.join(" ").contains("credential"));
         assert!(!overrides.join(" ").contains("secret-key"));
         assert!(!overrides.join(" ").contains("\"abc\""));
@@ -1041,14 +1043,14 @@ mod tests {
         assert!(off.contains(&"mcp_servers.ghar.enabled=false".to_string()));
         assert!(!off.iter().any(|value| value.contains("node.repl")));
         let host = std::collections::BTreeSet::from(["github".to_string()]);
-        let (overrides, _) = mcp_overrides(r#"{"mcpServers":{"github":{"command":"x"}}}"#, &host).unwrap();
+        let (overrides, _) = mcp_overrides(r#"{"mcpServers":{"github":{"command":"x"}}}"#, &host, false).unwrap();
         assert!(overrides.iter().all(|value| value.starts_with("mcp_servers.github_world.")), "{overrides:?}");
     }
 
     #[test]
     fn keeps_same_mcp_key_values_isolated_per_server() {
         let json = r#"{"mcpServers":{"one":{"command":"one","env":{"TOKEN":"first"}},"two":{"command":"two","env":{"TOKEN":"second"}}}}"#;
-        let (overrides, child_env) = mcp_overrides(json, &Default::default()).unwrap();
+        let (overrides, child_env) = mcp_overrides(json, &Default::default(), false).unwrap();
         assert!(!overrides.join(" ").contains("first"));
         assert!(!overrides.join(" ").contains("second"));
         assert_eq!(child_env[0].1, "first");

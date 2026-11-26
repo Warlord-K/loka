@@ -1,18 +1,20 @@
 "use client";
 
 import { SOLO } from "@/lib/edition";
-import { AgentAvatar, AgentFace, usePortrait } from "./channel-ui";
+import { AgentFace, PlayerAvatar, usePortrait } from "./channel-ui";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { ArrowsClockwise, Broom, HandPalm, Buildings, ClockCounterClockwise, Code, Crown, Database, Desktop, DeviceMobile, GithubLogo, LockKey, Star, UserPlus, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SignOut, SlackLogo, SpeakerHigh, TerminalWindow, UserCircle, UsersThree } from "@phosphor-icons/react";
+import { ArrowsClockwise, Broom, Camera, HandPalm, Buildings, ClockCounterClockwise, Code, Crown, Database, Desktop, DeviceMobile, GithubLogo, LockKey, Star, UserPlus, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SignOut, SlackLogo, SpeakerHigh, TerminalWindow, UserCircle, UsersThree } from "@phosphor-icons/react";
+import { AvatarPickerModal } from "./avatar-picker-modal";
+import { useAvatar } from "@/lib/avatars";
 import { cn } from "@/lib/utils";
 import { ShortcutGroups } from "./shortcuts";
 import { worldApi, type WorldAgent, type WorldRule } from "@/lib/world";
 import { useQuery } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
-import { ConfirmDelete, WSelect } from "./controls";
+import { ConfirmDelete, WSelect, Segmented } from "./controls";
 import { PLAYER_LOOK } from "./engine";
 import type { BeforeBigWork, Me } from "./hud";
-import { BTN, BTN_DANGER, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, BTN_SM, INPUT, PILL_NEUTRAL, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
+import { BTN, BTN_DANGER, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, BTN_SM, INPUT, PILL_NEUTRAL } from "./styles";
 import { Shimmer } from "./work-ui";
 import { MicCheck, PushToTalkKeys, VoiceField } from "./voice-ui";
 import { Keycap } from "./keycap";
@@ -150,13 +152,7 @@ function AppearancePage({ newArt, onNewArt }: { newArt: boolean; onNewArt: (on: 
             title="Color theme"
             description="System follows your computer's light or dark setting. Saved on this device."
             control={
-              <div role="radiogroup" aria-label="Theme" className={SEGMENT}>
-                {THEMES.map((t) => (
-                  <button key={t.value} type="button" role="radio" aria-checked={mode === t.value} onClick={() => setMode(t.value)} className={cn(SEGMENT_ITEM, mode === t.value ? SEGMENT_ON : SEGMENT_OFF)}>
-                    {t.label}
-                  </button>
-                ))}
-              </div>
+              <Segmented ariaLabel="Theme" value={mode} onChange={setMode} options={THEMES} />
             }
           />
         </SettingsCard>
@@ -191,13 +187,7 @@ function TerminalPage({ meId }: { meId: string | null }) {
           title="When you close the terminal"
           description="Minimize keeps your terminals running, and they come back just as they were. Close all ends them. Ask lets you pick each time. Saved on this device."
           control={
-            <div role="radiogroup" aria-label="When you close the terminal" className={SEGMENT}>
-              {CLOSE_CHOICES.map((c) => (
-                <button key={c.value} type="button" role="radio" aria-checked={choice === c.value} onClick={() => setChoice(c.value)} className={cn(SEGMENT_ITEM, choice === c.value ? SEGMENT_ON : SEGMENT_OFF)}>
-                  {c.label}
-                </button>
-              ))}
-            </div>
+            <Segmented ariaLabel="When you close the terminal" value={choice} onChange={setChoice} options={CLOSE_CHOICES} />
           }
         />
       </SettingsCard>
@@ -215,7 +205,7 @@ function SoundsPage() {
           <SettingsRow
             title="Volume"
             control={
-              <div className={cn("flex w-56 items-center gap-3", !prefs.on && "opacity-50")}>
+              <div className={cn("flex w-full max-w-[14rem] items-center gap-3 @lg:w-56", !prefs.on && "opacity-50")}>
                 <input
                   type="range"
                   min={0}
@@ -375,6 +365,7 @@ export function YouPanel({
   onOpenPro,
   controlPlane,
   focusSection,
+  wide = false,
   onNavigate,
   onClose,
 }: {
@@ -390,6 +381,7 @@ export function YouPanel({
   onOpenPro: () => void;
   controlPlane: "connecting" | "online" | "offline";
   focusSection: { id: string; at: number; recordId?: string } | null;
+  wide?: boolean;
   onNavigate: (select: () => void) => void;
   onClose: () => void;
 }) {
@@ -399,6 +391,8 @@ export function YouPanel({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   const portrait = usePortrait(PLAYER_LOOK, 6);
+  const avatarUrl = useAvatar(me?.id ?? "");
+  const [avatarOpen, setAvatarOpen] = useState(false);
   const [name, setName] = useState(me?.name ?? "");
   const [nameNote, setNameNote] = useState<string | null>(null);
   const [rules, setRules] = useState<WorldRule[]>([]);
@@ -459,14 +453,20 @@ export function YouPanel({
   };
 
   const [rulesLoaded, setRulesLoaded] = useState(false);
+  const [rulesFailed, setRulesFailed] = useState(false);
   const refresh = useCallback(() => {
-    worldApi
+    setRulesFailed(false);
+    return worldApi
       .rules()
-      .then(setRules)
-      .catch(() => {})
-      .finally(() => setRulesLoaded(true));
+      .then((next) => {
+        setRules(next);
+        setRulesLoaded(true);
+      })
+      .catch(() => setRulesFailed(true));
   }, []);
-  useEffect(() => refresh(), [refresh]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
 
   const mine = rules.filter((r) => r.user_id === me?.id);
   const everyone = rules.filter((r) => r.user_id === null);
@@ -480,38 +480,47 @@ export function YouPanel({
   };
 
   return (
+    <>
     <SettingsShell
       title="Settings"
+      wide={wide}
       startOnPage={Boolean(focusSection)}
       items={items}
       active={active}
       onSelect={select}
       onClose={onClose}
-      footer={
-        <button
-          type="button"
-          onClick={() => select("profile")}
-          className="flex w-full items-center gap-3 rounded-lg p-1.5 text-left transition-colors hover:bg-w-paper/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-w-teal"
-        >
-          <AgentAvatar portrait={portrait} size="2.5rem" tall />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-w-sm font-semibold text-w-strong">{me?.name || "You"}</span>
-            <span className="block truncate text-w-xs text-w-muted">{me?.email ?? (me?.handle ? `@${me.handle}` : "")}</span>
-          </span>
-        </button>
-      }
     >
       {active === "profile" && (
         <>
           <SettingsGroup title="Profile" description="How people and agents see you in Loka.">
             <SettingsCard rows>
               <div className="flex items-center gap-4 px-4 py-4">
-                <AgentAvatar portrait={portrait} size="4.75rem" tall rounded="rounded-xl" />
+                <button
+                  type="button"
+                  onClick={() => setAvatarOpen(true)}
+                  aria-label="Change profile picture"
+                  title="Change profile picture"
+                  className="group relative shrink-0 rounded-xl outline-none transition-transform duration-150 ease-w-press active:scale-95 focus-visible:ring-2 focus-visible:ring-w-teal focus-visible:ring-offset-2 focus-visible:ring-offset-w-paper motion-reduce:transform-none"
+                >
+                  <PlayerAvatar userId={me?.id} name={me?.name ?? me?.email} portrait={portrait} size="4.75rem" tall rounded="rounded-xl" />
+                  <span aria-hidden className="absolute -bottom-1 -right-1 grid h-6 w-6 place-items-center rounded-md border-2 border-w-ink bg-w-paper text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] transition-colors duration-150 group-hover:bg-w-sand">
+                    <Camera size={12} weight="bold" />
+                  </span>
+                </button>
                 <div className="min-w-0">
                   <p className="truncate text-w-lg font-semibold leading-tight text-w-strong">{me?.name || "You"}</p>
                   <p className="mt-1.5 truncate text-w-sm text-w-muted">@{me?.handle}</p>
                 </div>
               </div>
+              <SettingsRow
+                title="Profile picture"
+                description="Choose a Loka character or upload a PNG, JPG, WebP, GIF, AVIF or SVG picture."
+                control={
+                  <button type="button" onClick={() => setAvatarOpen(true)} className={BTN_SECONDARY_SM}>
+                    {avatarUrl ? "Change" : "Choose"}
+                  </button>
+                }
+              />
               <SettingsRow title="Display name" description={nameNote ?? "People and agents mention you with a handle made from it."}>
                 <form
                   className="flex gap-2"
@@ -601,7 +610,7 @@ export function YouPanel({
       )}
 
       {active === "rules" && (
-        <Loaded ready={rulesLoaded} label="Loading your rules" className="space-y-8">
+        <Loaded ready={rulesLoaded} error={rulesFailed ? "Your rules could not load" : null} onRetry={refresh} label="Loading your rules" className="space-y-8">
           <SettingsGroup title="Rules" description="Instructions every one of your agents follows. Changes reach them on their next turn.">
             {canWrite && (
               <form onSubmit={add} className="overflow-hidden rounded-xl border-2 border-w-line2 bg-w-field transition-colors focus-within:border-w-ink">
@@ -730,6 +739,8 @@ export function YouPanel({
         </SettingsGroup>
       )}
     </SettingsShell>
+    <AvatarPickerModal open={avatarOpen} me={me} onClose={() => setAvatarOpen(false)} />
+    </>
   );
 }
 

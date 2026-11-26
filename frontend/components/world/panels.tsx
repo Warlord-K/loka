@@ -1,13 +1,14 @@
 "use client";
 
 import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
-import { CARD_LAYOUT } from "./motion";
-import { motion } from "framer-motion";
+import { CARD_LAYOUT, SEGMENT_SPRING } from "./motion";
+import { LayoutGroup, motion } from "framer-motion";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { RelativeTime } from "./relative-time";
 import { ownsQuest, ScopeToggle, useEveryone } from "./scope";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BellSimple, ClockCounterClockwise, CaretRight, Check, Flag, GitPullRequest } from "@phosphor-icons/react";
+import { ArrowLeft, BellSimple, ClockCounterClockwise, CaretRight, Check, Flag, GitPullRequest, WarningCircle } from "@phosphor-icons/react";
+import { parseStatusError } from "./error-ui";
 import { TodoNudgeActions } from "./todos-ui";
 import { EventMark, eventGlyph } from "./event-glyphs";
 import { cn } from "@/lib/utils";
@@ -15,7 +16,6 @@ import {
   formatUsage,
   matchesQuery,
   RUN_PAGE,
-  CLI_OPTIONS,
   reviewerLabel,
   WAITING_FOR_DISK,
   worldApi,
@@ -30,12 +30,12 @@ import {
 } from "@/lib/world";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PIXEL, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD, WINDOW } from "./styles";
 import { AgentFace } from "./channel-ui";
-import { BoardColumn, BoardHint } from "./board-kit";
-import { KeyHints } from "./keycap";
+import { BoardColumn } from "./board-kit";
 import { requestSetup } from "./setup-hint";
 import { milestoneProgress } from "./milestones-ui";
 import { isDesktopApp } from "@/lib/desktop";
-import { WCombobox, WSelect } from "./controls";
+import { WSelect } from "./controls";
+import { CliPicker, ModelPicker, cliModelsFor, useBackendCatalog } from "./runtime-controls";
 import { FilterField } from "./filter-field";
 import { VoiceField } from "./voice-ui";
 import { useDraft } from "./drafts";
@@ -52,6 +52,7 @@ import { EMBED_DRAG, embedDragData } from "@/lib/canvas-embeds";
 import { questNeedsYou } from "@/lib/quest-status";
 import { useLiveQuests, useSetLiveQuests } from "./live-quests";
 import { toolTimingAxis, toolTimingSpans } from "@/lib/run-timings";
+import { confirmAction } from "./confirm-dialog";
 
 export function useEscape(onClose: () => void) {
   useEffect(() => {
@@ -577,14 +578,29 @@ export function RunTurn({
       {!live && <RunTiming run={run} events={events} />}
       {items.map((item, i) => {
         if (item.kind === "tools") return <ToolGroup key={item.id} events={item.events} />;
-        if (item.kind === "error")
+        if (item.kind === "error") {
+          const parsed = parseStatusError(item.body);
           return (
-            <div key={item.id} role="alert" className={cn(BUBBLE, "whitespace-pre-wrap border-w-danger bg-w-rose text-w-sm text-w-danger", ENTER)}>
-              <Clamp long={item.body.length > 600} fade="from-w-rose">
-                {item.body}
-              </Clamp>
+            <div key={item.id} role="alert" className={cn("w-fit max-w-xl rounded-lg border border-w-danger/35 bg-w-rose/55 px-2.5 py-1.5 text-w-xs text-w-text", ENTER)}>
+              <div className="flex items-start gap-2">
+                <WarningCircle size={14} weight="bold" aria-hidden className="mt-0.5 shrink-0 text-w-danger" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  {(parsed.source || parsed.meta) && (
+                    <div className="flex flex-wrap items-baseline gap-x-1.5 leading-snug">
+                      {parsed.source && <span className="font-semibold text-w-danger">{parsed.source} error</span>}
+                      {parsed.meta && <span className="text-w-2xs text-w-muted">{parsed.meta}</span>}
+                    </div>
+                  )}
+                  <div className="select-text whitespace-pre-wrap break-words leading-snug text-w-text">
+                    <Clamp long={parsed.detail.length > 600}>
+                      {parsed.detail}
+                    </Clamp>
+                  </div>
+                </div>
+              </div>
             </div>
           );
+        }
         const { text, cards } = splitBlocks(item.body);
         const lastText = !items.slice(i + 1).some((n) => n.kind === "text");
         return (
@@ -672,8 +688,13 @@ export function SessionDetail({
   const seeded = useRef(false);
   const handles = useAgentHandles(agents);
   const agent = agents.find((a) => a.id === session.agent_id);
-  const agentName = agent?.name ?? "The agent";
+  const handleName = agent?.name ?? "The agent";
+  const { backends, loading: backendsLoading } = useBackendCatalog();
+  const reviewTargetCli = reviewCli || session.backend || agent?.cli || "claude";
 
+  const agentName = handleName;
+  const effectiveReviewCli = reviewTargetCli;
+  const reviewModels = cliModelsFor(effectiveReviewCli, backends, effectiveReviewCli === "claude" ? ["fable"] : []);
   const [hasEarlier, setHasEarlier] = useState(false);
   const fromBottom = useRef(0);
   const loadEvents = useCallback((list: SessionRun[]) => {
@@ -785,7 +806,7 @@ export function SessionDetail({
   const [stopping, setStopping] = useState<"step" | "run" | null>(null);
   const stop = async (mode: "step" | "run") => {
     if (!runningRun || stopping) return;
-    if (mode === "run" && !window.confirm(`Stop ${agentName}'s run? The work so far stays, and you can resume it later.`)) return;
+    if (mode === "run" && !(await confirmAction(`Stop ${agentName}'s run? The work so far stays, and you can resume it later.`, { action: "Stop run", danger: true }))) return;
     setStopping(mode);
     try {
       await worldApi.stopRun(runningRun.id, mode);
@@ -955,7 +976,7 @@ export function SessionDetail({
             <div className="flex flex-wrap gap-2">
               <WSelect
                 ariaLabel="Reviewer"
-                className={cn(reviewer === "model" ? "w-40" : "w-56", "flex-none")}
+                className={cn(reviewer === "model" ? "w-full sm:w-40" : "w-full sm:w-56", "flex-none")}
                 value={reviewer}
                 onChange={setReviewer}
                 options={[
@@ -966,15 +987,32 @@ export function SessionDetail({
               />
               {reviewer === "model" && (
                 <>
-                  <WSelect
+                  <CliPicker
                     ariaLabel="Reviewer CLI"
-                    className="w-40 flex-none"
+                    className="w-full flex-none sm:w-44"
                     value={reviewCli}
+                    loading={backendsLoading}
                     onChange={setReviewCli}
-                    options={[{ value: "", label: "Session's CLI", hint: session.backend }, ...CLI_OPTIONS]}
+                    options={[
+                      { value: "", label: "Session's CLI", hint: session.backend },
+                      ...["claude", "codex", "cursor", "omp", ...( "opencode" in backends ? ["opencode"] : [])].map((c) => ({
+                        value: c,
+                        label: c === "claude" ? "Claude Code" : c === "codex" ? "Codex" : c === "cursor" ? "Cursor" : c === "opencode" ? "OpenCode" : "oh-my-pi",
+                      })),
+                    ]}
                   />
-                  <div className="min-w-40 flex-1">
-                    <WCombobox ariaLabel="Reviewer model" value={reviewModel} onChange={setReviewModel} placeholder="Model, e.g. fable" options={["fable", "opus", "sonnet"].map((m) => ({ value: m, label: m }))} />
+                  <div className="min-w-44 flex-1">
+                    <ModelPicker
+                      cli={effectiveReviewCli}
+                      ariaLabel="Reviewer model"
+                      value={reviewModel}
+                      onChange={setReviewModel}
+                      placeholder="Model, e.g. fable"
+                      options={reviewModels}
+                      loading={backendsLoading}
+                      defaultModel={backends[effectiveReviewCli]?.default_model}
+                      labels={backends[effectiveReviewCli]?.labels}
+                    />
                   </div>
                 </>
               )}
@@ -1033,6 +1071,8 @@ export type SessionFocus = { taskId?: string | null; sessionId?: string | null; 
 export function HistoryPanel({
   agents,
   initialAgentId,
+  fixedAgentId = null,
+  embedded = false,
   focus = null,
   onNavigate,
   onClose,
@@ -1040,21 +1080,31 @@ export function HistoryPanel({
 }: {
   agents: WorldAgent[];
   initialAgentId: string | null;
+  fixedAgentId?: string | null;
+  embedded?: boolean;
   focus?: SessionFocus | null;
   onNavigate: (select: () => void) => void;
   onClose: () => void;
   onOpenAgent?: (id: string) => void;
 }) {
-  useEscape(onClose);
-  const [agentId, setAgentId] = useState<string>(initialAgentId ?? "");
+  const noop = useCallback(() => {}, []);
+  useEscape(embedded ? noop : onClose);
+  const [agentId, setAgentId] = useState<string>(fixedAgentId ?? initialAgentId ?? "");
+  const effectiveAgentId = fixedAgentId ?? agentId;
   const [sessions, setSessions] = useState<SessionBrief[]>([]);
   const [selected, setSelected] = useState<string | null>(focus?.sessionId ?? null);
   const [missing, setMissing] = useState(false);
   const [listed, setListed] = useState(false);
   const focused = useRef(false);
+  useEffect(() => {
+    if (!focus?.sessionId && !focus?.taskId) return;
+    if (focus.sessionId) setSelected(focus.sessionId);
+    setMissing(false);
+    focused.current = false;
+  }, [focus?.sessionId, focus?.taskId]);
   const refresh = useCallback(() => {
     worldApi
-      .sessions(agentId || undefined)
+      .sessions(effectiveAgentId || undefined)
       .then((list) => {
         setSessions(list);
         setListed(true);
@@ -1067,7 +1117,7 @@ export function HistoryPanel({
         else setMissing(true);
       })
       .catch(() => {});
-  }, [agentId, focus]);
+  }, [effectiveAgentId, focus]);
   useEffect(() => refresh(), [refresh]);
   const match = useCallback((e: WorldEvent) => e.type.startsWith("task.") || e.type.startsWith("run.") || e.type.endsWith(".finished"), []);
   useWorldRefresh(refresh, match);
@@ -1082,32 +1132,40 @@ export function HistoryPanel({
   );
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Session history" className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
-      <Header title="Session history" subtitle="Every main session, quest, review and aside." onClose={onClose} />
-      <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+    <div
+      role={embedded ? undefined : "dialog"}
+      aria-modal={embedded ? undefined : "true"}
+      aria-label="Session history"
+      className={cn(!embedded && WINDOW, "@container/history pointer-events-auto flex h-full min-h-0 w-full flex-col overflow-hidden")}
+    >
+      {!embedded && <Header title="Session history" subtitle="Every main session, quest, review and aside." onClose={onClose} />}
+      <div className="flex min-h-0 flex-1 flex-col @2xl/history:flex-row">
         <div
           style={historyPane.style}
           className={cn(
-            "flex max-h-[35%] shrink-0 flex-col border-b-2 border-w-line sm:max-h-none sm:border-b-0 sm:border-r-2",
-            historyPane.custom ? "sm:w-[var(--pane-w)]" : "sm:w-[30%] sm:min-w-[15rem] sm:max-w-[22rem]",
+            "min-h-0 flex-col border-w-line @2xl/history:flex @2xl/history:shrink-0 @2xl/history:border-r-2",
+            current ? "hidden" : "flex flex-1 @2xl/history:flex-none",
+            historyPane.custom ? "@2xl/history:w-[var(--pane-w)]" : "@2xl/history:w-[30%] @2xl/history:min-w-[15rem] @2xl/history:max-w-[22rem]",
             SIDEBAR,
           )}
         >
-          <div className="space-y-2 p-3">
-            <WSelect
-              ariaLabel="Whose sessions"
-              className="w-full"
-              value={agentId}
-              onChange={(id) => onNavigate(() => setAgentId(id))}
-              options={[{ value: "", label: "Everyone" }, ...agents.map((a) => ({ value: a.id, label: a.name }))]}
-            />
+          <div className={cn("shrink-0 space-y-2 border-b border-w-line/70 px-3 py-2.5", fixedAgentId && "bg-w-paper/50")}>
+            {!fixedAgentId && (
+              <WSelect
+                ariaLabel="Whose sessions"
+                className="w-full"
+                value={agentId}
+                onChange={(id) => onNavigate(() => setAgentId(id))}
+                options={[{ value: "", label: "Everyone" }, ...agents.map((a) => ({ value: a.id, label: a.name }))]}
+              />
+            )}
             <FilterField value={filter} onChange={setFilter} placeholder="Filter sessions" />
           </div>
-          <ul className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
+          <ul className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3 pt-1.5">
             {!listed && <li className="px-3 py-4 text-w-sm"><Shimmer>Loading sessions</Shimmer></li>}
             {listed && filter && !shown.length && <ListEmpty as="li" search>No sessions match.</ListEmpty>}
             {listed && !filter && !sessions.length && (
-              <ListEmpty as="li">{agentId ? "No sessions for this agent yet. They appear once it replies or starts a quest." : "No sessions yet. They appear once an agent replies or starts a quest."}</ListEmpty>
+              <ListEmpty as="li">{effectiveAgentId ? "No sessions for this agent yet. They appear once it replies or starts a quest." : "No sessions yet. They appear once an agent replies or starts a quest."}</ListEmpty>
             )}
             {shown.map((s) => {
               const usage = formatUsage(s.cost_usd, s.tokens);
@@ -1124,7 +1182,11 @@ export function HistoryPanel({
                     </span>
                     <span className="mt-1 flex min-w-0 items-center gap-1.5 text-w-xs font-normal text-w-muted">
                       <span className={cn(PILL_NEUTRAL, "shrink-0")}>{ROLE_LABEL[s.role] ?? s.role}</span>
-                      <span className="truncate">{names.get(s.agent_id) ?? "?"} · {s.runs} {s.runs === 1 ? "run" : "runs"}{usage ? ` · ${usage}` : ""}</span>
+                      <span className="truncate">
+                        {!fixedAgentId ? `${names.get(s.agent_id) ?? "?"} · ` : ""}
+                        {s.runs} {s.runs === 1 ? "run" : "runs"}
+                        {usage ? ` · ${usage}` : ""}
+                      </span>
                     </span>
                   </button>
                 </li>
@@ -1132,8 +1194,21 @@ export function HistoryPanel({
             })}
           </ul>
         </div>
-        <PaneResizer pane={historyPane} edge="right" label="Resize the session list" className="hidden sm:block" />
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <PaneResizer pane={historyPane} edge="right" label="Resize the session list" className="hidden @2xl/history:block" />
+        <div className={cn("min-h-0 min-w-0 flex-1 flex-col", current ? "flex" : "hidden @2xl/history:flex")}>
+          {current && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-w-line bg-w-sand/30 px-3 py-1.5 @2xl/history:hidden">
+              <button
+                type="button"
+                onClick={() => onNavigate(() => setSelected(null))}
+                className={cn("inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-w-xs font-semibold text-w-text2 transition-colors hover:bg-w-paper hover:text-w-strong", FOCUS)}
+              >
+                <ArrowLeft size={13} weight="bold" aria-hidden />
+                All sessions
+              </button>
+              {shown.length > 0 && <span className="text-w-2xs tabular-nums text-w-muted">{shown.length} sessions</span>}
+            </div>
+          )}
           {current ? (
             <SessionDetail key={current.id} session={current} agents={agents} onSessionRefresh={refresh} onOpenAgent={onOpenAgent} />
           ) : (
@@ -1383,18 +1458,6 @@ export function QuestBoard({
           </BoardColumn>
         ))}
       </div>
-      <BoardHint>
-        <span className="text-w-text2">Hover a quest, then</span>
-        <KeyHints
-          hints={[
-            { keys: ["S"], label: "Status" },
-            { keys: ["A"], label: "Assignee" },
-            { keys: ["X"], label: "Select" },
-            { keys: ["⇧", "Click"], label: "Select a range" },
-            { keys: ["Drag"], label: "Move" },
-          ]}
-        />
-      </BoardHint>
       <SelectionBar
         count={q.selected.size}
         onStatus={(el) => q.open("status", null, el)}
@@ -1593,6 +1656,7 @@ export function NotificationsPanel({
     <div role="dialog" aria-label="Notifications" className={cn(PANEL, "pointer-events-auto flex max-h-full w-full flex-col overflow-hidden")}>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 pl-4 pr-2">
         <h2 className={cn(PIXEL, "min-w-0 flex-1 truncate text-w-base leading-none text-w-strong")}>Needs you</h2>
+        <LayoutGroup id="notif-view">
         <div role="tablist" aria-label="Show" className="flex shrink-0 rounded-lg border-2 border-w-line bg-w-field p-0.5">
           {(["open", "cleared"] as const).map((v) => (
             <button
@@ -1601,12 +1665,14 @@ export function NotificationsPanel({
               role="tab"
               aria-selected={view === v}
               onClick={() => setView(v)}
-              className={cn("h-6 rounded-md px-2 text-w-xs font-semibold transition-colors duration-150", FOCUS, "focus-visible:ring-offset-0", view === v ? "bg-w-invert text-w-oninvert" : "text-w-text2 hover:text-w-strong")}
+              className={cn("relative isolate h-6 rounded-md px-2 text-w-xs font-semibold transition-colors duration-150", FOCUS, "focus-visible:ring-offset-0", view === v ? "text-w-oninvert" : "text-w-text2 hover:text-w-strong")}
             >
+              {view === v && <motion.span layoutId="notif-view-pill" transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute inset-0 -z-10 rounded-md bg-w-invert" />}
               {v === "open" ? "Open" : "Cleared"}
             </button>
           ))}
         </div>
+        </LayoutGroup>
         {openCount > 0 && (
           <button type="button" onClick={clearAll} className={cn("h-8 shrink-0 rounded-md px-2 text-w-xs font-semibold text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0")}>
             Clear all

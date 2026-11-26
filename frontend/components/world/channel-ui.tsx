@@ -2,6 +2,8 @@
 
 import { useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
+import { useAvatar } from "@/lib/avatars";
+import { declaredAccessories, lookFor } from "@/lib/looks";
 import { residentFor, type WorldAgent } from "@/lib/world";
 import { portraitUrl } from "./characters";
 import { context, makeCanvas } from "./pixels";
@@ -22,12 +24,42 @@ function initials(name: string): string {
   return (parts.length === 1 ? parts[0].slice(0, 2) : `${parts[0][0]}${parts[parts.length - 1][0]}`).toUpperCase();
 }
 
-export function PersonAvatar({ id, name, size = 36, soft = false, className }: { id: string; name: string; size?: number; soft?: boolean; className?: string }) {
+export function PersonAvatar({
+  id,
+  name,
+  size = 36,
+  soft = false,
+  rounded,
+  className,
+  image,
+}: {
+  id: string;
+  name: string;
+  size?: Size;
+  soft?: boolean;
+  rounded?: string;
+  className?: string;
+  image?: string | null;
+}) {
+  const known = useAvatar(id);
+  const picture = image ?? known;
+  const side = length(size);
+  if (picture)
+    return (
+      <img
+        src={picture}
+        alt=""
+        aria-hidden
+        draggable={false}
+        style={{ width: side, height: side }}
+        className={cn("shrink-0 select-none object-cover", rounded ?? (soft ? "rounded-md" : "rounded-lg border-2 border-w-ink"), className)}
+      />
+    );
   return (
     <span
       aria-hidden
-      style={{ width: size, height: size, backgroundColor: seeded(id), fontSize: Math.round(size * 0.38) }}
-      className={cn("inline-flex shrink-0 select-none items-center justify-center font-bold text-white", soft ? "rounded-md" : "rounded-lg border-2 border-w-ink", className)}
+      style={{ width: side, height: side, backgroundColor: seeded(id), fontSize: `calc(${side} * 0.38)` }}
+      className={cn("inline-flex shrink-0 select-none items-center justify-center font-bold text-white", rounded ?? (soft ? "rounded-md" : "rounded-lg border-2 border-w-ink"), className)}
     >
       {initials(name)}
     </span>
@@ -51,9 +83,27 @@ function scaledUrl(src: HTMLCanvasElement, scale: number): string {
   return out.toDataURL("image/png");
 }
 
+function validLook(look: LokaLook): LokaLook {
+  const accOk = look.accessories === undefined || Array.isArray(look.accessories);
+  if (accOk && typeof look.skin === "string" && typeof look.hair === "string" && typeof look.shirt === "string" && typeof look.pants === "string") {
+    return look;
+  }
+  const fallback = lookFor({ slug: "agent", look: look as unknown as Record<string, unknown>, persona: null });
+  return {
+    ...fallback,
+    ...(typeof look.skin === "string" ? { skin: look.skin } : {}),
+    ...(typeof look.hair === "string" ? { hair: look.hair } : {}),
+    ...(typeof look.shirt === "string" ? { shirt: look.shirt } : {}),
+    ...(typeof look.pants === "string" ? { pants: look.pants } : {}),
+    ...(typeof look.accent === "string" ? { accent: look.accent } : {}),
+    accessories: Array.isArray(look.accessories) ? look.accessories : declaredAccessories(look.accessories),
+  };
+}
+
 export function lookPortrait(look: LokaLook, scale = 3): Portrait | null {
-  if (typeof document === "undefined") return null;
-  const figure = figurePortrait(look);
+  if (typeof document === "undefined" || !look || typeof look !== "object") return null;
+  const resolved = validLook(look);
+  const figure = figurePortrait(resolved);
   if (figure === undefined) return LOADING;
   if (figure) {
     const sizes = newArtPortraits.get(figure) ?? new Map<number, Portrait>();
@@ -62,10 +112,10 @@ export function lookPortrait(look: LokaLook, scale = 3): Portrait | null {
     sizes.set(scale, made);
     return made;
   }
-  const key = `${scale}:${JSON.stringify(look)}`;
+  const key = `${scale}:${JSON.stringify(resolved)}`;
   let classic = classicPortraits.get(key);
   if (!classic) {
-    classic = { url: portraitUrl(look, scale), smooth: false };
+    classic = { url: portraitUrl(resolved, scale), smooth: false };
     classicPortraits.set(key, classic);
   }
   return classic;
@@ -144,6 +194,61 @@ export function AgentAvatar({
       )}
     </span>
   );
+}
+
+export function PlayerAvatar({
+  userId,
+  name,
+  portrait,
+  size = 36,
+  soft = false,
+  tall = false,
+  rounded,
+  className,
+  preview,
+}: {
+  userId?: string | null;
+  name?: string | null;
+  portrait?: Portrait | null;
+  size?: Size;
+  soft?: boolean;
+  tall?: boolean;
+  rounded?: string;
+  className?: string;
+  preview?: string | null;
+}) {
+  const saved = useAvatar(userId ?? "");
+  const picture = preview !== undefined ? preview : saved;
+  const height = length(size);
+  if (picture) {
+    return (
+      <span
+        aria-hidden
+        style={{ width: height, height }}
+        className={cn(
+          "relative inline-flex shrink-0 items-center justify-center overflow-hidden bg-w-card",
+          rounded ?? (soft ? "rounded-md" : "rounded-lg"),
+          soft ? "after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-inset after:ring-w-line2" : "border-2 border-w-ink",
+          className,
+        )}
+      >
+        <img src={picture} alt="" draggable={false} className="block h-full w-full object-cover" />
+      </span>
+    );
+  }
+  if (!portrait || name) {
+    return (
+      <PersonAvatar
+        id={userId ?? name ?? "you"}
+        name={name ?? "You"}
+        size={size}
+        soft={soft}
+        rounded={rounded}
+        className={className}
+      />
+    );
+  }
+  return <AgentAvatar portrait={portrait} size={size} soft={soft} tall={tall} rounded={rounded} className={className} />;
 }
 
 export const GROUP_GAP_MS = 5 * 60 * 1000;

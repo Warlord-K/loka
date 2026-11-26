@@ -22,6 +22,16 @@ export const OPEN_TERMINAL_EVENT = "world:open-terminal";
 
 export type OpenTerminal = { command: string; runnerId: string | null; agentId?: string; quote?: MessageQuote };
 
+let terminalUp = false;
+
+export function setTerminalShown(open: boolean) {
+  terminalUp = open;
+}
+
+export function terminalShown(): boolean {
+  return terminalUp;
+}
+
 export function openInTerminal(detail: OpenTerminal) {
   window.dispatchEvent(new CustomEvent<OpenTerminal>(OPEN_TERMINAL_EVENT, { detail }));
 }

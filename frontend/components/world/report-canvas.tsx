@@ -50,6 +50,7 @@ import {
   Quotes,
   GraduationCap,
   FolderSimple,
+  PushPinSimple,
   Trash,
   TreeStructure,
   X,
@@ -66,8 +67,9 @@ import { Lightbox } from "./media-view";
 import { UiCard } from "./lazy";
 import { MAIN_TARGET, sendQuote } from "./quote";
 import { RunCommandContext, useRunCommand, type RunCommand } from "./run-command";
-import { BTN_PRIMARY, BTN_GHOST, BTN_DANGER_GHOST, BTN_SM, EASE, FOCUS } from "./styles";
-import { POPOVER_MOTION } from "./motion";
+import { BTN_PRIMARY, BTN_SECONDARY_SM, BTN_GHOST, BTN_DANGER_GHOST, BTN_SM, EASE, FOCUS } from "./styles";
+import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
+import { BOTTOM_TOAST_MOTION, NOTICE_MOTION, POPOVER_MOTION } from "./motion";
 import { useCopy } from "@/lib/copy";
 import { commitMarkDelete, commitMarkDeleteOnExit, hideMarkDeletes, MARK_UNDO_MS, planMarkDelete, pruneMarkDeletes, settleMarkDelete, type MarkDelete, type MarkDeleteApi } from "@/lib/canvas-marks";
 import { takeEscape } from "@/lib/escape";
@@ -1393,19 +1395,47 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
             </div>
           </div>
         )}
-        {note && (
-          <p role="status" className="absolute left-1/2 top-16 z-30 -translate-x-1/2 rounded-lg bg-w-invert px-3 py-1 text-w-xs text-w-oninvert">
-            {note}
-          </p>
-        )}
-        {undoing && (
-          <div role="status" className="absolute bottom-16 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 whitespace-nowrap rounded-lg bg-w-invert py-0.5 pl-3 pr-1 text-w-sm text-w-oninvert animate-[fade-in-up_180ms_ease-out_both] motion-reduce:animate-none">
-            <span>{undoing.item ? "Sticky note deleted" : "Mark deleted"}</span>
-            <button type="button" onClick={undoDelete} className={cn("h-11 rounded-md px-2 font-semibold text-w-honey underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-honey/30 hover:decoration-w-honey sm:h-8", FOCUS)}>
-              Undo
-            </button>
-          </div>
-        )}
+        <AnimatePresence>
+          {note && (
+            <motion.div
+              key="canvas-note"
+              role="status"
+              {...NOTICE_MOTION}
+              className="pointer-events-none absolute left-1/2 top-16 z-30 -translate-x-1/2"
+            >
+              <div className={cn(TOAST_CARD, "w-auto max-w-[calc(100vw-2rem)]")}>
+                <div className={cn(TOAST_INNER, "flex items-center gap-2 p-1.5 pr-3 text-w-xs font-semibold text-w-strong")}>
+                  <span aria-hidden className={cn(TOAST_TILE, "size-6 rounded-lg bg-w-aqua text-w-link")}>
+                    <PushPinSimple size={12} weight="duotone" />
+                  </span>
+                  <span>{note}</span>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <AnimatePresence>
+          {undoing && (
+            <motion.div
+              key="canvas-undo"
+              role="status"
+              {...BOTTOM_TOAST_MOTION}
+              className="absolute bottom-16 left-1/2 z-30 -translate-x-1/2"
+            >
+              <div className={cn(TOAST_CARD, "w-auto max-w-[calc(100vw-2rem)]")}>
+                <div className={cn(TOAST_INNER, "flex items-center gap-2.5 whitespace-nowrap p-2 text-w-sm font-medium text-w-strong")}>
+                  <span aria-hidden className={cn(TOAST_TILE, "bg-w-rose text-w-danger")}>
+                    <Trash size={14} weight="duotone" />
+                  </span>
+                  <span>{undoing.item ? "Sticky note deleted" : "Mark deleted"}</span>
+                  <button type="button" onClick={undoDelete} className={BTN_SECONDARY_SM}>
+                    Undo
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
         {arrowFrom && <p className="absolute left-1/2 top-16 z-20 -translate-x-1/2 rounded-lg bg-w-invert px-3 py-1 text-w-xs text-w-oninvert">Now click the item the arrow points to</p>}
         {chosen.length > 0 && !arrowFrom && (
           <SelectionBar count={chosen.length} agents={agents} actions={guide} channelHint={inWorkspace && workspaceChannel ? "in the open channel" : null} />

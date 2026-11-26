@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowCounterClockwise, ArrowsInSimple } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, ArrowsClockwise, ArrowsInSimple, Feather, Stack } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { takeEscape } from "@/lib/escape";
 import { cn } from "@/lib/utils";
-import { compactNumber } from "@/lib/world";
+import { compactNumber, QUEST_CONTEXTS, type QuestContext } from "@/lib/world";
 import {
   AUTO_CONTEXT_MAX_TOKENS,
   AUTO_CONTEXT_MIN_TOKENS,
@@ -27,13 +29,134 @@ import {
 import type { WorldEvent } from "@/lib/world";
 import { Shimmer } from "./shimmer";
 import { qk } from "@/lib/query-keys";
-import { BTN, BTN_SM, BTN_SECONDARY_SM, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
+import { BTN, BTN_SM, BTN_SECONDARY_SM, PILL_DANGER, PILL_NEUTRAL, PILL_OK, PILL_WARN } from "./styles";
 import { GHOST_ICON_BTN } from "./settings-shell";
-import { MENU } from "./controls";
+import { MENU, Segmented } from "./controls";
 import { POPOVER_MOTION } from "./motion";
 
 function short(n: number): string {
   return compactNumber(n).toLowerCase();
+}
+
+function windowLabel(n: number): string {
+  if (n >= 1_000_000 && n % 1_000_000 === 0) return `${n / 1_000_000}M`;
+  return compactNumber(n);
+}
+
+function contextTone(ratio: number | null): { arc: string; track: string; inner: string; text: string } {
+  const remaining = ratio === null ? 1 : Math.max(0, 1 - ratio);
+  if (remaining < 0.2) {
+    return { arc: "stroke-w-danger", track: "stroke-w-danger/22", inner: "fill-w-danger/10", text: "text-w-danger" };
+  }
+  if (remaining < 0.45) {
+    return {
+      arc: "stroke-w-gold2 [[data-theme=dark]_&]:stroke-w-warn",
+      track: "stroke-w-gold2/25 [[data-theme=dark]_&]:stroke-w-warn/22",
+      inner: "fill-w-gold2/10 [[data-theme=dark]_&]:fill-w-warn/10",
+      text: "text-w-warn",
+    };
+  }
+  return { arc: "stroke-w-ok", track: "stroke-w-ok/22", inner: "fill-w-ok/10", text: "text-w-ok" };
+}
+
+function PieGraphic({
+  value,
+  size = 18,
+  arcClass,
+  trackClass,
+  innerClass,
+  title,
+  className,
+}: {
+  value: number;
+  size?: number;
+  arcClass: string;
+  trackClass: string;
+  innerClass: string;
+  title?: string;
+  className?: string;
+}) {
+  const clamped = Math.min(1, Math.max(0, value));
+  const r = 7.25;
+  const c = 2 * Math.PI * r;
+  const fill = clamped > 0 ? Math.max(c * clamped, 1.8) : 0;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      aria-label={title}
+      aria-hidden={title ? undefined : true}
+      className={cn("shrink-0", className)}
+    >
+      {title && <title>{title}</title>}
+      <circle cx={10} cy={10} r={5.75} className={innerClass} />
+      <circle cx={10} cy={10} r={r} fill="none" strokeWidth={2.75} className={trackClass} />
+      {fill > 0 && (
+        <circle
+          cx={10}
+          cy={10}
+          r={r}
+          fill="none"
+          strokeWidth={2.75}
+          strokeLinecap="round"
+          strokeDasharray={`${fill} ${c}`}
+          transform="rotate(-90 10 10)"
+          className={cn(arcClass, "transition-[stroke-dasharray,stroke] duration-300 ease-w-out motion-reduce:transition-none")}
+        />
+      )}
+    </svg>
+  );
+}
+
+export function ProgressCircle({
+  value,
+  size = 18,
+  title,
+  className,
+}: {
+  value: number | null | undefined;
+  size?: number;
+  title?: string;
+  className?: string;
+}) {
+  const clamped = value == null || !Number.isFinite(value) ? 0.14 : Math.min(1, Math.max(0, value));
+  const done = value != null && value >= 1;
+  return (
+    <PieGraphic
+      value={clamped}
+      size={size}
+      title={title}
+      innerClass={done ? "fill-w-ok/12" : "fill-w-teal/10"}
+      trackClass={done ? "stroke-w-ok/25" : "stroke-w-teal/22"}
+      arcClass={done ? "stroke-w-ok" : "stroke-w-teal"}
+      className={className}
+    />
+  );
+}
+
+export function ContextPie({
+  ratio,
+  size = 18,
+  className,
+}: {
+  ratio: number | null;
+  busy?: boolean;
+  size?: number;
+  className?: string;
+}) {
+  const remaining = ratio === null ? 1 : Math.min(1, Math.max(0, 1 - ratio));
+  const tone = contextTone(ratio);
+  return (
+    <PieGraphic
+      value={remaining}
+      size={size}
+      innerClass={tone.inner}
+      trackClass={tone.track}
+      arcClass={tone.arc}
+      className={className}
+    />
+  );
 }
 
 export function useAgentContext(agentId: string, enabled: boolean, refreshKey: string) {
@@ -76,7 +199,80 @@ export function useAgentContext(agentId: string, enabled: boolean, refreshKey: s
   }, [agentId, enabled, client, refresh]);
   const data = query.data;
   const context = enabled && data && data !== CONTEXT_MISSING ? data : null;
-  return { context, refresh };
+  return { context, loading: live && query.isPending, refresh };
+}
+
+function contextExplain(
+  context: AgentContext | null,
+  loading: boolean,
+  busy: string | null,
+): { badge: string; body: string | null; pill: string } {
+  if (loading && !context) {
+    return { badge: "Checking", body: "Reading session window usage.", pill: PILL_NEUTRAL };
+  }
+  if (!context) {
+    return { badge: "Unavailable", body: "Starts measuring after a turn runs.", pill: PILL_NEUTRAL };
+  }
+  if (busy) {
+    return {
+      badge: busy,
+      body: busy === "Compacting" ? "Summarizing earlier messages to free room." : "Saving notes before a fresh start.",
+      pill: PILL_OK,
+    };
+  }
+  if (context.used_tokens === 0) {
+    return {
+      badge: "Fresh",
+      body: "Ready for a new conversation.",
+      pill: PILL_OK,
+    };
+  }
+  const ratio = contextRatio(context);
+  if (ratio === null || !context.max_tokens) {
+    return {
+      badge: `${short(context.used_tokens)} used`,
+      body: "Window size unavailable for this session.",
+      pill: PILL_NEUTRAL,
+    };
+  }
+  const pct = Math.round(ratio * 100);
+  const left = Math.max(0, 100 - pct);
+  if (ratio >= CONTEXT_WARN_RATIO) {
+    return {
+      badge: `Near full · ${pct}%`,
+      body: "Compact soon so details stay sharp.",
+      pill: left < 20 ? PILL_DANGER : PILL_WARN,
+    };
+  }
+  return {
+    badge: `${pct}% used`,
+    body: null,
+    pill: PILL_OK,
+  };
+}
+
+function ContextBar({ context, className }: { context: AgentContext; className?: string }) {
+  const ratio = contextRatio(context);
+  if (ratio === null || !context.max_tokens) return null;
+  const pct = Math.min(100, Math.max(context.used_tokens > 0 ? 2 : 0, Math.round(ratio * 100)));
+  const barColor =
+    1 - ratio < 0.2 ? "bg-w-danger" : 1 - ratio < 0.45 ? "bg-w-gold2 [[data-theme=dark]_&]:bg-w-warn" : "bg-w-ok";
+  const autoMark = context.auto_context_tokens ? Math.min(96, Math.max(4, Math.round((context.auto_context_tokens / context.max_tokens) * 100))) : null;
+  return (
+    <div className={cn("relative h-3 w-full overflow-hidden rounded-md border-2 border-w-ink bg-w-sand/70 shadow-[0_1px_0_rgb(var(--w-ink)/0.45)]", className)} aria-hidden>
+      <div
+        className={cn("h-full transition-[width,background-color] duration-300 ease-w-out motion-reduce:transition-none", pct < 98 && "border-r-2 border-w-ink/35", barColor)}
+        style={{ width: `${pct}%` }}
+      />
+      {autoMark !== null && (
+        <span
+          title={`Auto ${context.auto_context_action} at ${short(context.auto_context_tokens!)}`}
+          className="absolute inset-y-0 w-0.5 bg-w-ink/80"
+          style={{ left: `${autoMark}%` }}
+        />
+      )}
+    </div>
+  );
 }
 
 function pendingText(context: AgentContext): string | null {
@@ -85,57 +281,69 @@ function pendingText(context: AgentContext): string | null {
   return null;
 }
 
-export function ContextMeter({ context, className, quietBelow }: { context: AgentContext | null; className?: string; quietBelow?: number }) {
+export function ContextMeter({
+  context,
+  loading = false,
+  className,
+  quietBelow,
+}: {
+  context: AgentContext | null;
+  loading?: boolean;
+  className?: string;
+  quietBelow?: number;
+}) {
+  if (loading && !context) {
+    return (
+      <span className={cn("inline-flex shrink-0 items-center gap-1.5 text-w-muted", className)} title="Checking context window">
+        <ProgressCircle value={0.2} size={16} />
+        <Shimmer>Checking</Shimmer>
+      </span>
+    );
+  }
   if (!context) return null;
   const busy = pendingText(context);
   if (!busy && quietBelow !== undefined && (contextRatio(context) ?? 0) < quietBelow) return null;
+  const explain = contextExplain(context, false, busy);
+  const meterTitle = explain.body ? `${explain.badge} - ${explain.body}` : explain.badge;
   if (busy) {
     return (
-      <span className={cn("inline-flex shrink-0 items-center", className)} title={`Context: ${busy.toLowerCase()}`}>
+      <span className={cn("inline-flex shrink-0 items-center gap-1.5", className)} title={meterTitle}>
+        <ContextPie ratio={contextRatio(context)} busy size={16} />
         <Shimmer>{busy}</Shimmer>
       </span>
     );
   }
   if (context.used_tokens === 0) {
     return (
-      <span className={cn("inline-flex shrink-0 items-center text-w-muted", className)} title="Context: fresh, nothing used yet">
-        fresh
+      <span className={cn("inline-flex shrink-0 items-center gap-1.5 text-w-ok", className)} title={meterTitle}>
+        <ContextPie ratio={0} size={16} />
+        <span className="font-medium text-w-muted">Fresh</span>
       </span>
     );
   }
   const ratio = contextRatio(context);
   if (ratio === null || !context.max_tokens) {
     return (
-      <span className={cn("inline-flex shrink-0 items-center tabular-nums", className)} title={`Context: ${context.used_tokens.toLocaleString()} tokens used`}>
+      <span className={cn("inline-flex shrink-0 items-center gap-1.5 tabular-nums", className)} title={meterTitle}>
+        <ContextPie ratio={0.18} size={16} />
         {short(context.used_tokens)} used
       </span>
     );
   }
-  const warn = ratio >= CONTEXT_WARN_RATIO;
-  const percent = Math.round(ratio * 100);
+  const tone = contextTone(ratio);
   return (
     <span
-      className={cn("inline-flex shrink-0 items-center gap-1.5 tabular-nums", warn && "text-w-warn", className)}
-      title={`Context: ${context.used_tokens.toLocaleString()} of ${context.max_tokens.toLocaleString()} tokens used (${percent}%)`}
+      role="meter"
+      aria-label="Context used"
+      aria-valuemin={0}
+      aria-valuemax={context.max_tokens}
+      aria-valuenow={context.used_tokens}
+      className={cn("inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap tabular-nums", ratio >= CONTEXT_WARN_RATIO && tone.text, className)}
+      title={meterTitle}
     >
-      <span>
-        {short(context.used_tokens)} / {short(context.max_tokens)}
-      </span>
-      <span
-        role="meter"
-        aria-label="Context used"
-        aria-valuemin={0}
-        aria-valuemax={context.max_tokens}
-        aria-valuenow={context.used_tokens}
-        className="relative h-1.5 w-10 overflow-hidden rounded-[0.15rem] bg-w-line2"
-      >
-        <span
-          className={cn(
-            "absolute inset-y-0 left-0 rounded-[0.15rem] transition-[width,background-color] duration-500 ease-w-out motion-reduce:transition-none",
-            warn ? "bg-w-warn" : "bg-w-teal",
-          )}
-          style={{ width: `${Math.max(percent, ratio > 0 ? 4 : 0)}%` }}
-        />
+      <ContextPie ratio={ratio} size={16} />
+      <span className={cn("whitespace-nowrap", ratio >= CONTEXT_WARN_RATIO ? tone.text : "text-w-muted")}>
+        {short(context.used_tokens)} / {windowLabel(context.max_tokens)}
       </span>
     </span>
   );
@@ -218,26 +426,18 @@ function AutoContextRow({ agentId, agentName, context }: { agentId: string; agen
 
   return (
     <div className="space-y-2 border-t-2 border-w-line pt-2.5">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <label htmlFor={inputId} className="text-w-xs font-semibold text-w-strong">
           Auto limit
         </label>
-        <div role="radiogroup" aria-label="When the limit is passed" className={cn(SEGMENT, "shrink-0")}>
-          {AUTO_ACTIONS.map((a) => (
-            <button
-              key={a.value}
-              type="button"
-              role="radio"
-              aria-checked={action === a.value}
-              onClick={() => {
-                if (action !== a.value) void save({ auto_context_action: a.value });
-              }}
-              className={cn(SEGMENT_ITEM, "px-2 py-0.5 motion-reduce:transition-none", action === a.value ? SEGMENT_ON : SEGMENT_OFF)}
-            >
-              {a.label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          ariaLabel="When the limit is passed"
+          value={action}
+          onChange={(value) => void save({ auto_context_action: value })}
+          className="shrink-0"
+          itemClassName="px-2 py-0.5 motion-reduce:transition-none"
+          options={AUTO_ACTIONS}
+        />
       </div>
       <div className="flex items-center gap-2">
         <input
@@ -263,9 +463,9 @@ function AutoContextRow({ agentId, agentName, context }: { agentId: string; agen
           }}
           className="h-8 w-24 min-w-0 rounded-lg border-2 border-w-ink bg-w-field px-2 text-w-sm tabular-nums outline-none transition-shadow duration-150 placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))] disabled:opacity-60 motion-reduce:transition-none"
         />
-        <span className="min-w-0 flex-1 truncate text-w-xs tabular-nums text-w-muted">{max ? `of ${max.toLocaleString()}` : "window unknown"}</span>
+        <span className="min-w-0 flex-1 whitespace-nowrap truncate text-w-xs tabular-nums text-w-muted">{max ? `of ${max.toLocaleString()}` : "window unknown"}</span>
         {saved !== null && (
-          <button type="button" onClick={() => void save({ auto_context_tokens: null })} className={cn(BTN_SECONDARY_SM, "shrink-0")}>
+          <button type="button" onClick={() => void save({ auto_context_tokens: null })} className={cn(BTN_SECONDARY_SM, "shrink-0 whitespace-nowrap")}>
             Use default
           </button>
         )}
@@ -286,16 +486,22 @@ export function ContextButton({
   agentId,
   agentName,
   context,
+  loading = false,
+  usage,
   onChanged,
   className,
 }: {
   agentId: string;
   agentName: string;
   context: AgentContext | null;
+  loading?: boolean;
+  usage?: string | null;
   onChanged: (kind: "compact" | "reset", result: ContextRequest) => void;
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const hoverTimer = useRef<number | null>(null);
   const [stage, setStage] = useState<Stage>("menu");
   const [busy, setBusy] = useState<"compact" | "reset" | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -304,20 +510,30 @@ export function ContextButton({
   const canCompact = !!context?.compact_supported;
   const pending = context?.pending ?? null;
   const label = canCompact ? "Compact or reset context" : "Reset context";
+  const ratio = context ? contextRatio(context) : null;
+  const tone = contextTone(ratio);
+  const statusBusy = context ? pendingText(context) : null;
+  const explain = contextExplain(context, loading, statusBusy);
+
+  useEffect(() => () => {
+    if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
+  }, []);
+
+  const showHover = () => {
+    if (open || (typeof window !== "undefined" && !window.matchMedia("(hover: hover)").matches)) return;
+    if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = window.setTimeout(() => setHovered(true), 120);
+  };
+
+  const hideHover = () => {
+    if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = window.setTimeout(() => setHovered(false), 110);
+  };
 
   const close = useCallback(() => {
     setOpen(false);
     setStage("menu");
   }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: PointerEvent) => {
-      if (root.current && !root.current.contains(e.target as Node)) close();
-    };
-    document.addEventListener("pointerdown", onDown);
-    return () => document.removeEventListener("pointerdown", onDown);
-  }, [open, close]);
 
   const compact = async () => {
     setBusy("compact");
@@ -364,54 +580,122 @@ export function ContextButton({
   return (
     <div
       ref={root}
+      onMouseEnter={showHover}
+      onMouseLeave={hideHover}
       className={cn("relative", className)}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && open) {
-          e.preventDefault();
-          e.stopPropagation();
-          close();
-        }
-      }}
     >
-      <button
-        type="button"
-        onClick={() => {
-          setNote(null);
-          setFailed(false);
-          setStage("menu");
-          setOpen((v) => !v);
+      <PopoverPrimitive.Root
+        open={open}
+        onOpenChange={(next) => {
+          setHovered(false);
+          if (next) {
+            setNote(null);
+            setFailed(false);
+            setStage("menu");
+          } else {
+            setStage("menu");
+          }
+          setOpen(next);
         }}
-        aria-label={label}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        title={label}
-        className={cn(GHOST_ICON_BTN, open && "bg-w-sand text-w-strong")}
       >
-        {canCompact ? <ArrowsInSimple size={18} /> : <ArrowCounterClockwise size={18} />}
-      </button>
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            key="context-menu"
-            role="dialog"
+        <PopoverPrimitive.Trigger asChild>
+          <button
+            type="button"
             aria-label={label}
-            {...POPOVER_MOTION}
-            className={cn(MENU, "absolute right-0 top-full z-30 mt-2 w-[19rem] origin-top-right space-y-2 p-3")}
+            className={cn(
+              context || loading
+                ? cn("inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border-2 border-transparent px-2 text-w-xs font-semibold tabular-nums transition-colors duration-150 hover:bg-w-sand hover:text-w-strong data-[state=open]:border-w-line data-[state=open]:bg-w-sand data-[state=open]:text-w-strong [@media(pointer:coarse)]:h-10", ratio !== null && ratio >= CONTEXT_WARN_RATIO && tone.text)
+                : cn(GHOST_ICON_BTN, "data-[state=open]:bg-w-sand data-[state=open]:text-w-strong"),
+            )}
           >
-            <p className="flex items-center justify-between gap-2 text-w-xs text-w-muted">
-              <span className="font-semibold text-w-strong">Context</span>
-              {context && <ContextMeter context={context} />}
-            </p>
+            {loading && !context ? (
+              <>
+                <ProgressCircle value={0.22} size={18} />
+                <span className="hidden whitespace-nowrap text-w-muted @md:inline"><Shimmer>Context</Shimmer></span>
+              </>
+            ) : context ? (
+              <>
+                <ContextPie ratio={ratio} busy={!!statusBusy} size={18} />
+                {statusBusy ? (
+                  <span className="hidden whitespace-nowrap @md:inline"><Shimmer>{statusBusy}</Shimmer></span>
+                ) : context.used_tokens > 0 ? (
+                  <span className="hidden whitespace-nowrap @md:inline">{short(context.used_tokens)}</span>
+                ) : (
+                  <span className="hidden whitespace-nowrap text-w-muted @md:inline">Fresh</span>
+                )}
+              </>
+            ) : (
+              canCompact ? <ArrowsInSimple size={18} /> : <ArrowCounterClockwise size={18} />
+            )}
+          </button>
+        </PopoverPrimitive.Trigger>
+        <AnimatePresence>
+          {hovered && !open && (context || usage || loading) && (
+            <motion.div
+              key="context-hover"
+              role="tooltip"
+              {...POPOVER_MOTION}
+              className={cn(MENU, "pointer-events-none absolute right-0 top-full z-30 mt-2 w-[min(19.5rem,calc(100vw-1rem))] origin-top-right space-y-2 p-3 text-left")}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className={explain.pill}>
+                  <ContextPie ratio={ratio} busy={!!statusBusy} size={12} />
+                  {statusBusy ? <Shimmer>{explain.badge}</Shimmer> : explain.badge}
+                </span>
+                {context?.max_tokens && (
+                  <span className="shrink-0 whitespace-nowrap text-w-xs font-semibold tabular-nums text-w-strong">
+                    {short(context.used_tokens)} / {windowLabel(context.max_tokens)}
+                  </span>
+                )}
+              </div>
+              {context && <ContextBar context={context} />}
+              {explain.body && <p className="text-w-xs leading-snug text-w-text2">{explain.body}</p>}
+              {(context?.auto_context_tokens || usage) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-dashed border-w-line2 pt-1.5 text-w-2xs tabular-nums text-w-muted">
+                  {context?.auto_context_tokens && (
+                    <span>Auto {context.auto_context_action} at {short(context.auto_context_tokens)}</span>
+                  )}
+                  {usage && <span className="ml-auto">Spent: {usage}</span>}
+                </div>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <PopoverPrimitive.Portal>
+          <PopoverPrimitive.Content
+            align="end"
+            sideOffset={6}
+            collisionPadding={8}
+            onEscapeKeyDown={(event) => {
+              takeEscape(event);
+              close();
+            }}
+            aria-label={label}
+            className={cn(
+              MENU,
+              "w-[min(21.5rem,calc(100vw-1rem),var(--radix-popover-content-available-width))] max-h-[min(32rem,var(--radix-popover-content-available-height))] overflow-y-auto overscroll-contain space-y-2.5 p-3.5",
+            )}
+          >
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className={explain.pill}>
+                  {statusBusy ? <Shimmer>{explain.badge}</Shimmer> : explain.badge}
+                </span>
+                <ContextMeter context={context} loading={loading} />
+              </div>
+              {context && <ContextBar context={context} />}
+              {explain.body && <p className="text-w-xs leading-snug text-w-text2">{explain.body}</p>}
+            </div>
             {!note && pending && (
-              <p className="text-w-sm leading-relaxed text-w-text2">
-                {pending === "compact" ? `A compaction is queued. ${agentName} runs it after the current turn.` : `A reset is queued. ${agentName} runs it after the current turn.`}
+              <p className="rounded-lg border-2 border-w-line2 bg-w-sand/60 p-2.5 text-w-xs leading-relaxed text-w-text2">
+                {pending === "compact" ? `Compaction queued for after this turn.` : `Reset queued for after this turn.`}
               </p>
             )}
-            {note && <p className={cn("text-w-sm leading-relaxed", failed ? "text-w-alert" : "text-w-text2")}>{note}</p>}
+            {note && <p className={cn("rounded-lg border-2 border-w-line2 bg-w-card p-2.5 text-w-xs leading-relaxed", failed ? "border-w-danger/55 bg-w-rose text-w-alert" : "text-w-text2")}>{note}</p>}
             {(note && !failed) || pending ? null : stage === "confirm" ? (
-              <>
-                <p className="text-w-sm leading-relaxed text-w-text2">
-                  Really reset {agentName}&apos;s mind? Their notes get rewritten first, then the conversation memory starts over.
+              <div className="space-y-2.5 rounded-lg border-2 border-w-danger/55 bg-w-rose p-2.5">
+                <p className="text-w-xs leading-relaxed text-w-text2">
+                  Rewrite {agentName}&apos;s notes and start a clean chat window? Old messages remain visible.
                 </p>
                 <div className="flex justify-end gap-2">
                   <button type="button" disabled={!!busy} onClick={() => setStage("menu")} className={BTN_SECONDARY_SM}>
@@ -421,24 +705,24 @@ export function ContextButton({
                     {busy === "reset" ? "Resetting" : "Yes, reset"}
                   </button>
                 </div>
-              </>
+              </div>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-2 border-t-2 border-dashed border-w-line2 pt-2.5">
                 {!canCompact && context?.compact_unsupported_reason && (
                   <p className="text-w-xs leading-relaxed text-w-muted">{context.compact_unsupported_reason}</p>
                 )}
                 {canCompact && (
-                  <div className="flex items-center gap-2.5">
-                    <p className="min-w-0 flex-1 text-w-xs leading-relaxed text-w-text2">Summarize the conversation so far and keep going with more room.</p>
-                    <button type="button" disabled={!!busy} onClick={() => void compact()} className={cn(BTN_SECONDARY_SM, "shrink-0")}>
+                  <div className="flex items-center gap-2.5 rounded-lg border-2 border-w-line2 bg-w-card p-2.5 transition-colors hover:border-w-ink/40 hover:bg-w-sand/35">
+                    <p className="min-w-0 flex-1 text-w-xs leading-snug text-w-text2">Summarize earlier turns to free window space.</p>
+                    <button type="button" disabled={!!busy} onClick={() => void compact()} className={cn(BTN_SECONDARY_SM, "shrink-0 whitespace-nowrap")}>
                       <ArrowsInSimple size={13} weight="bold" />
                       {busy === "compact" ? "Compacting" : "Compact"}
                     </button>
                   </div>
                 )}
-                <div className="flex items-center gap-2.5">
-                  <p className="min-w-0 flex-1 text-w-xs leading-relaxed text-w-text2">Notes are rewritten first, then the chat memory starts over.</p>
-                  <button type="button" disabled={!!busy} onClick={() => setStage("confirm")} className={cn(BTN_SECONDARY_SM, "shrink-0")}>
+                <div className="flex items-center gap-2.5 rounded-lg border-2 border-w-line2 bg-w-card p-2.5 transition-colors hover:border-w-ink/40 hover:bg-w-sand/35">
+                  <p className="min-w-0 flex-1 text-w-xs leading-snug text-w-text2">Save notes and begin a fresh conversation window.</p>
+                  <button type="button" disabled={!!busy} onClick={() => setStage("confirm")} className={cn(BTN_SECONDARY_SM, "shrink-0 whitespace-nowrap")}>
                     <ArrowCounterClockwise size={13} weight="bold" />
                     Reset
                   </button>
@@ -446,9 +730,113 @@ export function ContextButton({
               </div>
             )}
             {context && stage === "menu" && <AutoContextRow agentId={agentId} agentName={agentName} context={context} />}
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </PopoverPrimitive.Content>
+        </PopoverPrimitive.Portal>
+      </PopoverPrimitive.Root>
     </div>
+  );
+}
+
+const CONTEXT_ICONS: Record<QuestContext, typeof Feather> = {
+  lean: Feather,
+  auto: ArrowsClockwise,
+  full: Stack,
+};
+
+export function QuestContextPicker({
+  value,
+  onChange,
+  agentContext,
+  includeDefault = false,
+  disabled = false,
+  busy = false,
+  ariaLabel = "Quest carryover context",
+  className,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  agentContext?: QuestContext;
+  includeDefault?: boolean;
+  disabled?: boolean;
+  busy?: boolean;
+  ariaLabel?: string;
+  className?: string;
+}) {
+  const effective: QuestContext = ((value || agentContext || "lean") as QuestContext);
+  const meta = QUEST_CONTEXTS.find((c) => c.value === effective) ?? QUEST_CONTEXTS[0];
+  const Icon = CONTEXT_ICONS[effective] ?? Stack;
+  const options = [
+    ...(includeDefault ? [{ value: "", label: "Default" }] : []),
+    ...QUEST_CONTEXTS.map((c) => ({ value: c.value, label: c.label })),
+  ];
+
+  return (
+    <div className={cn("min-w-0 space-y-1.5", className)}>
+      <div className="flex max-w-full items-center gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <Segmented
+          ariaLabel={ariaLabel}
+          value={value}
+          onChange={(next) => !disabled && !busy && onChange(next)}
+          className="shrink-0"
+          itemClassName="px-2.5 py-1 text-w-xs motion-reduce:transition-none"
+          options={options}
+        />
+        {busy && <Shimmer className="shrink-0 text-w-xs text-w-muted">Saving</Shimmer>}
+      </div>
+      <p className="flex items-start gap-1.5 text-w-xs leading-snug text-w-muted">
+        <Icon size={13} weight="bold" className="mt-0.5 shrink-0 text-w-teal" aria-hidden />
+        <span>
+          {value === "" && includeDefault
+            ? `Uses ${meta.label}: ${meta.hint}.`
+            : `${meta.label}: ${meta.hint}.`}
+        </span>
+      </p>
+    </div>
+  );
+}
+
+export function QuestContextPill({
+  level,
+  inherited = false,
+  className,
+}: {
+  level: QuestContext;
+  inherited?: boolean;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const meta = QUEST_CONTEXTS.find((c) => c.value === level) ?? QUEST_CONTEXTS[0];
+  const Icon = CONTEXT_ICONS[level] ?? Stack;
+  return (
+    <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
+      <PopoverPrimitive.Trigger asChild>
+        <button
+          type="button"
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-md border-2 border-w-line2 bg-w-card px-2 py-0.5 text-w-xs font-semibold text-w-text transition-colors hover:border-w-ink hover:bg-w-sand hover:text-w-strong",
+            className,
+          )}
+        >
+          <Icon size={12} weight="bold" className="text-w-teal" aria-hidden />
+          <span>{meta.label}</span>
+          {inherited && <span className="text-w-2xs font-normal text-w-muted">(agent)</span>}
+        </button>
+      </PopoverPrimitive.Trigger>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content
+          align="start"
+          sideOffset={6}
+          collisionPadding={8}
+          onEscapeKeyDown={(event) => {
+            takeEscape(event);
+            setOpen(false);
+          }}
+          className={cn(MENU, "w-[min(16rem,calc(100vw-1rem),var(--radix-popover-content-available-width))] p-2.5 text-left")}
+        >
+          <p className="text-w-xs font-semibold text-w-strong">Quest context: {meta.label}</p>
+          <p className="mt-0.5 text-w-xs leading-snug text-w-muted">{meta.hint}.</p>
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
   );
 }

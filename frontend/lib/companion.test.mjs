@@ -10,11 +10,15 @@ import {
   activeKey,
   allTabs,
   centerColumns,
+  centerTabsCount,
   closeTab,
+  collapsePanes,
   companionForStorage,
   cycleTab,
   dockTab,
   makeTab,
+  makeThreadTab,
+  makeViewTab,
   moveTab,
   newShellTab,
   newWebTab,
@@ -22,6 +26,7 @@ import {
   paneOf,
   readCompanion,
   regionPanes,
+  rehomeHiddenMain,
   resizePanes,
   shellIds,
   stageCompanionTab,
@@ -197,6 +202,21 @@ test("tab cycling wraps through the chat and the tabs of the focused pane", () =
   assert.equal(cycleTab(state, -1).panes[0].active, `quest:${Q}`);
 });
 
+test("collapsing a split merges its tabs behind the surviving pane and focuses it", () => {
+  let state = openTab(openTab(EMPTY_COMPANION, makeTab("agent", R)), makeTab("report", Q));
+  state = splitTab(state, `report:${Q}`, "right");
+  const left = paneOf(state, MAIN_TAB);
+  const right = paneOf(state, `report:${Q}`);
+  const coveredLeft = collapsePanes(state, [left], right);
+  assert.equal(centerColumns(coveredLeft).length, 1);
+  assert.equal(coveredLeft.panes[1].active, `report:${Q}`);
+  assert.equal(activeKey(coveredLeft), `report:${Q}`);
+  const coveredRight = collapsePanes(state, [right], left);
+  assert.equal(centerColumns(coveredRight).length, 1);
+  assert.equal(coveredRight.panes[1].active, `agent:${R}`);
+  assert.equal(activeKey(coveredRight), `agent:${R}`);
+});
+
 test("titles fill in later", () => {
   let state = openTab(EMPTY_COMPANION, makeTab("quest", Q));
   state = titleTab(state, `quest:${Q}`, "  Ship   the drawer ");
@@ -262,4 +282,71 @@ test("patch tabs work in memory but never enter or return from storage", () => {
   assert.deepEqual(keys(stored)[0], [`report:${Q}`]);
   assert.equal(JSON.stringify(stored).includes(R), false);
   assert.deepEqual(keys(readCompanion(JSON.stringify(state)))[0], [`report:${Q}`]);
+});
+
+test("a group keeps a short clean name through a save and a reload", async () => {
+  const { EMPTY_COMPANION, renamePane, readCompanion } = await import("./companion.ts");
+  const named = renamePane(EMPTY_COMPANION, 1, "  Launch   research  ");
+  assert.equal(named.panes[1].name, "Launch research");
+  assert.equal(readCompanion(JSON.stringify(named)).panes[1].name, "Launch research");
+  assert.equal(renamePane(named, 1, "   ").panes[1].name, null);
+  assert.equal(renamePane(named, 9, "x"), named);
+});
+
+test("view tabs split across groups and rehome hidden main without leaving empty panes", () => {
+  let state = openTab(openTab(EMPTY_COMPANION, makeViewTab("lists")), makeViewTab("pages"));
+  assert.equal(centerTabsCount(state), 2);
+  state = splitTab(state, "view:pages", "right");
+  assert.equal(centerColumns(state).length, 2);
+  state = rehomeHiddenMain(closeTab(state, "view:lists"));
+  assert.equal(centerColumns(state).length, 1);
+  assert.equal(state.panes[1].active, "view:pages");
+  assert.equal(makeTab("view", "bogus"), null);
+  const loaded = readCompanion(JSON.stringify(companionForStorage(state)));
+  assert.equal(paneOf(loaded, "view:pages"), 1);
+});
+
+test("thread tabs support channel and agent scopes and persist across storage", () => {
+  const chThread = makeThreadTab("channel", R, "42", "#general thread");
+  const agThread = makeThreadTab("agent", R, Q, "Nova thread");
+  assert.ok(chThread && agThread);
+  assert.equal(chThread.key, `thread:channel:${R}:42`);
+  assert.equal(agThread.key, `thread:agent:${R}:${Q}`);
+  assert.equal(makeThreadTab("channel", "bad", "42"), null);
+  assert.equal(makeThreadTab("agent", R, "bad"), null);
+  let state = openTab(openTab(EMPTY_COMPANION, chThread, 0), agThread, 0);
+  state = dockTab(state, agThread.key, "bottom");
+  const loaded = readCompanion(JSON.stringify(companionForStorage(state)));
+  assert.equal(paneOf(loaded, chThread.key), 0);
+  assert.equal(allTabs(loaded).find((t) => t.key === chThread.key)?.target, `channel:${R}`);
+  assert.equal(allTabs(loaded).find((t) => t.key === agThread.key)?.target, `agent:${R}`);
+});
+
+test("promoteToCenter expands docked tabs to full screen when center closes", async () => {
+  const { promoteToCenter } = await import("./companion.ts");
+  let state = openTab(openTab(EMPTY_COMPANION, makeViewTab("lists")), makeViewTab("pages"));
+  state = dockTab(state, "view:lists", "left");
+  state = closeTab(state, "view:pages");
+  const promotedLeft = promoteToCenter(state);
+  assert.equal(centerTabsCount(promotedLeft), 1);
+  assert.equal(promotedLeft.panes[promotedLeft.focus]?.active, "view:lists");
+  assert.equal(promotedLeft.panes.find((p) => p.tabs.some((t) => t.key === "view:lists"))?.region, "center");
+
+  let rightDock = openTab(openTab(EMPTY_COMPANION, makeViewTab("lists")), makeViewTab("pages"));
+  rightDock = dockTab(rightDock, "view:lists", "right");
+  rightDock = { ...closeTab(rightDock, "view:pages"), open: true };
+  const promotedRight = promoteToCenter(rightDock);
+  assert.equal(centerTabsCount(promotedRight), 1);
+  assert.equal(promotedRight.open, false);
+  assert.equal(promotedRight.panes[promotedRight.focus]?.active, "view:lists");
+});
+
+test("moveTab reorders tabs forward and backward within the same pane and supports settings", () => {
+  let state = openTab(openTab(openTab(EMPTY_COMPANION, makeViewTab("lists")), makeViewTab("pages")), makeViewTab("settings"));
+  const at = paneOf(state, "view:lists");
+  assert.deepEqual(state.panes[at].tabs.map((t) => t.key), ["main", "view:lists", "view:pages", "view:settings"]);
+  state = moveTab(state, "view:lists", at, 3);
+  assert.deepEqual(state.panes[at].tabs.map((t) => t.key), ["main", "view:pages", "view:lists", "view:settings"]);
+  state = moveTab(state, "view:settings", at, 0);
+  assert.deepEqual(state.panes[at].tabs.map((t) => t.key), ["view:settings", "main", "view:pages", "view:lists"]);
 });

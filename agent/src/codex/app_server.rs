@@ -56,6 +56,14 @@ pub async fn rewind(opts: &CliOptions<'_>, thread_id: &str, drop_head: &str) -> 
     result
 }
 
+pub(crate) fn with_stderr(error: anyhow::Error, tail: &str, opts: &CliOptions<'_>) -> anyhow::Error {
+    if tail.is_empty() || opts.sensitive {
+        error
+    } else {
+        error.context(tail.to_string())
+    }
+}
+
 pub async fn compact(opts: &CliOptions<'_>, thread_id: &str) -> Result<CliResult> {
     let probe = probe_options(opts);
     let mut server = AppServer::spawn(&probe).await?;
@@ -64,8 +72,7 @@ pub async fn compact(opts: &CliOptions<'_>, thread_id: &str) -> Result<CliResult
     server.shutdown().await;
     match result {
         Ok(Ok(result)) => Ok(result),
-        Ok(Err(error)) if tail.is_empty() || opts.sensitive || !(opts.environment.is_empty() && opts.provider_keys.is_empty()) => Err(error),
-        Ok(Err(error)) => Err(error.context(tail)),
+        Ok(Err(error)) => Err(with_stderr(error, &tail, opts)),
         Err(_) => bail!("Codex compaction timed out"),
     }
 }
@@ -252,14 +259,25 @@ impl AppServer {
         let stdout = BufReader::new(child.stdout.take().ok_or_else(|| anyhow!("codex stdout missing"))?).lines();
         let stderr = stderr_tail(child.stderr.take(), opts.redactor());
         let mut server = Self { child, stdin, stdout, stderr, secrets: opts.redactor(), next_id: 0, thread_id: None };
-        let initialize =
-            server.request("initialize", json!({ "clientInfo": { "name": "loka", "version": env!("CARGO_PKG_VERSION") } }));
-        tokio::time::timeout(Duration::from_secs(30), initialize).await.context("codex app-server did not initialize")??;
-        server.send(&json!({ "jsonrpc": "2.0", "method": "initialized" })).await?;
-        if let Some(api_key) = api_key {
-            server.request("account/login/start", json!({ "type": "apiKey", "apiKey": api_key })).await?;
+        match server.start(api_key).await {
+            Ok(()) => Ok(server),
+            Err(error) => {
+                let _ = tokio::time::timeout(Duration::from_secs(3), server.child.wait()).await;
+                let tail = server.stderr_tail();
+                server.shutdown().await;
+                Err(with_stderr(error, &tail, opts))
+            }
         }
-        Ok(server)
+    }
+
+    async fn start(&mut self, api_key: Option<String>) -> Result<()> {
+        let initialize = self.request("initialize", json!({ "clientInfo": { "name": "loka", "version": env!("CARGO_PKG_VERSION") } }));
+        tokio::time::timeout(Duration::from_secs(30), initialize).await.context("codex app-server did not initialize")??;
+        self.send(&json!({ "jsonrpc": "2.0", "method": "initialized" })).await?;
+        if let Some(api_key) = api_key {
+            self.request("account/login/start", json!({ "type": "apiKey", "apiKey": api_key })).await?;
+        }
+        Ok(())
     }
 
     pub fn pid(&self) -> Option<u32> {

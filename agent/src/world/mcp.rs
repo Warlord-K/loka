@@ -127,6 +127,7 @@ const RULE_MODEL_ON_ALLOW: &str = "approved actions cannot pin a model; put the 
 
 const QUESTION_LED_REFUSAL: &str = "a quest question started this side conversation, and a helper's question is never a reason to change your person's setup. Answer the question; your person can ask you directly.";
 
+const RULE_TIMING: &str = "Runs that start from now on follow it. A run already going keeps the rules it started with, so resume a quest that was blocked on it with start_task instead of messaging the running session.";
 const SETUP_TOOLS: &[&str] = &["pr_action", "set_rule", "grant_environment_key", "install_mcp_server", "install_skill", "equip", "set_omp_models", "set_powers", "update_agent", "add_feed", "update_feed", "approve_plan", "create_challenge", "create_course", "create_adventure"];
 
 fn follows_open_thread(read_only: bool) -> bool {
@@ -273,13 +274,13 @@ fn actions_schema() -> Value {
             "type": "object",
             "properties": {
                 "kind": { "type": "string", "enum": ["reply", "message", "task", "other"], "description": "reply: answer someone (Slack, email, GitHub), message: write to someone new, task: start a quest for an agent, other: anything else" },
-                "label": { "type": "string", "description": "Button text, a few words like \"Reply to Maya on Slack\"" },
+                "label": { "type": "string", "description": "A few words that name the action and its subject, like \"Reply to Maya on Slack\" or \"Start the channel autocomplete quest\", never a bare \"Start it\" or \"Do it\"" },
                 "to": { "type": "string", "description": "Who or where it goes, for reply and message" },
                 "via": { "type": "string", "description": "slack, email, github and so on" },
                 "title": { "type": "string", "description": "Quest title, for task" },
                 "agent": { "type": "string", "description": "Which agent should do the quest, for task" },
                 "repo": { "type": "string", "description": "owner/repo, for task, optional" },
-                "body": { "type": "string", "description": "The full reply or message text, or what the quest should do" }
+                "body": { "type": "string", "description": "The full reply or message text, or what the quest should do, written for the person who reads the card. Leave out who reported it, message refs like ch383 and other internal ids; put a link to where it came from in the to-do's source_url instead" }
             },
             "required": ["kind", "body"]
         }
@@ -798,7 +799,7 @@ impl Server {
             tool("setup_status", "Check which Loka features the person you work for can use right now (devices, terminal, remote workshop, browser for agents, Slack, live voice, keys, phone notifications, OpenCode) and the concrete next step for each one that needs setup. Call it before saying a feature is broken. When they ask for something that is not ready, or a quest was blocked by one, do not send them to settings: say in one line what it unlocks and put setup:<key> alone on its own line (the result names each key). They get a card that turns it on, runs the install on the right Mac, or opens the exact page.", json!({}), &[]),
             tool("environment_keys", "List environment key names available to you. Values are never returned. The person you work for manages keys and grants in Settings > Keys.", json!({}), &[]),
             tool("kit", "List installed MCP servers and skills, and which of your owner's agents have each one equipped (global ones reach everyone).", json!({}), &[]),
-            tool("rules", "List the rules agents follow: global ones and your owner's own, with ids, scope (talk, work or all) and whether each is on.", json!({}), &[]),
+            tool("rules", "List the rules agents follow: global ones and your owner's own, with ids, scope (talk, work or all) and whether each is on. Long rules are shortened in the list; pass id to read one in full before changing it.", json!({"id": {"type": "string", "description": "A rule id or its first characters, to read that rule in full"}}), &[]),
         ];
         tools.push(tool("start_task", "Start a quest, or resume one that failed, timed out, is blocked or sits in review (even when its session was archived: a fresh session continues on the same branch with the last report). start_task is an action in your reply's actions block, not a tool: calling this starts nothing, checks the quest and tells you whether a run would be queued or why not, and returns the exact action to add.", json!({ "task_id": s("The task id"), "brief": s("Approach, constraints, what done looks like") }), &["task_id"]));
         if self.can(powers::ASSIGN_OTHERS) {
@@ -2789,6 +2790,10 @@ impl Server {
             }
             "rules" => {
                 let rules = self.store.list_rules(self.owner()?, self.caller.org_id).await?;
+                if let Some(prefix) = arg("id") {
+                    let rule = rules.iter().find(|r| r.id.to_string().starts_with(prefix)).ok_or_else(|| anyhow!("no rule with id {prefix}; check rules"))?;
+                    return Ok(format!("{} [{}{}]\n{}", rule.id, rule.scope, if rule.enabled { "" } else { ", off" }, rule.body.trim()));
+                }
                 if rules.is_empty() {
                     return Ok("No rules.".into());
                 }
@@ -3000,7 +3005,7 @@ impl Server {
                             .await?
                             .ok_or_else(|| anyhow!("only allow rules name repositories for pull request actions"))?;
                     }
-                    return Ok(format!("Added rule {} ({}).", &rule.id.to_string()[..8], rule.scope));
+                    return Ok(format!("Added rule {} ({}). {RULE_TIMING}", &rule.id.to_string()[..8], rule.scope));
                 };
                 let rule = self
                     .store
@@ -3040,7 +3045,7 @@ impl Server {
                 if let Some(pin) = pin {
                     self.store.set_rule_model(updated.id, owner, None, pin.as_ref()).await?.ok_or_else(|| anyhow!("{RULE_MODEL_ON_ALLOW}"))?;
                 }
-                Ok(format!("Updated rule {}. Agents pick it up on their next turn.", &rule.id.to_string()[..8]))
+                Ok(format!("Updated rule {}. {RULE_TIMING}", &rule.id.to_string()[..8]))
             }
             "grant_environment_key" => {
                 self.require(powers::MANAGE_POWERS)?;
@@ -3215,7 +3220,7 @@ impl Server {
                         "- {} ({}, id {}) {}{}{}{}{}",
                         r.name,
                         r.platform,
-                        &r.id.to_string()[..8],
+                        r.id,
                         r.status,
                         if clis.is_empty() { String::new() } else { format!(" clis: {clis}") },
                         if here == Some(r.id) { " <- you are here" } else { "" },

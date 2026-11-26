@@ -9,6 +9,12 @@ import { NativeShellLifecycle, type NativeAttachLease, type NativeCloseResult } 
 import type { ShellPhase, Typed } from "@/lib/terminal-type";
 import { worldApi } from "@/lib/world";
 import { wb, type TermEvent, type WbTerm } from "./workbench/bridge";
+
+const RUN_WAIT_MS = 120_000;
+const RUN_QUIET_MS = 900;
+const RUN_CAP_MS = 20_000;
+const RUN_OUTPUT_CHARS = 2000;
+const KEEPALIVE_MS = 30_000;
 import { loadTerminalFont, readTerminal, reducedMotion, selectionSpot, TERMINAL_FONTS, terminalFontSize, terminalTheme, typeCommand } from "./terminal-surface";
 
 function b64ToBytes(data: string): Uint8Array {
@@ -86,6 +92,8 @@ export class Shell {
   private protectedCloseNative: string | null = null;
   private closing: Promise<ShellCloseResult> | null = null;
   private generation = 0;
+  private keepalive: number | null = null;
+  private keepaliveCleanup: (() => void) | null = null;
   private typing = 0;
   private waiting: { command: string; generation: number; done: (result: Typed | null) => void } | null = null;
   private disposed = false;
@@ -271,7 +279,38 @@ export class Shell {
     this.sentSize = { target: socket, cols, rows };
   }
 
+  private pingIfVisible() {
+    if (this.disposed || this.closing || typeof document === "undefined") return;
+    if (document.visibilityState === "hidden" || !this.host.isConnected || (this.host.clientWidth === 0 && this.host.clientHeight === 0)) return;
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: "ping" }));
+  }
+
+  private startKeepalive() {
+    this.stopKeepalive();
+    if (typeof window === "undefined" || typeof document === "undefined" || typeof window.setInterval !== "function") return;
+    const timer = window.setInterval(() => this.pingIfVisible(), KEEPALIVE_MS);
+    if (typeof (timer as unknown as { unref?: () => void })?.unref === "function") (timer as unknown as { unref: () => void }).unref();
+    this.keepalive = timer;
+    if (typeof document.addEventListener === "function") {
+      const onVisibility = () => {
+        if (document.visibilityState === "visible") this.pingIfVisible();
+      };
+      document.addEventListener("visibilitychange", onVisibility);
+      this.keepaliveCleanup = () => document.removeEventListener?.("visibilitychange", onVisibility);
+    }
+  }
+
+  private stopKeepalive() {
+    if (this.keepalive !== null) {
+      window.clearInterval?.(this.keepalive);
+      this.keepalive = null;
+    }
+    this.keepaliveCleanup?.();
+    this.keepaliveCleanup = null;
+  }
+
   private detach() {
+    this.stopKeepalive();
     if (this.nativeId) nativeShells.release(this.nativeId, this);
     if (this.pendingNativeId) nativeShells.release(this.pendingNativeId, this);
     this.generation += 1;
@@ -379,6 +418,7 @@ export class Shell {
           ws.onopen = () => {
             if (mine !== this.generation) return;
             this.sendSize(this.term.cols, this.term.rows);
+            this.startKeepalive();
             this.set("connecting");
           };
           ws.onmessage = (event) => {
@@ -411,6 +451,7 @@ export class Shell {
           };
           ws.onclose = () => {
             if (mine !== this.generation) return;
+            this.stopKeepalive();
             const remoteSessionId = this.remoteSessionId;
             this.remoteSessionId = null;
             if (this.phase === "starting") {
@@ -529,6 +570,51 @@ export class Shell {
     if (this.phase === "live") return this.typeNow(command);
     return new Promise((done) => {
       this.waiting = { command, generation: this.generation, done };
+    });
+  }
+
+  ranOutput(waitMs = RUN_WAIT_MS): Promise<string | null> {
+    const term = this.term;
+    const buffer = () => term.buffer.active;
+    let from = -1;
+    let quietTimer: number | undefined;
+    let capTimer: number | undefined;
+    return new Promise((resolve) => {
+      const cleanup = () => {
+        window.clearTimeout(quietTimer);
+        window.clearTimeout(capTimer);
+        window.clearTimeout(enterTimer);
+        typed.dispose();
+        parsed.dispose();
+      };
+      const finish = () => {
+        cleanup();
+        if (from < 0 || this.disposed) return resolve(null);
+        const b = buffer();
+        const last = b.baseY + b.cursorY;
+        const lines: string[] = [];
+        for (let y = from; y <= last; y++) lines.push(b.getLine(y)?.translateToString(true) ?? "");
+        while (lines.length > 1 && !lines[lines.length - 1].trim()) lines.pop();
+        if (lines.length > 1) lines.pop();
+        const text = lines.join("\n").trim();
+        resolve(text ? text.slice(-RUN_OUTPUT_CHARS) : null);
+      };
+      const enterTimer = window.setTimeout(finish, waitMs);
+      const settle = () => {
+        window.clearTimeout(quietTimer);
+        quietTimer = window.setTimeout(finish, RUN_QUIET_MS);
+      };
+      const typed = term.onData((data) => {
+        if (from >= 0 || !/[\r\n]/.test(data)) return;
+        const b = buffer();
+        from = b.baseY + b.cursorY;
+        window.clearTimeout(enterTimer);
+        capTimer = window.setTimeout(finish, RUN_CAP_MS);
+        settle();
+      });
+      const parsed = term.onWriteParsed(() => {
+        if (from >= 0) settle();
+      });
     });
   }
 

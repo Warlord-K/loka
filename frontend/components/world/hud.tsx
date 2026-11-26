@@ -1,17 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { Bell, Globe, BellRinging, BookOpenText, ChatsTeardrop, ClockCounterClockwise, CrownSimple, Hammer, Keyboard, Lightning, Microphone, Newspaper, Notepad, Palette, Scroll, SquaresFour, TerminalWindow, X, type Icon } from "@phosphor-icons/react";
+import { Bell, Globe, BellRinging, BookOpenText, CaretDown, ChatsTeardrop, ClockCounterClockwise, CrownSimple, Hammer, Keyboard, Lightning, Microphone, Newspaper, Notepad, Palette, Scroll, SquaresFour, TerminalWindow, X, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import type { Progress } from "@/lib/loka";
-import { AgentAvatar, usePortrait, type Portrait } from "./channel-ui";
+import { PlayerAvatar, usePortrait, type Portrait } from "./channel-ui";
 import { PLAYER_LOOK } from "./engine";
 import { BADGE, BAR_ICON, FOCUS, PIXEL } from "./styles";
 import { GlyphTile, eventGlyph } from "./event-glyphs";
-import { NOTICE_MOTION } from "./motion";
+import { TOAST_CARD, TOAST_INNER, TOAST_WIDTH, ToastDismissButton, ToastTimedBar, useToastHold } from "./toast-kit";
 import { MENU } from "./controls";
+import Glide from "./glide";
 import { Keycap } from "./keycap";
 
 export type Role = "view" | "read" | "write" | "admin";
@@ -29,6 +30,7 @@ export interface Me {
   before_big_work?: BeforeBigWork;
   new_art?: boolean;
   onboarding?: boolean;
+  avatar?: string | null;
 }
 
 export type BeforeBigWork = "ask_when_unclear" | "just_build" | "always_show_plan";
@@ -44,7 +46,7 @@ export const OPEN_ADMIN = "world:open-admin";
 export type ProfileAction = "status" | "settings" | "progress" | "appearance" | "shortcuts" | "changelog";
 
 const PROFILE_ITEM = cn(
-  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm font-medium text-w-text2 outline-none transition-colors duration-100 hover:bg-w-sand hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
+  "relative z-[1] flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm font-medium text-w-text2 outline-none transition-colors duration-100 hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
 );
 
 export function ProfileMenu({ me, progress, onAction }: { me: Me | null; progress: Progress | null; onAction: (action: ProfileAction) => void }) {
@@ -65,7 +67,7 @@ export function ProfileMenu({ me, progress, onAction }: { me: Me | null; progres
     <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
       <PopoverPrimitive.Trigger asChild>
         <button type="button" aria-label={`${name}, your profile`} className={cn(BAR_ICON, "pointer-events-auto relative overflow-hidden p-0")}>
-          <AgentAvatar portrait={portrait} size="1.75rem" tall />
+          <PlayerAvatar userId={me?.id} name={name} portrait={portrait} size="1.75rem" tall />
           {me?.status_emoji && <span aria-hidden className="absolute -bottom-0.5 -right-0.5 grid h-4 w-4 place-items-center rounded-[0.3rem] border-[1.5px] border-w-ink bg-w-paper text-[0.6rem] leading-none">{me.status_emoji}</span>}
         </button>
       </PopoverPrimitive.Trigger>
@@ -82,8 +84,10 @@ export function ProfileMenu({ me, progress, onAction }: { me: Me | null; progres
           }}
           className={cn(MENU, "w-72 p-1.5 outline-none")}
         >
-          <button type="button" onClick={() => pick("status")} className={cn("flex w-full items-center gap-3 rounded-lg p-2 text-left transition-colors duration-100 hover:bg-w-sand", FOCUS, "focus-visible:ring-offset-0")}>
-            <AgentAvatar portrait={portrait} size="2.75rem" tall />
+          <div className="relative">
+          <Glide hover="button[data-glide-item]" className="rounded-lg bg-w-sand" />
+          <button type="button" data-glide-item onClick={() => pick("status")} className="relative z-[1] flex w-full cursor-pointer items-center gap-3 rounded-lg p-2 text-left transition-colors duration-100">
+            <PlayerAvatar userId={me?.id} name={name} portrait={portrait} size="2.75rem" tall />
             <span className="min-w-0 flex-1">
               <span className={cn(PIXEL, "block truncate text-w-lg leading-none text-w-strong")}>{name}</span>
               <span className="mt-1.5 block truncate text-w-xs text-w-muted">
@@ -105,12 +109,13 @@ export function ProfileMenu({ me, progress, onAction }: { me: Me | null; progres
           )}
           <div aria-hidden className="mx-1 my-1.5 h-0.5 rounded-full bg-w-line" />
           {items.map((item) => (
-            <button key={item.action} type="button" onClick={() => pick(item.action)} className={PROFILE_ITEM}>
+            <button key={item.action} type="button" data-glide-item onClick={() => pick(item.action)} className={PROFILE_ITEM}>
               <item.icon size={16} weight="bold" className="shrink-0 text-w-muted" />
               <span className="min-w-0 flex-1 truncate">{item.label}</span>
               {item.keys && <Keycap size="sm">{item.keys}</Keycap>}
             </button>
           ))}
+          </div>
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>
@@ -176,6 +181,7 @@ export function BellButton({ unread, onClick }: { unread: number; onClick: () =>
 export interface Toast {
   id: number;
   text: string;
+  detail?: string;
   kind?: string;
   onClick?: () => void;
   target?: string;
@@ -186,82 +192,252 @@ export interface Toast {
 }
 
 const TOAST_MS = { info: 5000, action: 7000, urgent: 10000 };
+const DECK_PEEK = 9;
+const DECK_GAP = 8;
+const DECK_DEFAULT_HEIGHT = 60;
+const DECK_SPRING = { type: "spring" as const, stiffness: 400, damping: 34, mass: 0.9 };
 
 function toastLife(toast: Toast): number {
   if (toast.kind === "attention.requested") return TOAST_MS.urgent;
   return toast.onClick ? TOAST_MS.action : TOAST_MS.info;
 }
 
-function ToastCard({ toast, dismiss }: { toast: Toast; dismiss: (id: number) => void }) {
-  const [held, setHeld] = useState(false);
-  const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.hidden);
-  const left = useRef(toastLife(toast));
-  useEffect(() => {
-    const onVisibility = () => setHidden(document.hidden);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, []);
-  useEffect(() => {
-    if (held || hidden) return;
-    const started = performance.now();
-    const timer = window.setTimeout(() => dismiss(toast.id), Math.max(left.current, 0));
-    return () => {
-      window.clearTimeout(timer);
-      left.current -= performance.now() - started;
+function ToastCard({
+  toast,
+  dismiss,
+  deckPaused,
+  behind,
+  onMeasure,
+  stackCount,
+  expanded,
+  onToggleExpand,
+}: {
+  toast: Toast;
+  dismiss: (id: number) => void;
+  deckPaused: boolean;
+  behind: boolean;
+  onMeasure: (id: number, height: number) => void;
+  stackCount: number;
+  expanded: boolean;
+  onToggleExpand?: () => void;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const total = toastLife(toast);
+  const { paused, bind } = useToastHold(deckPaused || behind);
+
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const report = () => {
+      const h = el.offsetHeight;
+      if (h > 0) onMeasure(toast.id, h);
     };
-  }, [held, hidden, dismiss, toast.id]);
+    report();
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [toast.id, toast.text, toast.detail, onMeasure]);
+
+  const clickable = !!toast.onClick;
   return (
-    <motion.div
-      layout
-      {...NOTICE_MOTION}
-      onPointerEnter={() => setHeld(true)}
-      onPointerLeave={() => setHeld(false)}
-      onFocus={() => setHeld(true)}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeld(false);
-      }}
-      className="group/toast pointer-events-auto relative flex max-w-xl items-center gap-1 rounded-xl border-[3px] border-w-ink bg-w-paper p-1 text-w-base shadow-[0_4px_0_rgb(var(--w-ink))]"
+    <div
+      ref={rootRef}
+      {...bind}
+      className={cn(
+        TOAST_CARD,
+        behind && "pointer-events-none select-none",
+      )}
     >
-      <button
-        type="button"
-        onClick={() => {
-          toast.onClick?.();
-          dismiss(toast.id);
-        }}
-        className={cn(
-          "flex min-w-0 flex-1 items-center gap-3 rounded-lg py-1 pl-1 pr-2 text-left transition-colors duration-150",
-          toast.onClick ? "hover:bg-w-sand/60" : "cursor-default",
-          FOCUS,
-        )}
-      >
-        <GlyphTile glyph={eventGlyph(toast.kind ?? "")} size={30} />
-        <span className="line-clamp-4 min-w-0 break-words">{toast.text}</span>
-      </button>
-      <button
-        type="button"
-        aria-label="Dismiss"
-        title="Dismiss"
-        onClick={() => dismiss(toast.id)}
-        className={cn(
-          "grid h-8 w-8 shrink-0 place-items-center self-center rounded-lg text-w-muted opacity-60 transition-[opacity,background-color,color,transform] duration-150 hover:bg-w-sand hover:text-w-strong hover:opacity-100 active:bg-w-line focus-visible:opacity-100 active:scale-90 group-hover/toast:opacity-100 motion-reduce:transform-none [@media(hover:none)]:opacity-100",
-          FOCUS,
-        )}
-      >
-        <X size={16} weight="bold" />
-      </button>
-    </motion.div>
+      <ToastDismissButton onClick={() => dismiss(toast.id)} behind={behind} />
+
+      <div className={TOAST_INNER}>
+        <div className={cn("flex items-center gap-2 p-2 transition-opacity duration-150", behind && "opacity-0")}>
+          <button
+            type="button"
+            tabIndex={behind ? -1 : 0}
+            onClick={() => {
+              if (behind) return;
+              toast.onClick?.();
+              dismiss(toast.id);
+            }}
+            className={cn(
+              "flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1 py-0.5 text-left",
+              clickable ? "cursor-pointer" : "cursor-default",
+              FOCUS,
+            )}
+          >
+            <GlyphTile glyph={eventGlyph(toast.kind ?? "")} size={32} className="rounded-xl" />
+            <span className="min-w-0 flex-1">
+              {toast.detail ? (
+                <>
+                  <span className="block truncate text-w-sm font-semibold leading-snug text-w-strong">{toast.text}</span>
+                  <span className="block truncate text-w-xs leading-snug text-w-muted">{toast.detail}</span>
+                </>
+              ) : (
+                <span className="block truncate text-w-sm font-medium leading-snug text-w-strong">{toast.text}</span>
+              )}
+            </span>
+            {clickable && (
+              <span className="shrink-0 whitespace-nowrap rounded-lg border border-w-line2 bg-w-sand/90 px-2 py-0.5 text-w-2xs font-semibold text-w-strong">
+                Open
+              </span>
+            )}
+          </button>
+          {stackCount > 1 && onToggleExpand && (
+            <button
+              type="button"
+              tabIndex={behind ? -1 : 0}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleExpand();
+              }}
+              aria-expanded={expanded}
+              aria-label={expanded ? "Collapse notifications" : `Show ${stackCount - 1} more notifications`}
+              className={cn(
+                "flex shrink-0 items-center gap-1 rounded-lg border border-w-line2 bg-w-card px-2 py-1 text-w-2xs font-semibold text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong sm:hidden [@media(hover:none)]:flex",
+                FOCUS,
+              )}
+            >
+              <span>{expanded ? "Hide" : `+${stackCount - 1}`}</span>
+              <CaretDown size={10} weight="bold" className={cn("transition-transform duration-200", expanded && "rotate-180")} />
+            </button>
+          )}
+        </div>
+        <ToastTimedBar
+          durationMs={total}
+          paused={paused}
+          resetKey={toast.id}
+          onExpire={() => dismiss(toast.id)}
+          hidden={behind}
+        />
+      </div>
+    </div>
   );
 }
 
-export function Toasts({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: number) => void }) {
+export function Toasts({
+  toasts,
+  dismiss,
+  bannerHeight = 0,
+  overlay = false,
+}: {
+  toasts: Toast[];
+  dismiss: (id: number) => void;
+  bannerHeight?: number;
+  overlay?: boolean;
+}) {
+  const ordered = [...toasts].reverse().slice(0, 3);
+  const count = ordered.length;
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [heights, setHeights] = useState<Record<number, number>>({});
+  const deckRef = useRef<HTMLDivElement>(null);
+  const hasBanner = bannerHeight > 0;
+  const totalDeck = count + (hasBanner ? 1 : 0);
+
+  const openDeck = totalDeck > 1 && (hovered || pinned);
+
+  useEffect(() => {
+    if (totalDeck <= 1) {
+      setHovered(false);
+      setPinned(false);
+    }
+  }, [totalDeck]);
+
+  useEffect(() => {
+    if (!pinned) return;
+    const onDown = (e: PointerEvent) => {
+      if (deckRef.current && !deckRef.current.contains(e.target as Node)) setPinned(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [pinned]);
+
+  const measure = useCallback((id: number, height: number) => {
+    setHeights((prev) => (prev[id] === height ? prev : { ...prev, [id]: height }));
+  }, []);
+
+  const frontH = hasBanner ? bannerHeight : count > 0 ? (heights[ordered[0].id] ?? DECK_DEFAULT_HEIGHT) : 0;
+  let expandedH = hasBanner ? bannerHeight + (count > 0 ? DECK_GAP : 0) : 0;
+  const expandedYs: number[] = [];
+  for (let i = 0; i < count; i++) {
+    expandedYs.push(expandedH);
+    expandedH += (heights[ordered[i].id] ?? DECK_DEFAULT_HEIGHT) + (i < count - 1 ? DECK_GAP : 0);
+  }
+  const collapsedH = totalDeck > 0 ? frontH + (totalDeck - 1) * DECK_PEEK : 0;
+  const targetH = count === 0 ? 0 : openDeck || totalDeck === 1 ? expandedH : collapsedH;
+
   return (
     <MotionConfig reducedMotion="user">
-      <div role="status" aria-live="polite" className="pointer-events-none absolute inset-x-0 top-20 z-40 flex flex-col items-center gap-2 px-3">
-        <AnimatePresence initial={false}>
-          {toasts.map((t) => (
-            <ToastCard key={t.id} toast={t} dismiss={dismiss} />
-          ))}
-        </AnimatePresence>
+      <div
+        role="status"
+        aria-live="polite"
+        className={cn(
+          "pointer-events-none inset-x-0 z-40 flex justify-center px-3 sm:absolute sm:px-4",
+          overlay ? "absolute top-[4.25rem]" : "fixed top-[max(4.5rem,calc(env(safe-area-inset-top)+4rem))] sm:top-20",
+        )}
+      >
+        <motion.div
+          ref={deckRef}
+          onPointerEnter={(e) => {
+            if (e.pointerType !== "touch" && totalDeck > 1) setHovered(true);
+          }}
+          onPointerLeave={(e) => {
+            if (e.pointerType !== "touch") setHovered(false);
+          }}
+          onFocus={() => {
+            if (totalDeck > 1) setHovered(true);
+          }}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHovered(false);
+          }}
+          animate={{ height: targetH }}
+          transition={DECK_SPRING}
+          className={cn(
+            "relative",
+            TOAST_WIDTH,
+            count === 0 ? "pointer-events-none" : "pointer-events-auto",
+          )}
+        >
+          <AnimatePresence>
+            {ordered.map((t, index) => {
+              const slot = hasBanner ? index + 1 : index;
+              const itemH = heights[t.id] ?? DECK_DEFAULT_HEIGHT;
+              const collapsedY = slot === 0 ? 0 : frontH + slot * DECK_PEEK - itemH;
+              const y = openDeck ? expandedYs[index] : collapsedY;
+              const scale = openDeck ? 1 : 1 - slot * 0.045;
+              const behind = slot > 0 && !openDeck;
+              return (
+                <motion.div
+                  key={t.id}
+                  initial={{ opacity: 0, y: -18, scale: 0.94 }}
+                  animate={{
+                    opacity: openDeck ? 1 : Math.max(0.86, 1 - slot * 0.05),
+                    y,
+                    scale,
+                    zIndex: count - index,
+                  }}
+                  exit={{ opacity: 0, y: -14, scale: 0.94, transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] } }}
+                  transition={DECK_SPRING}
+                  style={{ transformOrigin: openDeck ? "top center" : "bottom center" }}
+                  onClick={behind ? () => setPinned(true) : undefined}
+                  className="absolute inset-x-0 top-0"
+                >
+                  <ToastCard
+                    toast={t}
+                    dismiss={dismiss}
+                    deckPaused={openDeck}
+                    behind={behind}
+                    onMeasure={measure}
+                    stackCount={!hasBanner && index === 0 ? count : 0}
+                    expanded={openDeck}
+                    onToggleExpand={!hasBanner && index === 0 ? () => setPinned((p) => !p) : undefined}
+                  />
+                </motion.div>
+              );
+            })}
+          </AnimatePresence>
+        </motion.div>
       </div>
     </MotionConfig>
   );

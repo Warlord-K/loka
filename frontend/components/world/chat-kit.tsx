@@ -1,22 +1,21 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { qk } from "@/lib/query-keys";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AnimatePresence, motion } from "framer-motion";
-import { EASE_SNAP } from "./motion";
-import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, Brain, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, Lightning, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
+import { chipMotion, EASE_SNAP } from "./motion";
+import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { Keycap } from "./keycap";
 import { cn, safeDecode } from "@/lib/utils";
 import { useCopy } from "@/lib/copy";
 import { SCROLL_JUMP } from "@/lib/scroll";
 import { codeLocalPaths, LocalPathContext, parseLocalPath, PathLink } from "./local-path";
-import { causeLabel, dayLabel, draftDecision, messageTime, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type BackendModels, type MessageMeta, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
+import { causeLabel, dayLabel, draftDecision, messageTime, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type MessageMeta, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
 import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS } from "./styles";
-import { MENU, WCombobox, WSelect } from "./controls";
+import { MENU, WSelect } from "./controls";
+import { CliPicker, EffortControl, FastToggle, ModelPicker, ResetOverridesButton, cliModelsFor, useBackendCatalog, useOmpAgentModels } from "./runtime-controls";
 import { ExternalLink } from "./external-link";
 import { OpenWorkshop } from "./workbench/open-workshop";
 import { textOf } from "./message-links";
@@ -24,14 +23,16 @@ import { LinkedText, ReviewDiff } from "./review-draft";
 import { allowedEmbedUrl, embedFromHref, EmbedView, LinkPreview, linkEmbeds, useChannelNames } from "./embeds";
 import { headingSlug } from "@/lib/reports";
 import { isMedia, MediaGrid, mediaUrl, UploadMedia, ZoomImage } from "./media-view";
-import { cliName, modelName } from "@/lib/model-names";
-import { RunCommandContext, TerminalTargetContext, openInTerminal, useAppRunner, useOwnDevices } from "./run-command";
+import { modelName } from "@/lib/model-names";
+import { RunCommandContext, TerminalTargetContext, openInTerminal, terminalShown, useAppRunner, useOwnDevices } from "./run-command";
 import { defaultDevice, devicePickerShown, devicesLoading } from "@/lib/run-device";
 import { Shimmer } from "./shimmer";
 import { useLiveQuests } from "./live-quests";
 import { summaryText } from "@/lib/quest-board";
 import { companionSourceProps, companionWebSource } from "./companion-source";
 import { QuestCardFrame } from "./quest-card-frame";
+import { AuthorProfilePopover } from "./profile-card";
+import { ComposerEditor } from "./composer-editor";
 
 function handleOf(name: string): string {
   return name.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
@@ -316,6 +317,20 @@ export function RichText({
   openAgentRef.current = onOpenAgent;
   const openPersonRef = useRef(onOpenPerson);
   openPersonRef.current = onOpenPerson;
+  const agentsById = useMemo(() => {
+    const out = new Map<string, WorldAgent>();
+    for (const a of handles.values()) out.set(a.id, a);
+    return out;
+  }, [handles]);
+  const agentsByIdRef = useRef(agentsById);
+  agentsByIdRef.current = agentsById;
+  const peopleById = useMemo(() => {
+    const out = new Map<string, Person>();
+    if (people) for (const p of people.values()) out.set(p.id, p);
+    return out;
+  }, [people]);
+  const peopleByIdRef = useRef(peopleById);
+  peopleByIdRef.current = peopleById;
   const wikiRef = useRef(onWiki);
   wikiRef.current = onWiki;
   const uiRef = useRef(renderUi);
@@ -329,7 +344,7 @@ export function RichText({
   markdownRef.current = markdown;
   const components: Components = useMemo(
     () => ({
-      p: ({ children }) => <p className="my-1.5 first:mt-0 last:mb-0">{children}</p>,
+      p: ({ children }) => <p className={cn("first:mt-0 last:mb-0", prose ? "my-1.5" : "my-1")}>{children}</p>,
       a: ({ href, title, children }) => {
         const embed = embedFromHref(href);
         if (embed) {
@@ -349,10 +364,22 @@ export function RichText({
         }
         if (href?.startsWith("#agent-")) {
           const id = href.slice(7);
-          return (
-            <button type="button" onClick={() => openAgentRef.current(id)} className="rounded-md bg-w-teal/20 px-0.5 font-medium text-w-link hover:bg-w-teal/35">
+          const mentionedAgent = agentsByIdRef.current.get(id);
+          const trigger = (
+            <button
+              type="button"
+              onClick={mentionedAgent ? undefined : () => openAgentRef.current(id)}
+              className="rounded-md bg-w-teal/20 px-0.5 font-medium text-w-link transition-colors hover:bg-w-teal/35"
+            >
               {children}
             </button>
+          );
+          return mentionedAgent ? (
+            <AuthorProfilePopover subject={{ kind: "agent", agent: mentionedAgent, onOpen: () => openAgentRef.current(id) }}>
+              {trigger}
+            </AuthorProfilePopover>
+          ) : (
+            trigger
           );
         }
         if (href === "#everyone") {
@@ -377,10 +404,22 @@ export function RichText({
         }
         if (href?.startsWith("#person-")) {
           const id = href.slice(8);
+          const mentionedPerson = peopleByIdRef.current.get(id) ?? null;
+          const labelName = mentionedPerson?.name || mentionedPerson?.email?.split("@")[0] || textOf(children).replace(/^@/, "").trim() || "Someone";
           return (
-            <button type="button" onClick={() => openPersonRef.current?.(id)} className="rounded-md bg-w-teal/20 px-0.5 font-medium text-w-link hover:bg-w-teal/35">
-              {children}
-            </button>
+            <AuthorProfilePopover
+              subject={{
+                kind: "person",
+                person: mentionedPerson,
+                userId: id,
+                name: labelName,
+                onMessage: openPersonRef.current ? () => openPersonRef.current?.(id) : undefined,
+              }}
+            >
+              <button type="button" className="rounded-md bg-w-teal/20 px-0.5 font-medium text-w-link transition-colors hover:bg-w-teal/35">
+                {children}
+              </button>
+            </AuthorProfilePopover>
           );
         }
         if (href && PR.test(href)) return <PrChip url={href} />;
@@ -397,25 +436,25 @@ export function RichText({
         prose ? (
           <h2 id={headingSlug(textOf(children))} className="mb-2 mt-9 scroll-mt-4 text-[1.6rem] font-bold leading-tight tracking-[-0.01em] text-w-strong first:mt-0">{children}</h2>
         ) : (
-          <p className="mb-1 mt-2 text-w-lg font-bold">{children}</p>
+          <p className="mb-1 mt-2 text-w-lg font-semibold tracking-[-0.01em] text-w-strong">{children}</p>
         ),
       h2: ({ children }) =>
         prose ? (
           <h3 id={headingSlug(textOf(children))} className="mb-1.5 mt-8 scroll-mt-4 text-[1.3rem] font-semibold leading-snug tracking-[-0.01em] text-w-strong first:mt-0">{children}</h3>
         ) : (
-          <p className="mb-1 mt-2 text-w-md font-bold">{children}</p>
+          <p className="mb-1 mt-2 text-w-md font-semibold tracking-[-0.01em] text-w-strong">{children}</p>
         ),
       h3: ({ children }) =>
         prose ? (
           <h4 id={headingSlug(textOf(children))} className="mb-1 mt-6 scroll-mt-4 text-w-lg font-semibold text-w-strong first:mt-0">{children}</h4>
         ) : (
-          <p className="mb-1 mt-2 font-bold">{children}</p>
+          <p className="mb-1 mt-2 font-semibold text-w-strong">{children}</p>
         ),
       h4: ({ children }) =>
         prose ? (
           <h5 id={headingSlug(textOf(children))} className="mb-1 mt-5 scroll-mt-4 font-semibold text-w-text2">{children}</h5>
         ) : (
-          <p className="mb-1 mt-2 font-bold">{children}</p>
+          <p className="mb-1 mt-2 font-semibold text-w-strong">{children}</p>
         ),
       blockquote: ({ children }) => <blockquote className="my-1.5 border-l-4 border-w-line2 pl-3 text-w-text2">{children}</blockquote>,
       code: ({ className: cls, children }) => {
@@ -458,7 +497,11 @@ export function RichText({
     ),
     [markdown, components],
   );
-  return <div className={cn("break-words [overflow-wrap:anywhere]", className)}>{rendered}</div>;
+  return (
+    <div className={cn("break-words font-normal [overflow-wrap:anywhere]", prose ? "tracking-[-0.005em]" : "leading-[1.375] tracking-[-0.01em]", className)}>
+      {rendered}
+    </div>
+  );
 }
 
 const REMARK_PLUGINS = [remarkGfm];
@@ -511,6 +554,12 @@ function CodeBlock({ children, command = null }: { children: React.ReactNode; co
       setState("opened");
       return;
     }
+    if (next === "open" && command && terminalShown()) {
+      const source = ref.current?.closest("[data-quote]")?.getAttribute("data-quote") ?? undefined;
+      openInTerminal({ command, runnerId: null, agentId: runner?.agentId, quote: runner ? { text: command, label: `Command from ${runner.who}`, source } : undefined });
+      setState("opened");
+      return;
+    }
     setState(next);
   };
   const run = async (e: React.MouseEvent) => {
@@ -526,8 +575,8 @@ function CodeBlock({ children, command = null }: { children: React.ReactNode; co
       setState("idle");
     }
   };
-  const open = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const open = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
     if (!command || loading) return;
     const source = ref.current?.closest("[data-quote]")?.getAttribute("data-quote") ?? undefined;
     openInTerminal({
@@ -540,6 +589,9 @@ function CodeBlock({ children, command = null }: { children: React.ReactNode; co
     });
     setState("opened");
   };
+  useEffect(() => {
+    if (state === "open" && !loading && devices !== null && !picker) open();
+  });
   const done = state === "sent" || state === "opened";
   const iconButton = (visible: boolean) =>
     cn(
@@ -715,6 +767,9 @@ function firstVisible(box: HTMLElement, previous?: Element | null): { el: Elemen
   return found;
 }
 
+const AWAY_SHOW = 1.5;
+const AWAY_HIDE = 0.75;
+
 export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unknown, reset?: unknown) {
   const pinned = useRef(true);
   const anchor = useRef<{ el: Element; top: number } | null>(null);
@@ -793,7 +848,7 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
         return;
       }
       anchor.current = pinned.current ? null : firstVisible(box, anchor.current?.el);
-      setAway(!pinned.current && gap > box.clientHeight * 1.5);
+      setAway((shown) => !pinned.current && gap > box.clientHeight * (shown ? AWAY_HIDE : AWAY_SHOW));
       if (pinned.current) setUnseen(false);
     };
     const settle = () => {
@@ -915,41 +970,42 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
   return { unseen, away, jump, stick };
 }
 
-const PILL_MOTION = {
-  initial: { opacity: 0, transform: "translateY(10px) scale(0.94)" },
-  animate: { opacity: 1, transform: "translateY(0px) scale(1)", transition: { type: "spring" as const, bounce: 0, visualDuration: 0.24, opacity: { duration: 0.12, ease: "linear" as const } } },
-  exit: { opacity: 0, transform: "translateY(6px) scale(0.97)", transition: { duration: 0.12, ease: EASE_SNAP } },
-};
+const PILL_MOTION = chipMotion("bottom");
 
-const TOP_PILL = {
-  initial: { opacity: 0, transform: "translateY(-10px) scale(0.94)" },
-  animate: PILL_MOTION.animate,
-  exit: { opacity: 0, transform: "translateY(-6px) scale(0.97)", transition: { duration: 0.12, ease: EASE_SNAP } },
-};
+const PILL_SETTLE_MS = 150;
+
+const TOP_PILL = chipMotion("top");
 
 export function NewMessagesPill({ show, away = false, onClick }: { show: boolean; away?: boolean; onClick: () => void }) {
-  const visible = show || away;
+  const wanted = show || away;
+  const [visible, setVisible] = useState(wanted);
+  useEffect(() => {
+    if (!wanted) {
+      setVisible(false);
+      return;
+    }
+    const id = window.setTimeout(() => setVisible(true), PILL_SETTLE_MS);
+    return () => window.clearTimeout(id);
+  }, [wanted]);
   return (
-    <div className="pointer-events-none sticky bottom-2 z-10 h-0">
-      <div className="absolute inset-x-0 bottom-0 flex justify-center">
-        <AnimatePresence>
-          {visible && (
-            <motion.button
-              key="pill"
+    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
+      <AnimatePresence>
+        {visible && (
+          <motion.div key="pill" {...PILL_MOTION} className="pointer-events-auto origin-bottom">
+            <button
               type="button"
               onClick={onClick}
-              {...PILL_MOTION}
-              className={cn(BTN_PRIMARY_SM, "pointer-events-auto origin-bottom shadow-[0_2px_0_rgb(var(--w-ink)),0_10px_24px_-12px_rgb(var(--w-ink)/0.45)]")}
+              className={cn(BTN_PRIMARY_SM, "shadow-[0_2px_0_rgb(var(--w-ink)),0_10px_24px_-12px_rgb(var(--w-ink)/0.45)]")}
             >
               <ArrowDown size={14} weight="bold" />
               <span className="grid">
                 <span className={cn("[grid-area:1/1] transition-opacity duration-150", show ? "opacity-100" : "opacity-0")}>New messages</span>
                 <span aria-hidden={show} className={cn("[grid-area:1/1] transition-opacity duration-150", show ? "opacity-0" : "opacity-100")}>Jump to latest</span>
               </span>
-            </motion.button>
-          )}
-        </AnimatePresence>
-      </div>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -1001,9 +1057,9 @@ export function UnreadPill({ endRef, count }: { endRef: RefObject<HTMLElement | 
   }, [endRef]);
   const open = above && !done && count > 0;
   useEffect(() => {
-    const box = boxRef.current;
-    box?.toggleAttribute("data-unread-pill", open);
-    return () => box?.removeAttribute("data-unread-pill");
+    const host = boxRef.current?.parentElement;
+    host?.toggleAttribute("data-unread-pill", open);
+    return () => host?.removeAttribute("data-unread-pill");
   }, [open]);
   const jump = () => {
     const box = boxRef.current;
@@ -1015,17 +1071,17 @@ export function UnreadPill({ endRef, count }: { endRef: RefObject<HTMLElement | 
     setDone(true);
   };
   return (
-    <div className="pointer-events-none sticky top-2 z-20 h-0">
-      <div className="absolute inset-x-0 top-0 flex justify-center">
-        <AnimatePresence>
-          {open && (
-            <motion.button key="unread" type="button" onClick={jump} {...TOP_PILL} className={cn(CHUNKY, "pointer-events-auto flex h-8 origin-top items-center gap-1.5 bg-w-alert px-2.5 text-w-xs font-semibold text-w-onalert")}>
+    <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex justify-center">
+      <AnimatePresence>
+        {open && (
+          <motion.div key="unread" {...TOP_PILL} className="pointer-events-auto origin-top">
+            <button type="button" onClick={jump} className={cn(CHUNKY, "flex h-8 items-center gap-1.5 bg-w-alert px-2.5 text-w-xs font-semibold text-w-onalert")}>
               <ArrowUp size={13} weight="bold" />
               {count === 1 ? "1 new message" : `${count} new messages`}
-            </motion.button>
-          )}
-        </AnimatePresence>
-      </div>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -1081,22 +1137,20 @@ export function DayPill({ endRef }: { endRef: RefObject<HTMLElement | null> }) {
     };
   }, [endRef]);
   return (
-    <div aria-hidden className="pointer-events-none sticky top-2 z-10 h-0 transition-opacity duration-150 ease-w-out [[data-unread-pill]_&]:opacity-0">
-      <div className="absolute inset-x-0 top-0 flex justify-center">
-        <AnimatePresence>
-          {shown && label && (
-            <motion.span
-              key="day"
-              initial={{ opacity: 0, transform: "translateY(-6px)" }}
-              animate={{ opacity: 1, transform: "translateY(0px)", transition: { type: "spring", bounce: 0, visualDuration: 0.22, opacity: { duration: 0.12, ease: "linear" } } }}
-              exit={{ opacity: 0, transform: "translateY(-4px)", transition: { duration: 0.18, ease: EASE_SNAP } }}
-              className="rounded-lg border-2 border-w-line2 bg-w-paper/95 px-2.5 py-0.5 text-w-xs font-semibold text-w-text2 shadow-[0_6px_16px_-10px_rgb(var(--w-ink)/0.45)] backdrop-blur-[2px]"
-            >
-              {label}
-            </motion.span>
-          )}
-        </AnimatePresence>
-      </div>
+    <div aria-hidden className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center transition-opacity duration-150 ease-w-out [[data-unread-pill]_&]:opacity-0">
+      <AnimatePresence>
+        {shown && label && (
+          <motion.span
+            key="day"
+            initial={{ opacity: 0, transform: "translateY(-6px)" }}
+            animate={{ opacity: 1, transform: "translateY(0px)", transition: { type: "spring", bounce: 0, visualDuration: 0.22, opacity: { duration: 0.12, ease: "linear" } } }}
+            exit={{ opacity: 0, transform: "translateY(-4px)", transition: { duration: 0.18, ease: EASE_SNAP } }}
+            className="rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 py-0.5 text-w-xs font-semibold text-w-text2 shadow-[0_6px_16px_-10px_rgb(var(--w-ink)/0.45)]"
+          >
+            {label}
+          </motion.span>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -1227,13 +1281,6 @@ export function MessageEditor({
   const [text, setText] = useState(initial);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  }, []);
   const save = async () => {
     const next = text.trim();
     if (!next || saving) return;
@@ -1248,27 +1295,22 @@ export function MessageEditor({
     }
   };
   return (
-    <div className="space-y-1.5">
-      <textarea
-        ref={ref}
-        value={text}
-        rows={Math.min(8, Math.max(2, text.split("\n").length))}
-        aria-label="Edit message"
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          e.stopPropagation();
-          if (e.key === "Escape") onCancel();
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            void save();
-          }
-        }}
-        className="w-full resize-y rounded-md border-2 border-w-ink bg-w-field px-2 py-1 text-w-base leading-relaxed outline-none focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
-      />
+    <div className="min-w-0 max-w-full space-y-1.5" onKeyDown={(e) => e.stopPropagation()}>
+      <div className="@container/composer rounded-md border-2 border-w-ink bg-w-field focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]">
+        <ComposerEditor
+          value={text}
+          onChange={setText}
+          onSubmit={() => void save()}
+          onEscape={onCancel}
+          autoFocus
+          ariaLabel="Edit message"
+          className="[&_.ProseMirror]:px-2 [&_.ProseMirror]:py-1.5 [&_.ProseMirror]:leading-relaxed"
+        />
+      </div>
       {rewind && !failed && (
         <p className="text-w-xs text-w-muted">Saving rewinds the chat to here: everything after this message is removed and the agent forgets it.</p>
       )}
-      <div className="flex items-center justify-end gap-2 text-w-xs">
+      <div className="flex flex-wrap items-center justify-end gap-2 text-w-xs">
         {failed && <span role="alert" className="mr-auto text-w-danger">{failed}</span>}
         <button type="button" onClick={onCancel} className="rounded-md px-2 py-0.5 hover:bg-w-sand">
           Cancel
@@ -1740,9 +1782,9 @@ export function SendButton({ disabled, label = "Send", busy }: { disabled?: bool
       aria-label={busy ? status : label}
       aria-busy={busy || undefined}
       title={label}
-      className={cn(CHUNKY, "inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 bg-w-teal px-2.5 text-w-sm font-semibold text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] hover:bg-w-teal2 active:translate-y-[2px] @[22rem]/composer:min-w-[5.75rem]")}
+      className={cn(CHUNKY, "inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-1.5 bg-w-teal px-2 text-w-xs font-semibold text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] hover:bg-w-teal2 active:translate-y-[2px] @[22rem]/composer:min-w-[4.25rem] @[22rem]/composer:px-2.5 @[22rem]/composer:text-w-sm [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:min-w-9")}
     >
-      <PaperPlaneRight size={16} weight="bold" />
+      <PaperPlaneRight size={14} weight="bold" />
       <span className="hidden @[22rem]/composer:inline">{busy ? <Shimmer>{status}</Shimmer> : label}</span>
     </button>
   );
@@ -1766,8 +1808,8 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
       <input ref={media} type="file" multiple accept="image/*,video/*" className="hidden" onChange={take} />
       <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
         <PopoverPrimitive.Trigger asChild>
-          <button type="button" aria-label="Add files" title={open ? undefined : "Add images or files"} className={cn("group/attach grid size-10 shrink-0 place-items-center rounded-lg text-w-text2 outline-none transition-colors duration-150 hover:bg-w-sand hover:text-w-strong data-[state=open]:bg-w-sand data-[state=open]:text-w-strong", FOCUS)}>
-            <Plus size={18} weight="bold" className="transition-transform duration-200 ease-w-out group-data-[state=open]/attach:rotate-45 motion-reduce:transition-none" />
+          <button type="button" aria-label="Add files" title={open ? undefined : "Add images or files"} className={cn("group/attach grid size-7 shrink-0 place-items-center rounded-lg text-w-text2 outline-none transition-colors duration-150 hover:bg-w-sand hover:text-w-strong data-[state=open]:bg-w-sand data-[state=open]:text-w-strong [@media(pointer:coarse)]:size-9", FOCUS)}>
+            <Plus size={15} weight="bold" className="transition-transform duration-200 ease-w-out group-data-[state=open]/attach:rotate-45 motion-reduce:transition-none" />
           </button>
         </PopoverPrimitive.Trigger>
         <PopoverPrimitive.Portal>
@@ -1789,7 +1831,7 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
               const at = items.indexOf(document.activeElement as HTMLElement);
               items[(at + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
             }}
-            className={cn(MENU, "w-72 p-1.5 outline-none")}
+            className={cn(MENU, "w-[min(18rem,calc(100vw-1.5rem))] p-1.5 outline-none")}
           >
             <button type="button" role="menuitem" onClick={() => pick(media.current)} className={ATTACH_ROW}>
               <span className="grid size-9 shrink-0 place-items-center rounded-lg border-2 border-w-line2 bg-w-mint text-w-strong">
@@ -1888,11 +1930,11 @@ function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => voi
   if (p.preview) {
     return (
       <span role="group" aria-label={label} title={p.error ?? p.name} className="relative block">
-        <span className={cn("relative block size-16 overflow-hidden rounded-lg border-2 bg-w-sand", p.failed ? "border-w-danger" : "border-w-ink")}>
+        <span className={cn("relative flex max-h-16 min-h-8 min-w-[2.5rem] max-w-[14rem] items-center justify-center overflow-hidden rounded-lg border-2 bg-w-card", p.failed ? "border-w-danger" : "border-w-ink")}>
           {p.mime.startsWith("video/") ? (
-            <video src={p.preview} muted playsInline preload="metadata" className="h-full w-full object-cover" />
+            <video src={p.preview} muted playsInline preload="metadata" className="block max-h-16 w-auto max-w-full object-contain" />
           ) : (
-            <img src={p.preview} alt="" className="h-full w-full object-cover" />
+            <img src={p.preview} alt="" className="block max-h-16 w-auto max-w-full object-contain" />
           )}
           <span className={cn("absolute inset-0 grid place-items-center bg-w-ink/45 transition-opacity duration-300 ease-w-out", busy ? "opacity-100" : "opacity-0")}>
             <ProgressRing value={p.progress} />
@@ -1974,11 +2016,6 @@ export function PendingStrip({ pending, onRemove, onRetry, notice }: { pending: 
   );
 }
 
-const EFFORTS: Record<string, string[]> = {
-  claude: ["low", "medium", "high", "xhigh", "max"],
-  codex: ["minimal", "low", "medium", "high", "xhigh"],
-};
-
 export function useTurnOptions(agent: WorldAgent) {
   const key = `world.turn.${agent.id}`;
   const [options, setOptions] = useState<TurnOptions>({});
@@ -2005,8 +2042,6 @@ export function useTurnOptions(agent: WorldAgent) {
   return { options, update, effective };
 }
 
-const NO_BACKENDS: Record<string, BackendModels> = {};
-
 export function TurnControls({
   agent,
   options,
@@ -2020,20 +2055,12 @@ export function TurnControls({
   onAgentUpdated?: (agent: WorldAgent) => void;
   compact?: boolean;
 }) {
-  const backendsQuery = useQuery({ queryKey: qk.backends(), queryFn: () => worldApi.backends(), staleTime: 5 * 60_000 });
-  const backends: Record<string, BackendModels> = backendsQuery.data ?? NO_BACKENDS;
-  const backendsKnown = backendsQuery.data !== undefined || backendsQuery.isError;
+  const { backends, loading: backendsLoading } = useBackendCatalog();
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState("");
   const targetCli = agent.pending_switch?.cli ?? agent.cli;
-  const [ompModels, setOmpModels] = useState<string[]>([]);
-  useEffect(() => {
-    if (agent.cli !== "omp") return;
-    worldApi.ompConfig(agent.id).then((c) => setOmpModels(c.models.map((m) => m.id))).catch(() => {});
-  }, [agent.id, agent.cli]);
-  const models = Array.from(new Set([...(agent.cli === "omp" ? ompModels : []), ...(backends[agent.cli]?.models ?? []), ...(agent.cli === "claude" ? ["opus", "sonnet", "haiku"] : [])]));
-  const clis = Array.from(new Set([agent.cli, ...Object.keys(backends)]));
-  const efforts = EFFORTS[agent.cli];
+  const { models: ompModels, loading: ompLoading } = useOmpAgentModels(agent.id, agent.cli);
+  const models = cliModelsFor(agent.cli, backends, ompModels);
   const fastable = agent.cli === "claude" || agent.cli === "codex";
   const switchCli = async (cli: string) => {
     if (cli === targetCli || !onAgentUpdated) return;
@@ -2050,69 +2077,53 @@ export function TurnControls({
     }
   };
   return (
-    <div className={cn("flex items-center gap-2 border-b border-w-line px-2.5 py-2 text-w-xs text-w-muted", compact ? "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : "overflow-x-auto [scrollbar-width:none] max-md:[&>*]:shrink-0 md:flex-wrap md:overflow-visible [&::-webkit-scrollbar]:hidden")}>
-      {onAgentUpdated && (clis.length > 1 || !backendsKnown) && !compact && (
+    <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-dashed border-w-line2 bg-w-sand/30 px-2 py-1.5 text-w-xs text-w-muted [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 @md/composer:flex-wrap @md/composer:overflow-visible">
+      {onAgentUpdated && (
         <span className="flex" title="Switching CLI moves memory to a new session">
-          <WSelect
+          <CliPicker
             size="sm"
-            icon={<Terminal size={13} weight="bold" />}
             ariaLabel="Coding CLI"
-            className="w-auto max-w-[15rem] whitespace-nowrap"
+            className={cn("w-auto whitespace-nowrap", compact ? "max-w-[9.5rem] @md/composer:max-w-[12.5rem]" : "max-w-[11rem] sm:max-w-[14rem]")}
             value={targetCli}
             disabled={switching}
+            loading={backendsLoading}
+            currentCli={agent.cli}
+            pendingCli={targetCli !== agent.cli ? targetCli : undefined}
             onChange={(v) => void switchCli(v)}
-            options={clis.map((c) => ({ value: c, label: cliName(c), hint: c === agent.cli ? "now" : c === targetCli ? "next" : undefined }))}
           />
         </span>
       )}
-      {switchError && <span className="text-w-danger">{switchError}</span>}
-      <div className={cn("max-w-full shrink-0", compact ? "w-36" : "w-48")}>
-        <WCombobox
+      <div className={cn("max-w-full shrink-0", compact ? "w-36 @md/composer:w-44" : "w-40 @[22rem]/composer:w-52")}>
+        <ModelPicker
+          size="sm"
+          cli={agent.cli}
           ariaLabel="Model for this message"
           value={options.model ?? ""}
           onChange={(v) => onChange({ model: v === agent.model ? "" : v })}
           placeholder={modelName(agent.model)}
-          options={models.map((m) => ({ value: m, label: modelName(m), hint: m === agent.model ? "their usual" : undefined }))}
           placeholderIsValue
-          className="h-8 rounded-md px-2 text-w-xs"
+          options={models}
+          loading={backendsLoading || ompLoading}
+          defaultModel={backends[agent.cli]?.default_model}
+          usualModel={agent.model}
+          labels={backends[agent.cli]?.labels}
         />
       </div>
-      {efforts && (
-        <span className="flex">
-          <WSelect
-            size="sm"
-            icon={<Brain size={13} weight="bold" />}
-            ariaLabel="Reasoning effort"
-            className="w-auto max-w-[15rem] whitespace-nowrap"
-            value={options.effort ?? ""}
-            onChange={(v) => onChange({ effort: v })}
-            options={[{ value: "", label: "Auto" }, ...efforts.map((e) => ({ value: e, label: e }))]}
-          />
-        </span>
-      )}
+      <EffortControl
+        cli={agent.cli}
+        value={options.effort ?? ""}
+        onChange={(v) => onChange({ effort: v })}
+        compact={compact}
+      />
       {fastable && (
-        <button
-          type="button"
-          role="switch"
-          aria-checked={Boolean(options.fast)}
-          onClick={() => onChange({ fast: !options.fast })}
-          title="Faster answers, higher price"
-          className={cn(
-            "inline-flex h-8 items-center gap-1.5 rounded-md border-2 border-w-ink px-2 text-w-xs transition-colors duration-150",
-            FOCUS,
-            "focus-visible:ring-offset-0",
-            options.fast ? "bg-w-honey text-w-strong" : "bg-w-field text-w-text hover:bg-w-paper",
-          )}
-        >
-          <Lightning size={13} weight={options.fast ? "fill" : "bold"} />
-          Fast
-        </button>
+        <FastToggle checked={Boolean(options.fast)} onChange={(next) => onChange({ fast: next })} />
       )}
-      {(options.model || options.effort || options.fast) && (
-        <button type="button" onClick={() => onChange({ model: "", effort: "", fast: false })} className="underline hover:text-w-text">
-          Reset
-        </button>
-      )}
+      <ResetOverridesButton
+        visible={Boolean(options.model || options.effort || options.fast)}
+        onClick={() => onChange({ model: "", effort: "", fast: false })}
+        label="Reset message options"
+      />
+      {switchError && <p role="alert" className="w-full basis-full text-w-xs text-w-danger">{switchError}</p>}
     </div>
   );
 }
@@ -2141,40 +2152,44 @@ export function useAsideChoice(agent: WorldAgent) {
 }
 
 export function AsideControls({ agent, choice, onChange }: { agent: WorldAgent; choice: AsideChoice; onChange: (next: AsideChoice) => void }) {
-  const backends: Record<string, BackendModels> = useQuery({ queryKey: qk.backends(), queryFn: () => worldApi.backends(), staleTime: 5 * 60_000 }).data ?? NO_BACKENDS;
+  const { backends, loading } = useBackendCatalog();
   const cli = choice.cli || agent.cli;
   const own = cli === agent.cli;
-  const models = Array.from(new Set([...(backends[cli]?.models ?? []), ...(cli === "claude" ? ["haiku", "sonnet", "opus"] : [])]));
-  const clis = Array.from(new Set([agent.cli, ...Object.keys(backends)]));
+  const models = cliModelsFor(cli, backends);
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-w-line px-2.5 py-2 text-w-xs text-w-muted">
-      <span className="flex items-center gap-1" title="Another CLI starts from notes, not full memory">
-        <Terminal size={14} weight="bold" />
-        <WSelect
+    <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-dashed border-w-line2 bg-w-sand/30 px-2 py-1.5 text-w-xs text-w-muted [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 @lg/composer:flex-wrap @lg/composer:overflow-visible">
+      <span className="flex" title="Another CLI starts from notes, not full memory">
+        <CliPicker
           size="sm"
           ariaLabel="CLI for this aside"
-          className="w-auto max-w-[15rem] whitespace-nowrap"
+          className="w-auto max-w-[11rem] whitespace-nowrap sm:max-w-[14rem]"
           value={cli}
+          loading={loading}
+          currentCli={agent.cli}
           onChange={(v) => onChange({ cli: v === agent.cli ? undefined : v, model: v === agent.cli ? undefined : backends[v]?.default_model || backends[v]?.models[0] })}
-          options={clis.map((c) => ({ value: c, label: cliName(c), hint: c === agent.cli ? "theirs" : undefined }))}
         />
       </span>
-      <div className="w-44">
-        <WCombobox
+      <div className="w-44 @[22rem]/composer:w-48">
+        <ModelPicker
+          size="sm"
+          cli={cli}
           ariaLabel="Model for this aside"
           value={choice.model ?? ""}
           onChange={(v) => onChange({ ...choice, model: own && v === agent.model ? undefined : v || undefined })}
-          placeholder={own ? agent.model : "pick a model"}
-          options={models.map((m) => ({ value: m, label: modelName(m), hint: own && m === agent.model ? "their usual" : undefined }))}
-          className="h-8 rounded-md px-2 text-w-xs"
+          placeholder={own ? modelName(agent.model) : "Pick a model"}
+          options={models}
+          loading={loading}
+          defaultModel={backends[cli]?.default_model}
+          usualModel={own ? agent.model : undefined}
+          labels={backends[cli]?.labels}
         />
       </div>
-      <span>{own ? "Same memory, pick a smaller model for a quicker answer." : "Fresh mind with their notes, no full memory."}</span>
-      {(choice.cli || choice.model) && (
-        <button type="button" onClick={() => onChange({})} className="underline hover:text-w-text">
-          Reset
-        </button>
-      )}
+      <span className="hidden @lg/composer:inline">{own ? "Same memory, pick a smaller model for a quicker answer." : "Fresh mind with their notes, no full memory."}</span>
+      <ResetOverridesButton
+        visible={Boolean(choice.cli || choice.model)}
+        onClick={() => onChange({})}
+        label="Reset aside options"
+      />
     </div>
   );
 }

@@ -177,9 +177,19 @@ export function ZoomImage({ src, alt, className }: { src: string; alt: string; c
   );
 }
 
+const RATIOS = new Map<string, number>();
+
 function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; single: boolean }) {
   const url = mediaUrl(item);
   const [loaded, setLoaded] = useState(false);
+  const [ratio, setRatio] = useState<number | undefined>(() => RATIOS.get(url));
+  const measure = (el: HTMLImageElement | null) => {
+    if (!el?.complete || !el.naturalWidth) return;
+    setLoaded(true);
+    const r = el.naturalWidth / el.naturalHeight;
+    RATIOS.set(url, r);
+    setRatio(r);
+  };
   if (isVideo(item.mime)) {
     return (
       <div className="relative">
@@ -190,26 +200,40 @@ function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; 
       </div>
     );
   }
+  const maxW = single ? 24 : 22;
+  const maxH = single ? 18 : 10;
+  const tileWidth = ratio ? Math.max(2.5, Math.min(maxW, maxH * ratio)) : undefined;
   return (
     <button
       type="button"
       onClick={onOpen}
       title={item.name || "Picture"}
       className={cn(
-        "group relative block shrink-0 cursor-zoom-in overflow-hidden rounded-lg border-2 border-w-ink bg-w-sand/60 outline-none transition-transform duration-150 ease-w-press focus-visible:ring-2 focus-visible:ring-w-teal active:scale-[0.98] motion-reduce:transform-none",
-        single ? "h-52 w-[min(18rem,100%)]" : "size-32",
+        "group relative block shrink-0 cursor-zoom-in overflow-hidden rounded-lg border-2 border-w-ink bg-w-card outline-none transition-transform duration-150 ease-w-press focus-visible:ring-2 focus-visible:ring-w-teal active:scale-[0.98] motion-reduce:transform-none",
+        !ratio && (single ? "h-48 w-[min(18rem,100%)] bg-w-sand/60" : "h-32 w-40 bg-w-sand/60"),
       )}
+      style={
+        ratio && tileWidth
+          ? {
+              width: `min(100%, ${tileWidth.toFixed(3)}rem)`,
+              aspectRatio: String(ratio),
+              minHeight: "2rem",
+              maxHeight: `${maxH}rem`,
+            }
+          : undefined
+      }
     >
       <img
         src={url}
         alt={item.name || "Attached picture"}
         loading="lazy"
         decoding="async"
-        onLoad={() => setLoaded(true)}
-        ref={(el) => {
-          if (el?.complete && el.naturalWidth) setLoaded(true);
-        }}
-        className={cn("h-full w-full transition-[opacity,transform] duration-300 ease-w-out group-hover:scale-[1.02] motion-reduce:transform-none", single ? "object-contain" : "object-cover", loaded ? "opacity-100" : "opacity-0")}
+        onLoad={(e) => measure(e.currentTarget)}
+        ref={measure}
+        className={cn(
+          "block h-full w-full object-contain transition-opacity duration-300 ease-w-out",
+          loaded ? "opacity-100" : "opacity-0",
+        )}
       />
     </button>
   );
@@ -242,7 +266,7 @@ export function MediaGrid({ items, collapsed }: { items: Attachment[]; collapsed
         </button>
       )}
       {open && (
-        <div className="mt-1.5 flex flex-wrap gap-2">
+        <div className="mt-1.5 flex flex-wrap items-start gap-2">
           {items.map((a, i) => (
             <Tile key={a.id} item={a} single={items.length === 1} onOpen={() => setZoom(i)} />
           ))}

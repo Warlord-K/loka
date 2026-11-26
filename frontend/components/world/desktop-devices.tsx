@@ -6,6 +6,7 @@ import { desktopApi, isDesktopApp, type DesktopSlack, type DesktopStatus } from 
 import { cn } from "@/lib/utils";
 import { OPENCODE_OFF_NOTE, WorldApiError, cliOptions, runnerHasOpencode, worldApi, type RunnerView, type WorldAgent } from "@/lib/world";
 import { WSelect } from "./controls";
+import { CliPicker, DevicePicker, ModelPicker, cliModelsFor, useBackendCatalog } from "./runtime-controls";
 import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, BAR_CHIP } from "./styles";
 import { refreshReadiness } from "./setup-hint";
 import { VoiceField } from "./voice-ui";
@@ -369,6 +370,8 @@ export function AgentRunnerSelector({ agentId, cli: initialCli, model: initialMo
   const [cli, setCli] = useState(["codex", "cursor", "opencode", "omp"].includes(initialCli) ? initialCli : "claude");
   const [model, setModel] = useState(initialModel);
   const [summary, setSummary] = useState("");
+  const { backends, loading: backendsLoading } = useBackendCatalog();
+  const handoffModels = cliModelsFor(cli, backends);
   const busyRef = useRef(true);
 
   useEffect(() => {
@@ -446,9 +449,18 @@ export function AgentRunnerSelector({ agentId, cli: initialCli, model: initialMo
   const label = (runner: RunnerView) => runner.name;
   return (
     <div className="space-y-2 rounded-lg border-2 border-w-line2 bg-w-card p-3 text-w-sm">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-col items-stretch gap-2.5 sm:flex-row sm:items-center sm:gap-3">
         <span className="min-w-0 flex-1"><span className="block text-w-sm font-semibold text-w-strong">Execution device</span><span className="text-w-xs text-w-muted">New quests and follow-ups run on this device.</span></span>
-        <WSelect disabled={busy} ariaLabel="Execution device" className="w-56" value={current?.id ?? ""} onChange={(value) => void assign(value)} options={[{ value: "", label: "Not assigned" }, ...choices.map((runner) => ({ value: runner.id, label: label(runner), hint: runner.status }))]} />
+        <DevicePicker
+          disabled={busy}
+          loading={busy && runners.length === 0}
+          ariaLabel="Execution device"
+          className="w-full shrink-0 sm:w-56"
+          value={current?.id ?? ""}
+          runners={choices}
+          ownIds={choices.map((runner) => runner.id)}
+          onChange={(value) => void assign(value)}
+        />
       </div>
       <p className="text-w-xs text-w-text2">{current ? <>Runs on <span className="font-semibold">{label(current)}</span> ({current.status})</> : "Not on any device yet. It moves to an online device when work arrives."}</p>
       {!busy && choices.length === 0 && <p className="text-w-xs text-w-muted">Connect this Mac in Settings to assign this agent.</p>}
@@ -456,9 +468,31 @@ export function AgentRunnerSelector({ agentId, cli: initialCli, model: initialMo
         <form onSubmit={handoff} className="space-y-2 border-t-2 border-w-line pt-3">
           <p className="text-w-sm font-semibold text-w-strong">Hand off to {handoffRunner.name}</p>
           <p className="text-w-xs text-w-muted">The current sessions stay in history. A fresh main session starts on the new device with the memory you provide.</p>
-          <div className="flex gap-2">
-            <WSelect disabled={busy} ariaLabel="Handoff CLI" className="w-auto min-w-[9rem] whitespace-nowrap" value={cli} onChange={setCli} options={cliOptions(runnerHasOpencode(handoffRunner), cli)} />
-            <input className={cn(INPUT, "min-w-0 flex-1")} aria-label="Handoff model" placeholder="Model" maxLength={200} value={model} onChange={(event) => setModel(event.target.value)} />
+          <div className="flex flex-wrap gap-2">
+            <CliPicker
+              disabled={busy}
+              ariaLabel="Handoff CLI"
+              className="w-full sm:w-44"
+              value={cli}
+              onChange={(next) => {
+                setCli(next);
+                setModel(backends[next]?.default_model ?? backends[next]?.models[0] ?? "");
+              }}
+              options={cliOptions(runnerHasOpencode(handoffRunner), cli)}
+            />
+            <div className="min-w-44 flex-1">
+              <ModelPicker
+                cli={cli}
+                ariaLabel="Handoff model"
+                value={model}
+                onChange={setModel}
+                placeholder="Pick or type a model"
+                options={handoffModels}
+                loading={backendsLoading}
+                defaultModel={backends[cli]?.default_model}
+                labels={backends[cli]?.labels}
+              />
+            </div>
           </div>
           {!runnerHasOpencode(handoffRunner) && <p className="text-w-xs text-w-muted">{OPENCODE_OFF_NOTE}</p>}
           <VoiceField multiline ariaLabel="Carry-over memory" placeholder="What should the new session remember?" value={summary} onChange={setSummary} />

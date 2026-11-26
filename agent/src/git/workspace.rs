@@ -1008,27 +1008,6 @@ pub async fn push_quest_branch(worktree_path: &Path, branch: &str, quest_branch:
     push(worktree_path, branch).await
 }
 
-pub async fn fetched_stack_parent(worktree_path: &Path, base_branch: &str, parent: Option<&str>) -> Option<String> {
-    fetched_stack_parent_over(worktree_path, base_branch, parent, None).await
-}
-
-async fn fetched_stack_parent_over(
-    worktree_path: &Path,
-    base_branch: &str,
-    parent: Option<&str>,
-    protocols: Option<&str>,
-) -> Option<String> {
-    let parent = parent.map(str::trim).filter(|parent| !parent.is_empty() && *parent != base_branch)?;
-    validate_git_ref(parent).ok()?;
-    if let Err(problem) = fetch_origin(worktree_path, parent, protocols).await {
-        warn!("Could not fetch the parent branch {parent}, opening the pull request into {base_branch}: {problem}");
-        return None;
-    }
-    let parent_ref = format!("origin/{parent}");
-    run_git(worktree_path, &["merge-base", "--is-ancestor", &parent_ref, "HEAD"]).await.ok()?;
-    Some(parent.to_string())
-}
-
 pub(super) fn without_coauthors(message: &str) -> String {
     message
         .lines()
@@ -1036,6 +1015,8 @@ pub(super) fn without_coauthors(message: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+const LEASED_PUSH: [&str; 4] = ["push", "-u", "--force-with-lease", "--force-if-includes"];
 
 pub async fn push(worktree_path: &Path, branch: &str) -> Result<()> {
     let refspec = push_refspec(branch);
@@ -1051,7 +1032,7 @@ pub async fn push(worktree_path: &Path, branch: &str) -> Result<()> {
         return Ok(());
     }
     if rewritten_history(&stderr) {
-        return run_git(worktree_path, &["push", "-u", "--force-with-lease", "origin", &refspec]).await;
+        return run_git(worktree_path, &[&LEASED_PUSH[..], &["origin", &refspec]].concat()).await;
     }
     Err(error)
 }
@@ -3068,6 +3049,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_forced_publish_keeps_commits_only_a_shared_fetch_saw() -> Result<()> {
+        let (remote, repo) = repo_with_remote().await?;
+        let leased = || [&LEASED_PUSH[..], &["origin", "HEAD:refs/heads/task"]].concat();
+        commit(&repo.0, "one").await?;
+        test_git(&repo.0, &leased()).await?;
+        run_git(&repo.0, &["commit", "--amend", "-m", "one amended"]).await?;
+        test_git(&repo.0, &leased()).await?;
+        let theirs = run_git_checked_output(&repo.0, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs"]).await?;
+        let theirs = theirs.trim();
+        test_git(&repo.0, &["push", "origin", &format!("{theirs}:refs/heads/task")]).await?;
+        test_git(&repo.0, &["fetch", "origin"]).await?;
+        commit(&repo.0, "mine").await?;
+
+        assert!(test_git(&repo.0, &leased()).await.is_err());
+        let tip = Command::new("git")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_DIR")
+            .arg("--git-dir")
+            .arg(&remote.0)
+            .args(["rev-parse", "refs/heads/task"])
+            .output()
+            .await?;
+        assert_eq!(String::from_utf8_lossy(&tip.stdout).trim(), theirs);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn publish_pushes_only_the_quest_branch() -> Result<()> {
         let (remote, repo) = repo_with_remote().await?;
         commit(&repo.0, "child").await?;
@@ -3080,32 +3088,6 @@ mod tests {
         if let Err(error) = push_quest_branch(&repo.0, &format!("{quest}-2"), quest).await {
             assert!(!error.to_string().contains("only pushes its own branch"), "{error:#}");
         }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn stacked_quests_open_into_the_recorded_parent_branch() -> Result<()> {
-        let (_remote, repo) = repo_with_remote().await?;
-        commit(&repo.0, "parent").await?;
-        test_git(&repo.0, &["push", "origin", "HEAD:refs/heads/parent-7d988444"]).await?;
-        commit(&repo.0, "child").await?;
-        run_git(&repo.0, &["switch", "-c", "elsewhere", "main"]).await?;
-        commit(&repo.0, "other").await?;
-        test_git(&repo.0, &["push", "origin", "HEAD:refs/heads/unrelated"]).await?;
-        run_git(&repo.0, &["switch", "task"]).await?;
-        run_git(&repo.0, &["update-ref", "-d", "refs/remotes/origin/parent-7d988444"]).await?;
-
-        let stacked = |parent: Option<&'static str>| {
-            let dir = repo.0.clone();
-            async move { fetched_stack_parent_over(&dir, "main", parent, Some(TEST_PROTOCOLS)).await }
-        };
-        assert_eq!(stacked(Some("parent-7d988444")).await, Some("parent-7d988444".to_string()));
-        assert!(has_rev(&repo.0, "refs/remotes/origin/parent-7d988444").await);
-        assert_eq!(stacked(None).await, None);
-        assert_eq!(stacked(Some("main")).await, None);
-        assert_eq!(stacked(Some("unrelated")).await, None);
-        assert_eq!(stacked(Some("gone-1234abcd")).await, None);
-        assert_eq!(stacked(Some("bad..ref")).await, None);
         Ok(())
     }
 

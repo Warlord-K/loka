@@ -31,7 +31,7 @@ export function ReportEmbedContent({
     <>
       <span className="flex min-w-0 items-center gap-1.5 text-w-xs font-semibold text-w-muted">
         <span className="shrink-0"><FileText size={12} weight="bold" /></span>
-        <span className="min-w-0 truncate">{["Report", folder, time].filter(Boolean).join(" · ")}</span>
+        <span className="min-w-0 truncate">{["Page", folder, time].filter(Boolean).join(" · ")}</span>
       </span>
       <span className="line-clamp-3 text-w-sm leading-snug text-w-text">
         <span className="block font-semibold">{title}</span>

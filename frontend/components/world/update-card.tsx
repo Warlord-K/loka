@@ -1,14 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { ArrowsClockwise, X } from "@phosphor-icons/react";
-import { cn, steadyPercent } from "@/lib/utils";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { ArrowsClockwise, Check, WarningCircle } from "@phosphor-icons/react";
+import { cn } from "@/lib/utils";
 import { desktopApi, isDesktopApp, UPDATE_EVENT, type UpdateParts, type UpdateView } from "@/lib/desktop";
-import { POPOVER_MOTION } from "./motion";
+import { NOTICE_MOTION, SWAP_MOTION } from "./motion";
 import { Switch } from "./settings-shell";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, PANEL } from "./styles";
-import { Shimmer } from "./work-ui";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM } from "./styles";
+import { Shimmer } from "./shimmer";
+import { ProgressCircle } from "./context-control";
+import { TOAST_CARD, TOAST_INNER, TOAST_TILE, TOAST_WIDTH, ToastDismissButton, ToastTimedBar, useToastHold } from "./toast-kit";
 
 const LATER_KEY = "world.update.later";
 const VERSION_KEY = "world.update.version";
@@ -114,13 +116,8 @@ export function UpdateCard() {
   }, []);
 
   const parts = view?.parts && partsWorthShowing(view.parts) && !["ready", "waiting", "installing"].includes(view.state) ? view.parts : null;
-
-  useEffect(() => {
-    if (parts) return;
-    if (view?.state !== "current" && !updated) return;
-    const id = window.setTimeout(() => (updated ? setUpdated(null) : setHidden(true)), updated ? 8000 : 4000);
-    return () => window.clearTimeout(id);
-  }, [view, updated, parts]);
+  const timedMs = parts ? 0 : updated && !view ? 8000 : view?.state === "current" ? 4000 : 0;
+  const { paused, bind } = useToastHold(timedMs === 0);
 
   useEffect(() => {
     const pending = view?.parts;
@@ -218,105 +215,152 @@ export function UpdateCard() {
   const show = (!!view && !hidden && (view.state !== "idle" || !!parts)) || !!updated;
   const version = view?.version ? `Loka ${view.version}` : "Loka";
   const note = firstLine(view?.notes ?? null);
+  const stateKey = parts ? `parts:${parts.state}` : updated && !view ? `updated:${updated}` : view?.state ?? "idle";
+  const hasActions = parts ? parts.state !== "applying" : view?.state === "ready" || view?.state === "waiting";
+  const dismiss = parts ? closeParts : updated && !view ? () => setUpdated(null) : view?.state === "ready" ? later : () => setHidden(true);
+  const tileTone =
+    parts?.state === "applied" || (!parts && ((updated && !view) || view?.state === "current"))
+      ? "bg-w-mint text-w-ok"
+      : parts?.state === "failed" || (!parts && view?.state === "failed")
+        ? "bg-w-rose text-w-danger"
+        : parts?.state === "available" || (!parts && (view?.state === "ready" || view?.state === "waiting"))
+          ? "bg-w-lemon text-w-warn"
+          : "bg-w-aqua text-w-link";
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-3 z-[60] flex justify-center px-3">
-      <AnimatePresence>
-        {show && (
-          <motion.div
-            key="update"
-            role="status"
-            aria-live="polite"
-            {...POPOVER_MOTION}
-            className={cn(PANEL, "pointer-events-auto w-full max-w-[24rem] p-4")}
-          >
-            <div className="flex items-start gap-3">
-              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border-2 border-w-line bg-w-card text-w-link">
-                <ArrowsClockwise size={18} weight="duotone" />
-              </span>
-              <div className="min-w-0 flex-1">
-                {parts && <PartsBody parts={parts} auto={!!view?.auto_parts} error={error} onApply={applyParts} onLater={closeParts} onAuto={setAutoParts} />}
-                {!parts && updated && !view && (
-                  <>
-                    <p className="text-w-sm font-semibold text-w-strong">{`Updated to Loka ${updated}`}</p>
-                    <p className="mt-1 text-w-xs text-w-text2">Anything your agents were doing picks back up on its own.</p>
-                  </>
-                )}
-                {!parts && view?.state === "checking" && <Shimmer className="text-w-sm font-semibold">Checking for updates</Shimmer>}
-                {!parts && view?.state === "downloading" && (
-                  <Shimmer className="text-w-sm font-semibold">
-                    {`Downloading ${version}${view.progress != null ? ` (${steadyPercent(view.progress * 100)})` : ""}`}
-                  </Shimmer>
-                )}
-                {!parts && view?.state === "installing" && (
-                  <>
-                    <Shimmer className="text-w-sm font-semibold">{busy > 0 ? "Pausing your agents and restarting" : `Installing ${version} and restarting`}</Shimmer>
-                    {busy > 0 && <p className="mt-1 text-w-xs text-w-text2">They pick up where they left off once Loka is back.</p>}
-                  </>
-                )}
-                {!parts && view?.state === "current" && <p className="text-w-sm font-semibold text-w-strong">{`You are on the latest Loka (${view.current}).`}</p>}
-                {!parts && view?.state === "failed" && (
-                  <>
-                    <p className="text-w-sm font-semibold text-w-strong">Could not check for updates.</p>
-                    {view.error && <p className="mt-1 line-clamp-3 text-w-xs text-w-muted">{view.error}</p>}
-                  </>
-                )}
-                {!parts && view?.state === "waiting" && (
-                  <>
-                    <Shimmer className="text-w-sm font-semibold">{`Restarting for ${version} when your agents finish`}</Shimmer>
-                    <p className="mt-1 text-w-xs text-w-text2">{busy > 0 ? `${working(busy)}.` : "Almost there."}</p>
-                    {error && <p role="alert" className="mt-1 text-w-xs text-w-danger">{error}</p>}
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <button type="button" onClick={() => void restart()} className={BTN_PRIMARY_SM}>
-                        Restart now
-                      </button>
-                      <button type="button" onClick={() => void stopWaiting()} className={BTN_SECONDARY_SM}>
-                        Not yet
-                      </button>
-                    </div>
-                  </>
-                )}
-                {!parts && view?.state === "ready" && (
-                  <>
-                    <p className="text-w-sm font-semibold text-w-strong">{`${version} is ready`}</p>
-                    <p className="mt-1 text-w-xs text-w-text2">
-                      {busy > 0
-                        ? `${working(busy)}. Restarting pauses them for a few seconds and they pick up where they left off.`
-                        : note ?? "Restart to finish updating. It takes a few seconds."}
-                    </p>
-                    {error && <p role="alert" className="mt-1 text-w-xs text-w-danger">{error}</p>}
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <button type="button" onClick={() => void restart()} className={BTN_PRIMARY_SM}>
-                        Restart now
-                      </button>
-                      {busy > 0 ? (
-                        <button type="button" onClick={() => void whenIdle()} className={BTN_SECONDARY_SM}>
-                          When they finish
-                        </button>
-                      ) : (
-                        <button type="button" onClick={later} className={BTN_SECONDARY_SM}>
-                          Later
-                        </button>
+    <MotionConfig reducedMotion="user">
+      <div className="pointer-events-none fixed inset-x-0 top-3 z-[60] flex justify-center px-3 sm:px-4">
+        <AnimatePresence>
+          {show && (
+            <motion.div
+              key="update"
+              role="status"
+              aria-live="polite"
+              {...NOTICE_MOTION}
+              {...bind}
+              className={cn(TOAST_CARD, TOAST_WIDTH)}
+            >
+              {view?.state !== "installing" && parts?.state !== "applying" && <ToastDismissButton onClick={dismiss} label="Close" />}
+              <div className={TOAST_INNER}>
+                <div className={cn("flex gap-2.5 p-2 text-left", hasActions ? "items-start" : "items-center")}>
+                  <span className={cn(TOAST_TILE, "transition-colors duration-200", tileTone)}>
+                    {!parts && view?.state === "downloading" ? (
+                      <ProgressCircle
+                        value={view.progress}
+                        size={18}
+                        title={view.progress != null ? `${Math.round(view.progress * 100)}% downloaded` : "Downloading update"}
+                      />
+                    ) : parts ? (
+                      parts.state === "applied" ? <Check size={16} weight="bold" aria-hidden /> : parts.state === "failed" ? <WarningCircle size={16} weight="duotone" aria-hidden /> : <ArrowsClockwise size={16} weight="duotone" aria-hidden />
+                    ) : (updated && !view) || view?.state === "current" ? (
+                      <Check size={16} weight="bold" aria-hidden />
+                    ) : view?.state === "failed" ? (
+                      <WarningCircle size={16} weight="duotone" aria-hidden />
+                    ) : (
+                      <ArrowsClockwise size={16} weight="duotone" aria-hidden />
+                    )}
+                  </span>
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.div key={stateKey} {...SWAP_MOTION} className="min-w-0 flex-1 py-0.5 leading-tight">
+                      {parts && <PartsBody parts={parts} auto={!!view?.auto_parts} error={error} onApply={applyParts} onLater={closeParts} onAuto={setAutoParts} />}
+                      {!parts && updated && !view && (
+                        <>
+                          <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">{`Updated to Loka ${updated}`}</p>
+                          <p className="truncate text-w-xs leading-snug text-w-muted">Agents pick up automatically</p>
+                        </>
                       )}
-                    </div>
-                  </>
+                      {!parts && view?.state === "checking" && (
+                        <Shimmer className="block truncate text-w-sm font-semibold leading-snug">Checking for updates</Shimmer>
+                      )}
+                      {!parts && view?.state === "downloading" && (
+                        <>
+                          <p className="flex min-w-0 items-baseline gap-1.5">
+                            <span className="truncate text-w-sm font-semibold leading-snug text-w-strong">{version}</span>
+                            <Shimmer className="shrink-0 text-w-xs font-medium">Downloading</Shimmer>
+                          </p>
+                          <p className="truncate text-w-xs leading-snug text-w-muted">
+                            {view.progress != null ? `${Math.round(view.progress * 100)}% downloaded` : "Fetching update"}
+                          </p>
+                        </>
+                      )}
+                      {!parts && view?.state === "installing" && (
+                        <>
+                          <p className="flex min-w-0 items-baseline gap-1.5">
+                            <span className="truncate text-w-sm font-semibold leading-snug text-w-strong">{version}</span>
+                            <Shimmer className="shrink-0 text-w-xs font-medium">Installing</Shimmer>
+                          </p>
+                          <p className="truncate text-w-xs leading-snug text-w-muted">{busy > 0 ? "Pausing agents briefly before restart" : "Restarting Loka"}</p>
+                        </>
+                      )}
+                      {!parts && view?.state === "current" && (
+                        <p className="truncate text-w-sm font-medium leading-snug text-w-strong">{`Up to date (${view.current})`}</p>
+                      )}
+                      {!parts && view?.state === "failed" && (
+                        <>
+                          <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">Update check failed</p>
+                          {view.error && <p className="truncate text-w-xs leading-snug text-w-muted">{view.error}</p>}
+                        </>
+                      )}
+                      {!parts && view?.state === "waiting" && (
+                        <>
+                          <p className="flex min-w-0 items-baseline gap-1.5">
+                            <span className="truncate text-w-sm font-semibold leading-snug text-w-strong">{`Restarting for ${version}`}</span>
+                            <Shimmer className="shrink-0 text-w-xs font-medium">Waiting</Shimmer>
+                          </p>
+                          <p className="truncate text-w-xs leading-snug text-w-muted">{busy > 0 ? working(busy) : "Almost there"}</p>
+                          {error && <p role="alert" className="mt-1 text-w-xs text-w-danger">{error}</p>}
+                          <div className="mt-2.5 flex flex-wrap gap-2">
+                            <button type="button" onClick={() => void restart()} className={BTN_PRIMARY_SM}>
+                              Restart now
+                            </button>
+                            <button type="button" onClick={() => void stopWaiting()} className={BTN_SECONDARY_SM}>
+                              Not yet
+                            </button>
+                          </div>
+                        </>
+                      )}
+                      {!parts && view?.state === "ready" && (
+                        <>
+                          <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">{`${version} is ready`}</p>
+                          <p className="mt-0.5 text-w-xs leading-snug text-w-muted">
+                            {busy > 0
+                              ? `${working(busy)}. Restarting pauses them briefly and they pick up where they left off.`
+                              : note ?? "Restart to finish updating. It takes a few seconds."}
+                          </p>
+                          {error && <p role="alert" className="mt-1 text-w-xs text-w-danger">{error}</p>}
+                          <div className="mt-2.5 flex flex-wrap gap-2">
+                            <button type="button" onClick={() => void restart()} className={BTN_PRIMARY_SM}>
+                              Restart now
+                            </button>
+                            {busy > 0 ? (
+                              <button type="button" onClick={() => void whenIdle()} className={BTN_SECONDARY_SM}>
+                                When they finish
+                              </button>
+                            ) : (
+                              <button type="button" onClick={later} className={BTN_SECONDARY_SM}>
+                                Later
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </motion.div>
+                  </AnimatePresence>
+                </div>
+                {timedMs > 0 && (
+                  <ToastTimedBar
+                    durationMs={timedMs}
+                    paused={paused}
+                    resetKey={stateKey}
+                    onExpire={dismiss}
+                  />
                 )}
               </div>
-              {view?.state !== "installing" && parts?.state !== "applying" && (
-                <button
-                  type="button"
-                  onClick={parts ? closeParts : updated && !view ? () => setUpdated(null) : view?.state === "ready" ? later : () => setHidden(true)}
-                  aria-label="Close"
-                  className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-muted transition-colors hover:bg-w-card hover:text-w-text"
-                >
-                  <X size={14} weight="bold" />
-                </button>
-              )}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </MotionConfig>
   );
 }
 

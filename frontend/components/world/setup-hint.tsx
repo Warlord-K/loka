@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { ArrowRight, Check, CheckCircle, Copy, Play, Prohibit, Terminal, Wrench } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { desktopApi, isDesktopApp } from "@/lib/desktop";
@@ -34,6 +34,25 @@ function load(force = false): Promise<Readiness> {
 
 export function refreshReadiness() {
   void load(true).catch(() => {});
+}
+
+export function useReadinessLoad() {
+  const [value, setValue] = useState<Readiness | null>(cached?.value ?? null);
+  const [failed, setFailed] = useState(false);
+  const fetchIt = useCallback((force: boolean) => {
+    setFailed(false);
+    return load(force)
+      .then(setValue)
+      .catch(() => setFailed(true));
+  }, []);
+  useEffect(() => {
+    listeners.add(setValue);
+    void fetchIt(false);
+    return () => {
+      listeners.delete(setValue);
+    };
+  }, [fetchIt]);
+  return { value, failed, retry: () => fetchIt(true) };
 }
 
 export function useReadiness(): Readiness | null {
@@ -118,8 +137,8 @@ export function SetupHint({
 const LOCAL_FEATURES = new Set<string>(["devices", "terminal", "workshop", "browser", "slack", "live_voice", "keys", "opencode"]);
 
 export function SetupChecklist({ onAction }: { onAction?: () => void }) {
-  const readiness = useReadiness();
-  if (!readiness) return <Loaded ready={false} label="Checking what is set up">{null}</Loaded>;
+  const { value: readiness, failed, retry } = useReadinessLoad();
+  if (!readiness) return <Loaded ready={false} error={failed ? "Could not check what is set up" : null} onRetry={retry} label="Checking what is set up">{null}</Loaded>;
   const local = readiness.features.filter((f) => LOCAL_FEATURES.has(f.key));
   const ready = local.filter((f) => f.state === "ready");
   const pending = local.filter((f) => f.state === "needs_setup");

@@ -951,7 +951,7 @@ export function LinkPreview({ url, children }: { url: string; children: ReactNod
                     ref={(el) => {
                       if (el?.complete && el.naturalWidth && pictured !== "shown") setPictured("shown");
                     }}
-                    className={cn("absolute inset-0 h-full w-full object-cover duration-500 ease-w-out group-hover:scale-[1.02] motion-reduce:transform-none", instant ? "transition-transform" : "transition-[opacity,transform]", pictured === "shown" ? "opacity-100" : "opacity-0")}
+                    className={cn("absolute inset-0 h-full w-full object-cover duration-500 ease-w-out", instant ? "transition-none" : "transition-opacity", pictured === "shown" ? "opacity-100" : "opacity-0")}
                   />
                 </span>
               )}
@@ -1135,9 +1135,9 @@ function YouTubeEmbed({ url, id, start, label, card }: { url: string; id: string
               ref={(el) => {
                 if (el?.complete && el.naturalWidth) setShown(true);
               }}
-              className={cn("absolute inset-0 h-full w-full object-cover transition-[opacity,transform] duration-500 ease-w-out group-hover:scale-[1.03] motion-reduce:transform-none", shown ? "opacity-100" : "opacity-0")}
+              className={cn("absolute inset-0 h-full w-full object-cover transition-opacity duration-500 ease-w-out", shown ? "opacity-100" : "opacity-0")}
             />
-            <span className="relative grid h-12 w-16 place-items-center rounded-xl border-2 border-w-ink bg-w-paper/95 text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] transition-transform duration-150 ease-w-press group-hover:scale-105 group-active:scale-95 motion-reduce:transform-none">
+            <span className="relative grid h-12 w-16 place-items-center rounded-xl border-2 border-w-ink bg-w-paper/95 text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] transition-transform duration-150 ease-w-press group-active:scale-95 motion-reduce:transform-none">
               <Play size={20} weight="fill" />
             </span>
           </button>
