@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -6,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::body::Body;
 use axum::extract::ws::{Message as ClientMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{FromRequestParts, Path, Request, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
@@ -75,11 +76,66 @@ struct Secret {
     origins: Vec<String>,
 }
 
+struct ScopedSecret {
+    upstream: String,
+    authorization: String,
+    placeholder: String,
+    process: Option<(u32, u64)>,
+}
+
 pub struct KeyProxy {
     addr: SocketAddr,
     key: hmac::Key,
     secrets: Mutex<HashMap<String, Secret>>,
     upstreams: Mutex<HashMap<String, String>>,
+    scoped: Mutex<HashMap<String, ScopedSecret>>,
+}
+
+pub struct ScopedGateway {
+    proxy: &'static KeyProxy,
+    id: String,
+    route: String,
+    authorization: String,
+}
+
+tokio::task_local! {
+    static SCOPED_GATEWAY: ScopedGateway;
+}
+
+impl ScopedGateway {
+    pub fn route(&self) -> &str {
+        &self.route
+    }
+
+    pub fn authorization(&self) -> &str {
+        &self.authorization
+    }
+
+    pub fn admit(&self, pid: u32) -> Result<()> {
+        let started = crate::cli::process_start(pid).context("model provider process did not start")?;
+        let mut grants = self.proxy.scoped.lock().unwrap();
+        let grant = grants.get_mut(&self.id).context("model provider route expired")?;
+        grant.process = Some((pid, started));
+        Ok(())
+    }
+
+    pub async fn run<F: Future>(self, future: F) -> F::Output {
+        SCOPED_GATEWAY.scope(self, future).await
+    }
+}
+
+impl Drop for ScopedGateway {
+    fn drop(&mut self) {
+        self.proxy.scoped.lock().unwrap().remove(&self.id);
+    }
+}
+
+pub fn admit_scoped(pid: u32) -> Result<()> {
+    SCOPED_GATEWAY.try_with(|gateway| gateway.admit(pid)).unwrap_or(Ok(()))
+}
+
+pub fn scoped_active() -> bool {
+    SCOPED_GATEWAY.try_with(|_| ()).is_ok()
 }
 
 static PROXY: OnceLock<&'static KeyProxy> = OnceLock::new();
@@ -107,6 +163,7 @@ pub async fn start() -> Result<&'static KeyProxy> {
         key: hmac::Key::new(hmac::HMAC_SHA256, &secret),
         secrets: Mutex::new(HashMap::new()),
         upstreams: Mutex::new(HashMap::new()),
+        scoped: Mutex::new(HashMap::new()),
     }));
     if PROXY.set(proxy).is_err() {
         return Ok(get().expect("proxy set"));
@@ -114,9 +171,10 @@ pub async fn start() -> Result<&'static KeyProxy> {
     let app = Router::new()
         .route("/u/{upstream}", any(forward_root))
         .route("/u/{upstream}/{*rest}", any(forward_path))
+        .route("/s/{grant}/v1/pi/stream", any(forward_scoped))
         .with_state(proxy);
     tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, app).await {
+        if let Err(error) = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await {
             warn!(%error, "model key proxy stopped");
         }
     });
@@ -173,6 +231,46 @@ impl KeyProxy {
         let id: String = tag.as_ref()[..8].iter().map(|byte| format!("{byte:02x}")).collect();
         self.upstreams.lock().unwrap().insert(id.clone(), upstream);
         format!("http://{}/u/{id}", self.addr)
+    }
+
+    pub fn scoped_gateway(&'static self, upstream: &str, authorization: &str) -> Result<ScopedGateway> {
+        let parsed = url::Url::parse(upstream).context("invalid model provider gateway")?;
+        if parsed.scheme() != "http"
+            || parsed.host_str() != Some("127.0.0.1")
+            || parsed.port().is_none()
+            || parsed.path() != "/"
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || parsed.username() != ""
+            || parsed.password().is_some()
+            || !authorization.starts_with("Bearer ")
+            || authorization.len() <= "Bearer ".len()
+            || HeaderValue::from_str(authorization).is_err()
+        {
+            anyhow::bail!("invalid model provider gateway");
+        }
+        let random = |bytes: usize| -> Result<String> {
+            let mut value = vec![0; bytes];
+            SystemRandom::new().fill(&mut value).map_err(|_| anyhow::anyhow!("no system randomness"))?;
+            Ok(value.iter().map(|byte| format!("{byte:02x}")).collect())
+        };
+        let id = random(20)?;
+        let placeholder = format!("Bearer {MARK}{}", random(20)?);
+        self.scoped.lock().unwrap().insert(
+            id.clone(),
+            ScopedSecret {
+                upstream: parsed.origin().ascii_serialization(),
+                authorization: authorization.to_string(),
+                placeholder: placeholder.clone(),
+                process: None,
+            },
+        );
+        Ok(ScopedGateway {
+            proxy: self,
+            route: format!("http://{}/s/{id}", self.addr),
+            authorization: placeholder,
+            id,
+        })
     }
 
     pub fn place(&self, name: &str, prefix: &str, value: &str, origins: &[String]) -> String {
@@ -261,8 +359,11 @@ impl KeyProxy {
     }
 
     pub fn upstream_origin(&self, route: &str) -> Option<String> {
-        let id = route.strip_prefix(&format!("http://{}/u/", self.addr))?.split('/').next()?;
-        origin(&self.upstream(id)?)
+        if let Some(id) = route.strip_prefix(&format!("http://{}/u/", self.addr)).and_then(|route| route.split('/').next()) {
+            return origin(&self.upstream(id)?);
+        }
+        let id = route.strip_prefix(&format!("http://{}/s/", self.addr))?.split('/').next()?;
+        origin(&self.scoped.lock().unwrap().get(id)?.upstream)
     }
 
     fn upstream(&self, id: &str) -> Option<String> {
@@ -337,6 +438,108 @@ async fn forward_root(State(proxy): State<&'static KeyProxy>, Path(upstream): Pa
 
 async fn forward_path(State(proxy): State<&'static KeyProxy>, Path((upstream, rest)): Path<(String, String)>, request: Request) -> Response {
     forward(proxy, upstream, rest, request).await
+}
+
+async fn forward_scoped(State(proxy): State<&'static KeyProxy>, Path(grant): Path<String>, request: Request) -> Response {
+    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|peer| peer.0);
+    let (placeholder, process) = {
+        let grants = proxy.scoped.lock().unwrap();
+        let Some(secret) = grants.get(&grant) else {
+            return refused();
+        };
+        (secret.placeholder.clone(), secret.process)
+    };
+    let Some((pid, started)) = process else {
+        return refused();
+    };
+    let Some(peer) = peer else {
+        return refused();
+    };
+    if request.method() != axum::http::Method::POST
+        || request.uri().query().is_some()
+        || request.headers().get(axum::http::header::AUTHORIZATION).and_then(|value| value.to_str().ok()) != Some(&placeholder)
+        || !connected_process(pid, started, peer, proxy.addr).await
+    {
+        return refused();
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(body) = axum::body::to_bytes(body, MAX_BODY).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    if !connected_process(pid, started, peer, proxy.addr).await {
+        return refused();
+    }
+    let (upstream, authorization) = {
+        let grants = proxy.scoped.lock().unwrap();
+        let Some(secret) = grants.get(&grant).filter(|secret| secret.process == Some((pid, started)) && secret.placeholder == placeholder) else {
+            return refused();
+        };
+        if crate::cli::process_start(pid) != Some(started) {
+            return refused();
+        }
+        (secret.upstream.clone(), secret.authorization.clone())
+    };
+    let mut headers = HeaderMap::new();
+    for (name, value) in &parts.headers {
+        if HOP_BY_HOP.contains(&name.as_str()) || name == axum::http::header::AUTHORIZATION {
+            continue;
+        }
+        headers.append(name.clone(), value.clone());
+    }
+    let Ok(authorization) = HeaderValue::from_str(&authorization) else {
+        return refused();
+    };
+    headers.insert(axum::http::header::AUTHORIZATION, authorization);
+    let target = format!("{upstream}/v1/pi/stream");
+    let upstream = match client().post(target).headers(headers).body(body).send().await {
+        Ok(upstream) => upstream,
+        Err(error) => {
+            warn!(error = %error.without_url(), "model key proxy request failed");
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    };
+    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut out = HeaderMap::new();
+    for (name, value) in upstream.headers() {
+        if HOP_BY_HOP.contains(&name.as_str()) {
+            continue;
+        }
+        if let (Ok(name), Ok(value)) = (HeaderName::from_bytes(name.as_str().as_bytes()), HeaderValue::from_bytes(value.as_bytes())) {
+            out.append(name, value);
+        }
+    }
+    let mut response = Response::new(Body::from_stream(upstream.bytes_stream()));
+    *response.status_mut() = status;
+    *response.headers_mut() = out;
+    response
+}
+
+#[cfg(target_os = "macos")]
+async fn connected_process(pid: u32, started: u64, peer: SocketAddr, proxy: SocketAddr) -> bool {
+    if crate::cli::process_start(pid) != Some(started) {
+        return false;
+    }
+    let mut command = tokio::process::Command::new("/usr/sbin/lsof");
+    command
+        .args(["-a", "-nP", "-p", &pid.to_string(), "-iTCP", "-sTCP:ESTABLISHED", "-Fn"])
+        .env_clear()
+        .kill_on_drop(true);
+    let output = match tokio::time::timeout(Duration::from_secs(2), command.output()).await {
+        Ok(Ok(output)) if output.status.success() => output,
+        _ => return false,
+    };
+    if crate::cli::process_start(pid) != Some(started) {
+        return false;
+    }
+    let connection = format!("n{peer}->{proxy}");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line.split_once(" (").map(|(tuple, _)| tuple).unwrap_or(line) == connection)
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn connected_process(_pid: u32, _started: u64, _peer: SocketAddr, _proxy: SocketAddr) -> bool {
+    false
 }
 
 fn target_url(upstream: &str, rest: &str, query: Option<&str>) -> String {
@@ -509,6 +712,8 @@ async fn pump(client: WebSocket, upstream: tokio_tungstenite::WebSocketStream<to
 pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
+    #[cfg(target_os = "macos")]
+    use tokio::io::AsyncWriteExt;
 
     pub(crate) type Hits = Arc<Mutex<Vec<(String, String)>>>;
 
@@ -542,7 +747,7 @@ pub(crate) mod tests {
                         query.unwrap_or_default()
                     );
                     log.lock().unwrap().push((rest.clone(), creds));
-                    if rest.starts_with("gateway") {
+                    if rest.starts_with("gateway") || rest == "v1/pi/stream" {
                         (StatusCode::OK, [("content-type", "text/event-stream")], "data: ok\n\n".to_string())
                     } else {
                         (
@@ -653,6 +858,65 @@ pub(crate) mod tests {
             seen.lock().unwrap().last().cloned(),
             Some(("gateway/fal-ai/model/v1/chat/completions".into(), "|Key id:real-fal|AIzaRealGoogle|key=AIzaRealGoogle".into()))
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn scoped_gateway_belongs_to_one_live_process_and_keeps_the_complete_header() {
+        let proxy = test_proxy();
+        let (upstream_url, seen) = upstream().await;
+        let gateway = proxy.scoped_gateway(&upstream_url, "Bearer complete-secret").unwrap();
+        let base = gateway.route().to_string();
+        let authorization = gateway.authorization().to_string();
+        assert!(authorization.starts_with("Bearer loka-") && !authorization.contains("complete-secret"));
+        let http = reqwest::Client::new();
+
+        let unopened = http.post(format!("{base}/v1/pi/stream")).header("authorization", &authorization).body("{}").send().await.unwrap();
+        assert_eq!(unopened.status(), StatusCode::UNAUTHORIZED);
+        assert!(!scoped_active());
+        gateway
+            .run(async {
+                assert!(scoped_active());
+                admit_scoped(std::process::id()).unwrap();
+                let accepted = http.post(format!("{base}/v1/pi/stream")).header("authorization", &authorization).body("{}").send().await.unwrap();
+                assert_eq!(accepted.status(), StatusCode::OK);
+                assert_eq!(seen.lock().unwrap().last().map(|hit| hit.1.clone()), Some("|Bearer complete-secret||".into()));
+                let count = seen.lock().unwrap().len();
+                let generic = proxy.route(&upstream_url);
+                let generic_attempt = http
+                    .post(format!("{generic}/v1/pi/stream"))
+                    .header("authorization", &authorization)
+                    .body("{}")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(generic_attempt.status(), StatusCode::UNAUTHORIZED);
+                assert_eq!(seen.lock().unwrap().len(), count);
+
+                let mut other = tokio::process::Command::new("/usr/bin/curl")
+                    .args(["--silent", "--output", "/dev/null", "--write-out", "%{http_code}", "--config", "-"])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .unwrap();
+                other
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(
+                        format!("url = \"{base}/v1/pi/stream\"\nrequest = \"POST\"\nheader = \"Authorization: {authorization}\"\ndata = \"{{}}\"\n").as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                let wrong_process = other.wait_with_output().await.unwrap();
+                assert_eq!(wrong_process.stdout, b"401");
+                assert_eq!(seen.lock().unwrap().len(), count);
+            })
+            .await;
+        assert!(!scoped_active());
+        let revoked = http.post(format!("{base}/v1/pi/stream")).header("authorization", &authorization).body("{}").send().await.unwrap();
+        assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
     }
 
     pub(crate) async fn run_cli(mut cmd: tokio::process::Command) -> String {

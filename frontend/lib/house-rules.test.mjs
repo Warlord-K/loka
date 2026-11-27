@@ -1,42 +1,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { dirname, extname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { repo, repoFiles } from "./repo-files.mjs";
 
 const here = fileURLToPath(import.meta.url);
-const repo = join(dirname(here), "..", "..");
-const SKIP_DIRS = new Set(["node_modules", ".next", "target", "binaries", ".git", "build", "DerivedData", "gen", ".claude"]);
 const CODE = new Set([".rs", ".ts", ".tsx", ".mjs", ".js", ".swift", ".css"]);
+const MIRRORED = new Set([".sql", ".md", ".sh", ".yaml", ".json", ".txt"]);
 const EM_DASH = String.fromCodePoint(0x2014);
 const DIRECTIVE = /^\/\/\s*(@ts-expect-error|@ts-ignore|@ts-nocheck|eslint-disable[\w-]*|swiftlint:\w+)(\s+[\w@/,-]+)*$/;
 
-function* files(dir, extensions) {
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) yield* files(path, extensions);
-    } else if (entry.isFile() && extensions.has(extname(entry.name)) && path !== here) {
-      yield path;
-    }
-  }
-}
-
 function linesOf(roots, extensions, skip = () => false) {
   const out = [];
-  for (const root of roots) {
-    for (const path of files(join(repo, root), extensions)) {
-      if (skip(path)) continue;
-      readFileSync(path, "utf8")
-        .split("\n")
-        .forEach((text, i) => out.push({ where: `${relative(repo, path)}:${i + 1}`, path, text }));
-    }
+  for (const path of repoFiles(roots, extensions)) {
+    if (path === here || skip(path)) continue;
+    readFileSync(path, "utf8")
+      .split("\n")
+      .forEach((text, i) => out.push({ where: `${relative(repo, path)}:${i + 1}`, path, text }));
   }
   return out;
 }

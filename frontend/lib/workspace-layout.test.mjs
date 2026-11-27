@@ -19,8 +19,9 @@ test("each canvas keeps its own workspace mode, channels pane and channel", () =
 });
 
 test("a new canvas opens with the defaults and leaving a workspace is remembered", () => {
-  assert.deepEqual(layoutFor(EMPTY_STORE, A), { workspace: false, channels: true, chat: true, channel: null, rail: "room" });
-  assert.equal(layoutFor(remember(EMPTY_STORE, A, { workspace: true, chat: false }, 1), B).chat, true, "hiding the chat on one canvas leaves others open");
+  assert.deepEqual(layoutFor(EMPTY_STORE, A), { workspace: false, channels: true, chat: false, channel: null, rail: "room" });
+  assert.equal(layoutFor(remember(EMPTY_STORE, A, { workspace: true, chat: true }, 1), B).chat, false, "showing the chat on one canvas leaves others closed");
+  assert.equal(layoutFor(remember(EMPTY_STORE, A, { workspace: true, chat: true }, 1), A).chat, true, "a chat someone opened stays open on that canvas");
   assert.deepEqual(layoutFor(EMPTY_STORE, null), DEFAULT_LAYOUT);
   const left = remember(remember(EMPTY_STORE, A, { workspace: true }, 1), A, { workspace: false }, 2);
   assert.equal(layoutFor(left, A).workspace, false);
@@ -52,7 +53,9 @@ test("broken, foreign and older stored layouts load safely", () => {
   assert.deepEqual(layoutFor(odd, A), DEFAULT_LAYOUT);
   const old = readStore(JSON.stringify({ channels: false, channel: CH, last: A }));
   assert.equal(old.last, A);
-  assert.deepEqual(layoutFor(old, A), { workspace: true, channels: false, chat: true, channel: CH, rail: "room" });
+  assert.deepEqual(layoutFor(old, A), { workspace: true, channels: false, chat: false, channel: CH, rail: "room" });
+  const opened = readStore(JSON.stringify({ canvases: { [A]: { workspace: true, chat: true } } }));
+  assert.equal(layoutFor(opened, A).chat, false, "an old saved layout no longer opens the side chat by itself");
   assert.equal(remember(EMPTY_STORE, "<script>", { workspace: true }, 1), EMPTY_STORE);
 });
 

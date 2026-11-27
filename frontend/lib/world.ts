@@ -1017,6 +1017,17 @@ export function messageTime(iso: string): string {
   return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
 
+export function messageStamp(iso: string, now = new Date()): string {
+  const d = new Date(iso);
+  const time = messageTime(iso);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const daysAgo = Math.round((today - day) / 86_400_000);
+  if (daysAgo <= 0) return time;
+  if (daysAgo === 1) return `Yesterday at ${time}`;
+  return `${d.toLocaleDateString(undefined, { day: "numeric", month: "numeric", year: "2-digit" })}, ${time}`;
+}
+
 export function sameDay(a: string, b: string): boolean {
   return new Date(a).toDateString() === new Date(b).toDateString();
 }
@@ -1961,4 +1972,9 @@ const CAUSE_LABELS: Record<string, string> = {
 
 export function causeLabel(cause: string | null | undefined): string {
   return (cause && CAUSE_LABELS[cause]) || "Something went wrong";
+}
+
+export function deviceLabel(name: string | null | undefined): string {
+  if (!name) return "Cloud";
+  return name.replace(/\.(local|lan|home|localdomain)$/i, "");
 }

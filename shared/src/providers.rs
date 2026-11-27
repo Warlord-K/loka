@@ -99,7 +99,41 @@ pub const PROVIDERS: &[Provider] = &[
         prefix: "AIza",
         testable: true,
     },
+    Provider {
+        id: "wispr",
+        label: "Wispr Flow",
+        env: WISPR_KEY,
+        aliases: &[],
+        unlocks: "Dictation with Wispr Flow from the microphone and the dictation shortcut",
+        docs: "https://platform.wisprflow.ai",
+        hint: "comes from the Wispr Flow developer platform",
+        prefix: "",
+        testable: true,
+    },
 ];
+
+pub const WISPR_KEY: &str = "WISPR_API_KEY";
+pub const WISPR_TRANSCRIBE_URL: &str = "https://platform-api.wisprflow.ai/api/v1/dash/api";
+const PERSONAL_ONLY: &[&str] = &[WISPR_KEY];
+
+pub fn silent_wav(samples: usize) -> Vec<u8> {
+    let data = (samples * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&16000u32.to_le_bytes());
+    out.extend_from_slice(&32000u32.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    out.resize(44 + data as usize, 0);
+    out
+}
 
 pub fn by_env(name: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|provider| provider.env == name)
@@ -181,11 +215,21 @@ pub async fn live_check(provider: &Provider, key: &str) -> Result<(), String> {
             .header("Authorization", format!("Key {key}"))
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(serde_json::json!({ "allowed_apps": ["grok-voice"], "token_expiration": 60 }).to_string()),
+        "wispr" => {
+            use base64::Engine;
+            let audio = base64::engine::general_purpose::STANDARD.encode(silent_wav(8000));
+            client
+                .post(WISPR_TRANSCRIBE_URL)
+                .bearer_auth(key)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(serde_json::json!({ "audio": audio, "language": ["en"] }).to_string())
+        }
         _ => return Ok(()),
     };
     let response = request.send().await.map_err(|_| "Could not reach the provider".to_string())?;
     match response.status().as_u16() {
         200..=299 => Ok(()),
+        400 | 422 if provider.id == "wispr" => Ok(()),
         401 | 403 => Err(format!("{} rejected this key", provider.label)),
         429 => Err(format!("{} accepted the key but is rate limiting it", provider.label)),
         status => Err(format!("{} answered with status {status}", provider.label)),
@@ -260,6 +304,9 @@ impl WorldStore {
         };
         let mut keys = BTreeMap::new();
         for name in self.own_provider_names(owner).await? {
+            if PERSONAL_ONLY.contains(&name.as_str()) {
+                continue;
+            }
             if let Some(value) = self.environment_value_for_agent(owner, agent_id, &name).await? {
                 keys.insert(name, value);
             }
@@ -297,6 +344,19 @@ mod tests {
         let anthropic = by_id("anthropic").unwrap();
         assert!(format_problem(anthropic, "sk-ant-oat01-abcdefghijklmnop").is_some());
         assert!(format_problem(anthropic, "sk-ant-api03-abcdefghijklmnop").is_none());
+        let wispr = by_id("wispr").unwrap();
+        assert!(format_problem(wispr, "fl-0123456789abcdefghij").is_none());
+        assert!(format_problem(wispr, "fl-short").is_some());
+    }
+
+    #[test]
+    fn silent_wav_is_a_16khz_mono_pcm16_file() {
+        let wav = silent_wav(8000);
+        assert_eq!(wav.len(), 44 + 16000);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16000);
+        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(wav[34..36].try_into().unwrap()), 16);
     }
 
     #[test]

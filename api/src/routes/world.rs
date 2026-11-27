@@ -2712,9 +2712,7 @@ pub async fn install_mcp_server(
     Json(body): Json<InstallMcp>,
 ) -> Result<(StatusCode, Json<McpServerEntry>), StatusCode> {
     let name = body.name.trim();
-    let valid = body.definition.get("command").and_then(Value::as_str).is_some()
-        || body.definition.get("url").and_then(Value::as_str).is_some();
-    if name.is_empty() || name == "world" || !valid {
+    if name.is_empty() || name == "world" || loka_shared::environment::validate_mcp_transport(&body.definition).is_err() {
         return Err(StatusCode::BAD_REQUEST);
     }
     let secret_names = secret_reference_names(&body.definition).map_err(|_| StatusCode::BAD_REQUEST)?;

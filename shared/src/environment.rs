@@ -247,9 +247,11 @@ pub fn valid_vault_reference(value: &str) -> bool {
     })
 }
 
+#[derive(Clone, Default)]
 pub struct AgentKeys {
     pub values: BTreeMap<String, String>,
     pub vault_refs: BTreeMap<String, String>,
+    pub owner_values: BTreeSet<String>,
 }
 
 pub fn validate_mcp_definition(definition: &Value) -> Result<()> {
@@ -283,6 +285,14 @@ pub fn validate_mcp_definition(definition: &Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub fn validate_mcp_transport(definition: &Value) -> Result<()> {
+    let launches = |field: &str| definition.get(field).map(|value| value.as_str().is_some_and(|text| !text.trim().is_empty()));
+    match (launches("command"), launches("url")) {
+        (Some(true), None) | (None, Some(true)) => Ok(()),
+        _ => bail!("MCP definition needs exactly one of command or url, as a non-empty string"),
+    }
 }
 
 pub fn secret_reference_names(definition: &Value) -> Result<BTreeSet<String>> {
@@ -368,6 +378,26 @@ pub(crate) fn reference_names(mut text: &str) -> Result<Vec<&str>> {
 }
 
 impl WorldStore {
+    pub async fn job_keys(
+        &self,
+        agent_id: Uuid,
+        backend: &str,
+        kind: &str,
+        guest: bool,
+        keys: AgentKeys,
+    ) -> Result<AgentKeys> {
+        let granted = matches!(kind, "task" | "followup" | "direct" | "quick")
+            || backend == "omp" && kind == "turn";
+        if guest || !granted {
+            return Ok(AgentKeys::default());
+        }
+        let AgentKeys { values, vault_refs, mut owner_values } = keys;
+        let values = self.without_mcp_secrets(agent_id, values).await?;
+        let vault_refs = self.without_mcp_secrets(agent_id, vault_refs).await?;
+        owner_values.retain(|name| values.contains_key(name));
+        Ok(AgentKeys { values, vault_refs, owner_values })
+    }
+
     pub async fn list_environment(&self, owner: Uuid) -> Result<Vec<EnvironmentEntry>> {
         Ok(sqlx::query_as::<_, EnvironmentEntry>(
             "SELECT e.name, e.updated_at,
@@ -557,8 +587,9 @@ impl WorldStore {
         .await?;
         let mut values = BTreeMap::new();
         let mut vault_refs = BTreeMap::new();
+        let mut owner_values = BTreeSet::new();
         if rows.is_empty() {
-            return Ok(AgentKeys { values, vault_refs });
+            return Ok(AgentKeys { values, vault_refs, owner_values });
         }
         master_key()?;
         let agent_org: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM agent_profiles WHERE id = $1")
@@ -583,13 +614,15 @@ impl WorldStore {
                 values.entry(key).or_insert(value);
             } else if row.vault {
                 values.remove(&key);
+                owner_values.remove(&key);
                 vault_refs.insert(key, value.trim().to_string());
             } else {
                 vault_refs.remove(&key);
+                owner_values.insert(key.clone());
                 values.insert(key, value);
             }
         }
-        Ok(AgentKeys { values, vault_refs })
+        Ok(AgentKeys { values, vault_refs, owner_values })
     }
 
     pub async fn rotate_environment_key(&self) -> Result<Rotation> {
@@ -1285,6 +1318,28 @@ mod tests {
     }
 
     #[test]
+    fn mcp_definitions_need_exactly_one_transport() {
+        for valid in [
+            serde_json::json!({ "command": "npx", "args": ["-y", "x"] }),
+            serde_json::json!({ "type": "http", "url": "https://example.com/mcp", "headers": { "K": "v" } }),
+        ] {
+            assert!(validate_mcp_transport(&valid).is_ok(), "{valid}");
+        }
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({ "args": ["-y", "x"], "env": { "K": "v" } }),
+            serde_json::json!({ "headers": { "K": "v" } }),
+            serde_json::json!({ "command": "", "args": [] }),
+            serde_json::json!({ "command": 5 }),
+            serde_json::json!({ "url": null }),
+            serde_json::json!({ "command": "x", "url": "https://example.com/mcp" }),
+            serde_json::json!({ "command": 5, "url": "https://example.com/mcp" }),
+        ] {
+            assert!(validate_mcp_transport(&invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn validates_mcp_secret_reference_locations_and_names() {
         let definition = serde_json::json!({
             "command": "server",
@@ -1595,6 +1650,9 @@ mod tests {
                 .await?;
             sqlx::raw_sql(crate::orgs::ORG_COLUMNS_FOR_TESTS).execute(&pool).await?;
             sqlx::raw_sql(include_str!("../../migrations/126_key_environments.sql"))
+                .execute(&pool)
+                .await?;
+            sqlx::raw_sql(include_str!("../../migrations/137_vault_references.sql"))
                 .execute(&pool)
                 .await?;
 

@@ -23,6 +23,8 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import {
+  ArrowClockwise,
+  ArrowCounterClockwise,
   ArrowsOut,
   ArrowUpRight,
   Cards,
@@ -63,6 +65,7 @@ import { worldApi, type ChannelSummary, type SearchResults, type WorldAgent } fr
 import { canvasItemKind, canvasItemLabel, openReport, ReportError, reportsApi, wikify, type CanvasDoc, type CanvasItem, type CanvasMark, type CanvasOp, type ReportBrief, type ReportDetail, type StickyColor } from "@/lib/reports";
 import { RichText } from "./chat-kit";
 import { embedFromHref, EmbedView } from "./embeds";
+import { VideoPlayer } from "./video-player";
 import { Lightbox } from "./media-view";
 import { UiCard } from "./lazy";
 import { MAIN_TARGET, sendQuote } from "./quote";
@@ -75,7 +78,7 @@ import { commitMarkDelete, commitMarkDeleteOnExit, hideMarkDeletes, MARK_UNDO_MS
 import { takeEscape } from "@/lib/escape";
 import { workspaceHref } from "@/lib/feature-links";
 import { MeaningIcon } from "@/lib/meaning-icons";
-import { COARSE_HIDE, Keycap } from "./keycap";
+import { COARSE_HIDE, Keycap, isMac } from "./keycap";
 import { CanvasCursors } from "./canvas-cursors";
 import { HereNow } from "./here-now";
 import { ShareDialog } from "./workspace-share";
@@ -86,6 +89,9 @@ import { readDraft, saveDraft } from "./drafts";
 import { CALL_ABOUT_EVENT, MAX_QUOTED, quoteItems } from "@/lib/canvas-quote";
 import { EMBED_DRAG, embedItem, offerPinTarget, readEmbedDrag, shownHeight, type EmbedDrop } from "@/lib/canvas-embeds";
 import { EmbedItem, EmbedPicker, EmbedStage, embedBarHeight, useCollapsedEmbeds, type EmbedHost } from "./canvas-embed";
+import { pushStep, stepOps, type CanvasStep } from "@/lib/canvas-undo";
+
+let activeBoard: string | null = null;
 
 const CanvasModel = dynamic(() => import("./canvas-model"), { ssr: false });
 
@@ -239,7 +245,11 @@ function ItemBody({ item }: { item: CanvasItem }) {
     case "image":
       return <ImageItem item={item} />;
     case "video":
-      return <video src={upload(item.upload_id)} controls muted playsInline preload="metadata" className="nodrag h-full w-full rounded-md bg-w-ink object-contain" />;
+      return (
+        <div className="nodrag h-full w-full [&>div]:h-full [&>div]:w-full [&>div]:rounded-md [&>div]:border-0">
+          <VideoPlayer src={upload(item.upload_id)} name={item.caption ?? "Video"} autoPlay={false} videoClassName="h-full w-full object-contain" />
+        </div>
+      );
     case "model":
       return (
         <div className="h-full w-full overflow-hidden rounded-md border-2 border-w-line bg-w-card">
@@ -268,7 +278,7 @@ function ItemBody({ item }: { item: CanvasItem }) {
       return <ItemCard item={item} />;
     case "ref":
       return (
-        <div className="nowheel h-full w-full overflow-hidden">
+        <div className="nowheel h-full w-full overflow-hidden [&>*]:!my-0 [&>*]:h-full [&>*]:!max-w-none [&>*]:overflow-hidden [&>span>*]:!my-0 [&>span>*]:h-full [&>span>*]:!max-w-none [&>span>*]:overflow-hidden [&_.line-clamp-3]:min-h-0 [&_.line-clamp-3]:[-webkit-line-clamp:unset]">
           <RefCard target={item.target ?? ""} />
         </div>
       );
@@ -540,19 +550,50 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
   }, [practice.error]);
   const runner = useRunCommand(author, meId, { where: author ? (author.runner_name ? `on ${author.runner_name}, output goes to ${author.name}'s chat` : `on ${author.name}'s device, output goes to its chat`) : undefined });
 
+  const undoStack = useRef<CanvasStep[]>([]);
+  const redoStack = useRef<CanvasStep[]>([]);
+  const [steps, setSteps] = useState({ undo: 0, redo: 0 });
+  const countSteps = useCallback(() => setSteps({ undo: undoStack.current.length, redo: redoStack.current.length }), []);
   const change = useCallback(
-    async (ops: CanvasOp[]) => {
+    async (ops: CanvasOp[], saved?: (step: CanvasStep) => void) => {
       setError(null);
+      const before = serverDoc.current;
       sync.current = { ...sync.current, pending: sync.current.pending + 1 };
       try {
         const next = await reportsApi.changeCanvas(report.id, ops);
         adopt(savedCanvas(sync.current, next.canvas ? { at: next.updated_at, canvas: next.canvas } : null, dragging.current));
+        if (next.canvas) {
+          const step = { before, after: next.canvas };
+          if (saved) saved(step);
+          else {
+            undoStack.current = pushStep(undoStack.current, step);
+            redoStack.current = [];
+          }
+          countSteps();
+        }
       } catch (e) {
         setError(e instanceof Error && e.message ? e.message : "That change did not save. Try again.");
         if (!adopt(savedCanvas(sync.current, null, dragging.current)) && sync.current.pending === 0) setDoc({ ...serverDoc.current });
       }
     },
-    [report.id, adopt],
+    [report.id, adopt, countSteps],
+  );
+  const stepBack = useCallback(
+    (redo: boolean) => {
+      const from = redo ? redoStack.current : undoStack.current;
+      const step = from[from.length - 1];
+      if (!step || !canEdit) return;
+      const ops = redo ? stepOps(serverDoc.current, step.before, step.after) : stepOps(serverDoc.current, step.after, step.before);
+      if (redo) redoStack.current = from.slice(0, -1);
+      else undoStack.current = from.slice(0, -1);
+      countSteps();
+      if (!ops.length) return;
+      void change(ops, () => {
+        if (redo) undoStack.current = pushStep(undoStack.current, step);
+        else redoStack.current = pushStep(redoStack.current, step);
+      });
+    },
+    [canEdit, change, countSteps],
   );
 
   const resolve = useCallback(
@@ -910,6 +951,36 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
     return () => window.removeEventListener("keydown", onKey, true);
   });
 
+  const selectAll = useCallback(() => {
+    const ids = doc.items.map((item) => item.id);
+    selected.current = new Set(ids);
+    setSingle(ids.length === 1 ? ids[0] : null);
+    setPicked(ids);
+    setNodes((list) => list.map((n) => ({ ...n, selected: n.type === "item" })));
+  }, [doc.items]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.defaultPrevented) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (target?.closest("input,textarea,select,[contenteditable=true],[data-board-dialog],.cm-editor,.xterm")) return;
+      const inside = target ? wrap.current?.contains(target) : false;
+      if (!inside && !(activeBoard === report.id && (!target || target === document.body))) return;
+      if (!wrap.current?.offsetParent) return;
+      const z = e.code === "KeyZ";
+      if (z || (e.code === "KeyY" && e.ctrlKey && !e.metaKey)) {
+        e.preventDefault();
+        stepBack(e.code === "KeyY" || e.shiftKey);
+        return;
+      }
+      if (e.code === "KeyA" && !e.shiftKey) {
+        e.preventDefault();
+        selectAll();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [report.id, stepBack, selectAll]);
+
   const fit = () => void flow.fitView({ padding: 0.15, duration: reduced() ? 0 : 260 });
   const openMedia = useCallback((item: CanvasItem) => setViewing(item.id), []);
   const closeMedia = useCallback(() => setViewing(null), []);
@@ -1000,7 +1071,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
   return (
     <CanvasCtx.Provider value={ctx}>
       <EmbedStage items={doc.items} host={embedHost}>
-      <div ref={wrap} style={FLOW_VARS} onDragOver={overEmbed} onDrop={dropEmbed} className={cn("@container/board relative h-full w-full bg-w-paper", tool === "pin" || tool === "sticky" || tool === "arrow" ? "[&_.react-flow__pane]:cursor-crosshair" : "")}>
+      <div ref={wrap} style={FLOW_VARS} onPointerDownCapture={() => (activeBoard = report.id)} onDragOver={overEmbed} onDrop={dropEmbed} className={cn("@container/board relative h-full w-full bg-w-paper", tool === "pin" || tool === "sticky" || tool === "arrow" ? "[&_.react-flow__pane]:cursor-crosshair" : "")}>
         <ReactFlow<CanvasNode, Edge>
           nodes={nodes}
           edges={edges}
@@ -1107,7 +1178,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
         )}
 
         <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
-          <div className="pointer-events-auto relative flex min-w-0 items-center gap-2 rounded-lg border-2 border-w-ink bg-w-paper/95 px-3 py-1.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
+          <div className="pointer-events-auto relative flex min-w-0 items-center gap-2 whitespace-nowrap rounded-lg border-2 border-w-ink bg-w-paper/95 px-3 py-1.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
             {naming !== null ? (
               <form
                 className="min-w-0"
@@ -1158,11 +1229,12 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                 className={cn("flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 text-w-xs text-w-muted hover:bg-w-sand hover:text-w-text", FOCUS)}
               >
                 <FolderSimple size={14} weight={foldering !== null ? "fill" : "regular"} className="shrink-0" />
-                <span className="hidden max-w-32 truncate @4xl/board:inline">{report.folder || "Top level"}</span>
+                <span className="hidden max-w-32 truncate @5xl/board:inline">{report.folder || "Top level"}</span>
               </button>
             )}
-            <span className="hidden shrink-0 text-w-xs text-w-muted @3xl/board:inline">
-              {doc.items.length} {doc.items.length === 1 ? "item" : "items"} · {openMarks} open {openMarks === 1 ? "mark" : "marks"}
+            <span className="hidden shrink-0 whitespace-nowrap text-w-xs tabular-nums text-w-muted @4xl/board:inline">
+              {doc.items.length} {doc.items.length === 1 ? "item" : "items"}
+              {openMarks > 0 && ` · ${openMarks} open ${openMarks === 1 ? "mark" : "marks"}`}
             </span>
             <AnimatePresence>
               {foldering !== null && (
@@ -1445,6 +1517,13 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
           {tools.map((t) => (
             <ClusterButton key={t.tool} icon={t.icon} label={t.label} hint={t.key} active={t.tool === tool} onClick={() => pick(t.tool)} />
           ))}
+          {canEdit && (
+            <>
+              <span aria-hidden className="mx-0.5 h-5 w-0.5 rounded-sm bg-w-line2" />
+              <ClusterButton icon={ArrowCounterClockwise} label="Undo" hint={isMac() ? "⌘Z" : "Ctrl Z"} disabled={steps.undo === 0} onClick={() => stepBack(false)} />
+              <ClusterButton icon={ArrowClockwise} label="Redo" hint={isMac() ? "⇧⌘Z" : "Ctrl Y"} disabled={steps.redo === 0} onClick={() => stepBack(true)} />
+            </>
+          )}
           <input ref={fileInput} type="file" accept="image/*,video/mp4,video/webm,video/quicktime,.glb,model/gltf-binary" multiple hidden onChange={(e) => void addFiles(e.target.files)} />
         </div>
 
@@ -1638,15 +1717,16 @@ function SelectionBar({ count, agents, actions, channelHint }: { count: number; 
   );
 }
 
-function ClusterButton({ icon: Icon, label, hint, active, onClick }: { icon: PhosphorIcon; label: string; hint?: string; active?: boolean; onClick: () => void }) {
+function ClusterButton({ icon: Icon, label, hint, active, disabled, onClick }: { icon: PhosphorIcon; label: string; hint?: string; active?: boolean; disabled?: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       onClick={onClick}
       aria-label={label}
       aria-pressed={active}
       title={hint ? `${label} (${hint})` : label}
-      className={cn("grid h-8 w-8 place-items-center rounded-md transition-colors", EASE, FOCUS, active ? "bg-w-invert text-w-oninvert" : "text-w-text2 hover:bg-w-sand hover:text-w-strong")}
+      className={cn("grid h-8 w-8 place-items-center rounded-md transition-colors disabled:pointer-events-none disabled:opacity-35", EASE, FOCUS, active ? "bg-w-invert text-w-oninvert" : "text-w-text2 hover:bg-w-sand hover:text-w-strong")}
     >
       <Icon size={16} weight={active ? "fill" : "bold"} />
     </button>

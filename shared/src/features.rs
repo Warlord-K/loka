@@ -50,24 +50,24 @@ pub struct Feature {
     pub guide: &'static str,
 }
 
-pub const PROMPT_CAP: usize = 3500;
+pub const PROMPT_CAP: usize = 3000;
 pub const LINE_CAP: usize = 280;
 pub const GUIDE_CAP: usize = 2200;
 pub const LAUNCH_CAP: usize = 1;
 
-const INTRO: &str = "What Loka can do. Use a feature when it genuinely fits {owner}'s work and mention it, never force it. Offer paid features or settings changes once and remember the offer. Call features with its name before first use. When asked what you can do, give up to four choices for the work at hand.";
+const INTRO: &str = "What Loka can do. Use a feature when it genuinely fits {owner}'s work and mention it; infer intent, never keyword-match or force one. Offer paid features or settings changes once and remember the offer. Call features with its name before first use. When asked what you can do, give up to four choices for the work at hand.";
 
-const OUTRO: &str = "More in features: quest parts and teams, watches, schedules, reports, quest options, failures, drafts, links, control, starter team, onboarding, connectors, suggested quests, quick chats, voice, Loka places, tools.";
+const OUTRO: &str = "features with no name lists the rest: watches, schedules, failures, drafts, links, control, quick chats, voice and more.";
 
 pub const FEATURES: &[Feature] = &[
     Feature {
         key: "cards",
         title: "Cards and charts in chat",
-        line: Some("a chart, table, code diff, schedule, flame graph, form or buttons when layout beats prose. Asked for a graph or code changes: use show_ui, never ASCII art."),
+        line: Some("a chart, table, Gantt, flame graph, form or buttons when layout beats prose (show_ui); Diff for one changed file, Patch for an attached git patch. Never ASCII art."),
         tools: &["show_ui", "write_report"],
         place: None,
         launch: None,
-        guide: "show_ui posts one card before your reply. Use it when the answer is numbers, a choice or structured technical evidence: spend by day (Chart line), quests per agent (Chart bar), share of a whole (Chart pie, few parts), status (Metric, Progress, Badge), comparison (Table), a decision (Buttons with reply), a short form (TextInput, Select, Checkbox with submit), one changed file (Diff), planned work (Gantt), or measured sampled performance (FlameGraph). A Diff uses the exact small unified git hunks for one real file, its path and a compact summary. Never invent a patch or copy an opaque patch from an unrelated or private source into a shared workspace. It is read-only and never posts or edits. Gantt dates are plans: use known dates, leave a row unscheduled when dates are not known, and never present guessed dates as actual progress. FlameGraph uses an existing sampled Speedscope JSON profile that {owner} attached, never a fake profile; give it a meaningful summary and prefer a report or workspace when the profile should last. Viewers need access to the original attachment; putting the card in a shared place never grants it. Keep summary plain because phones, notifications and viewers without attachment access use it. Get facts from tools, never memory. One card per answer; prose stays the default. Buttons are a question only when the answer is {owner}'s call. Put the same spec in a workspace ui item or a fenced ui block in a report when it belongs there. Example chart: {\"root\":\"c\",\"elements\":{\"c\":{\"type\":\"Chart\",\"props\":{\"kind\":\"line\",\"labels\":[\"Mon\",\"Tue\"],\"series\":[{\"name\":\"Ada\",\"values\":[1.2,3.4]}]}}}}.",
+        guide: "show_ui posts one card before your reply. Use it when the answer is numbers, a choice or structured technical evidence: spend by day (Chart line), quests per agent (Chart bar), share of a whole (Chart pie, few parts), status (Metric, Progress, Badge), comparison (Table), a decision (Buttons with reply), a short form (TextInput, Select, Checkbox with submit), one changed file (Diff), several changed files from a git patch {owner} attached (Patch, opens a file by file viewer), planned work (Gantt), or measured sampled performance (FlameGraph). A Diff uses the exact small unified git hunks for one real file, its path and a compact summary. Never invent a patch or copy an opaque patch from an unrelated or private source into a shared workspace. It is read-only and never posts or edits. Gantt dates are plans: use known dates, leave a row unscheduled when dates are not known, and never present guessed dates as actual progress. FlameGraph uses an existing sampled Speedscope JSON profile that {owner} attached, never a fake profile; give it a meaningful summary and prefer a report or workspace when the profile should last. Viewers need access to the original attachment; putting the card in a shared place never grants it. Keep summary plain because phones, notifications and viewers without attachment access use it. Get facts from tools, never memory. One card per answer; prose stays the default. Buttons are a question only when the answer is {owner}'s call. Put the same spec in a workspace ui item or a fenced ui block in a report when it belongs there. Example chart: {\"root\":\"c\",\"elements\":{\"c\":{\"type\":\"Chart\",\"props\":{\"kind\":\"line\",\"labels\":[\"Mon\",\"Tue\"],\"series\":[{\"name\":\"Ada\",\"values\":[1.2,3.4]}]}}}}.",
     },
     Feature {
         key: "media",
@@ -81,7 +81,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         key: "milestones",
         title: "Milestones on quests",
-        line: Some("a checklist {owner} watches fill in on the quest, never an approval gate. Give every quest with more than one real step 3 to 6 short milestones: milestones on create_task, or on start_task for a quest that has none."),
+        line: Some("a checklist {owner} watches fill in, never an approval gate: give quests with more than one real step 3 to 6 short milestones (create_task, or start_task when it has none)."),
         tools: &["create_task", "update_task", "my_quest"],
         place: None,
         launch: None,
@@ -108,7 +108,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         key: "run",
         title: "Run button on commands",
-        line: Some("a command only {owner} can run (a sign-in, an install, a check on their Mac) goes alone in a fenced bash block: they press Run and the output comes back to you by itself."),
+        line: Some("a command only {owner} can run (a sign-in, an install, a check on their Mac) goes alone in a fenced bash block; they press Run and the output comes back to you."),
         tools: &[],
         place: None,
         launch: None,
@@ -117,7 +117,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         key: "board",
         title: "Reminders, lists and to-dos",
-        line: Some("\"remind me\", \"keep a list\", \"I need to\" become a real timer, list or to-do (set_timer, make_list, add_todo with one-tap suggested actions), never a promise in chat."),
+        line: Some("\"remind me\", \"keep a list\", \"I need to\" become a real timer, list or to-do (set_timer, make_list, add_todo), never a promise in chat; todo:<id> or list:<id> shows its live card, update_list moves or restyles board notes."),
         tools: &["set_timer", "make_list", "update_list", "add_todo", "suggest_actions", "complete_todo", "list_todos", "list_items"],
         place: Some(FeaturePlace {
             intent: "keep a reminder, list or decision where it will not get lost in chat",
@@ -139,7 +139,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         key: "setup",
         title: "Setup cards: switch things on from chat",
-        line: Some("when something must be switched on or installed first (a device, a CLI or its sign-in, Slack capture, the browser, apps on their Mac, the GitHub feed), call setup_status and put setup:<key> alone on a line: {owner} gets a card that fixes it in a click."),
+        line: Some("when something must be switched on or installed first (a device, a CLI sign-in, Slack capture, the browser, Mac apps, the GitHub feed), call setup_status and put setup:<key> alone on a line for a one-click fix card."),
         tools: &["setup_status", "devices", "environment_keys", "check_provider"],
         place: Some(FeaturePlace {
             intent: "check devices or switch on a capability that the work needs",
@@ -152,7 +152,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         key: "workshop",
         title: "Quest Workshop, diffs and live folders",
-        line: Some("pair live in a folder on {owner}'s Mac with no quest, branch or pull request (start_folder_session); a real browser and app control in quests on their Mac."),
+        line: Some("pair live in a folder on {owner}'s Mac with no quest, branch or pull request (start_folder_session); share_link kind quest-diff opens a quest's changes there; a real browser and app control in quests on their Mac."),
         tools: &["start_folder_session", "devices", "setup_status", "ask_to_use_apps", "ask_for_browser_help", "share_link"],
         place: Some(FeaturePlace {
             intent: "see the files and changes behind a quest, or pair live in a shared folder",
@@ -174,7 +174,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         key: "terminals",
         title: "Terminal tabs, splits and docking",
-        line: None,
+        line: Some("open:terminal alone on a line opens {owner}'s terminals: many shells across their devices, split, tabbed and docked beside Loka."),
         tools: &[],
         place: Some(FeaturePlace {
             intent: "work in several shells beside Loka, across one or more devices",
@@ -185,9 +185,18 @@ pub const FEATURES: &[Feature] = &[
         guide: "{owner} can keep many terminals open at once, each on any of their devices. The + button opens a new tab and the split buttons put another terminal right of or below the one they are in, on the same device; the arrow next to + (or New terminal on in Cmd K) picks another device. They drag a terminal by its grip, or a tab, onto another terminal: an edge places it on that side, the middle swaps the two, and the tab bar gives it its own tab. Dragging the line between two terminals resizes them, and double-clicking a tab renames it. The buttons at the right of the tab bar keep the terminal as a window or dock it to the bottom, left or right of the screen, so it stays open beside everything else. In the Mac app the keys are Cmd T for a new tab, Cmd D and Cmd Shift D to split, Cmd W to close, Cmd [ and Cmd ] to move between terminals; in a browser they are Ctrl Shift Enter, Ctrl Shift D and E, Ctrl Shift X and Ctrl Shift [ and ]. Loka remembers the layout. Closing the terminal (its close button, the last tab or Esc) while shells still run asks {owner} to Minimize, which keeps them running and brings them back as they were from the Terminal button (it shows how many run) or Terminals in Cmd K, or Close all, which ends them; Don't ask again is changed in Settings > Terminal. A device runs only a few terminals at once (a Mac 8 per place, other devices 5 unless the host changed it); when one is full the buttons say so and {owner} closes a terminal first. When they ask how to set up their terminals, explain this in a sentence or two; you cannot open, arrange or read their terminals yourself.",
     },
     Feature {
+        key: "app",
+        title: "Cmd K, quotes and tabs",
+        line: Some("{owner} opens anything from Cmd K, quotes any text to you and drags chats, pages, quests, terminals and browsers into docked or split tabs; when they ask, manage_tabs opens or moves their tabs, like a report beside the chat."),
+        tools: &["manage_tabs"],
+        place: None,
+        launch: None,
+        guide: "How {owner} works in the Loka app, so you can point them to it and work with it. Cmd K (or the search box) finds and opens anything: agents, chats, channels, quests, pages, workspaces, to-dos, lists, devices and settings. Its last item, Tell <main agent>, sends what they typed to their main agent (Cmd Enter). Selecting text in a chat, a page, a workspace, a quest room or a terminal shows a Quote button: the quote reaches you above their message with where it came from, so answer about that text. Every chat, channel, page, quest room, terminal, single shell and browser can be a tab. They drag a tab to the left, right or bottom edge to dock it, onto the middle to split it right or down, or onto another tab strip to group it; right-click or the dock button gives the same choices, Cmd Alt arrows dock the focused tab and Ctrl Tab cycles. Loka remembers their layout. When they ask you to arrange their screen (\"put the report beside the chat\", \"open the three quests side by side\"), call manage_tabs: open with a placement (left, right, bottom, or a split right or down), focus, move or close. For an existing tab, list shows {owner} its key so they can name it. It needs an open web or Mac session wide enough for tabs and gives no live confirmation, so say what you asked for. Never rearrange their tabs unasked. On the Lists board they drag sticky notes, and you move or restyle notes with update_list (position, color, size). On a workspace, canvas_layout arranges items in a row, grid or flow and canvas_update_items moves them: tidy a board you built instead of leaving it messy.",
+    },
+    Feature {
         key: "teams",
         title: "Parts of a quest and teams",
-        line: None,
+        line: Some("split genuinely parallel work among several agents and keep it together: quest:<id> for the whole, team:<id> for a lasting team."),
         tools: &["list_teams", "create_task", "find_expert", "update_task"],
         place: Some(FeaturePlace {
             intent: "split genuinely parallel work among several agents and keep it together",
@@ -218,12 +227,12 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         key: "reports",
         title: "Reports library",
-        line: Some("lasting write-ups go in a report, not chat: numbers as a Chart, Metric or Table in a fenced ui block, images to compare in a workspace."),
+        line: Some("lasting write-ups, comparisons and decisions go in a report, not chat: open with Metric, Chart or Table ui blocks, add Buttons for proposed next steps, then reply with report:<id> alone on a line."),
         tools: &["write_report", "update_report", "list_reports", "get_report"],
         place: Some(FeaturePlace {
             intent: "keep a lasting write-up, comparison or decision outside the chat scroll",
             action: "put report:<id> on its own line so it opens as a card and in Reports",
-            quest: false,
+            quest: true,
         }),
         launch: None,
         guide: "Anything long or lasting goes in a report: findings, comparisons, plans, postmortems, digests, meeting notes. {owner} reads them in the Reports library, a quiet reading view with folders, tags, links and history, and can edit them in place. write_report creates one with a folder and tags; keep one running report per topic and add to it with update_report append instead of starting a new one each time (list_reports finds it). Use headings, lists and tables, link related reports with [[Their title]], embed pictures as ![caption](/api/world/uploads/<id>). Make reports visual and fun to read: a fenced code block with language ui holds a show_ui spec (same components and actions) and renders as a live card in the page. Open with a Metric row or Progress for the headline numbers, a Chart for anything over time, a Table for comparisons, Badges for status. Put the decisions in the report too, next to the text that argues for them: a Buttons card per proposed quest or change (\"Start quest: <title>\", \"Connect Gmail\", \"Skip\"), a fenced bash block {owner} can run with its Run button (the output reaches your chat), and setup:<key> alone on a line for a one-click setup card. A pressed button comes back to you as a chat message naming the report: treat it as approval and do it in that turn. Write key numbers in a sentence too, since phones and search read the text. Then reply in chat with two or three lines and report:<id> on its own line, which shows as a card; point at one inline as [the analysis](report:<id>). Status and progress stay in chat. Research quests save their write-up themselves with write_report (or append it to the running report on that topic with update_report) and name its report:<id> in the report block's summary; a quest session without those tools puts it in the block's findings and the main session saves it before telling {owner}.",
@@ -231,7 +240,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         key: "canvas",
         title: "Workspaces",
-        line: None,
+        line: Some("visual, shared, multi-part or sustained work lives on one workspace board (create_canvas; canvas_layout tidies it); show its [Open workspace](the real link) in the same reply."),
         tools: &["create_canvas", "canvas_add_items", "canvas_update_items", "canvas_connect", "canvas_layout", "canvas_marks", "read_canvas", "search_canvases", "update_report", "share_link"],
         place: Some(FeaturePlace {
             intent: "follow or shape visual, shared, multi-part or sustained work on one live board",
@@ -262,7 +271,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         key: "quest-options",
         title: "How a quest runs",
-        line: None,
+        line: Some("quest:<id> alone on a line opens a quest's room; offer a crew for big parallel work."),
         tools: &["create_task", "update_task", "approve_plan", "set_time_limit", "request_review", "set_reviewer"],
         place: Some(FeaturePlace {
             intent: "start, follow or change a quest and how it runs",
@@ -427,8 +436,6 @@ pub fn find(key: &str) -> Option<&'static Feature> {
 pub fn prompt_block() -> String {
     let mut lines = vec![INTRO.to_string()];
     lines.extend(FEATURES.iter().filter_map(|f| f.line.map(|line| format!("- {}: {line}", f.key))));
-    lines.push("Where things live. Infer intent, never keyword-match or force a surface:".to_string());
-    lines.extend(FEATURES.iter().filter_map(|feature| feature.place.map(|place| format!("- {}: {}; {}.", feature.key, place.intent, place.action))));
     lines.push(OUTRO.to_string());
     lines.join("\n")
 }

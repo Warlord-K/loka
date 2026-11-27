@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import { X } from "@phosphor-icons/react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowCounterClockwise, X } from "@phosphor-icons/react";
 import { motion } from "framer-motion";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { cn } from "@/lib/utils";
 import { MODAL, SCRIM, PIXEL } from "./styles";
-import { Keys } from "./keycap";
+import { Keys, isMac } from "./keycap";
+import { BTN_SECONDARY_SM, FOCUS } from "./styles";
+import { SHORTCUTS_EVENT, SHORTCUTS_KEY, SHORTCUT_ACTIONS, bindingConflict, comboFromEvent, comboKeys, currentBindings, forgetBindings, saveBindings, type ShortcutBindings, type ShortcutId } from "@/lib/shortcuts";
 import { CLOSE_BTN } from "./settings-shell";
 import { keyProfile, terminalShortcutRows } from "@/lib/terminal-keys";
 import { isDesktopApp } from "@/lib/desktop";
@@ -22,6 +24,7 @@ export const SHORTCUTS: [string | string[], string][] = [
   [["W", "A", "S", "D"], "Walk (or the arrow keys, hold Shift to run)"],
   ["E", "Talk to whoever you face"],
   [["V"], "Hold to dictate to the open or nearest agent"],
+  [["Ctrl", "V"], "Hold anywhere to type what you say (Alt V on Windows and Linux)"],
   ["Q", "Quest board"],
   ["C", "Chat"],
   ["K", "Quick chat with an agent"],
@@ -37,6 +40,119 @@ export const SHORTCUTS: [string | string[], string][] = [
   ["Y", "Settings"],
   ["Esc", "Close a window"],
 ];
+
+function subscribe(notify: () => void) {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== null && !e.key.endsWith(SHORTCUTS_KEY)) return;
+    forgetBindings();
+    notify();
+  };
+  window.addEventListener(SHORTCUTS_EVENT, notify);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(SHORTCUTS_EVENT, notify);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+export function useShortcutBindings(): ShortcutBindings | null {
+  return useSyncExternalStore(subscribe, currentBindings, () => null);
+}
+
+function tabRows(bindings: ShortcutBindings | null): [string[], string][] {
+  const mac = isMac();
+  return SHORTCUT_ACTIONS.map((action) => [comboKeys(bindings?.[action.id] ?? action.combo, mac), action.label]);
+}
+
+function ShortcutRow({ id, label, bindings }: { id: ShortcutId; label: string; bindings: ShortcutBindings }) {
+  const [recording, setRecording] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const action = SHORTCUT_ACTIONS.find((item) => item.id === id)!;
+  const mac = isMac();
+  const custom = bindings[id] !== action.combo;
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.key === "Escape") {
+        setRecording(false);
+        setProblem(null);
+        return;
+      }
+      const combo = comboFromEvent(e, mac);
+      if (!combo) {
+        if (!["Meta", "Control", "Alt", "Shift"].includes(e.key)) setProblem(`Hold ${mac ? "⌘ or ⌥" : "Ctrl or Alt"} with the key.`);
+        return;
+      }
+      const clash = bindingConflict(bindings, id, combo);
+      if (clash) {
+        setProblem(clash);
+        return;
+      }
+      saveBindings({ ...bindings, [id]: combo });
+      setProblem(null);
+      setRecording(false);
+    };
+    const stop = (e: PointerEvent) => {
+      if (buttonRef.current?.contains(e.target as Node)) return;
+      setRecording(false);
+      setProblem(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", stop, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", stop, true);
+    };
+  }, [recording, bindings, id, mac]);
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2.5">
+      <span className="min-w-0 flex-1 text-w-sm text-w-text">{label}</span>
+      <span className="flex items-center gap-1.5">
+        <button
+          ref={buttonRef}
+          type="button"
+          aria-label={recording ? `Press the new keys for ${label.toLowerCase()}. Esc cancels` : `Change the keys for ${label.toLowerCase()}`}
+          aria-pressed={recording}
+          title={recording ? "Press the new keys. Esc cancels" : "Click to change"}
+          onClick={() => {
+            setProblem(null);
+            setRecording((on) => !on);
+          }}
+          className={cn("inline-flex h-8 min-w-[5.5rem] items-center justify-center rounded-lg border-2 px-1.5 transition-colors duration-150", FOCUS, recording ? "border-w-teal bg-w-aqua" : "border-transparent hover:border-w-line2 hover:bg-w-paper")}
+        >
+          {recording ? <span className="px-1 text-w-xs font-semibold text-w-link">Press keys</span> : <Keys keys={comboKeys(bindings[id], mac)} />}
+        </button>
+        {custom && !recording && (
+          <button type="button" onClick={() => saveBindings({ ...bindings, [id]: action.combo })} aria-label={`Reset ${label.toLowerCase()} to ${comboKeys(action.combo, mac).join(" ")}`} title={`Reset to ${comboKeys(action.combo, mac).join(" ")}`} className={cn(BTN_SECONDARY_SM, "w-8 px-0")}>
+            <ArrowCounterClockwise size={13} weight="bold" />
+          </button>
+        )}
+      </span>
+      {problem && (
+        <p role="alert" className="w-full text-right text-w-xs text-w-danger motion-safe:animate-w-fade">
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function TabShortcuts() {
+  const bindings = useShortcutBindings();
+  return (
+    <section className="space-y-2">
+      <h3 className="px-1 text-w-xs font-semibold text-w-muted">Tabs (click a shortcut to change it)</h3>
+      <div className="divide-y-2 divide-w-line overflow-hidden rounded-xl border-2 border-w-line bg-w-card/70">
+        {bindings
+          ? SHORTCUT_ACTIONS.map((action) => <ShortcutRow key={action.id} id={action.id} label={action.label} bindings={bindings} />)
+          : null}
+      </div>
+    </section>
+  );
+}
 
 function KeyRows({ rows }: { rows: [string | string[], string][] }) {
   return (
@@ -54,9 +170,14 @@ function KeyRows({ rows }: { rows: [string | string[], string][] }) {
 }
 
 export function ShortcutList({ className }: { className?: string }) {
+  const bindings = useShortcutBindings();
   return (
     <div className={cn("flex flex-col gap-3", className)}>
       <KeyRows rows={SHORTCUTS} />
+      <div className="flex flex-col gap-1.5">
+        <h3 className="text-w-xs font-semibold text-w-muted">Tabs (change these in Settings)</h3>
+        <KeyRows rows={tabRows(bindings)} />
+      </div>
       <div className="flex flex-col gap-1.5">
         <h3 className="text-w-xs font-semibold text-w-muted">In the terminal</h3>
         <KeyRows rows={[...terminalShortcutRows(keyProfile(isDesktopApp())), ["Esc", "Close the terminal window (asks while shells run)"]]} />
@@ -90,6 +211,7 @@ function GroupCard({ title, rows }: { title: string; rows: [string | string[], s
 export function ShortcutGroups() {
   return (
     <div className="grid items-start gap-6 @4xl:grid-cols-2">
+      <TabShortcuts />
       {GROUPS.map((g) => (
         <GroupCard key={g.title} title={g.title} rows={SHORTCUTS.slice(g.from, g.to)} />
       ))}

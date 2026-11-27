@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "framer-motion";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowCounterClockwise, ArrowRight, Brain, CaretDown, Check, Desktop, Lightning, Plug, Terminal, Warning } from "@phosphor-icons/react";
@@ -11,13 +11,13 @@ import { qk } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 import { OPENCODE_DISABLED_NOTE, cliOptions, worldApi, type BackendModels, type RunnerView } from "@/lib/world";
 import { ConnectionMark, deviceConnection } from "./connection-mark";
-import { MENU_ITEM, Segmented, WSelect } from "./controls";
+import { MENU_ITEM, WSelect } from "./controls";
 import Glide from "./glide";
-import { EASE_SMOOTH } from "./motion";
+import { EASE_SMOOTH, SEGMENT_SPRING } from "./motion";
 import { SearchPicker, type SearchPickerGroup } from "./search-picker";
 import { requestSetup, useReadiness } from "./setup-hint";
 import { Shimmer } from "./shimmer";
-import { CHUNKY, FOCUS, MENU, PILL_NEUTRAL } from "./styles";
+import { CHUNKY, FOCUS, MENU, PILL_NEUTRAL, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF } from "./styles";
 
 const EMPTY_BACKENDS: Record<string, BackendModels> = {};
 
@@ -520,8 +520,7 @@ export function ModelPicker({
       items: options.map((m) => ({
         value: m,
         title: modelName(m),
-        detail: modelName(m).toLowerCase() !== m.toLowerCase() ? m : undefined,
-        hint: m === usualModel ? "their usual" : m === defaultModel ? "default" : labels?.[m],
+        hint: m === usualModel ? "their usual" : m === defaultModel ? "default" : extraLabel(modelName(m), labels?.[m]),
         search: `${modelName(m)} ${m} ${labels?.[m] ?? ""}`,
         icon: <CliMark cli={cli} size={14} />,
       })),
@@ -566,6 +565,59 @@ export function ModelPicker({
   );
 }
 
+function extraLabel(title: string, label: string | undefined): string | undefined {
+  if (!label) return undefined;
+  const plain = (text: string) => text.toLowerCase().replace(/^claude\s+/, "").replace(/[^a-z0-9.]+/g, " ").trim();
+  return plain(title).includes(plain(label)) ? undefined : label;
+}
+
+function EffortRail({ value, onChange, options }: { value: string; onChange: (value: string) => void; options: { value: string; label: string; full: string }[] }) {
+  const [open, setOpen] = useState(false);
+  const reduce = useReducedMotion();
+  const ref = useRef<HTMLDivElement>(null);
+  const group = useId();
+  const fold = reduce ? { duration: 0 } : { width: { type: "spring" as const, bounce: 0, visualDuration: open ? 0.42 : 0.34 }, opacity: { duration: open ? 0.3 : 0.2, delay: open ? 0.06 : 0, ease: EASE_SMOOTH } };
+  return (
+    <div
+      ref={ref}
+      role="radiogroup"
+      aria-label="Reasoning effort"
+      onPointerEnter={(event) => event.pointerType === "mouse" && setOpen(true)}
+      onPointerLeave={(event) => event.pointerType === "mouse" && setOpen(false)}
+      onFocus={() => setOpen(true)}
+      onBlur={(event) => {
+        if (!ref.current?.contains(event.relatedTarget as Node | null)) setOpen(false);
+      }}
+      className={cn(SEGMENT, "items-center")}
+    >
+      <span aria-hidden className="grid h-full place-items-center pl-1.5 pr-1 text-w-text2">
+        <Brain size={13} weight="bold" />
+      </span>
+      <LayoutGroup id={group}>
+        {options.map((option) => {
+          const on = option.value === value;
+          return (
+            <motion.span key={option.value || "auto"} initial={false} animate={on || open ? { width: "auto", opacity: 1 } : { width: 0, opacity: 0 }} transition={fold} className="flex overflow-hidden">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={on}
+                aria-label={`Reasoning effort ${option.full}`}
+                tabIndex={on || open ? 0 : -1}
+                onClick={() => (on ? setOpen((was) => !was) : onChange(option.value))}
+                className={cn(SEGMENT_ITEM, "relative isolate px-2 py-0.5 text-w-xs", on ? "text-w-oninvert" : SEGMENT_OFF)}
+              >
+                {on && <motion.span layoutId="effort-knob" transition={reduce ? { duration: 0 } : SEGMENT_SPRING} aria-hidden className="absolute inset-0 -z-10 rounded-md bg-w-invert" />}
+                {option.label}
+              </button>
+            </motion.span>
+          );
+        })}
+      </LayoutGroup>
+    </div>
+  );
+}
+
 export function EffortControl({
   cli,
   value,
@@ -586,24 +638,18 @@ export function EffortControl({
 
   if (compact) {
     return (
-      <span className={cn("flex shrink-0", className)} title="Reasoning effort">
+      <span className={cn("flex shrink-0", className)}>
         <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-[11rem] whitespace-nowrap [@media(pointer:coarse)]:h-9" value={value} onChange={onChange} options={selectOptions} />
       </span>
     );
   }
   return (
-    <div className={cn("flex shrink-0 items-center", className)} title="Reasoning effort">
+    <div className={cn("flex shrink-0 items-center", className)}>
       <div className="flex @xl/composer:hidden">
         <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-[11rem] whitespace-nowrap [@media(pointer:coarse)]:h-9" value={value} onChange={onChange} options={selectOptions} />
       </div>
       <div className="hidden items-center @xl/composer:flex">
-        <Segmented
-          ariaLabel="Reasoning effort"
-          value={value}
-          onChange={onChange}
-          itemClassName="px-2 py-0.5 text-w-xs motion-reduce:transition-none"
-          options={segmentOptions}
-        />
+        <EffortRail value={value} onChange={onChange} options={segmentOptions.map((option, index) => ({ ...option, full: selectOptions[index].label }))} />
       </div>
     </div>
   );

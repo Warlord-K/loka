@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -27,6 +29,198 @@ Git commit rules:\n\
 const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const COPIED_CONFIG: &[&str] = &["models.yml", "models.yaml", "config.yml"];
 const MODEL_CONFIG: &[&str] = &["models.yml", "models.yaml"];
+const LOCAL_AUTH_FILE: &str = "model-auth/omp-vertex.json";
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalVertexAuth {
+    agent_id: uuid::Uuid,
+    model: String,
+    models_path: PathBuf,
+    credentials_path: PathBuf,
+    project: String,
+    location: String,
+    gateway_token: String,
+    port: u16,
+    #[serde(skip)]
+    private_paths: Vec<PathBuf>,
+}
+
+static LOCAL_VERTEX_AUTH: OnceLock<Option<LocalVertexAuth>> = OnceLock::new();
+
+pub(crate) fn load_local_auth(root: &Path) -> Result<()> {
+    let auth = local_auth_at(root)?;
+    LOCAL_VERTEX_AUTH.set(auth).map_err(|_| anyhow::anyhow!("local omp authentication was already loaded"))
+}
+
+fn local_auth_at(root: &Path) -> Result<Option<LocalVertexAuth>> {
+    local_auth_at_with_private_paths(root, crate::cli::device_private_paths())
+}
+
+fn local_auth_at_with_private_paths(root: &Path, device_private_paths: &[PathBuf]) -> Result<Option<LocalVertexAuth>> {
+    let path = root.join(LOCAL_AUTH_FILE);
+    let auth = match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).with_context(|| format!("Failed to read {}", path.display())),
+        Ok(_) => Some(read_local_auth(&path, device_private_paths).with_context(|| format!("Failed to read {}", path.display()))?),
+    };
+    Ok(auth)
+}
+
+fn read_local_auth(path: &Path, device_private_paths: &[PathBuf]) -> std::io::Result<LocalVertexAuth> {
+    use std::io::Read;
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let mut file = options.open(path)?;
+    let metadata = file.metadata()?;
+    #[cfg(unix)]
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.uid() != crate::cli::runner_uid() || metadata.mode() & 0o777 != 0o600 {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "local omp authentication must be a private owner file"));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let mut auth: LocalVertexAuth = serde_json::from_str(&text)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("invalid local omp authentication at line {} column {}", error.line(), error.column())))?;
+    if auth.model.split_once('/').is_none_or(|(provider, id)| provider != "google-vertex" || id.is_empty())
+        || !auth.credentials_path.is_absolute()
+        || !auth.models_path.is_absolute()
+        || auth.project.trim().is_empty()
+        || auth.location != "global"
+        || auth.port == 0
+        || auth.gateway_token.len() != 64
+        || !auth.gateway_token.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid local omp authentication settings"));
+    }
+    let credentials = std::fs::canonicalize(&auth.credentials_path)?;
+    let models = std::fs::canonicalize(&auth.models_path)?;
+    if !std::fs::metadata(&credentials)?.is_file() || !std::fs::metadata(&models)?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "local omp authentication paths must be files"));
+    }
+    for dir in [path.parent(), auth.credentials_path.parent(), credentials.parent()].into_iter().flatten() {
+        if crate::cli::both_spellings(dir)
+            .iter()
+            .any(|spelling| !device_private_paths.iter().any(|protected| spelling.starts_with(protected)))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "local omp authentication directories must be listed in device private paths",
+            ));
+        }
+    }
+    auth.private_paths = [auth.credentials_path.clone(), credentials, auth.models_path.clone(), models].into_iter().collect();
+    Ok(auth)
+}
+
+pub(crate) fn local_auth_private_paths() -> Vec<PathBuf> {
+    LOCAL_VERTEX_AUTH
+        .get()
+        .and_then(Option::as_ref)
+        .into_iter()
+        .flat_map(|auth| auth.private_paths.iter().cloned())
+        .collect()
+}
+
+pub(crate) struct LocalAuthModels {
+    models: String,
+    gateway: crate::key_proxy::ScopedGateway,
+}
+
+impl LocalAuthModels {
+    pub(crate) fn models(&self) -> &str {
+        &self.models
+    }
+
+    pub(crate) async fn run<F: std::future::Future>(self, future: F) -> F::Output {
+        self.gateway.run(future).await
+    }
+}
+
+pub(crate) fn local_auth_models(
+    job: &loka_shared::runners::RunnerJob,
+    own_device: bool,
+    room_answer: bool,
+) -> Result<Option<LocalAuthModels>> {
+    let Some(auth) = LOCAL_VERTEX_AUTH.get().and_then(Option::as_ref) else {
+        return Ok(None);
+    };
+    local_auth_models_for(auth, job, own_device, room_answer)
+}
+
+fn local_auth_models_for(
+    auth: &LocalVertexAuth,
+    job: &loka_shared::runners::RunnerJob,
+    own_device: bool,
+    room_answer: bool,
+) -> Result<Option<LocalAuthModels>> {
+    if !own_device
+        || !job.private
+        || room_answer
+        || job.cli != "omp"
+        || job.agent_id != auth.agent_id
+        || job.model != auth.model
+        || !matches!(job.kind.as_str(), "turn" | "task" | "followup")
+    {
+        return Ok(None);
+    }
+    if !job.lean
+        && (crate::claude::sandbox::mode() == crate::claude::sandbox::Mode::Off || !crate::sandbox_wrap::is_available())
+    {
+        bail!("local omp authentication needs the task sandbox");
+    }
+    let text = job.omp_models.as_deref().context("local omp authentication needs the agent's omp model configuration")?;
+    let mut config: serde_yaml::Value = serde_yaml::from_str(text).context("Failed to read the agent's omp model configuration")?;
+    let provider = config
+        .get_mut("providers")
+        .and_then(serde_yaml::Value::as_mapping_mut)
+        .and_then(|providers| providers.get_mut("google-vertex"))
+        .and_then(serde_yaml::Value::as_mapping_mut)
+        .context("local omp authentication needs the google-vertex provider")?;
+    let model_id = auth.model.split_once('/').map(|(_, id)| id).unwrap_or_default();
+    let model = provider
+        .get_mut("models")
+        .and_then(serde_yaml::Value::as_sequence_mut)
+        .and_then(|models| models.iter_mut().find(|model| model.get("id").and_then(serde_yaml::Value::as_str) == Some(model_id)))
+        .and_then(serde_yaml::Value::as_mapping_mut)
+        .context("local omp authentication needs its model in the agent's omp configuration")?;
+    let proxy = crate::key_proxy::get().context("local omp authentication needs the model key proxy")?;
+    let gateway = format!("http://127.0.0.1:{}", auth.port);
+    let authorization = format!("Bearer {}", auth.gateway_token);
+    let scoped = proxy.scoped_gateway(&gateway, &authorization)?;
+    for key in ["api", "apiKey", "baseUrl", "auth", "transport", "headers"] {
+        model.remove(key);
+    }
+    for key in ["api", "apiKey", "baseUrl", "auth", "transport", "headers"] {
+        provider.remove(key);
+    }
+    provider.insert("api".into(), "google-vertex".into());
+    provider.insert("baseUrl".into(), scoped.route().into());
+    provider.insert("auth".into(), "none".into());
+    provider.insert("transport".into(), "pi-native".into());
+    provider.insert(
+        "headers".into(),
+        serde_yaml::Value::Mapping(
+            [(serde_yaml::Value::from("Authorization"), serde_yaml::Value::from(scoped.authorization()))]
+                .into_iter()
+                .collect(),
+        ),
+    );
+    Ok(Some(LocalAuthModels {
+        models: serde_yaml::to_string(&config)?,
+        gateway: scoped,
+    }))
+}
+
+fn announce_omp_spawn(events: Option<&crate::cli::EventSender>, child: &tokio::process::Child) -> Result<()> {
+    crate::key_proxy::admit_scoped(child.id().context("omp process did not start")?)?;
+    announce_spawn(events, child);
+    Ok(())
+}
 
 pub fn state_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("WORLD_OMP_DIR").filter(|v| !v.is_empty()) {
@@ -312,20 +506,31 @@ fn shield_provider(proxy: &crate::key_proxy::KeyProxy, cmd: &mut Command, config
         block.insert(Value::from("baseUrl"), Value::String(base));
         return true;
     }
-    let origins: Vec<String> = urls.iter().filter_map(|url| crate::key_proxy::origin(url)).collect();
+    let origins: Vec<String> = urls
+        .iter()
+        .filter_map(|url| proxy.upstream_origin(url).or_else(|| crate::key_proxy::origin(url)))
+        .collect();
     if origins.is_empty() {
         return false;
     }
     shield_secrets(proxy, cmd, block, &origins);
     if let Some(url) = block.get_mut("baseUrl") {
-        if let Some(text) = url.as_str().filter(|text| crate::key_proxy::origin(text).is_some()).map(str::to_string) {
+        if let Some(text) = url
+            .as_str()
+            .filter(|text| proxy.upstream_origin(text).is_none() && crate::key_proxy::origin(text).is_some())
+            .map(str::to_string)
+        {
             *url = Value::String(proxy.route(&text));
         }
     }
     if let Some(models) = block.get_mut("models").and_then(Value::as_sequence_mut) {
         for model in models.iter_mut() {
             if let Some(url) = model.get_mut("baseUrl") {
-                if let Some(text) = url.as_str().filter(|text| crate::key_proxy::origin(text).is_some()).map(str::to_string) {
+                if let Some(text) = url
+                    .as_str()
+                    .filter(|text| proxy.upstream_origin(text).is_none() && crate::key_proxy::origin(text).is_some())
+                    .map(str::to_string)
+                {
                     *url = Value::String(proxy.route(&text));
                 }
             }
@@ -466,7 +671,7 @@ struct RpcProbe {
 impl RpcProbe {
     async fn open(opts: &CliOptions<'_>, sid: &str) -> Result<Self> {
         let sessions = state_dir().join("sessions");
-        let run_dir = prepare_run_dir(opts).await?;
+        let mut run_dir = prepare_run_dir(opts).await?;
         let mut cmd = job_command("omp");
         cmd.kill_on_drop(true);
         cmd.current_dir(opts.working_dir);
@@ -483,11 +688,12 @@ impl RpcProbe {
             cmd.arg("--model").arg(model);
         }
         cmd.arg("--resume").arg(sid);
+        cmd = sandbox_command(opts, cmd, &mut run_dir, &sessions)?;
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
         let mut child = cmd.spawn().context("Failed to spawn omp in rpc mode")?;
-        announce_spawn(opts.event_tx.as_ref(), &child);
+        announce_omp_spawn(opts.event_tx.as_ref(), &child)?;
         let stderr = stderr_tail(child.stderr.take(), opts.redactor());
         let stdin = child.stdin.take().context("omp stdin missing")?;
         let lines = BufReader::new(child.stdout.take().context("omp stdout missing")?).lines();
@@ -632,8 +838,23 @@ fn sandbox_spec(opts: &CliOptions<'_>, run_dir: &Path, sessions: &Path) -> crate
         working_dir: opts.working_dir.to_path_buf(),
         read_only: opts.approval == crate::cli::Approval::ReadOnly,
         readable: opts.image_paths.clone(),
+        readable_files: opts.readable_files.clone(),
         state,
     }
+}
+
+fn sandbox_command(
+    opts: &CliOptions<'_>,
+    cmd: Command,
+    run_dir: &mut RunDir,
+    sessions: &Path,
+) -> Result<Command> {
+    if opts.lean {
+        return Ok(cmd);
+    }
+    let (cmd, temp) = crate::sandbox_wrap::wrap("omp", cmd, &sandbox_spec(opts, &run_dir.0, sessions), &opts.environment)?;
+    run_dir.1 = temp;
+    Ok(cmd)
 }
 
 pub(crate) async fn build_command(opts: &CliOptions<'_>, rpc: bool) -> Result<(Command, RunDir, String)> {
@@ -681,6 +902,9 @@ pub(crate) async fn build_command(opts: &CliOptions<'_>, rpc: bool) -> Result<(C
             cmd.arg("--system-prompt").arg(&system_path);
         }
     } else {
+        if crate::key_proxy::scoped_active() {
+            cmd.arg("--no-extensions");
+        }
         let mut system = AGENT_PREAMBLE.to_string();
         if let Some(extra) = opts.system_prompt {
             system.push_str("\n\n");
@@ -698,11 +922,7 @@ pub(crate) async fn build_command(opts: &CliOptions<'_>, rpc: bool) -> Result<(C
         }
     }
     let mut run_dir = run_dir;
-    if !opts.lean {
-        let (wrapped, temp) = crate::sandbox_wrap::wrap("omp", cmd, &sandbox_spec(opts, &run_dir.0, &sessions), &opts.environment)?;
-        cmd = wrapped;
-        run_dir.1 = temp;
-    }
+    cmd = sandbox_command(opts, cmd, &mut run_dir, &sessions)?;
 
     cmd.stdin(std::process::Stdio::piped());
     cmd.stdout(std::process::Stdio::piped());
@@ -1017,7 +1237,7 @@ async fn run_steerable(opts: &CliOptions<'_>, steer: crate::cli::SteerReceiver) 
     let mut child = cmd
         .spawn()
         .context("Failed to spawn omp CLI. Install it with: bun install -g @oh-my-pi/pi-coding-agent")?;
-    announce_spawn(opts.event_tx.as_ref(), &child);
+    announce_omp_spawn(opts.event_tx.as_ref(), &child)?;
     let stderr = stderr_tail(child.stderr.take(), opts.redactor());
     let mut stdin = child.stdin.take().context("omp stdin missing")?;
     let mut lines = BufReader::new(child.stdout.take().context("omp stdout missing")?).lines();
@@ -1053,7 +1273,7 @@ impl WarmOmp {
         let mut child = cmd
             .spawn()
             .context("Failed to spawn omp CLI. Install it with: bun install -g @oh-my-pi/pi-coding-agent")?;
-        announce_spawn(opts.event_tx.as_ref(), &child);
+        announce_omp_spawn(opts.event_tx.as_ref(), &child)?;
         let stderr = stderr_tail(child.stderr.take(), opts.redactor());
         let mut stdin = child.stdin.take().context("omp stdin missing")?;
         let mut lines = BufReader::new(child.stdout.take().context("omp stdout missing")?).lines();
@@ -1157,7 +1377,7 @@ async fn run_print(opts: CliOptions<'_>) -> Result<CliResult> {
     let mut child = cmd
         .spawn()
         .context("Failed to spawn omp CLI. Install it with: bun install -g @oh-my-pi/pi-coding-agent")?;
-    announce_spawn(opts.event_tx.as_ref(), &child);
+    announce_omp_spawn(opts.event_tx.as_ref(), &child)?;
     let stderr = stderr_tail(child.stderr.take(), opts.redactor());
     {
         let mut stdin = child.stdin.take().expect("stdin piped");
@@ -1211,7 +1431,7 @@ async fn run_print(opts: CliOptions<'_>) -> Result<CliResult> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{message_text, omp_tools, resolve_model, run, run_mcp_json, Totals};
+    use super::{local_auth_at_with_private_paths, local_auth_models_for, message_text, omp_tools, resolve_model, run, run_mcp_json, LocalVertexAuth, Totals};
     use crate::cli::CliOptions;
 
     #[test]
@@ -1304,6 +1524,148 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore]
+    async fn live_local_vertex_turn_keeps_bearer_and_high_thinking() {
+        let _proxy = crate::key_proxy::tests::test_proxy();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = axum::Router::new().route(
+            "/v1/pi/stream",
+            axum::routing::post({
+                let seen = seen.clone();
+                move |headers: axum::http::HeaderMap, body: String| {
+                    let seen = seen.clone();
+                    async move {
+                        let authorization = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        seen.lock().unwrap().push((authorization, body));
+                        let message = serde_json::json!({
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "HIGH"}],
+                            "api": "google-vertex",
+                            "provider": "google-vertex",
+                            "model": "gemini-test-model",
+                            "usage": {
+                                "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 2,
+                                "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}
+                            },
+                            "stopReason": "stop",
+                            "timestamp": 1
+                        });
+                        let mut start = message.clone();
+                        start["content"] = serde_json::json!([]);
+                        let mut text_start = message.clone();
+                        text_start["content"] = serde_json::json!([{"type": "text", "text": ""}]);
+                        let stream = format!(
+                            "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                            serde_json::json!({"type": "start", "partial": start}),
+                            serde_json::json!({"type": "text_start", "contentIndex": 0, "partial": text_start}),
+                            serde_json::json!({"type": "text_delta", "contentIndex": 0, "delta": "HIGH", "partial": message.clone()}),
+                            serde_json::json!({"type": "text_end", "contentIndex": 0, "content": "HIGH", "partial": message.clone()}),
+                            serde_json::json!({"type": "done", "reason": "stop", "message": message}),
+                        );
+                        (axum::http::StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "text/event-stream")], stream)
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let agent_id = uuid::Uuid::new_v4();
+        let token = "cd".repeat(32);
+        let auth = LocalVertexAuth {
+            agent_id,
+            model: "google-vertex/gemini-test-model".into(),
+            models_path: "/private/models.yml".into(),
+            credentials_path: "/private/adc.json".into(),
+            project: "project".into(),
+            location: "global".into(),
+            gateway_token: token.clone(),
+            port,
+            private_paths: Vec::new(),
+        };
+        let models = "providers:\n  google-vertex:\n    api: google-vertex\n    auth: none\n    baseUrl: https://aiplatform.googleapis.com\n    headers:\n      x-goog-user-project: project\n    models:\n      - id: gemini-test-model\n        contextWindow: 1048576\n        maxTokens: 65536\n        reasoning: true\n";
+        let job: loka_shared::runners::RunnerJob = serde_json::from_value(serde_json::json!({
+            "lease_id": uuid::Uuid::new_v4(), "run_id": uuid::Uuid::new_v4(), "session_id": uuid::Uuid::new_v4(),
+            "agent_id": agent_id, "runner_id": uuid::Uuid::new_v4(), "kind": "turn", "cli": "omp",
+            "model": auth.model, "prompt": "Reply HIGH", "system_prompt": null,
+            "workspace": {"key": "agents/a", "repo": null, "branch": null, "base_branch": null, "create": false},
+            "cli_session_id": null, "resume": false, "fork": false, "lean": true, "max_turns": 0,
+            "timeout_secs": 60, "effort": "high", "fast": false, "mcp_token": "t", "publish": null,
+            "private": true, "omp_models": models,
+        }))
+        .unwrap();
+        let projected = local_auth_models_for(&auth, &job, true, false).unwrap().unwrap();
+        let projected_models = projected.models().to_string();
+        assert!(!projected_models.contains(&token));
+        let dir = std::env::temp_dir().join(format!("loka-omp-scoped-{}", uuid::Uuid::new_v4()));
+        let home = dir.join("home");
+        let config = dir.join("config");
+        let sessions = dir.join("sessions");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(config.join("models.yml"), projected_models).unwrap();
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            projected.run(async {
+                let mut cmd = tokio::process::Command::new(std::env::var("OMP_BIN").unwrap_or_else(|_| "omp".into()));
+                cmd.current_dir(&dir);
+                cmd.env_clear();
+                cmd.env("PATH", std::env::var("PATH").unwrap());
+                cmd.env("HOME", &home);
+                cmd.env("PI_CONFIG_DIR", &config);
+                cmd.env("OMP_CONFIG_DIR", &config);
+                cmd.env("PI_CODING_AGENT_DIR", &config);
+                cmd.args([
+                    "--print",
+                    "--mode",
+                    "json",
+                    "--auto-approve",
+                    "--no-title",
+                    "--no-tools",
+                    "--no-skills",
+                    "--no-rules",
+                    "--no-extensions",
+                    "--no-lsp",
+                    "--no-session",
+                    "--max-time",
+                    "20",
+                    "--model",
+                    "google-vertex/gemini-test-model",
+                    "--thinking",
+                    "high",
+                    "Reply HIGH",
+                ]);
+                cmd.arg("--session-dir").arg(&sessions);
+                cmd.stdin(std::process::Stdio::null());
+                cmd.stdout(std::process::Stdio::piped());
+                cmd.stderr(std::process::Stdio::piped());
+                cmd.kill_on_drop(true);
+                let child = cmd.spawn().unwrap();
+                super::announce_omp_spawn(None, &child).unwrap();
+                child.wait_with_output().await.unwrap()
+            }),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("omp timed out after {} requests", seen.lock().unwrap().len()));
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("HIGH"));
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, format!("Bearer {token}"));
+        let body: serde_json::Value = serde_json::from_str(&requests[0].1).unwrap();
+        assert_eq!(body.pointer("/options/reasoning").and_then(serde_json::Value::as_str), Some("high"));
+        drop(requests);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn the_models_provider_goes_through_the_key_proxy() {
         let proxy = crate::key_proxy::tests::test_proxy();
@@ -1334,6 +1696,111 @@ pub(crate) mod tests {
         assert!(serde_yaml::to_string(&builtin).unwrap().contains("baseUrl: http://127.0.0.1:"));
         let mut missing = serde_yaml::Value::Mapping(Default::default());
         assert!(!super::shield_provider(proxy, &mut cmd, &mut missing, "openrouter"));
+    }
+
+    #[test]
+    fn local_vertex_auth_is_scoped_and_only_projects_proxy_placeholders() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        let proxy = crate::key_proxy::tests::test_proxy();
+        let agent_id = uuid::Uuid::new_v4();
+        let token = "ab".repeat(32);
+        let auth = LocalVertexAuth {
+            agent_id,
+            model: "google-vertex/gemini-test-model".into(),
+            models_path: "/private/models.yml".into(),
+            credentials_path: "/private/adc.json".into(),
+            project: "project".into(),
+            location: "global".into(),
+            gateway_token: token.clone(),
+            port: 43123,
+            private_paths: Vec::new(),
+        };
+        let models = "providers:\n  other:\n    baseUrl: https://other.example/v1\n    models:\n      - id: other\n  google-vertex:\n    api: old\n    apiKey: old-key\n    baseUrl: https://old.example\n    headers:\n      Authorization: old-header\n    models:\n      - id: gemini-test-model\n        contextWindow: 1000000\n        baseUrl: https://model-old.example\n        apiKey: model-old-key\n";
+        let mut job: loka_shared::runners::RunnerJob = serde_json::from_value(serde_json::json!({
+            "lease_id": uuid::Uuid::new_v4(), "run_id": uuid::Uuid::new_v4(), "session_id": uuid::Uuid::new_v4(),
+            "agent_id": agent_id, "runner_id": uuid::Uuid::new_v4(), "kind": "turn", "cli": "omp",
+            "model": auth.model, "prompt": "p", "system_prompt": null,
+            "workspace": {"key": "agents/a", "repo": null, "branch": null, "base_branch": null, "create": false},
+            "cli_session_id": null, "resume": false, "fork": false, "lean": true, "max_turns": 0,
+            "timeout_secs": 60, "effort": "high", "fast": false, "mcp_token": "t", "publish": null,
+            "private": true, "omp_models": models,
+        }))
+        .unwrap();
+
+        let projected_auth = local_auth_models_for(&auth, &job, true, false).unwrap().unwrap();
+        let projected = projected_auth.models();
+        assert!(!projected.contains(&token) && !projected.contains("old-key") && !projected.contains("old-header"), "{projected}");
+        assert!(!projected.contains("old.example") && projected.contains("contextWindow: 1000000"), "{projected}");
+        assert!(projected.contains("other.example") && projected.contains("api: google-vertex") && projected.contains("transport: pi-native"), "{projected}");
+        assert!(projected.contains("Bearer loka-") && projected.contains("baseUrl: http://127.0.0.1:"), "{projected}");
+        let mut projected_value: serde_yaml::Value = serde_yaml::from_str(projected).unwrap();
+        let base = projected_value["providers"]["google-vertex"]["baseUrl"].as_str().unwrap().to_string();
+        let mut cmd = tokio::process::Command::new("true");
+        assert!(super::shield_provider(proxy, &mut cmd, &mut projected_value, "google-vertex"));
+        assert_eq!(projected_value["providers"]["google-vertex"]["baseUrl"].as_str(), Some(base.as_str()));
+
+        job.kind = "task".into();
+        assert!(local_auth_models_for(&auth, &job, true, false).unwrap().is_some());
+        assert!(local_auth_models_for(&auth, &job, true, true).unwrap().is_none());
+        assert!(local_auth_models_for(&auth, &job, false, false).unwrap().is_none());
+        job.agent_id = uuid::Uuid::new_v4();
+        assert!(local_auth_models_for(&auth, &job, true, false).unwrap().is_none());
+
+        let root = std::env::temp_dir().join(format!("loka-omp-auth-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        assert!(local_auth_at_with_private_paths(&root, &[]).unwrap().is_none());
+        let auth_dir = root.join("model-auth");
+        std::fs::create_dir(&auth_dir).unwrap();
+        let models_path = root.join("models.yml");
+        std::fs::write(&models_path, models).unwrap();
+        let profile = auth_dir.join("omp-vertex.json");
+        let missing_credentials = root.join("missing-adc.json");
+        std::fs::write(
+            &profile,
+            serde_json::json!({
+                "agentId": agent_id,
+                "model": "google-vertex/gemini-test-model",
+                "modelsPath": models_path,
+                "credentialsPath": missing_credentials,
+                "project": "project",
+                "location": "global",
+                "gatewayToken": token,
+                "port": 43123,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let public = local_auth_at_with_private_paths(&root, &[]).err().unwrap();
+            assert_eq!(public.downcast_ref::<std::io::Error>().map(std::io::Error::kind), Some(std::io::ErrorKind::PermissionDenied));
+            std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let private_paths = crate::cli::both_spellings(&auth_dir);
+        let missing = local_auth_at_with_private_paths(&root, &private_paths).err().unwrap();
+        assert_eq!(missing.downcast_ref::<std::io::Error>().map(std::io::Error::kind), Some(std::io::ErrorKind::NotFound));
+
+        let credential_alias_dir = root.join("credential-alias");
+        let credential_target_dir = root.join("credential-target");
+        std::fs::create_dir(&credential_alias_dir).unwrap();
+        std::fs::create_dir(&credential_target_dir).unwrap();
+        let credential_target = credential_target_dir.join("adc.json");
+        std::fs::write(&credential_target, "{}").unwrap();
+        let credential_alias = credential_alias_dir.join("adc.json");
+        std::os::unix::fs::symlink(&credential_target, &credential_alias).unwrap();
+        let mut profile_value: serde_json::Value = serde_json::from_slice(&std::fs::read(&profile).unwrap()).unwrap();
+        profile_value["credentialsPath"] = serde_json::Value::String(credential_alias.display().to_string());
+        std::fs::write(&profile, serde_json::to_vec(&profile_value).unwrap()).unwrap();
+        let mut private_paths = crate::cli::both_spellings(&auth_dir);
+        private_paths.extend(crate::cli::both_spellings(&credential_alias_dir));
+        let escaped = local_auth_at_with_private_paths(&root, &private_paths).err().unwrap();
+        assert_eq!(escaped.downcast_ref::<std::io::Error>().map(std::io::Error::kind), Some(std::io::ErrorKind::PermissionDenied));
+        private_paths.extend(crate::cli::both_spellings(&credential_target_dir));
+        assert!(local_auth_at_with_private_paths(&root, &private_paths).unwrap().is_some());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

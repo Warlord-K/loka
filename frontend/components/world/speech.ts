@@ -167,8 +167,23 @@ class Speech {
         p.reject(new Error(String(m.error)));
       } else p.resolve(m);
     };
+    w.onerror = (e: ErrorEvent) => {
+      e.preventDefault();
+      this.fail(w, e.message ? `${MODEL_PROBLEM}: ${e.message}` : MODEL_PROBLEM);
+    };
+    w.onmessageerror = () => this.fail(w, MODEL_PROBLEM);
     this.worker = w;
     return w;
+  }
+
+  private fail(w: Worker, why: string) {
+    if (this.worker !== w) return;
+    this.worker = null;
+    w.terminate();
+    const waiting = [...this.pending.values()];
+    this.pending.clear();
+    this.set({ loading: { stt: null, tts: null }, error: why });
+    for (const p of waiting) p.reject(new Error(why));
   }
 
   private set(patch: Partial<SpeechStatus>) {

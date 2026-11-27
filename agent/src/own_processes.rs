@@ -26,7 +26,7 @@ pub fn note(launcher: &str) -> String {
     )
 }
 
-fn owned_dir(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn owned_dir(dir: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let name = dir.file_name()?.to_str()?;
     let hex = name.strip_prefix(crate::cli::QUEST_TEMP_PREFIX).or_else(|| name.strip_prefix(crate::cli::SESSION_TEMP_PREFIX))?;

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use loka_shared::context::SentContext;
 use loka_shared::guests::in_thread;
 use loka_shared::models::AgentTask;
@@ -125,8 +125,7 @@ async fn compact_on_request(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem], 
     let compacted = match main {
         Some(main) if !after_reset && loka_shared::context::compact_unsupported(&main.backend).is_none() => {
             let _ = ctx.store.set_agent_status(agent.id, "thinking", None).await;
-            let environment = ctx.store.secrets_for_agent(agent.id).await.unwrap_or_default();
-            let done = compact(ctx, agent, &main, main.context_tokens, &environment).await;
+            let done = compact(ctx, agent, &main, main.context_tokens).await;
             let _ = ctx.store.set_agent_status(agent.id, "idle", agent.status_detail.as_deref()).await;
             done
         }
@@ -150,7 +149,9 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
     ctx.warm.evict(main.id).await;
     let kit = super::kit::for_agent(ctx, agent.id).await?;
     let provider_keys = ctx.store.provider_keys_for_agent(agent.id).await?;
-    let environment = ctx.store.secrets_for_agent(agent.id).await?;
+    let (agent_environment, job_environment) = turn_environment(ctx, agent.id, &main.backend).await?;
+    let mut environment = provider_keys.clone();
+    environment.extend(agent_environment);
     let omp = ctx.store.resolved_omp_config(agent.id, &main.backend).await?;
     let home = super::agent_home(ctx, &agent.slug);
     tokio::fs::create_dir_all(&home).await?;
@@ -194,7 +195,7 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
         lean: true,
         effort: None,
         fast: false,
-        environment: Default::default(),
+        environment: job_environment,
         mcp_has_secrets: kit.has_secret_refs,
         sensitive: !environment.is_empty() || kit.has_secret_refs,
         rewind_to: None,
@@ -267,16 +268,19 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
 async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result<()> {
     let turn_started = Instant::now();
     let (main, handoff) = ensure_main_session(ctx, agent).await?;
-    let (tasks, rules, kit, provider_keys, environment, omp, teams, before_big_work) = tokio::try_join!(
+    let (tasks, rules, kit, provider_keys, environments, omp, teams, before_big_work) = tokio::try_join!(
         async { Ok::<_, anyhow::Error>(referenced_tasks(ctx, items).await) },
         ctx.store.rules_for(agent.owner_user_id, agent.org_id),
         super::kit::for_agent(ctx, agent.id),
         ctx.store.provider_keys_for_agent(agent.id),
-        ctx.store.secrets_for_agent(agent.id),
+        turn_environment(ctx, agent.id, &main.backend),
         ctx.store.resolved_omp_config(agent.id, &main.backend),
         async { Ok::<_, anyhow::Error>(ctx.store.teams_of_agent(agent.id).await.unwrap_or_default()) },
         ctx.store.agent_before_big_work(agent),
     )?;
+    let (agent_environment, job_environment) = environments;
+    let mut environment = provider_keys.clone();
+    environment.extend(agent_environment);
     let rules_text = [
         prompts::rules(&rules, "talk", &ctx.owner),
         prompts::before_big_work(before_big_work).to_string(),
@@ -383,7 +387,7 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
         lean: true,
         effort: options.effort.as_deref(),
         fast: options.fast,
-        environment: Default::default(),
+        environment: job_environment,
         mcp_has_secrets: kit.has_secret_refs,
         sensitive: !environment.is_empty() || kit.has_secret_refs,
         rewind_to: rewind.anchor(),
@@ -485,7 +489,7 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
     let used = runs::context_tokens(&main.backend, &result.usage);
     if let Some(limit) = prompts::compaction_due(&main.backend, &main.model, used) {
         if ctx.store.should_compact(main.id, run.id, used, limit).await.unwrap_or(true)
-            && compact(ctx, agent, &main, used, &environment).await
+            && compact(ctx, agent, &main, used).await
         {
             let _ = ctx.store.announce_context(agent.id).await;
         }
@@ -542,6 +546,20 @@ fn redact_secrets<'a>(text: &str, values: impl Iterator<Item = &'a String>) -> S
     crate::cli::host_redactor().extended(values).redact(text)
 }
 
+async fn turn_environment(
+    ctx: &Ctx,
+    agent_id: Uuid,
+    backend: &str,
+) -> Result<(std::collections::BTreeMap<String, String>, std::collections::BTreeMap<String, String>)> {
+    let keys = ctx.store.keys_for_agent(agent_id).await?;
+    let environment = keys.values.clone();
+    let job_keys = ctx.store.job_keys(agent_id, backend, "turn", false, keys).await?;
+    if let Some(name) = job_keys.vault_refs.keys().next() {
+        bail!("Vault reference for {name} could not be read: main chats use stored values only. Store the value itself to use it in chat.");
+    }
+    Ok((environment, job_keys.values))
+}
+
 fn redact_action(
     action: Action,
     environment: &std::collections::BTreeMap<String, String>,
@@ -588,7 +606,6 @@ async fn compact(
     agent: &WorldAgent,
     main: &AgentSession,
     used: i64,
-    environment: &std::collections::BTreeMap<String, String>,
 ) -> bool {
     let Some(sid) = main.cli_session_id.clone() else {
         return false;
@@ -597,6 +614,14 @@ async fn compact(
     ctx.warm.evict(main.id).await;
     let home = super::agent_home(ctx, &agent.slug);
     let omp_models = ctx.store.resolved_omp_config(agent.id, &main.backend).await.ok().flatten().map(|omp| omp.models_yml);
+    let Ok(provider_keys) = ctx.store.provider_keys_for_agent(agent.id).await else {
+        return false;
+    };
+    let Ok((agent_environment, job_environment)) = turn_environment(ctx, agent.id, &main.backend).await else {
+        return false;
+    };
+    let mut environment = provider_keys.clone();
+    environment.extend(agent_environment);
     let Ok(run) = ctx
         .store
         .create_run(NewRun {
@@ -630,14 +655,14 @@ async fn compact(
         lean: true,
         effort: None,
         fast: false,
-        environment: Default::default(),
+        environment: job_environment,
         mcp_has_secrets: false,
         sensitive: !environment.is_empty(),
         rewind_to: None,
         approval: Default::default(),
         steer: Default::default(),
         omp_models,
-        provider_keys: ctx.store.provider_keys_for_agent(agent.id).await.unwrap_or_default(),
+        provider_keys,
         readable_files: Vec::new(),
     };
     match tokio::time::timeout(TURN_TIMEOUT, cli::run(&main.backend, opts)).await {
@@ -1135,7 +1160,9 @@ async fn write_handoff(ctx: &Ctx, agent: &WorldAgent, old: &AgentSession) -> Res
         return Ok("(no earlier memory)".to_string());
     };
     let provider_keys = ctx.store.provider_keys_for_agent(agent.id).await?;
-    let environment = ctx.store.secrets_for_agent(agent.id).await?;
+    let (agent_environment, job_environment) = turn_environment(ctx, agent.id, &old.backend).await?;
+    let mut environment = provider_keys.clone();
+    environment.extend(agent_environment);
     let prompt = "[handoff] You are about to move to a new mind and this conversation will end. Write down everything your next self needs to stay you: who you are and how you talk, the people you work with and what they like, every task you worked on with its outcome and files, the decisions made and why, promises you made, and anything you were about to do. The brevity rules do not apply to this one message: be complete, use as many lines as needed. Plain text, no actions block.";
     let home = super::agent_home(ctx, &agent.slug);
     let run = ctx
@@ -1168,7 +1195,7 @@ async fn write_handoff(ctx: &Ctx, agent: &WorldAgent, old: &AgentSession) -> Res
         lean: true,
         effort: None,
         fast: false,
-        environment: Default::default(),
+        environment: job_environment,
         mcp_has_secrets: false,
         sensitive: !environment.is_empty(),
         rewind_to: None,

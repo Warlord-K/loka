@@ -229,7 +229,7 @@ export function UpdateCard() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="pointer-events-none fixed inset-x-0 top-3 z-[60] flex justify-center px-3 sm:px-4">
+      <div className="pointer-events-none fixed inset-x-0 top-[max(4.5rem,calc(env(safe-area-inset-top)+4rem))] z-[60] flex justify-center px-3 sm:px-4">
         <AnimatePresence>
           {show && (
             <motion.div

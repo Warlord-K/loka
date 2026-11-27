@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Keycap, shortcutKeys } from "@/components/world/keycap";
+import { tipWorthShowing } from "@/lib/tooltip-policy";
 
 type Tip = { text: string; x: number; y: number; side: "top" | "bottom"; open: boolean; glide: boolean };
 
@@ -45,6 +46,27 @@ function adopt(el: HTMLElement): string | null {
   return tip && tip.trim() ? tip.replace(/\s+/g, " ").trim() : null;
 }
 
+function visibleText(el: HTMLElement): string {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let out = "";
+  for (let node = walker.nextNode(); node && out.length < 80; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (!parent || parent.closest("[aria-hidden='true'], .sr-only, kbd, [data-keycap]")) continue;
+    out += node.textContent ?? "";
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+
+function cutOff(el: HTMLElement): boolean {
+  if (el.scrollWidth > el.clientWidth + 1) return true;
+  const parts = el.querySelectorAll<HTMLElement>("*");
+  for (let i = 0; i < parts.length && i < 24; i += 1) {
+    const part = parts[i];
+    if (part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).textOverflow === "ellipsis") return true;
+  }
+  return false;
+}
+
 export function tipParts(raw: string): { label: string; keys: string[] | null } {
   const match = raw.match(/^(.*\S)\s*\(([^()]+)\)$/);
   const keys = match ? shortcutKeys(match[2]) : null;
@@ -83,7 +105,7 @@ export function TooltipLayer() {
     const show = (el: HTMLElement) => {
       const text = adopt(el);
       window.clearTimeout(s.leave);
-      if (!text) return close();
+      if (!text || !tipWorthShowing(text, visibleText(el), cutOff(el), !!tipParts(text).keys)) return close();
       window.clearTimeout(s.timer);
       s.target = el;
       s.watch?.disconnect();

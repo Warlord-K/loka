@@ -38,6 +38,7 @@ use outbox::{Batch, Deliver, EventSink, Outbox, Sent};
 use storage::RunnerStorage;
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+const GATE_LEASE_WAIT: Duration = Duration::from_secs(10);
 const BROWSER_CLOSE_LIMIT: Duration = Duration::from_secs(30);
 const UPDATE_DRAIN: Duration = Duration::from_secs(20);
 const IDLE_WAIT: Duration = Duration::from_secs(45);
@@ -673,6 +674,10 @@ pub async fn run() -> Result<()> {
         protect_user_settings()?;
     }
     prepare_root(&root).await?;
+    if cfg!(target_os = "macos") {
+        cli::load_device_private_paths()?;
+        crate::omp::load_local_auth(&root)?;
+    }
     close_leftover_browser_tabs(&root).await;
     spawn_browser_keep_alive(root.clone());
     let storage = RunnerStorage::from_env(&root, runner_id).await?;
@@ -1474,6 +1479,7 @@ async fn execute_job(
         stages,
         keys_changed: keys_changed.clone(),
         events,
+        lease_check: gate_lease_check(api),
     };
     let mut execution = Box::pin(async move {
         if WORK_KINDS.contains(&job_ref.kind.as_str()) {
@@ -1762,6 +1768,21 @@ struct JobState {
     stages: Arc<Mutex<Stages>>,
     keys_changed: Arc<Notify>,
     events: EventSink,
+    lease_check: crate::github_gate::LeaseCheck,
+}
+
+fn gate_lease_check(api: &RunnerApi) -> crate::github_gate::LeaseCheck {
+    let api = api.clone();
+    Arc::new(move |lease_id| {
+        let api = api.clone();
+        Box::pin(async move {
+            match tokio::time::timeout(GATE_LEASE_WAIT, api.heartbeat_lease(lease_id, None)).await {
+                Ok(Ok(Some(_))) => Some(true),
+                Ok(Ok(None)) => Some(false),
+                _ => None,
+            }
+        })
+    })
 }
 
 async fn execute_job_inner(
@@ -1771,7 +1792,7 @@ async fn execute_job_inner(
     warm: &Pool,
     state: JobState,
 ) -> Result<ExecutionOutcome> {
-    let JobState { state_may_change, checkpointed, started_session_id, pids, steer, stages, keys_changed, events } = state;
+    let JobState { state_may_change, checkpointed, started_session_id, pids, steer, stages, keys_changed, events, lease_check } = state;
     let claimed_at = SystemTime::now();
     let prepare_started = Instant::now();
     if CHAT_KINDS.contains(&job.kind.as_str()) {
@@ -1788,6 +1809,9 @@ async fn execute_job_inner(
         return published;
     }
     let room_answer = job.room_answer || loka_shared::world::room_answer_workspace_key(&job.workspace.key);
+    let own_device = cfg!(target_os = "macos") && storage.is_none();
+    let local_auth = crate::omp::local_auth_models(job, own_device, room_answer)?;
+    let omp_models = local_auth.as_ref().map(|auth| auth.models().to_string()).or_else(|| job.omp_models.clone());
     let work_root = root.to_path_buf();
     let workspace = if job.kind == "direct" {
         shared_folder(root, &job.workspace.key)?
@@ -1903,7 +1927,7 @@ async fn execute_job_inner(
         Some(gate) => {
             environment.extend(gate);
             let grant = crate::github_gate::grant_for(&workspace, job.workspace.repo.as_deref(), job.workspace.base_branch.as_deref()).await;
-            Some(crate::github_gate::OpenRun::new(job.lease_id, grant, pids.clone()))
+            Some(crate::github_gate::OpenRun::new(job.lease_id, grant, pids.clone(), Some(lease_check)))
         }
         None => None,
     };
@@ -1913,6 +1937,7 @@ async fn execute_job_inner(
             .entry("COMPOSE_PROJECT_NAME".into())
             .or_insert_with(|| compose_project_name(&job.workspace.key));
     }
+    let vertex_adc = vertex_adc_file(job, &environment, own_device, room_answer, local_auth.is_some())?;
     let mut media_roots = vec![workspace.clone()];
     if storage.is_none() && matches!(job.kind.as_str(), "task" | "followup") {
         let dir = secure_create_dir(root, &Path::new(crate::browser::MEDIA_DIR).join(job.agent_id.to_string()), false).await?;
@@ -2005,9 +2030,13 @@ async fn execute_job_inner(
         rewind_to: job.rewind_to.as_deref(),
         approval: cli::Approval::parse(job.approval.as_deref()),
         steer: steer.map(cli::SteerSlot::new).unwrap_or_default(),
-        omp_models: job.omp_models.clone(),
+        omp_models,
         provider_keys: job.provider_keys.clone(),
-        readable_files: if job.lean && job.kind == "turn" { skills.clone() } else { Vec::new() },
+        readable_files: if job.lean && job.kind == "turn" {
+            skills.clone()
+        } else {
+            vertex_adc.into_iter().collect()
+        },
     };
     state_may_change.store(true, Ordering::Release);
     stages.lock().unwrap().prepare_ms = Some(prepare_started.elapsed().as_millis());
@@ -2024,10 +2053,11 @@ async fn execute_job_inner(
         && job.rewind_to.is_none()
         && !compacting
         && !compact_first
+        && local_auth.is_none()
         && warm::supports_model(&job.cli, opts.model)
         && (!job.metered || warm::reports_usage(&job.cli))
         && warm.enabled();
-    let mut cli = Box::pin(async {
+    let cli = async {
         if warm_turn {
             let (result, timing) = match warm.turn(&job.cli, job.session_id, job.previous_run_id, job.run_id, &opts).await {
                 Err(e) if crate::acp::is_unoffered(&e) => return cli::run(&job.cli, opts).await,
@@ -2053,6 +2083,12 @@ async fn execute_job_inner(
             Ok(result)
         } else {
             cli::run_compacting(&job.cli, opts, compact_first).await
+        }
+    };
+    let mut cli = Box::pin(async {
+        match local_auth {
+            Some(auth) => auth.run(cli).await,
+            None => cli.await,
         }
     });
     let outcome = (&mut cli).await;
@@ -3244,6 +3280,65 @@ fn filtered_environment(
     Ok(filtered)
 }
 
+fn vertex_adc_file(
+    job: &RunnerJob,
+    environment: &BTreeMap<String, String>,
+    own_device: bool,
+    room_answer: bool,
+    locally_proxied: bool,
+) -> Result<Option<PathBuf>> {
+    if locally_proxied {
+        return Ok(None);
+    }
+    let Some(granted) = job.vertex_adc_path.as_deref() else {
+        return Ok(None);
+    };
+    let valid_job = own_device
+        && job.private
+        && !room_answer
+        && job.cli == "omp"
+        && matches!(job.kind.as_str(), "task" | "followup")
+        && ["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"]
+            .iter()
+            .all(|name| !job.vault_refs.contains_key(*name))
+        && job.environment.get("GOOGLE_APPLICATION_CREDENTIALS").map(String::as_str) == Some(granted)
+        && environment.get("GOOGLE_APPLICATION_CREDENTIALS").map(String::as_str) == Some(granted)
+        && loka_shared::runners::vertex_environment_is_configured(&job.model, job.omp_models.as_deref(), environment);
+    if !valid_job {
+        bail!("runner job contains an invalid Vertex credential file grant");
+    }
+    validated_vertex_adc_path(granted).map(Some)
+}
+
+fn validated_vertex_adc_path(value: &str) -> Result<PathBuf> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+
+    let configured = PathBuf::from(value);
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .context("HOME is required for a Vertex credential file grant")?;
+    let canonical_home = std::fs::canonicalize(home).context("failed to validate the Vertex credential file grant")?;
+    let canonical = std::fs::canonicalize(&configured).context("failed to validate the Vertex credential file grant")?;
+    let parent = canonical.parent().context("invalid Vertex credential file grant")?;
+    let config = canonical_home.join(".config");
+    if !configured.is_absolute()
+        || configured.as_os_str() != canonical.as_os_str()
+        || canonical.file_name().and_then(|name| name.to_str()) != Some("application_default_credentials.json")
+        || parent.parent() != Some(config.as_path())
+        || parent.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("gcloud"))
+    {
+        bail!("invalid Vertex credential file grant");
+    }
+    let metadata = std::fs::symlink_metadata(&canonical).context("failed to validate the Vertex credential file grant")?;
+    #[cfg(unix)]
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.uid() != cli::runner_uid() || metadata.mode() & 0o777 != 0o600 {
+        bail!("Vertex credential file grant must name a private owner file");
+    }
+    Ok(canonical)
+}
+
 fn validated_relative_path(value: &str) -> Result<PathBuf> {
     if value.is_empty() || value.len() > 240 {
         bail!("invalid workspace key");
@@ -3623,6 +3718,30 @@ mod tests {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let error = send_json(|| client.post(format!("http://127.0.0.1:{closed}/events")), &json!({})).await.unwrap_err();
         assert!(refused(&error));
+    }
+
+    #[tokio::test]
+    async fn the_github_gate_asks_the_server_whether_a_lease_still_runs() {
+        async fn answering(status: &'static str) -> RunnerApi {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buffer = [0u8; 4096];
+                let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buffer).await;
+                let reply = format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            });
+            api_at(format!("http://127.0.0.1:{port}"))
+        }
+        fn api_at(base_url: String) -> RunnerApi {
+            RunnerApi { client: Client::new(), stream_client: Client::new(), base_url, runner_id: Uuid::new_v4(), token: "t".into() }
+        }
+        let lease = Uuid::new_v4();
+        assert_eq!(gate_lease_check(&answering("204 No Content").await)(lease).await, Some(true));
+        assert_eq!(gate_lease_check(&answering("409 Conflict").await)(lease).await, Some(false));
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert_eq!(gate_lease_check(&api_at(format!("http://127.0.0.1:{closed}")))(lease).await, None, "an unreachable server says nothing");
     }
 
     #[tokio::test]

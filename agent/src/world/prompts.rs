@@ -3115,7 +3115,7 @@ report -->"#;
         let main = persona(&agent(&[], true), "Sam");
         let resident = persona(&agent(&[], false), "Sam");
         for prompt in [main, resident] {
-            assert!(prompt.contains("Where things live"));
+            assert!(prompt.contains("Cmd K"));
             assert!(prompt.contains("share_link kind quest-diff"));
             assert!(prompt.contains("open:terminal"));
         }

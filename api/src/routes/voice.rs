@@ -926,3 +926,96 @@ mod tests {
         assert!(call_diagnostics(&json!({ "deep": {} })).is_none());
     }
 }
+
+const DICTATE_MAX_BYTES: usize = 16 * 1024 * 1024;
+const DICTATE_TIMEOUT: Duration = Duration::from_secs(90);
+
+pub fn dictate_body_limit() -> axum::extract::DefaultBodyLimit {
+    axum::extract::DefaultBodyLimit::max(DICTATE_MAX_BYTES)
+}
+
+#[derive(Deserialize)]
+pub struct DictateBody {
+    audio: String,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+}
+
+fn dictate_refusal(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}
+
+async fn wispr_key_for(state: &AppState, user: Uuid) -> Option<String> {
+    match state.world.provider_key(user, loka_shared::providers::WISPR_KEY).await {
+        Ok(key) => key,
+        Err(e) => {
+            warn!(error = %e, "could not read the caller's Wispr Flow key");
+            None
+        }
+    }
+}
+
+pub async fn dictation(State(state): State<AppState>, Extension(viewer): Extension<Viewer>) -> Json<Value> {
+    Json(json!({ "wispr": wispr_key_for(&state, viewer.user).await.is_some() }))
+}
+
+fn tail_chars(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    text.chars().skip(count.saturating_sub(max)).collect()
+}
+
+pub async fn dictate(State(state): State<AppState>, Extension(viewer): Extension<Viewer>, Json(body): Json<DictateBody>) -> Response {
+    let Some(key) = wispr_key_for(&state, viewer.user).await else {
+        return dictate_refusal(StatusCode::PRECONDITION_FAILED, "Add your Wispr Flow key in Settings > Keys to dictate with Wispr Flow");
+    };
+    if body.audio.is_empty() || base64::engine::general_purpose::STANDARD.decode(body.audio.as_bytes()).is_err() {
+        return dictate_refusal(StatusCode::BAD_REQUEST, "The recording could not be read");
+    }
+    let mut payload = json!({
+        "audio": body.audio,
+        "context": {
+            "app": { "type": "ai" },
+            "textbox_contents": {
+                "before_text": tail_chars(body.before.as_deref().unwrap_or(""), 1000),
+                "selected_text": "",
+                "after_text": body.after.as_deref().unwrap_or("").chars().take(1000).collect::<String>(),
+            },
+        },
+    });
+    if let Some(language) = body.language.as_deref().map(str::trim).filter(|l| l.len() == 2 && l.chars().all(|c| c.is_ascii_lowercase())) {
+        payload["language"] = json!([language]);
+    }
+    let sent = reqwest::Client::new()
+        .post(loka_shared::providers::WISPR_TRANSCRIBE_URL)
+        .bearer_auth(key)
+        .timeout(DICTATE_TIMEOUT)
+        .json(&payload)
+        .send()
+        .await;
+    let response = match sent {
+        Ok(response) => response,
+        Err(e) => {
+            warn!(error = %e, "wispr flow request failed");
+            return dictate_refusal(StatusCode::BAD_GATEWAY, "Could not reach Wispr Flow");
+        }
+    };
+    let status = response.status();
+    let reply: Value = response.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        warn!(status = status.as_u16(), detail = %reply.get("detail").map(|d| d.to_string()).unwrap_or_default(), "wispr flow refused a dictation");
+        let message = match status.as_u16() {
+            401 | 403 => "Wispr Flow rejected your key. Check it in Settings > Keys",
+            413 => "That recording was too long for Wispr Flow",
+            429 => "Wispr Flow is rate limiting your key. Try again in a moment",
+            400 => "Wispr Flow could not hear any words",
+            _ => "Wispr Flow could not transcribe that",
+        };
+        return dictate_refusal(StatusCode::BAD_GATEWAY, message);
+    }
+    let text = reply.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    Json(json!({ "text": text })).into_response()
+}

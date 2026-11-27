@@ -16,10 +16,10 @@ export interface WorkspaceLayout {
 
 export interface WorkspaceStore {
   last: string | null;
-  canvases: Record<string, WorkspaceLayout & { at: number }>;
+  canvases: Record<string, WorkspaceLayout & { at: number; chatSet?: boolean }>;
 }
 
-export const DEFAULT_LAYOUT: WorkspaceLayout = { workspace: false, channels: true, chat: true, channel: null, rail: "room" };
+export const DEFAULT_LAYOUT: WorkspaceLayout = { workspace: false, channels: true, chat: false, channel: null, rail: "room" };
 
 export const EMPTY_STORE: WorkspaceStore = { last: null, canvases: {} };
 
@@ -35,12 +35,13 @@ export function layoutKey(userId: string | null): string {
   return `world.workspace.${userId ?? "anon"}`;
 }
 
-function layoutOf(value: unknown): WorkspaceLayout & { at: number } {
+function layoutOf(value: unknown): WorkspaceLayout & { at: number; chatSet?: boolean } {
   const fields = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
   return {
     workspace: typeof fields.workspace === "boolean" ? fields.workspace : DEFAULT_LAYOUT.workspace,
     channels: typeof fields.channels === "boolean" ? fields.channels : DEFAULT_LAYOUT.channels,
-    chat: typeof fields.chat === "boolean" ? fields.chat : DEFAULT_LAYOUT.chat,
+    chat: fields.chatSet === true && typeof fields.chat === "boolean" ? fields.chat : DEFAULT_LAYOUT.chat,
+    ...(fields.chatSet === true ? { chatSet: true } : {}),
     channel: id(fields.channel),
     rail: isRailTab(fields.rail) ? fields.rail : DEFAULT_LAYOUT.rail,
     at: typeof fields.at === "number" && Number.isFinite(fields.at) ? fields.at : 0,
@@ -86,7 +87,7 @@ export function opensAsWorkspace(store: WorkspaceStore, canvas: string | null | 
 export function remember(store: WorkspaceStore, canvas: string | null | undefined, change: Partial<WorkspaceLayout>, now: number): WorkspaceStore {
   const key = id(canvas);
   if (!key) return store;
-  const next = layoutOf({ ...layoutFor(store, key), ...change, at: now });
+  const next = layoutOf({ ...layoutFor(store, key), ...change, at: now, chatSet: Boolean(store.canvases[key]?.chatSet) || "chat" in change });
   const canvases = capped({ ...store.canvases, [key]: next });
   const last = next.workspace ? key : store.last === key ? null : store.last;
   return { last: last && canvases[last] ? last : null, canvases };

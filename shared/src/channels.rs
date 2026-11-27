@@ -143,6 +143,34 @@ pub fn mention_tokens(body: &str) -> Vec<String> {
     out
 }
 
+pub fn person_handle(name: &str) -> String {
+    name.split_whitespace()
+        .map(|word| word.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+pub fn first_name_mentions(tokens: &[String], people: &[(Uuid, Option<String>)], taken: &std::collections::HashSet<String>) -> Vec<Uuid> {
+    let mut out = Vec::new();
+    for token in tokens {
+        if taken.contains(token) {
+            continue;
+        }
+        let matches: Vec<Uuid> = people
+            .iter()
+            .filter(|(_, name)| name.as_deref().and_then(|n| n.split_whitespace().next()).is_some_and(|first| handle(first) == *token))
+            .map(|(id, _)| *id)
+            .collect();
+        if let [only] = matches.as_slice() {
+            if !out.contains(only) {
+                out.push(*only);
+            }
+        }
+    }
+    out
+}
+
 pub fn spell_out_mentions(body: &str, names: &[(String, String)]) -> String {
     let mut spaced: Vec<&(String, String)> = names.iter().filter(|(name, handle)| name.trim().contains(char::is_whitespace) && !handle.is_empty()).collect();
     spaced.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
@@ -680,6 +708,18 @@ impl WorldStore {
             })
             .map(|(id, _, _, _)| *id)
             .collect();
+        let agent_tokens: std::collections::HashSet<String> = agents
+            .iter()
+            .flat_map(|a| [handle(&a.slug), handle(&a.name)])
+            .chain(aliases.values().flatten().map(|s| handle(s)))
+            .chain(["here", "channel", "everyone"].map(String::from))
+            .collect();
+        let people: Vec<(Uuid, Option<String>)> = users.iter().map(|(id, name, _, _)| (*id, name.clone())).collect();
+        for id in first_name_mentions(&tokens, &people, &agent_tokens) {
+            if !mentioned_users.contains(&id) {
+                mentioned_users.push(id);
+            }
+        }
         for (id, _, _, main) in &users {
             let Some(main) = main else { continue };
             if !mentioned_users.contains(id) || Some(*id) == poster || mentioned_agents.iter().any(|a| a.id == *main) {
@@ -880,6 +920,20 @@ mod tests {
         );
         assert_eq!(spell_out_mentions("@Bezier Bastions and mail@Bezier Bastion", &names), "@Bezier Bastions and mail@Bezier Bastion");
         assert_eq!(mention_tokens(&spell_out_mentions("ping @Bezier Bastion", &names)), vec!["bezierbastion"]);
+    }
+
+    #[test]
+    fn people_answer_to_a_unique_first_name() {
+        let sam = Uuid::new_v4();
+        let priya = Uuid::new_v4();
+        let other_priya = Uuid::new_v4();
+        let people = vec![(sam, Some("Sam Rivera".to_string())), (priya, Some("Priya Shah".to_string())), (other_priya, Some("Priya Rao".to_string())), (Uuid::new_v4(), None)];
+        let taken: std::collections::HashSet<String> = ["bezier".to_string()].into();
+        assert_eq!(first_name_mentions(&mention_tokens("thanks @Sam, and @priya"), &people, &taken), vec![sam]);
+        let bezier = vec![(Uuid::new_v4(), Some("Bezier Jones".to_string()))];
+        assert!(first_name_mentions(&mention_tokens("@bezier ship it"), &bezier, &taken).is_empty());
+        assert_eq!(person_handle("Sam  Rivera-Lopez"), "sam-riveralopez");
+        assert_eq!(handle(&person_handle("Ana Lima")), handle("Ana Lima"));
     }
 
     #[test]

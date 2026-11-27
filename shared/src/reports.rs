@@ -202,6 +202,9 @@ pub struct Revision {
     pub created_at: DateTime<Utc>,
     #[sqlx(default)]
     pub canvas: Option<serde_json::Value>,
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub version: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,6 +264,11 @@ fn present<'de, D: serde::Deserializer<'de>>(value: D) -> std::result::Result<Op
 
 #[derive(Debug)]
 pub struct StaleReport(pub Box<Report>);
+
+fn history_content<'a>(report: &Report, title: &'a str, body: &'a str, folder: &'a str, tags: &'a [String], canvas: Option<&'a serde_json::Value>) -> crate::history::Content<'a> {
+    let workspace = report.kind == "canvas";
+    crate::history::Content { title, folder, tags, body: (!workspace).then_some(body), canvas: if workspace { canvas } else { None } }
+}
 
 pub(crate) fn normalize_workspace_summary(kind: &str, body: &mut String) {
     if kind != "canvas" {
@@ -838,18 +846,19 @@ impl WorldStore {
         .bind(practice)
         .fetch_one(&mut **tx)
         .await?;
+        let version = crate::history::record(tx, report.id, None, &history_content(&report, &report.title, &report.body, &report.folder, &report.tags, report.canvas.as_ref())).await?;
         sqlx::query(
-            "INSERT INTO world_report_revisions (report_id, revision, title, body, folder, tags, author_agent_id, author_user_id, canvas)
-             VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)",
+            "INSERT INTO world_report_revisions (report_id, revision, title, body, folder, tags, author_agent_id, author_user_id, version, size)
+             VALUES ($1, 1, $2, '', $3, $4, $5, $6, $7, $8)",
         )
         .bind(report.id)
         .bind(&report.title)
-        .bind(&report.body)
         .bind(&report.folder)
         .bind(&report.tags)
         .bind(new.by.agent())
         .bind(new.by.user())
-        .bind(&canvas)
+        .bind(&version)
+        .bind(report.body.len() as i32)
         .execute(&mut **tx)
         .await?;
         Ok(report)
@@ -1142,7 +1151,7 @@ impl WorldStore {
 
     pub async fn report_revisions(&self, id: Uuid) -> Result<Vec<RevisionBrief>> {
         Ok(sqlx::query_as::<_, RevisionBrief>(
-            "SELECT revision, title, folder, tags, author_agent_id, author_user_id, created_at, octet_length(body) AS size
+            "SELECT revision, title, folder, tags, author_agent_id, author_user_id, created_at, COALESCE(size, octet_length(body)) AS size
              FROM world_report_revisions WHERE report_id = $1 ORDER BY revision DESC",
         )
         .bind(id)
@@ -1151,20 +1160,31 @@ impl WorldStore {
     }
 
     pub async fn report_revision(&self, id: Uuid, revision: i32) -> Result<Option<Revision>> {
-        Ok(sqlx::query_as::<_, Revision>(
-            "SELECT revision, title, body, folder, tags, author_agent_id, author_user_id, created_at, canvas
+        let mut conn = self.pool().acquire().await?;
+        let Some(mut revision) = sqlx::query_as::<_, Revision>(
+            "SELECT revision, title, body, folder, tags, author_agent_id, author_user_id, created_at, canvas, version
              FROM world_report_revisions WHERE report_id = $1 AND revision = $2",
         )
         .bind(id)
         .bind(revision)
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *conn)
         .await?
-        .map(|mut revision| {
-            if revision.canvas.is_some() {
-                normalize_workspace_summary("canvas", &mut revision.body);
-            }
-            revision
-        }))
+        else {
+            return Ok(None);
+        };
+        if let Some(version) = revision.version.take() {
+            let Some(doc) = crate::history::load(&mut conn, id).await? else { bail!("the history of this report is missing") };
+            let past = crate::history::at(&doc, &version)?;
+            revision.body = match &past.canvas {
+                Some(canvas) => crate::canvas::Canvas::parse(Some(canvas))?.summary(),
+                None => past.body,
+            };
+            revision.canvas = past.canvas;
+        }
+        if revision.canvas.is_some() {
+            normalize_workspace_summary("canvas", &mut revision.body);
+        }
+        Ok(Some(revision))
     }
 
     pub async fn update_report(&self, id: Uuid, by: ReportActor, patch: &ReportPatch) -> Result<Option<Report>> {
@@ -1289,39 +1309,42 @@ impl WorldStore {
         .await?;
         let merged = last.is_some_and(|(agent, user, at)| (agent, user) == (by.agent(), by.user()) && (Utc::now() - at).num_seconds() < MERGE_SECS);
         let canvas = canvas.or(current.canvas.as_ref());
+        let base = history_content(current, &current.title, &current.body, &current.folder, &current.tags, current.canvas.as_ref());
+        let version = crate::history::record(tx, id, Some(&base), &history_content(current, title, body, folder, tags, canvas)).await?;
+        let size = body.len() as i32;
         if merged {
             sqlx::query(
-                "UPDATE world_report_revisions SET title = $3, body = $4, folder = $5, tags = $6, canvas = $7, created_at = NOW()
+                "UPDATE world_report_revisions SET title = $3, body = '', folder = $4, tags = $5, canvas = NULL, version = $6, size = $7, created_at = NOW()
                  WHERE report_id = $1 AND revision = $2",
             )
             .bind(id)
             .bind(current.revision)
             .bind(title)
-            .bind(body)
             .bind(folder)
             .bind(tags)
-            .bind(canvas)
+            .bind(&version)
+            .bind(size)
             .execute(&mut **tx)
             .await?;
             return Ok((current.revision, true));
         }
         let revision = current.revision + 1;
         sqlx::query(
-            "INSERT INTO world_report_revisions (report_id, revision, title, body, folder, tags, author_agent_id, author_user_id, canvas)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            "INSERT INTO world_report_revisions (report_id, revision, title, body, folder, tags, author_agent_id, author_user_id, version, size)
+             VALUES ($1, $2, $3, '', $4, $5, $6, $7, $8, $9)",
         )
         .bind(id)
         .bind(revision)
         .bind(title)
-        .bind(body)
         .bind(folder)
         .bind(tags)
         .bind(by.agent())
         .bind(by.user())
-        .bind(canvas)
+        .bind(&version)
+        .bind(size)
         .execute(&mut **tx)
         .await?;
-        sqlx::query("DELETE FROM world_report_revisions WHERE report_id = $1 AND revision > 1 AND revision <= $2 - $3")
+        sqlx::query("DELETE FROM world_report_revisions WHERE report_id = $1 AND version IS NULL AND revision > 1 AND revision <= $2 - $3")
             .bind(id)
             .bind(revision)
             .bind(KEEP_REVISIONS as i32)
@@ -1816,7 +1839,7 @@ mod tests {
 
         let legacy = "Canvas with 0 items and 0 arrows.\n\nKeep Canvas with 9 items and 9 arrows.";
         sqlx::query("UPDATE world_reports SET body = $2 WHERE id = $1").bind(first.id).bind(legacy).execute(&pool).await?;
-        sqlx::query("UPDATE world_report_revisions SET body = $2 WHERE report_id = $1 AND revision = 1").bind(first.id).bind(legacy).execute(&pool).await?;
+        sqlx::query("UPDATE world_report_revisions SET body = $2, version = NULL, canvas = $3 WHERE report_id = $1 AND revision = 1").bind(first.id).bind(legacy).bind(crate::canvas::Canvas::default().to_value()).execute(&pool).await?;
         let normalized = "Workspace with 0 items and 0 arrows.\n\nKeep Canvas with 9 items and 9 arrows.";
         assert_eq!(store.get_report(first.id).await?.unwrap().body, normalized);
         let brief = store.find_report_brief(owner, crate::orgs::DEFAULT_ORG, &first.id.to_string()).await?.unwrap();
@@ -1899,6 +1922,50 @@ mod tests {
             .is_err());
 
         sqlx::query("DELETE FROM users WHERE id = ANY($1)").bind(vec![owner, other]).execute(&pool).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reports_from_before_compact_history_keep_their_old_versions_and_grow_new_ones() -> Result<()> {
+        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let mut people = Vec::new();
+        for name in ["Old writer", "New writer"] {
+            let id: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, $2) RETURNING id")
+                .bind(format!("history-{}@example.com", Uuid::new_v4()))
+                .bind(name)
+                .fetch_one(&pool)
+                .await?;
+            people.push(ReportActor::User(id));
+        }
+        let ReportActor::User(owner) = people[0] else { unreachable!() };
+        let report = store
+            .create_report(NewReport { owner_user_id: owner, by: people[0], title: "Ledger".into(), body: "first\n".into(), folder: None, tags: Vec::new(), visibility: None, pinned: false, task_id: None })
+            .await?;
+        sqlx::query("DELETE FROM world_report_docs WHERE report_id = $1").bind(report.id).execute(&pool).await?;
+        sqlx::query("UPDATE world_report_revisions SET body = 'first\n', version = NULL, size = NULL WHERE report_id = $1").bind(report.id).execute(&pool).await?;
+
+        let mut bodies = vec!["first\n".to_string()];
+        for step in 0..80 {
+            let body = format!("{}line {step}\n", bodies.last().unwrap());
+            let updated = store.update_report(report.id, people[(step + 1) % 2], &ReportPatch { body: Some(body.clone()), ..Default::default() }).await?.unwrap();
+            assert_eq!(updated.revision, step as i32 + 2);
+            bodies.push(body);
+        }
+        assert_eq!(store.report_revisions(report.id).await?.len(), 81);
+        for (n, body) in bodies.iter().enumerate().step_by(9) {
+            assert_eq!(&store.report_revision(report.id, n as i32 + 1).await?.unwrap().body, body);
+        }
+        let pending: i32 = sqlx::query_scalar("SELECT pending FROM world_report_docs WHERE report_id = $1").bind(report.id).fetch_one(&pool).await?;
+        assert!(pending < 64);
+        let copies: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM world_report_revisions WHERE report_id = $1 AND body <> ''").bind(report.id).fetch_one(&pool).await?;
+        assert_eq!(copies, 1);
+        let restored = store.restore_report_revision(report.id, 1, people[0]).await?.unwrap();
+        assert_eq!(restored.body, "first\n");
+        assert_eq!(store.report_revision(report.id, 41).await?.unwrap().body, bodies[40]);
         Ok(())
     }
 

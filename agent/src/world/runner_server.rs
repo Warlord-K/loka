@@ -686,19 +686,21 @@ impl RunnerCoordinator {
                 }
             },
         )?;
+        let job_keys = self
+            .store
+            .job_keys(
+                agent.id,
+                &claimed.backend,
+                &claimed.kind,
+                false,
+                agent_keys.clone(),
+            )
+            .await?;
         let all_environment = agent_keys.values;
-        let gets_environment = matches!(claimed.kind.as_str(), "task" | "followup" | "direct" | "quick");
-        let environment = if gets_environment {
-            self.store.without_mcp_secrets(agent.id, all_environment.clone()).await?
-        } else {
-            BTreeMap::new()
-        };
         let all_vault_refs = agent_keys.vault_refs;
-        let vault_refs = if gets_environment {
-            self.store.without_mcp_secrets(agent.id, all_vault_refs.clone()).await?
-        } else {
-            BTreeMap::new()
-        };
+        let environment = job_keys.values;
+        let vault_refs = job_keys.vault_refs;
+        let owner_values = job_keys.owner_values;
         if let Some(name) = vault_refs.keys().next() {
             if !on_mac {
                 bail!("Vault reference for {name} could not be read: vault references are read only on your own Mac, and this agent runs on a device that is not one. Move the agent to your Mac or store the value itself.");
@@ -768,6 +770,21 @@ impl RunnerCoordinator {
             Some(omp) => (Some(omp.models_yml), omp.secrets),
             None => (None, Vec::new()),
         };
+        let model = options.model.unwrap_or(claimed.model);
+        let vertex_adc_path = (on_mac
+            && agent.visibility == "private"
+            && claimed.backend == "omp"
+            && agent.cli == claimed.backend
+            && agent.model == model
+            && agent.runner_id == Some(claimed.runner_id)
+            && matches!(claimed.kind.as_str(), "task" | "followup")
+            && !room_answer
+            && ["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"]
+                .iter()
+                .all(|name| owner_values.contains(*name))
+            && loka_shared::runners::vertex_environment_is_configured(&model, omp_models.as_deref(), &environment))
+            .then(|| environment.get("GOOGLE_APPLICATION_CREDENTIALS").cloned())
+            .flatten();
         Ok(RunnerJob {
             lease_id: claimed.lease_id,
             run_id: claimed.run_id,
@@ -776,7 +793,7 @@ impl RunnerCoordinator {
             runner_id: claimed.runner_id,
             kind: claimed.kind,
             cli: claimed.backend,
-            model: options.model.unwrap_or(claimed.model),
+            model,
             prompt: [instructions, Some(claimed.prompt), skipped_note].into_iter().flatten().collect::<Vec<_>>().join("\n\n"),
             system_prompt,
             workspace,
@@ -793,6 +810,7 @@ impl RunnerCoordinator {
             mcp_servers,
             skills,
             environment,
+            vertex_adc_path,
             vault_refs,
             provider_keys,
             images,
@@ -3179,6 +3197,10 @@ impl RunnerCoordinator {
         let mut servers = Map::new();
         for entry in self.store.mcp_servers_for(agent_id).await? {
             let definition = loka_shared::environment::runnable_definition(entry.definition);
+            if let Err(error) = loka_shared::environment::validate_mcp_transport(&definition) {
+                tracing::warn!(%agent_id, server = %entry.name, %error, "Skipping an MCP server without a usable transport");
+                continue;
+            }
             let missing = match loka_shared::environment::secret_reference_names(&definition) {
                 Ok(references) if keyless && !references.is_empty() => continue,
                 Ok(_) => loka_shared::environment::missing_secrets(&definition, environment).unwrap_or_default(),

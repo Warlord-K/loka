@@ -261,6 +261,11 @@
   ::-webkit-scrollbar-corner {
     background: transparent;
   }
+  @media (hover: hover) and (pointer: fine) {
+    [data-world] :not(:hover):not(:focus-within)::-webkit-scrollbar-thumb {
+      background: transparent;
+    }
+  }
 
   select option {
     background: hsl(30 6% 9%);

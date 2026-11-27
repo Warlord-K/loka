@@ -35,6 +35,7 @@ import { AgentAvatar, AgentFace, PersonAvatar, portraitOf, startsGroup, useArtVe
 import { AvatarGroup } from "./avatar-group";
 import { buildMentionCandidates, useMentionPicker, type MentionCandidate } from "./mention-picker";
 import { EmptyState, GHOST_ICON_BTN, SidebarEdgeToggle, WindowHeader, ListEmpty } from "./settings-shell";
+import { ChatStart } from "./chat-start";
 import { escapeTaken } from "@/lib/escape";
 import { TypingLine } from "./typing";
 import { ChannelSeen } from "./seen";
@@ -933,6 +934,24 @@ export function ChatPanel({
     await deliver(item);
   };
 
+  const sendText = async (text: string) => {
+    if (!current || !text.trim()) return;
+    const item: OutgoingPost = {
+      key: Date.now() + Math.random(),
+      channel: current,
+      at: new Date().toISOString(),
+      body: text.trim(),
+      quote: null,
+      attachments: [],
+      ids: [],
+      spoken: false,
+      status: "sending",
+    };
+    setSending((list) => [...list, item]);
+    follow.stick();
+    await deliver(item);
+  };
+
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
@@ -1312,13 +1331,14 @@ export function ChatPanel({
               </header>
               <div className="relative flex min-h-0 flex-1 flex-col">
                 <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-4 pt-3 [mask-image:linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)] [&>:first-child]:mt-auto">
-                  {visibleMessages.length === 0 && (readChannel === current || cachedChannel?.messages !== undefined) && (
-                  <EmptyState
-                    size="lg"
+                  {visibleMessages.length === 0 && !sending.some((item) => item.channel === current) && (readChannel === current || cachedChannel?.messages !== undefined) && (
+                  <ChatStart
                     className="mb-2"
                     icon={detail.kind === "dm" ? UserCircle : Hash}
                     title={detail.kind === "dm" ? `Your messages with ${dmTitle(detail)} will show up here` : `#${detail.name} starts here`}
-                    description={detail.kind === "team" ? "The team coordinates here. Your messages reach the team lead, and @mention pulls in a teammate." : detail.kind === "dm" ? "Say hi below. Only the two of you see this chat." : "Type @ below to mention a person or pull an agent in."}
+                    description={detail.kind === "team" ? "The team coordinates here. Your messages reach the team lead, and @mention pulls in a teammate." : detail.kind === "dm" ? "Only the two of you see this chat." : "Type @ below to mention a person or pull an agent in."}
+                    greeting={detail.kind === "dm" ? "Hi!" : "Hi everyone!"}
+                    onSend={(text) => void sendText(text)}
                   />
                 )}
                 {visibleMessages.map((m, i) => {
@@ -1428,7 +1448,7 @@ export function ChatPanel({
                         first={!grouped}
                         createdAt={item.at}
                         hover={false}
-                        className={cn("origin-bottom-left sm:px-5 motion-safe:animate-w-msg-send motion-reduce:animate-w-fade", item.status === "failed" ? "opacity-100" : "opacity-80")}
+                        className={cn("origin-bottom-left sm:px-5 motion-safe:animate-w-msg-send motion-reduce:animate-w-fade")}
                         avatar={<PersonAvatar id={meId ?? myName} name={myName} soft />}
                         header={
                           <MessageAuthor name={myName} you createdAt={item.at}>

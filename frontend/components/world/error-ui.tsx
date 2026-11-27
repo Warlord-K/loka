@@ -151,6 +151,13 @@ export function StatusNotice({
       )}
     >
       <Glyph size={14} weight="bold" aria-hidden className="mt-0.5 shrink-0 text-w-danger" />
+      {compact ? (
+        <p className="min-w-0 flex-1 select-text break-words leading-snug">
+          {heading && <span className="mr-1.5 font-semibold text-w-danger">{heading}</span>}
+          <span className="text-w-text">{body}</span>
+          {meta && <span className="ml-1.5 text-w-2xs text-w-muted">{meta}</span>}
+        </p>
+      ) : (
       <div className="min-w-0 flex-1 space-y-0.5">
         {(heading || meta) && (
           <div className="flex flex-wrap items-baseline gap-x-1.5 leading-snug">
@@ -160,6 +167,7 @@ export function StatusNotice({
         )}
         <div className="select-text whitespace-pre-wrap break-words leading-snug text-w-text">{body}</div>
       </div>
+      )}
       {action && <div className="shrink-0">{action}</div>}
     </div>
   );

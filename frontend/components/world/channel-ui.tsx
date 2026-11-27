@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
 import { useAvatar } from "@/lib/avatars";
 import { declaredAccessories, lookFor } from "@/lib/looks";
@@ -24,6 +24,19 @@ function initials(name: string): string {
   return (parts.length === 1 ? parts[0].slice(0, 2) : `${parts[0][0]}${parts[parts.length - 1][0]}`).toUpperCase();
 }
 
+const BROKEN_PICTURES = new Set<string>();
+
+function useLoadablePicture(url: string | null | undefined): [string | null, () => void] {
+  const [failed, setFailed] = useState<string | null>(null);
+  const picture = url && url !== failed && !BROKEN_PICTURES.has(url) ? url : null;
+  const broke = () => {
+    if (!picture) return;
+    if (!picture.startsWith("blob:") && !picture.startsWith("data:")) BROKEN_PICTURES.add(picture);
+    setFailed(picture);
+  };
+  return [picture, broke];
+}
+
 export function PersonAvatar({
   id,
   name,
@@ -42,7 +55,7 @@ export function PersonAvatar({
   image?: string | null;
 }) {
   const known = useAvatar(id);
-  const picture = image ?? known;
+  const [picture, broke] = useLoadablePicture(image ?? known);
   const side = length(size);
   if (picture)
     return (
@@ -51,6 +64,7 @@ export function PersonAvatar({
         alt=""
         aria-hidden
         draggable={false}
+        onError={broke}
         style={{ width: side, height: side }}
         className={cn("shrink-0 select-none object-cover", rounded ?? (soft ? "rounded-md" : "rounded-lg border-2 border-w-ink"), className)}
       />
@@ -218,7 +232,7 @@ export function PlayerAvatar({
   preview?: string | null;
 }) {
   const saved = useAvatar(userId ?? "");
-  const picture = preview !== undefined ? preview : saved;
+  const [picture, broke] = useLoadablePicture(preview !== undefined ? preview : saved);
   const height = length(size);
   if (picture) {
     return (
@@ -232,7 +246,13 @@ export function PlayerAvatar({
           className,
         )}
       >
-        <img src={picture} alt="" draggable={false} className="block h-full w-full object-cover" />
+        <img
+          src={picture}
+          alt=""
+          draggable={false}
+          onError={broke}
+          className="block h-full w-full object-cover"
+        />
       </span>
     );
   }

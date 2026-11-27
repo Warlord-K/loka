@@ -7,7 +7,8 @@ import { ArrowSquareOut, CaretDown, CaretLeft, CaretRight, DownloadSimple, FilmS
 import { isDesktopApp } from "@/lib/desktop";
 import { cn } from "@/lib/utils";
 import type { Attachment } from "@/lib/world";
-import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
+import { EASE_SMOOTH, SCRIM_MOTION } from "./motion";
+import { VideoPlayer } from "./video-player";
 import { ICON_BTN } from "./styles";
 import { ZoomableImage } from "./zoomable-image";
 
@@ -27,6 +28,50 @@ export function mediaSummary(items: Attachment[]): string {
   return [part(pictures, "picture", "pictures"), part(videos, "video", "videos")].filter(Boolean).join(" and ");
 }
 
+type Origin = { x: number; y: number; w: number; h: number; at: number };
+
+let lastOrigin: Origin | null = null;
+
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "pointerdown",
+    (event) => {
+      const target = event.target instanceof Element ? event.target.closest("img, video, [data-media-origin]") : null;
+      if (!target) return;
+      const box = target.getBoundingClientRect();
+      if (box.width < 8 || box.height < 8) return;
+      lastOrigin = { x: box.left, y: box.top, w: box.width, h: box.height, at: performance.now() };
+    },
+    true,
+  );
+}
+
+function takeOrigin(): Origin | null {
+  const origin = lastOrigin;
+  lastOrigin = null;
+  return origin && performance.now() - origin.at < 1500 ? origin : null;
+}
+
+function zoomFrom(origin: Origin | null) {
+  if (!origin || typeof window === "undefined" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return { initial: { opacity: 0, scale: 0.96 }, exit: { opacity: 0, scale: 0.97, transition: { duration: 0.16, ease: EASE_SMOOTH } } };
+  }
+  const pad = window.innerWidth < 640 ? 8 : 16;
+  const top = pad + 44;
+  const areaW = window.innerWidth - pad * 2;
+  const areaH = window.innerHeight - top - pad;
+  const fitW = Math.min(areaW, (areaH * origin.w) / origin.h);
+  const scale = Math.max(0.05, origin.w / fitW);
+  const x = origin.x + origin.w / 2 - window.innerWidth / 2;
+  const y = origin.y + origin.h / 2 - (top + areaH / 2);
+  return {
+    initial: { opacity: 0.6, x, y, scale },
+    exit: { opacity: 0, x, y, scale, transition: { duration: 0.24, ease: EASE_SMOOTH } },
+  };
+}
+
+const ZOOM_IN = { type: "spring" as const, bounce: 0, visualDuration: 0.34 };
+
 const typesIntoField = (target: EventTarget | null) => target instanceof HTMLElement && !!target.closest("input,textarea,select,[contenteditable]:not([contenteditable=false])");
 
 export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; start?: number; onClose: () => void }) {
@@ -34,6 +79,7 @@ export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; s
   const item = items[at] ?? items[0];
   const many = items.length > 1;
   const zoomKeys = useRef<((e: KeyboardEvent) => boolean) | null>(null);
+  const [zoom] = useState(() => zoomFrom(takeOrigin()));
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (typesIntoField(e.target) || document.querySelector("[cmdk-dialog]")) return;
@@ -62,8 +108,8 @@ export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; s
   const desktop = isDesktopApp();
   return createPortal(
     <motion.div {...SCRIM_MOTION} className="fixed inset-0 z-[96] grid place-items-center bg-w-scrim/80 p-2 sm:p-4" onClick={onClose} role="dialog" aria-modal="true" aria-label={item.name || "Media"}>
-      <motion.div {...MODAL_MOTION} className="relative flex h-full w-full flex-col items-center gap-2" onClick={(e) => e.stopPropagation()}>
-        <div className="flex w-full items-center justify-end gap-1">
+      <div className="relative flex h-full w-full flex-col items-center gap-2" onClick={(e) => e.stopPropagation()}>
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: 0.2, delay: 0.08, ease: EASE_SMOOTH } }} exit={{ opacity: 0, transition: { duration: 0.1 } }} className="flex w-full items-center justify-end gap-1">
           <span className="mr-auto min-w-0 truncate text-w-sm text-w-onscrim">
             {item.name}
             {many && <span className="ml-2 tabular-nums opacity-70">{at + 1} of {items.length}</span>}
@@ -90,15 +136,17 @@ export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; s
           <button type="button" onClick={onClose} className={ICON_BTN} aria-label="Close">
             <X size={18} weight="bold" />
           </button>
-        </div>
-        {isVideo(item.mime) ? (
-          <div className="grid min-h-0 w-full flex-1 place-items-center" onClick={(e) => e.target === e.currentTarget && onClose()}>
-            <video key={url} src={url} controls autoPlay playsInline className="max-h-full max-w-full rounded-lg border-2 border-w-ink bg-black" />
-          </div>
-        ) : (
-          <ZoomableImage key={url} src={url} alt={item.name || "Picture"} keys={zoomKeys} onDismiss={onClose} />
-        )}
-      </motion.div>
+        </motion.div>
+        <motion.div initial={zoom.initial} animate={{ opacity: 1, x: 0, y: 0, scale: 1, transition: ZOOM_IN }} exit={zoom.exit} className="flex min-h-0 w-full flex-1 flex-col items-center">
+          {isVideo(item.mime) ? (
+            <div className="grid min-h-0 w-full flex-1 place-items-center" onClick={(e) => e.target === e.currentTarget && onClose()}>
+              <VideoPlayer key={url} src={url} name={item.name || "Video"} keys={zoomKeys} />
+            </div>
+          ) : (
+            <ZoomableImage key={url} src={url} alt={item.name || "Picture"} keys={zoomKeys} onDismiss={onClose} />
+          )}
+        </motion.div>
+      </div>
     </motion.div>,
     document.body,
   );
@@ -161,7 +209,7 @@ export function UploadMedia({ src, alt, className, deferProbe = false }: { src: 
     };
   }, [deferred, mime, src]);
   if (deferred || mime === null) return <span ref={placeholder} aria-hidden className={cn("inline-block h-40 w-64 rounded-lg border-2 border-w-line bg-w-sand", className)} />;
-  if (isVideo(mime)) return <video src={src} controls preload="metadata" playsInline aria-label={alt || "Video"} className={cn("bg-black", className)} />;
+  if (isVideo(mime)) return <VideoPlayer src={src} name={alt || "Video"} autoPlay={false} className={className} videoClassName="w-full object-contain" />;
   return <ZoomImage src={src} alt={alt} className={className} />;
 }
 
@@ -192,9 +240,14 @@ function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; 
   };
   if (isVideo(item.mime)) {
     return (
-      <div className="relative">
-        <video src={url} controls preload="metadata" playsInline className="aspect-video w-[min(20rem,100%)] rounded-lg border-2 border-w-ink bg-w-ink object-contain" />
-        <button type="button" onClick={onOpen} className={cn(ICON_BTN, "absolute right-1 top-1 bg-w-paper/80")} title="Open larger" aria-label="Open larger">
+      <div data-media-origin className="group/media relative w-[min(22rem,100%)]">
+        <VideoPlayer src={url} name={item.name || "Video"} autoPlay={false} className="w-full" videoClassName="aspect-video w-full object-contain" />
+        <button
+          type="button"
+          onClick={onOpen}
+          aria-label="Open larger"
+          className="absolute right-2 top-2 z-10 grid size-7 place-items-center rounded-lg bg-[rgb(var(--w-scrim)/0.55)] text-w-onscrim opacity-0 backdrop-blur-xl transition-opacity duration-150 focus-visible:opacity-100 group-hover/media:opacity-100 [@media(pointer:coarse)]:opacity-100"
+        >
           <ArrowSquareOut size={14} weight="bold" />
         </button>
       </div>

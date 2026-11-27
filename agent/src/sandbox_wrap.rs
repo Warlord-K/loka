@@ -15,6 +15,7 @@ pub(crate) struct Spec {
     pub working_dir: PathBuf,
     pub read_only: bool,
     pub readable: Vec<PathBuf>,
+    pub readable_files: Vec<PathBuf>,
     pub state: Vec<PathBuf>,
 }
 
@@ -32,6 +33,7 @@ impl Drop for RunTemp {
 pub(crate) struct Paths {
     pub hidden: Vec<PathBuf>,
     pub readable: Vec<PathBuf>,
+    pub readable_files: Vec<PathBuf>,
     pub writable: Vec<PathBuf>,
     pub owner_temp: Vec<PathBuf>,
     pub sockets: Vec<PathBuf>,
@@ -89,6 +91,7 @@ fn paths_with_gates(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: O
     }
     hidden.extend(std::env::var_os("WORLD_SLACK_KEY_FILE").filter(|v| !v.is_empty()).map(PathBuf::from));
     hidden.extend(sandbox::app_session_file());
+    hidden.extend(spec.readable_files.iter().filter_map(|path| path.parent().map(Path::to_path_buf)));
     let temp = std::env::temp_dir();
     if !home.as_deref().is_some_and(|home| resolve(home).starts_with(resolve(&temp))) {
         hidden.push(temp);
@@ -113,7 +116,15 @@ fn paths_with_gates(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: O
     let hidden = dedup(hidden.iter().map(|p| resolve(p)).collect());
     let writable = dedup(writable.iter().map(|p| resolve(p)).collect());
     let sockets = dedup(temp_grants.iter().chain(&gates.sockets).map(|p| resolve(p)).collect());
-    Paths { hidden, readable: dedup(readable.iter().map(|p| resolve(p)).collect()), writable, owner_temp: dedup(owner_temp), sockets }
+    let readable_files = dedup(spec.readable_files.clone());
+    Paths {
+        hidden,
+        readable: dedup(readable.iter().map(|p| resolve(p)).collect()),
+        readable_files,
+        writable,
+        owner_temp: dedup(owner_temp),
+        sockets,
+    }
 }
 
 fn quote(path: &Path) -> String {
@@ -124,6 +135,20 @@ fn quote(path: &Path) -> String {
 fn regex_escape(text: &str) -> String {
     text.chars()
         .flat_map(|c| if "\\.^$|?*+()[]{}\"".contains(c) { vec!['\\', c] } else { vec![c] })
+        .collect()
+}
+
+fn regex_escape_case_insensitive(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_ascii_alphabetic() {
+                format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase())
+            } else if "\\.^$|?*+()[]{}\"".contains(c) {
+                format!("\\{c}")
+            } else {
+                c.to_string()
+            }
+        })
         .collect()
 }
 
@@ -181,6 +206,19 @@ pub(crate) fn seatbelt_profile(paths: &Paths) -> String {
                 rules.push(format!("(allow file-read* file-write* (regex #\"^{}/{pattern}\"))", regex_escape(&spelling)));
             }
         }
+    }
+    if cfg!(target_os = "macos") {
+        for root in home().as_deref().map(|home| crate::cli::both_spellings(&home.join(".config"))).unwrap_or_default() {
+            rules.push(format!(
+                "(deny file-read-data file-write* file-link (regex #\"^{}/[^/]+/{}$\"))",
+                regex_escape_case_insensitive(&root.display().to_string()),
+                regex_escape_case_insensitive("application_default_credentials.json")
+            ));
+        }
+    }
+    for path in &paths.readable_files {
+        rules.push(format!("(allow file-read-data file-read-metadata (literal {}))", quote(path)));
+        rules.push(format!("(deny file-write* file-link (literal {}))", quote(path)));
     }
     rules.join("\n")
 }
@@ -241,6 +279,10 @@ fn available() -> Option<Kind> {
     })
 }
 
+pub(crate) fn is_available() -> bool {
+    available().is_some()
+}
+
 fn split_job_prefix(std: &std::process::Command) -> (Vec<OsString>, OsString, Vec<OsString>) {
     let args: Vec<OsString> = std.get_args().map(OsString::from).collect();
     if std.get_program() == "setpriv" {
@@ -299,11 +341,14 @@ pub(crate) fn wrap(
     granted: &BTreeMap<String, String>,
 ) -> Result<(tokio::process::Command, Option<RunTemp>)> {
     let mode = sandbox::mode();
+    if !spec.readable_files.is_empty() && mode == Mode::Off {
+        anyhow::bail!("{backend} credential file grants require the task sandbox");
+    }
     if mode == Mode::Off && !spec.read_only {
         return Ok((cmd, None));
     }
     let Some(kind) = available() else {
-        if mode == Mode::Strict || spec.read_only {
+        if mode == Mode::Strict || spec.read_only || !spec.readable_files.is_empty() {
             anyhow::bail!(unavailable_error(backend));
         }
         warn!(backend, "No OS sandbox is available here, running without one");
@@ -311,6 +356,16 @@ pub(crate) fn wrap(
     };
     let temp = run_temp(&spec.working_dir)?;
     let paths = paths(spec, granted, Some(&temp.0));
+    if !paths.readable_files.is_empty() && kind != Kind::Seatbelt {
+        anyhow::bail!("{backend} credential file grants require the macOS sandbox");
+    }
+    if paths
+        .readable_files
+        .iter()
+        .any(|file| paths.writable.iter().any(|writable| file.starts_with(writable) || writable.starts_with(file)))
+    {
+        anyhow::bail!("{backend} credential file grant overlaps a writable sandbox path");
+    }
     let mut wrapped = match kind {
         Kind::Seatbelt => rebuild(&cmd, SANDBOX_EXEC, vec!["-p".into(), seatbelt_profile(&paths).into()]),
         Kind::Bubblewrap => rebuild(&cmd, BWRAP, bwrap_args(&paths, on_disk).into_iter().chain([OsString::from("--")]).collect()),
@@ -357,6 +412,7 @@ mod tests {
         Paths {
             hidden: vec![PathBuf::from("/home/a/.aws"), PathBuf::from("/home/a/.ssh"), PathBuf::from("/tmp")],
             readable: vec![PathBuf::from("/home/a/.ssh/known_hosts"), PathBuf::from("/tmp/run/config.json")],
+            readable_files: Vec::new(),
             writable: vec![PathBuf::from("/work/repo"), PathBuf::from("/tmp/run")],
             owner_temp: Vec::new(),
             sockets: vec![PathBuf::from("/tmp/run")],
@@ -479,7 +535,7 @@ mod tests {
     #[test]
     fn task_sandbox_hides_local_settings_and_the_app_session() {
         std::env::set_var("LOKA_APP_SESSION_FILE", "/run/loka-session/app-session.key");
-        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), state: Vec::new() };
+        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), state: Vec::new() };
         let paths = paths(&spec, &BTreeMap::new(), None);
         assert!(paths.hidden.iter().any(|p| p.ends_with("dev.ygpt.loka/local.json")));
         assert!(paths.hidden.iter().any(|p| p.ends_with("dev.ygpt.loka/app-session.key")));
@@ -491,7 +547,7 @@ mod tests {
 
     #[test]
     fn a_launcher_alias_in_the_hidden_temp_folder_stays_runnable() {
-        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), state: Vec::new() };
+        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), state: Vec::new() };
         let paths = paths(&spec, &BTreeMap::new(), None);
         if let Some(dir) = crate::cli::launcher_alias_dir() {
             let dir = resolve(&dir);
@@ -561,7 +617,7 @@ mod tests {
 
     #[test]
     fn owner_runs_read_only_signing_keys_in_ssh_and_keep_teleport() {
-        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), state: Vec::new() };
+        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), state: Vec::new() };
         let owner = paths(&spec, &BTreeMap::new(), None);
         assert!(owner.hidden.iter().any(|p| p.ends_with(".ssh")));
         assert!(owner.readable.iter().any(|p| p.ends_with(".ssh/loka_signing")));
@@ -739,7 +795,7 @@ for line in sys.stdin:
         git(&["-c", "user.email=a@b", "-c", "user.name=a", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"]);
         let tree = work.0.join("tree");
         git(&["worktree", "add", "-q", tree.to_str().unwrap(), "-b", "task"]);
-        let spec = Spec { working_dir: tree.clone(), read_only: false, readable: Vec::new(), state: Vec::new() };
+        let spec = Spec { working_dir: tree.clone(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), state: Vec::new() };
         let profile = seatbelt_profile(&paths(&spec, &BTreeMap::new(), Some(&run_temp.0)));
         let checks: String = ["id_rsa", "id_ed25519", "id_ecdsa"]
             .iter()

@@ -10,7 +10,7 @@ import { navigationDetails } from "@/lib/navigation-details";
 import { useNow } from "@/lib/clock";
 import { checklistMarkdown, useCopy } from "@/lib/copy";
 import { matchesQuery, worldApi, type WorldAgent, type WorldItem } from "@/lib/world";
-import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, PANEL, TAB, TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW, SCRIM_PHONE, SHEET_PHONE } from "./styles";
+import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, PANEL, TAB, VIEW_TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW, SCRIM_PHONE, SHEET_PHONE } from "./styles";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { CollapsibleContent } from "./controls";
 import { Keys } from "./keycap";
@@ -689,8 +689,8 @@ export function ListsPanel({
         }
       />
       {!focusId && (
-        <div className={TABS} role="tablist">
-        <TabUnderline />
+        <div className={VIEW_TABS} role="tablist">
+          <TabUnderline />
           {(
             [
               ["todos", "To-dos", CheckSquareOffset, 0],
@@ -718,7 +718,6 @@ export function ListsPanel({
             </button>
           ))}
           <div className="ml-auto flex shrink-0 items-center gap-2 self-center">
-            {!creating && !(shown === "todos" && todosFailed) && <FilterField value={filter} onChange={setFilter} placeholder="Filter lists" className="hidden w-48 @xl:flex @3xl:w-56" />}
             <div className="hidden items-center gap-2 group-data-[tabs]/app:flex">
               <ScopeToggle others={othersCount} className="hidden @xl:inline-flex" />
               <ReminderStack groups={reminders} now={now} by={by} canWrite={canWrite} onArchive={(...ids) => void archive(...ids)} />
@@ -742,9 +741,9 @@ export function ListsPanel({
         </div>
       )}
       <div key={focusId ? `item:${focusId}` : shown} className="flex min-h-0 flex-1 animate-[fade-in_160ms_ease-out] flex-col overflow-y-auto p-4 motion-reduce:animate-none @xl:p-5 @4xl:overflow-hidden">
-        {!focusId && !creating && !(shown === "todos" && todosFailed) && <div className="mb-2 flex items-center gap-2 @xl:hidden">
-          <FilterField value={filter} onChange={setFilter} placeholder="Filter your lists" className="flex-1" />
-          <ScopeToggle others={othersCount} />
+        {!focusId && !creating && !(shown === "todos" && todosFailed) && <div className="mb-3 flex shrink-0 items-center gap-3">
+          <FilterField value={filter} onChange={setFilter} placeholder={shown === "todos" ? "Filter to-dos" : "Filter lists"} className="w-full max-w-xs" />
+          <ScopeToggle others={othersCount} className="ml-auto @xl:hidden" />
         </div>}
         {focusId ? (
           focused === undefined ? (
@@ -789,7 +788,7 @@ export function ListsPanel({
         ) : (
           <div className="min-h-0 flex-1 @4xl:overflow-y-auto">
             <div className="min-h-full rounded-xl border-2 border-w-line bg-w-sand/60 bg-[radial-gradient(rgb(var(--w-line2))_1px,transparent_1.2px)] p-5 shadow-[inset_0_2px_10px_-4px_rgb(var(--w-ink)/0.25)] [background-size:1.25rem_1.25rem] @xl:p-7">
-            <div className="grid grid-flow-row-dense grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] items-start gap-x-6 gap-y-8">
+            <div className="grid grid-flow-row-dense grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),18rem))] items-start justify-center gap-x-6 gap-y-8 @3xl:justify-start">
               {lists.map((l, n) => (
                 <StickyNote
                   key={l.id}

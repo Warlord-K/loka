@@ -6,7 +6,7 @@ import { LayoutGroup, motion } from "framer-motion";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { RelativeTime } from "./relative-time";
 import { ownsQuest, ScopeToggle, useEveryone } from "./scope";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, BellSimple, ClockCounterClockwise, CaretRight, Check, Flag, GitPullRequest, WarningCircle } from "@phosphor-icons/react";
 import { parseStatusError } from "./error-ui";
 import { TodoNudgeActions } from "./todos-ui";
@@ -27,9 +27,11 @@ import {
   type TaskBrief,
   type WorldAgent,
   type WorldEvent,
+  type Person,
 } from "@/lib/world";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PIXEL, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD, WINDOW } from "./styles";
-import { AgentFace } from "./channel-ui";
+import { SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PIXEL, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD, WINDOW } from "./styles";
+import { AgentFace, PersonAvatar } from "./channel-ui";
+import { SOLO } from "@/lib/edition";
 import { BoardColumn } from "./board-kit";
 import { requestSetup } from "./setup-hint";
 import { milestoneProgress } from "./milestones-ui";
@@ -43,12 +45,13 @@ import { CopyButton, DayDivider, MessageStamp, RichText, useAgentHandles } from 
 import { Shimmer } from "./work-ui";
 import { openReport } from "@/lib/reports";
 import { OpenWorkshop } from "./workbench/open-workshop";
-import { AssigneeBadge, assigneeName, QUEST_STATUSES, SelectionBar, StatusIcon, statusLabel, useQuestControls, type QuestViewer } from "./quest-ui";
+import { AssigneeBadge, assigneeName, personName, QUEST_STATUSES, SelectionBar, StatusIcon, statusLabel, useQuestControls, type QuestViewer } from "./quest-ui";
 import { EmptyState, WindowHeader, ListEmpty } from "./settings-shell";
 import { runtimeName } from "@/lib/model-names";
 import { openRoomAsk, roomAsk } from "@/lib/quest-board";
 import { escapeTaken } from "@/lib/escape";
 import { EMBED_DRAG, embedDragData } from "@/lib/canvas-embeds";
+import { endCompanionDrag, openCompanionSource, startCompanionDrag } from "./companion-source";
 import { questNeedsYou } from "@/lib/quest-status";
 import { useLiveQuests, useSetLiveQuests } from "./live-quests";
 import { toolTimingAxis, toolTimingSpans } from "@/lib/run-timings";
@@ -696,6 +699,7 @@ export function SessionDetail({
   const effectiveReviewCli = reviewTargetCli;
   const reviewModels = cliModelsFor(effectiveReviewCli, backends, effectiveReviewCli === "claude" ? ["fable"] : []);
   const [hasEarlier, setHasEarlier] = useState(false);
+  const [ready, setReady] = useState(false);
   const fromBottom = useRef(0);
   const loadEvents = useCallback((list: SessionRun[]) => {
     for (const run of list) {
@@ -748,6 +752,7 @@ export function SessionDetail({
       .then((page) => {
         if (id !== sessionRef.current) return;
         seeded.current = true;
+        setReady(true);
         if (!light) remember(page);
         const next = page.map(withText);
         setRuns((prev) => {
@@ -759,7 +764,9 @@ export function SessionDetail({
         loadEvents(next);
         if (light) fillText(page);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (id === sessionRef.current) setReady(true);
+      });
   }, [session.id, loadEvents, fillText]);
   const loadEarlier = () => {
     const first = runs[0]?.created_at;
@@ -782,6 +789,8 @@ export function SessionDetail({
     loaded.current = new Set();
     fetching.current = new Set();
     lastEvent.current = {};
+    fromBottom.current = 0;
+    setReady(false);
     setRuns([]);
     setEvents({});
   }, [session.id]);
@@ -845,10 +854,10 @@ export function SessionDetail({
     return () => window.clearInterval(timer);
   }, [live, refresh]);
   const eventCount = Object.values(events).reduce((n, list) => n + list.length, 0);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const box = scrollRef.current;
     if (box) box.scrollTop = box.scrollHeight - box.clientHeight - fromBottom.current;
-  }, [runs.length, eventCount]);
+  }, [runs.length, eventCount, ready]);
 
   const isMain = session.role === "main";
   const canTalk = session.status !== "archived" && (isMain || session.role === "task" || session.role === "review" || session.role === "direct");
@@ -947,9 +956,9 @@ export function SessionDetail({
           const gap = box.scrollHeight - box.clientHeight - box.scrollTop;
           fromBottom.current = gap < 40 ? 0 : gap;
         }}
-        className="min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-3"
+        className={cn("min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-3", ready ? "motion-safe:animate-w-fade" : "opacity-0")}
       >
-        {runs.length === 0 && <EmptyState icon={ClockCounterClockwise} title="Nothing has happened in this session yet" />}
+        {ready && runs.length === 0 && <EmptyState icon={ClockCounterClockwise} title="Nothing has happened in this session yet" />}
         {hasEarlier && (
           <button type="button" onClick={loadEarlier} className="mx-auto block rounded-md border-2 border-w-line2 bg-w-field/70 px-3 py-1 text-w-xs text-w-text2 hover:border-w-ink">
             Show earlier
@@ -1240,6 +1249,59 @@ const COLUMN_EMPTY: Record<string, string> = {
   cancelled: "Quests you cancel move here",
 };
 
+type QuestWho = "all" | "agents" | "people" | "mine";
+
+const WHO_KEY = "world.questWho";
+
+const WHO: [QuestWho, string][] = [
+  ["all", "All"],
+  ["agents", "Agents"],
+  ["people", "People"],
+  ["mine", "Mine"],
+];
+
+function readWho(): QuestWho {
+  if (SOLO) return "all";
+  try {
+    const saved = window.localStorage.getItem(WHO_KEY);
+    return WHO.some(([value]) => value === saved) ? (saved as QuestWho) : "all";
+  } catch {
+    return "all";
+  }
+}
+
+function PeopleStrip({ tasks, people, person, onPick }: { tasks: TaskBrief[]; people: Person[]; person: string | null; onPick: (id: string | null) => void }) {
+  const counts = new Map<string, number>();
+  for (const t of tasks) {
+    if (t.assigned_agent_id || !t.assignee_user_id || t.status === "done") continue;
+    counts.set(t.assignee_user_id, (counts.get(t.assignee_user_id) ?? 0) + 1);
+  }
+  const shown = people.filter((p) => counts.has(p.id)).sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0) || personName(a).localeCompare(personName(b)));
+  if (shown.length === 0)
+    return <p className="px-4 pt-2 text-w-xs text-w-muted sm:px-5">No open quests are assigned to people yet. Pick a person in a quest&apos;s assignee menu to give it to them.</p>;
+  return (
+    <div role="radiogroup" aria-label="Person" className="flex gap-1.5 overflow-x-auto px-4 pt-2.5 sm:px-5">
+      {[null, ...shown].map((p) => {
+        const on = (p?.id ?? null) === person;
+        return (
+          <button
+            key={p?.id ?? "everyone"}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            onClick={() => onPick(p?.id ?? null)}
+            className={cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border-2 px-2 text-w-xs font-semibold transition-colors duration-150", FOCUS, "focus-visible:ring-offset-0", on ? "border-w-ink bg-w-card text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))]" : "border-w-line bg-w-card/60 text-w-text2 hover:border-w-line2 hover:text-w-strong")}
+          >
+            {p ? <PersonAvatar id={p.id} name={personName(p)} size={18} soft /> : null}
+            <span className="max-w-[9rem] truncate">{p ? personName(p) : "Everyone"}</span>
+            {p && <span className="tabular-nums text-w-muted">{counts.get(p.id)}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function QuestBoard({
   active = true,
   agents,
@@ -1258,16 +1320,26 @@ export function QuestBoard({
   const [dragging, setDragging] = useState<string[] | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const [who, setWho] = useState<QuestWho>(readWho);
+  const [person, setPerson] = useState<string | null>(null);
+  const pickWho = (next: QuestWho) => {
+    setWho(next);
+    setPerson(null);
+    try {
+      window.localStorage.setItem(WHO_KEY, next);
+    } catch {}
+  };
   const everyone = useEveryone();
   const byId = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const others = useMemo(() => tasks.filter((t) => !ownsQuest(t, byId, viewer?.id)).length, [tasks, byId, viewer?.id]);
   const shown = useMemo(() => {
     return tasks.filter(
       (t) =>
-        (everyone || ownsQuest(t, byId, viewer?.id)) &&
+        (everyone || who !== "agents" || ownsQuest(t, byId, viewer?.id)) &&
+        (who === "all" ? everyone || ownsQuest(t, byId, viewer?.id) : who === "agents" ? !!t.assigned_agent_id : who === "people" ? !t.assigned_agent_id && !!t.assignee_user_id && (!person || t.assignee_user_id === person) : !t.assigned_agent_id && t.assignee_user_id === viewer?.id) &&
         matchesQuery(filter, t.title, t.repo, statusLabel(t.status), t.assigned_agent_id ? byId.get(t.assigned_agent_id)?.name : null),
     );
-  }, [tasks, byId, filter, everyone, viewer?.id]);
+  }, [tasks, byId, filter, everyone, viewer?.id, who, person]);
   const columns = useMemo(
     () => QUEST_STATUSES.map((col) => ({ ...col, items: shown.filter((t) => col.match.includes(t.status)) })),
     [shown],
@@ -1282,11 +1354,21 @@ export function QuestBoard({
   };
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-3 px-4 pt-4 sm:px-5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-4 sm:px-5">
         <FilterField value={filter} onChange={setFilter} placeholder="Filter quests" className="w-full max-w-xs" />
         {filter && <span className="shrink-0 text-w-xs tabular-nums text-w-muted">{shown.length} of {tasks.length}</span>}
-        <ScopeToggle others={others} className="ml-auto" />
+        {!SOLO && <div role="radiogroup" aria-label="Whose quests" className={cn(SEGMENT, "ml-auto")}>
+          {WHO.map(([value, label]) => (
+            <button key={value} type="button" role="radio" aria-checked={who === value} onClick={() => pickWho(value)} className={cn(SEGMENT_ITEM, who === value ? SEGMENT_ON : SEGMENT_OFF)}>
+              {label}
+            </button>
+          ))}
+        </div>}
+        {(who === "all" || who === "agents") && <ScopeToggle others={others} className={SOLO ? "ml-auto" : undefined} />}
       </div>
+      {who === "people" && (
+        <PeopleStrip tasks={tasks} people={q.people} person={person} onPick={setPerson} />
+      )}
       <div className="flex min-h-0 flex-1 snap-x snap-mandatory items-start gap-3 overflow-x-auto scroll-px-4 px-4 pb-4 pt-3 sm:snap-none sm:px-5 sm:scroll-px-5">
         {columns.map((col) => (
           <BoardColumn
@@ -1322,17 +1404,31 @@ export function QuestBoard({
                     <div
                       data-quest={t.id}
                       tabIndex={0}
-                      draggable={canEdit}
+                      draggable
                       onDragStart={(e) => {
+                        if (!canEdit) {
+                          e.dataTransfer.effectAllowed = "copy";
+                          if (!startCompanionDrag(e, { kind: "quest", id: t.id, title: t.title })) e.preventDefault();
+                          return;
+                        }
                         const ids = picked ? [...q.selected] : [t.id];
                         e.dataTransfer.effectAllowed = "copyMove";
                         e.dataTransfer.setData("text/plain", ids.join(","));
-                        if (ids.length === 1) e.dataTransfer.setData(EMBED_DRAG, embedDragData({ kind: "quest", target: t.id }, t.title));
+                        if (ids.length === 1) {
+                          e.dataTransfer.setData(EMBED_DRAG, embedDragData({ kind: "quest", target: t.id }, t.title));
+                          startCompanionDrag(e, { kind: "quest", id: t.id, title: t.title });
+                        }
                         setDragging(ids);
                       }}
-                      onDragEnd={() => {
+                      onDragEnd={(e) => {
+                        endCompanionDrag(e);
                         setDragging(null);
                         setOver(null);
+                      }}
+                      onAuxClick={(e) => {
+                        if (e.button !== 1) return;
+                        e.preventDefault();
+                        openCompanionSource({ kind: "quest", id: t.id, title: t.title }, undefined, true);
                       }}
                       onMouseMove={() => q.hover(t.id)}
                       onMouseLeave={() => q.hover(null)}

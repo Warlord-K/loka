@@ -96,7 +96,7 @@ export function canEditQuest(viewer: QuestViewer | null, task: TaskBrief, byId: 
   return agent ? usable(viewer, agent) : false;
 }
 
-function personName(p: Person): string {
+export function personName(p: Person): string {
   return p.name || p.email?.split("@")[0] || "Someone";
 }
 

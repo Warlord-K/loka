@@ -604,8 +604,8 @@ export function DesktopCommandPalette({
           void tell();
         } else if (selected === TELL && pending) e.preventDefault();
       }}
-      overlayClassName="fixed inset-0 z-[80] bg-w-scrim/45 backdrop-blur-[6px] data-[state=open]:animate-w-fade-quick data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-100 max-md:data-[state=closed]:duration-200 motion-reduce:!animate-none"
-      contentClassName={cn("fixed inset-x-0 top-[12vh] z-[81] mx-auto w-[calc(100%-1.5rem)] max-w-xl origin-top data-[state=open]:animate-w-menu-in data-[state=closed]:animate-w-menu-out motion-reduce:!animate-none overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none", SHEET_ON_PHONE, "max-md:h-[calc(100svh-3rem)]")}
+      overlayClassName="fixed inset-0 z-[80] bg-w-scrim/45 backdrop-blur-[6px] data-[state=open]:animate-w-fade-quick max-md:data-[state=closed]:animate-out max-md:data-[state=closed]:fade-out-0 max-md:data-[state=closed]:duration-200 motion-reduce:!animate-none"
+      contentClassName={cn("fixed inset-x-0 top-[12vh] z-[81] mx-auto w-[calc(100%-1.5rem)] max-w-xl md:data-[state=open]:animate-w-fade-quick motion-reduce:!animate-none overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none", SHEET_ON_PHONE, "max-md:h-[calc(100svh-3rem)]")}
     >
         <DragHandle onClose={() => onOpenChange(false)} panel="[cmdk-dialog]" className="-mb-1" />
         <div className="flex items-center gap-2 border-b-2 border-dashed border-w-line2 px-3">

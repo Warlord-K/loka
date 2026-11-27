@@ -4,7 +4,7 @@ import { ErrorState, InlineError } from "./error-ui";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { Alarm, BellRinging, CalendarBlank, CaretRight, CheckSquare, CircleHalf, Clock, Copy, Flag, LinkSimple, Notepad, Plus, Quotes, Square, UserCircle, X, Check, type Icon } from "@phosphor-icons/react";
+import { Alarm, ArrowsOut, BellRinging, CalendarBlank, CaretRight, CheckSquare, CircleHalf, Clock, Copy, Flag, LinkSimple, Notepad, Plus, Quotes, Square, UserCircle, X, Check, type Icon } from "@phosphor-icons/react";
 import { MAIN_TARGET, sendQuote } from "./quote";
 import { AnimatePresence, motion } from "framer-motion";
 import { BOTTOM_TOAST_MOTION, MODAL_MOTION, scrimMotion, CARD_LAYOUT } from "./motion";
@@ -382,10 +382,14 @@ function TodoDetail({
   onPatch,
   agents,
   onDecided,
+  peek = false,
+  onExpand,
 }: {
   active: boolean;
   agents: WorldAgent[];
   onDecided: () => void;
+  peek?: boolean;
+  onExpand?: () => void;
   todo: Todo;
   agent: WorldAgent | undefined;
   now: number;
@@ -435,9 +439,9 @@ function TodoDetail({
     onClose();
   };
   const field = (Glyph: Icon, label: string, value: React.ReactNode) => (
-    <div className="grid min-h-10 grid-cols-[8.5rem_minmax(0,1fr)] items-center gap-3">
-      <span className="flex items-center gap-2 text-w-sm text-w-muted">
-        <Glyph size={16} weight="duotone" className="shrink-0" />
+    <div className="grid min-h-9 grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-2">
+      <span className="flex items-center gap-1.5 text-w-xs font-medium text-w-muted">
+        <Glyph size={14} weight="duotone" className="shrink-0" />
         {label}
       </span>
       <div className="flex min-w-0 items-center">{value}</div>
@@ -454,9 +458,9 @@ function TodoDetail({
         tabIndex={-1}
         role="dialog"
         aria-label="To-do"
-        className={cn(MODAL, "flex h-full max-w-[80rem] flex-col overflow-hidden p-0 outline-none @container")}
+        className={cn(MODAL, "flex max-h-[min(88dvh,42rem)] max-w-[40rem] flex-col overflow-hidden p-0 outline-none @container")}
       >
-        <div className="flex h-[3.75rem] shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2 px-4 sm:px-5">
+        <div className="flex h-14 shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 px-3 sm:px-4">
           <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-2 text-w-sm">
             <span className="flex items-center gap-1.5 text-w-muted">
               <Notepad size={16} weight="duotone" />
@@ -494,20 +498,28 @@ function TodoDetail({
           >
             {copied ? <Check size={16} weight="bold" className="text-w-ok" /> : <Copy size={16} weight="bold" />}
           </button>
+          {onExpand && (
+            <button
+              type="button"
+              aria-label="Open in Lists"
+              title="Open in Lists"
+              onClick={() => {
+                save();
+                onExpand();
+              }}
+              className={GHOST_ICON_BTN}
+            >
+              <ArrowsOut size={16} weight="bold" />
+            </button>
+          )}
           <span aria-hidden className="h-6 w-0.5 rounded-full bg-w-line" />
           <button type="button" onClick={close} aria-label="Close" title="Close (Esc)" className={GHOST_ICON_BTN}>
             <X size={18} weight="bold" />
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-5xl px-6 pb-12 pt-8 @3xl:px-12">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex h-7 items-center gap-1.5 rounded-md border-2 border-w-line px-2 text-w-xs font-semibold text-w-text2">
-                <CheckSquare size={13} weight="bold" />
-                To-do
-              </span>
-              {todo.source?.suggested && <span className={PILL_INFO}>Suggested</span>}
-            </div>
+          <div className="px-5 pb-5 pt-4 @xl:px-6">
+            {todo.source?.suggested && <span className={cn(PILL_INFO, "mb-1")}>Suggested</span>}
             <textarea
               value={text}
               onChange={(e) => setText(e.target.value)}
@@ -520,9 +532,9 @@ function TodoDetail({
               }}
               aria-label="To-do text"
               rows={Math.min(8, Math.max(1, Math.ceil(text.length / 64)))}
-              className="-mx-2 mt-3 w-[calc(100%+1rem)] resize-none rounded-lg bg-transparent px-2 py-1 text-w-xl font-semibold leading-snug text-w-strong outline-none transition-colors hover:bg-w-sand/50 focus:bg-w-sand/60"
+              className="-mx-2 w-[calc(100%+1rem)] resize-none rounded-lg bg-transparent px-2 py-1 text-w-lg font-semibold leading-snug text-w-strong outline-none transition-colors hover:bg-w-sand/50 focus:bg-w-sand/60"
             />
-            <div className="mt-6 grid gap-x-12 gap-y-1 @3xl:grid-cols-2">
+            <div className="mt-3 grid gap-x-6 gap-y-0.5 rounded-xl border-2 border-w-line bg-w-card/60 px-3 py-2 @lg:grid-cols-2">
               {field(CircleHalf, "Status", (
                 <WSelect
                   size="sm"
@@ -631,18 +643,18 @@ function TodoDetail({
                 </a>
               )) : null}
             </div>
-            <div className="mt-8 border-t-2 border-w-line pt-6">
-              <p className="mb-2 text-w-xs font-semibold text-w-muted">Preview and links</p>
+            {RICH.test(text) && <div className="mt-4">
+              <p className="mb-1.5 text-w-xs font-semibold text-w-muted">Preview and links</p>
               <div role="region" aria-label="To-do preview and links">
                 <RichText
                   text={text}
                   handles={handles}
                   onOpenAgent={(id) => window.dispatchEvent(new CustomEvent("world:open-agent", { detail: { id } }))}
-                  className="select-text break-words text-w-base leading-relaxed text-w-text"
+                  className="select-text break-words text-w-sm leading-relaxed text-w-text"
                 />
               </div>
-            </div>
-            <div className="mt-6">
+            </div>}
+            <div className="mt-4 empty:hidden">
               <ProposalPanel todo={todo} agents={agents} onDecided={onDecided} />
             </div>
           </div>
@@ -652,12 +664,62 @@ function TodoDetail({
   );
 }
 
+const RICH = /https?:\/\/|\n|[@#`*\[\]]|\b(quest|report|todo|msg):/;
+
 function sortOpen(list: Todo[]): Todo[] {
   return [...list].sort((a, b) => a.priority - b.priority || (a.position ?? Number.MAX_SAFE_INTEGER) - (b.position ?? Number.MAX_SAFE_INTEGER) || a.added_at.localeCompare(b.added_at));
 }
 
-export function focusTodo(id: string) {
-  window.dispatchEvent(new CustomEvent("world:todo-focus", { detail: { id } }));
+export function TodoPeek({ id, agents, onClose, onExpand }: { id: string; agents: WorldAgent[]; onClose: () => void; onExpand: () => void }) {
+  const [todo, setTodo] = useState<Todo | null>(() => todoCache.list?.find((t) => t.id === id) ?? null);
+  const [missing, setMissing] = useState(false);
+  const now = useNow(30_000);
+  const load = useCallback(() => {
+    void worldApi
+      .todos()
+      .then((list) => {
+        todoCache.list = list;
+        const found = list.find((t) => t.id === id) ?? null;
+        setTodo(found);
+        if (!found) setMissing(true);
+      })
+      .catch(() => setMissing(true));
+  }, [id]);
+  useEffect(load, [load]);
+  useEffect(() => {
+    if (missing && !todo) onExpand();
+  }, [missing, todo, onExpand]);
+  const patch = (change: Partial<Todo>, send: Parameters<typeof worldApi.updateTodo>[1]) => {
+    setTodo((current) => (current ? { ...current, ...change } : current));
+    void worldApi
+      .updateTodo(id, send)
+      .then((saved) => {
+        setTodo(saved);
+        window.dispatchEvent(new Event("world:todos-stale"));
+      })
+      .catch(load);
+  };
+  if (!todo) return null;
+  return (
+    <TodoDetail
+      key={todo.id}
+      active
+      peek
+      todo={todo}
+      agent={todo.added_by_agent ? agents.find((a) => a.id === todo.added_by_agent) : undefined}
+      now={now}
+      onClose={onClose}
+      onExpand={onExpand}
+      onMove={(column) => columnOf(todo) !== column && patch(columnChange(column, todo), columnPatch(column))}
+      onPatch={patch}
+      agents={agents}
+      onDecided={load}
+    />
+  );
+}
+
+export function focusTodo(id: string, full = false) {
+  window.dispatchEvent(new CustomEvent("world:todo-focus", { detail: { id, full } }));
 }
 
 export function TodoBoard({ active = true, agents, filter = "", focus, onNavigate, onFailed }: { active?: boolean; agents: WorldAgent[]; filter?: string; focus?: { todo: Todo; nonce: number } | null; onNavigate?: (todo: Todo) => void; onFailed?: (failed: boolean) => void }) {

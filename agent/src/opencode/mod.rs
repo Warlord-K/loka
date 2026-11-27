@@ -238,6 +238,7 @@ fn sandbox_spec(opts: &CliOptions<'_>, config: Option<&Path>, agent: Option<&Run
         working_dir: opts.working_dir.to_path_buf(),
         read_only: opts.approval == crate::cli::Approval::ReadOnly,
         readable,
+        readable_files: Vec::new(),
         state,
     }
 }

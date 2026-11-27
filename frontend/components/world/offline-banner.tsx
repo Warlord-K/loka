@@ -13,6 +13,7 @@ import { BTN_SECONDARY_SM } from "./styles";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE, TOAST_WIDTH, ToastDismissButton, ToastTimedBar, useToastHold } from "./toast-kit";
 
 const SHOW_AFTER_MS = 8_000;
+const FIRST_CONNECT_GRACE_MS = 20_000;
 const BACK_FOR_MS = 2_500;
 
 export const RECONNECT_EVENT = "world:reconnect";
@@ -33,6 +34,7 @@ export function OfflineBanner({
   const [backCount, setBackCount] = useState(0);
   const wasOffline = useRef(false);
   const shownRef = useRef(false);
+  const everOnline = useRef(false);
   const cardRef = useRef<HTMLDivElement>(null);
   const network = useOnline();
   const down = !network || controlPlane !== "online";
@@ -67,13 +69,19 @@ export function OfflineBanner({
           shownRef.current = true;
           setPhase("down");
         },
-        network ? SHOW_AFTER_MS : 0,
+        !network ? 0 : everOnline.current ? SHOW_AFTER_MS : FIRST_CONNECT_GRACE_MS,
       );
       return () => window.clearTimeout(timer);
     }
     setDismissed(false);
+    const firstConnect = !everOnline.current;
+    everOnline.current = true;
     if (!shownRef.current) return;
     shownRef.current = false;
+    if (firstConnect) {
+      setPhase("hidden");
+      return;
+    }
     setBackCount((n) => n + 1);
     setPhase("back");
   }, [down, network, dismissed]);

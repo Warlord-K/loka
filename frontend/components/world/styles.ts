@@ -20,14 +20,15 @@ export const BTN_SECONDARY = `${BTN} ${BTN_MD} bg-w-card text-w-text hover:bg-w-
 export const BTN_PRIMARY_SM = `${BTN} ${BTN_SM} bg-w-teal text-w-strong hover:bg-w-teal2`;
 export const BTN_SECONDARY_SM = `${BTN} ${BTN_SM} bg-w-card text-w-text hover:bg-w-sand`;
 export const BTN_DANGER = `${BTN} ${BTN_MD} bg-w-rose text-w-danger hover:bg-w-coral/30`;
-export const BTN_GHOST = `inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-w-sm text-w-text2 transition-colors ${EASE} hover:bg-w-sand hover:text-w-text disabled:pointer-events-none disabled:opacity-50 ${FOCUS}`;
+export const BTN_GHOST = `inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-w-sm text-w-text2 transition-[color,background-color,transform] ${EASE} active:scale-[0.97] motion-reduce:active:scale-100 hover:bg-w-sand hover:text-w-text disabled:pointer-events-none disabled:opacity-50 ${FOCUS}`;
 export const BTN_SECONDARY_DANGER = `${BTN} ${BTN_MD} bg-w-card text-w-danger hover:bg-w-rose`;
-export const BTN_DANGER_GHOST = `inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-w-sm text-w-danger transition-colors ${EASE} hover:bg-w-rose disabled:pointer-events-none disabled:opacity-50 ${FOCUS}`;
+export const BTN_DANGER_GHOST = `inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-w-sm text-w-danger transition-[color,background-color,transform] ${EASE} active:scale-[0.97] motion-reduce:active:scale-100 hover:bg-w-rose disabled:pointer-events-none disabled:opacity-50 ${FOCUS}`;
 export const ICON_BTN_MD = `${CHUNKY} grid h-10 w-10 shrink-0 place-items-center bg-w-card text-w-text hover:bg-w-sand`;
 export const ICON_BTN = `${CHUNKY} grid h-8 w-8 shrink-0 place-items-center bg-w-card text-w-text hover:bg-w-sand [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10`;
 
 export const TABS =
   "relative flex h-12 shrink-0 items-center gap-1 overflow-x-auto border-b-2 border-w-line bg-w-sand/25 px-3 [scrollbar-width:none] sm:px-5 [&::-webkit-scrollbar]:hidden [&:has(>[data-glide=tabs])>[aria-selected=true]]:after:bg-transparent";
+export const VIEW_TABS = `${TABS} group-data-[tabs]/app:h-[3.75rem] group-data-[tabs]/app:border-dashed group-data-[tabs]/app:border-w-line2 group-data-[tabs]/app:bg-transparent`;
 export const TAB = `relative flex shrink-0 self-stretch items-center gap-1.5 whitespace-nowrap rounded-t-md px-2.5 py-0 text-w-sm font-medium transition-colors after:absolute after:inset-x-2 after:bottom-0 after:h-[2.5px] after:rounded-t-sm after:transition-colors ${EASE} ${FOCUS} focus-visible:ring-inset focus-visible:ring-offset-0`;
 export const TAB_ON = "bg-w-paper/70 font-semibold text-w-strong after:bg-w-teal [&_svg]:text-w-link";
 export const TAB_OFF = "text-w-muted after:bg-transparent hover:bg-w-paper/40 hover:text-w-text hover:after:bg-w-line2";

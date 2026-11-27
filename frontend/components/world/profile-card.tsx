@@ -3,15 +3,16 @@
 import { useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { ChatsCircle, Check, Copy, CrownSimple, Monitor, Robot, User } from "@phosphor-icons/react";
+import { ChatsCircle, Check, Copy, CrownSimple, Monitor, User } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { useCopy } from "@/lib/copy";
 import { runtimeName } from "@/lib/model-names";
-import { type Person, type WorldAgent } from "@/lib/world";
+import { deviceLabel, type Person, type WorldAgent } from "@/lib/world";
 import { AgentAvatar, PersonAvatar, portraitOf, useArtVersion, type Portrait } from "./channel-ui";
 import { POPOVER_MOTION } from "./motion";
 import { BTN_PRIMARY_SM, PIXEL } from "./styles";
 import { AgentStatus } from "./work-ui";
+import { CliMark } from "./runtime-controls";
 
 function compactHandle(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9_-]+/g, "").slice(0, 24);
@@ -98,7 +99,7 @@ export function AuthorProfilePopover({
                   <div className={cn("relative z-0 flex h-12 items-center justify-end border-b-2 border-dashed border-w-line2 px-3.5", bannerTone)}>
                     {agent ? (
                       <span className="inline-flex max-w-[12.5rem] items-center gap-1.5 whitespace-nowrap rounded-md border border-w-ink/25 bg-w-paper/90 px-2 py-0.5 text-w-2xs font-semibold text-w-strong">
-                        <Robot size={12} weight="bold" className="shrink-0 text-w-link" />
+                        <CliMark cli={agent.cli} size={12} />
                         <span className="truncate">{runtimeName(agent.cli, agent.model)}</span>
                       </span>
                     ) : (
@@ -179,7 +180,7 @@ export function AuthorProfilePopover({
                         {agent.runner_name && (
                           <p className="flex items-center gap-1.5 border-t border-dashed border-w-line pt-1.5 text-w-2xs text-w-muted">
                             <Monitor size={11} className="shrink-0" />
-                            <span className="truncate">{agent.runner_name}</span>
+                            <span className="truncate">{deviceLabel(agent.runner_name)}</span>
                           </p>
                         )}
                       </div>

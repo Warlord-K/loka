@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { anchorAt, joinWords, shouldCut, splice, spokenText } from "./dictation.ts";
+import { anchorAt, joinWords, padded, shouldCut, splice, spokenText } from "./dictation.ts";
 
 const dictate = (value, from, to, parts) => {
   const { firm, provisional } = spokenText(parts);
@@ -81,4 +81,13 @@ test("long segments are cut at pauses", () => {
   assert.equal(shouldCut({ segmentMs: 9000, silentMs: 100 }), false);
   assert.equal(shouldCut({ segmentMs: 15000, silentMs: 250 }), true);
   assert.equal(shouldCut({ segmentMs: 25000, silentMs: 0 }), true);
+});
+
+test("padded adds the spaces the surrounding text needs", () => {
+  assert.equal(padded("", "", " hello "), "hello");
+  assert.equal(padded("Fix", "", "the bug"), " the bug");
+  assert.equal(padded("Fix ", "now", "the bug"), "the bug ");
+  assert.equal(padded("Fix", ".", "the bug"), " the bug");
+  assert.equal(padded("Hello", "", ", there"), ", there");
+  assert.equal(padded("Keep", "me", "  "), "");
 });

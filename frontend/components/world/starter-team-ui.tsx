@@ -143,67 +143,74 @@ export function StarterTeamCard({ agentCount, className }: { agentCount: number;
   const coders = plan.seats.filter((s) => s.job === "coder").length;
   const first = !plan.seats.some((s) => s.exists);
 
+  const actions = (
+    <>
+      {!busy && (
+        <button
+          type="button"
+          onClick={() => {
+            hideForNow();
+            setHidden(true);
+          }}
+          className={BTN_SECONDARY}
+        >
+          Not now
+        </button>
+      )}
+      <button type="button" onClick={() => void build()} disabled={busy} className={BTN_PRIMARY}>
+        {busy ? <Shimmer>Moving in</Shimmer> : first ? "Set up starter team" : `Add ${missing.length === 1 ? missing[0].name : `${missing.length} agents`}`}
+      </button>
+    </>
+  );
+
   return (
-    <div className={cn(ITEM_CARD, "animate-[fade-in_180ms_ease-out] p-4 motion-reduce:animate-none sm:p-5", className)}>
+    <div className={cn(ITEM_CARD, "@container/starter animate-[fade-in_180ms_ease-out] p-3.5 motion-reduce:animate-none sm:p-4", className)}>
       <div className="flex items-start gap-3">
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-w-aqua text-w-link">
-          <UsersFour size={20} weight="duotone" />
+        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-w-aqua text-w-link">
+          <UsersFour size={18} weight="duotone" />
         </span>
-        <div className="min-w-0">
-          <p className="text-w-md font-semibold text-w-strong">{first ? "Starter team" : "Finish your starter team"}</p>
-          <p className="mt-0.5 text-w-sm leading-relaxed text-w-muted">
+        <div className="min-w-0 flex-1">
+          <p className="text-w-md font-semibold leading-tight text-w-strong">{first ? "Starter team" : "Finish your starter team"}</p>
+          <p className="mt-0.5 text-w-sm leading-snug text-w-muted">
             {first
-              ? `A ready-made crew in one click. ${plan.coordinator ?? "Your main agent"} stays your coordinator, and ${missing.length === 1 ? "this agent moves" : `these ${missing.length} move`} in:`
-              : "Some of your starter team is missing. These would move in:"}
+              ? `A ready-made crew in one click. ${plan.coordinator ?? "Your main agent"} stays your coordinator.`
+              : "Some of your starter team is missing. These would move in."}
           </p>
         </div>
+        <div className="hidden shrink-0 items-center gap-2 @3xl/starter:flex">{actions}</div>
       </div>
-      <ul className="mt-4 grid gap-2 @2xl:grid-cols-2">
+      <ul className="mt-3 grid gap-2 @xl/starter:grid-cols-2 @4xl/starter:grid-cols-3">
         {missing.map((s) => {
           const JobIcon = JOB_ICON[s.job] ?? Robot;
           return (
-            <li key={s.seat} className="flex items-start gap-3 rounded-lg bg-w-sand/50 px-3 py-2.5 text-w-sm">
+            <li key={s.seat} className="flex min-w-0 items-center gap-2.5 rounded-lg bg-w-sand/50 px-2.5 py-2 text-w-sm">
               <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-w-paper text-w-link ring-1 ring-inset ring-w-line2">
                 <JobIcon size={16} weight="duotone" />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="font-semibold text-w-strong">{s.name}</span>
-                  <span className="text-w-muted">{s.job_label}</span>
-                  <span className={PILL_NEUTRAL}>{runtimeName(s.cli, s.model)}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate font-semibold text-w-strong">{s.name}</span>
+                  <span className="shrink-0 text-w-xs text-w-muted">{s.job_label}</span>
+                  <span className={cn(PILL_NEUTRAL, "ml-auto shrink-0")}>{runtimeName(s.cli, s.model)}</span>
                 </span>
-                <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">{s.duty}</span>
+                <span className="mt-0.5 block truncate text-w-xs text-w-muted" title={s.duty}>{s.duty}</span>
               </span>
             </li>
           );
         })}
       </ul>
-      <InfoNote className="mt-3">
-        Each agent gets its own notes, a nightly tidy-up and one clear job. They keep an eye on the pull requests, Slack channels and threads that matter to them, so nothing runs on a timer. You can remove any of them later, like any other agent.
+      <InfoNote className="mt-2.5">
+        Each one gets its own notes and one clear job, and only watches the pull requests and threads that matter to it. Remove any of them later.
       </InfoNote>
-      {coders >= 2 && !plan.team && (
-        <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border-2 border-w-line px-3 py-2.5 text-w-sm">
-          <span className="text-w-text">Group the coders in a team with its own channel</span>
-          <Switch checked={team} disabled={busy} onChange={setTeam} label="Group the coders in a team" />
-        </div>
-      )}
       {error && <p role="alert" className="mt-3 rounded-lg bg-w-rose px-3 py-2 text-w-sm text-w-danger">{error}</p>}
-      <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
-        {!busy && (
-          <button
-            type="button"
-            onClick={() => {
-              hideForNow();
-              setHidden(true);
-            }}
-            className={BTN_SECONDARY}
-          >
-            Not now
-          </button>
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+        {coders >= 2 && !plan.team && (
+          <div className="mr-auto flex items-center gap-2.5 text-w-sm text-w-text">
+            <Switch checked={team} disabled={busy} onChange={setTeam} label="Group the coders in a team" />
+            <span>Group the coders in a team with its own channel</span>
+          </div>
         )}
-        <button type="button" onClick={() => void build()} disabled={busy} className={BTN_PRIMARY}>
-          {busy ? <Shimmer>Moving in</Shimmer> : first ? "Set up starter team" : `Add ${missing.length === 1 ? missing[0].name : `${missing.length} agents`}`}
-        </button>
+        <div className="flex items-center gap-2 @3xl/starter:hidden">{actions}</div>
       </div>
     </div>
   );

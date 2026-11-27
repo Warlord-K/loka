@@ -67,3 +67,11 @@ export function shouldCut({ segmentMs, silentMs }: CutRule): boolean {
   if (segmentMs >= 14000) return silentMs >= 200;
   return segmentMs >= 8000 && silentMs >= 500;
 }
+
+export function padded(before: string, after: string, text: string): string {
+  const spoken = text.trim();
+  if (!spoken) return "";
+  const lead = before && !/\s$/.test(before) && !HUGS_LEFT.test(spoken) ? " " : "";
+  const trail = after && !HUGS_LEFT.test(after) ? " " : "";
+  return `${lead}${spoken}${trail}`;
+}

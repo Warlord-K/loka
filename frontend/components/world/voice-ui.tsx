@@ -15,6 +15,7 @@ import { ComposerEditor, type ComposerDictationHandle } from "./composer-editor"
 import type { MentionPickerHandle } from "./mention-picker";
 import { ProgressCircle } from "./context-control";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE, ToastDismissButton } from "./toast-kit";
+import { DictationProblem, dictationEngine, transcribeWithWispr, type DictationContext, type DictationEngine } from "./dictation-engine";
 
 export function useSpeechStatus(): SpeechStatus {
   const [status, setStatus] = useState<SpeechStatus>(speech().status);
@@ -23,6 +24,49 @@ export function useSpeechStatus(): SpeechStatus {
 }
 
 export type TalkState = "idle" | "starting" | "listening" | "transcribing";
+
+const MIC_START_MS = 10000;
+const MIC_STUCK = "The microphone did not start. Close other apps using it and try again";
+
+function transcribeWith(engine: DictationEngine, pcm: Float32Array, context?: DictationContext): Promise<string> {
+  return engine === "wispr" ? transcribeWithWispr(pcm, context) : speech().transcribe(pcm);
+}
+
+function problemOf(e: unknown): string {
+  return e instanceof DictationProblem ? e.message : MODEL_PROBLEM;
+}
+
+function prepare(engine: DictationEngine) {
+  speech().unlock();
+  if (engine === "device") speech().warm("stt");
+}
+
+function startMic<T>(open: () => Promise<T>, release: (value: T) => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      settled = true;
+      reject(new DictationProblem(MIC_STUCK));
+    }, MIC_START_MS);
+    open().then(
+      (value) => {
+        window.clearTimeout(timer);
+        if (settled) release(value);
+        else resolve(value);
+        settled = true;
+      },
+      (e: unknown) => {
+        window.clearTimeout(timer);
+        if (!settled) reject(e);
+        settled = true;
+      },
+    );
+  });
+}
+
+function micError(e: unknown): string {
+  return e instanceof DictationProblem ? e.message : micProblem(e);
+}
 
 const NOISE = /^[\s.,!?-]*$/;
 
@@ -40,14 +84,16 @@ export function useHoldToTalk(onText: (text: string) => void) {
   const [state, setState] = useState<TalkState>("idle");
   const [error, setError] = useState<string | null>(null);
 
+  const engine = useRef<DictationEngine>("device");
+
   const start = useCallback(() => {
     if (rec.current || starting.current) return;
     setError(null);
     cancelled.current = false;
-    speech().unlock();
-    speech().warm("stt");
+    engine.current = dictationEngine();
+    prepare(engine.current);
     setState("starting");
-    starting.current = record()
+    starting.current = startMic(record, (r) => r.cancel())
       .then((r) => {
         if (cancelled.current) {
           r.cancel();
@@ -59,7 +105,7 @@ export function useHoldToTalk(onText: (text: string) => void) {
       })
       .catch((e: unknown) => {
         setState("idle");
-        setError(micProblem(e));
+        setError(micError(e));
       })
       .finally(() => {
         starting.current = null;
@@ -78,14 +124,14 @@ export function useHoldToTalk(onText: (text: string) => void) {
         setState("idle");
         return;
       }
-      const text = cleanTranscript(await speech().transcribe(audio));
+      const text = cleanTranscript(await transcribeWith(engine.current, audio));
       setState("idle");
       if (cancelled.current) return;
       if (text) deliver.current(text);
       else setError("Didn't catch that. Try again");
-    } catch {
+    } catch (e) {
       setState("idle");
-      if (!cancelled.current) setError(MODEL_PROBLEM);
+      if (!cancelled.current) setError(problemOf(e));
     }
   }, []);
 
@@ -109,6 +155,7 @@ export function useHoldToTalk(onText: (text: string) => void) {
 type Segment = { frames: Float32Array[]; samples: number; audible: boolean; heard: number; text: string; final: boolean; closed: boolean };
 
 type Dictation = {
+  engine: DictationEngine;
   capture: Capture | null;
   rate: number;
   segments: Segment[];
@@ -130,6 +177,7 @@ function newSegment(): Segment {
 }
 
 export type DictationHandlers = {
+  context?: () => DictationContext;
   onText: (firm: string, provisional: string) => void;
   onDone: (text: string, failed: boolean) => void;
   onCancel: () => void;
@@ -174,8 +222,9 @@ export function useDictation(handlers: DictationHandlers) {
         return;
       }
       d.working = true;
+      const context = d.engine === "wispr" ? contextFor(d, pending) : undefined;
       void resample(audio, d.rate)
-        .then((pcm) => speech().transcribe(pcm))
+        .then((pcm) => transcribeWith(d.engine, pcm, context))
         .then(
           (text) => {
             d.working = false;
@@ -185,9 +234,9 @@ export function useDictation(handlers: DictationHandlers) {
             emit(d);
             pump(d);
           },
-          () => {
+          (e: unknown) => {
             d.working = false;
-            finish(d, MODEL_PROBLEM);
+            finish(d, problemOf(e));
           },
         );
       return;
@@ -196,7 +245,7 @@ export function useDictation(handlers: DictationHandlers) {
       finish(d, null);
       return;
     }
-    if (!current.audible || current.samples - current.heard < d.rate * MIN_SPOKEN_SECONDS || performance.now() - d.lastInterim < INTERIM_GAP_MS) return;
+    if (d.engine !== "device" || !current.audible || current.samples - current.heard < d.rate * MIN_SPOKEN_SECONDS || performance.now() - d.lastInterim < INTERIM_GAP_MS) return;
     current.heard = current.samples;
     d.working = true;
     const audio = downsample(joinFrames(current.frames), d.rate, 16000);
@@ -213,11 +262,17 @@ export function useDictation(handlers: DictationHandlers) {
           }
           pump(d);
         },
-        () => {
+        (e: unknown) => {
           d.working = false;
-          finish(d, MODEL_PROBLEM);
+          finish(d, problemOf(e));
         },
       );
+  };
+
+  const contextFor = (d: Dictation, segment: Segment): DictationContext => {
+    const base = on.current.context?.() ?? {};
+    const earlier = spokenText(d.segments.slice(0, d.segments.indexOf(segment)).map((s) => ({ text: s.text, final: true }))).firm;
+    return { before: earlier ? `${base.before ?? ""} ${earlier}`.trim() : base.before, after: base.after };
   };
 
   const hear = (d: Dictation, frame: Float32Array) => {
@@ -249,12 +304,12 @@ export function useDictation(handlers: DictationHandlers) {
   const start = useCallback(() => {
     if (live.current) return;
     setError(null);
-    speech().unlock();
-    speech().warm("stt");
-    const d: Dictation = { capture: null, rate: 16000, segments: [newSegment()], ended: false, working: false, floor: 0.004, silentMs: 0, lastInterim: 0, total: 0 };
+    const engine = dictationEngine();
+    prepare(engine);
+    const d: Dictation = { engine, capture: null, rate: 16000, segments: [newSegment()], ended: false, working: false, floor: 0.004, silentMs: 0, lastInterim: 0, total: 0 };
     live.current = d;
     setState("starting");
-    capture((frame) => hear(d, frame))
+    startMic(() => capture((frame) => hear(d, frame)), (c) => c.stop())
       .then((c) => {
         if (live.current !== d) {
           c.stop();
@@ -273,7 +328,7 @@ export function useDictation(handlers: DictationHandlers) {
         live.current = null;
         setState("idle");
         on.current.onCancel();
-        setError(micProblem(e));
+        setError(micError(e));
       });
   }, []);
 
@@ -316,12 +371,20 @@ const TALK_TEXT: Record<Exclude<TalkState, "idle">, string> = {
 };
 
 export function TalkStatus({ state, hint, onCancel, className }: { state: TalkState; hint?: React.ReactNode; onCancel: () => void; className?: string }) {
+  const model = useSpeechStatus().loading.stt;
   if (state === "idle") return null;
+  const preparing = model !== null && state !== "starting";
   return (
     <div role="status" aria-live="polite" className={cn("flex items-center gap-2 text-w-sm", className)}>
       <Microphone size={14} weight="fill" className={cn("shrink-0", state === "listening" ? "text-w-coral" : "text-w-muted")} />
       <Shimmer className="min-w-0 truncate font-semibold">{TALK_TEXT[state]}</Shimmer>
-      {state === "listening" && hint && <span className="hidden min-w-0 items-center gap-1 truncate text-w-xs text-w-muted sm:inline-flex">{hint}</span>}
+      {preparing && (
+        <span className="inline-flex shrink-0 items-center gap-1 text-w-xs text-w-muted" title="The voice model downloads once, then works offline">
+          <ProgressCircle value={model / 100} size={12} title={`${model}% ready`} />
+          Getting voice ready {model}%
+        </span>
+      )}
+      {state === "listening" && hint && !preparing && <span className="hidden min-w-0 items-center gap-1 truncate text-w-xs text-w-muted sm:inline-flex">{hint}</span>}
       <button type="button" onClick={onCancel} className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-w-xs text-w-muted hover:bg-w-sand hover:text-w-strong">
         Cancel <Keycap size="sm">Esc</Keycap>
       </button>
@@ -432,7 +495,16 @@ const COMPOSER_MAX_HEIGHT = 176;
 const COMPOSER_MAX_SHARE = 0.36;
 
 export function pushKeys(): string[] {
-  return isMac() ? ["\u2325", "V"] : ["Alt", "V"];
+  return isMac() ? ["\u2303", "V"] : ["Alt", "V"];
+}
+
+export function isDictationKey(e: { code: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): boolean {
+  if (e.code !== "KeyV" || e.metaKey || e.shiftKey) return false;
+  return isMac() ? e.ctrlKey !== e.altKey : e.altKey && !e.ctrlKey;
+}
+
+export function isDictationRelease(e: { code: string; key: string }): boolean {
+  return e.code === "KeyV" || e.key === "Control" || e.key === "Alt";
 }
 
 export function PushToTalkKeys({ size = "sm" }: { size?: "sm" | "md" }) {
@@ -448,6 +520,10 @@ export function PushToTalkKeys({ size = "sm" }: { size?: "sm" | "md" }) {
 }
 
 const TAP_MS = 350;
+
+function warmDevice() {
+  if (dictationEngine() === "device") speech().warm("stt");
+}
 
 export function VoiceField({ value, onChange, onDictated, multiline, composer, className, placeholder, ariaLabel, inputRef, onKey, tools, mention }: FieldProps) {
   const stacked = !!composer && (!!tools || !!mention);
@@ -477,6 +553,7 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
     onChange(next.value);
   };
   const { state, start, stop, cancel, error, clearError } = useDictation({
+    context: () => (anchor.current ? { before: anchor.current.before, after: anchor.current.after } : {}),
     onText: (firm, provisional) => {
       if (composerDictating.current) {
         composerHandle.current?.update(firm, provisional);
@@ -626,7 +703,7 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
       cancel();
     };
     const onUp = (e: KeyboardEvent) => {
-      if (!viaKeys.current || (e.code !== "KeyV" && e.key !== "Alt")) return;
+      if (!viaKeys.current || !isDictationRelease(e)) return;
       viaKeys.current = false;
       void stop();
     };
@@ -638,8 +715,8 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
     };
   }, [busy, cancel, stop]);
 
-  const pushToTalk = (e: { altKey: boolean; code: string; metaKey: boolean; ctrlKey: boolean; repeat: boolean; preventDefault: () => void }): boolean => {
-    if (!e.altKey || e.code !== "KeyV" || e.metaKey || e.ctrlKey) return false;
+  const pushToTalk = (e: { altKey: boolean; code: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; repeat: boolean; preventDefault: () => void }): boolean => {
+    if (!isDictationKey(e)) return false;
     e.preventDefault();
     if (e.repeat || busy) return true;
     viaKeys.current = true;
@@ -672,6 +749,8 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
       title={tip}
       aria-label={state === "listening" ? "Stop dictating" : "Talk"}
       aria-pressed={state === "listening"}
+      onPointerEnter={warmDevice}
+      onFocus={warmDevice}
       onPointerDown={(e) => {
         e.preventDefault();
         if (state === "transcribing") return;

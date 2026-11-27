@@ -13,6 +13,13 @@ import {
   centerTabsCount,
   closeTab,
   collapsePanes,
+  snapshotSplit,
+  splitLabel,
+  restoreSplit,
+  readSavedSplits,
+  rememberSplit,
+  openInPlace,
+  newGroup,
   companionForStorage,
   cycleTab,
   dockTab,
@@ -217,6 +224,64 @@ test("collapsing a split merges its tabs behind the surviving pane and focuses i
   assert.equal(activeKey(coveredRight), `agent:${R}`);
 });
 
+test("expanding one pane to full view keeps tab groups and gives it the full width", () => {
+  let state = openTab(openTab(openTab(EMPTY_COMPANION, makeTab("agent", R)), makeTab("report", Q)), makeTab("quest", Q));
+  state = splitTab(state, `report:${Q}`, "right");
+  const right = paneOf(state, `report:${Q}`);
+  state = { ...state, panes: state.panes.map((p, i) => (i === right ? { ...p, w: 0.4 } : p)) };
+  state = newGroup(state, `report:${Q}`);
+  const grouped = state.panes[paneOf(state, `report:${Q}`)];
+  assert.ok(grouped.groups?.length, "the split pane holds a group");
+  const into = paneOf(state, MAIN_TAB);
+  const merged = collapsePanes(state, [paneOf(state, `report:${Q}`)], into);
+  const survivor = merged.panes[paneOf(merged, MAIN_TAB)];
+  assert.equal(centerColumns(merged).length, 1);
+  assert.equal(survivor.groups?.length, 1, "the group survives the merge");
+  assert.ok(survivor.tabs.find((t) => t.key === `report:${Q}`)?.group, "the moved tab stays in its group");
+  const narrow = paneOf(state, `report:${Q}`);
+  assert.equal(state.panes[narrow].w, 0.4);
+  const widened = collapsePanes(state, [paneOf(state, MAIN_TAB)], narrow);
+  assert.equal(widened.panes[paneOf(widened, `report:${Q}`)].w, 1, "the pane left on its own takes the full width");
+});
+
+test("a sidebar view replaces the active tab and folds a split into one pane", () => {
+  let state = openTab(openTab(EMPTY_COMPANION, makeTab("agent", R)), makeTab("report", Q));
+  const replaced = openInPlace(state, makeViewTab("quests"));
+  const keys = allTabs(replaced).map((t) => t.key);
+  assert.ok(keys.includes("view:quests"));
+  assert.ok(!keys.includes(`report:${Q}`), "the active tab is replaced, not joined by a new one");
+  assert.equal(activeKey(replaced), "view:quests");
+  state = splitTab(state, `report:${Q}`, "right");
+  assert.equal(centerColumns(state).length, 2);
+  const folded = openInPlace(state, makeViewTab("lists"));
+  assert.equal(centerColumns(folded).length, 1, "the split folds into one full pane");
+  assert.equal(activeKey(folded), "view:lists");
+  const again = openInPlace(folded, makeViewTab("lists"));
+  assert.equal(allTabs(again).filter((t) => t.key === "view:lists").length, 1, "an open view is focused, never duplicated");
+});
+
+test("a split view is saved like a tab group and comes back after switching away", () => {
+  let state = openTab(openTab(EMPTY_COMPANION, makeTab("agent", R, "Juniper")), makeTab("report", Q, "Launch plan"));
+  state = splitTab(state, `report:${Q}`, "right");
+  const split = snapshotSplit(state, "abc123");
+  assert.ok(split, "two panes make a split");
+  assert.equal(split.panes.length, 2);
+  assert.equal(splitLabel(split), "Juniper | Launch plan");
+  assert.equal(snapshotSplit(EMPTY_COMPANION, "abc123"), null, "a single pane is not a split");
+  const away = openInPlace(state, makeViewTab("quests"));
+  assert.equal(centerColumns(away).length, 1);
+  const back = restoreSplit(away, split);
+  assert.equal(centerColumns(back).length, 2, "the split comes back side by side");
+  const keys = allTabs(back).map((t) => t.key);
+  assert.ok(keys.includes(`agent:${R}`) && keys.includes(`report:${Q}`));
+  assert.equal(allTabs(back).filter((t) => t.key === `report:${Q}`).length, 1, "no tab is duplicated");
+  const stored = readSavedSplits(JSON.stringify([split, { id: "bad id", panes: [] }]));
+  assert.equal(stored.length, 1);
+  assert.equal(splitLabel(stored[0]), "Juniper | Launch plan");
+  assert.equal(rememberSplit(rememberSplit([], split), { ...split, id: "def456" }).length, 1, "the same split is kept once");
+  assert.deepEqual(readSavedSplits("not json"), []);
+});
+
 test("titles fill in later", () => {
   let state = openTab(EMPTY_COMPANION, makeTab("quest", Q));
   state = titleTab(state, `quest:${Q}`, "  Ship   the drawer ");
@@ -349,4 +414,72 @@ test("moveTab reorders tabs forward and backward within the same pane and suppor
   assert.deepEqual(state.panes[at].tabs.map((t) => t.key), ["main", "view:pages", "view:lists", "view:settings"]);
   state = moveTab(state, "view:settings", at, 0);
   assert.deepEqual(state.panes[at].tabs.map((t) => t.key), ["view:settings", "main", "view:pages", "view:lists"]);
+});
+
+test("dropping a tab on another groups them next to each other", async () => {
+  const { groupWith, groupOf } = await import("./companion.ts");
+  const a = makeTab("report", "aaaaaaaa", "A");
+  const b = makeTab("report", "bbbbbbbb", "B");
+  const c = makeTab("report", "cccccccc", "C");
+  let state = [a, b, c].reduce((s, t) => openTab(s, t, 1), EMPTY_COMPANION);
+  state = groupWith(state, c.key, a.key);
+  const center = state.panes[paneOf(state, a.key)];
+  assert.deepEqual(center.tabs.map((t) => t.key).filter((k) => k !== MAIN_TAB), [a.key, c.key, b.key]);
+  assert.equal(groupOf(state, a.key)?.id, groupOf(state, c.key)?.id);
+  assert.equal(groupOf(state, b.key), null);
+  assert.equal(center.groups.length, 1);
+});
+
+test("groups survive storage and disappear when emptied", async () => {
+  const { groupWith, groupOf, ungroupTab, updateGroup } = await import("./companion.ts");
+  const a = makeTab("report", "aaaaaaaa", "A");
+  const b = makeTab("report", "bbbbbbbb", "B");
+  let state = [a, b].reduce((s, t) => openTab(s, t, 1), EMPTY_COMPANION);
+  state = groupWith(state, b.key, a.key);
+  const id = groupOf(state, a.key).id;
+  state = updateGroup(state, id, { name: "Research", color: "coral" });
+  const loaded = readCompanion(JSON.stringify(companionForStorage(state)));
+  assert.equal(groupOf(loaded, b.key)?.name, "Research");
+  assert.equal(groupOf(loaded, b.key)?.color, "coral");
+  let gone = ungroupTab(ungroupTab(loaded, a.key), b.key);
+  assert.equal(gone.panes.some((p) => p.groups?.length), false);
+  gone = closeTab(loaded, a.key);
+  assert.equal(groupOf(gone, b.key)?.id, id);
+});
+
+test("collapsing a group moves focus off its tabs and showing one expands it", async () => {
+  const { groupWith, groupOf, updateGroup } = await import("./companion.ts");
+  const a = makeTab("report", "aaaaaaaa", "A");
+  const b = makeTab("report", "bbbbbbbb", "B");
+  const c = makeTab("report", "cccccccc", "C");
+  let state = [a, b, c].reduce((s, t) => openTab(s, t, 1), EMPTY_COMPANION);
+  state = groupWith(state, b.key, a.key);
+  const at = paneOf(state, a.key);
+  state = showTab(state, at, b.key);
+  const id = groupOf(state, a.key).id;
+  state = updateGroup(state, id, { collapsed: true });
+  assert.notEqual(state.panes[at].active, b.key);
+  assert.notEqual(state.panes[at].active, a.key);
+  state = showTab(state, at, a.key);
+  assert.equal(groupOf(state, a.key).collapsed, false);
+});
+
+test("moving a grouped tab out of its group drops the group", async () => {
+  const { groupWith, groupOf } = await import("./companion.ts");
+  const a = makeTab("report", "aaaaaaaa", "A");
+  const b = makeTab("report", "bbbbbbbb", "B");
+  const c = makeTab("report", "cccccccc", "C");
+  let state = [a, b, c].reduce((s, t) => openTab(s, t, 1), EMPTY_COMPANION);
+  state = groupWith(state, b.key, a.key);
+  const at = paneOf(state, a.key);
+  state = moveTab(state, b.key, at, state.panes[at].tabs.length);
+  assert.equal(groupOf(state, b.key), null);
+  assert.ok(groupOf(state, a.key));
+});
+
+test("canvas report tabs keep their workspace hint", () => {
+  const tab = makeTab("report", "aaaaaaaa", "Board", "canvas");
+  assert.equal(tab.target, "canvas");
+  assert.equal(tab.key, "report:aaaaaaaa");
+  assert.equal(makeTab("report", "aaaaaaaa", "Doc", "other").target, undefined);
 });

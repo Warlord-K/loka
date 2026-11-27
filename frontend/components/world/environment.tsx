@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentGrants } from "./agent-grants";
 import { SOLO } from "@/lib/edition";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -407,22 +408,9 @@ export function EnvironmentPanel({ ownerId, embedded = false }: { ownerId: strin
                 {deleteArmed === entry.name ? "Really delete?" : "Delete"}
               </button>
             </div>
-            <p className="mb-2 mt-3 text-w-xs text-w-text2">Selected agents can read this value while working. Values are not added to chat.</p>
-            <div className="flex flex-wrap gap-x-3 gap-y-1.5">
-              {ownAgents.length === 0 && <span className="text-w-xs text-w-muted">Create an agent to grant access.</span>}
-              {ownAgents.map((agent) => (
-                <label key={agent.id} className="flex items-center gap-1.5 text-w-xs">
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4 accent-w-teal"
-                    checked={entry.agent_ids.includes(agent.id)}
-                    disabled={granting === entry.name}
-                    onChange={(event) => void setGrant(entry.name, agent.id, event.target.checked)}
-                  />
-                  {agent.name}
-                  {!SOLO && agent.visibility !== "private" && <span className="rounded-md bg-w-lemon px-1 text-w-2xs text-w-text2">public</span>}
-                </label>
-              ))}
+            <div className="mt-3 border-t border-dashed border-w-line2 pt-2.5">
+              <p className="mb-2 text-w-xs text-w-text2">Agents that can read it while working. Values never show in chat.</p>
+              <AgentGrants agents={ownAgents} granted={entry.agent_ids} busy={granting === entry.name} label={`Give ${entry.name} to an agent`} onChange={(id, on) => void setGrant(entry.name, id, on)} />
             </div>
             {!SOLO && ownAgents.some((agent) => agent.visibility !== "private" && entry.agent_ids.includes(agent.id)) && (
               <p className="mt-2 text-w-2xs text-w-warn">Public agents work for anyone who talks to them, so others can put this key to use through them. Work other people ask for still waits for your approval, unless you marked them trusted.</p>

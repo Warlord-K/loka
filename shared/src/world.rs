@@ -3391,6 +3391,7 @@ impl WorldStore {
         created_by: Option<Uuid>,
         org: Option<Uuid>,
     ) -> Result<McpServerEntry> {
+        crate::environment::validate_mcp_transport(definition)?;
         sqlx::query_as::<_, McpServerEntry>(
             "INSERT INTO world_mcp_servers (name, definition, scope, created_by, org_id) VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (name) DO UPDATE SET definition = EXCLUDED.definition, scope = EXCLUDED.scope, enabled = TRUE

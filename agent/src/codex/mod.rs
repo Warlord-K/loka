@@ -600,6 +600,73 @@ pub(crate) fn host_mcp_names(working_dir: &std::path::Path) -> std::collections:
     names
 }
 
+fn child_codex_home(cmd: &tokio::process::Command) -> Option<std::path::PathBuf> {
+    let env = |name: &str| {
+        cmd.as_std()
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+    };
+    env("CODEX_HOME").or_else(|| env("HOME").map(|home| home.join(".codex"))).or_else(codex_home)
+}
+
+fn trusted_projects(text: &str) -> std::collections::BTreeSet<String> {
+    let mut trusted = std::collections::BTreeSet::new();
+    let mut current: Option<String> = None;
+    for line in text.lines().map(str::trim) {
+        if let Some(header) = line.strip_prefix('[') {
+            current = header.strip_prefix("projects.").and_then(|rest| {
+                let rest = rest.trim_start();
+                let quote = rest.chars().next().filter(|quote| matches!(quote, '"' | '\''))?;
+                rest[1..].split(quote).next().map(String::from)
+            });
+        } else if let Some(path) = &current {
+            let granted = line
+                .split_once('=')
+                .is_some_and(|(key, value)| key.trim() == "trust_level" && value.trim().trim_matches(['"', '\'']) == "trusted");
+            if granted {
+                trusted.insert(path.clone());
+            }
+        }
+    }
+    trusted
+}
+
+fn trust_roots(working_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let real = working_dir.canonicalize().unwrap_or_else(|_| working_dir.to_path_buf());
+    let mut roots = vec![real.clone(), working_dir.to_path_buf()];
+    for dir in [real.as_path(), working_dir] {
+        let Some(top) = dir.ancestors().find(|ancestor| ancestor.join(".git").exists()) else {
+            continue;
+        };
+        roots.push(top.to_path_buf());
+        let main_repo = std::fs::read_to_string(top.join(".git"))
+            .ok()
+            .and_then(|pointer| pointer.trim().strip_prefix("gitdir:").map(|path| std::path::PathBuf::from(path.trim())))
+            .and_then(|gitdir| gitdir.ancestors().nth(3).map(|repo| repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf())));
+        roots.extend(main_repo);
+    }
+    roots
+}
+
+fn project_is_trusted(user_config: &str, working_dir: &std::path::Path) -> bool {
+    let trusted = trusted_projects(user_config);
+    trust_roots(working_dir).iter().any(|root| trusted.contains(root.to_string_lossy().as_ref()))
+}
+
+pub(crate) fn loaded_host_mcp_names(home: Option<&std::path::Path>, working_dir: &std::path::Path) -> std::collections::BTreeSet<String> {
+    let user_config = home.and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok()).unwrap_or_default();
+    let mut names = config_server_names(&user_config);
+    if project_is_trusted(&user_config, working_dir) {
+        if let Ok(text) = std::fs::read_to_string(working_dir.join(".codex").join("config.toml")) {
+            names.extend(config_server_names(&text));
+        }
+    }
+    names
+}
+
 pub(crate) fn host_isolation_overrides(host: &std::collections::BTreeSet<String>) -> Vec<String> {
     let mut out = vec!["features.plugins=false".to_string(), "features.apps=false".to_string()];
     out.extend(
@@ -611,7 +678,7 @@ pub(crate) fn host_isolation_overrides(host: &std::collections::BTreeSet<String>
 }
 
 pub(crate) fn mcp_args(cmd: &mut tokio::process::Command, opts: &CliOptions<'_>) -> Result<()> {
-    let host = host_mcp_names(opts.working_dir);
+    let host = loaded_host_mcp_names(child_codex_home(cmd).as_deref(), opts.working_dir);
     for value in host_isolation_overrides(&host) {
         cmd.arg("-c").arg(value);
     }
@@ -635,6 +702,10 @@ fn mcp_overrides(mcp_json: &str, host: &std::collections::BTreeSet<String>, appr
     let mut out = Vec::new();
     let mut process_env = Vec::new();
     for (name, server) in servers {
+        if let Err(error) = loka_shared::environment::validate_mcp_transport(server) {
+            tracing::warn!(server = %name, %error, "Skipping an MCP server without a usable transport");
+            continue;
+        }
         let prefix = if host.contains(name) { format!("mcp_servers.{name}_world") } else { format!("mcp_servers.{name}") };
         if let Some(url) = server.get("url") {
             out.push(format!("{prefix}.url={url}"));
@@ -1045,6 +1116,55 @@ mod tests {
         let host = std::collections::BTreeSet::from(["github".to_string()]);
         let (overrides, _) = mcp_overrides(r#"{"mcpServers":{"github":{"command":"x"}}}"#, &host, false).unwrap();
         assert!(overrides.iter().all(|value| value.starts_with("mcp_servers.github_world.")), "{overrides:?}");
+    }
+
+    #[test]
+    fn switches_off_only_host_servers_codex_will_load() {
+        let root = std::env::temp_dir().join(format!("loka-codex-host-{}", uuid::Uuid::new_v4()));
+        let (home, project) = (root.join("home"), root.join("project"));
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(project.join(".codex").join("config.toml"), "[mcp_servers.context7]\nurl = \"https://x\"\n").unwrap();
+        std::fs::write(home.join("config.toml"), "[mcp_servers.ghar]\nurl = \"https://y\"\n").unwrap();
+        let names = |home: Option<&std::path::Path>| super::loaded_host_mcp_names(home, &project).into_iter().collect::<Vec<_>>();
+        assert_eq!(names(Some(&home)), ["ghar"], "an untrusted project config is ignored by codex");
+        assert!(names(None).is_empty(), "no codex home, nothing is loaded");
+        let real = project.canonicalize().unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            format!("[mcp_servers.ghar]\nurl = \"https://y\"\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n", real.display()),
+        )
+        .unwrap();
+        assert_eq!(names(Some(&home)), ["context7", "ghar"], "a trusted project config is loaded by codex");
+        let main_repo = root.join("main");
+        let worktree = main_repo.join(".git").join("worktrees").join("quest");
+        let quest = root.join("quest");
+        std::fs::create_dir_all(quest.join(".codex")).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(quest.join(".git"), format!("gitdir: {}\n", worktree.display())).unwrap();
+        std::fs::write(quest.join(".codex").join("config.toml"), "[mcp_servers.context7]\nurl = \"https://x\"\n").unwrap();
+        let in_quest = || super::loaded_host_mcp_names(Some(&home), &quest).into_iter().collect::<Vec<_>>();
+        assert_eq!(in_quest(), ["ghar"]);
+        std::fs::write(
+            home.join("config.toml"),
+            format!("[projects.\"{}\"]\ntrust_level = \"trusted\"\n", main_repo.canonicalize().unwrap().display()),
+        )
+        .unwrap();
+        assert_eq!(in_quest(), ["context7"], "trusting the main checkout trusts its worktrees");
+        let mut cmd = tokio::process::Command::new("true");
+        cmd.env("CODEX_HOME", &home);
+        assert_eq!(super::child_codex_home(&cmd), Some(home.clone()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn skips_mcp_servers_without_exactly_one_transport() {
+        let json = r#"{"mcpServers":{"bare":{"args":["-y","x"]},"headers":{"headers":{"K":"v"}},"both":{"command":"x","url":"https://x"},"typed":{"command":5},"empty":{},"ok":{"url":"https://x"}}}"#;
+        let (overrides, env) = mcp_overrides(json, &Default::default(), true).unwrap();
+        assert!(overrides.iter().all(|value| value.starts_with("mcp_servers.ok.")), "{overrides:?}");
+        assert!(overrides.iter().any(|value| value == r#"mcp_servers.ok.url="https://x""#));
+        assert!(env.is_empty());
     }
 
     #[test]

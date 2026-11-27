@@ -6,15 +6,15 @@ export const EASE_SNAP = [0.23, 1, 0.32, 1] as const;
 const OPEN: Transition = { type: "spring", bounce: 0, visualDuration: 0.26 };
 const CLOSE: Transition = { duration: 0.2, ease: EASE_SMOOTH };
 
-const DIALOG_OPEN: Transition = { type: "spring", bounce: 0, visualDuration: 0.34 };
+const DIALOG_OPEN: Transition = { type: "spring", bounce: 0, visualDuration: 0.28 };
 
 const DIALOG_MOTION = {
-  initial: { opacity: 0, transform: "perspective(900px) rotateX(10deg) translateY(8px) scale(0.94)", filter: "blur(4px)" },
+  initial: { opacity: 0, transform: "perspective(900px) rotateX(10deg) translateY(8px) scale(0.96)", filter: "blur(2px)" },
   animate: {
     opacity: 1,
     transform: "perspective(900px) rotateX(0deg) translateY(0px) scale(1)",
     filter: "blur(0px)",
-    transition: { ...DIALOG_OPEN, opacity: { duration: 0.16, ease: "linear" }, filter: { duration: 0.22, ease: EASE_SMOOTH } },
+    transition: { ...DIALOG_OPEN, opacity: { duration: 0.14, ease: "linear" }, filter: { duration: 0.18, ease: EASE_SMOOTH } },
   },
   exit: {
     opacity: 0,

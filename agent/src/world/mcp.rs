@@ -44,6 +44,16 @@ pub(crate) struct Server {
 }
 
 
+fn speaker(kind: &str, name: Option<String>) -> String {
+    let name = name.unwrap_or_default();
+    let tag = loka_shared::channels::person_handle(&name);
+    if kind == "user" && !tag.is_empty() {
+        format!("{name} (@{tag})")
+    } else {
+        name
+    }
+}
+
 pub(crate) const OWNER_DEVICE_POWERS: &[&str] = &["install", "manage_powers", "manage_agents", "govern", "people"];
 
 const SHOW_MEDIA_GUIDE: &str = "Show pictures or short videos in your owner's chat: screenshots, screen recordings, generated images, charts. Showing beats describing whenever the look matters: a page you checked, a UI you changed, a bug you saw, an image you made. Pass files, urls or upload_ids (up to 8 in all; PNG, JPEG, GIF and WebP up to 10 MB, MP4, MOV and WebM up to 25 MB). Set collapsed true for in-between shots from getting there and false for the result you want them to look at. Do not repeat the caption in your reply. To use one in a report, write ![caption](/api/world/uploads/<id>).";
@@ -336,6 +346,7 @@ impl Server {
         super::tabs_tools::gate(self.trusted_device(), false, true)?;
         self.require_owner_asked().await
     }
+
 
     async fn check_channel_reach(&self, channel: Uuid) -> Result<()> {
         if self.store.agent_reaches_channel(channel, self.caller.id, !self.read_only).await? {
@@ -1941,7 +1952,7 @@ impl Server {
                             1 => " (1 reply, read_thread to see it)".to_string(),
                             n => format!(" ({n} replies, read_thread to see them)"),
                         };
-                        format!("[msg:ch{}] {} {}: {}{replies}", m.id, m.created_at.format("%H:%M"), m.author_name.unwrap_or_default(), m.body)
+                        format!("[msg:ch{}] {} {}: {}{replies}", m.id, m.created_at.format("%H:%M"), speaker(&m.author_kind, m.author_name), m.body)
                     })
                     .collect::<Vec<_>>()
                     .join("\n"))
@@ -1957,7 +1968,7 @@ impl Server {
                     let msgs = self.store.channel_thread(channel.id, root, 200).await?;
                     return Ok(msgs
                         .into_iter()
-                        .map(|m| format!("[msg:ch{}] {} {}: {}", m.id, m.created_at.format("%b %d %H:%M"), m.author_name.unwrap_or_default(), m.body))
+                        .map(|m| format!("[msg:ch{}] {} {}: {}", m.id, m.created_at.format("%b %d %H:%M"), speaker(&m.author_kind, m.author_name), m.body))
                         .collect::<Vec<_>>()
                         .join("\n"));
                 }
@@ -3139,9 +3150,7 @@ impl Server {
                 self.require(powers::INSTALL)?;
                 let name = need("name")?;
                 let definition = args.get("definition").cloned().ok_or_else(|| anyhow!("definition is required"))?;
-                if definition.get("command").is_none() && definition.get("url").is_none() {
-                    bail!("definition needs a command or a url");
-                }
+                loka_shared::environment::validate_mcp_transport(&definition)?;
                 if name == "world" {
                     bail!("that name is reserved");
                 }

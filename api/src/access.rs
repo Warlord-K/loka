@@ -51,6 +51,7 @@ pub fn min_role(method: &Method, path: &str) -> Role {
         ["world", "environment", ..] => Role::Write,
         ["world", "command-rules", ..] => Role::Write,
         ["world", "shared-keys", ..] => Role::Admin,
+        ["world", "people", _, "avatar"] if get => Role::View,
         ["world", "quests"] if get => Role::Read,
         ["world", "rules", ..] if !get => Role::Write,
         ["world", "mcp-servers", ..] if !get => Role::Admin,
@@ -307,6 +308,7 @@ mod tests {
         assert_eq!(min_role(&Method::POST, "/world/npcs/abc/talk"), Role::Write);
         assert_eq!(min_role(&Method::POST, "/world/academy/offer"), Role::Write);
         assert_eq!(min_role(&Method::PUT, "/world/academy"), Role::Write);
+        assert_eq!(min_role(&Method::GET, "/world/people/00000000-0000-0000-0000-000000000001/avatar"), Role::View);
         assert_eq!(min_role(&Method::GET, "/world/progress"), Role::View);
         assert_eq!(min_role(&Method::POST, "/world/tokens"), Role::View);
         assert_eq!(min_role(&Method::DELETE, "/world/tokens/abc"), Role::View);

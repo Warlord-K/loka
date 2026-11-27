@@ -1,6 +1,7 @@
 use anyhow::Result;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -136,23 +137,75 @@ pub(crate) const LOKA_APP_PRIVATE: &[&str] = &[
 ];
 pub(crate) const MCP_AUTH_DIR: &str = "mcp-auth";
 pub(crate) const ROOM_ANSWER_ENV: &str = "LOKA_ROOM_ANSWER";
+const DEVICE_PRIVATE_PATHS_FILE: &str = ".config/loka/runner-private-paths.json";
+static DEVICE_PRIVATE_PATHS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+pub(crate) fn load_device_private_paths() -> Result<()> {
+    let paths = if cfg!(target_os = "macos") {
+        match std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+            Some(home) => device_private_paths_at(&PathBuf::from(home).join(DEVICE_PRIVATE_PATHS_FILE))?,
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    DEVICE_PRIVATE_PATHS.set(paths).map_err(|_| anyhow::anyhow!("device private paths were already loaded"))
+}
+
+fn device_private_paths_at(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    use std::io::Read;
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    #[cfg(unix)]
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.uid() != runner_uid() || metadata.mode() & 0o777 != 0o600 {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "device private paths must be a private owner file"));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let configured: Vec<PathBuf> = serde_json::from_str(&text)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("invalid device private paths at line {} column {}", error.line(), error.column())))?;
+    if configured.iter().any(|path| !path.is_absolute()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "device private paths must be absolute"));
+    }
+    let mut paths = both_spellings(path);
+    paths.extend(configured.into_iter().flat_map(|path| both_spellings(&path)));
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+pub(crate) fn device_private_paths() -> &'static [PathBuf] {
+    DEVICE_PRIVATE_PATHS.get().map(Vec::as_slice).unwrap_or_default()
+}
 
 pub(crate) fn runner_private_paths() -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = std::env::var_os("WORLD_RUNNER_ROOT")
         .filter(|root| !root.is_empty())
         .map(|root| private_paths_in(Path::new(&root)))
         .unwrap_or_default();
-    if paths.is_empty() {
-        return paths;
+    if !paths.is_empty() {
+        if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+            paths.extend(LOKA_APP_PRIVATE.iter().map(|rel| Path::new(&home).join(rel)));
+        }
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
-        paths.extend(LOKA_APP_PRIVATE.iter().map(|rel| Path::new(&home).join(rel)));
-    }
+    paths.extend(device_private_paths().iter().cloned());
+    paths.extend(crate::omp::local_auth_private_paths());
     paths
 }
 
 pub(crate) fn private_paths_in(root: &Path) -> Vec<PathBuf> {
-    ["leases", "runner.log", "identity", "browser", MCP_AUTH_DIR].iter().map(|name| root.join(name)).collect()
+    ["leases", "runner.log", "identity", "browser", "model-auth", MCP_AUTH_DIR].iter().map(|name| root.join(name)).collect()
 }
 
 tokio::task_local! {
@@ -2265,9 +2318,30 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn mcp_logins_are_private_to_the_runner() {
+    fn runner_and_configured_device_logins_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+
         let root = Path::new("/runner");
         assert!(super::private_paths_in(root).contains(&root.join("mcp-auth")));
+
+        let base = std::env::temp_dir().join(format!("loka-device-auth-{}", uuid::Uuid::new_v4().simple()));
+        let actual = base.join("credential-target");
+        std::fs::create_dir_all(&actual).unwrap();
+        let alias = base.join("login");
+        std::os::unix::fs::symlink(&actual, &alias).unwrap();
+        let manifest = base.join("runner-private-paths.json");
+        std::fs::write(&manifest, serde_json::to_vec(&vec![alias.clone()]).unwrap()).unwrap();
+        std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let paths = super::device_private_paths_at(&manifest).unwrap();
+        assert!(paths.contains(&manifest));
+        assert!(paths.contains(&alias));
+        assert!(paths.contains(&std::fs::canonicalize(&actual).unwrap()));
+
+        std::fs::write(&manifest, "[\"relative\"]").unwrap();
+        assert_eq!(super::device_private_paths_at(&manifest).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(super::device_private_paths_at(&manifest).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

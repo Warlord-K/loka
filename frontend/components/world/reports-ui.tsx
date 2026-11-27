@@ -54,7 +54,9 @@ import dynamic from "next/dynamic";
 import { focusPointAt, type FocusPoint } from "@/lib/caret";
 import { downloadText, fileSlug, useCopy } from "@/lib/copy";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
-import { AnimatePresence } from "framer-motion";
+import { companionSourceProps, openCompanionSource, opensInNewTab } from "./companion-source";
+import { AnimatePresence, motion } from "framer-motion";
+import { EASE_SMOOTH } from "./motion";
 import { attemptFromItem, keptInReport, subjectLabel } from "@/lib/practice";
 import { openAcademy } from "@/lib/loka";
 import { PRACTICE_THIS_HINT, usePracticeThis } from "./practice-this";
@@ -639,9 +641,9 @@ export function ReportsPanel({
     if (typeof window === "undefined") return collection === "workspaces";
     try {
       const stored = window.localStorage.getItem(`world.${collection}.library`);
-      return stored === "hidden" || (collection === "workspaces" && stored !== "shown");
+      return stored !== "shown";
     } catch {
-      return collection === "workspaces";
+      return true;
     }
   });
   const readerOpenRef = useRef(false);
@@ -651,9 +653,9 @@ export function ReportsPanel({
     libraryCollectionRef.current = collection;
     try {
       const stored = window.localStorage.getItem(`world.${collection}.library`);
-      setLibraryHidden(stored === "hidden" || (collection === "workspaces" && stored !== "shown"));
+      setLibraryHidden(stored !== "shown");
     } catch {
-      setLibraryHidden(collection === "workspaces");
+      setLibraryHidden(true);
     }
   }, [collection]);
   const [libraryMoving, setLibraryMoving] = useState(false);
@@ -1561,7 +1563,7 @@ export function ReportsPanel({
 
   const readerOpen = Boolean(selected) || mode === "edit";
   readerOpenRef.current = readerOpen;
-  const libraryCollapsed = readerOpen ? !readerLibrary : libraryHidden && (visible.length > 0 || (all === null && lastLibraryEmpty[collection] === false));
+  const libraryCollapsed = readerOpen ? !readerLibrary : libraryHidden;
 
   const firstLoadFailed = all === null && listError;
   const sidebar = firstLoadFailed ? null : (
@@ -1678,7 +1680,16 @@ export function ReportsPanel({
               <button
                 type="button"
                 data-report={r.id}
-                onClick={() => requestSelection(workspaceList && r.kind === "canvas" && !r.practice ? { id: r.id, workspace: true, collection: "workspaces" } : { id: r.id })}
+                {...(pane ? {} : companionSourceProps<HTMLButtonElement>({ kind: "report", id: r.id, title: r.title, canvas: r.kind === "canvas" && !r.practice }))}
+                onClick={(e) => {
+                  if (!pane && opensInNewTab(e) && openCompanionSource({ kind: "report", id: r.id, title: r.title, canvas: r.kind === "canvas" && !r.practice }, undefined, true)) return;
+                  requestSelection(workspaceList && r.kind === "canvas" && !r.practice ? { id: r.id, workspace: true, collection: "workspaces" } : { id: r.id });
+                }}
+                onAuxClick={(e) => {
+                  if (pane || e.button !== 1) return;
+                  e.preventDefault();
+                  openCompanionSource({ kind: "report", id: r.id, title: r.title, canvas: r.kind === "canvas" && !r.practice }, undefined, true);
+                }}
                 aria-current={on}
                 className={cn("w-full rounded-lg px-2.5 py-2.5 text-left transition-colors", FOCUS, "focus-visible:ring-offset-0", on ? "bg-w-paper ring-2 ring-inset ring-w-line2" : "hover:bg-w-paper/60")}
               >
@@ -2166,8 +2177,18 @@ export function ReportsPanel({
           )}
         </div>
         )}
+        <AnimatePresence>
         {fullPage && htmlPage && !revision && (
-          <div className="fixed inset-0 z-[80] flex flex-col bg-w-paper" role="dialog" aria-modal="true" aria-label={report.title}>
+          <motion.div
+            key="full-page"
+            initial={{ opacity: 0, scale: 0.97 }}
+            animate={{ opacity: 1, scale: 1, transition: { type: "spring", bounce: 0, visualDuration: 0.3 } }}
+            exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.16, ease: EASE_SMOOTH } }}
+            className="fixed inset-0 z-[80] flex flex-col bg-w-paper"
+            role="dialog"
+            aria-modal="true"
+            aria-label={report.title}
+          >
             <div className="flex items-center gap-2 border-b-2 border-w-line px-4 py-2">
               <span className="min-w-0 flex-1 truncate text-w-sm font-semibold text-w-strong">{report.title}</span>
               <button type="button" onClick={() => setFullPage(false)} className={BTN_SECONDARY_SM}>
@@ -2177,8 +2198,9 @@ export function ReportsPanel({
             <div className="min-h-0 flex-1">
               <PageFrame src={pageFrameSrc(report.id)} title={report.title} fill />
             </div>
-          </div>
+          </motion.div>
         )}
+        </AnimatePresence>
         {(detail.backlinks.length > 0 || detail.outlinks.length > 0) && (
           <footer className="mt-12 grid gap-4 border-t-2 border-w-line pt-5 @xl/reader:grid-cols-2 @4xl/reader:hidden">
             <LinkList title={`Linked from (${detail.backlinks.length})`} items={detail.backlinks} onOpen={(linked) => requestSelection({ id: linked.id, collection: reportCollection(linked) })} />
@@ -2338,7 +2360,7 @@ export function ReportsPanel({
           </div>
         </div>
         {(workspaceMode ? workspaceList : !libraryShut) && <PaneResizer pane={libraryPane} edge="right" label="Resize the library" className="hidden @2xl:block" />}
-        {!workspaceMode && !libraryEmpty && (readerOpen || visible.length > 0 || all === null) && (
+        {!workspaceMode && !libraryEmpty && (
           <SidebarEdgeToggle
             open={!libraryCollapsed}
             onToggle={toggleLibrary}

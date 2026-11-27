@@ -694,24 +694,37 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
       return;
     }
     let frame = 0;
-    const follow = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const at = box();
-        if (!at) return;
+    let until = 0;
+    let still = 0;
+    const step = () => {
+      const at = box();
+      if (at) {
         const placed = `${profile}:${at.x}:${at.y}:${at.width}:${at.height}:${at.viewport}`;
-        if (lastPlaced.current === placed) return;
-        lastPlaced.current = placed;
-        void browserApi.place(at, slot).catch(() => {});
-      });
+        if (lastPlaced.current === placed) still += 1;
+        else {
+          still = 0;
+          lastPlaced.current = placed;
+          void browserApi.place(at, slot).catch(() => {});
+        }
+      }
+      frame = still < 4 && performance.now() < until ? requestAnimationFrame(step) : 0;
+    };
+    const follow = () => {
+      until = performance.now() + 900;
+      still = 0;
+      if (!frame) frame = requestAnimationFrame(step);
     };
     const observer = new ResizeObserver(follow);
     if (host.current) observer.observe(host.current);
     window.addEventListener("resize", follow);
+    window.addEventListener("transitionrun", follow, true);
+    window.addEventListener("animationstart", follow, true);
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
       window.removeEventListener("resize", follow);
+      window.removeEventListener("transitionrun", follow, true);
+      window.removeEventListener("animationstart", follow, true);
     };
   }, [desktop, shown, profile, slot, box, blank]);
 

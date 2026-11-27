@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,8 +30,26 @@ const ALLOWED: &str = "gh here works only on this quest's repository: pr (not ch
 const NO_BROWSER: &str = "Opening a browser on this Mac is not available from a run.";
 const OUTSIDE_FILES: &str = "Files given to gh must be inside the quest folder or your temp folder.";
 const NO_PULL: &str = "git pull is not available here: run git fetch, then git merge or git rebase.";
+const STOPPED: &str = "Loka stopped this run or handed its work to another attempt, so it can no longer push or use GitHub. Stop working and end your turn.";
 
 type Pids = Arc<Mutex<Vec<(u32, Option<u64>)>>>;
+
+pub type LeaseCheck = Arc<dyn Fn(Uuid) -> BoxFuture<'static, Option<bool>> + Send + Sync>;
+
+#[derive(Clone)]
+struct Fence {
+    lease: Uuid,
+    check: Option<LeaseCheck>,
+}
+
+impl Fence {
+    async fn stopped(&self) -> bool {
+        match &self.check {
+            Some(check) => check(self.lease).await == Some(false),
+            None => false,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
@@ -43,6 +62,7 @@ pub struct Grant {
 struct Run {
     grant: Grant,
     pids: Pids,
+    check: Option<LeaseCheck>,
 }
 
 static RUNS: Mutex<BTreeMap<Uuid, Run>> = Mutex::new(BTreeMap::new());
@@ -50,8 +70,8 @@ static RUNS: Mutex<BTreeMap<Uuid, Run>> = Mutex::new(BTreeMap::new());
 pub struct OpenRun(Uuid);
 
 impl OpenRun {
-    pub fn new(lease_id: Uuid, grant: Grant, pids: Pids) -> Self {
-        RUNS.lock().unwrap().insert(lease_id, Run { grant, pids });
+    pub fn new(lease_id: Uuid, grant: Grant, pids: Pids, check: Option<LeaseCheck>) -> Self {
+        RUNS.lock().unwrap().insert(lease_id, Run { grant, pids, check });
         Self(lease_id)
     }
 }
@@ -66,12 +86,12 @@ fn spawned_by(pids: &Mutex<Vec<(u32, Option<u64>)>>, pid: u32) -> bool {
     pids.lock().unwrap().iter().any(|(spawned, started)| *spawned == pid && started.is_some() && crate::cli::process_start(pid) == *started)
 }
 
-fn grant_for_process(pid: u32) -> Option<Grant> {
+fn run_for_process(pid: u32) -> Option<(Grant, Fence)> {
     let runs = RUNS.lock().unwrap();
     let mut current = pid;
     for _ in 0..64 {
-        if let Some(run) = runs.values().find(|run| spawned_by(&run.pids, current)) {
-            return Some(run.grant.clone());
+        if let Some((lease, run)) = runs.iter().find(|(_, run)| spawned_by(&run.pids, current)) {
+            return Some((run.grant.clone(), Fence { lease: *lease, check: run.check.clone() }));
         }
         current = crate::cli::parent_pid(current).filter(|parent| *parent > 1)?;
     }
@@ -202,23 +222,23 @@ async fn answer(mut stream: tokio::net::UnixStream) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(10), (&mut stream).take(REQUEST_LIMIT).read_to_end(&mut asked))
         .await
         .context("GitHub gate peer asked nothing")??;
-    let reply = match (grant_for_process(pid), serde_json::from_slice::<Request>(&asked)) {
+    let reply = match (run_for_process(pid), serde_json::from_slice::<Request>(&asked)) {
         (None, _) => refused(OUTSIDE_A_RUN),
         (_, Err(_)) => refused("unknown request"),
-        (Some(grant), Ok(request)) => serve(&grant, request).await,
+        (Some((grant, fence)), Ok(request)) => serve(&grant, &fence, request).await,
     };
     stream.write_all(&serde_json::to_vec(&reply)?).await?;
     stream.shutdown().await?;
     Ok(())
 }
 
-async fn serve(grant: &Grant, request: Request) -> Reply {
+async fn serve(grant: &Grant, fence: &Fence, request: Request) -> Reply {
     let Ok(cwd) = request.cwd.canonicalize() else {
         return refused("the current folder could not be read");
     };
     match request.tool.as_str() {
-        "gh" => serve_gh(grant, &cwd, &request.args, request.stdin).await,
-        "git" => serve_git(grant, &cwd, &request.args).await,
+        "gh" => serve_gh(grant, fence, &cwd, &request.args, request.stdin).await,
+        "git" => serve_git(grant, fence, &cwd, &request.args).await,
         _ => refused("unknown tool"),
     }
 }
@@ -236,7 +256,7 @@ fn file_allowed(cwd: &Path, roots: &[PathBuf], value: &str, write: bool) -> bool
     real.is_some_and(|real| inside(&real, roots))
 }
 
-async fn serve_gh(grant: &Grant, cwd: &Path, args: &[String], stdin: Option<String>) -> Reply {
+async fn serve_gh(grant: &Grant, fence: &Fence, cwd: &Path, args: &[String], stdin: Option<String>) -> Reply {
     let Some(repo) = grant.repo.as_deref() else {
         return refused(NO_REPO);
     };
@@ -255,6 +275,9 @@ async fn serve_gh(grant: &Grant, cwd: &Path, args: &[String], stdin: Option<Stri
         Ok(vetted) => vetted,
         Err(message) => return refused(message),
     };
+    if fence.stopped().await {
+        return refused(STOPPED);
+    }
     let mut cmd = gh_command(cwd, repo).await;
     cmd.args(args);
     run(cmd, stdin).await
@@ -275,7 +298,7 @@ async fn gh_command(cwd: &Path, repo: &str) -> tokio::process::Command {
     cmd
 }
 
-async fn serve_git(grant: &Grant, cwd: &Path, args: &[String]) -> Reply {
+async fn serve_git(grant: &Grant, fence: &Fence, cwd: &Path, args: &[String]) -> Reply {
     let Some(repo) = grant.repo.as_deref() else {
         return Reply::Local;
     };
@@ -336,6 +359,9 @@ async fn serve_git(grant: &Grant, cwd: &Path, args: &[String]) -> Reply {
             if !source.is_empty() && !source.starts_with("refs/") && git_line(&top, &["rev-parse", "--verify", "-q", &format!("refs/tags/{source}")]).await.is_some() {
                 return refused("pushing tags is not allowed from a run");
             }
+        }
+        if fence.stopped().await {
+            return refused(STOPPED);
         }
     }
     let mut cmd = crate::cli::workspace_command("git", &top).await;
@@ -2052,7 +2078,7 @@ mod tests {
         let lease = Uuid::new_v4();
         assert_eq!(grant_for_process(me), None);
         {
-            let _run = OpenRun::new(lease, grant.clone(), Arc::new(Mutex::new(vec![(me, crate::cli::process_start(me))])));
+            let _run = OpenRun::new(lease, grant.clone(), Arc::new(Mutex::new(vec![(me, crate::cli::process_start(me))])), None);
             assert_eq!(grant_for_process(me), Some(grant.clone()));
             let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
             assert_eq!(grant_for_process(child.id()), Some(grant.clone()), "a child of the run gets its grant");
@@ -2060,5 +2086,39 @@ mod tests {
             let _ = child.wait();
         }
         assert_eq!(grant_for_process(me), None, "the grant ends with the run");
+    }
+
+    fn grant_for_process(pid: u32) -> Option<Grant> {
+        run_for_process(pid).map(|(grant, _)| grant)
+    }
+
+    fn fence(verdict: Option<bool>) -> Fence {
+        Fence { lease: Uuid::new_v4(), check: Some(Arc::new(move |_| Box::pin(async move { verdict }))) }
+    }
+
+    #[tokio::test]
+    async fn only_a_lease_the_server_ended_stops_the_run() {
+        assert!(fence(Some(false)).stopped().await);
+        assert!(!fence(Some(true)).stopped().await);
+        assert!(!fence(None).stopped().await, "an unreachable server does not stop a run, the outage grace does");
+        assert!(!Fence { lease: Uuid::new_v4(), check: None }.stopped().await);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_run_can_not_push_or_use_gh() {
+        let base = std::env::temp_dir().join(format!("github-gate-fence-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.canonicalize().unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&dir).args(args).status().unwrap().success());
+        git(&["init", "-q", "-b", "quest-fence"]);
+        git(&["remote", "add", "origin", &format!("https://github.com/{REPO}.git")]);
+        let grant = Grant { repo: Some(REPO.into()), workdir: dir.clone(), files: vec![dir.clone()], protected: words("main") };
+        let stopped = Reply::Refused { message: STOPPED.into() };
+        assert_eq!(serve_git(&grant, &fence(Some(false)), &dir, &words("push -u origin quest-fence")).await, stopped);
+        assert_eq!(serve_gh(&grant, &fence(Some(false)), &dir, &words("pr view 12"), None).await, stopped);
+        assert_eq!(serve_git(&grant, &fence(Some(false)), &dir, &words("push origin main")).await, Reply::Refused {
+            message: "pushing main, the default branch, is not allowed from a run: push your own branch and let Loka open the pull request".into()
+        });
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

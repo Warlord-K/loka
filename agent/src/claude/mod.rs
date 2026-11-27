@@ -170,9 +170,10 @@ fn own_folder_entry(dir: &Path, stop: Option<&str>) -> String {
     )
 }
 
-fn owner_allow(environment: &std::collections::BTreeMap<String, String>, own_folder: Option<&Path>, stop: Option<&str>) -> Vec<String> {
+fn owner_allow(environment: &std::collections::BTreeMap<String, String>, own_folder: Option<&Path>, stop: Option<&str>, outside: Option<&str>) -> Vec<String> {
     let mut allow: Vec<String> = ["$defaults", OWN_BRANCH_FORCE_PUSH, OWN_TEMP_CLEANUP, REPO_SCRIPTS].map(String::from).to_vec();
     allow.extend(own_folder.map(|dir| own_folder_entry(dir, stop)));
+    allow.extend(outside.map(crate::outside_sandbox::classifier_entry));
     if let Some(raw) = environment.get(loka_shared::approvals::ENV) {
         allow.extend(loka_shared::approvals::parse_env(raw).iter().map(|action| loka_shared::approvals::classifier_entry(action)));
     }
@@ -408,6 +409,9 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     let sandbox_mode = if opts.lean { sandbox::Mode::Off } else { sandbox::mode() };
     let writable = if sandbox_mode == sandbox::Mode::Off { Vec::new() } else { sandbox::git_write_roots(opts.working_dir) };
     let stop = if lean_reads || sandbox_mode == sandbox::Mode::Off { None } else { private_temp.as_deref().and_then(crate::own_processes::launcher) };
+    let outside = (!opts.lean && sandbox_mode != sandbox::Mode::Off && mode == Permission::Auto && opts.environment.get(loka_shared::approvals::ENV).is_some_and(|raw| !loka_shared::approvals::parse_env(raw).is_empty()))
+        .then(|| private_temp.as_deref().and_then(crate::outside_sandbox::launcher))
+        .flatten();
     let settings = (!lean_reads).then(|| sandbox::settings(sandbox_mode, &opts.environment, mcp_config_path, &writable, opts.fast)).flatten();
     let settings = if opts.lean { settings } else { Some(without_attribution(settings)) };
     let skip_user_settings = !opts.lean && !sign_in.reads_user_settings();
@@ -424,8 +428,11 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
             cmd.env("GIT_TEMPLATE_DIR", "");
             sandbox::owner_git_env(&mut cmd);
         }
+        if let Some(outside) = &outside {
+            sandbox::exclude_commands(&mut settings, crate::outside_sandbox::excluded_commands(outside));
+        }
         if mode == Permission::Auto {
-            settings["autoMode"] = serde_json::json!({ "allow": owner_allow(&opts.environment, private_temp.as_deref(), stop.as_deref()) });
+            settings["autoMode"] = serde_json::json!({ "allow": owner_allow(&opts.environment, private_temp.as_deref(), stop.as_deref(), outside.as_deref()) });
         }
         cmd.arg("--settings").arg(settings.to_string());
         let brokered = opts.environment.get(crate::github_gate::SHIMS_ENV).filter(|_| sandbox_mode != sandbox::Mode::Off);
@@ -462,6 +469,10 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     };
     let system_prompt = match &stop {
         Some(stop) => format!("{system_prompt}\n\n{}", crate::own_processes::note(stop)),
+        None => system_prompt,
+    };
+    let system_prompt = match &outside {
+        Some(outside) => format!("{system_prompt}\n\n{}", crate::outside_sandbox::note(outside)),
         None => system_prompt,
     };
     if !system_prompt.is_empty() {
@@ -1271,6 +1282,59 @@ mod tests {
         let full = args(&options(false, Vec::new(), false, Approval::Full, "sonnet"), &Launch::assume("claude"));
         let settings: serde_json::Value = serde_json::from_str(after(&full, "--settings").unwrap()).unwrap();
         assert!(settings.get("autoMode").is_none());
+    }
+
+    #[test]
+    fn approved_actions_send_a_command_outside_only_through_the_vetted_launcher() {
+        let id = uuid::Uuid::new_v4();
+        let tree: &'static Path = Box::leak(Box::new(PathBuf::from(format!("/Users/a/Library/Application Support/dev.ygpt.loka/runner/workspaces/tasks/{id}/world"))));
+        let folder = crate::cli::private_temp_root().join(crate::cli::quest_temp_name(id));
+        let launch = Launch::assume("claude");
+        let approvals = serde_json::json!(["Run bop outside the quest sandbox"]).to_string();
+        let build = |approval: Approval, approved: bool, resume: bool| {
+            let mut opts = options(false, Vec::new(), false, approval, "sonnet");
+            opts.working_dir = tree;
+            if approved {
+                opts.environment.insert(loka_shared::approvals::ENV.into(), approvals.clone());
+            }
+            if resume {
+                opts.session_id = Some("0b1d4e5c-7f43-4a6e-9a0e-1f2a3b4c5d6e");
+                opts.resume = true;
+            }
+            let built = command(&opts, None, &launch).ok()?;
+            let built: Vec<String> = built.as_std().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+            let settings: serde_json::Value = serde_json::from_str(after(&built, "--settings")?).unwrap();
+            let prompt = after(&built, "--system-prompt").unwrap_or_default().to_string();
+            Some((settings, prompt))
+        };
+        let excluded = |settings: &serde_json::Value| -> Vec<String> {
+            settings["sandbox"]["excludedCommands"].as_array().map(|list| list.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default()
+        };
+        let has_outside = |settings: &serde_json::Value, prompt: &str| {
+            excluded(settings).iter().any(|command| command.contains(" outside ")) || prompt.contains("Running outside the sandbox") || settings["autoMode"]["allow"].as_array().is_some_and(|allow| allow.iter().any(|entry| entry.as_str().is_some_and(|entry| entry.starts_with("Outside Sandbox Launcher:"))))
+        };
+        let (settings, prompt) = build(Approval::Auto, true, false).expect("owner command builds");
+        assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], serde_json::json!(false), "no run ever turns on the session wide switch, so repo settings stay unable to add exclusions");
+        assert!(settings["sandbox"]["filesystem"]["denyRead"].as_array().is_some_and(|deny| !deny.is_empty()));
+        match crate::outside_sandbox::launcher(&folder) {
+            Some(launcher) => {
+                let outside = crate::outside_sandbox::excluded_commands(&launcher);
+                assert!(outside.iter().all(|entry| excluded(&settings).contains(entry)), "an approved owner run may start the launcher");
+                assert!(prompt.contains(&launcher));
+                let allow = settings["autoMode"]["allow"].as_array().unwrap();
+                assert!(allow.iter().any(|entry| entry.as_str() == Some(crate::outside_sandbox::classifier_entry(&launcher).as_str())));
+                let (resumed, resumed_prompt) = build(Approval::Auto, true, true).unwrap();
+                assert!(has_outside(&resumed, &resumed_prompt), "a resumed session gets it too");
+            }
+            None => assert!(!has_outside(&settings, &prompt)),
+        }
+        let (plain, plain_prompt) = build(Approval::Auto, false, false).unwrap();
+        assert_eq!(plain["sandbox"]["allowUnsandboxedCommands"], serde_json::json!(false));
+        assert!(!has_outside(&plain, &plain_prompt), "no approval, nothing leaves the sandbox");
+        if let Some((full, full_prompt)) = build(Approval::Full, true, false) {
+            assert!(!has_outside(&full, &full_prompt), "bypass has no classifier to vet a call");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[cfg(unix)]

@@ -4,16 +4,17 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AnimatePresence, motion } from "framer-motion";
-import { chipMotion, EASE_SNAP } from "./motion";
-import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
+import { chipMotion, EASE_SNAP, MODAL_MOTION, SCRIM_MOTION } from "./motion";
+import { createPortal } from "react-dom";
+import { ArrowsOut, ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { Keycap } from "./keycap";
 import { cn, safeDecode } from "@/lib/utils";
 import { useCopy } from "@/lib/copy";
 import { SCROLL_JUMP } from "@/lib/scroll";
 import { codeLocalPaths, LocalPathContext, parseLocalPath, PathLink } from "./local-path";
-import { causeLabel, dayLabel, draftDecision, messageTime, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type MessageMeta, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
-import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS } from "./styles";
+import { causeLabel, dayLabel, draftDecision, messageStamp, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type MessageMeta, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, MODAL, SCRIM } from "./styles";
 import { MENU, WSelect } from "./controls";
 import { CliPicker, EffortControl, FastToggle, ModelPicker, ResetOverridesButton, cliModelsFor, useBackendCatalog, useOmpAgentModels } from "./runtime-controls";
 import { ExternalLink } from "./external-link";
@@ -186,6 +187,7 @@ function ResizableTable({ children, prose }: { children: ReactNode; prose: boole
   const [widths, setWidths] = useState<number[] | null>(null);
   const [edges, setEdges] = useState<number[]>([]);
   const [dragging, setDragging] = useState<number | null>(null);
+  const [expanded, setExpanded] = useState(false);
 
   useLayoutEffect(() => {
     const table = ref.current;
@@ -252,7 +254,18 @@ function ResizableTable({ children, prose }: { children: ReactNode; prose: boole
 
   const fixed = prose && widths;
   return (
-    <div className={cn("overflow-x-auto rounded-lg border-2 border-w-line", prose ? "my-5" : "my-2")}>
+    <div className={cn("group/table relative", prose ? "my-5" : "my-2")}>
+    <button
+      type="button"
+      onClick={() => setExpanded(true)}
+      aria-label="Open table full screen"
+      title="Open full screen"
+      className={cn(CHUNKY, "absolute -top-3 right-2 z-20 grid h-7 w-7 place-items-center bg-w-card text-w-text2 opacity-0 hover:bg-w-sand hover:text-w-strong focus-visible:opacity-100 group-hover/table:opacity-100 [@media(pointer:coarse)]:opacity-100")}
+    >
+      <ArrowsOut size={13} weight="bold" />
+    </button>
+    <TableSheet open={expanded} onClose={() => setExpanded(false)}>{children}</TableSheet>
+    <div className="overflow-x-auto rounded-lg border-2 border-w-line">
       <div className="relative w-fit min-w-full">
         <table
           ref={ref}
@@ -288,6 +301,41 @@ function ResizableTable({ children, prose }: { children: ReactNode; prose: boole
           ))}
       </div>
     </div>
+    </div>
+  );
+}
+
+function TableSheet({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, onClose]);
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <motion.div key="table" {...SCRIM_MOTION} className={cn(SCRIM, "z-[150]")} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+          <motion.div role="dialog" aria-modal="true" aria-label="Table" {...MODAL_MOTION} className={cn(MODAL, "flex max-h-[min(90dvh,60rem)] w-[min(96vw,96rem)] max-w-none flex-col overflow-hidden")}>
+            <div className="flex shrink-0 items-center justify-end border-b-2 border-dashed border-w-line2 px-3 py-2">
+              <button type="button" onClick={onClose} aria-label="Close" title="Close (Esc)" className="grid h-9 w-9 place-items-center rounded-lg text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong">
+                <X size={16} weight="bold" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto p-4">
+              <table className="w-full border-collapse text-w-sm [&_tr:last-child>td]:border-b-0 [&_tr>*:last-child]:border-r-0">{children}</table>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body,
   );
 }
 
@@ -1162,7 +1210,7 @@ export function MessageStamp({ createdAt, editedAt, className }: { createdAt: st
       title={`${new Date(createdAt).toLocaleString()}${editedAt ? `, edited ${new Date(editedAt).toLocaleString()}` : ""}`}
       className={cn("whitespace-nowrap text-w-2xs text-w-muted", className)}
     >
-      {messageTime(createdAt)}
+      {messageStamp(createdAt)}
       {editedAt && " (edited)"}
     </time>
   );

@@ -134,12 +134,14 @@ export function SettingsShell({
   onClose,
   footer,
   wide = false,
+  flow = false,
   startOnPage = false,
   children,
 }: {
   title: string;
   footer?: React.ReactNode;
   wide?: boolean;
+  flow?: boolean;
   startOnPage?: boolean;
   items: SettingsNavItem[];
   active: string;
@@ -231,7 +233,7 @@ export function SettingsShell({
           <LayoutGroup id={navLayoutId}>
           {groups.map((group, gi) => (
             <div key={group.name}>
-              {gi > 0 || group.name !== items[0].group ? <p className="mb-1.5 px-2.5 text-w-2xs font-semibold tracking-[0.03em] text-w-muted/90">{group.name}</p> : null}
+              {group.name ? <p className="mb-1.5 px-2.5 text-w-2xs font-semibold tracking-[0.03em] text-w-muted/90">{group.name}</p> : null}
               <ul className="space-y-0.5">
                 {group.items.map((item) => {
                   const on = item.id === current.id;
@@ -347,7 +349,7 @@ export function SettingsShell({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1, transition: { duration: 0.18, ease: EASE_SMOOTH } }}
               exit={{ opacity: 0, transition: { duration: 0.1, ease: EASE_SMOOTH } }}
-              className={cn("mx-auto w-full space-y-8 px-4 pb-10 pt-6 @2xl:px-8 @2xl:pt-8", wide ? "max-w-6xl @7xl:max-w-7xl" : "max-w-3xl @7xl:max-w-5xl")}
+              className={cn("mx-auto w-full space-y-8 px-4 pb-10 pt-6 @2xl:px-8 @2xl:pt-8", wide ? "max-w-6xl @7xl:max-w-7xl" : "max-w-3xl @7xl:max-w-5xl", flow && "@5xl:max-w-6xl @5xl:columns-2 @5xl:gap-10 @5xl:space-y-0 @5xl:[&>*]:mb-8 @5xl:[&>*]:break-inside-avoid @5xl:[&>*:has(table)]:[column-span:all] @5xl:[&>*:has([data-wide])]:[column-span:all] @5xl:[&>*:only-child]:[column-span:all]")}
             >
               {children}
             </motion.div>

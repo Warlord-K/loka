@@ -6,6 +6,20 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-11-27",
+    title: "Pick up where you left off, tab groups and saved splits",
+    items: [
+      "**Loka opens where you left off**: your tabs, splits and groups come back as you left them, or your main agent's chat when nothing was open. A split view is saved like a tab group, so you can switch away and come back to it.",
+      "**Group tabs like a browser**: drop a tab on another to group them, then name, colour, collapse or close the group. Drag pages and quests straight into tabs, and change the tab shortcuts to your own keys in Settings.",
+      "**Open anything from a new tab by typing**: the + menu puts your main agent, your recent agents, the browser, a terminal, Chat, Workspaces and Workshop first. Type a name and press Enter. In the Mac app, Cmd N opens it and Cmd B opens a browser tab.",
+      "**Dictate anywhere**: hold Control V (Alt V on Windows and Linux) in a page, workspace, chat or the terminal and your words are typed where your cursor is. Tap it to talk hands free, or pick Wispr Flow under Settings > Voice once its key is in Settings > Keys.",
+      "**Pictures and videos open with a smooth zoom**, and videos get a new player with speed, picture in picture and full screen.",
+      "**Every chat starts with a friendly first step**: empty chats, channels and quick chats offer Say hi and a few starter questions, and to-dos you click in a chat open right there in a small window.",
+      "Undo, redo and select all in workspaces, choose which agents get a key from a short searchable list, and open wide tables in pages and chats full screen with one click.",
+      "omp chats use the keys granted to their agents, and omp quests on a Mac can use an approved Google Vertex AI sign-in. Minor fixes for the microphone, quests and older messages, and smaller UI fixes and polish.",
+    ],
+  },
+  {
     date: "2026-11-26",
     title: "Rich formatting, profile pictures, clearer controls",
     items: [
@@ -412,6 +426,20 @@ export function unseenChangelog(): ChangelogEntry[] {
   const seen = changelogSeen();
   if (!seen) return [];
   return CHANGELOG.filter((e) => e.date > seen);
+}
+
+const TOASTED_KEY = "world.changelog.toasted";
+
+export function takeChangelogToast(): ChangelogEntry | null {
+  const fresh = unseenChangelog();
+  if (!fresh.length) return null;
+  try {
+    if ((window.localStorage.getItem(TOASTED_KEY) ?? "") >= fresh[0].date) return null;
+    window.localStorage.setItem(TOASTED_KEY, fresh[0].date);
+  } catch {
+    return null;
+  }
+  return fresh[0];
 }
 
 export function primeChangelog() {

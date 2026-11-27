@@ -216,6 +216,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/agents/{id}/voice/status", get(routes::voice::status))
         .route("/world/agents/{id}/voice/greeting", get(routes::voice::greeting))
         .route("/world/agents/{id}/voice/lines", post(routes::voice::lines))
+        .route("/world/dictation", get(routes::voice::dictation))
+        .route("/world/dictation/transcribe", post(routes::voice::dictate).layer(routes::voice::dictate_body_limit()))
         .route("/world/agents/{id}/feeds", get(routes::feeds::list).post(routes::feeds::create))
         .route(
             "/world/agents/{id}/feeds/{feed_id}",

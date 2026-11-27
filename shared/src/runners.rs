@@ -26,6 +26,40 @@ const AWAY_GRACE: &str = "make_interval(secs => CASE WHEN w.platform = 'macos' T
 const RUNNER_AWAY: &str = "(l.expires_at <= NOW() AND (w.last_seen_at IS NULL OR w.last_seen_at < l.expires_at)
                  AND l.expires_at > NOW() - __GRACE__)";
 
+pub fn vertex_environment_is_configured(
+    model: &str,
+    models_yml: Option<&str>,
+    environment: &BTreeMap<String, String>,
+) -> bool {
+    let Some(model_id) = model.strip_prefix("google-vertex/").filter(|id| id.starts_with("gemini-") && !id.contains('/')) else {
+        return false;
+    };
+    let Some(project) = environment.get("GOOGLE_CLOUD_PROJECT").filter(|project| !project.trim().is_empty()) else {
+        return false;
+    };
+    if environment.get("GOOGLE_CLOUD_LOCATION").map(String::as_str) != Some("global")
+        || environment.get("GOOGLE_APPLICATION_CREDENTIALS").is_none_or(String::is_empty)
+    {
+        return false;
+    }
+    let Some(provider) = models_yml
+        .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(text).ok())
+        .and_then(|config| config.get("providers")?.get("google-vertex").cloned())
+    else {
+        return false;
+    };
+    provider.get("api").and_then(serde_yaml::Value::as_str) == Some("google-vertex")
+        && provider
+            .get("headers")
+            .and_then(|headers| headers.get("x-goog-user-project"))
+            .and_then(serde_yaml::Value::as_str)
+            == Some(project)
+        && provider
+            .get("models")
+            .and_then(serde_yaml::Value::as_sequence)
+            .is_some_and(|models| models.iter().any(|model| model.get("id").and_then(serde_yaml::Value::as_str) == Some(model_id)))
+}
+
 pub fn away_grace_secs(platform: &str) -> i64 {
     if platform == "macos" {
         RUNNER_SLEEP_GRACE_SECONDS
@@ -490,6 +524,8 @@ pub struct RunnerJob {
     pub skills: Vec<RunnerSkill>,
     #[serde(default)]
     pub environment: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertex_adc_path: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub vault_refs: BTreeMap<String, String>,
     #[serde(default)]

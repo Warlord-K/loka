@@ -5,7 +5,7 @@ export const COMPANION_SOURCE_EVENT = "world:companion-source";
 export const COMPANION_SOURCE_DRAG = "application/x-loka-companion-source";
 
 export type CompanionSource =
-  | { kind: "report" | "quest" | "agent" | "channel"; id: string; title?: string }
+  | { kind: "report" | "quest" | "agent" | "channel"; id: string; title?: string; canvas?: boolean }
   | { kind: "thread"; scope: "channel" | "agent"; scopeId: string; rootId: string; title?: string }
   | { kind: "patch"; id: string; title: string; summary: string }
   | { kind: "web"; url: string; title?: string }
@@ -13,7 +13,7 @@ export type CompanionSource =
 
 export type CompanionSourceEvent =
   | { type: "menu"; source: CompanionSource; trigger: HTMLElement; x: number; y: number; onPlaced?: () => void }
-  | { type: "open"; source: CompanionSource; onPlaced?: () => void }
+  | { type: "open"; source: CompanionSource; onPlaced?: () => void; center?: boolean }
   | { type: "drag"; source: CompanionSource; onPlaced?: () => void }
   | { type: "end" };
 
@@ -46,8 +46,25 @@ function openMenu(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>, s
   event.stopPropagation();
 }
 
-export function openCompanionSource(source: CompanionSource, onPlaced?: () => void): boolean {
-  return dispatch({ type: "open", source, ...(onPlaced ? { onPlaced } : {}) });
+export function openCompanionSource(source: CompanionSource, onPlaced?: () => void, center = false): boolean {
+  return dispatch({ type: "open", source, ...(onPlaced ? { onPlaced } : {}), ...(center ? { center } : {}) });
+}
+
+export function opensInNewTab(event: { metaKey: boolean; ctrlKey: boolean; button?: number }): boolean {
+  return event.button === 1 || event.metaKey || event.ctrlKey;
+}
+
+export function startCompanionDrag(event: DragEvent<HTMLElement>, source: CompanionSource): boolean {
+  if (!dispatch({ type: "drag", source })) return false;
+  acceptedDrags.add(event.currentTarget);
+  event.dataTransfer.setData(COMPANION_SOURCE_DRAG, "");
+  return true;
+}
+
+export function endCompanionDrag(event: DragEvent<HTMLElement>): void {
+  if (!acceptedDrags.has(event.currentTarget)) return;
+  acceptedDrags.delete(event.currentTarget);
+  dispatch({ type: "end" });
 }
 
 export function companionSourceProps<T extends HTMLElement>(source: CompanionSource, drag?: (event: DragEvent<T>) => void, onPlaced?: () => void): HTMLAttributes<T> {

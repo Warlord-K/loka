@@ -17,6 +17,7 @@ import type { BeforeBigWork, Me } from "./hud";
 import { BTN, BTN_DANGER, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, BTN_SM, INPUT, PILL_NEUTRAL } from "./styles";
 import { Shimmer } from "./work-ui";
 import { MicCheck, PushToTalkKeys, VoiceField } from "./voice-ui";
+import { setDictationEngine, useDictationEngine, wisprConfigured, type DictationEngine } from "./dictation-engine";
 import { Keycap } from "./keycap";
 import { EnvironmentPanel } from "./environment";
 import { CommandRulesPanel } from "./command-rules-ui";
@@ -484,6 +485,7 @@ export function YouPanel({
     <SettingsShell
       title="Settings"
       wide={wide}
+      flow
       startOnPage={Boolean(focusSection)}
       items={items}
       active={active}
@@ -688,7 +690,7 @@ export function YouPanel({
       {active === "github" && (
         <SettingsGroup
           title="GitHub"
-          description="Let agents hear about your GitHub notifications as they happen, instead of checking on a timer."
+          description="Let agents hear about your GitHub notifications as they happen."
           action={
             <span className="grid h-10 w-10 place-items-center rounded-xl border-2 border-w-line bg-w-card">
               <GithubLogo size={22} weight="duotone" className="text-w-text" />
@@ -723,11 +725,12 @@ export function YouPanel({
               title="Talk into any message box"
               description={
                 <>
-                  Tap or hold the microphone in a message box, or hold <PushToTalkKeys /> while typing. Away from a box, hold <Keycap size="sm">V</Keycap>. Agents see the message is spoken and answer in a few short sentences.
+                  Tap or hold the microphone in a message box. Hold <PushToTalkKeys /> anywhere to type what you say into pages, workspaces, chats or the terminal. Away from a box, hold <Keycap size="sm">V</Keycap> to talk to an agent. Agents see the message is spoken and answer in a few short sentences.
                 </>
               }
               control={<MicCheck />}
             />
+            <DictationEngineRow onKeys={() => select("keys")} />
           </SettingsCard>
           {live && live.state !== "ready" && live.state !== "unavailable" && <SetupHint feature={live} compact className="mt-3" />}
         </SettingsGroup>
@@ -741,6 +744,51 @@ export function YouPanel({
     </SettingsShell>
     <AvatarPickerModal open={avatarOpen} me={me} onClose={() => setAvatarOpen(false)} />
     </>
+  );
+}
+
+const DICTATION_ENGINES: { value: DictationEngine; label: string }[] = [
+  { value: "device", label: "On this device" },
+  { value: "wispr", label: "Wispr Flow" },
+];
+
+function DictationEngineRow({ onKeys }: { onKeys: () => void }) {
+  const engine = useDictationEngine();
+  const [wispr, setWispr] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    void wisprConfigured().then((ok) => live && setWispr(ok));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const options = DICTATION_ENGINES.map((o) => (o.value === "wispr" && wispr === false && engine !== "wispr" ? { ...o, disabled: true, title: "Add your Wispr Flow key first" } : o));
+  return (
+    <SettingsRow
+      title="Dictation"
+      description={
+        engine === "wispr" && wispr === false ? (
+          <>
+            Wispr Flow needs your key.{" "}
+            <button type="button" onClick={onKeys} className="underline decoration-w-text2/30 underline-offset-4 hover:decoration-w-text2">
+              Add it in Keys
+            </button>
+            , or switch back to on-device dictation.
+          </>
+        ) : engine === "wispr" ? (
+          "What you say is sent to Wispr Flow with your key, which cleans up filler words and punctuation. Words appear at each pause."
+        ) : (
+          <>
+            Free and private: the voice model downloads once and runs in this browser. For Wispr Flow,{" "}
+            <button type="button" onClick={onKeys} className="underline decoration-w-text2/30 underline-offset-4 hover:decoration-w-text2">
+              add your Wispr Flow key
+            </button>
+            .
+          </>
+        )
+      }
+      control={<Segmented ariaLabel="Dictation" value={engine} onChange={setDictationEngine} options={options} />}
+    />
   );
 }
 

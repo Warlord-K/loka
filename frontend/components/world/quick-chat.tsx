@@ -6,7 +6,7 @@ import { BookmarkSimple, Lightning, Phone, Plus, User, X } from "@phosphor-icons
 import { createRetainedCache } from "@/lib/agent-chat";
 import type { NavigationRequest } from "@/lib/exact-world-navigation";
 import { cn } from "@/lib/utils";
-import { QUICK_KEEP, QUICK_SKIP, WorldApiError, worldApi, type AgentMessage, type QuickBrief, type QuickChat, type WorldAgent, type WorldEvent } from "@/lib/world";
+import { QUICK_KEEP, QUICK_SKIP, tradeFor, WorldApiError, worldApi, type AgentMessage, type QuickBrief, type QuickChat, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { runtimeName } from "@/lib/model-names";
 import { latestOnly, startRechecks } from "@/lib/latest";
 import { chatWaiting } from "@/lib/thread-wait";
@@ -21,13 +21,14 @@ import { useEscape } from "./panels";
 import { QuotedBlock, QuotePreview, quoteProps, useQuote } from "./quote";
 import { RelativeTime } from "./relative-time";
 import { InlineError } from "./error-ui";
-import { EmptyState, InfoNote, SidebarEdgeToggle, WindowHeader, ListEmpty } from "./settings-shell";
-import { BTN_SECONDARY_SM, CHUNKY, NAV_GLIDE, NAV_OFF, NAV_ON, NAV_PILL, SIDEBAR, WINDOW } from "./styles";
+import { EmptyState, GHOST_ICON_BTN, SidebarEdgeToggle, WindowHeader, ListEmpty } from "./settings-shell";
+import { BTN_SECONDARY_SM, CHUNKY, NAV_GLIDE, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, SIDEBAR, WINDOW } from "./styles";
+import { ChatStart } from "./chat-start";
 import { EASE_SMOOTH, SEGMENT_SPRING } from "./motion";
 import Glide from "./glide";
 import { buildMentionCandidates, useMentionPicker } from "./mention-picker";
 import { SpokenMark, VoiceField } from "./voice-ui";
-import { AgentStatus, Shimmer } from "./work-ui";
+import { AgentStatus, JobList, Shimmer } from "./work-ui";
 import { LocalPathContext } from "./local-path";
 import { RunCommandContext, useRunCommand, type RunCommand } from "./run-command";
 
@@ -236,15 +237,18 @@ export function QuickChatWindow({
         }, request);
       }}
       onRefresh={() => sessionId && loadChat(sessionId)}
+      onNew={() => onNavigate(() => startNew())}
+      onCloseChat={sessionId ? () => void close(sessionId) : undefined}
     />
   );
 
   if (embedded) {
     const mine = (list ?? []).filter((q) => q.agent_id === agentId);
     const activeCanCall = !!sessionId && !!chat && chat.status !== "archived" && !chat.thread_root && !!chatAgent && call.quickId !== sessionId;
+    const switcher = mine.length > 0 || !!sessionId;
     return (
       <section aria-label="Quick chat" className="flex min-h-0 flex-1 flex-col @container/quick">
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-w-line bg-w-paper/60 px-3 py-2 @lg/quick:px-5">
+        {switcher && <div className="flex shrink-0 items-center justify-between gap-2 border-b border-w-line bg-w-paper/60 px-3 py-1.5 @lg/quick:px-5">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <WSelect
               size="sm"
@@ -292,7 +296,7 @@ export function QuickChatWindow({
               </button>
             )}
           </div>
-        </div>
+        </div>}
         {conversation}
       </section>
     );
@@ -416,6 +420,8 @@ function Conversation({
   onBeginNavigation,
   onStarted,
   onRefresh,
+  onNew,
+  onCloseChat,
 }: {
   embedded?: boolean;
   agents: WorldAgent[];
@@ -435,6 +441,8 @@ function Conversation({
   onBeginNavigation: () => NavigationRequest;
   onStarted: (id: string, first: AgentMessage | null, request: NavigationRequest) => void;
   onRefresh: () => void;
+  onNew: () => void;
+  onCloseChat?: () => void;
 }) {
   const [draft, setDraft] = useDraft(`quick:${sessionId ?? `new:${agentId}`}`);
   const [sending, setSending] = useState(false);
@@ -485,13 +493,12 @@ function Conversation({
     return () => window.clearTimeout(id);
   }, [sessionId]);
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = draft.trim();
+  const send = async (raw: string, fromDraft: boolean) => {
+    const text = raw.trim();
     if (!text || sending || files.uploading || !agentId) return;
     setSending(true);
     setError(null);
-    setDraft("");
+    if (fromDraft) setDraft("");
     follow.stick();
     try {
       if (sessionId) {
@@ -506,11 +513,16 @@ function Conversation({
       setDictated(false);
       setQuote(null);
     } catch (err) {
-      setDraft(text);
+      setDraft(fromDraft ? text : draft);
       setError(err instanceof WorldApiError ? err.message : "Not sent. Your message is back in the box, try again.");
     } finally {
       setSending(false);
     }
+  };
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void send(draft, true);
   };
 
   const answer = async (card: AgentMessage, choice: string) => {
@@ -535,18 +547,25 @@ function Conversation({
   return (
     <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden [@media(max-height:500px)]:overflow-y-auto">
       {!embedded && (
-        <div className="shrink-0 border-b-2 border-dashed border-w-line2 px-3 py-2.5 @lg:px-4 @lg:py-3 [@media(max-height:500px)]:py-1.5">
+        <div className="shrink-0 border-b-2 border-dashed border-w-line2 px-4 py-2.5 @lg:px-5 [@media(max-height:500px)]:py-1.5">
           {agent && (
             <div className="flex items-center gap-3">
-              <AgentFace agent={agent} size="2.75rem" rounded="rounded-xl" />
+              <AgentFace agent={agent} size="2.75rem" soft rounded="rounded-lg" />
               <div className="min-w-0 flex-1">
-                <button type="button" onClick={() => onOpenAgent(agent.id)} className="max-w-full truncate text-left text-w-lg font-semibold leading-tight text-w-strong transition-colors hover:text-w-link">
-                  {name}
-                </button>
+                <div className="flex min-w-0 items-center gap-2">
+                  <button type="button" onClick={() => onOpenAgent(agent.id)} className="min-w-0 truncate text-left text-w-lg font-semibold leading-tight text-w-strong transition-colors hover:text-w-link">
+                    {name}
+                  </button>
+                  <span title={`Starts from ${name}'s memory. Nothing here is kept unless you tap Remember.`} className={cn(PILL_INFO, "shrink-0")}>
+                    <Lightning size={10} weight="fill" aria-hidden />
+                    <span className="hidden @md:inline">{chat?.title ? "Quick chat" : "New quick chat"}</span>
+                  </span>
+                  {chat?.title && <span className="hidden min-w-0 truncate text-w-sm text-w-muted @2xl:inline">{chat.title}</span>}
+                </div>
                 <p className="mt-0.5 flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-w-xs text-w-muted">
-                  <AgentStatus agent={agent} />
-                  <span aria-hidden className="shrink-0">·</span>
-                  <span className="min-w-0 truncate">{runtimeName(chat?.backend ?? agent.cli, chat?.model ?? agent.model)}</span>
+                  <AgentStatus agent={agent} detail={false} />
+                  <span aria-hidden className="hidden shrink-0 @sm:inline">·</span>
+                  <span className="hidden min-w-0 truncate @sm:inline">{runtimeName(chat?.backend ?? agent.cli, chat?.model ?? agent.model)}</span>
                 </p>
               </div>
               {canCall && (
@@ -560,8 +579,19 @@ function Conversation({
                   <Phone size={17} weight="bold" />
                 </button>
               )}
+              {sessionId && (
+                <button type="button" onClick={onNew} aria-label="New quick chat" title="New quick chat" className={GHOST_ICON_BTN}>
+                  <Plus size={18} weight="bold" />
+                </button>
+              )}
+              {onCloseChat && (
+                <button type="button" onClick={onCloseChat} aria-label="Close this quick chat" title="Close this quick chat" className={GHOST_ICON_BTN}>
+                  <X size={18} weight="bold" />
+                </button>
+              )}
             </div>
           )}
+          {agent && <JobList agent={agent} trade={tradeFor(agent)} className="mt-2 @lg:ml-14" />}
           {!sessionId && agents.length > 1 && (
             <LayoutGroup id={`quick-agents-${switchId}`}>
             <div role="radiogroup" aria-label="Agent for this chat" className="-mx-1 mt-2.5 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none]">
@@ -597,11 +627,18 @@ function Conversation({
           key={sessionId ?? `new:${agentId}`}
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0, transition: { duration: 0.16, ease: EASE_SMOOTH } }}
-          className="min-h-0 flex-1 overflow-y-auto pb-4 pt-3 [mask-image:linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)]"
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-4 pt-3 [mask-image:linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)]"
         >
-        <InfoNote className="mx-4 mb-3">
-          {`Starts from ${name}'s memory. ${name} keeps working on everything else, and nothing here is remembered unless you tap Remember.`}
-        </InfoNote>
+        {!sessionId && agent && messages.length === 0 && (
+          <ChatStart
+            icon={Lightning}
+            title={`Quick chat with ${name}`}
+            description={`Starts from ${name}'s memory while their work carries on. Nothing here is kept unless you tap Remember.`}
+            starters={["What are you working on?", "Catch me up"]}
+            disabled={sending || files.uploading}
+            onSend={(text) => void send(text, false)}
+          />
+        )}
         {!sessionId && agents.length === 0 && (
           <EmptyState className="mx-4" icon={Lightning} title="No agents to chat with yet" description="Create an agent first, then come back for a quick chat." />
         )}
