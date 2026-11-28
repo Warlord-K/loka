@@ -44,7 +44,7 @@ export function FilterField({
         }}
         placeholder={placeholder}
         aria-label={placeholder}
-        className="min-w-0 flex-1 bg-transparent text-w-sm text-w-text outline-none placeholder:text-w-faint"
+        className="min-w-0 flex-1 bg-transparent text-w-sm text-w-text outline-hidden placeholder:text-w-faint"
       />
       {value && (
         <button type="button" onClick={() => onChange("")} aria-label="Clear filter" className="rounded-md p-0.5 text-w-muted hover:bg-w-sand hover:text-w-text">

@@ -32,7 +32,7 @@ export function PageShare({ id, url, canManage, onChange }: { id: string; url: s
     <span className="flex flex-wrap items-center gap-1">
       {url ? (
         <>
-          <span className={cn(PILL_INFO, "py-1")}>
+          <span className={PILL_INFO}>
             <Globe size={11} weight="bold" />
             Anyone with the link
           </span>
@@ -52,12 +52,12 @@ export function PageShare({ id, url, canManage, onChange }: { id: string; url: s
           )}
         </>
       ) : canManage ? (
-        <button type="button" onClick={() => void toggle(true)} disabled={busy} className={cn(PILL_NEUTRAL, "py-1 transition-colors hover:border-w-ink")} title="Make a link anyone can open without signing in">
+        <button type="button" onClick={() => void toggle(true)} disabled={busy} className={cn(PILL_NEUTRAL, "transition-colors hover:border-w-ink")} title="Make a link anyone can open without signing in">
           <Globe size={11} weight="bold" />
           {busy ? "Making a link" : "Make a public link"}
         </button>
       ) : (
-        <span className={cn(PILL_NEUTRAL, "py-1")}>No public link</span>
+        <span className={PILL_NEUTRAL}>No public link</span>
       )}
       {error && <span role="alert" className="text-w-xs text-w-danger">{error}</span>}
     </span>

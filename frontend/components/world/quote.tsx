@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { Quotes, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { CHUNKY } from "./styles";
@@ -152,7 +152,7 @@ export function QuoteSelection() {
 export function QuoteButton({ spot, onQuote }: { spot: { x: number; y: number } | null; onQuote: () => void }) {
   if (!spot || typeof document === "undefined") return null;
   return createPortal(
-    <div style={{ left: spot.x, top: spot.y }} className="fixed z-[1000] -translate-x-1/2 -translate-y-full">
+    <div style={{ left: spot.x, top: spot.y }} className="fixed z-1000 -translate-x-1/2 -translate-y-full">
       <button
         type="button"
         onPointerDown={(e) => e.preventDefault()}
@@ -181,7 +181,7 @@ export function QuotePreview({ quote, onClear }: { quote: MessageQuote; onClear:
       <Quotes size={14} weight="bold" className="mt-0.5 shrink-0 text-w-muted" />
       <div className="min-w-0 flex-1">
         {quote.label && <p className="truncate text-w-2xs font-semibold text-w-muted">{quote.label}</p>}
-        <p className="line-clamp-2 whitespace-pre-wrap break-words text-w-sm text-w-text2">{quote.text}</p>
+        <p className="line-clamp-2 whitespace-pre-wrap wrap-break-word text-w-sm text-w-text2">{quote.text}</p>
       </div>
       <button type="button" onClick={onClear} aria-label="Remove quote" title="Remove quote" className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-w-muted hover:bg-w-paper hover:text-w-strong">
         <X size={12} weight="bold" />
@@ -195,7 +195,7 @@ export function QuotedBlock({ quote, className }: { quote: MessageQuote; classNa
   return (
     <div className={cn("mb-1.5 border-l-4 border-w-line2 pl-2.5 text-w-sm text-w-muted", className)}>
       {quote.label && <p className="truncate text-w-2xs font-semibold">{quote.label}</p>}
-      <p className="line-clamp-3 whitespace-pre-wrap break-words">{quote.text}</p>
+      <p className="line-clamp-3 whitespace-pre-wrap wrap-break-word">{quote.text}</p>
     </div>
   );
 }

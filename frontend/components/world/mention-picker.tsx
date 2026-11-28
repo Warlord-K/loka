@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { cn } from "@/lib/utils";
 import { scrollWithin } from "@/lib/scroll";
 import {
@@ -364,13 +364,13 @@ export function useMentionPicker({
             role="listbox"
             aria-label={channelMode ? "Link a channel" : "Mention someone"}
             style={listMaxH !== null ? { maxHeight: `${listMaxH}px` } : undefined}
-            className="relative max-h-[min(22rem,42dvh)] overflow-y-auto overscroll-contain p-1.5 [scrollbar-width:thin]"
+            className="relative max-h-[min(22rem,42dvh)] overflow-y-auto overscroll-contain p-1.5 scrollbar-thin"
           >
             <Glide target='[role="option"][aria-selected="true"]' className="rounded-lg bg-w-sand shadow-[inset_0_0_0_1px_rgb(var(--w-line2))]" />
             {rows.map((c, i) => (
               <Fragment key={c.key}>
                 {sectioned && c.section && c.section !== rows[i - 1]?.section && (
-                  <p className={cn("relative z-[1] px-2.5 pb-1 text-w-2xs font-semibold text-w-muted", i === 0 ? "pt-1" : "pt-2.5")}>{c.section}</p>
+                  <p className={cn("relative z-1 px-2.5 pb-1 text-w-2xs font-semibold text-w-muted", i === 0 ? "pt-1" : "pt-2.5")}>{c.section}</p>
                 )}
                 <button
                   type="button"
@@ -380,7 +380,7 @@ export function useMentionPicker({
                   onMouseDown={(e) => e.preventDefault()}
                   onMouseMove={() => i !== selected && setIndex(i)}
                   onClick={() => pick(c)}
-                  className="relative z-[1] flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none @[22rem]/composer:h-10 @[22rem]/composer:gap-2.5 @[22rem]/composer:px-2.5 @[22rem]/composer:py-0 [@media(pointer:coarse)]:min-h-11"
+                  className="relative z-1 flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-hidden @[22rem]/composer:h-10 @[22rem]/composer:gap-2.5 @[22rem]/composer:px-2.5 @[22rem]/composer:py-0 pointer-coarse:min-h-11"
                 >
                   <span className="flex shrink-0">{c.icon}</span>
                   <span className="flex min-w-0 flex-1 items-baseline gap-2">

@@ -2,7 +2,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::world::{WorldStore, CHANNEL_INBOX, CHANNEL_RUNS};
+use crate::world::WorldStore;
 
 pub const ARCHIVED: &str = "Archived";
 pub const MAX_DELETE_DAYS: i32 = 3650;
@@ -46,12 +46,7 @@ impl WorldStore {
         .rows_affected()
             > 0;
         if changed {
-            sqlx::query("SELECT pg_notify($1, $2), pg_notify($3, $2)")
-                .bind(CHANNEL_INBOX)
-                .bind(id.to_string())
-                .bind(CHANNEL_RUNS)
-                .execute(self.pool())
-                .await?;
+            self.wake_resumed_agents(&[id]).await?;
         }
         Ok(changed)
     }

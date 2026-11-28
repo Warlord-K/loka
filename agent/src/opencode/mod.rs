@@ -239,6 +239,7 @@ fn sandbox_spec(opts: &CliOptions<'_>, config: Option<&Path>, agent: Option<&Run
         read_only: opts.approval == crate::cli::Approval::ReadOnly,
         readable,
         readable_files: Vec::new(),
+        hide_github_logins: false,
         state,
     }
 }

@@ -319,3 +319,28 @@ def test_discovers_the_only_signed_in_workspace_without_identity_env(monkeypatch
 
     assert server._session() == ("xoxc-a", "d")
     assert server._user_id == "U9"
+
+
+def test_request_429_handles_http_date_and_huge_retry_after():
+    import email.message
+
+    class FailingHttp:
+        def __init__(self, header):
+            self.header = header
+
+        def open(self, request, timeout=20):
+            headers = email.message.Message()
+            headers["Retry-After"] = self.header
+            raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", headers, None)
+
+    for header, expected in [
+        ("691200", 600),
+        ("Sun, 22 Nov 2099 10:00:00 GMT", 600),
+        ("not-a-date", 30),
+    ]:
+        server = slack_mcp.SlackMCPServer()
+        server._credentials = ("xoxc-test", "xoxd-test")
+        server._http = FailingHttp(header)
+        with pytest.raises(slack_mcp.SlackRateLimited) as exc:
+            server._request("client.counts")
+        assert exc.value.retry_after == expected

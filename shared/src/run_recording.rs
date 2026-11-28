@@ -68,7 +68,7 @@ pub fn shows_activity(kind: &str) -> bool {
 }
 
 pub fn accounts_spend(kind: &str) -> bool {
-    !matches!(kind, "publish" | "action")
+    !matches!(kind, "publish" | "action" | "script")
 }
 
 pub fn waits_for_space(kind: &str, error: &str) -> bool {

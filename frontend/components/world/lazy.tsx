@@ -8,7 +8,7 @@ import { Shimmer } from "./work-ui";
 function PanelLoading() {
   return (
     <div aria-busy="true" className={cn(PANEL, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
-      <div className="h-[4.25rem] shrink-0 border-b-2 border-dashed border-w-line2" />
+      <div className="h-17 shrink-0 border-b-2 border-dashed border-w-line2" />
       <div className="grid flex-1 place-items-center text-w-sm text-w-muted">
         <Shimmer>Opening</Shimmer>
       </div>
@@ -30,7 +30,7 @@ export const UiCard = dynamic(() => loadUiCard().then((m) => m.UiCard), { ssr: f
 export const TerminalPanel = dynamic(() => loadTerminal().then((m) => m.TerminalPanel), { ssr: false, loading: PanelLoading });
 export const ReportsPanel = dynamic(() => loadReports().then((m) => m.ReportsPanel), { ssr: false, loading: PanelLoading });
 export const QuestRoom = dynamic(() => loadQuestRoom().then((m) => m.QuestRoom), { ssr: false, loading: PanelLoading });
-export const WorkspaceRail = dynamic(() => import("./workspace-rail").then((m) => m.WorkspaceRail), { ssr: false, loading: PanelLoading });
+export const WorkspaceRoomTab = dynamic(() => import("./workspace-rail").then((m) => m.WorkspaceRoomTab), { ssr: false, loading: PanelLoading });
 export const WorkspaceSummary = dynamic(() => import("./workspace-rail").then((m) => m.WorkspaceSummary), { ssr: false, loading: PanelLoading });
 export const YouPanel = dynamic(() => loadYou().then((m) => m.YouPanel), { ssr: false, loading: PanelLoading });
 export const ChangelogPanel = dynamic(() => loadChangelog().then((m) => m.ChangelogPanel), { ssr: false });

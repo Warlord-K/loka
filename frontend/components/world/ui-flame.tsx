@@ -169,7 +169,7 @@ function FlameGraph({ profile }: { profile: SampledProfile }) {
             aria-label={`${band.node.name}, ${valueLabel(band.node.value, profile.unit)} inclusive, ${NUMBER.format((band.node.value / zoom.value) * 100)} percent of this view`}
             title={`${band.node.name}: ${valueLabel(band.node.value, profile.unit)}`}
             className={cn(
-              "absolute flex min-w-px items-center overflow-hidden border-r border-t border-w-paper/80 px-1 text-left text-w-3xs font-semibold text-w-strong outline-none transition-[filter] hover:brightness-95 focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-w-ink",
+              "absolute flex min-w-px items-center overflow-hidden border-r border-t border-w-paper/80 px-1 text-left text-w-3xs font-semibold text-w-strong outline-hidden transition-[filter] hover:brightness-95 focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-w-ink",
               BAND_COLORS[(band.node.frame ?? 0) % BAND_COLORS.length],
             )}
             style={{ left: `${band.left}%`, width: `${band.width}%`, height: "1.75rem", bottom: `${band.depth * 1.75}rem` }}

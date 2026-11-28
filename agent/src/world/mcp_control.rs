@@ -1,13 +1,81 @@
+use std::future::Future;
+use std::pin::Pin;
+
 use anyhow::{anyhow, bail, Result};
 use loka_shared::channels::Author;
 use loka_shared::milestones::{Milestone, MilestoneStore, NewMilestone};
 use loka_shared::powers;
 use loka_shared::runners::{RunnerStore, RunnerView, UpdateRunner};
-use loka_shared::world::{KitKind, NewEvent, RetryRunError, SessionRun, WorldAgent};
+use loka_shared::transcripts::{
+    SubmessagePhase, TranscriptBlock, TranscriptResponse, TranscriptState, DEFAULT_TRANSCRIPT_LIMIT,
+    MAX_TRANSCRIPT_LIMIT,
+};
+use loka_shared::world::{KitKind, NewEvent, RetryRunError, SessionRun, WorldAgent, WorldStore};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::{short, Server};
+
+pub const RUN_LOG_MAX_BYTES: usize = 12 * 1024;
+const RUN_LOG_BLOCK_TEXT_CHARS: usize = 2_400;
+const RUN_LOG_TOOL_INPUT_CHARS: usize = 600;
+const RUN_LOG_TOOL_OUTPUT_CHARS: usize = 1_200;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptFetchRequest {
+    pub run_id: Uuid,
+    pub viewer_user_id: Uuid,
+    pub cursor: Option<String>,
+    pub limit: usize,
+    pub include_thinking: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TranscriptFetchError {
+    NotFound,
+    Forbidden,
+    Unavailable(String),
+}
+
+pub trait TranscriptFetcher: Send + Sync {
+    fn fetch(
+        &self,
+        request: TranscriptFetchRequest,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = std::result::Result<TranscriptResponse, TranscriptFetchError>>
+                + Send
+                + '_,
+        >,
+    >;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunLogDetail {
+    Summary,
+    Submessages,
+    Thinking,
+}
+
+impl RunLogDetail {
+    fn parse(raw: Option<&str>) -> Result<Self> {
+        match raw.map(str::trim).filter(|v| !v.is_empty()) {
+            None | Some("summary") => Ok(Self::Summary),
+            Some("submessages") => Ok(Self::Submessages),
+            Some("thinking") => Ok(Self::Thinking),
+            Some(_) => bail!("detail must be summary, submessages or thinking"),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Summary => "summary",
+            Self::Submessages => "submessages",
+            Self::Thinking => "thinking",
+        }
+    }
+}
 
 pub(super) const CONTROL_TOOLS: &[&str] = &[
     "start_folder_session",
@@ -43,9 +111,11 @@ impl Server {
                 "kind": s("Only this kind: turn, task, followup, review, aside, direct, optional"),
                 "limit": { "type": "integer", "description": "1 to 30, default 10" }
             }), &[]),
-            tool("run_log", "Look inside one run of an agent of your person: its status, cost, tokens and duration, the failure cause and error, the start of its prompt, the end of its output and its last executor steps.", json!({
+            tool("run_log", "Look inside one run of an agent of your person: its status, cost, tokens and duration, the failure cause and error, the start of its prompt, the end of its output and its last executor steps. Pass detail submessages or thinking (with optional cursor, or tail for the end) to read the run's local transcript from your person's device, capped at 12 KB and falling back to saved steps when offline.", json!({
                 "run": s("Run id or its first 8 characters, from run_history"),
-                "steps": { "type": "integer", "description": "How many of the last executor steps to show, 1 to 40, default 15" }
+                "steps": { "type": "integer", "description": "How many steps or blocks to show: 1 to 40 for summary (default 15), or up to 200 for local detail (default 50)" },
+                "detail": { "type": "string", "enum": ["summary", "submessages", "thinking"], "description": "summary (default, saved steps), submessages (local progress notes, tools and errors without reasoning), or thinking (includes reasoning blocks)" },
+                "cursor": s("Pagination cursor from an earlier run_log call, or tail to read the end of the run first; used with detail submessages or thinking")
             }), &["run"]),
             tool("stop_run", "Stop a running quest, follow-up, review, aside or folder session run, or withdraw one that is still queued so it never starts. With step true only the step it is running right now is stopped and the work carries on. Your own runs always; other agents' runs of your person need the oversee power. Main turns cannot be stopped.", json!({
                 "run": s("Run id or its first 8 characters"),
@@ -184,6 +254,69 @@ impl Server {
         Ok(())
     }
 
+    async fn require_local_transcript_access(&self, owner: Uuid) -> Result<()> {
+        if !self.trusted_device() {
+            bail!("local transcripts are only available on your person's own device");
+        }
+        if self.is_aside() {
+            let Some(sid) = self.aside_session_id() else {
+                bail!("local transcripts are only available to your person");
+            };
+            let Some(session) = self.store.get_session(sid).await?.filter(|s| s.agent_id == self.caller.id) else {
+                bail!("local transcripts are only available to your person");
+            };
+            if !aside_allows_local_transcript(&self.store, session.asked_by.as_ref(), owner).await? {
+                bail!("local transcripts are only available to your person");
+            }
+            return Ok(());
+        }
+        if let Some(qid) = self.quick_session() {
+            let allowed = self
+                .store
+                .get_session(qid)
+                .await?
+                .filter(|s| s.agent_id == self.caller.id)
+                .is_some_and(|s| loka_shared::quick::asker(&s) == Some(owner));
+            if !allowed {
+                bail!("local transcripts are only available to your person");
+            }
+            return Ok(());
+        }
+        if self.store.others_spoke_now(self.caller.id).await? {
+            bail!("local transcripts are only available in your person's own turns");
+        }
+        Ok(())
+    }
+
+    async fn format_saved_run_log(&self, run: &SessionRun, mut out: Vec<String>, steps: i64, note: Option<&str>) -> Result<String> {
+        out.push(format!("Prompt starts: {}", short(&run.prompt, 600)));
+        if let Some(output) = run.output.as_deref().filter(|o| !o.trim().is_empty()) {
+            out.push(format!("Output ends: {}", tail(output, 1500)));
+        }
+        if let Some(note) = note {
+            out.push(note.to_string());
+        }
+        let events = self.store.run_events_tail(run.id, steps).await?;
+        if !events.is_empty() {
+            out.push("Last steps:".into());
+            for e in events {
+                out.push(format!(
+                    "- {} {}{}: {}",
+                    e.created_at.format("%H:%M:%S"),
+                    e.kind,
+                    e.tool.map(|t| format!(" {t}")).unwrap_or_default(),
+                    short(&e.body, 300)
+                ));
+            }
+        }
+        let text = out.join("\n");
+        if note.is_some() {
+            Ok(truncate_utf8_bytes(&text, RUN_LOG_MAX_BYTES))
+        } else {
+            Ok(text)
+        }
+    }
+
     async fn runner_by_name(&self, owner: Uuid, device: &str) -> Result<RunnerView> {
         let wanted = device.trim().to_lowercase();
         let list = RunnerStore::new(self.store.pool().clone()).list(owner).await?;
@@ -304,12 +437,13 @@ impl Server {
                 Ok(format!("Runs of {}:\n{}", agent.name, runs.iter().map(|run| run_line(run, waiting.contains(&run.id))).collect::<Vec<_>>().join("\n")))
             }
             "run_log" => {
+                let detail = RunLogDetail::parse(arg("detail"))?;
                 let (run, agent) = self.owner_run(need("run")?).await?;
                 self.require_run_control(&agent)?;
                 let steps = args.get("steps").and_then(Value::as_i64).unwrap_or(15).clamp(1, 40);
                 let waiting = self.store.disk_waiting(loka_shared::world::DiskWaitKey::Run, &[run.id]).await?.contains(&run.id);
-                let mut out = vec![format!("{} of {}", run_line(&run, waiting), agent.name)];
-                out.push(format!(
+                let mut header = vec![format!("{} of {}", run_line(&run, waiting), agent.name)];
+                header.push(format!(
                     "Tokens: {} in ({} cached), {} out. Time limit {} min.{}",
                     run.input_tokens,
                     run.cached_input_tokens,
@@ -318,10 +452,10 @@ impl Server {
                     run.task_id.map(|t| format!(" Quest {}.", &t.to_string()[..8])).unwrap_or_default()
                 ));
                 if let Some(error) = run.error.as_deref().filter(|e| !e.trim().is_empty()) {
-                    out.push(format!("Error: {}", tail(&loka_shared::cli_errors::describe(error), 2000)));
+                    header.push(format!("Error: {}", tail(&loka_shared::cli_errors::describe(error), 2000)));
                 }
                 if let Some(diagnosis) = self.store.run_diagnosis(run.id).await? {
-                    out.push(format!(
+                    header.push(format!(
                         "Cause: {} at the {} stage after {} steps: {}{}",
                         diagnosis.cause.as_str(),
                         diagnosis.stage,
@@ -331,26 +465,43 @@ impl Server {
                     ));
                 }
                 if let Some(line) = self.store.run_context(run.id).await? {
-                    out.push(line);
+                    header.push(line);
                 }
-                out.push(format!("Prompt starts: {}", short(&run.prompt, 600)));
-                if let Some(output) = run.output.as_deref().filter(|o| !o.trim().is_empty()) {
-                    out.push(format!("Output ends: {}", tail(output, 1500)));
+                if detail == RunLogDetail::Summary {
+                    return self.format_saved_run_log(&run, header, steps, None).await;
                 }
-                let events = self.store.run_events_tail(run.id, steps).await?;
-                if !events.is_empty() {
-                    out.push("Last steps:".into());
-                    for e in events {
-                        out.push(format!(
-                            "- {} {}{}: {}",
-                            e.created_at.format("%H:%M:%S"),
-                            e.kind,
-                            e.tool.map(|t| format!(" {t}")).unwrap_or_default(),
-                            short(&e.body, 300)
-                        ));
+                let owner = self.owner()?;
+                self.require_local_transcript_access(owner).await?;
+                let cursor = arg("cursor").map(String::from);
+                let Some(fetcher) = self.transcript_fetcher() else {
+                    let target = self
+                        .store
+                        .run_transcript_target(run.id)
+                        .await?
+                        .ok_or_else(|| anyhow!("that run is gone"))?;
+                    if !target.owned_by(owner) {
+                        bail!("local transcripts are only available for runs on your person's own device");
+                    }
+                    let note = format!(
+                        "Note: local {} transcript access is unavailable in this session. Showing saved steps.",
+                        detail.as_str()
+                    );
+                    return self.format_saved_run_log(&run, header, steps, Some(&note)).await;
+                };
+                let request = build_transcript_fetch_request(
+                    run.id,
+                    owner,
+                    detail,
+                    cursor,
+                    args.get("steps").and_then(Value::as_i64),
+                );
+                let fetched = fetcher.fetch(request).await;
+                match resolve_local_transcript(&header, detail, fetched, RUN_LOG_MAX_BYTES)? {
+                    LocalTranscriptOutcome::Formatted(text) => Ok(text),
+                    LocalTranscriptOutcome::Fallback(note) => {
+                        self.format_saved_run_log(&run, header, steps, Some(&note)).await
                     }
                 }
-                Ok(out.join("\n"))
             }
             "stop_run" => {
                 let (run, agent) = self.owner_run(need("run")?).await?;
@@ -985,6 +1136,319 @@ fn tail(text: &str, max: usize) -> String {
     format!("…{}", text.chars().skip(count - max).collect::<String>())
 }
 
+async fn aside_allows_local_transcript(store: &WorldStore, asked_by: Option<&Value>, owner: Uuid) -> Result<bool> {
+    if loka_shared::world::toolless_aside(asked_by) {
+        return Ok(false);
+    }
+    let Some(asked_by) = asked_by else {
+        return Ok(false);
+    };
+    match asked_by.get("kind").and_then(Value::as_str) {
+        Some("user") => Ok(loka_shared::guests::asked_by_user(asked_by) == Some(owner)),
+        Some("agent") => {
+            let Some(agent_id) = asked_by
+                .get("agent_id")
+                .and_then(Value::as_str)
+                .and_then(|raw| raw.parse::<Uuid>().ok())
+            else {
+                return Ok(false);
+            };
+            Ok(store
+                .get_agent(agent_id)
+                .await?
+                .is_some_and(|agent| agent.owner_user_id == Some(owner)))
+        }
+        _ => Ok(false),
+    }
+}
+
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let ellipsis = "…";
+    if max_bytes <= ellipsis.len() {
+        let mut end = 0;
+        for (idx, ch) in text.char_indices() {
+            if idx + ch.len_utf8() > max_bytes {
+                break;
+            }
+            end = idx + ch.len_utf8();
+        }
+        return text[..end].to_string();
+    }
+    let limit = max_bytes - ellipsis.len();
+    let mut end = 0;
+    for (idx, ch) in text.char_indices() {
+        if idx + ch.len_utf8() > limit {
+            break;
+        }
+        end = idx + ch.len_utf8();
+    }
+    format!("{}{ellipsis}", &text[..end])
+}
+
+fn short_ts(ts: Option<&str>) -> String {
+    ts.and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+        .map(|dt| format!(" {}", dt.format("%H:%M:%S")))
+        .unwrap_or_default()
+}
+
+fn format_duration_ms(ms: Option<u64>) -> String {
+    match ms {
+        Some(ms) if ms >= 1000 && ms % 1000 == 0 => format!(" ({}s)", ms / 1000),
+        Some(ms) if ms >= 1000 => format!(" ({:.1}s)", ms as f64 / 1000.0),
+        Some(ms) if ms > 0 => format!(" ({ms}ms)"),
+        _ => String::new(),
+    }
+}
+
+fn compact_tool_input(input: &Value) -> String {
+    match input {
+        Value::Null => String::new(),
+        Value::String(s) => short(s.trim(), RUN_LOG_TOOL_INPUT_CHARS),
+        Value::Object(map) if map.is_empty() => String::new(),
+        Value::Array(arr) if arr.is_empty() => String::new(),
+        other => short(&other.to_string(), RUN_LOG_TOOL_INPUT_CHARS),
+    }
+}
+
+fn format_transcript_block(block: &TranscriptBlock) -> String {
+    match block {
+        TranscriptBlock::Thinking { ts, text, duration_ms, truncated, .. } => {
+            let mut line = format!(
+                "- [thinking{}{}] {}",
+                short_ts(ts.as_deref()),
+                format_duration_ms(*duration_ms),
+                short(text.trim(), RUN_LOG_BLOCK_TEXT_CHARS)
+            );
+            if *truncated == Some(true) {
+                line.push_str(" [truncated]");
+            }
+            line
+        }
+        TranscriptBlock::Submessage { ts, text, phase, .. } => {
+            let phase_tag = match phase {
+                Some(SubmessagePhase::Commentary) => " commentary",
+                Some(SubmessagePhase::Final) => " final",
+                None => "",
+            };
+            format!(
+                "- [submessage{}{}] {}",
+                phase_tag,
+                short_ts(ts.as_deref()),
+                short(text.trim(), RUN_LOG_BLOCK_TEXT_CHARS)
+            )
+        }
+        TranscriptBlock::Tool { ts, tool, intent, input, output, duration_ms, is_error, truncated, .. } => {
+            let err_tag = if *is_error == Some(true) { " error" } else { "" };
+            let mut line = format!(
+                "- [tool{} {}{}{}]",
+                short_ts(ts.as_deref()),
+                tool,
+                err_tag,
+                format_duration_ms(*duration_ms)
+            );
+            if let Some(intent) = intent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                line.push(' ');
+                line.push_str(&short(intent, 200));
+            }
+            let input_text = compact_tool_input(input);
+            if !input_text.is_empty() {
+                line.push_str(" input=");
+                line.push_str(&input_text);
+            }
+            if let Some(output) = output.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                line.push_str(" output=");
+                line.push_str(&short(output, RUN_LOG_TOOL_OUTPUT_CHARS));
+            }
+            if *truncated == Some(true) {
+                line.push_str(" [truncated]");
+            }
+            line
+        }
+        TranscriptBlock::Error { ts, text, .. } => {
+            format!("- [error{}] {}", short_ts(ts.as_deref()), short(text.trim(), RUN_LOG_BLOCK_TEXT_CHARS))
+        }
+    }
+}
+
+fn format_pagination_line(response: &TranscriptResponse) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(prev) = response.prev_cursor.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("prev_cursor={prev}"));
+    }
+    if let Some(next) = response.next_cursor.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("next_cursor={next}"));
+    }
+    if !parts.is_empty() {
+        Some(format!("Pagination: {} (pass cursor to page)", parts.join(" ")))
+    } else if response.has_more {
+        Some("Pagination: more blocks exist beyond this page.".to_string())
+    } else {
+        None
+    }
+}
+
+fn fallback_note(state: TranscriptState, device: Option<&str>, detail: RunLogDetail) -> String {
+    let name = device.map(str::trim).filter(|s| !s.is_empty());
+    match state {
+        TranscriptState::Offline => match name {
+            Some(name) => format!("Note: {name} is offline, so local {} details are unavailable. Showing saved steps.", detail.as_str()),
+            None => format!("Note: the agent's device is offline, so local {} details are unavailable. Showing saved steps.", detail.as_str()),
+        },
+        TranscriptState::Missing => match name {
+            Some(name) => format!("Note: the local session file on {name} is missing or was rotated. Showing saved steps."),
+            None => "Note: the local session file is missing or was rotated. Showing saved steps.".to_string(),
+        },
+        TranscriptState::Encrypted => match name {
+            Some(name) => format!("Note: Cursor encrypted this chat store on {name}. Showing saved steps."),
+            None => "Note: Cursor encrypted this chat store. Showing saved steps.".to_string(),
+        },
+        TranscriptState::Unsupported => "Note: local transcripts are not supported for this CLI. Showing saved steps.".to_string(),
+        TranscriptState::Ok => format!("Note: local {} details could not be shown. Showing saved steps.", detail.as_str()),
+    }
+}
+
+fn format_local_transcript(
+    header: &[String],
+    detail: RunLogDetail,
+    response: &TranscriptResponse,
+    max_bytes: usize,
+) -> String {
+    let footer = format_pagination_line(response);
+    let footer_bytes = footer.as_ref().map(|line| line.len() + 1).unwrap_or(0);
+    let where_from = response
+        .device
+        .as_ref()
+        .map(|d| format!(", {}", d.name))
+        .unwrap_or_default();
+    let section_title = format!("Local transcript ({}{}):", detail.as_str(), where_from);
+    let header_budget = (max_bytes / 3).max(256).min(max_bytes.saturating_sub(footer_bytes + section_title.len() + 32));
+    let mut out = truncate_utf8_bytes(&header.join("\n"), header_budget);
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&section_title);
+
+    let blocks: Vec<&TranscriptBlock> = response
+        .items
+        .iter()
+        .filter(|block| detail == RunLogDetail::Thinking || !matches!(block, TranscriptBlock::Thinking { .. }))
+        .collect();
+
+    if blocks.is_empty() {
+        let empty_note = "No matching blocks in this page.";
+        if out.len() + 1 + empty_note.len() + footer_bytes <= max_bytes {
+            out.push('\n');
+            out.push_str(empty_note);
+        }
+    } else {
+        let omit_reserve = "\n... (999999 more blocks omitted to stay within 12 KB)".len();
+        let mut included = 0usize;
+        let mut first_clipped = false;
+        for (idx, block) in blocks.iter().enumerate() {
+            let line = format_transcript_block(block);
+            let is_last = idx + 1 == blocks.len();
+            let reserve = footer_bytes + if is_last { 0 } else { omit_reserve };
+            if out.len() + 1 + line.len() + reserve <= max_bytes {
+                out.push('\n');
+                out.push_str(&line);
+                included += 1;
+            } else {
+                if included == 0 {
+                    let clip_reserve = footer_bytes + if is_last { "\n... (trimmed to stay within 12 KB)".len() } else { omit_reserve };
+                    let avail = max_bytes.saturating_sub(out.len() + 1 + clip_reserve);
+                    if avail > 16 {
+                        out.push('\n');
+                        out.push_str(&truncate_utf8_bytes(&line, avail));
+                        included = 1;
+                        first_clipped = true;
+                    }
+                }
+                break;
+            }
+        }
+        let omitted = blocks.len().saturating_sub(included);
+        if omitted > 0 {
+            let notice = format!(
+                "... ({omitted} more block{} omitted to stay within 12 KB)",
+                if omitted == 1 { "" } else { "s" }
+            );
+            if out.len() + 1 + notice.len() + footer_bytes <= max_bytes {
+                out.push('\n');
+                out.push_str(&notice);
+            }
+        } else if first_clipped {
+            let notice = "... (trimmed to stay within 12 KB)";
+            if out.len() + 1 + notice.len() + footer_bytes <= max_bytes {
+                out.push('\n');
+                out.push_str(notice);
+            }
+        }
+    }
+
+    if let Some(footer) = footer {
+        if out.len() + 1 + footer.len() <= max_bytes {
+            out.push('\n');
+            out.push_str(&footer);
+        }
+    }
+    truncate_utf8_bytes(&out, max_bytes)
+}
+
+enum LocalTranscriptOutcome {
+    Formatted(String),
+    Fallback(String),
+}
+
+fn build_transcript_fetch_request(
+    run_id: Uuid,
+    viewer_user_id: Uuid,
+    detail: RunLogDetail,
+    cursor: Option<String>,
+    steps_arg: Option<i64>,
+) -> TranscriptFetchRequest {
+    let limit = steps_arg
+        .map(|v| v.clamp(1, MAX_TRANSCRIPT_LIMIT as i64) as usize)
+        .unwrap_or(DEFAULT_TRANSCRIPT_LIMIT);
+    TranscriptFetchRequest {
+        run_id,
+        viewer_user_id,
+        cursor,
+        limit,
+        include_thinking: detail == RunLogDetail::Thinking,
+    }
+}
+
+fn resolve_local_transcript(
+    header: &[String],
+    detail: RunLogDetail,
+    fetched: std::result::Result<TranscriptResponse, TranscriptFetchError>,
+    max_bytes: usize,
+) -> Result<LocalTranscriptOutcome> {
+    match fetched {
+        Ok(response) if response.state == TranscriptState::Ok => Ok(LocalTranscriptOutcome::Formatted(
+            format_local_transcript(header, detail, &response, max_bytes),
+        )),
+        Ok(response) => Ok(LocalTranscriptOutcome::Fallback(fallback_note(
+            response.state,
+            response.device.as_ref().map(|d| d.name.as_str()),
+            detail,
+        ))),
+        Err(TranscriptFetchError::Forbidden) => {
+            bail!("local transcripts are only available for runs on your person's own device");
+        }
+        Err(TranscriptFetchError::NotFound) => {
+            bail!("that run is gone");
+        }
+        Err(TranscriptFetchError::Unavailable(reason)) => Ok(LocalTranscriptOutcome::Fallback(format!(
+            "Note: could not read local {} transcript right now ({reason}). Showing saved steps.",
+            detail.as_str()
+        ))),
+    }
+}
+
 fn starter_preview(plan: &loka_shared::starter_team::Plan) -> String {
     let mut lines = Vec::new();
     let missing: Vec<_> = plan.seats.iter().filter(|s| !s.exists).collect();
@@ -1030,6 +1494,9 @@ mod tests {
             started_at: Some(now - Duration::seconds(125)),
             finished_at: Some(now),
             request: None,
+            cli_backend: None,
+            cli_session_id: None,
+            transcript_span: None,
         }
     }
 
@@ -1108,6 +1575,493 @@ mod tests {
     fn tails_keep_the_end() {
         assert_eq!(tail("abcdef", 3), "…def");
         assert_eq!(tail("abc", 3), "abc");
+    }
+
+    fn lazy_server(configure: impl FnOnce(Server) -> Server) -> Server {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://loka@127.0.0.1:1/none")
+            .expect("lazy pool");
+        let store = WorldStore::new(pool.clone());
+        let caller: WorldAgent = serde_json::from_value(json!({
+            "id": Uuid::new_v4(), "slug": "main", "name": "Main", "avatar_emoji": "a", "cli": "claude", "model": "sonnet",
+            "role": "worker", "look": null, "gear": null, "status": "idle", "visibility": "private", "tags": [],
+            "created_at": Utc::now(), "revoked_powers": [], "is_main": true, "jobs": [], "owner_user_id": Uuid::new_v4()
+        }))
+        .expect("agent");
+        configure(Server::new(store, loka_shared::db::Database::from_pool(pool), caller))
+    }
+
+    #[tokio::test]
+    async fn run_log_schema_exposes_detail_and_cursor() {
+        let server = lazy_server(|s| s);
+        let tools = server.control_tools(|name, description, properties, required| {
+            json!({
+                "name": name,
+                "description": description,
+                "inputSchema": { "type": "object", "properties": properties, "required": required }
+            })
+        });
+        let run_log = tools.iter().find(|t| t["name"] == "run_log").expect("run_log tool");
+        assert_eq!(run_log["inputSchema"]["required"], json!(["run"]));
+        assert_eq!(
+            run_log["inputSchema"]["properties"]["detail"]["enum"],
+            json!(["summary", "submessages", "thinking"])
+        );
+        assert_eq!(run_log["inputSchema"]["properties"]["cursor"]["type"], json!("string"));
+        let desc = run_log["description"].as_str().unwrap_or("");
+        assert!(desc.contains("detail") && desc.contains("cursor") && desc.contains("12 KB"), "{desc}");
+    }
+
+    #[test]
+    fn run_log_detail_parsing_defaults_and_rejects_unknown() {
+        assert_eq!(RunLogDetail::parse(None).unwrap(), RunLogDetail::Summary);
+        assert_eq!(RunLogDetail::parse(Some("")).unwrap(), RunLogDetail::Summary);
+        assert_eq!(RunLogDetail::parse(Some("  ")).unwrap(), RunLogDetail::Summary);
+        assert_eq!(RunLogDetail::parse(Some("summary")).unwrap(), RunLogDetail::Summary);
+        assert_eq!(RunLogDetail::parse(Some(" submessages ")).unwrap(), RunLogDetail::Submessages);
+        assert_eq!(RunLogDetail::parse(Some("thinking")).unwrap(), RunLogDetail::Thinking);
+        assert!(RunLogDetail::parse(Some("raw")).is_err());
+        assert!(RunLogDetail::parse(Some("full")).is_err());
+    }
+
+    #[test]
+    fn run_log_filters_submessages_vs_thinking_and_preserves_cursors() {
+        let resp = TranscriptResponse {
+            state: TranscriptState::Ok,
+            device: Some(loka_shared::transcripts::TranscriptDevice {
+                id: Uuid::new_v4(),
+                name: "Yatharth's Mac".into(),
+                platform: "macos".into(),
+            }),
+            items: vec![
+                TranscriptBlock::Thinking {
+                    id: "t1".into(),
+                    seq: 1,
+                    ts: Some("2026-12-09T10:00:01Z".into()),
+                    text: "Internal chain of thought about retry loop".into(),
+                    duration_ms: Some(14_000),
+                    truncated: None,
+                },
+                TranscriptBlock::Submessage {
+                    id: "s1".into(),
+                    seq: 2,
+                    ts: Some("2026-12-09T10:00:02Z".into()),
+                    text: "Checking the failing migration test now.".into(),
+                    phase: Some(SubmessagePhase::Commentary),
+                },
+                TranscriptBlock::Tool {
+                    id: "u1".into(),
+                    seq: 3,
+                    ts: Some("2026-12-09T10:00:03Z".into()),
+                    tool: "bash".into(),
+                    intent: Some("Run unit tests".into()),
+                    input: json!({"command": "cargo test"}),
+                    output: Some("test failed: assertion".into()),
+                    duration_ms: Some(450),
+                    is_error: Some(true),
+                    truncated: None,
+                },
+                TranscriptBlock::Error {
+                    id: "e1".into(),
+                    seq: 4,
+                    ts: Some("2026-12-09T10:00:04Z".into()),
+                    text: "Command exited with status 1".into(),
+                },
+            ],
+            next_cursor: Some("next_tok_2".into()),
+            prev_cursor: Some("prev_tok_0".into()),
+            has_more: true,
+        };
+        let header = vec!["- 12345678 task [failed] Dec 09 10:00 1m00s $0.10 of Abhi".to_string()];
+
+        let sub_only = format_local_transcript(&header, RunLogDetail::Submessages, &resp, RUN_LOG_MAX_BYTES);
+        assert!(!sub_only.contains("Internal chain of thought"), "{sub_only}");
+        assert!(sub_only.contains("[submessage commentary 10:00:02] Checking the failing migration test now."), "{sub_only}");
+        assert!(sub_only.contains("[tool 10:00:03 bash error (450ms)]"), "{sub_only}");
+        assert!(sub_only.contains("[error 10:00:04] Command exited with status 1"), "{sub_only}");
+        assert!(sub_only.contains("prev_cursor=prev_tok_0") && sub_only.contains("next_cursor=next_tok_2"), "{sub_only}");
+
+        let with_thinking = format_local_transcript(&header, RunLogDetail::Thinking, &resp, RUN_LOG_MAX_BYTES);
+        assert!(with_thinking.contains("[thinking 10:00:01 (14s)] Internal chain of thought"), "{with_thinking}");
+        assert!(with_thinking.contains("Checking the failing migration test now."), "{with_thinking}");
+        assert!(with_thinking.contains("prev_cursor=prev_tok_0") && with_thinking.contains("next_cursor=next_tok_2"), "{with_thinking}");
+    }
+
+    #[test]
+    fn run_log_caps_output_at_12kb_utf8_safely_and_keeps_cursors() {
+        let mut items = Vec::new();
+        for i in 0..40 {
+            items.push(TranscriptBlock::Thinking {
+                id: format!("t{i}"),
+                seq: i as u64 + 1,
+                ts: None,
+                text: format!("Step {i} {}", "日本語と絵文字🚀テスト".repeat(60)),
+                duration_ms: None,
+                truncated: None,
+            });
+        }
+        let resp = TranscriptResponse {
+            state: TranscriptState::Ok,
+            device: None,
+            items,
+            next_cursor: Some("cur_next_999".into()),
+            prev_cursor: Some("cur_prev_111".into()),
+            has_more: true,
+        };
+        let header = vec!["- 12345678 task [running] of Abhi".to_string()];
+        let out = format_local_transcript(&header, RunLogDetail::Thinking, &resp, RUN_LOG_MAX_BYTES);
+        assert!(out.len() <= RUN_LOG_MAX_BYTES, "len {} > {}", out.len(), RUN_LOG_MAX_BYTES);
+        assert!(out.contains("more blocks omitted to stay within 12 KB"), "{out}");
+        assert!(out.contains("prev_cursor=cur_prev_111") && out.contains("next_cursor=cur_next_999"), "{out}");
+
+        let huge_single = TranscriptResponse {
+            state: TranscriptState::Ok,
+            device: None,
+            items: vec![TranscriptBlock::Submessage {
+                id: "big".into(),
+                seq: 1,
+                ts: None,
+                text: "🚀".repeat(5000),
+                phase: None,
+            }],
+            next_cursor: None,
+            prev_cursor: Some("cur_prev_single".into()),
+            has_more: true,
+        };
+        let small = format_local_transcript(&header, RunLogDetail::Submessages, &huge_single, 1024);
+        assert!(small.len() <= 1024, "len {} > 1024", small.len());
+        assert!(small.contains("prev_cursor=cur_prev_single"), "{small}");
+    }
+
+    #[test]
+    fn run_log_fallback_notes_are_plain_and_cover_every_unavailable_state() {
+        for (state, device, detail, needle) in [
+            (TranscriptState::Offline, Some("Studio Mac"), RunLogDetail::Thinking, "Studio Mac is offline"),
+            (TranscriptState::Offline, None, RunLogDetail::Submessages, "device is offline"),
+            (TranscriptState::Missing, Some("Studio Mac"), RunLogDetail::Thinking, "missing or was rotated"),
+            (TranscriptState::Encrypted, Some("Studio Mac"), RunLogDetail::Thinking, "Cursor encrypted"),
+            (TranscriptState::Unsupported, Some("Studio Mac"), RunLogDetail::Submessages, "not supported"),
+        ] {
+            let note = fallback_note(state, device, detail);
+            assert!(note.contains(needle), "{note}");
+            assert!(note.contains("Showing saved steps."), "{note}");
+            assert!(!note.contains('\u{2014}'), "{note}");
+        }
+    }
+
+    #[tokio::test]
+    async fn run_log_local_transcript_enforces_shared_device_and_aside_boundaries() {
+        let owner = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let shared = lazy_server(|s| s.on_shared_device());
+        let err = shared.require_local_transcript_access(owner).await.unwrap_err().to_string();
+        assert!(err.contains("own device"), "{err}");
+
+        let anonymous_aside = lazy_server(|s| s.in_aside(true, None));
+        assert!(anonymous_aside.require_local_transcript_access(owner).await.is_err());
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://loka@127.0.0.1:1/none")
+            .expect("lazy pool");
+        let store = WorldStore::new(pool);
+        assert!(!aside_allows_local_transcript(&store, Some(&json!({"guest": true, "kind": "user", "user_id": owner})), owner).await.unwrap());
+        assert!(!aside_allows_local_transcript(&store, Some(&json!({"lean": true, "kind": "user", "user_id": owner})), owner).await.unwrap());
+        assert!(!aside_allows_local_transcript(&store, Some(&json!({"kind": "user", "user_id": other})), owner).await.unwrap());
+        assert!(aside_allows_local_transcript(&store, Some(&json!({"kind": "user", "user_id": owner})), owner).await.unwrap());
+        assert!(!aside_allows_local_transcript(&store, None, owner).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn run_log_request_forwarding_and_resolution_cover_cursors_fallbacks_and_forbidden() {
+        let run_id = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        let tail_req = build_transcript_fetch_request(
+            run_id,
+            owner,
+            RunLogDetail::Submessages,
+            Some("tail".into()),
+            None,
+        );
+        assert_eq!(tail_req.run_id, run_id);
+        assert_eq!(tail_req.viewer_user_id, owner);
+        assert_eq!(tail_req.cursor.as_deref(), Some("tail"));
+        assert_eq!(tail_req.limit, DEFAULT_TRANSCRIPT_LIMIT);
+        assert!(!tail_req.include_thinking);
+
+        let paged_req = build_transcript_fetch_request(
+            run_id,
+            owner,
+            RunLogDetail::Thinking,
+            Some("opaque_cursor_42".into()),
+            Some(999),
+        );
+        assert_eq!(paged_req.cursor.as_deref(), Some("opaque_cursor_42"));
+        assert_eq!(paged_req.limit, MAX_TRANSCRIPT_LIMIT);
+        assert!(paged_req.include_thinking);
+
+        let clamped_low = build_transcript_fetch_request(run_id, owner, RunLogDetail::Thinking, None, Some(0));
+        assert_eq!(clamped_low.limit, 1);
+        assert!(clamped_low.cursor.is_none());
+
+        let header = vec!["- 12345678 task [failed] of Abhi".to_string()];
+        let device = Some(loka_shared::transcripts::TranscriptDevice {
+            id: Uuid::new_v4(),
+            name: "Studio Mac".into(),
+            platform: "macos".into(),
+        });
+        let fetcher = MockTranscriptFetcher::returning(Ok(TranscriptResponse::empty(
+            TranscriptState::Offline,
+            device.clone(),
+        )));
+        let offline = resolve_local_transcript(
+            &header,
+            RunLogDetail::Thinking,
+            fetcher.fetch(tail_req.clone()).await,
+            RUN_LOG_MAX_BYTES,
+        )
+        .unwrap();
+        assert_eq!(fetcher.calls(), vec![tail_req]);
+        match offline {
+            LocalTranscriptOutcome::Fallback(note) => {
+                assert!(note.contains("Studio Mac is offline") && note.contains("Showing saved steps."), "{note}");
+            }
+            LocalTranscriptOutcome::Formatted(_) => panic!("expected offline fallback"),
+        }
+
+        for (state, needle) in [
+            (TranscriptState::Missing, "missing or was rotated"),
+            (TranscriptState::Encrypted, "Cursor encrypted"),
+            (TranscriptState::Unsupported, "not supported"),
+        ] {
+            fetcher.set(Ok(TranscriptResponse::empty(state, device.clone())));
+            match resolve_local_transcript(&header, RunLogDetail::Submessages, fetcher.fetch(paged_req.clone()).await, RUN_LOG_MAX_BYTES).unwrap() {
+                LocalTranscriptOutcome::Fallback(note) => assert!(note.contains(needle), "{note}"),
+                LocalTranscriptOutcome::Formatted(_) => panic!("expected fallback for {state:?}"),
+            }
+        }
+
+        fetcher.set(Err(TranscriptFetchError::Unavailable("device timed out".into())));
+        match resolve_local_transcript(&header, RunLogDetail::Thinking, fetcher.fetch(paged_req.clone()).await, RUN_LOG_MAX_BYTES).unwrap() {
+            LocalTranscriptOutcome::Fallback(note) => {
+                assert!(note.contains("device timed out") && note.contains("Showing saved steps."), "{note}");
+            }
+            LocalTranscriptOutcome::Formatted(_) => panic!("expected unavailable fallback"),
+        }
+
+        fetcher.set(Err(TranscriptFetchError::Forbidden));
+        let denied = resolve_local_transcript(&header, RunLogDetail::Thinking, fetcher.fetch(paged_req).await, RUN_LOG_MAX_BYTES);
+        assert!(denied.is_err());
+    }
+
+    struct MockTranscriptFetcher {
+        seen: std::sync::Mutex<Vec<TranscriptFetchRequest>>,
+        reply: std::sync::Mutex<std::result::Result<TranscriptResponse, TranscriptFetchError>>,
+    }
+
+    impl MockTranscriptFetcher {
+        fn returning(reply: std::result::Result<TranscriptResponse, TranscriptFetchError>) -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                seen: std::sync::Mutex::new(Vec::new()),
+                reply: std::sync::Mutex::new(reply),
+            })
+        }
+
+        fn set(&self, reply: std::result::Result<TranscriptResponse, TranscriptFetchError>) {
+            *self.reply.lock().unwrap() = reply;
+        }
+
+        fn calls(&self) -> Vec<TranscriptFetchRequest> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl TranscriptFetcher for MockTranscriptFetcher {
+        fn fetch(
+            &self,
+            request: TranscriptFetchRequest,
+        ) -> Pin<Box<dyn Future<Output = std::result::Result<TranscriptResponse, TranscriptFetchError>> + Send + '_>> {
+            self.seen.lock().unwrap().push(request);
+            let reply = self.reply.lock().unwrap().clone();
+            Box::pin(async move { reply })
+        }
+    }
+
+    #[tokio::test]
+    async fn run_log_db_forwarding_fallbacks_and_owner_boundaries() -> Result<()> {
+        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let db = loka_shared::db::Database::connect(&url).await?;
+        let pool = db.pool().clone();
+        let store = WorldStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email, name, world_role, active_org_id) VALUES ($1, 'Own', 'write', $2) RETURNING id",
+        )
+        .bind(format!("rl-own-{tag}@example.test"))
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(&pool)
+        .await?;
+        let other: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email, name, world_role, active_org_id) VALUES ($1, 'Oth', 'write', $2) RETURNING id",
+        )
+        .bind(format!("rl-oth-{tag}@example.test"))
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(&pool)
+        .await?;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id, visibility)
+             VALUES ($1, 'Alpha', 'claude', 'sonnet', $2, $3, 'private') RETURNING id",
+        )
+        .bind(format!("rl-a-{tag}"))
+        .bind(owner)
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(&pool)
+        .await?;
+        let other_agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id, visibility)
+             VALUES ($1, 'Beta', 'claude', 'sonnet', $2, $3, 'private') RETURNING id",
+        )
+        .bind(format!("rl-b-{tag}"))
+        .bind(other)
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(&pool)
+        .await?;
+        let session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, status, backend, model)
+             VALUES ($1, 'task', 'active', 'claude', 'sonnet') RETURNING id",
+        )
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await?;
+        let run = store
+            .create_run(loka_shared::world::NewRun {
+                session_id,
+                agent_id,
+                task_id: None,
+                kind: "task",
+                prompt: "diagnose flaky test",
+                request: None,
+                fork_from: None,
+                status: "failed",
+                timeout_secs: 600,
+            })
+            .await?;
+        sqlx::query("INSERT INTO session_run_events (run_id, kind, tool, body) VALUES ($1, 'tool', 'bash', 'cargo test failed')")
+            .bind(run.id)
+            .execute(&pool)
+            .await?;
+
+        let caller = store.get_agent(agent_id).await?.expect("caller");
+        let other_caller = store.get_agent(other_agent_id).await?.expect("other caller");
+        let fetcher = MockTranscriptFetcher::returning(Ok(TranscriptResponse {
+            state: TranscriptState::Ok,
+            device: Some(loka_shared::transcripts::TranscriptDevice {
+                id: Uuid::new_v4(),
+                name: "Dev Mac".into(),
+                platform: "macos".into(),
+            }),
+            items: vec![
+                TranscriptBlock::Thinking {
+                    id: "th1".into(),
+                    seq: 1,
+                    ts: None,
+                    text: "secret thought".into(),
+                    duration_ms: Some(2000),
+                    truncated: None,
+                },
+                TranscriptBlock::Submessage {
+                    id: "sm1".into(),
+                    seq: 2,
+                    ts: None,
+                    text: "progress note".into(),
+                    phase: None,
+                },
+            ],
+            next_cursor: Some("tok_next".into()),
+            prev_cursor: Some("tok_prev".into()),
+            has_more: true,
+        }));
+        let server = Server::new(store.clone(), db.clone(), caller.clone())
+            .with_transcripts(Some(fetcher.clone()));
+
+        let summary = server.control_call("run_log", &json!({ "run": run.id.to_string() })).await?;
+        assert!(summary.contains("cargo test failed") && !summary.contains("Local transcript"), "{summary}");
+        assert!(fetcher.calls().is_empty());
+
+        let sub = server
+            .control_call("run_log", &json!({ "run": run.id.to_string(), "detail": "submessages", "cursor": "tail" }))
+            .await?;
+        assert!(sub.contains("progress note") && !sub.contains("secret thought") && sub.contains("prev_cursor=tok_prev"), "{sub}");
+        let req0 = fetcher.calls().pop().expect("call recorded");
+        assert_eq!(req0.run_id, run.id);
+        assert_eq!(req0.viewer_user_id, owner);
+        assert_eq!(req0.cursor.as_deref(), Some("tail"));
+        assert!(!req0.include_thinking);
+
+        let thinking = server
+            .control_call("run_log", &json!({ "run": run.id.to_string(), "detail": "thinking", "cursor": "tok_prev" }))
+            .await?;
+        assert!(thinking.contains("secret thought") && thinking.contains("progress note"), "{thinking}");
+        let req1 = fetcher.calls().pop().expect("call recorded");
+        assert_eq!(req1.cursor.as_deref(), Some("tok_prev"));
+        assert!(req1.include_thinking);
+
+        for state in [TranscriptState::Offline, TranscriptState::Missing, TranscriptState::Encrypted] {
+            fetcher.set(Ok(TranscriptResponse::empty(
+                state,
+                Some(loka_shared::transcripts::TranscriptDevice {
+                    id: Uuid::new_v4(),
+                    name: "Dev Mac".into(),
+                    platform: "macos".into(),
+                }),
+            )));
+            let fb = server
+                .control_call("run_log", &json!({ "run": run.id.to_string(), "detail": "thinking" }))
+                .await?;
+            assert!(fb.contains("Showing saved steps.") && fb.contains("cargo test failed"), "{state:?}: {fb}");
+        }
+
+        fetcher.set(Err(TranscriptFetchError::Forbidden));
+        assert!(server
+            .control_call("run_log", &json!({ "run": run.id.to_string(), "detail": "thinking" }))
+            .await
+            .is_err());
+
+        let calls_before = fetcher.calls().len();
+        let cross_user = Server::new(store.clone(), db.clone(), other_caller)
+            .with_transcripts(Some(fetcher.clone()));
+        assert!(cross_user
+            .control_call("run_log", &json!({ "run": run.id.to_string(), "detail": "thinking" }))
+            .await
+            .is_err());
+        let shared_server = Server::new(store.clone(), db.clone(), caller.clone())
+            .with_transcripts(Some(fetcher.clone()))
+            .on_shared_device();
+        assert!(shared_server
+            .control_call("run_log", &json!({ "run": run.id.to_string(), "detail": "thinking" }))
+            .await
+            .is_err());
+        let guest_aside_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, status, backend, model, asked_by)
+             VALUES ($1, 'aside', 'active', 'claude', 'sonnet', $2) RETURNING id",
+        )
+        .bind(agent_id)
+        .bind(json!({ "kind": "guest", "guest": true, "user_id": other }))
+        .fetch_one(&pool)
+        .await?;
+        let guest_server = Server::new(store.clone(), db, caller)
+            .with_transcripts(Some(fetcher.clone()))
+            .in_aside(true, Some(guest_aside_id));
+        assert!(guest_server
+            .control_call("run_log", &json!({ "run": run.id.to_string(), "detail": "thinking" }))
+            .await
+            .is_err());
+        assert_eq!(fetcher.calls().len(), calls_before);
+
+        sqlx::query("DELETE FROM agent_profiles WHERE id = ANY($1)").bind(vec![agent_id, other_agent_id]).execute(&pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)").bind(vec![owner, other]).execute(&pool).await?;
+        Ok(())
     }
 }
 

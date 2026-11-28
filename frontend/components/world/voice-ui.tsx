@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { Microphone, Phone, SpeakerHigh, WarningCircle, X } from "@phosphor-icons/react";
 import { escapeTaken, takeEscape } from "@/lib/escape";
 import { cn } from "@/lib/utils";
@@ -9,7 +9,7 @@ import { BOTTOM_TOAST_MOTION, SWAP_MOTION } from "./motion";
 import { Keycap, isMac } from "./keycap";
 import { anchorAt, shouldCut, splice, spokenText, type DictationAnchor, type Spliced } from "@/lib/dictation";
 import { MODEL_PROBLEM, capture, downsample, joinFrames, micProblem, record, resample, speech, type Capture, type Recording, type SpeechStatus } from "./speech";
-import { BTN_SECONDARY_SM, FOCUS } from "./styles";
+import { BTN_GHOST, BTN_SECONDARY_SM, FOCUS } from "./styles";
 import { Shimmer } from "./work-ui";
 import { ComposerEditor, type ComposerDictationHandle } from "./composer-editor";
 import type { MentionPickerHandle } from "./mention-picker";
@@ -377,15 +377,15 @@ export function TalkStatus({ state, hint, onCancel, className }: { state: TalkSt
   return (
     <div role="status" aria-live="polite" className={cn("flex items-center gap-2 text-w-sm", className)}>
       <Microphone size={14} weight="fill" className={cn("shrink-0", state === "listening" ? "text-w-coral" : "text-w-muted")} />
-      <Shimmer className="min-w-0 truncate font-semibold">{TALK_TEXT[state]}</Shimmer>
+      <Shimmer className={cn("font-semibold leading-none", state === "listening" ? "shrink-0" : "min-w-0 truncate")}>{TALK_TEXT[state]}</Shimmer>
       {preparing && (
-        <span className="inline-flex shrink-0 items-center gap-1 text-w-xs text-w-muted" title="The voice model downloads once, then works offline">
-          <ProgressCircle value={model / 100} size={12} title={`${model}% ready`} />
-          Getting voice ready {model}%
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-w-xs leading-none text-w-muted" title={`Loading voice model (${Math.round(model)}%) - downloads once, then works offline`}>
+          <ProgressCircle value={model / 100} size={14} title={`${Math.round(model)}% ready`} />
+          <span className="truncate">Loading voice</span>
         </span>
       )}
       {state === "listening" && hint && !preparing && <span className="hidden min-w-0 items-center gap-1 truncate text-w-xs text-w-muted sm:inline-flex">{hint}</span>}
-      <button type="button" onClick={onCancel} className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-w-xs text-w-muted hover:bg-w-sand hover:text-w-strong">
+      <button type="button" onClick={onCancel} className={cn(BTN_GHOST, "ml-auto h-7 shrink-0 px-2! py-0! text-w-xs! font-semibold hover:text-w-strong!")}>
         Cancel <Keycap size="sm">Esc</Keycap>
       </button>
     </div>
@@ -417,7 +417,6 @@ export function SpeechPill({ status, talk, onCancel }: { status: SpeechStatus; t
               className={cn(
                 TOAST_CARD,
                 "w-full max-w-[min(25rem,calc(100vw-1.5rem))] sm:w-auto",
-                load !== null && talk === "idle" ? "pointer-events-none" : "pointer-events-auto",
               )}
             >
               {status.error && talk === "idle" && load === null && !status.speaking && (
@@ -439,12 +438,14 @@ export function SpeechPill({ status, talk, onCancel }: { status: SpeechStatus; t
                       />
                     ) : load !== null ? (
                       <>
-                        <span className={cn(TOAST_TILE, "bg-w-card")}>
+                        <span className={cn(TOAST_TILE, "bg-w-aqua text-w-link")}>
                           <ProgressCircle value={load / 100} size={18} title={`${Math.round(load)}% ready`} />
                         </span>
                         <span className="min-w-0 flex-1 py-0.5 pr-1 leading-tight">
-                          <Shimmer className="block truncate text-w-sm font-semibold text-w-strong">Setting up on-device voice</Shimmer>
-                          <span className="block truncate text-w-xs text-w-muted">{status.loading.stt !== null ? "Listening model" : "Speaking model"}</span>
+                          <span className="block truncate text-w-sm font-semibold text-w-strong">On-device voice</span>
+                          <Shimmer className="block truncate text-w-xs font-medium">
+                            {status.loading.stt !== null ? "Loading listening model" : "Loading speaking model"}
+                          </Shimmer>
                         </span>
                       </>
                     ) : status.speaking ? (
@@ -725,9 +726,9 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
   };
 
   const tip = error ?? (state === "transcribing" ? "Finishing the words" : state === "listening" ? "Tap to stop" : `Tap or hold to talk (${pushKeys().join(" ")} while typing)`);
-  const field = "block w-full rounded-lg border-2 border-w-ink bg-w-field py-2 pl-3 pr-11 text-w-base outline-none transition-shadow duration-150 ease-w-out placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]";
-  const shape = multiline ? "min-h-[5rem] resize-y" : "";
-  const look = cn(field, shape, provisional && "text-transparent caret-w-ink");
+  const field = "block w-full rounded-lg border-2 border-w-ink bg-w-field py-2 pl-3 pr-11 text-w-base outline-hidden transition-shadow duration-150 ease-w-out placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]";
+  const shape = multiline ? "min-h-20 resize-y" : "";
+  const look = cn(field, shape, provisional && "text-transparent caret-w-strong");
   const hint = viaKeys.current ? (
     <>
       Release <PushToTalkKeys /> to stop
@@ -785,7 +786,7 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
       className={cn(
         "grid shrink-0 place-items-center transition-colors duration-150",
         !stacked && "absolute",
-        stacked ? "size-7 rounded-lg [@media(pointer:coarse)]:size-9" : composer ? "bottom-1 right-1 size-7 rounded-lg [@media(pointer:coarse)]:size-9" : "right-1.5 h-7 w-7 rounded-md",
+        stacked ? "size-7 rounded-lg pointer-coarse:size-9" : composer ? "bottom-1 right-1 size-7 rounded-lg pointer-coarse:size-9" : "right-1.5 h-7 w-7 rounded-md",
         !composer && (multiline ? "top-1.5" : "top-1/2 -translate-y-1/2"),
         state === "listening" ? "bg-w-coral text-w-strong" : busy ? "bg-w-sand text-w-muted" : "text-w-text2 hover:bg-w-sand hover:text-w-strong",
       )}
@@ -826,7 +827,7 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
           aria-hidden
           className={cn(
             "pointer-events-none absolute inset-0 overflow-hidden rounded-lg border-solid border-transparent text-w-base",
-            multiline ? "whitespace-pre-wrap break-words" : "whitespace-pre",
+            multiline ? "whitespace-pre-wrap wrap-break-word" : "whitespace-pre",
           )}
         >
           {provisional.value.slice(0, provisional.provisionalStart)}
@@ -849,7 +850,7 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => composerHandle.current?.triggerMention("@")}
               className={cn(
-                "grid size-7 shrink-0 place-items-center rounded-lg outline-none transition-colors duration-150 disabled:pointer-events-none disabled:opacity-45 [@media(pointer:coarse)]:size-9",
+                "grid size-7 shrink-0 place-items-center rounded-lg outline-hidden transition-colors duration-150 disabled:pointer-events-none disabled:opacity-45 pointer-coarse:size-9",
                 mention.open
                   ? "bg-w-sand text-w-strong shadow-[inset_0_0_0_1px_rgb(var(--w-line2))]"
                   : "text-w-text2 hover:bg-w-sand hover:text-w-strong",
@@ -874,11 +875,11 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
           state={state}
           onCancel={cancel}
           hint={hint}
-          className="absolute inset-x-0 bottom-full z-10 mb-1 rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 py-1 shadow-sm"
+          className="absolute inset-x-0 bottom-full z-10 mb-1 rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 py-1 shadow-xs"
         />
       )}
       {!busy && error && (
-        <p role="alert" className="absolute inset-x-0 bottom-full z-10 mb-1 flex items-start gap-2 rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 py-1.5 text-w-xs text-w-text2 shadow-sm">
+        <p role="alert" className="absolute inset-x-0 bottom-full z-10 mb-1 flex items-start gap-2 rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 py-1.5 text-w-xs text-w-text2 shadow-xs">
           <Microphone size={13} weight="bold" className="mt-0.5 shrink-0 text-w-warn" />
           <span className="min-w-0 flex-1">{error}</span>
           <button type="button" aria-label="Dismiss" onClick={clearError} className="grid h-5 w-5 shrink-0 place-items-center rounded text-w-muted hover:bg-w-sand hover:text-w-strong">

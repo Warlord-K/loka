@@ -273,6 +273,7 @@ async fn carry_on_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, shutdown: Arc<AtomicBool>) 
 }
 
 async fn sweep_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, shutdown: Arc<AtomicBool>) {
+    let mut last_prune = std::time::Instant::now() - std::time::Duration::from_secs(3600);
     while !shutdown.load(Ordering::SeqCst) {
         tokio::time::sleep(SWEEP_EVERY).await;
         match ctx
@@ -282,7 +283,11 @@ async fn sweep_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, shutdown: Arc<AtomicBool>) {
         {
             Ok(lost) => {
                 for run in lost {
-                    warn!(run = %run.id, "Run lost its worker");
+                    warn!(run = %run.id, kind = %run.kind, "Run lost its worker");
+                    if run.kind == "turn" {
+                        let _ = ctx.store.settle_wake_for_run(run.id).await;
+                        continue;
+                    }
                     if let Err(e) = runs::fail_stale(
                         &ctx,
                         &run,
@@ -295,6 +300,12 @@ async fn sweep_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, shutdown: Arc<AtomicBool>) {
                 }
             }
             Err(e) => error!(error = %e, "Sweep failed"),
+        }
+        if last_prune.elapsed() >= std::time::Duration::from_secs(3600) {
+            last_prune = std::time::Instant::now();
+            if let Err(e) = ctx.store.prune_ledgers(loka_shared::ledgers::LEDGER_RETENTION_DAYS).await {
+                error!(error = %e, "Ledger pruning failed");
+            }
         }
         if let Err(e) = loka_shared::runners::RunnerStore::new(ctx.store.pool().clone())
             .apply_pending_moves()

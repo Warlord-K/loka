@@ -116,8 +116,8 @@ function TeamEditor({
           <input className={INPUT} placeholder="#channel (optional)" value={draft.channel ?? ""} onChange={(e) => setDraft({ ...draft, channel: e.target.value })} aria-label="Team channel name" />
         )}
       </div>
-      <textarea className={cn(INPUT, "block min-h-[4rem] w-full")} placeholder="What the team is for" value={draft.purpose} onChange={(e) => setDraft({ ...draft, purpose: e.target.value })} aria-label="Team purpose" />
-      <textarea className={cn(INPUT, "block min-h-[3.5rem] w-full")} placeholder="Team rules, one per line (optional)" value={draft.rules} onChange={(e) => setDraft({ ...draft, rules: e.target.value })} aria-label="Team rules" />
+      <textarea className={cn(INPUT, "block min-h-16 w-full")} placeholder="What the team is for" value={draft.purpose} onChange={(e) => setDraft({ ...draft, purpose: e.target.value })} aria-label="Team purpose" />
+      <textarea className={cn(INPUT, "block min-h-14 w-full")} placeholder="Team rules, one per line (optional)" value={draft.rules} onChange={(e) => setDraft({ ...draft, rules: e.target.value })} aria-label="Team rules" />
       <div>
         <p className="mb-2 text-w-xs font-medium text-w-muted">Agents. Tap the star to pick the lead.</p>
         {agents.length === 0 ? (
@@ -159,7 +159,7 @@ function TeamEditor({
           {selectedPeople.length > 0 && (
             <ul className="mb-2 flex flex-wrap gap-1.5">
               {selectedPeople.map((entry) => (
-                <li key={entry.id} className={cn(PILL_NEUTRAL, "gap-1.5 py-1 pl-1 pr-1 text-w-xs font-medium")}>
+                <li key={entry.id} className={cn(PILL_NEUTRAL, "gap-1.5 pl-1 pr-1 text-w-xs font-medium")}>
                   <PersonAvatar id={entry.id} name={entry.name} size={18} soft />
                   <span>{entry.name}</span>
                   <button
@@ -224,7 +224,7 @@ function QuestForm({ team, onDone }: { team: Team; onDone: () => void }) {
   return (
     <form onSubmit={submit} className="mt-3 animate-[fade-in_180ms_ease-out] space-y-2 border-t-2 border-w-line pt-3 motion-reduce:animate-none">
       <input className={cn(INPUT, "w-full")} placeholder="Quest title" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Quest title" />
-      <textarea className={cn(INPUT, "block min-h-[3.5rem] w-full")} placeholder="What done looks like" value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Quest description" />
+      <textarea className={cn(INPUT, "block min-h-14 w-full")} placeholder="What done looks like" value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Quest description" />
       {error && <p role="alert" className="text-w-sm text-w-danger">{error}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onDone} className={BTN_SECONDARY}>
@@ -302,7 +302,7 @@ function TeamCard({
               onBlur={() => setRemoving(false)}
               aria-label={removing ? `Confirm removing ${team.name}` : `Remove ${team.name}`}
               title={removing ? undefined : "Remove"}
-              className={removing ? cn(BTN_DANGER, "h-8") : cn(GHOST_ICON_BTN, "hover:bg-w-rose hover:text-w-danger")}
+              className={removing ? cn(BTN_DANGER, "h-8!") : cn(GHOST_ICON_BTN, "hover:bg-w-rose hover:text-w-danger")}
             >
               <Trash size={16} />
               {removing && "Remove team and channel"}
@@ -316,7 +316,7 @@ function TeamCard({
           const lead = team.lead_agent_id === m.member_id;
           const working = (agent?.jobs?.length ?? 0) > 0;
           return (
-            <li key={`${m.member_kind}:${m.member_id}`} className={cn(PILL_NEUTRAL, "gap-1.5 py-1 pl-1 pr-2 text-w-xs font-medium", lead && "border-w-gold/50 bg-w-lemon text-w-text")}>
+            <li key={`${m.member_kind}:${m.member_id}`} className={cn(PILL_NEUTRAL, "gap-1.5 pl-1 pr-2 text-w-xs font-medium", lead && "border-w-gold/50 bg-w-lemon text-w-text")}>
               {agent ? <AgentFace agent={agent} size={18} /> : <PersonAvatar id={m.member_id} name={m.name} size={18} soft />}
               {working ? <Shimmer>{m.name}</Shimmer> : m.name}
               {lead && <Star size={11} weight="fill" className="text-w-warn" aria-label="Lead" />}

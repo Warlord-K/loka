@@ -1,6 +1,6 @@
-export const COMPANION_KINDS = ["main", "view", "report", "quest", "browser", "terminal", "patch", "agent", "channel", "thread", "shell", "agentbrowser", "web"] as const;
+export const COMPANION_KINDS = ["main", "view", "report", "quest", "browser", "terminal", "patch", "agent", "channel", "thread", "agentbrowser", "web", "session", "room"] as const;
 
-export const VIEW_IDS = ["chat", "lists", "pages", "workspaces", "quests", "people", "admin", "settings", "quick", "workshop", "academy"] as const;
+export const VIEW_IDS = ["home", "chat", "lists", "pages", "workspaces", "quests", "people", "admin", "settings", "quick", "workshop", "academy", "schedules", "usage", "feeds", "history", "changelog"] as const;
 
 export type ViewId = (typeof VIEW_IDS)[number];
 
@@ -61,8 +61,6 @@ export const WEB_SLOTS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
 
 const ID = /^[A-Za-z0-9-]{6,64}$/;
 
-const DEVICE = /^[0-9a-f-]{32,36}$/i;
-
 const THREAD_ID = /^(\d{1,20}|[0-9a-f-]{36})$/i;
 
 const THREAD_TARGET = /^(channel|agent):[0-9a-f-]{36}$/i;
@@ -70,6 +68,7 @@ const THREAD_TARGET = /^(channel|agent):[0-9a-f-]{36}$/i;
 const GROUP_ID = /^[0-9a-f]{6,32}$/;
 
 const VIEW_LABELS: Record<ViewId, string> = {
+  home: "Home",
   chat: "Chat",
   lists: "Lists",
   pages: "Pages",
@@ -81,6 +80,11 @@ const VIEW_LABELS: Record<ViewId, string> = {
   quick: "Quick chat",
   workshop: "Workshop",
   academy: "Academy",
+  schedules: "Schedules",
+  usage: "Usage",
+  feeds: "Feeds",
+  history: "Session history",
+  changelog: "What's new",
 };
 
 const SINGLE: readonly CompanionKind[] = ["main", "browser", "terminal"];
@@ -120,7 +124,6 @@ function validId(kind: CompanionKind, id: string | null): boolean {
 }
 
 function validTarget(kind: CompanionKind, target: string | null | undefined): boolean {
-  if (kind === "shell") return !!target && DEVICE.test(target);
   if (kind === "web") return !!target && (WEB_SLOTS as readonly number[]).includes(Number(target)) && String(Number(target)) === target;
   if (kind === "thread") return !!target && THREAD_TARGET.test(target);
   return true;
@@ -132,7 +135,7 @@ export function makeTab(kind: CompanionKind, id: string | null, title?: string |
   if (!validTarget(kind, target)) return null;
   const tab: CompanionTab = { key: tabKey(kind, single ? null : id, target), kind, id: single ? null : id, title: cleanTitle(title) };
   if (kind === "report" && target === "canvas") return { ...tab, target };
-  return kind === "shell" || kind === "web" || kind === "thread" ? { ...tab, target } : tab;
+  return kind === "web" || kind === "thread" ? { ...tab, target } : tab;
 }
 
 export function makeThreadTab(scope: "channel" | "agent", scopeId: string, rootId: string, title?: string | null): CompanionTab | null {
@@ -149,10 +152,6 @@ function randomId(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export function newShellTab(device: string, title?: string | null): CompanionTab | null {
-  return makeTab("shell", randomId(), title ?? "Terminal", device);
-}
-
 export function webSlot(tab: CompanionTab): number | null {
   return tab.kind === "web" && tab.target ? Number(tab.target) : null;
 }
@@ -161,10 +160,6 @@ export function newWebTab(state: Companion, title?: string | null): CompanionTab
   const used = new Set(allTabs(state).flatMap((tab) => (tab.kind === "web" && tab.target ? [Number(tab.target)] : [])));
   const slot = WEB_SLOTS.find((n) => !used.has(n));
   return slot === undefined ? null : makeTab("web", randomId(), title ?? "New tab", String(slot));
-}
-
-export function shellIds(state: Companion): string[] {
-  return allTabs(state).flatMap((tab) => (tab.kind === "shell" && tab.id ? [tab.id] : []));
 }
 
 export function allTabs(state: Companion): CompanionTab[] {
@@ -182,10 +177,6 @@ export function stageCompanionTab(state: Companion, tab: CompanionTab): Companio
   const right = state.panes[0];
   if (!right) return null;
   return { ...state, panes: [{ ...right, tabs: [...right.tabs, tab] }, ...state.panes.slice(1)] };
-}
-
-export function stageChatTab(state: Companion, tab: CompanionTab): Companion | null {
-  return tab.kind === "agent" || tab.kind === "channel" ? stageCompanionTab(state, tab) : null;
 }
 
 function ungrouped(tab: CompanionTab): CompanionTab {
@@ -215,9 +206,40 @@ function weight(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(Math.max(value, 0.15), 8) : 1;
 }
 
+function intoCenter(panes: CompanionPane[]): CompanionPane[] {
+  if (panes.every((p, i) => p.tabs.length === 0 || (i > 0 && p.region === "center"))) return panes;
+  const columns = panes.filter((p) => p.region === "center").map((p) => p.column);
+  let left = columns.length ? Math.min(...columns) : 0;
+  let right = columns.length ? Math.max(...columns) : 0;
+  const home = panes.find((p) => p.region === "center" && p.tabs.some((t) => t.key === MAIN_TAB))?.column ?? left;
+  const moved = (p: CompanionPane): CompanionPane => ({ ...p, region: "center", column: p.region === "left" ? (left -= 1) : p.region === "bottom" ? home : (right += 1) });
+  return panes.flatMap((p, i) => {
+    const shifted = p.region === "center" ? p : moved(p);
+    if (i === 0) return [{ ...p, region: "right" as const, tabs: [], active: CHAT_TAB }, ...(p.tabs.length ? [shifted] : [])];
+    return [shifted];
+  });
+}
+
+function fillSpace(panes: CompanionPane[]): void {
+  const columns: number[][] = [];
+  panes.forEach((p, i) => {
+    if (p.region === "center") (columns[p.column] ??= []).push(i);
+  });
+  const filled = columns.filter(Boolean);
+  for (const col of filled) {
+    const sum = col.reduce((n, i) => n + panes[i].h, 0);
+    for (const i of col) panes[i] = { ...panes[i], h: weight((panes[i].h * col.length) / sum) };
+  }
+  const sum = filled.reduce((n, col) => n + panes[col[0]].w, 0);
+  for (const col of filled) {
+    const w = weight((panes[col[0]].w * filled.length) / sum);
+    for (const i of col) panes[i] = { ...panes[i], w };
+  }
+}
+
 function tidy(panes: CompanionPane[], focus: number, open: boolean): Companion {
   const focused = panes[focus];
-  let kept = panes.filter((p, i) => i === 0 || p.tabs.length > 0);
+  let kept = intoCenter(panes).filter((p, i) => i === 0 || p.tabs.length > 0);
   const right = kept[0] ?? pane("right");
   kept = [{ ...right, region: "right" as const }, ...kept.slice(1)];
   if (!kept.some((p) => p.tabs.some((t) => t.key === MAIN_TAB))) {
@@ -239,10 +261,12 @@ function tidy(panes: CompanionPane[], focus: number, open: boolean): Companion {
       ...(grouped.groups.length ? { groups: grouped.groups } : {}),
     };
   });
+  fillSpace(fixed);
   const focusKeys = new Set(focused?.tabs.map((t) => t.key) ?? []);
   const at = focusKeys.size ? fixed.findIndex((p) => p.tabs.some((t) => focusKeys.has(t.key))) : -1;
-  const sideTabs = fixed.some((p) => p.region !== "center" && p.tabs.length > 0);
-  return { panes: fixed, focus: at >= 0 ? at : Math.min(Math.max(focus, 0), fixed.length - 1), open: open && sideTabs };
+  const fallback = Math.min(Math.max(focus, 0), fixed.length - 1);
+  const landed = at >= 0 ? at : fixed[fallback]?.region === "center" ? fallback : Math.max(fixed.findIndex((p) => p.tabs.some((t) => t.key === MAIN_TAB)), 0);
+  return { panes: fixed, focus: landed, open: false };
 }
 
 export function normalize(state: Companion): Companion {
@@ -384,8 +408,48 @@ export function splitTab(state: Companion, key: string, dir: SplitDir = "right")
   return moveTab(state, key, state.panes.length, undefined, "center", dir === "right" ? source.column + 0.5 : source.column);
 }
 
-export function regionPanes(state: Companion, region: DockRegion): number[] {
-  return state.panes.flatMap((p, i) => (p.region === region ? [i] : []));
+export type Beside = "left" | "right" | "down";
+
+export function placeBeside(state: Companion, key: string, side: Beside, anchor: number = centerIndex(state)): Companion {
+  const from = paneOf(state, key);
+  const target = state.panes[anchor];
+  if (from < 0 || key === MAIN_TAB || !target || target.region !== "center") return state;
+  const stacked = state.panes.some((p, i) => i !== anchor && p.region === "center" && p.column === target.column);
+  if (from === anchor && target.tabs.length < 2 && (side === "down" || !stacked)) return state;
+  const column = side === "left" ? target.column - 0.5 : side === "right" ? target.column + 0.5 : target.column;
+  return moveTab(state, key, state.panes.length, undefined, "center", column);
+}
+
+export function openBeside(state: Companion, tab: CompanionTab, side: Beside = "right", anchor: number = centerIndex(state)): Companion {
+  const at = paneOf(state, tab.key);
+  if (at >= 0 && at === anchor && state.panes[at].tabs.length > 1 && state.panes[at].active !== tab.key) return placeBeside(state, tab.key, side, anchor);
+  if (at >= 0) return showTab(state, at, tab.key);
+  const column = state.panes[anchor]?.column ?? 0;
+  const next = side === "right" ? centerColumns(state).find((col) => state.panes[col[0]].column === column + 1) : undefined;
+  if (next) return openTab(state, tab, next[0]);
+  const staged = stageCompanionTab(state, tab);
+  if (!staged || state.panes.length >= MAX_PANES) return openTab(state, tab, anchor);
+  return placeBeside(staged, tab.key, side, anchor);
+}
+
+const CHAT_KINDS: readonly CompanionKind[] = ["agent", "channel", "room"];
+
+export function openChatSplit(state: Companion, tab: CompanionTab, side: Beside = "right", anchor: number = centerIndex(state)): Companion {
+  const at = paneOf(state, tab.key);
+  if (at >= 0) return openBeside(state, tab, side, anchor);
+  const pane = state.panes[anchor];
+  if (side === "right" && pane && pane.region === "center") {
+    const nextCol = centerColumns(state).find((col) => state.panes[col[0]].column === pane.column + 1);
+    if (nextCol) {
+      const nextPane = state.panes[nextCol[0]];
+      const active = nextPane?.tabs.find((t) => t.key === nextPane.active);
+      if (active && !CHAT_KINDS.includes(active.kind)) {
+        const staged = stageCompanionTab(state, tab);
+        if (staged && state.panes.length < MAX_PANES) return placeBeside(staged, tab.key, "right", anchor);
+      }
+    }
+  }
+  return openBeside(state, tab, side, anchor);
 }
 
 export function centerColumns(state: Companion): number[][] {
@@ -395,16 +459,6 @@ export function centerColumns(state: Companion): number[][] {
     (columns[p.column] ??= []).push(i);
   });
   return columns.filter(Boolean);
-}
-
-export function dockTab(state: Companion, key: string, region: DockRegion): Companion {
-  const from = paneOf(state, key);
-  if (from < 0 || state.panes[from].region === region) return state;
-  if (key === MAIN_TAB && region !== "center") return state;
-  const there = regionPanes(state, region);
-  const focused = state.panes[state.focus]?.region === region ? state.focus : -1;
-  const target = focused >= 0 ? focused : there.length > 0 ? there[there.length - 1] : state.panes.length;
-  return moveTab(state, key, target, undefined, region);
 }
 
 export function resizePanes(state: Companion, sizes: { index: number; w?: number; h?: number }[]): Companion {
@@ -431,44 +485,6 @@ export function collapsePanes(state: Companion, fromIndices: number[], intoIndex
     return p;
   });
   return tidy(panes, intoIndex, state.open);
-}
-
-export function promoteToCenter(state: Companion, showMainTab = false): Companion {
-  if (centerTabsCount(state, showMainTab) > 0) return state;
-  const sideIndices = state.panes
-    .map((p, i) => ({ p, i }))
-    .filter(({ p, i }) => i > 0 && p.region !== "center" && p.tabs.length > 0);
-  if (sideIndices.length > 0) {
-    const preferred = sideIndices.find(({ i }) => i === state.focus)?.i ?? sideIndices[0].i;
-    let nextCol = 0;
-    const panes = state.panes.map((p, i) =>
-      i > 0 && p.region !== "center" && p.tabs.length > 0
-        ? { ...p, region: "center" as DockRegion, column: nextCol++ }
-        : p
-    );
-    const tidied = tidy(panes, preferred, state.open);
-    return showMainTab ? tidied : rehomeHiddenMain(tidied);
-  }
-  const right = state.panes[0];
-  if (state.open && right && right.tabs.length > 0) {
-    const moved = right.tabs.slice();
-    const active = moved.some((t) => t.key === right.active) ? right.active : moved[0].key;
-    const center = state.panes.findIndex((p, i) => i > 0 && p.region === "center");
-    const panes =
-      center > 0
-        ? state.panes.map((p, i) =>
-            i === 0
-              ? { ...p, tabs: [], active: CHAT_TAB }
-              : i === center
-                ? { ...p, tabs: [...p.tabs, ...moved], active }
-                : p
-          )
-        : [{ ...right, tabs: [], active: CHAT_TAB }, pane("center", moved, active, 0), ...state.panes.slice(1)];
-    const target = center > 0 ? center : 1;
-    const tidied = tidy(panes, target, false);
-    return showMainTab ? tidied : rehomeHiddenMain(tidied);
-  }
-  return state;
 }
 
 export function activeKey(state: Companion): string | null {
@@ -515,7 +531,7 @@ export function tabShown(state: Companion, key: string): boolean {
 export function tabLabel(tab: CompanionTab): string {
   if (tab.title) return tab.title;
   if (tab.kind === "view" && isViewId(tab.id)) return VIEW_LABELS[tab.id];
-  const labels: Record<CompanionKind, string> = { main: "Main", view: "View", report: "Page", quest: "Quest", browser: "Browser", terminal: "Terminal", patch: "Patch", agent: "Agent", channel: "Channel", thread: "Thread", shell: "Terminal", agentbrowser: "Agent browser", web: "New tab" };
+  const labels: Record<CompanionKind, string> = { main: "Main", view: "View", report: "Page", quest: "Quest", browser: "Browser", terminal: "Terminal", patch: "Patch", agent: "Agent", channel: "Channel", thread: "Thread", agentbrowser: "Agent browser", web: "New tab", session: "Session", room: "Room" };
   return labels[tab.kind];
 }
 
@@ -526,7 +542,7 @@ function readTabs(raw: unknown, seen: Set<string>): CompanionTab[] {
     if (!item || typeof item !== "object") continue;
     const { kind, id, title, target } = item as { kind?: unknown; id?: unknown; title?: unknown; target?: unknown };
     if (typeof kind !== "string" || !(COMPANION_KINDS as readonly string[]).includes(kind)) continue;
-    if (kind === "patch") continue;
+    if (kind === "patch" || kind === "session") continue;
     const tab = makeTab(kind as CompanionKind, typeof id === "string" ? id : null, typeof title === "string" ? title : null, typeof target === "string" ? target : null);
     if (!tab || seen.has(tab.key) || seen.size >= MAX_TABS) continue;
     if (tab.kind === "web" && tab.target) {
@@ -542,7 +558,7 @@ function readTabs(raw: unknown, seen: Set<string>): CompanionTab[] {
 
 export function companionForStorage(state: Companion): Companion {
   const panes = state.panes.map((p) => {
-    const tabs = p.tabs.filter((tab) => tab.kind !== "patch");
+    const tabs = p.tabs.filter((tab) => tab.kind !== "patch" && tab.kind !== "session");
     return { ...p, tabs, active: tabs.some((tab) => tab.key === p.active) ? p.active : CHAT_TAB };
   });
   return tidy(panes, state.focus, state.open);
@@ -599,11 +615,6 @@ export function renamePane(state: Companion, index: number, name: string | null)
   const clean = cleanTitle(name);
   if ((target.name ?? null) === clean) return state;
   return { ...state, panes: state.panes.map((p, i) => (i === index ? { ...p, name: clean } : p)) };
-}
-
-export function sideIndex(state: Companion): number {
-  const focused = state.panes[state.focus];
-  return focused && focused.region !== "center" ? state.focus : 0;
 }
 
 export function centerIndex(state: Companion): number {
@@ -689,17 +700,7 @@ export function updateGroup(state: Companion, id: string, patch: Partial<Pick<Ta
     ...(patch.color && (GROUP_COLORS as readonly string[]).includes(patch.color) ? { color: patch.color } : {}),
     ...(patch.collapsed !== undefined ? { collapsed: patch.collapsed } : {}),
   };
-  let active = holder.active;
-  if (next.collapsed && holder.tabs.some((t) => t.key === active && t.group === id)) {
-    const members = holder.tabs.filter((t) => t.group === id);
-    const after = holder.tabs.slice(holder.tabs.indexOf(members[members.length - 1]) + 1).find((t) => !t.group || t.group !== id);
-    const before = [...holder.tabs.slice(0, holder.tabs.indexOf(members[0]))].reverse().find((t) => t.group !== id);
-    const other = after ?? before;
-    if (other) active = other.key;
-    else if (at === 0) active = CHAT_TAB;
-    else return state;
-  }
-  return { ...state, panes: state.panes.map((p, i) => (i === at ? { ...p, active, groups: p.groups!.map((g) => (g.id === id ? next : g)) } : p)) };
+  return { ...state, panes: state.panes.map((p, i) => (i === at ? { ...p, groups: p.groups!.map((g) => (g.id === id ? next : g)) } : p)) };
 }
 
 export interface SavedSplit {

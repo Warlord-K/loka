@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { AnimatePresence } from "framer-motion";
+import { AnimatePresence } from "motion/react";
 import { ArrowLeft, CaretRight, ChatsCircle, Hash, PencilSimple, Plus, Star, UserCircle, UsersThree, X } from "@phosphor-icons/react";
 import { latestOnly } from "@/lib/latest";
 import { conversationIsForeground, conversationIsForegroundNow, guardedDetailLoader, type ConversationForeground, type NavigationRequest } from "@/lib/exact-world-navigation";
@@ -9,6 +9,7 @@ import { navigationDetails } from "@/lib/navigation-details";
 import { dmPeerId, formatDmTitle, sideTarget } from "@/lib/side-target";
 import type { Team } from "@/lib/teams";
 import { cn } from "@/lib/utils";
+import { useTabTitle } from "./tab-title";
 import { Shimmer, StatusMark } from "./work-ui";
 import {
   matchesQuery,
@@ -30,8 +31,8 @@ import { expectSpokenReply } from "./speech";
 import { useDraft, useDraftKeys } from "./drafts";
 import { channelRef, useMessageJump } from "./message-links";
 import { QuotedBlock, QuotePreview, quoteProps, useQuote, type MessageQuote } from "./quote";
-import { AttachButton, AttachmentGrid, DayDivider, DropHint, DayPill, UnreadLine, UnreadPill, MessageEditor, NewMessagesPill, PendingStrip, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom, usePersonHandles, useRefetchOnResume } from "./chat-kit";
-import { AgentAvatar, AgentFace, PersonAvatar, portraitOf, startsGroup, useArtVersion, type Portrait } from "./channel-ui";
+import { useConversationReveal, AttachButton, AttachmentGrid, DayDivider, DropHint, DayPill, UnreadLine, UnreadPill, MessageEditor, NewMessagesPill, PendingStrip, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom, usePersonHandles, useRefetchOnResume } from "./chat-kit";
+import { AgentAvatar, AgentFace, PersonAvatar, lookPortrait, portraitOf, startsGroup, useArtVersion, type Portrait } from "./channel-ui";
 import { AvatarGroup } from "./avatar-group";
 import { buildMentionCandidates, useMentionPicker, type MentionCandidate } from "./mention-picker";
 import { EmptyState, GHOST_ICON_BTN, SidebarEdgeToggle, WindowHeader, ListEmpty } from "./settings-shell";
@@ -135,6 +136,11 @@ function channelRunnersMap(agents: WorldAgent[], meId: string | null): Map<strin
   return map;
 }
 
+function authorPortrait(m: ChannelMessage, agent: WorldAgent | undefined, portraits: Record<string, Portrait | null>): Portrait | null {
+  if (agent) return portraits[agent.id] ?? null;
+  return m.author_look ? lookPortrait(m.author_look, 3) : null;
+}
+
 function channelThreadItem(
   m: ChannelMessage,
   agents: WorldAgent[],
@@ -162,7 +168,7 @@ function channelThreadItem(
     name,
     agent: m.author_kind === "agent",
     subject,
-    avatar: m.author_kind === "agent" ? <AgentAvatar portrait={agent ? portraits[agent.id] : null} emoji={m.author_emoji} soft /> : <PersonAvatar id={m.author_user_id ?? name} name={name} soft />,
+    avatar: m.author_kind === "agent" ? <AgentAvatar portrait={authorPortrait(m, agent, portraits)} emoji={m.author_emoji} soft /> : <PersonAvatar id={m.author_user_id ?? name} name={name} soft />,
     body: m.body,
     createdAt: m.created_at,
     editedAt: m.edited_at,
@@ -314,6 +320,7 @@ export function ChatPanel({
     setListMoving(true);
     if (listMoveTimer.current) window.clearTimeout(listMoveTimer.current);
     listMoveTimer.current = window.setTimeout(() => setListMoving(false), 360);
+    if (listHidden) listPane.set(null);
     setListHidden((v) => {
       try {
         window.localStorage.setItem("world.chat.list", v ? "shown" : "hidden");
@@ -401,6 +408,9 @@ export function ChatPanel({
     [channelMessages, current, cachedChannel, deletedMessageKeys],
   );
   const focusedSnapshot = focusChannel && focusChannel.id === detail?.id ? focusChannel.message : undefined;
+  const channelHead = useRef<HTMLElement>(null);
+  const channelBody = useRef<HTMLDivElement>(null);
+  useConversationReveal(agentId ? null : current, !!detail && (readChannel === current || cachedChannel?.messages !== undefined), channelHead, channelBody);
   const focusedMessage = focusedSnapshot && !deletedMessageKeys.has(`${focusedSnapshot.channel_id}:${focusedSnapshot.id}`) ? focusedSnapshot : undefined;
   const messages = useMemo(() => {
     if (!focusedMessage || loadedMessages.some((message) => message.id === focusedMessage.id)) return loadedMessages;
@@ -1127,6 +1137,7 @@ export function ChatPanel({
   const threadItem = (m: ChannelMessage): ThreadItem => channelThreadItem(m, agents, people, portraits, runners, canPost, meId, selectAgent, (p) => void dm(p));
   const dmTitle = (c: { id: string; peers?: string | null }) => formatDmTitle(c, detail, meId);
   const dmAvatarId = (c: { id: string; peers?: string | null; peer_id?: string | null }) => dmPeerId(c, detail, meId, people);
+  useTabTitle(agentId ? undefined : current && detail && detail.id === current ? (detail.kind === "dm" ? dmTitle(detail) : `#${detail.name}`) : current ? undefined : null);
 
   return (
     <div
@@ -1139,7 +1150,7 @@ export function ChatPanel({
       {!compact && (
         <WindowHeader
           title="Chat"
-          className={cn("group-data-[tabs]/app:hidden", !listShown && (selectedAgent || detail) && "max-md:hidden [@media(max-height:500px)]:hidden")}
+          className={cn("group-data-tabs/app:hidden", !listShown && (selectedAgent || detail) && "max-md:hidden [@media(max-height:500px)]:hidden")}
           subtitle="Channels, teams, agents and direct messages. @mention an agent to pull it in"
           onClose={onClose}
         />
@@ -1158,10 +1169,10 @@ export function ChatPanel({
           }}
           style={listPane.style}
           className={cn(
-            "min-h-0 shrink-0 flex-col overflow-y-auto overflow-x-hidden border-r-2 border-w-line px-2.5 pb-4 pt-3 text-w-sm sm:[&>*:not(.absolute)]:min-w-[13.75rem]",
+            "min-h-0 shrink-0 flex-col overflow-y-auto overflow-x-hidden border-r-2 border-w-line px-2.5 pb-4 pt-3 text-w-sm sm:[&>*:not(.absolute)]:min-w-55",
             listMoving && "transition-[width,opacity,padding,visibility] duration-300 ease-w-drawer motion-reduce:transition-none",
             !compact && "sm:flex",
-            !compact && (listHidden ? "sm:invisible sm:!w-0 sm:border-r-0 sm:px-0 sm:opacity-0" : listPane.custom ? "sm:w-[var(--pane-w)]" : "sm:w-60 xl:w-64"),
+            !compact && (listHidden ? "sm:invisible sm:w-0! sm:border-r-0 sm:px-0 sm:opacity-0" : listPane.custom ? "sm:w-(--pane-w)" : "sm:w-60 xl:w-64"),
             NAV_GLIDE,
             SIDEBAR,
             listShown ? "flex w-full" : "hidden",
@@ -1203,7 +1214,7 @@ export function ChatPanel({
             {channelsOnly.map((c) => (
               <li key={c.id}>
                 <button type="button" onClick={() => onNavigate ? onNavigate({ kind: "channel", id: c.id, loaded: true }) : setCurrent(c.id)} data-chat-item data-current={(!agentId && current === c.id) || undefined} data-unread={c.unread > 0 || undefined} className={cn(NAV_ITEM, !agentId && current === c.id ? NAV_ON : NAV_OFF)}>
-                  <span className="grid h-[1.375rem] w-[1.375rem] shrink-0 place-items-center text-w-muted">
+                  <span className="grid h-5.5 w-5.5 shrink-0 place-items-center text-w-muted">
                     <Hash size={15} weight="bold" />
                   </span>
                   <span className={cn("min-w-0 flex-1 truncate", c.unread > 0 && "font-semibold text-w-strong")}>{c.name}</span>
@@ -1225,7 +1236,7 @@ export function ChatPanel({
               {teamChannels.map((c) => (
                 <li key={c.id}>
                   <button type="button" onClick={() => onNavigate ? onNavigate({ kind: "channel", id: c.id, loaded: true }) : setCurrent(c.id)} data-chat-item data-current={(!agentId && current === c.id) || undefined} data-unread={c.unread > 0 || undefined} className={cn(NAV_ITEM, !agentId && current === c.id ? NAV_ON : NAV_OFF)}>
-                    <span className="grid h-[1.375rem] w-[1.375rem] shrink-0 place-items-center text-w-muted">
+                    <span className="grid h-5.5 w-5.5 shrink-0 place-items-center text-w-muted">
                       <UsersThree size={15} weight="bold" />
                     </span>
                     <span className={cn("min-w-0 flex-1 truncate", c.unread > 0 && "font-semibold text-w-strong")}>{c.name}</span>
@@ -1255,7 +1266,7 @@ export function ChatPanel({
           </div>
           )}
         </aside>
-        {!compact && !listHidden && <PaneResizer pane={listPane} edge="right" label="Resize the chat list" className="hidden sm:block" />}
+        {!compact && !listHidden && <PaneResizer pane={listPane} edge="right" label="Resize the chat list" className="hidden sm:block" onCollapse={toggleList} />}
         {!compact && (
           <SidebarEdgeToggle
             open={!listHidden}
@@ -1274,7 +1285,7 @@ export function ChatPanel({
             </div>
           ) : detail ? (
             <>
-              <header className={cn("flex items-center border-b-2 border-dashed border-w-line2", docked ? "h-[3.75rem] shrink-0 gap-2.5 px-4 sm:px-5" : "gap-3 px-4 py-3 sm:px-5")}>
+              <header ref={channelHead} className={cn("flex items-center border-b-2 border-dashed border-w-line2", docked ? "h-15 shrink-0 gap-2.5 px-4 sm:px-5" : "gap-3 px-4 py-3 sm:px-5")}>
                 {!locked && (
                   <button type="button" onClick={backToChats} aria-label="Back to chats" className={cn(GHOST_ICON_BTN, !compact && "sm:hidden")}>
                     <ArrowLeft size={18} weight="bold" />
@@ -1330,7 +1341,7 @@ export function ChatPanel({
                 </div>
               </header>
               <div className="relative flex min-h-0 flex-1 flex-col">
-                <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-4 pt-3 [mask-image:linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)] [&>:first-child]:mt-auto">
+                <div ref={channelBody} className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-4 pt-3 mask-[linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)] *:first:mt-auto">
                   {visibleMessages.length === 0 && !sending.some((item) => item.channel === current) && (readChannel === current || cachedChannel?.messages !== undefined) && (
                   <ChatStart
                     className="mb-2"
@@ -1356,7 +1367,7 @@ export function ChatPanel({
                         : null;
                   const avatarNode =
                     m.author_kind === "agent" ? (
-                      <AgentAvatar portrait={agent ? portraits[agent.id] : null} emoji={m.author_emoji} soft />
+                      <AgentAvatar portrait={authorPortrait(m, agent, portraits)} emoji={m.author_emoji} soft />
                     ) : (
                       <PersonAvatar id={m.author_user_id ?? name} name={name} soft />
                     );
@@ -1377,7 +1388,7 @@ export function ChatPanel({
                         avatar={
                           subject ? (
                             <AuthorProfilePopover subject={subject}>
-                              <button type="button" aria-label={`Inspect ${name}`} className="block rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-w-teal">
+                              <button type="button" aria-label={`Inspect ${name}`} className="block rounded-md focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal">
                                 {avatarNode}
                               </button>
                             </AuthorProfilePopover>
@@ -1552,7 +1563,7 @@ export function ChatPanel({
             </div>
           )}
         </section>
-        {openThread !== null && current && detail && !compact && <PaneResizer pane={threadPane} edge="left" label="Resize the thread" className="hidden @4xl/chat:block" />}
+        {openThread !== null && current && detail && !compact && <PaneResizer pane={threadPane} edge="left" label="Resize the thread" className="hidden @4xl/chat:block" onCollapse={closeThread} />}
         <AnimatePresence initial={false}>
           {openThread !== null && current && detail && (
             <Fragment key="thread">
@@ -1594,7 +1605,7 @@ export function ChatPanel({
                   onDocked: closeThread,
                 }}
                 onClose={closeThread}
-                className={cn("absolute inset-0 z-20", !compact && "@4xl/chat:static @4xl/chat:shrink-0 @4xl/chat:border-l-2 @4xl/chat:border-w-line", !compact && (threadPane.custom ? "@4xl/chat:w-[var(--pane-w)]" : "@4xl/chat:w-[26rem]"))}
+                className={cn("absolute inset-0 z-20", !compact && "@4xl/chat:static @4xl/chat:shrink-0 @4xl/chat:border-l-2 @4xl/chat:border-w-line", !compact && (threadPane.custom ? "@4xl/chat:w-(--pane-w)" : "@4xl/chat:w-104"))}
               />
             </Fragment>
           )}

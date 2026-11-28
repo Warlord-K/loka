@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { ArrowCounterClockwise, ArrowsClockwise, ArrowsInSimple, Feather, Stack } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { takeEscape } from "@/lib/escape";
@@ -50,9 +50,9 @@ function contextTone(ratio: number | null): { arc: string; track: string; inner:
   }
   if (remaining < 0.45) {
     return {
-      arc: "stroke-w-gold2 [[data-theme=dark]_&]:stroke-w-warn",
-      track: "stroke-w-gold2/25 [[data-theme=dark]_&]:stroke-w-warn/22",
-      inner: "fill-w-gold2/10 [[data-theme=dark]_&]:fill-w-warn/10",
+      arc: "stroke-w-gold2 in-data-[theme=dark]:stroke-w-warn",
+      track: "stroke-w-gold2/25 in-data-[theme=dark]:stroke-w-warn/22",
+      inner: "fill-w-gold2/10 in-data-[theme=dark]:fill-w-warn/10",
       text: "text-w-warn",
     };
   }
@@ -66,6 +66,7 @@ function PieGraphic({
   trackClass,
   innerClass,
   title,
+  spin = false,
   className,
 }: {
   value: number;
@@ -74,6 +75,7 @@ function PieGraphic({
   trackClass: string;
   innerClass: string;
   title?: string;
+  spin?: boolean;
   className?: string;
 }) {
   const clamped = Math.min(1, Math.max(0, value));
@@ -87,7 +89,7 @@ function PieGraphic({
       viewBox="0 0 20 20"
       aria-label={title}
       aria-hidden={title ? undefined : true}
-      className={cn("shrink-0", className)}
+      className={cn("shrink-0", spin && "animate-spin [animation-duration:1.05s] motion-reduce:animate-none", className)}
     >
       {title && <title>{title}</title>}
       <circle cx={10} cy={10} r={5.75} className={innerClass} />
@@ -120,16 +122,18 @@ export function ProgressCircle({
   title?: string;
   className?: string;
 }) {
-  const clamped = value == null || !Number.isFinite(value) ? 0.14 : Math.min(1, Math.max(0, value));
-  const done = value != null && value >= 1;
+  const indeterminate = value == null || !Number.isFinite(value);
+  const clamped = indeterminate ? 0.28 : Math.min(1, Math.max(0.03, value));
+  const done = !indeterminate && value >= 1;
   return (
     <PieGraphic
       value={clamped}
       size={size}
       title={title}
-      innerClass={done ? "fill-w-ok/12" : "fill-w-teal/10"}
-      trackClass={done ? "stroke-w-ok/25" : "stroke-w-teal/22"}
-      arcClass={done ? "stroke-w-ok" : "stroke-w-teal"}
+      spin={indeterminate}
+      innerClass={done ? "fill-w-ok/12" : "fill-w-teal/10 in-data-[theme=dark]:fill-w-link/12"}
+      trackClass={done ? "stroke-w-ok/25" : "stroke-w-teal/22 in-data-[theme=dark]:stroke-w-link/22"}
+      arcClass={done ? "stroke-w-ok" : "stroke-w-teal in-data-[theme=dark]:stroke-w-link"}
       className={className}
     />
   );
@@ -256,7 +260,7 @@ function ContextBar({ context, className }: { context: AgentContext; className?:
   if (ratio === null || !context.max_tokens) return null;
   const pct = Math.min(100, Math.max(context.used_tokens > 0 ? 2 : 0, Math.round(ratio * 100)));
   const barColor =
-    1 - ratio < 0.2 ? "bg-w-danger" : 1 - ratio < 0.45 ? "bg-w-gold2 [[data-theme=dark]_&]:bg-w-warn" : "bg-w-ok";
+    1 - ratio < 0.2 ? "bg-w-danger" : 1 - ratio < 0.45 ? "bg-w-gold2 in-data-[theme=dark]:bg-w-warn" : "bg-w-ok";
   const autoMark = context.auto_context_tokens ? Math.min(96, Math.max(4, Math.round((context.auto_context_tokens / context.max_tokens) * 100))) : null;
   return (
     <div className={cn("relative h-3 w-full overflow-hidden rounded-md border-2 border-w-ink bg-w-sand/70 shadow-[0_1px_0_rgb(var(--w-ink)/0.45)]", className)} aria-hidden>
@@ -461,7 +465,7 @@ function AutoContextRow({ agentId, agentName, context }: { agentId: string; agen
               commit();
             }
           }}
-          className="h-8 w-24 min-w-0 rounded-lg border-2 border-w-ink bg-w-field px-2 text-w-sm tabular-nums outline-none transition-shadow duration-150 placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))] disabled:opacity-60 motion-reduce:transition-none"
+          className="h-8 w-24 min-w-0 rounded-lg border-2 border-w-ink bg-w-field px-2 text-w-sm tabular-nums outline-hidden transition-shadow duration-150 placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))] disabled:opacity-60 motion-reduce:transition-none"
         />
         <span className="min-w-0 flex-1 whitespace-nowrap truncate text-w-xs tabular-nums text-w-muted">{max ? `of ${max.toLocaleString()}` : "window unknown"}</span>
         {saved !== null && (
@@ -604,7 +608,7 @@ export function ContextButton({
             aria-label={label}
             className={cn(
               context || loading
-                ? cn("inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border-2 border-transparent px-2 text-w-xs font-semibold tabular-nums transition-colors duration-150 hover:bg-w-sand hover:text-w-strong data-[state=open]:border-w-line data-[state=open]:bg-w-sand data-[state=open]:text-w-strong [@media(pointer:coarse)]:h-10", ratio !== null && ratio >= CONTEXT_WARN_RATIO && tone.text)
+                ? cn("inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border-2 border-transparent px-2 text-w-xs font-semibold tabular-nums transition-colors duration-150 hover:bg-w-sand hover:text-w-strong data-[state=open]:border-w-line data-[state=open]:bg-w-sand data-[state=open]:text-w-strong pointer-coarse:h-10", ratio !== null && ratio >= CONTEXT_WARN_RATIO && tone.text)
                 : cn(GHOST_ICON_BTN, "data-[state=open]:bg-w-sand data-[state=open]:text-w-strong"),
             )}
           >
@@ -772,7 +776,7 @@ export function QuestContextPicker({
 
   return (
     <div className={cn("min-w-0 space-y-1.5", className)}>
-      <div className="flex max-w-full items-center gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex max-w-full items-center gap-2 overflow-x-auto pb-0.5 scrollbar-none [&::-webkit-scrollbar]:hidden">
         <Segmented
           ariaLabel={ariaLabel}
           value={value}

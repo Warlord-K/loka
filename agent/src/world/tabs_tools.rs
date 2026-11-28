@@ -8,13 +8,14 @@ use uuid::Uuid;
 pub const TABS_TOOLS: &[&str] = &["manage_tabs"];
 const ACTIONS: &[&str] = &["open", "focus", "close", "move", "list"];
 const KINDS: &[&str] = &["report", "quest", "agent", "channel", "patch", "agentbrowser", "terminal", "browser", "web", "tab"];
-const PLACEMENTS: &[&str] = &["here", "center", "left", "right", "bottom", "split_right", "split_down"];
+pub(super) const PLACEMENTS: &[&str] = &["here", "center", "split_left", "split_right", "split_down"];
+const OLDER_PLACEMENTS: &[(&str, &str)] = &[("left", "split_left"), ("right", "split_right"), ("bottom", "split_down")];
 const TARGET_FIELDS: &[&str] = &["kind", "id", "title", "url", "summary"];
 
 pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
     vec![tool(
         "manage_tabs",
-        "Ask your owner's active desktop-sized Loka web or Mac session to open, focus, close, move, split or list tabs. Use it only when your verified owner asks in this private turn. open makes a tab; move with placement split_right or split_down makes a split. list asks the active browser to show its current tab list so your owner can give you an exact tab key for a later focus, close or move. The request is queued to an open UI and gives no live confirmation, so never claim that the tab changed. It does not work in the native iPhone app.",
+        "Ask your owner's active desktop-sized Loka web or Mac session to open, focus, close, move, split or list tabs. Use it only when your verified owner asks in this private turn. open makes a tab; open or move with placement split_left, split_right or split_down puts it in a split beside the focused pane. list asks the active browser to show its current tab list so your owner can give you an exact tab key for a later focus, close or move. The request is queued to an open UI and gives no live confirmation, so never claim that the tab changed. It does not work in the native iPhone app.",
         json!({
             "action": { "type": "string", "enum": ACTIONS, "description": "open, focus, close, move or list" },
             "target": {
@@ -30,7 +31,7 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
                 },
                 "required": ["kind"]
             },
-            "placement": { "type": "string", "enum": PLACEMENTS, "description": "Where to open or move it: here, center, left, right, bottom, split_right or split_down. open defaults to center; move requires one" }
+            "placement": { "type": "string", "enum": PLACEMENTS, "description": "Where to open or move it: here, center, split_left, split_right or split_down. open defaults to center; move requires one" }
         }),
         &["action"],
     )]
@@ -215,7 +216,9 @@ fn request(args: &Value) -> Result<(&str, Option<&Value>, Option<&str>)> {
     if !ACTIONS.contains(&action) {
         bail!("action must be one of {}", ACTIONS.join(", "));
     }
-    let placement = match args.get("placement").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()) {
+    let placement = args.get("placement").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty());
+    let placement = placement.map(|value| OLDER_PLACEMENTS.iter().find(|(old, _)| *old == value).map_or(value, |(_, split)| *split));
+    let placement = match placement {
         Some(value) if PLACEMENTS.contains(&value) => Some(value),
         Some(_) => bail!("placement must be one of {}", PLACEMENTS.join(", ")),
         None => None,
@@ -312,5 +315,8 @@ mod tests {
         assert!(request(&json!({ "action": "focus", "placement": "left", "target": { "kind": "tab", "id": "MAIN" } })).unwrap_err().to_string().contains("only for open or move"));
         assert!(request(&json!({ "action": "list", "target": { "kind": "browser" } })).unwrap_err().to_string().contains("does not take a target"));
         assert!(request(&json!({ "action": "split" })).unwrap_err().to_string().contains("action must be"));
+        let older = json!({ "action": "move", "placement": "bottom", "target": { "kind": "tab", "id": "MAIN" } });
+        assert_eq!(request(&older).unwrap().2, Some("split_down"));
+        assert!(request(&json!({ "action": "move", "placement": "ceiling", "target": { "kind": "tab", "id": "MAIN" } })).unwrap_err().to_string().contains("placement must be"));
     }
 }

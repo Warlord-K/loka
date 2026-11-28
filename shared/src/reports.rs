@@ -712,25 +712,21 @@ impl WorldStore {
     }
 
     async fn relink_mentions(&self, owner: Uuid, org: Option<Uuid>, report: Uuid, title: &str) -> Result<()> {
-        let mut db = self.pool().acquire().await?;
-        self.relink_mentions_in(&mut db, owner, org, report, title).await
-    }
-
-    async fn relink_mentions_in(&self, db: &mut sqlx::PgConnection, owner: Uuid, org: Option<Uuid>, report: Uuid, title: &str) -> Result<()> {
         let pending: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
             "SELECT id, owner_user_id, body FROM world_reports
              WHERE id <> $2 AND owner_user_id = $1 AND org_id = $4 AND NOT links @> ARRAY[$2]
-               AND strpos(lower(body), '[[' || lower($3)) > 0",
+               AND strpos(lower(body), '[[' || lower($3)) > 0
+             ORDER BY id",
         )
         .bind(owner)
         .bind(report)
         .bind(title)
         .bind(org)
-        .fetch_all(&mut *db)
+        .fetch_all(self.pool())
         .await?;
         for (id, owner, body) in pending {
-            let links = self.resolve_report_links(&mut *db, owner, org, &body, Some(id)).await?;
-            sqlx::query("UPDATE world_reports SET links = $2 WHERE id = $1").bind(id).bind(&links).execute(&mut *db).await?;
+            let links = self.resolve_report_links(self.pool(), owner, org, &body, Some(id)).await?;
+            sqlx::query("UPDATE world_reports SET links = $2 WHERE id = $1").bind(id).bind(&links).execute(self.pool()).await?;
         }
         Ok(())
     }
@@ -745,9 +741,9 @@ impl WorldStore {
         let mut tx = self.pool().begin().await?;
         let report = self.insert_report_in(&mut tx, new, None, None, None, None).await?;
         let report = sqlx::query_as::<_, Report>("UPDATE world_reports SET format = 'html', links = '{}' WHERE id = $1 RETURNING *").bind(report.id).fetch_one(&mut *tx).await?;
+        crate::world::emit_in(&mut tx, &report_event_value("report.created", &report, by, false, ReportEventOptions::default(), &[]), None).await?;
         tx.commit().await?;
         self.relink_mentions(report.owner_user_id, report.org_id, report.id, &report.title).await?;
-        self.report_event("report.created", &report, by, false).await?;
         Ok(report)
     }
 
@@ -868,9 +864,9 @@ impl WorldStore {
         let by = new.by;
         let mut tx = self.pool().begin().await?;
         let report = self.insert_report_in(&mut tx, new, canvas, practice, None, None).await?;
+        crate::world::emit_in(&mut tx, &report_event_value("report.created", &report, by, false, ReportEventOptions::default(), &[]), None).await?;
         tx.commit().await?;
         self.relink_mentions(report.owner_user_id, report.org_id, report.id, &report.title).await?;
-        self.report_event("report.created", &report, by, false).await?;
         Ok(report)
     }
 
@@ -901,9 +897,9 @@ impl WorldStore {
         }
         new.body = canvas.summary();
         let report = self.insert_report_in(&mut tx, new, Some(canvas), None, Some(report_id), Some(org)).await?;
-        self.relink_mentions_in(&mut tx, report.owner_user_id, report.org_id, report.id, &report.title).await?;
         crate::world::emit_in(&mut tx, &report_event_value("report.created", &report, by, false, ReportEventOptions::default(), &[]), None).await?;
         tx.commit().await?;
+        self.relink_mentions(report.owner_user_id, report.org_id, report.id, &report.title).await?;
         Ok(report)
     }
 
@@ -976,9 +972,9 @@ impl WorldStore {
         new.task_id = Some(task);
         let by = new.by;
         let report = self.insert_report_in(&mut tx, new, Some(&canvas), None, None, None).await?;
+        crate::world::emit_in(&mut tx, &report_event_value("report.created", &report, by, true, ReportEventOptions::default(), &[]), None).await?;
         tx.commit().await?;
         self.relink_mentions(report.owner_user_id, report.org_id, report.id, &report.title).await?;
-        self.report_event("report.created", &report, by, true).await?;
         Ok((report, true))
     }
 
@@ -1278,6 +1274,8 @@ impl WorldStore {
         .bind(channel)
         .fetch_one(&mut *tx)
         .await?;
+        let quiet = merged || !content_changed || (!renamed && changed_chars(&current.body, &report.body) < QUIET_CHARS);
+        Self::report_event_in(&mut tx, "report.updated", &report, by, quiet, ReportEventOptions::default()).await?;
         tx.commit().await?;
         if renamed {
             self.relink_mentions(report.owner_user_id, report.org_id, report.id, &report.title).await?;
@@ -1285,8 +1283,6 @@ impl WorldStore {
                 self.rename_lesson_only(lesson, &report.title).await?;
             }
         }
-        let quiet = merged || !content_changed || (!renamed && changed_chars(&current.body, &report.body) < QUIET_CHARS);
-        self.report_event("report.updated", &report, by, quiet).await?;
         Ok(Some(report))
     }
 
@@ -1375,26 +1371,27 @@ impl WorldStore {
         }
         let members = report_member_ids(&mut *tx, id).await?;
         let report = sqlx::query_as::<_, Report>("DELETE FROM world_reports WHERE id = $1 RETURNING *").bind(id).fetch_optional(&mut *tx).await?;
-        if report.is_some() {
+        if let Some(r) = &report {
             sqlx::query("UPDATE world_reports SET links = array_remove(links, $1) WHERE links @> ARRAY[$1]").bind(id).execute(&mut *tx).await?;
+            crate::world::emit_in(&mut tx, &report_event_value("report.deleted", r, by, true, ReportEventOptions::default(), &members), None).await?;
         }
         tx.commit().await?;
         if let Some(late) = report.as_ref().and_then(|r| r.challenge_id).filter(|c| Some(*c) != lesson) {
             sqlx::query("UPDATE world_items SET status = 'archived', updated_at = NOW() WHERE id = $1 AND kind = 'challenge'").bind(late).execute(self.pool()).await?;
         }
-        if let Some(r) = &report {
-            self.emit(report_event_value("report.deleted", r, by, true, ReportEventOptions::default(), &members), None).await?;
-        }
         Ok(report)
     }
 
-    pub(crate) async fn report_event(&self, kind: &str, report: &Report, by: ReportActor, quiet: bool) -> Result<()> {
-        self.report_event_with(kind, report, by, quiet, ReportEventOptions::default()).await
-    }
-
-    pub(crate) async fn report_event_with(&self, kind: &str, report: &Report, by: ReportActor, quiet: bool, options: ReportEventOptions<'_>) -> Result<()> {
-        let members = report_member_ids(self.pool(), report.id).await?;
-        self.emit(report_event_value(kind, report, by, quiet, options, &members), None).await?;
+    pub(crate) async fn report_event_in(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        kind: &str,
+        report: &Report,
+        by: ReportActor,
+        quiet: bool,
+        options: ReportEventOptions<'_>,
+    ) -> Result<()> {
+        let members = report_member_ids(&mut **tx, report.id).await?;
+        crate::world::emit_in(tx, &report_event_value(kind, report, by, quiet, options, &members), None).await?;
         Ok(())
     }
 
@@ -2290,6 +2287,76 @@ mod tests {
         let task: Uuid = sqlx::query_scalar("INSERT INTO agent_tasks (user_id, title, org_id) VALUES ($1, 'Room quest', $2) RETURNING id").bind(owner).bind(org).fetch_one(&pool).await?;
         let quest_board = store.create_canvas(new("Quest board", Some(task)), crate::canvas::Canvas::default()).await?;
         assert_eq!(store.workspace_room(&quest_board, owner).await?, None, "quest boards talk in their quest room");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn concurrent_cross_linked_renames_do_not_deadlock() -> Result<()> {
+        let Some(url) = std::env::var("REPORTS_TEST_DATABASE_URL").ok().filter(|v| !v.is_empty()) else {
+            return Ok(());
+        };
+        let db = crate::db::Database::connect(&url).await?;
+        let pool = db.pool().clone();
+        let store = WorldStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Renamer', 'write') RETURNING id")
+            .bind(format!("rename-{tag}@test.local"))
+            .fetch_one(&pool)
+            .await?;
+        let org = crate::orgs::DEFAULT_ORG;
+        sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT (org_id, user_id) DO NOTHING")
+            .bind(org)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        let first = store
+            .create_report(NewReport {
+                owner_user_id: owner,
+                by: ReportActor::User(owner),
+                title: format!("Alpha {tag}"),
+                body: format!("Links to [[Beta New {tag}]]"),
+                folder: None,
+                tags: vec![],
+                visibility: None,
+                pinned: false,
+                task_id: None,
+            })
+            .await?;
+        let second = store
+            .create_report(NewReport {
+                owner_user_id: owner,
+                by: ReportActor::User(owner),
+                title: format!("Beta {tag}"),
+                body: format!("Links to [[Alpha New {tag}]]"),
+                folder: None,
+                tags: vec![],
+                visibility: None,
+                pinned: false,
+                task_id: None,
+            })
+            .await?;
+        for round in 0..8 {
+            let next_a = if round % 2 == 0 { format!("Alpha New {tag}") } else { format!("Alpha {tag}") };
+            let next_b = if round % 2 == 0 { format!("Beta New {tag}") } else { format!("Beta {tag}") };
+            let patch_a = ReportPatch { title: Some(next_a), ..Default::default() };
+            let patch_b = ReportPatch { title: Some(next_b), ..Default::default() };
+            let (res_a, res_b) = tokio::join!(
+                store.update_report(first.id, ReportActor::User(owner), &patch_a),
+                store.update_report(second.id, ReportActor::User(owner), &patch_b),
+            );
+            assert!(res_a?.is_some());
+            assert!(res_b?.is_some());
+        }
+        let final_a = ReportPatch { title: Some(format!("Alpha New {tag}")), ..Default::default() };
+        let final_b = ReportPatch { title: Some(format!("Beta New {tag}")), ..Default::default() };
+        let (res_a, res_b) = tokio::join!(
+            store.update_report(first.id, ReportActor::User(owner), &final_a),
+            store.update_report(second.id, ReportActor::User(owner), &final_b),
+        );
+        assert!(res_a?.is_some());
+        assert!(res_b?.is_some());
+        assert!(store.report_backlinks(owner, org, first.id).await?.iter().any(|b| b.id == second.id));
+        assert!(store.report_backlinks(owner, org, second.id).await?.iter().any(|b| b.id == first.id));
         Ok(())
     }
 }

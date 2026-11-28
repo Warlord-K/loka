@@ -21,6 +21,8 @@ pub(super) const ON: u8 = 2;
 const STATE_FILE: &str = "github-feed.json";
 const API: &str = "https://api.github.com";
 const MIN_INTERVAL: u64 = 60;
+const MAX_POLL_INTERVAL: u64 = 600;
+const MAX_RETRY_AFTER: u64 = 3600;
 const IDLE_CHECK: Duration = Duration::from_secs(15);
 const TOKEN_RECHECK: Duration = Duration::from_secs(300);
 const MAX_PAGES: usize = 5;
@@ -198,7 +200,7 @@ async fn run(api: RunnerApi, root: PathBuf, switch: Arc<AtomicU8>) {
             Ok(interval) => {
                 failures = 0;
                 set_status(true, name.as_deref(), None);
-                wait = Duration::from_secs(interval.max(MIN_INTERVAL));
+                wait = Duration::from_secs(interval.clamp(MIN_INTERVAL, MAX_POLL_INTERVAL));
             }
             Err(PollError::Auth(why)) => {
                 set_status(true, name.as_deref(), Some(&why));
@@ -206,8 +208,9 @@ async fn run(api: RunnerApi, root: PathBuf, switch: Arc<AtomicU8>) {
                 wait = TOKEN_RECHECK;
             }
             Err(PollError::Wait(pause, why)) => {
-                info!(secs = pause.as_secs(), reason = %why, "GitHub feed backing off");
-                wait = pause.max(Duration::from_secs(MIN_INTERVAL));
+                let bounded = pause.clamp(Duration::from_secs(MIN_INTERVAL), Duration::from_secs(MAX_RETRY_AFTER));
+                info!(secs = bounded.as_secs(), reason = %why, "GitHub feed backing off");
+                wait = bounded;
             }
             Err(PollError::Other(error)) => {
                 failures += 1;
@@ -239,18 +242,34 @@ fn header_text(response: &reqwest::Response, name: &str) -> Option<String> {
     response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
 }
 
+fn parse_retry_after(value: &str, now: DateTime<Utc>) -> Option<Duration> {
+    let trimmed = value.trim();
+    if let Ok(secs) = trimmed.parse::<u64>() {
+        return Some(Duration::from_secs(secs.clamp(MIN_INTERVAL, MAX_RETRY_AFTER)));
+    }
+    let until = DateTime::parse_from_rfc2822(trimmed).ok()?;
+    let secs = (until.timestamp() - now.timestamp()).clamp(MIN_INTERVAL as i64, MAX_RETRY_AFTER as i64);
+    Some(Duration::from_secs(secs as u64))
+}
+
+fn parse_poll_interval(value: Option<&str>) -> u64 {
+    value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(MIN_INTERVAL)
+        .clamp(MIN_INTERVAL, MAX_POLL_INTERVAL)
+}
+
 fn limited(response: &reqwest::Response) -> Option<Duration> {
-    if let Some(secs) = header_text(response, "retry-after").and_then(|v| v.trim().parse::<u64>().ok()) {
-        return Some(Duration::from_secs(secs));
+    if let Some(pause) = header_text(response, "retry-after").and_then(|v| parse_retry_after(&v, Utc::now())) {
+        return Some(pause);
     }
     if header_text(response, "x-ratelimit-remaining").as_deref() == Some("0") {
         let reset = header_text(response, "x-ratelimit-reset").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-        let secs = (reset - Utc::now().timestamp()).clamp(60, 3600);
+        let secs = (reset - Utc::now().timestamp()).clamp(MIN_INTERVAL as i64, MAX_RETRY_AFTER as i64);
         return Some(Duration::from_secs(secs as u64));
     }
     None
 }
-
 pub(super) fn next_link(link: &str) -> Option<String> {
     link.split(',').find_map(|part| {
         let (url, rel) = part.split_once(';')?;
@@ -274,7 +293,7 @@ async fn poll(client: &Client, api: &RunnerApi, token: &str, state: &mut FeedSta
         request = request.header(header::IF_MODIFIED_SINCE, modified);
     }
     let response = request.send().await?;
-    let interval = header_text(&response, "x-poll-interval").and_then(|v| v.parse::<u64>().ok()).unwrap_or(MIN_INTERVAL);
+    let interval = parse_poll_interval(header_text(&response, "x-poll-interval").as_deref());
     match response.status() {
         StatusCode::NOT_MODIFIED if state.primed => return Ok(interval),
         StatusCode::UNAUTHORIZED => return Err(PollError::Auth("GitHub refused the gh login on this Mac".into())),
@@ -397,5 +416,21 @@ mod tests {
         assert!(back.primed);
         assert_eq!(back.last_modified, state.last_modified);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn caps_retry_after_and_poll_interval() {
+        let now = DateTime::parse_from_rfc3339("2026-11-14T10:00:00Z").unwrap().with_timezone(&Utc);
+        assert_eq!(parse_retry_after("691200", now), Some(Duration::from_secs(MAX_RETRY_AFTER)));
+        assert_eq!(parse_retry_after("5", now), Some(Duration::from_secs(MIN_INTERVAL)));
+        assert_eq!(parse_retry_after("180", now), Some(Duration::from_secs(180)));
+        assert_eq!(parse_retry_after("Sat, 14 Nov 2026 10:02:00 GMT", now), Some(Duration::from_secs(120)));
+        assert_eq!(parse_retry_after("Sun, 22 Nov 2026 10:00:00 GMT", now), Some(Duration::from_secs(MAX_RETRY_AFTER)));
+        assert_eq!(parse_retry_after("Fri, 13 Nov 2026 10:00:00 GMT", now), Some(Duration::from_secs(MIN_INTERVAL)));
+        assert_eq!(parse_retry_after("not-a-header", now), None);
+        assert_eq!(parse_poll_interval(Some("691200")), MAX_POLL_INTERVAL);
+        assert_eq!(parse_poll_interval(Some("10")), MIN_INTERVAL);
+        assert_eq!(parse_poll_interval(Some("120")), 120);
+        assert_eq!(parse_poll_interval(None), MIN_INTERVAL);
     }
 }

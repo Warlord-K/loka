@@ -79,10 +79,12 @@ Everything has a working default.
 | `WORLD_CLAUDE_EFFORT` | `medium` for chat, `high` for work | Claude Code effort when a message does not pick one |
 | `WORLD_REVIEWS` | on | `off` disables independent reviews |
 | `WORLD_MAX_REVIEW_ROUNDS` | 1 | Reviews per quest: each review that asks for changes gets one fix, and the last fix publishes without another review |
+| `WORLD_PROMPT_SCAFFOLD` | `standard` | Quest task prompt mode: `standard` keeps `world_task.txt` for every model, `frontier` uses the compact `world_task_frontier.txt` for frontier-tier models (smaller models like haiku, mini and flash always stay on `world_task.txt`), and `ab` assigns frontier-model quests deterministically 50/50 by quest id for comparison under `GET /api/world/usage/ledgers/ab` |
 | `WORLD_COMPACT_TOKENS` | model window minus 15% (at least 16k) | Context budget for every session: a resumed request over it compacts natively or continues from a checkpoint. A smaller value wins; `0` turns off the after-turn compaction of main sessions |
 | `WORLD_WARM_SESSIONS`, `WORLD_WARM_IDLE_SECS` | sized from CPU and memory, 1800 | Long-lived main-session processes and their idle timeout |
 | `WORLD_INBOX_CONCURRENCY`, `WORLD_RUN_CONCURRENCY` | sized from CPU and memory | Agents answering at once, and tasks running at once |
 | `WORLD_STEER_INTERRUPT_SECS`, `WORLD_TOOL_HANG_SECS` | 180, 900 | When a steer interrupts a running tool, and when a hung tool is stopped |
+| `WORLD_STREAM_STALL_LIMIT` | 3 | Stalls in a row (omp retries the same request) before Loka stops it and fails the run as `stream_stalled`; 0 turns it off |
 | `WORLD_MERGE_CHECK_SECS` | 1800 | How often open pull requests are checked for merges and feedback |
 | `WORLD_CI_FEEDBACK` | off | `on` sends failing CI back to every quest, not only those that ask |
 | `WORLD_SILENT_SECS` | 600 | A Cursor run that prints nothing for this long is retried once (0 turns it off) |

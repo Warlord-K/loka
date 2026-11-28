@@ -33,6 +33,8 @@ import { tags as t } from "@lezer/highlight";
 import { vscodeKeymap } from "@replit/codemirror-vscode-keymap";
 import { CaretRight, Columns, Rows, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
+import { Shimmer } from "../shimmer";
+import { isMac, Keys } from "../keycap";
 import { wb, type WbChange } from "./bridge";
 import { baseName, STATUS_COLOR, STATUS_WORD } from "./file-tree";
 import { confirmAction } from "../confirm-dialog";
@@ -89,48 +91,48 @@ export function languageFor(path: string): { name: string; extension: Extension 
 }
 
 const highlight = HighlightStyle.define([
-  { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword], color: "#c39bff" },
-  { tag: [t.string, t.special(t.string), t.regexp], color: "#9bf08b" },
-  { tag: [t.number, t.bool, t.null, t.atom], color: "#f2a35a" },
-  { tag: [t.comment, t.lineComment, t.blockComment], color: "#7d6b7b", fontStyle: "italic" },
-  { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#6bc7e8" },
-  { tag: [t.typeName, t.className, t.namespace], color: "#e8b64a" },
-  { tag: [t.propertyName, t.attributeName], color: "#e9c98a" },
-  { tag: [t.tagName, t.angleBracket], color: "#ff8fa8" },
-  { tag: [t.definition(t.variableName)], color: "#f3e7d3" },
-  { tag: [t.heading], color: "#e8b64a", fontWeight: "bold" },
-  { tag: [t.link, t.url], color: "#6bc7e8", textDecoration: "underline" },
+  { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword], color: "rgb(var(--w-term-5))" },
+  { tag: [t.string, t.special(t.string), t.regexp], color: "rgb(var(--w-term-10))" },
+  { tag: [t.number, t.bool, t.null, t.atom], color: "rgb(var(--w-term-11))" },
+  { tag: [t.comment, t.lineComment, t.blockComment], color: "rgb(var(--w-term-dim))", fontStyle: "italic" },
+  { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "rgb(var(--w-term-4))" },
+  { tag: [t.typeName, t.className, t.namespace], color: "rgb(var(--w-term-cursor))" },
+  { tag: [t.propertyName, t.attributeName], color: "rgb(var(--w-term-11))" },
+  { tag: [t.tagName, t.angleBracket], color: "rgb(var(--w-term-9))" },
+  { tag: [t.definition(t.variableName)], color: "rgb(var(--w-term-15))" },
+  { tag: [t.heading], color: "rgb(var(--w-term-cursor))", fontWeight: "bold" },
+  { tag: [t.link, t.url], color: "rgb(var(--w-term-4))", textDecoration: "underline" },
   { tag: [t.emphasis], fontStyle: "italic" },
   { tag: [t.strong], fontWeight: "bold" },
-  { tag: [t.invalid], color: "#e07a5f" },
+  { tag: [t.invalid], color: "rgb(var(--w-term-1))" },
 ]);
 
 const theme = EditorView.theme(
   {
-    "&": { height: "100%", backgroundColor: "#17101b", color: "#e9dcc6", fontSize: "12.5px" },
+    "&": { height: "100%", backgroundColor: "rgb(var(--w-term-bg))", color: "rgb(var(--w-term-text))", fontSize: "12.5px" },
     ".cm-scroller": { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", lineHeight: "1.55" },
-    ".cm-content": { caretColor: "#e8b64a" },
-    ".cm-cursor, .cm-dropCursor": { borderLeftColor: "#e8b64a", borderLeftWidth: "2px" },
-    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { backgroundColor: "#3d2f4a !important" },
-    ".cm-gutters": { backgroundColor: "#17101b", color: "#5f4f60", border: "none" },
-    ".cm-activeLineGutter": { backgroundColor: "#1f1724", color: "#cbb9a0" },
-    ".cm-activeLine": { backgroundColor: "#1f172466" },
-    ".cm-foldPlaceholder": { backgroundColor: "#33243a", border: "none", color: "#e9dcc6" },
-    ".cm-selectionMatch": { backgroundColor: "#4a3a2a88" },
-    ".cm-matchingBracket": { backgroundColor: "#3d2f4a", outline: "1px solid #7d6b7b" },
-    ".cm-searchMatch": { backgroundColor: "#e8b64a44", outline: "1px solid #e8b64a" },
-    ".cm-panels": { backgroundColor: "#1d1422", color: "#e9dcc6", borderColor: "#3a2a3d" },
-    ".cm-panel input, .cm-panel button": { color: "#e9dcc6", backgroundColor: "#140d18", border: "1px solid #3a2a3d", borderRadius: "4px" },
-    ".cm-tooltip": { backgroundColor: "#221827", border: "1px solid #3a2a3d", color: "#e9dcc6" },
-    ".cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "#33243a", color: "#fff" },
-    "&.cm-merge-b .cm-changedLine, .cm-insertedLine": { backgroundColor: "#2f6b2a33" },
-    "&.cm-merge-b .cm-changedText, .cm-insertedLine .cm-changedText": { background: "#5fd05055" },
-    "&.cm-merge-a .cm-changedLine, .cm-deletedChunk": { backgroundColor: "#8a2f2f33" },
-    "&.cm-merge-a .cm-changedText, .cm-deletedChunk .cm-deletedText": { background: "#e07a5f55" },
+    ".cm-content": { caretColor: "rgb(var(--w-term-cursor))" },
+    ".cm-cursor, .cm-dropCursor": { borderLeftColor: "rgb(var(--w-term-cursor))", borderLeftWidth: "2px" },
+    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { backgroundColor: "rgb(var(--w-term-select)) !important" },
+    ".cm-gutters": { backgroundColor: "rgb(var(--w-term-bg))", color: "rgb(var(--w-term-8))", border: "none" },
+    ".cm-activeLineGutter": { backgroundColor: "rgb(var(--w-term-raise))", color: "rgb(var(--w-term-text))" },
+    ".cm-activeLine": { backgroundColor: "rgb(var(--w-term-raise) / 0.4)" },
+    ".cm-foldPlaceholder": { backgroundColor: "rgb(var(--w-term-line))", border: "none", color: "rgb(var(--w-term-text))" },
+    ".cm-selectionMatch": { backgroundColor: "rgb(var(--w-term-3) / 0.22)" },
+    ".cm-matchingBracket": { backgroundColor: "rgb(var(--w-term-select))", outline: "1px solid rgb(var(--w-term-dim))" },
+    ".cm-searchMatch": { backgroundColor: "rgb(var(--w-term-cursor) / 0.27)", outline: "1px solid rgb(var(--w-term-cursor))" },
+    ".cm-panels": { backgroundColor: "rgb(var(--w-term-bar))", color: "rgb(var(--w-term-text))", borderColor: "rgb(var(--w-term-line))" },
+    ".cm-panel input, .cm-panel button": { color: "rgb(var(--w-term-text))", backgroundColor: "rgb(var(--w-term-bg))", border: "1px solid rgb(var(--w-term-line))", borderRadius: "4px" },
+    ".cm-tooltip": { backgroundColor: "rgb(var(--w-term-raise))", border: "1px solid rgb(var(--w-term-line))", color: "rgb(var(--w-term-text))" },
+    ".cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "rgb(var(--w-term-line))", color: "#fff" },
+    "&.cm-merge-b .cm-changedLine, .cm-insertedLine": { backgroundColor: "rgb(var(--w-term-2) / 0.12)" },
+    "&.cm-merge-b .cm-changedText, .cm-insertedLine .cm-changedText": { background: "rgb(var(--w-term-2) / 0.33)" },
+    "&.cm-merge-a .cm-changedLine, .cm-deletedChunk": { backgroundColor: "rgb(var(--w-term-1) / 0.12)" },
+    "&.cm-merge-a .cm-changedText, .cm-deletedChunk .cm-deletedText": { background: "rgb(var(--w-term-1) / 0.33)" },
     ".cm-changeGutter": { width: "3px", paddingLeft: "1px" },
-    "&.cm-merge-b .cm-changedLineGutter, .cm-insertedLineGutter": { background: "#5fd050" },
-    "&.cm-merge-a .cm-changedLineGutter, .cm-deletedLineGutter": { background: "#e07a5f" },
-    ".cm-collapsedLines": { backgroundColor: "#221827", color: "#9c8a9a" },
+    "&.cm-merge-b .cm-changedLineGutter, .cm-insertedLineGutter": { background: "rgb(var(--w-term-2))" },
+    "&.cm-merge-a .cm-changedLineGutter, .cm-deletedLineGutter": { background: "rgb(var(--w-term-1))" },
+    ".cm-collapsedLines": { backgroundColor: "rgb(var(--w-term-raise))", color: "rgb(var(--w-term-dim))" },
   },
   { dark: true },
 );
@@ -138,7 +140,7 @@ const theme = EditorView.theme(
 const mergeTheme = EditorView.theme({
   "&.cm-mergeView, .cm-mergeView": { height: "100%" },
   ".cm-mergeViewEditors": { minHeight: "100%" },
-  ".cm-mergeSpacer": { backgroundImage: "repeating-linear-gradient(-45deg, #1f1724 0 4px, #17101b 4px 8px)" },
+  ".cm-mergeSpacer": { backgroundImage: "repeating-linear-gradient(-45deg, rgb(var(--w-term-raise)) 0 4px, rgb(var(--w-term-bg)) 4px 8px)" },
 });
 
 function baseSetup(language: Extension, onUpdate: (update: ViewUpdate) => void, onSave: () => void, readOnly = false): Extension {
@@ -563,8 +565,8 @@ export const EditorPane = forwardRef<
   const crumbs = active ? active.split("/") : [];
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#17101b]">
-      <div className="flex min-h-[2.1rem] items-stretch overflow-x-auto border-b border-[#3a2a3d] bg-[#1d1422] [scrollbar-width:none]">
+    <div className="flex h-full min-h-0 flex-col bg-w-term-bg">
+      <div className="flex min-h-[2.1rem] items-stretch overflow-x-auto border-b border-w-term-line bg-w-term-bar scrollbar-none">
         {tabs.map((tab) => {
           const doc = docs.current.get(tab.path);
           const letter = changes.find((c) => c.path === tab.path)?.status;
@@ -577,14 +579,14 @@ export const EditorPane = forwardRef<
               onAuxClick={(e) => e.button === 1 && close(tab.path)}
               title={tab.path}
               className={cn(
-                "group flex max-w-[14rem] shrink-0 cursor-pointer items-center gap-1.5 border-r border-[#3a2a3d] px-3 text-w-xs",
-                tab.path === active ? "border-t-2 border-t-[#e8b64a] bg-[#17101b] text-[#f3e7d3]" : "text-[#9c8a9a] hover:bg-[#241a29]",
+                "group flex max-w-56 shrink-0 cursor-pointer items-center gap-1.5 border-r border-w-term-line px-3 text-w-xs",
+                tab.path === active ? "border-t-2 border-t-w-term-cursor bg-w-term-bg text-w-term-text" : "text-w-term-dim hover:bg-w-term-raise",
               )}
             >
-              {tab.mode === "diff" && <span className="rounded-md bg-[#33243a] px-1 text-w-3xs text-[#e8b64a] font-semibold tracking-[0.01em]">diff</span>}
+              {tab.mode === "diff" && <span className="rounded-md bg-w-term-line px-1 text-w-3xs text-w-term-cursor font-semibold tracking-[0.01em]">diff</span>}
               <span className={cn("truncate", letter && STATUS_COLOR[letter])}>{baseName(tab.path)}</span>
               {letter && <span className={cn("font-mono text-w-3xs font-bold", STATUS_COLOR[letter])}>{letter}</span>}
-              {doc?.diskChanged && <span title="Changed on disk" className="h-1.5 w-1.5 rounded-full bg-[#6bc7e8]" />}
+              {doc?.diskChanged && <span title="Changed on disk" className="h-1.5 w-1.5 rounded-full bg-w-term-blue" />}
               <button
                 type="button"
                 aria-label={`Close ${baseName(tab.path)}`}
@@ -592,9 +594,9 @@ export const EditorPane = forwardRef<
                   e.stopPropagation();
                   close(tab.path);
                 }}
-                className="grid h-4 w-4 place-items-center rounded-md text-[#9c8a9a] hover:bg-[#33243a] hover:text-white"
+                className="grid h-4 w-4 place-items-center rounded-md text-w-term-dim hover:bg-w-term-line hover:text-w-term-text"
               >
-                {doc?.dirty ? <span className="h-2 w-2 rounded-full bg-[#e9dcc6] group-hover:hidden" /> : null}
+                {doc?.dirty ? <span className="h-2 w-2 rounded-full bg-w-term-text group-hover:hidden" /> : null}
                 <X size={10} weight="bold" className={cn(doc?.dirty && "hidden group-hover:block")} />
               </button>
             </div>
@@ -602,34 +604,34 @@ export const EditorPane = forwardRef<
         })}
       </div>
       {active && (
-        <div className="flex items-center gap-2 border-b border-[#2a1f2f] px-3 py-1 text-w-xs text-[#9c8a9a]">
+        <div className="flex items-center gap-2 border-b border-w-term-raise px-3 py-1 text-w-xs text-w-term-dim">
           <span className="flex min-w-0 flex-1 items-center gap-1 truncate">
             {crumbs.map((part, i) => (
               <span key={i} className="flex items-center gap-1">
                 {i > 0 && <CaretRight size={9} />}
-                <span className={cn(i === crumbs.length - 1 && "text-[#e9dcc6]")}>{part}</span>
+                <span className={cn(i === crumbs.length - 1 && "text-w-term-text")}>{part}</span>
               </span>
             ))}
             {change && (
-              <span className={cn("ml-2 rounded-md bg-[#241a29] px-1.5 text-w-2xs", STATUS_COLOR[change.status])}>
+              <span className={cn("ml-2 rounded-md bg-w-term-raise px-1.5 text-w-2xs", STATUS_COLOR[change.status])}>
                 {STATUS_WORD[change.status]}
                 {change.old_path ? ` from ${change.old_path}` : ""}
               </span>
             )}
           </span>
           {mode === "diff" && (
-            <span className="flex overflow-hidden rounded-md border border-[#3a2a3d]">
-              <button type="button" title="Side by side" aria-pressed={split} onClick={() => onSplitChange(true)} className={cn("px-1.5 py-0.5", split ? "bg-[#33243a] text-white" : "hover:bg-[#241a29]")}>
+            <span className="flex overflow-hidden rounded-md border border-w-term-line">
+              <button type="button" title="Side by side" aria-pressed={split} onClick={() => onSplitChange(true)} className={cn("px-1.5 py-0.5", split ? "bg-w-term-line text-w-term-text" : "hover:bg-w-term-raise")}>
                 <Columns size={12} />
               </button>
-              <button type="button" title="Inline" aria-pressed={!split} onClick={() => onSplitChange(false)} className={cn("px-1.5 py-0.5", !split ? "bg-[#33243a] text-white" : "hover:bg-[#241a29]")}>
+              <button type="button" title="Inline" aria-pressed={!split} onClick={() => onSplitChange(false)} className={cn("px-1.5 py-0.5", !split ? "bg-w-term-line text-w-term-text" : "hover:bg-w-term-raise")}>
                 <Rows size={12} />
               </button>
             </span>
           )}
-          <span className="flex overflow-hidden rounded-md border border-[#3a2a3d]">
+          <span className="flex overflow-hidden rounded-md border border-w-term-line">
             {(["code", "diff"] as const).map((m) => (
-              <button key={m} type="button" aria-pressed={mode === m} onClick={() => onModeChange(active, m)} className={cn("px-2 py-0.5 capitalize", mode === m ? "bg-[#33243a] text-white" : "hover:bg-[#241a29]")}>
+              <button key={m} type="button" aria-pressed={mode === m} onClick={() => onModeChange(active, m)} className={cn("px-2 py-0.5 capitalize", mode === m ? "bg-w-term-line text-w-term-text" : "hover:bg-w-term-raise")}>
                 {m === "code" ? "Code" : "Diff"}
               </button>
             ))}
@@ -637,20 +639,20 @@ export const EditorPane = forwardRef<
         </div>
       )}
       {activeDoc?.conflict && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-[#6b3a2a] bg-[#3a1f1a] px-3 py-1.5 text-w-xs text-[#f3d3c6]">
+        <div className="flex flex-wrap items-center gap-2 border-b border-w-term-red/40 bg-w-term-red/15 px-3 py-1.5 text-w-xs text-w-term-text">
           <span className="flex-1">This file changed on disk after you opened it. Your edits are not saved yet.</span>
-          <button type="button" onClick={() => void resolveConflict(false)} className="rounded-md border border-[#e07a5f] px-2 py-0.5 hover:bg-[#e07a5f]/20">
+          <button type="button" onClick={() => void resolveConflict(false)} className="rounded-md border border-w-term-red px-2 py-0.5 hover:bg-w-term-red/20">
             Reload
           </button>
-          <button type="button" onClick={() => void resolveConflict(true)} className="rounded-md bg-[#e07a5f] px-2 py-0.5 text-[#1d1422] hover:bg-[#ea8c72]">
+          <button type="button" onClick={() => void resolveConflict(true)} className="rounded-md bg-w-term-red px-2 py-0.5 text-w-term-bar hover:bg-w-term-red/85">
             Keep mine
           </button>
         </div>
       )}
       {activeDoc?.diskChanged && !activeDoc.conflict && (
-        <div className="flex items-center gap-2 border-b border-[#2a4a5a] bg-[#16262e] px-3 py-1 text-w-xs text-[#bfe3f0]">
+        <div className="flex items-center gap-2 border-b border-w-term-blue/40 bg-w-term-blue/10 px-3 py-1 text-w-xs text-w-term-text">
           <span className="flex-1">Changed on disk while you were editing. Saving will ask before it overwrites.</span>
-          <button type="button" onClick={() => void resolveConflict(false)} className="rounded-md border border-[#6bc7e8] px-2 py-0.5 hover:bg-[#6bc7e8]/20">
+          <button type="button" onClick={() => void resolveConflict(false)} className="rounded-md border border-w-term-blue px-2 py-0.5 hover:bg-w-term-blue/20">
             Load theirs
           </button>
         </div>
@@ -659,20 +661,28 @@ export const EditorPane = forwardRef<
         <div ref={codeBox} className={cn("absolute inset-0", (mode !== "code" || !activeDoc?.state) && "invisible")} />
         <div ref={diffBox} className={cn("absolute inset-0 overflow-auto", mode !== "diff" && "hidden")} />
         {!active && (
-          <div className="absolute inset-0 grid place-items-center text-center text-w-sm text-[#7d6b7b]">
-            <div>
-              <p className="font-[family-name:var(--font-pixel)] text-w-md text-[#9c8a9a]">The workbench is ready</p>
-              <p className="mt-1">Pick a file, or a change on the left. Cmd+P opens any file, ] and [ (or Option with them) step through changes.</p>
+          <div className="absolute inset-0 grid place-items-center p-6 text-center">
+            <div className="flex max-w-sm flex-col items-center">
+              <p className="text-w-lg font-semibold tracking-[-0.01em] text-w-term-text">Open a file to start</p>
+              <p className="mt-1.5 text-w-sm leading-relaxed text-w-term-dim">Pick a file or a change in the explorer.</p>
+              <dl className="mt-5 grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2.5 text-left text-w-xs text-w-term-dim">
+                <dt className="flex justify-end"><Keys keys={[isMac() ? "⌘" : "Ctrl", "P"]} size="sm" className="gap-0.5 [&>kbd]:border-w-term-line [&>kbd]:border-b-w-term-dim/60 [&>kbd]:bg-w-term-raise [&>kbd]:text-w-term-text" /></dt>
+                <dd>Find any file</dd>
+                <dt className="flex justify-end"><Keys keys={["[", "]"]} size="sm" className="gap-0.5 [&>kbd]:border-w-term-line [&>kbd]:border-b-w-term-dim/60 [&>kbd]:bg-w-term-raise [&>kbd]:text-w-term-text" /></dt>
+                <dd>Previous or next change</dd>
+                <dt className="flex justify-end"><Keys keys={[isMac() ? "⌘" : "Ctrl", "B"]} size="sm" className="gap-0.5 [&>kbd]:border-w-term-line [&>kbd]:border-b-w-term-dim/60 [&>kbd]:bg-w-term-raise [&>kbd]:text-w-term-text" /></dt>
+                <dd>Show or hide the explorer</dd>
+              </dl>
             </div>
           </div>
         )}
         {activeDoc && (activeDoc.loading || activeDoc.binary || activeDoc.tooLarge || activeDoc.error || (mode === "diff" && activeDoc.base === undefined)) && (
-          <div className="absolute inset-0 grid place-items-center bg-[#17101b] text-w-sm text-[#9c8a9a]">
-            {activeDoc.error ?? (activeDoc.loading || activeDoc.base === undefined ? "Opening..." : activeDoc.binary ? "This is a binary file." : "This file is over 5 MB, too big to open here.")}
+          <div className="absolute inset-0 grid place-items-center bg-w-term-bg text-w-sm text-w-term-dim">
+            {activeDoc.error ?? (activeDoc.loading || activeDoc.base === undefined ? <Shimmer>Opening</Shimmer> : activeDoc.binary ? "This is a binary file." : "This file is over 5 MB, too big to open here.")}
           </div>
         )}
         {activeDoc?.missing && mode === "code" && (
-          <div className="pointer-events-none absolute right-3 top-2 rounded-md bg-[#3a1f1a] px-2 py-0.5 text-w-2xs text-[#f3d3c6]">Deleted on disk. Saving brings it back.</div>
+          <div className="pointer-events-none absolute right-3 top-2 rounded-md bg-w-term-red/15 px-2 py-0.5 text-w-2xs text-w-term-text">Deleted on disk. Saving brings it back.</div>
         )}
       </div>
     </div>

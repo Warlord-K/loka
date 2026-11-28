@@ -6,6 +6,20 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-11-28",
+    title: "A new Home, live thinking and rules for the right agents",
+    items: [
+      "**A new Home**: one box to tell your agents what to do next, with starters like Catch me up and Plan my day, and what needs you, what happened while you were away and what you were last working on, all on one screen. Loka opens on Home when no tabs were open.",
+      "**One way to arrange your screen**: chats, pages, Workshop, the terminal, browser pages and a workspace's room all open as tabs you can split left, right or below and resize. Open any recent page or workspace from the + menu, and drag a side list or thread past its edge to hide it.",
+      "**Live thinking and full run traces**: watch your agents' reasoning, progress and replies appear live, expand the reasoning on finished replies, and browse full step by step traces of every run, including Cursor sessions.",
+      "**Loka defaults and How careful**: every agent starts with a few good habits you can change or switch off in Settings > Rules, and you pick Careful, Balanced or Just for fun for everything, a repo, an agent or a team.",
+      "**Rules for the right agents**: rules and approved actions can apply to just some agents, teams, repos or work kinds, so quests carry only the rules that fit them and start faster.",
+      "**Quests can ask before leaving their sandbox**: when one needs Docker or a folder outside its own, you get Allow once, Always allow, Allow similar or Deny. Each agent keeps results worth keeping in ~/Loka/outputs.",
+      "**Quieter schedules, watches and quests**: script schedules and watches wake an agent only when something changes or fails, and quests can cap their wakes and spend.",
+      "Videos show a preview and play in a new Loka player, and tablets get tabs and splits. Minor fixes: quests are no longer blocked by your own Claude Code rules or stuck when their model goes silent, omp agents work with Vertex models, and smaller UI fixes and polish.",
+    ],
+  },
+  {
     date: "2026-11-27",
     title: "Pick up where you left off, tab groups and saved splits",
     items: [

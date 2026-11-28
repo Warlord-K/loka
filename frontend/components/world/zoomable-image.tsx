@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { useReducedMotion } from "framer-motion";
+import { useReducedMotion } from "motion/react";
 import { ArrowsIn, MagnifyingGlassMinus, MagnifyingGlassPlus } from "@phosphor-icons/react";
 import { cn, steadyPercent } from "@/lib/utils";
 import {
@@ -27,7 +27,7 @@ import { ICON_BTN } from "./styles";
 
 export type ZoomKeys = MutableRefObject<((e: KeyboardEvent) => boolean) | null>;
 
-const ZOOM_BTN = cn(ICON_BTN, "disabled:opacity-40 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11");
+const ZOOM_BTN = cn(ICON_BTN, "disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:w-11");
 const DOUBLE_TAP_MS = 300;
 const TAP_SLOP = 6;
 
@@ -260,7 +260,7 @@ export function ZoomableImage({ src, alt, keys, onDismiss }: { src: string; alt:
             "pointer-events-none absolute left-1/2 top-1/2 max-w-none rounded-lg bg-w-field ring-2 ring-w-ink",
             ready && !failed ? "opacity-100" : "-translate-x-1/2 -translate-y-1/2 opacity-0",
             ready && crisp(view, nat) && "[image-rendering:pixelated]",
-            glide && !reduce && "transition-[width,height,transform] duration-200 ease-w-out motion-reduce:transition-none",
+            glide && !reduce && "transition-[width,height,transform,translate,scale,rotate] duration-200 ease-w-out motion-reduce:transition-none",
           )}
         />
         {failed && (
@@ -273,7 +273,7 @@ export function ZoomableImage({ src, alt, keys, onDismiss }: { src: string; alt:
         <button type="button" onClick={zoomOut} disabled={!ready || view.scale <= limits.min * 1.001} className={ZOOM_BTN} title="Zoom out (-)" aria-label="Zoom out" aria-keyshortcuts="-">
           <MagnifyingGlassMinus size={18} weight="bold" />
         </button>
-        <output aria-live="polite" className="min-w-[3.75rem] select-none text-center text-w-sm font-medium tabular-nums text-w-onscrim">
+        <output aria-live="polite" className="min-w-15 select-none text-center text-w-sm font-medium tabular-nums text-w-onscrim">
           {ready ? steadyPercent(percent) : ""}
         </output>
         <button type="button" onClick={zoomIn} disabled={!ready || view.scale >= limits.max * 0.999} className={ZOOM_BTN} title="Zoom in (+)" aria-label="Zoom in" aria-keyshortcuts="+">

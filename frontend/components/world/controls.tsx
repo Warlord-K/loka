@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { CaretDown, CaretUpDown, Check, Trash } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
@@ -13,12 +13,12 @@ import { SearchPicker, type SearchPickerGroup } from "./search-picker";
 export { MENU } from "./styles";
 
 const TRIGGER =
-  "group inline-flex h-10 min-w-0 items-center justify-between gap-2 rounded-lg border-2 border-w-ink bg-w-field px-3 text-left text-w-sm text-w-text outline-none transition-[background-color,box-shadow] duration-150 hover:bg-w-paper focus-visible:ring-2 focus-visible:ring-w-teal data-[state=open]:bg-w-paper data-[state=open]:ring-2 data-[state=open]:ring-w-teal/60 data-[placeholder]:text-w-faint disabled:pointer-events-none disabled:opacity-50";
+  "group inline-flex min-w-0 items-center justify-between gap-2 rounded-lg border-2 border-w-ink bg-w-field px-3 text-left text-w-sm text-w-text outline-hidden transition-[background-color,box-shadow] duration-150 hover:bg-w-paper focus-visible:ring-2 focus-visible:ring-w-teal data-[state=open]:bg-w-paper data-[state=open]:ring-2 data-[state=open]:ring-w-teal/60 data-placeholder:text-w-faint disabled:pointer-events-none disabled:opacity-50";
 const CARET = "shrink-0 text-w-muted transition-transform duration-200 ease-w-out group-data-[state=open]:rotate-180 motion-reduce:transition-none";
-const CONTENT = `${MENU} max-h-[min(22rem,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] origin-[var(--radix-select-content-transform-origin)]`;
+const CONTENT = `${MENU} max-h-[min(22rem,var(--radix-select-content-available-height))] min-w-(--radix-select-trigger-width) origin-(--radix-select-content-transform-origin)`;
 export const MENU_ITEM =
-  "relative flex cursor-pointer select-none items-center gap-2.5 rounded-lg py-2 pl-8 pr-3 text-w-sm font-medium text-w-text2 outline-none transition-colors duration-100 data-[disabled]:pointer-events-none data-[highlighted]:bg-w-sand data-[selected=true]:bg-w-sand data-[highlighted]:text-w-strong data-[selected=true]:text-w-strong data-[state=checked]:font-semibold data-[state=checked]:text-w-strong data-[disabled]:opacity-40";
-const ITEM = `${MENU_ITEM} data-[highlighted]:bg-transparent data-[selected=true]:bg-transparent`;
+  "relative flex cursor-pointer select-none items-center gap-2.5 rounded-lg py-2 pl-8 pr-3 text-w-sm font-medium text-w-text2 outline-hidden transition-colors duration-100 data-disabled:pointer-events-none data-highlighted:bg-w-sand data-[selected=true]:bg-w-sand data-highlighted:text-w-strong data-[selected=true]:text-w-strong data-[state=checked]:font-semibold data-[state=checked]:text-w-strong data-disabled:opacity-40";
+const ITEM = `${MENU_ITEM} data-highlighted:bg-transparent data-[selected=true]:bg-transparent`;
 const PILL = "rounded-lg bg-w-sand";
 
 export interface Option {
@@ -52,7 +52,7 @@ export function WSelect({
   const sentinel = "__none__";
   return (
     <SelectPrimitive.Root disabled={disabled} value={value === "" ? (options.some((o) => o.value === "") ? sentinel : "") : value} onValueChange={(v) => onChange(v === sentinel ? "" : v)}>
-      <SelectPrimitive.Trigger disabled={disabled} aria-label={ariaLabel} className={cn(TRIGGER, size === "sm" && "h-8 rounded-md px-2 text-w-xs", className)}>
+      <SelectPrimitive.Trigger disabled={disabled} aria-label={ariaLabel} className={cn(TRIGGER, size === "sm" ? "h-8 rounded-md px-2 text-w-xs" : "h-10", className)}>
         <span className={cn("flex min-w-0 items-center", size === "sm" ? "gap-1.5" : "gap-2")}>
           {icon && <span aria-hidden className="grid shrink-0 place-items-center text-w-muted">{icon}</span>}
           <span className="truncate">
@@ -125,7 +125,7 @@ export function WCombobox({
   return (
     <SearchPicker
       trigger={(
-        <button type="button" aria-label={ariaLabel} className={cn(TRIGGER, "w-full", className)}>
+        <button type="button" aria-label={ariaLabel} className={cn(TRIGGER, "h-10 w-full", className)}>
           <span className={cn("truncate", !value && !placeholderIsValue && "text-w-faint")}>{current?.label ?? (value || placeholder)}</span>
           <CaretUpDown size={14} weight="bold" className="shrink-0 text-w-muted" />
         </button>

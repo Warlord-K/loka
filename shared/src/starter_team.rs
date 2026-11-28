@@ -14,7 +14,72 @@ pub const NIGHTLY: &str = "Nightly notes and reset";
 pub const TEAM_NAMES: &[&str] = &["Builders", "Starter builders", "Build crew"];
 const CLI_ORDER: &[&str] = &["claude", "codex", "omp", "cursor", "opencode"];
 const CHEAP_WORDS: &[&str] = &["haiku", "mini", "nano", "lite", "flash", "small"];
+const NON_FRONTIER_WORDS: &[&str] = &["haiku", "mini", "nano", "lite", "flash", "small", "tiny", "micro", "instant"];
 const STRONG_WORDS: &[&str] = &["opus", "pro", "max"];
+const FRONTIER_SUBSTRINGS: &[&str] = &[
+    "opus",
+    "sonnet",
+    "gpt-5",
+    "gpt-6",
+    "codex",
+    "gemini-3",
+    "gemini-4",
+    "gemini-2.5-pro",
+    "gemini-pro",
+    "composer-2",
+    "kimi-k2",
+    "kimi-k3",
+    "glm-5",
+    "grok-3",
+    "grok-4",
+    "deepseek-r1",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelTier {
+    Frontier,
+    Standard,
+}
+
+impl ModelTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Frontier => "frontier",
+            Self::Standard => "standard",
+        }
+    }
+}
+
+fn has_model_token(model: &str, token: &str) -> bool {
+    model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part == token)
+}
+
+pub fn model_tier(model: &str) -> ModelTier {
+    let m = model.trim().to_ascii_lowercase();
+    if m.is_empty()
+        || m == "auto"
+        || m == "default"
+        || m.ends_with(":free")
+        || NON_FRONTIER_WORDS.iter().any(|w| has_model_token(&m, w))
+    {
+        return ModelTier::Standard;
+    }
+    if FRONTIER_SUBSTRINGS.iter().any(|w| m.contains(w))
+        || has_model_token(&m, "o3")
+        || has_model_token(&m, "o4")
+    {
+        ModelTier::Frontier
+    } else {
+        ModelTier::Standard
+    }
+}
+
+pub fn is_frontier_model(model: &str) -> bool {
+    model_tier(model) == ModelTier::Frontier
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

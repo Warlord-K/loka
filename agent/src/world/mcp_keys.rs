@@ -10,9 +10,10 @@ use uuid::Uuid;
 
 use super::Server;
 
-pub(super) const KEY_TOOLS: &[&str] = &["key_environments", "use_key_environment", "command_rules", "change_command_rule"];
+pub(super) const KEY_TOOLS: &[&str] = &["key_environments", "use_key_environment", "command_rules", "change_command_rule", "host_permissions", "change_host_permission"];
 
 const OWNER_ONLY: &str = "only when your verified owner asks for it in this turn";
+const HOST_SCOPE: &str = "Commands run outside the sandbox only for Claude Code quests on your person's own Mac; folders work for every CLI there. Changes reach running quests within about 20 seconds for commands and from the next run for folders.";
 const RULE_CLIS: &str = "Rules are checked for Claude Code quests and for OpenCode quests that run outside the sandbox; Codex, Cursor and oh-my-pi run commands their own way and use their own allow lists instead";
 
 impl Server {
@@ -37,6 +38,16 @@ impl Server {
                 "rule": s("The command and its first words, like git push, npm run build or terraform apply"),
                 "agent": s("Agent name or slug, optional; empty means all of your person's agents")
             }), &["action", "kind", "rule"]),
+            tool("host_permissions", &format!("List what your person allowed outside the quest sandbox: commands that run on their Mac (from Allow once, Always allow and Allow similar answers, or added here) and folders quests may write to. Each shows who it is for. {HOST_SCOPE}"), json!({}), &[]),
+            tool("change_host_permission", &format!("Add or remove a permission outside the quest sandbox. A command permission lets matching commands (first words, like docker compose) run on your person's Mac outside the sandbox; a folder permission makes a folder in their home or on an external drive writable for quests. Limit it with agents, teams or github_repos when it only matters there. Remove one by id from host_permissions. {HOST_SCOPE} Use it {OWNER_ONLY}."), json!({
+                "action": s("add or remove"),
+                "command": s("For add: the command and its first words, like docker compose or kubectl get"),
+                "folder": s("For add: a folder like ~/Research/out or /Volumes/Data/runs"),
+                "id": s("For remove: the permission id or its first 8 characters"),
+                "agents": { "type": "array", "items": { "type": "string" }, "description": "Agent names it is limited to" },
+                "teams": { "type": "array", "items": { "type": "string" }, "description": "Team names it is limited to" },
+                "github_repos": { "type": "array", "items": { "type": "string" }, "description": "owner/repo names it is limited to" }
+            }), &["action"]),
         ]
     }
 
@@ -178,8 +189,100 @@ impl Server {
                     _ => bail!("action is add or remove"),
                 }
             }
+            "host_permissions" => {
+                let grants = self.store.host_grants(owner, self.caller.org_id).await?;
+                if grants.is_empty() {
+                    return Ok(format!("Nothing is allowed outside the sandbox yet. {HOST_SCOPE}"));
+                }
+                let names = self.host_target_names(&grants).await?;
+                Ok(grants
+                    .iter()
+                    .map(|g| {
+                        let mut who: Vec<String> = g.agent_ids.iter().chain(&g.team_ids).map(|id| names.get(id).cloned().unwrap_or_else(|| "a removed one".into())).collect();
+                        who.extend(g.github_repos.iter().map(|repo| format!("in {repo}")));
+                        if g.task_id.is_some() {
+                            who.push("one quest, once".into());
+                        }
+                        let who = if who.is_empty() { "every agent".to_string() } else { who.join(", ") };
+                        format!("- {} {} ({who})", &g.id.to_string()[..8], g.shown())
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
+            "change_host_permission" => {
+                self.require_owner_asked().await?;
+                match arg("action") {
+                    Some("remove") => {
+                        let prefix = arg("id").ok_or_else(|| anyhow!("id is required; host_permissions lists them"))?;
+                        let grant = self
+                            .store
+                            .host_grants(owner, self.caller.org_id)
+                            .await?
+                            .into_iter()
+                            .find(|g| g.id.to_string().starts_with(prefix))
+                            .ok_or_else(|| anyhow!("no permission with id {prefix}; host_permissions lists them"))?;
+                        self.store.remove_host_grant(owner, grant.id).await?;
+                        Ok(format!("Removed: {}.", grant.shown()))
+                    }
+                    Some("add") => {
+                        let list = |key: &str| -> Vec<String> {
+                            match args.get(key) {
+                                Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+                                Some(Value::String(text)) => text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+                                _ => Vec::new(),
+                            }
+                        };
+                        let mut agents = Vec::new();
+                        for name in list("agents") {
+                            let agent = self.managed_agent(&name).await?;
+                            agents.push(agent.id);
+                        }
+                        let mut teams = Vec::new();
+                        for name in list("teams") {
+                            teams.push(super::super::teams_tools::resolve_team(&self.store, owner, self.caller.org_id, &name).await?.id);
+                        }
+                        let (kind, words, path) = match (arg("command"), arg("folder")) {
+                            (Some(command), None) => ("command", loka_shared::host_grants::similar_words(command)?, None),
+                            (None, Some(folder)) => ("path", Vec::new(), Some(folder.to_string())),
+                            _ => bail!("give either command or folder"),
+                        };
+                        let grant = self
+                            .store
+                            .add_host_grant(loka_shared::host_grants::NewHostGrant {
+                                owner,
+                                org: self.caller.org_id,
+                                kind,
+                                words,
+                                path,
+                                agents,
+                                teams,
+                                repos: list("github_repos"),
+                                task: None,
+                                once: false,
+                                note: "",
+                                created_by: &format!("agent:{}", self.caller.name),
+                            })
+                            .await?;
+                        Ok(format!("Allowed: {} ({}). {HOST_SCOPE}", grant.shown(), &grant.id.to_string()[..8]))
+                    }
+                    _ => bail!("action is add or remove"),
+                }
+            }
             other => bail!("unknown tool {other}"),
         }
+    }
+
+    async fn host_target_names(&self, grants: &[loka_shared::host_grants::HostGrant]) -> Result<BTreeMap<Uuid, String>> {
+        let ids: Vec<Uuid> = grants.iter().flat_map(|g| g.agent_ids.iter().chain(g.team_ids.iter()).copied()).collect();
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        Ok(sqlx::query_as::<_, (Uuid, String)>("SELECT id, name FROM agent_profiles WHERE id = ANY($1) UNION ALL SELECT id, name FROM agent_teams WHERE id = ANY($1)")
+            .bind(&ids)
+            .fetch_all(self.store.pool())
+            .await?
+            .into_iter()
+            .collect())
     }
 }
 

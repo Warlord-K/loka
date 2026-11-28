@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addPane, addressFor, addressParts, canGoBack, canGoForward, freshHistory, landHistory, loadRecent, rememberRecent, stepHistory, browserShowFrom, handOffMessage, pageQuote, paneTitle, shownPanes, BROWSER_HOME, browserLastKey, crewChannelName, DEFAULT_PROFILE, loadPanes, loadProfiles, paneLastKey, saveProfiles } from "./in-app-browser.ts";
+import { addressFor, addressParts, canGoBack, canGoForward, freshHistory, landHistory, loadRecent, rememberRecent, stepHistory, browserShowFrom, handOffMessage, pageQuote, paneTitle, BROWSER_HOME, browserLastKey, crewChannelName, DEFAULT_PROFILE, loadPanes, loadProfiles, paneLastKey, saveProfiles } from "./in-app-browser.ts";
 
 test("addresses become pages, anything else becomes a search", () => {
   assert.equal(addressFor("example.com/docs"), "https://example.com/docs");
@@ -35,10 +35,7 @@ test("panes keep their slots, drop broken entries and never exceed four", () => 
     { slot: 1, kind: "web", profile: "Work" },
   ]);
   assert.deepEqual(loadPanes(raw, profiles, DEFAULT_PROFILE), [{ slot: 2, kind: "agent", agent: "a1" }, { slot: 1, kind: "web", profile: "Work" }]);
-  let panes = loadPanes(null, profiles, DEFAULT_PROFILE);
-  for (let i = 0; i < 6; i += 1) panes = addPane(panes, "Work");
-  assert.deepEqual(panes.map((p) => p.slot), [0, 1, 2, 3]);
-  assert.deepEqual(addPane([{ slot: 1, kind: "web", profile: "Work" }], DEFAULT_PROFILE).map((p) => p.slot), [1, 0]);
+  assert.deepEqual(loadPanes(null, profiles, DEFAULT_PROFILE), [{ slot: 0, kind: "web", profile: DEFAULT_PROFILE }]);
 });
 
 test("each pane remembers its own page and the first keeps the old key", () => {
@@ -59,10 +56,9 @@ test("a pane keeps a short plain name", () => {
   assert.equal(paneTitle(7), undefined);
 });
 
-test("an agent's show request becomes agent panes and ignores junk", () => {
+test("an agent's show request lists at most four agents and ignores junk", () => {
   const show = browserShowFrom(7, { panes: [{ agent: "a1", title: " pricing " }, { agent: "" }, "x", { agent: "a2" }, { agent: "a3" }, { agent: "a4" }, { agent: "a5" }], logins: " Work ", by: "Priya" });
   assert.deepEqual(show, { id: 7, panes: [{ agent: "a1", title: "pricing" }, { agent: "a2" }, { agent: "a3" }, { agent: "a4" }], logins: "Work", by: "Priya" });
-  assert.deepEqual(shownPanes(show).map((p) => [p.slot, p.kind, p.title]), [[0, "agent", "pricing"], [1, "agent", undefined], [2, "agent", undefined], [3, "agent", undefined]]);
   assert.equal(browserShowFrom(1, { panes: [] }), null);
   assert.equal(browserShowFrom(1, { panes: [{ agent: "a1" }], logins: 3 }).logins, null);
 });

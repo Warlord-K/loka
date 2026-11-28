@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { LayoutGroup, motion } from "framer-motion";
+import { LayoutGroup, motion } from "motion/react";
 import { BookmarkSimple, Lightning, Phone, Plus, User, X } from "@phosphor-icons/react";
 import { createRetainedCache } from "@/lib/agent-chat";
+import { canAutoFocusComposer } from "@/lib/focus-guard";
 import type { NavigationRequest } from "@/lib/exact-world-navigation";
 import { cn } from "@/lib/utils";
 import { QUICK_KEEP, QUICK_SKIP, tradeFor, WorldApiError, worldApi, type AgentMessage, type QuickBrief, type QuickChat, type WorldAgent, type WorldEvent } from "@/lib/world";
@@ -11,7 +12,7 @@ import { runtimeName } from "@/lib/model-names";
 import { latestOnly, startRechecks } from "@/lib/latest";
 import { chatWaiting } from "@/lib/thread-wait";
 import { AgentFace, PersonAvatar, portraitOf, useArtVersion } from "./channel-ui";
-import { AskChoices, AttachButton, AttachmentGrid, DropHint, NewMessagesPill, PendingStrip, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
+import { useConversationReveal, AskChoices, AttachButton, AttachmentGrid, DropHint, NewMessagesPill, PendingStrip, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
 import { useDraft } from "./drafts";
 import { WSelect } from "./controls";
 import { MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
@@ -24,13 +25,15 @@ import { InlineError } from "./error-ui";
 import { EmptyState, GHOST_ICON_BTN, SidebarEdgeToggle, WindowHeader, ListEmpty } from "./settings-shell";
 import { BTN_SECONDARY_SM, CHUNKY, NAV_GLIDE, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, SIDEBAR, WINDOW } from "./styles";
 import { ChatStart } from "./chat-start";
-import { EASE_SMOOTH, SEGMENT_SPRING } from "./motion";
+import { SEGMENT_SPRING } from "./motion";
 import Glide from "./glide";
 import { buildMentionCandidates, useMentionPicker } from "./mention-picker";
 import { SpokenMark, VoiceField } from "./voice-ui";
 import { AgentStatus, JobList, Shimmer } from "./work-ui";
 import { LocalPathContext } from "./local-path";
 import { RunCommandContext, useRunCommand, type RunCommand } from "./run-command";
+import { settleCompletedRuns, stableMessageKey, useLiveChatDraft, wasRunStreamed, type LiveChatDraft } from "@/lib/live-stream";
+import { LiveThinkingBlock } from "./live-thinking";
 
 const CHATS = createRetainedCache<QuickChat>(8, 6 * 1024 * 1024);
 let LIST: QuickBrief[] | null = null;
@@ -61,8 +64,12 @@ export function QuickChatWindow({
   onHangUp,
   onCallSlot,
   embedded = false,
+  pane = false,
+  active = true,
 }: {
   embedded?: boolean;
+  pane?: boolean;
+  active?: boolean;
   agents: WorldAgent[];
   mentionAgents?: WorldAgent[];
   mainAgentId: string | null;
@@ -78,16 +85,22 @@ export function QuickChatWindow({
   onHangUp: () => void;
   onCallSlot: (el: HTMLElement, on: boolean) => void;
 }) {
-  useEscape(embedded ? NO_ESCAPE : onClose);
+  useEscape(embedded || pane ? NO_ESCAPE : onClose);
   const [agentId, setAgentId] = useState(() => initialAgentId ?? mainAgentId ?? agents[0]?.id ?? "");
   const [sessionId, setSessionId] = useState<string | null>(initialSessionId ?? null);
+  useEffect(() => {
+    if (initialAgentId) setAgentId(initialAgentId);
+  }, [initialAgentId]);
+  useEffect(() => {
+    if (initialSessionId) setSessionId(initialSessionId);
+  }, [initialSessionId]);
   const [list, setList] = useState<QuickBrief[] | null>(LIST);
   const [chat, setChat] = useState<QuickChat | null>(() => (initialSessionId ? CHATS.get(initialSessionId) ?? null : null));
   const [loadFailed, setLoadFailed] = useState(false);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
   const reads = useRef(latestOnly());
-  const pane = usePaneWidth("quick.list", 16, 13, 28);
+  const listPane = usePaneWidth("quick.list", 16, 13, 28);
   const [listHidden, setListHidden] = useState(() => {
     if (typeof window === "undefined") return true;
     try {
@@ -105,6 +118,7 @@ export function QuickChatWindow({
     setListMoving(true);
     if (listMoveTimer.current) window.clearTimeout(listMoveTimer.current);
     listMoveTimer.current = window.setTimeout(() => setListMoving(false), 360);
+    if (listHidden) listPane.set(null);
     setListHidden((hidden) => {
       try {
         window.localStorage.setItem("world.quick.list", hidden ? "shown" : "hidden");
@@ -135,6 +149,7 @@ export function QuickChatWindow({
           setChat(next);
           setLoadFailed(false);
         }
+        settleCompletedRuns(next.agent_id, { quickSessionId: id, surface: "quick" });
       })
       .catch(() => {
         if (latest() && sessionRef.current === id) setLoadFailed(true);
@@ -213,6 +228,7 @@ export function QuickChatWindow({
   const conversation = (
     <Conversation
       embedded={embedded}
+      active={active}
       agents={agents}
       mentionAgents={mentionAgents ?? agents}
       agent={chatAgent}
@@ -256,7 +272,7 @@ export function QuickChatWindow({
               ariaLabel="Quick chat"
               value={sessionId ?? NEW_CHAT}
               onChange={(value) => onNavigate(() => (value === NEW_CHAT ? startNew() : pickChat(value)))}
-              className="w-auto min-w-[10.5rem] max-w-[min(22rem,100%)]"
+              className="w-auto min-w-42 max-w-[min(22rem,100%)]"
               options={[{ value: NEW_CHAT, label: "New quick chat" }, ...mine.map((q) => ({ value: q.id, label: q.title || "Quick chat", hint: q.busy ? "thinking" : undefined }))]}
             />
             {sessionId && (
@@ -303,11 +319,11 @@ export function QuickChatWindow({
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Quick chat" className={cn(WINDOW, "@container pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
+    <div role={pane ? "region" : "dialog"} aria-modal={pane ? undefined : true} aria-label="Quick chat" className={cn(WINDOW, pane && "rounded-none border-0 shadow-none ring-0", "@container pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
         title="Quick chat"
         icon={Lightning}
-        className="group-data-[tabs]/app:hidden"
+        className="group-data-tabs/app:hidden"
         subtitle="Talk with an agent's memory on the side. Their work carries on, and nothing is kept unless you say so."
         onClose={onClose}
       />
@@ -320,31 +336,31 @@ export function QuickChatWindow({
           />
         )}
         <div
-          style={pane.style}
+          style={listPane.style}
           className={cn(
-            "absolute inset-y-0 left-0 z-20 flex min-h-0 shrink-0 @2xl:relative @2xl:inset-auto @2xl:z-auto",
-            listMoving && "transition-[transform,width] duration-300 ease-w-drawer motion-reduce:transition-none",
+            "absolute inset-y-0 left-0 z-20 flex min-h-0 shrink-0 @2xl:relative @2xl:inset-auto @2xl:z-auto @2xl:overflow-hidden",
+            listMoving && "transition-[transform,translate,scale,rotate,width,min-width,opacity,visibility] duration-300 ease-w-drawer motion-reduce:transition-none",
             listHidden
-              ? "w-[min(16rem,82cqw)] -translate-x-full @2xl:w-0 @2xl:translate-x-0"
+              ? "w-[min(16rem,82cqw)] -translate-x-full @2xl:invisible @2xl:w-0! @2xl:min-w-0! @2xl:translate-x-0 @2xl:opacity-0"
               : cn(
                   "w-[min(16rem,82cqw)] translate-x-0 @2xl:translate-x-0",
-                  pane.custom ? "@2xl:w-[var(--pane-w)]" : "@2xl:w-64",
+                  listPane.custom ? "@2xl:w-(--pane-w)" : "@2xl:w-64",
                 ),
           )}
         >
         <div
           aria-hidden={listHidden || undefined}
           className={cn(
-            "flex h-full w-full min-w-0 flex-1 flex-col overflow-hidden border-r-2 border-w-line shadow-[8px_0_24px_-12px_rgb(0_0_0/0.3)] @2xl:shadow-none [&>*]:min-w-[14rem]",
+            "flex h-full w-full min-w-0 flex-1 flex-col overflow-hidden border-r-2 border-w-line shadow-[8px_0_24px_-12px_rgb(0_0_0/0.3)] @2xl:shadow-none *:min-w-56",
             listMoving && "transition-[opacity,visibility,border-color] duration-300 ease-w-drawer motion-reduce:transition-none",
             listHidden && "invisible border-r-transparent opacity-0",
             SIDEBAR,
           )}
         >
-          <ul className={cn("relative flex-1 space-y-0.5 overflow-y-auto p-2", NAV_GLIDE)}>
+          <ul className={cn("relative flex-1 space-y-0.5 overflow-y-auto px-2 pb-2 pt-2.5", NAV_GLIDE)}>
             <Glide hover=".nav-off" className={NAV_PILL} />
             <li>
-              <button type="button" onClick={() => onNavigate(() => startNew())} className={cn("relative z-[1] w-full rounded-lg px-2.5 py-2 text-left text-w-sm transition-colors", sessionId === null ? NAV_ON : NAV_OFF)}>
+              <button type="button" onClick={() => onNavigate(() => startNew())} className={cn("relative z-1 w-full rounded-lg px-2.5 py-2 text-left text-w-sm transition-colors", sessionId === null ? NAV_ON : NAV_OFF)}>
                 <span className="flex items-center gap-2 font-semibold">
                   <Plus size={14} weight="bold" />
                   New chat
@@ -364,7 +380,7 @@ export function QuickChatWindow({
                   <button
                     type="button"
                     onClick={() => onNavigate(() => pickChat(q.id))}
-                    className={cn("relative z-[1] w-full rounded-lg px-2.5 py-2 pr-8 text-left text-w-sm transition-colors", sessionId === q.id ? NAV_ON : NAV_OFF)}
+                    className={cn("relative z-1 w-full rounded-lg px-2.5 py-2 pr-8 text-left text-w-sm transition-colors", sessionId === q.id ? NAV_ON : NAV_OFF)}
                   >
                     <span className="block truncate font-semibold text-w-strong">{q.title || "Quick chat"}</span>
                     <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-w-xs font-normal text-w-muted">
@@ -387,7 +403,7 @@ export function QuickChatWindow({
             })}
           </ul>
         </div>
-        {!listHidden && <PaneResizer pane={pane} edge="right" label="Resize the chat list" className="hidden @2xl:block" />}
+        {!listHidden && <PaneResizer pane={listPane} edge="right" label="Resize the chat list" className="hidden @2xl:block" onCollapse={toggleList} />}
         <SidebarEdgeToggle
           open={!listHidden}
           onToggle={toggleList}
@@ -403,6 +419,7 @@ export function QuickChatWindow({
 
 function Conversation({
   embedded = false,
+  active = true,
   agents,
   mentionAgents,
   agent,
@@ -424,6 +441,7 @@ function Conversation({
   onCloseChat,
 }: {
   embedded?: boolean;
+  active?: boolean;
   agents: WorldAgent[];
   mentionAgents: WorldAgent[];
   agent: WorldAgent | null;
@@ -456,6 +474,9 @@ function Conversation({
     setDictated(false);
     setAnswering(new Set());
   }, [sessionId, agentId]);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const inputRef = useRef<HTMLElement | null>(null);
   const artVersion = useArtVersion();
   const portraits = useMemo(() => Object.fromEntries(mentionAgents.map((a) => [a.id, portraitOf(a)])), [mentionAgents, artVersion]);
@@ -467,7 +488,24 @@ function Conversation({
   const endRef = useRef<HTMLDivElement>(null);
   const files = useAttachments();
   const messages = useMemo(() => (chat?.messages ?? []).filter((m) => !(m.author_kind === "user" && (m.meta?.answers || m.meta?.voice_request))), [chat]);
-  const freshMessage = useFreshMessages(sessionId ?? `new:${agentId}`, messages.map((m) => m.id));
+  const persistedRunIds = useMemo(
+    () => new Set(messages.filter((m) => m.author_kind === "agent" && m.run_id).map((m) => m.run_id as string)),
+    [messages],
+  );
+  const ownsAgent = !!agent && !!meId && agent.owner_user_id === meId;
+  const liveDraft = useLiveChatDraft(ownsAgent && sessionId ? agent.id : "", {
+    surface: "quick",
+    quickSessionId: sessionId,
+    persistedRunIds,
+  });
+  const freshMessage = useFreshMessages(
+    sessionId ?? `new:${agentId}`,
+    messages.map((m) => m.id),
+    (id) => {
+      const m = messages.find((x) => x.id === id);
+      return !!m && m.author_kind === "agent" && wasRunStreamed(m.run_id);
+    },
+  );
   const slotEl = useRef<HTMLElement | null>(null);
   const callSlotRef = useCallback(
     (el: HTMLDivElement | null) => {
@@ -483,13 +521,22 @@ function Conversation({
   );
   const canCall = !!sessionId && !!chat && chat.status !== "archived" && !chat.thread_root && !!agent && calling !== "here";
   const last = messages[messages.length - 1];
-  const follow = useFollowBottom(endRef, last?.id, sessionId);
+  const followSignal = liveDraft ? `${liveDraft.runId}:${liveDraft.text.length}:${liveDraft.thinking?.text.length ?? 0}` : last?.id;
+  const follow = useFollowBottom(endRef, followSignal, sessionId);
+  const threadBody = useRef<HTMLDivElement>(null);
+  useConversationReveal(sessionId ?? `new:${agentId}`, !sessionId || chat?.id === sessionId, threadBody);
   const runner = useRunCommand(agent, meId, { where: agent ? (agent.runner_name ? `on ${agent.runner_name}, output goes to ${agent.name}'s main chat` : `on ${agent.name}'s device, output goes to its main chat`) : undefined });
   const thinking = chatWaiting(chat?.busy);
 
   useEffect(() => {
+    if (!activeRef.current) return;
     if (!window.matchMedia("(pointer: fine)").matches) return;
-    const id = window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 60);
+    const id = window.setTimeout(() => {
+      if (!activeRef.current) return;
+      const input = inputRef.current;
+      if (!canAutoFocusComposer(input)) return;
+      input?.focus({ preventScroll: true });
+    }, 60);
     return () => window.clearTimeout(id);
   }, [sessionId]);
 
@@ -545,7 +592,7 @@ function Conversation({
   const name = agent?.name ?? "your agent";
 
   return (
-    <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden [@media(max-height:500px)]:overflow-y-auto">
+    <div ref={rootRef} className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden [@media(max-height:500px)]:overflow-y-auto">
       {!embedded && (
         <div className="shrink-0 border-b-2 border-dashed border-w-line2 px-4 py-2.5 @lg:px-5 [@media(max-height:500px)]:py-1.5">
           {agent && (
@@ -594,7 +641,7 @@ function Conversation({
           {agent && <JobList agent={agent} trade={tradeFor(agent)} className="mt-2 @lg:ml-14" />}
           {!sessionId && agents.length > 1 && (
             <LayoutGroup id={`quick-agents-${switchId}`}>
-            <div role="radiogroup" aria-label="Agent for this chat" className="-mx-1 mt-2.5 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none]">
+            <div role="radiogroup" aria-label="Agent for this chat" className="-mx-1 mt-2.5 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5 scrollbar-none">
               {agents.map((a) => {
                 const on = a.id === agentId;
                 return (
@@ -610,7 +657,7 @@ function Conversation({
                       on ? "border-transparent text-w-strong" : "border-w-line2 text-w-text2 hover:border-w-ink hover:text-w-strong",
                     )}
                   >
-                    {on && <motion.span layoutId="quick-agent-pill" transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute -inset-[2px] -z-10 rounded-lg border-2 border-w-teal bg-w-teal/15" />}
+                    {on && <motion.span layoutId="quick-agent-pill" transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute inset-[-2px] -z-10 rounded-lg border-2 border-w-teal bg-w-teal/15" />}
                     <AgentFace agent={a} size={20} />
                     {a.name}
                   </button>
@@ -622,12 +669,11 @@ function Conversation({
         </div>
       )}
       {calling === "here" && <div ref={callSlotRef} className="shrink-0" />}
-      <div className="relative flex min-h-0 flex-1 flex-col [@media(max-height:500px)]:min-h-[6rem]">
-        <motion.div
+      <div className="relative flex min-h-0 flex-1 flex-col [@media(max-height:500px)]:min-h-24">
+        <div
           key={sessionId ?? `new:${agentId}`}
-          initial={{ opacity: 0, y: 4 }}
-          animate={{ opacity: 1, y: 0, transition: { duration: 0.16, ease: EASE_SMOOTH } }}
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-4 pt-3 [mask-image:linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)]"
+          ref={threadBody}
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-4 pt-3 mask-[linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)]"
         >
         {!sessionId && agent && messages.length === 0 && (
           <ChatStart
@@ -645,16 +691,36 @@ function Conversation({
         {sessionId && !chat && (
           <p className="px-4 text-w-sm text-w-muted">{loadFailed ? "Could not load this chat." : <Shimmer>Loading the chat</Shimmer>}</p>
         )}
-        {messages.map((m) => (
-          <QuickRow key={m.id} fresh={freshMessage(m.id)} message={m} sessionId={sessionId} agent={agent} meId={meId} runner={m.author_kind === "agent" ? runner : null} handles={handles} onOpenAgent={onOpenAgent} busy={answering.has(m.id)} onAnswer={(choice) => void answer(m, choice)} />
-        ))}
-        {thinking && (
-          <p className="px-4 py-2 pl-[4.25rem] text-w-sm">
+        {(() => {
+          const seenRuns = new Set<string>();
+          const rows = messages.map((m) => (
+            <QuickRow key={stableMessageKey(m, seenRuns)} fresh={freshMessage(m.id)} message={m} sessionId={sessionId} agent={agent} meId={meId} runner={m.author_kind === "agent" ? runner : null} handles={handles} onOpenAgent={onOpenAgent} busy={answering.has(m.id)} onAnswer={(choice) => void answer(m, choice)} />
+          ));
+          if (liveDraft && agent) {
+            rows.push(
+              <QuickRow
+                key={`run:${liveDraft.runId}`}
+                liveDraft={liveDraft}
+                sessionId={sessionId}
+                agent={agent}
+                meId={meId}
+                runner={null}
+                handles={handles}
+                onOpenAgent={onOpenAgent}
+                busy={false}
+                onAnswer={() => {}}
+              />,
+            );
+          }
+          return rows;
+        })()}
+        {!liveDraft && thinking && (
+          <p className="px-4 py-2 pl-17 text-w-sm">
             <Shimmer>{`${name} is thinking`}</Shimmer>
           </p>
         )}
         <div ref={endRef} />
-        </motion.div>
+        </div>
         <NewMessagesPill show={follow.unseen} away={follow.away} onClick={follow.jump} />
       </div>
       {error && (
@@ -700,6 +766,7 @@ function Conversation({
 function QuickRow({
   fresh,
   message: m,
+  liveDraft,
   sessionId,
   agent,
   meId,
@@ -710,7 +777,8 @@ function QuickRow({
   onAnswer,
 }: {
   fresh?: boolean;
-  message: AgentMessage;
+  message?: AgentMessage;
+  liveDraft?: LiveChatDraft;
   sessionId: string | null;
   agent: WorldAgent | null;
   meId: string | null;
@@ -720,6 +788,56 @@ function QuickRow({
   busy: boolean;
   onAnswer: (choice: string) => void;
 }) {
+  if (liveDraft && !m) {
+    const label = agent?.name ?? "Agent";
+    const agentSubject: ProfileSubject | null = agent ? { kind: "agent", agent, onOpen: () => onOpenAgent(agent.id) } : null;
+    return (
+      <MessageRow
+        flat
+        createdAt={liveDraft.startedAt}
+        hover={false}
+        avatar={
+          agent && agentSubject ? (
+            <AuthorProfilePopover subject={agentSubject}>
+              <button type="button" aria-label={`Inspect ${label}`} className="block rounded-md focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal">
+                <AgentFace agent={agent} size={36} />
+              </button>
+            </AuthorProfilePopover>
+          ) : agent ? (
+            <AgentFace agent={agent} size={36} />
+          ) : null
+        }
+        header={
+          <MessageAuthor
+            name={label}
+            agent
+            createdAt={liveDraft.startedAt}
+            renderName={
+              agentSubject
+                ? (nameText) => (
+                    <AuthorProfilePopover subject={agentSubject}>
+                      <button type="button" className="font-semibold text-w-strong transition-colors hover:text-w-link">
+                        {nameText}
+                      </button>
+                    </AuthorProfilePopover>
+                  )
+                : undefined
+            }
+          />
+        }
+      >
+        {liveDraft.thinking && <LiveThinkingBlock block={liveDraft.thinking} />}
+        {liveDraft.text ? (
+          <LocalPathContext.Provider value={agent}>
+            <RichText text={liveDraft.text} handles={handles} onOpenAgent={onOpenAgent} className="select-text text-w-text" />
+          </LocalPathContext.Provider>
+        ) : !liveDraft.thinking ? (
+          <Shimmer>{`${label} is thinking`}</Shimmer>
+        ) : null}
+      </MessageRow>
+    );
+  }
+  if (!m) return null;
   if (m.author_kind === "system") {
     return (
       <p className="my-2 flex items-center gap-2 px-4 text-w-xs text-w-muted">
@@ -752,7 +870,7 @@ function QuickRow({
       avatar={
         agentSubject ? (
           <AuthorProfilePopover subject={agentSubject}>
-            <button type="button" aria-label={`Inspect ${label}`} className="block rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-w-teal">
+            <button type="button" aria-label={`Inspect ${label}`} className="block rounded-md focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal">
               {avatar}
             </button>
           </AuthorProfilePopover>

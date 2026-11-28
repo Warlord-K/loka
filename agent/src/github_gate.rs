@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 pub const SOCKET_ENV: &str = "WORLD_GITHUB_GATE";
 pub const SHIMS_ENV: &str = "WORLD_GITHUB_SHIMS";
-pub const HIDDEN_LOGINS: &[&str] = &["~/.config/gh", "~/.git-credentials"];
+pub const HIDDEN_LOGINS: &[&str] = &["~/.config/gh", "~/.git-credentials", "~/.config/git/credentials"];
 pub const PROMPT_NOTE: &str = "GitHub in this run goes through Loka: `gh` and `git` work only for this quest's repository. Use `gh` for pull requests, issues, checks, workflow runs, `gh api repos/{owner}/{repo}/...` and `gh api graphql` on this repository, which also make commits, move or delete branches, change files and resolve review threads through GitHub (createCommitOnBranch and contents commits are signed by GitHub, REST git/commits ones are not). `git fetch`, `git ls-remote` and `git push` of your own branches work; `git pull` does not (fetch, then merge or rebase), and pushing the default branch or tags is refused. When a command is refused, the message says what is allowed: do not look for another way around it.";
 
 const TOOLS: [&str; 2] = ["gh", "git"];
@@ -82,7 +82,7 @@ impl Drop for OpenRun {
     }
 }
 
-fn spawned_by(pids: &Mutex<Vec<(u32, Option<u64>)>>, pid: u32) -> bool {
+pub(crate) fn spawned_by(pids: &Mutex<Vec<(u32, Option<u64>)>>, pid: u32) -> bool {
     pids.lock().unwrap().iter().any(|(spawned, started)| *spawned == pid && started.is_some() && crate::cli::process_start(pid) == *started)
 }
 
@@ -119,6 +119,25 @@ pub fn path_with_shims(shims: &str, path: Option<&std::ffi::OsStr>) -> OsString 
         dirs.extend(std::env::split_paths(path).filter(|dir| dir.as_os_str() != shims));
     }
     std::env::join_paths(dirs).unwrap_or_else(|_| OsString::from(shims))
+}
+
+pub fn give_shims(cmd: &mut tokio::process::Command, environment: &BTreeMap<String, String>) -> bool {
+    let Some(shims) = environment.get(SHIMS_ENV) else {
+        return false;
+    };
+    let path = cmd.as_std().get_envs().find(|(name, _)| *name == "PATH").and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string));
+    let path = path_with_shims(shims, path.as_deref().or(std::env::var_os("PATH").as_deref()));
+    cmd.env("PATH", path).env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN");
+    true
+}
+
+pub fn login_paths(home: Option<&Path>, gh_config_dir: Option<OsString>, xdg_config_home: Option<OsString>) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = HIDDEN_LOGINS.iter().filter_map(|path| path.strip_prefix("~/").and_then(|rest| home.map(|home| home.join(rest)))).collect();
+    paths.extend(gh_config_dir.filter(|dir| !dir.is_empty()).map(PathBuf::from));
+    if let Some(xdg) = xdg_config_home.filter(|dir| !dir.is_empty()).map(PathBuf::from) {
+        paths.extend([xdg.join("gh"), xdg.join("git/credentials")]);
+    }
+    paths
 }
 
 pub async fn start(root: &Path) -> Result<()> {
@@ -1682,6 +1701,28 @@ mod tests {
 
     fn gh(text: &str) -> Result<(), String> {
         vet_gh(&words(text), REPO, &|value, _| value == "-" || value.starts_with("body") || value.starts_with("out")).map(|_| ())
+    }
+
+    #[test]
+    fn a_brokered_run_finds_the_shims_first_and_never_sees_a_token() {
+        assert!(!give_shims(&mut tokio::process::Command::new("omp"), &BTreeMap::new()));
+        let environment: BTreeMap<String, String> = [(SHIMS_ENV.to_string(), "/runner/github/bin".to_string())].into();
+        let mut cmd = tokio::process::Command::new("omp");
+        cmd.env("PATH", "/usr/bin").env("GH_TOKEN", "x").env("GITHUB_TOKEN", "y");
+        give_shims(&mut cmd, &environment);
+        let envs: BTreeMap<_, _> = cmd.as_std().get_envs().map(|(name, value)| (name.to_owned(), value.map(|value| value.to_owned()))).collect();
+        assert_eq!(envs[std::ffi::OsStr::new("PATH")].as_deref(), Some(std::ffi::OsStr::new("/runner/github/bin:/usr/bin")));
+        assert_eq!(envs[std::ffi::OsStr::new("GH_TOKEN")], None);
+        assert_eq!(envs[std::ffi::OsStr::new("GITHUB_TOKEN")], None);
+    }
+
+    #[test]
+    fn every_place_gh_and_git_keep_a_login_is_hidden() {
+        let paths = login_paths(Some(Path::new("/home/a")), Some("/data/gh".into()), Some("/xdg".into()));
+        for hidden in ["/home/a/.config/gh", "/home/a/.git-credentials", "/home/a/.config/git/credentials", "/data/gh", "/xdg/gh", "/xdg/git/credentials"] {
+            assert!(paths.contains(&PathBuf::from(hidden)), "{hidden}");
+        }
+        assert_eq!(login_paths(None, Some("".into()), None), Vec::<PathBuf>::new());
     }
 
     #[test]

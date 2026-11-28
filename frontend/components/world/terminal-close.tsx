@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { ArrowLineDown, XSquare } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { closeChoiceKey, loadCloseChoice, saveCloseChoice, type CloseChoice, type ClosePlan } from "@/lib/terminal-close";
@@ -109,7 +109,7 @@ function CloseDialog({ plan, onPick, onCancel }: { plan: ClosePlan; onPick: (pic
   }, []);
 
   return (
-    <motion.div {...SCRIM_MOTION} className={cn(SCRIM, "z-[90]", closing && "pointer-events-none")} onPointerDown={(e) => e.target === e.currentTarget && cancel()}>
+    <motion.div {...SCRIM_MOTION} className={cn(SCRIM, "z-90", closing && "pointer-events-none")} onPointerDown={(e) => e.target === e.currentTarget && cancel()}>
       <motion.div ref={box} {...MODAL_MOTION} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={textId} className={cn(MODAL, "max-w-md p-5")}>
         <h2 id={titleId} className={cn(PIXEL, "text-balance text-w-xl leading-tight text-w-strong")}>
           Close the terminal?

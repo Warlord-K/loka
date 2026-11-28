@@ -105,7 +105,8 @@ export function TooltipLayer() {
     const show = (el: HTMLElement) => {
       const text = adopt(el);
       window.clearTimeout(s.leave);
-      if (!text || !tipWorthShowing(text, visibleText(el), cutOff(el), !!tipParts(text).keys)) return close();
+      const quiet = el instanceof HTMLImageElement || el.getAttribute("role") === "img" || !!el.closest("[role='menu'], [role='listbox'], [role='option'], [cmdk-list], [role='tree']");
+      if (!text || !tipWorthShowing(text, visibleText(el), cutOff(el), !!tipParts(text).keys, quiet)) return close();
       window.clearTimeout(s.timer);
       s.target = el;
       s.watch?.disconnect();
@@ -206,14 +207,14 @@ export function TooltipLayer() {
       data-glide={view.glide}
       data-side={view.side}
       className={[
-        "pointer-events-none fixed z-[200] w-max max-w-[calc(100vw-16px)] overflow-hidden rounded-lg bg-w-invert px-2.5 py-1.5 text-w-xs font-medium leading-snug text-w-oninvert shadow-[0_8px_24px_-8px_rgb(0_0_0/0.5)] ring-1 ring-black/10",
+        "pointer-events-none fixed z-200 w-max max-w-[calc(100vw-16px)] overflow-hidden rounded-lg bg-w-invert px-2.5 py-1.5 text-w-xs font-medium leading-snug text-w-oninvert shadow-[0_8px_24px_-8px_rgb(0_0_0/0.5)] ring-1 ring-black/10",
         "whitespace-nowrap",
         "data-[side=top]:-translate-y-full",
-        "opacity-0 [scale:0.96] transition-[opacity,scale] duration-150 ease-w-out",
-        "data-[open=true]:opacity-100 data-[open=true]:[scale:1]",
+        "opacity-0 scale-[0.96] transition-[opacity,scale] duration-150 ease-w-out",
+        "data-[open=true]:opacity-100 data-[open=true]:scale-[1]",
         "data-[open=false]:duration-100",
         "data-[glide=true]:transition-[opacity,scale,left,top] data-[glide=true]:duration-200",
-        "motion-reduce:transition-opacity motion-reduce:[scale:1]",
+        "motion-reduce:transition-opacity motion-reduce:scale-[1]",
       ].join(" ")}
     >
       <span key={view.text} className="flex items-center gap-2 animate-tip-text motion-reduce:animate-none">

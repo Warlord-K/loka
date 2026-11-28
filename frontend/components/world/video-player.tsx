@@ -17,9 +17,10 @@ export function clock(seconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
-const BAR_BTN = cn("grid size-7 shrink-0 @md/video:size-8 place-items-center rounded-lg text-w-onscrim/90 transition-[background-color,color,transform] duration-150 ease-w-press hover:bg-w-onscrim/15 hover:text-w-onscrim active:scale-[0.92]", FOCUS, "focus-visible:ring-offset-0");
+const BAR_BTN = cn("grid size-7 shrink-0 @md/video:size-8 place-items-center rounded-md text-w-text2 transition-[background-color,color,transform,translate,scale,rotate] duration-150 ease-w-press hover:bg-w-sand hover:text-w-strong active:scale-[0.94] motion-reduce:transform-none", FOCUS, "focus-visible:ring-offset-0");
 
-export function VideoPlayer({ src, name, keys, autoPlay = true, className, videoClassName }: { src: string; name: string; keys?: MutableRefObject<((e: KeyboardEvent) => boolean) | null>; autoPlay?: boolean; className?: string; videoClassName?: string }) {
+export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, className, videoClassName }: { src: string; name: string; keys?: MutableRefObject<((e: KeyboardEvent) => boolean) | null>; autoPlay?: boolean; fit?: boolean; className?: string; videoClassName?: string }) {
+  const [ratio, setRatio] = useState(16 / 9);
   const box = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const track = useRef<HTMLDivElement>(null);
@@ -129,7 +130,8 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, className, video
       ref={box}
       onPointerMove={wake}
       onPointerLeave={() => (playing || time > 0) && setShown(false)}
-      className={cn("@container/video group/video relative grid max-h-full max-w-full place-items-center overflow-hidden bg-black", full ? "h-full w-full" : "rounded-xl border-2 border-w-ink", !barShown && "cursor-none", !full && className)}
+      style={fit && !full ? { width: `min(100cqw, calc(100cqh * ${ratio}))`, aspectRatio: String(ratio) } : undefined}
+      className={cn("@container/video group/video relative grid max-h-full max-w-full place-items-center overflow-hidden bg-w-ink", full ? "h-full w-full" : "rounded-xl border-2 border-w-ink shadow-[0_3px_0_rgb(var(--w-ink))]", !barShown && "cursor-none", !full && className)}
     >
       <video
         ref={video}
@@ -149,7 +151,10 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, className, video
           wake();
         }}
         onTimeUpdate={(e) => !dragging && setTime(e.currentTarget.currentTime)}
-        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+        onLoadedMetadata={(e) => {
+          setDuration(e.currentTarget.duration);
+          if (e.currentTarget.videoWidth && e.currentTarget.videoHeight) setRatio(e.currentTarget.videoWidth / e.currentTarget.videoHeight);
+        }}
         onDurationChange={(e) => setDuration(e.currentTarget.duration)}
         onProgress={(e) => {
           const el = e.currentTarget;
@@ -160,12 +165,12 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, className, video
           setMuted(e.currentTarget.muted);
         }}
         onRateChange={(e) => setSpeed(e.currentTarget.playbackRate)}
-        className={cn("block max-h-full max-w-full", full ? "h-full w-full object-contain" : (videoClassName ?? "max-h-[calc(100dvh-6rem)]"))}
+        className={cn("block max-h-full max-w-full", full || fit ? "h-full w-full object-contain" : (videoClassName ?? "max-h-[calc(100dvh-6rem)]"))}
       />
       <div
         className={cn(
-          "absolute inset-x-1.5 bottom-1.5 rounded-lg border border-w-onscrim/10 bg-[rgb(var(--w-scrim)/0.5)] px-1.5 pb-1 pt-1 @md/video:inset-x-3 @md/video:bottom-3 @md/video:rounded-xl @md/video:px-2.5 @md/video:pb-1.5 @md/video:pt-2 text-w-onscrim shadow-[0_10px_40px_rgb(0_0_0/0.35)] backdrop-blur-xl backdrop-saturate-150 transition-[opacity,transform] duration-200 ease-w-out motion-reduce:transition-none @3xl/video:inset-x-6 @3xl/video:bottom-5",
-          barShown ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-2 opacity-0",
+          "absolute inset-x-1.5 bottom-1.5 rounded-lg border-2 border-w-ink bg-w-paper/95 px-1.5 pb-0.5 pt-1.5 text-w-text shadow-[0_3px_0_rgb(var(--w-ink))] transition-[opacity,transform,translate,scale,rotate] duration-200 ease-w-out motion-reduce:transition-none @md/video:inset-x-3 @md/video:bottom-3 @md/video:px-2.5 @md/video:pb-1 @md/video:pt-2 @3xl/video:inset-x-auto @3xl/video:left-1/2 @3xl/video:bottom-5 @3xl/video:w-[min(44rem,calc(100%-3rem))] @3xl/video:-translate-x-1/2",
+          barShown ? "opacity-100" : "pointer-events-none opacity-0",
         )}
       >
         <div
@@ -192,19 +197,19 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, className, video
               seekBy(e.key === "ArrowRight" ? 5 : -5);
             }
           }}
-          className={cn("group/track relative flex h-3 cursor-pointer @md/video:h-4 touch-none items-center rounded-full", FOCUS, "focus-visible:ring-offset-0")}
+          className={cn("group/track relative flex h-3 cursor-pointer @md/video:h-4 touch-none items-center rounded-sm", FOCUS, "focus-visible:ring-offset-0")}
         >
-          <div className="relative h-1 w-full overflow-hidden rounded-full bg-w-onscrim/20 transition-[height] duration-150 group-hover/track:h-1.5">
-            <div className="absolute inset-y-0 left-0 bg-w-onscrim/25" style={{ width: `${buffered * 100}%` }} />
-            <div className="absolute inset-y-0 left-0 bg-w-onscrim" style={{ width: `${played * 100}%` }} />
+          <div className="relative h-1.5 w-full overflow-hidden rounded-sm bg-w-line transition-[height] duration-150 group-hover/track:h-2">
+            <div className="absolute inset-y-0 left-0 bg-w-line2" style={{ width: `${buffered * 100}%` }} />
+            <div className="absolute inset-y-0 left-0 bg-w-teal" style={{ width: `${played * 100}%` }} />
           </div>
           <span
             aria-hidden
-            className={cn("absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-w-onscrim shadow-[0_1px_4px_rgb(0_0_0/0.4)] transition-transform duration-150", dragging ? "scale-110" : "scale-0 group-hover/track:scale-100")}
+            className={cn("absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-[0.2rem] border-2 border-w-ink bg-w-paper transition-transform duration-150 ease-w-press", dragging ? "scale-110" : "scale-0 group-hover/track:scale-100 group-focus-visible/track:scale-100")}
             style={{ left: `${played * 100}%` }}
           />
           {hover !== null && duration > 0 && (
-            <span aria-hidden className="pointer-events-none absolute bottom-5 -translate-x-1/2 rounded-md bg-[rgb(var(--w-scrim)/0.85)] px-1.5 py-0.5 font-mono text-w-3xs tabular-nums text-w-onscrim" style={{ left: `${hover * 100}%` }}>
+            <span aria-hidden className="pointer-events-none absolute bottom-5 -translate-x-1/2 rounded-md bg-w-invert px-1.5 py-0.5 text-w-3xs font-semibold tabular-nums text-w-oninvert" style={{ left: `${hover * 100}%` }}>
               {clock(hover * duration)}
             </span>
           )}
@@ -219,8 +224,8 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, className, video
           <button type="button" onClick={() => seekBy(10)} aria-label="Forward 10 seconds" className={cn(BAR_BTN, "hidden @sm/video:grid")}>
             <FastForward size={16} weight="fill" />
           </button>
-          <span className="ml-1.5 whitespace-nowrap font-mono text-w-2xs tabular-nums text-w-onscrim/85">
-            {clock(time)} <span className="text-w-onscrim/50">/ {clock(duration)}</span>
+          <span className="ml-1.5 whitespace-nowrap text-w-2xs font-semibold tabular-nums text-w-text2">
+            {clock(time)} <span className="font-medium text-w-faint">/ {clock(duration)}</span>
           </span>
           <span className="flex-1" />
           <button
@@ -232,13 +237,13 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, className, video
               wake();
             }}
             aria-label={`Playback speed ${speed}x`}
-            className={cn(BAR_BTN, "hidden w-auto min-w-10 px-1.5 font-mono text-w-2xs font-semibold tabular-nums @xs/video:grid")}
+            className={cn(BAR_BTN, "mr-0.5 hidden h-6 w-auto min-w-9 border-2 border-w-line2 px-1.5 text-w-2xs font-semibold tabular-nums @md/video:h-7 @xs/video:grid")}
           >
             {speed}x
           </button>
           <div className="group/volume flex items-center">
             <button type="button" onClick={toggleMute} aria-label={level === 0 ? "Unmute" : "Mute"} className={BAR_BTN}>
-              <VolumeIcon size={17} weight="fill" />
+              <VolumeIcon size={16} weight="bold" />
             </button>
             <input
               type="range"
@@ -253,7 +258,7 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, className, video
                 el.volume = Number(e.target.value);
                 el.muted = el.volume === 0;
               }}
-              className="h-1 w-0 cursor-pointer appearance-none overflow-hidden rounded-full bg-w-onscrim/25 opacity-0 transition-[width,opacity,margin] duration-200 ease-w-out accent-[rgb(var(--w-onscrim))] focus-visible:mr-1.5 focus-visible:w-20 focus-visible:opacity-100 group-hover/volume:mr-1.5 group-hover/volume:w-20 group-hover/volume:opacity-100"
+              className="h-1.5 w-0 cursor-pointer appearance-none overflow-hidden rounded-sm bg-w-line opacity-0 transition-[width,opacity,margin] duration-200 ease-w-out accent-[rgb(var(--w-teal))] focus-visible:mr-1.5 focus-visible:w-20 focus-visible:opacity-100 group-hover/volume:mr-1.5 group-hover/volume:w-20 group-hover/volume:opacity-100"
             />
           </div>
           {typeof document !== "undefined" && "pictureInPictureEnabled" in document && (

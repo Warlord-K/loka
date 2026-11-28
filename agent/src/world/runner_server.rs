@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -45,6 +46,7 @@ pub struct RunnerCoordinator {
     owner_name: String,
     reviews_enabled: bool,
     max_review_rounds: i32,
+    transcripts: Option<Arc<dyn crate::mcp::TranscriptFetcher>>,
 }
 
 struct AttentionCard {
@@ -76,7 +78,13 @@ impl RunnerCoordinator {
                 .map(|value| value != "off")
                 .unwrap_or(true),
             max_review_rounds: env_i32("WORLD_MAX_REVIEW_ROUNDS", 1),
+            transcripts: None,
         }
+    }
+
+    pub fn with_transcripts(mut self, transcripts: Arc<dyn crate::mcp::TranscriptFetcher>) -> Self {
+        self.transcripts = Some(transcripts);
+        self
     }
 
     pub async fn prepare_turn(&self, runner_id: Uuid) -> Result<()> {
@@ -471,6 +479,9 @@ impl RunnerCoordinator {
                     .join("\n")
             )
         };
+        let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
+        let rules = loka_shared::world::rules_for_main(rules, agent.id, &team_ids);
+        let before_big_work = loka_shared::care::level(&loka_shared::world::without_repo_rules(&rules)).before_big_work(before_big_work);
         Ok([
             prompts::rules(&rules, "talk", &self.owner_name),
             prompts::before_big_work(before_big_work).to_string(),
@@ -584,6 +595,10 @@ impl RunnerCoordinator {
         if agent.owner_user_id != Some(claimed.owner_user_id) {
             bail!("runner owner no longer owns this agent");
         }
+        if claimed.kind == "followup" && session.role == "task" {
+            let rules = self.work_rules(&agent, task.as_ref().and_then(|task| task.repo.as_deref()), Some("task"), Some(&claimed.prompt)).await?;
+            claimed.prompt = prompts::with_current_rules(std::mem::take(&mut claimed.prompt), &rules);
+        }
         if room_answer && !isolates_room_answers(&runner.capabilities) {
             self.store.deliver_question_answer(&agent, &session, "", false).await?;
             bail!("this device app is too old to answer safely in a quest room; update Loka on that device, then ask again");
@@ -599,6 +614,16 @@ impl RunnerCoordinator {
                 .await?
                 .ok_or_else(|| anyhow!("the scheduled action was deleted before it ran"))?;
             Some(super::quests::pr_action_job(&self.store, &schedule).await?)
+        } else {
+            None
+        };
+        let script_schedule = if claimed.kind == loka_shared::script_schedules::KIND {
+            let schedule = self
+                .store
+                .script_schedule_of_run(claimed.run_id)
+                .await?
+                .ok_or_else(|| anyhow!("the script schedule was deleted before it ran"))?;
+            Some(loka_shared::script_schedules::script_job(&schedule)?)
         } else {
             None
         };
@@ -692,6 +717,7 @@ impl RunnerCoordinator {
                 agent.id,
                 &claimed.backend,
                 &claimed.kind,
+                session.asked_by.as_ref(),
                 false,
                 agent_keys.clone(),
             )
@@ -709,7 +735,7 @@ impl RunnerCoordinator {
                 bail!("Vault reference for {name} could not be read: this Mac runs an older Loka app that cannot read vault references. Update the Loka app on it.");
             }
         }
-        let mcp_servers = if claimed.kind == "aside" || claimed.kind == pr_actions::KIND {
+        let mcp_servers = if claimed.kind == "aside" || claimed.kind == pr_actions::KIND || claimed.kind == loka_shared::script_schedules::KIND {
             json!({})
         } else {
             self.mcp_servers(agent.id, claimed.kind == "review", &all_environment, &all_vault_refs)
@@ -717,12 +743,12 @@ impl RunnerCoordinator {
         };
         let system_prompt = match claimed.kind.as_str() {
             "turn" => Some(prompts::persona(&agent, &self.owner_name)),
-            "direct" => Some(direct_system(&agent, &self.owner_name, session.title.as_deref(), &self.work_rules(&agent).await?)),
+            "direct" => Some(direct_system(&agent, &self.owner_name, session.title.as_deref(), &self.work_rules(&agent, None, Some("direct"), Some(&claimed.prompt)).await?)),
             "quick" => Some(prompts::quick_system(
                 &agent,
                 &loka_shared::quick::asker_name(&session),
                 loka_shared::quick::thread_root(&session).is_some(),
-                &self.quick_rules(&agent).await?,
+                &self.quick_rules(&agent, Some(&claimed.prompt)).await?,
             )),
             _ => None,
         };
@@ -742,7 +768,7 @@ impl RunnerCoordinator {
             "aside" => (true, 3),
             "quick" => (false, loka_shared::quick::MAX_TURNS),
             "review" => (false, 60),
-            "publish" | "action" => (true, 1),
+            "publish" | "action" | "script" => (true, 1),
             _ => (false, 200),
         };
         let fresh_context = matches!(prepared, loka_shared::context_budget::Prepared::Checkpoint { .. });
@@ -761,8 +787,22 @@ impl RunnerCoordinator {
         } else {
             None
         };
+        let host_grants = if !lean && matches!(claimed.kind.as_str(), "task" | "followup" | "direct" | "review" | "quick") {
+            self.store.host_grants_for(&agent, claimed.task_id).await?
+        } else {
+            loka_shared::host_grants::JobGrants::default()
+        };
         let approved_actions = if !lean && matches!(claimed.kind.as_str(), "task" | "followup" | "direct" | "review" | "quick") {
-            loka_shared::approvals::from_rules(&self.store.rules_for(agent.owner_user_id, agent.org_id).await?).actions
+            let rkind = match claimed.kind.as_str() {
+                "review" => "review",
+                "quick" => "quick",
+                "direct" => "direct",
+                _ => "task",
+            };
+            let (rules, _) = self.rules_in_place(&agent, task.as_ref().and_then(|task| task.repo.as_deref()), Some(rkind)).await?;
+            let actions = loka_shared::approvals::from_rules_with_brief(&rules, Some(&claimed.prompt)).actions;
+            self.store.record_approved_actions(claimed.run_id, &actions).await?;
+            actions
         } else {
             Vec::new()
         };
@@ -771,20 +811,89 @@ impl RunnerCoordinator {
             None => (None, Vec::new()),
         };
         let model = options.model.unwrap_or(claimed.model);
-        let vertex_adc_path = (on_mac
-            && agent.visibility == "private"
-            && claimed.backend == "omp"
-            && agent.cli == claimed.backend
-            && agent.model == model
-            && agent.runner_id == Some(claimed.runner_id)
-            && matches!(claimed.kind.as_str(), "task" | "followup")
-            && !room_answer
-            && ["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"]
-                .iter()
-                .all(|name| owner_values.contains(*name))
-            && loka_shared::runners::vertex_environment_is_configured(&model, omp_models.as_deref(), &environment))
-            .then(|| environment.get("GOOGLE_APPLICATION_CREDENTIALS").cloned())
-            .flatten();
+        let vertex_file = loka_shared::runners::VertexFileRun {
+            on_mac,
+            private_agent: agent.visibility == "private",
+            room_answer,
+            agent_cli: &agent.cli,
+            agent_model: &agent.model,
+            agent_runner: agent.runner_id,
+            backend: &claimed.backend,
+            kind: &claimed.kind,
+            model: &model,
+            runner: claimed.runner_id,
+            owner_values: &owner_values,
+            models_yml: omp_models.as_deref(),
+            environment: &environment,
+        };
+        let (vertex_adc_path, vertex_adc_denied) = match vertex_file.grant() {
+            Ok(path) => (Some(path), None),
+            Err(reason) if vertex_file.wants_file() => {
+                tracing::warn!(agent = %agent.id, run = %claimed.run_id, reason, "Vertex login file not shared with this run");
+                (None, Some(reason.to_string()))
+            }
+            Err(_) => (None, None),
+        };
+        let full_prompt = [instructions, Some(claimed.prompt), skipped_note].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        if let Some(prefix_role) = loka_shared::ledgers::PrefixRole::from_run_kind(&claimed.kind) {
+            let (rules_bytes, approvals_bytes, notes_skills_bytes) = self
+                .measure_job_rules(&agent, &claimed.kind, task.as_ref().and_then(|t| t.repo.as_deref()), &full_prompt, &skills, fresh_instructions.is_none())
+                .await;
+            let external_servers = mcp_servers.as_object().map_or(0, |m| m.len());
+            let catalog_role = match claimed.kind.as_str() {
+                "turn" => crate::tool_catalog::Role::Main,
+                "quick" => crate::tool_catalog::Role::Quick,
+                "aside" => crate::tool_catalog::Role::Aside,
+                _ => crate::tool_catalog::Role::Quest,
+            };
+            let delivery = crate::tool_catalog::delivery_for(&claimed.backend, &model, &Default::default());
+            let tool_bytes = if claimed.kind == "aside" && !owner_aside {
+                0
+            } else {
+                crate::tool_catalog::estimate_schema_bytes(delivery, catalog_role, external_servers)
+            };
+            let sections = prompts::measure_run_prefix(
+                &claimed.kind,
+                &full_prompt,
+                system_prompt.as_deref(),
+                rules_bytes,
+                approvals_bytes,
+                notes_skills_bytes,
+                tool_bytes,
+            );
+            if let Err(error) = self.store.record_prefix_ledger(loka_shared::ledgers::NewPrefixLedger {
+                run_id: claimed.run_id,
+                agent_id: claimed.agent_id,
+                session_id: claimed.session_id,
+                task_id: claimed.task_id,
+                role: prefix_role,
+                cli: &claimed.backend,
+                model: &model,
+                sections,
+            }).await {
+                tracing::warn!(run = %claimed.run_id, error = %error, "Could not record runner job prefix ledger");
+            }
+            let inbox_items = if claimed.kind == "turn" {
+                self.run_inbox_items(claimed.run_id).await.unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let cause = loka_shared::ledgers::wake_cause_from_run(&claimed.kind, &full_prompt, &inbox_items);
+            let item_count = if claimed.kind == "turn" { inbox_items.len() } else { 1 };
+            if let Err(error) = self.store.record_wake_start(loka_shared::ledgers::NewWakeLedger {
+                run_id: claimed.run_id,
+                agent_id: claimed.agent_id,
+                session_id: claimed.session_id,
+                task_id: claimed.task_id,
+                role: prefix_role,
+                cli: &claimed.backend,
+                model: &model,
+                cause,
+                item_count,
+            }).await {
+                tracing::warn!(run = %claimed.run_id, error = %error, "Could not record runner job wake ledger");
+            }
+        }
         Ok(RunnerJob {
             lease_id: claimed.lease_id,
             run_id: claimed.run_id,
@@ -794,7 +903,7 @@ impl RunnerCoordinator {
             kind: claimed.kind,
             cli: claimed.backend,
             model,
-            prompt: [instructions, Some(claimed.prompt), skipped_note].into_iter().flatten().collect::<Vec<_>>().join("\n\n"),
+            prompt: full_prompt,
             system_prompt,
             workspace,
             cli_session_id,
@@ -811,6 +920,7 @@ impl RunnerCoordinator {
             skills,
             environment,
             vertex_adc_path,
+            vertex_adc_denied,
             vault_refs,
             provider_keys,
             images,
@@ -826,6 +936,8 @@ impl RunnerCoordinator {
             omp_secrets,
             command_rules,
             approved_actions,
+            host_grants,
+            agent_handle: Some(agent.slug.clone()),
             owner_id: agent.owner_user_id,
             keys_version,
             metered: self.store.metered(agent.id).await?,
@@ -834,6 +946,7 @@ impl RunnerCoordinator {
             fresh_instructions,
             task_id: claimed.task_id,
             pr_action,
+            script_schedule,
             compact_first: prepared.compact_first(),
             tool_timing: true,
         })
@@ -897,6 +1010,18 @@ impl RunnerCoordinator {
             {
                 bail!("runner lease stopped during completion")
             }
+            if let Err(err) = self
+                .store
+                .set_run_transcript_pointer(
+                    lease.run_id,
+                    Some(&session.backend),
+                    completion.session_id.as_deref(),
+                    completion.transcript_span.as_ref(),
+                )
+                .await
+            {
+                tracing::warn!(%err, run = %lease.run_id, "Could not save transcript pointer on failed run");
+            }
             self.fail_run(
                 lease.run_id,
                 &lease.kind,
@@ -911,7 +1036,7 @@ impl RunnerCoordinator {
         let compaction = self.is_compaction(lease.run_id, &lease.kind).await?;
         let reset = self.is_reset(lease.run_id, &lease.kind).await?;
         let context_tokens = match completion.usage.context_tokens {
-            _ if lease.kind == "publish" || lease.kind == pr_actions::KIND => None,
+            _ if lease.kind == "publish" || lease.kind == pr_actions::KIND || lease.kind == loka_shared::script_schedules::KIND => None,
             _ if compaction => Some(0),
             measured => Some(loka_shared::context::measured(
                 &session.backend,
@@ -936,6 +1061,18 @@ impl RunnerCoordinator {
         {
             bail!("runner lease stopped during completion")
         }
+        if let Err(err) = self
+            .store
+            .set_run_transcript_pointer(
+                lease.run_id,
+                Some(&session.backend),
+                completion.session_id.as_deref(),
+                completion.transcript_span.as_ref(),
+            )
+            .await
+        {
+            tracing::warn!(%err, run = %lease.run_id, "Could not save transcript pointer on completed run");
+        }
         if lease.kind != "publish" {
             self.record_sent_context(lease, completion).await?;
         }
@@ -952,12 +1089,19 @@ impl RunnerCoordinator {
         }
         let settled = async {
             match lease.kind.as_str() {
-                "turn" if reset => self.after_reset(&agent, &session, lease.run_id, lease.runner_id).await?,
-                "turn" if compaction => self.after_compaction(&agent, &session, lease.run_id, lease.runner_id).await?,
+                "turn" if reset => {
+                    self.after_reset(&agent, &session, lease.run_id, lease.runner_id).await?;
+                    let _ = self.store.finish_wake_from_run(lease.run_id, loka_shared::ledgers::WakeOutcome::Routine).await;
+                }
+                "turn" if compaction => {
+                    self.after_compaction(&agent, &session, lease.run_id, lease.runner_id).await?;
+                    let _ = self.store.finish_wake_from_run(lease.run_id, loka_shared::ledgers::WakeOutcome::Routine).await;
+                }
                 "turn" => {
                     let replied = self.after_turn(&agent, &session, lease.run_id, &output).await;
                     self.stop_typing(&agent, lease.run_id).await;
-                    replied?;
+                    let wake_outcome = replied?;
+                    let _ = self.store.finish_wake_from_run(lease.run_id, wake_outcome).await;
                     let _ = self.store.announce_context(agent.id).await;
                     if !self.compact_if_large(&agent, &session, lease.run_id, completion, context_tokens.unwrap_or_default()).await? {
                         if let Err(e) = self.store.auto_context_cleanup(agent.id, lease.run_id).await {
@@ -967,7 +1111,8 @@ impl RunnerCoordinator {
                 }
                 "task" => {
                     self.after_task(&agent, &session, lease.run_id, &output, completion.work_summary.as_deref())
-                        .await?
+                        .await?;
+                    let _ = self.store.finish_wake_from_run(lease.run_id, loka_shared::ledgers::WakeOutcome::WorkDone).await;
                 }
                 "followup" => {
                     let task = match session.task_id {
@@ -986,21 +1131,41 @@ impl RunnerCoordinator {
                             task.as_ref().and_then(|task| task.repo.as_deref()),
                         ),
                     )
-                        .await?
+                        .await?;
+                    let unchanged = sqlx::query_scalar::<_, bool>("SELECT unchanged_work FROM session_runs WHERE id = $1")
+                        .bind(lease.run_id)
+                        .fetch_optional(self.store.pool())
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or(false);
+                    let _ = self.store.finish_wake_from_run(
+                        lease.run_id,
+                        if unchanged { loka_shared::ledgers::WakeOutcome::Noop } else { loka_shared::ledgers::WakeOutcome::WorkDone },
+                    ).await;
                 }
-                "aside" => self.after_aside(&agent, &session, &output).await?,
-                "quick" => self.after_quick(&agent, &session, lease.run_id, &output).await?,
+                "aside" => {
+                    self.after_aside(&agent, &session, lease.run_id, &output).await?;
+                    let _ = self.store.finish_wake_from_run(lease.run_id, loka_shared::ledgers::WakeOutcome::WorkDone).await;
+                }
+                "quick" => {
+                    self.after_quick(&agent, &session, lease.run_id, &output).await?;
+                    let _ = self.store.finish_wake_from_run(lease.run_id, loka_shared::ledgers::WakeOutcome::WorkDone).await;
+                }
                 "direct" => {
                     self.store
                         .set_session_status(session.id, "active", Some(&tail(&prompts::plain_dashes(&output), 2000)))
                         .await?;
+                    let _ = self.store.finish_wake_from_run(lease.run_id, loka_shared::ledgers::WakeOutcome::WorkDone).await;
                 }
                 "review" => {
                     self.after_review(&agent, &session, lease.run_id, &output)
-                        .await?
+                        .await?;
+                    let _ = self.store.finish_wake_from_run(lease.run_id, loka_shared::ledgers::WakeOutcome::WorkDone).await;
                 }
                 "publish" => self.after_publish(&agent, &session, completion).await?,
                 "action" => self.after_pr_action(&agent, lease.run_id, &output).await?,
+                "script" => self.after_script_schedule(lease.run_id, &output).await?,
                 other => bail!("unsupported runner job kind {other}"),
             }
             Ok::<(), anyhow::Error>(())
@@ -1050,7 +1215,12 @@ impl RunnerCoordinator {
         let quest = if read_only { self.store.get_session(lease.session_id).await?.and_then(|s| s.task_id) } else { None };
         let session = quest.is_some().then_some(lease.session_id);
         let quick = (lease.kind == "quick").then_some(lease.session_id);
-        let server = crate::mcp::Server::new(self.store.clone(), self.db.clone(), caller).in_quest(quest, session).in_quick(quick).in_aside(lease.kind == "aside", Some(lease.session_id));
+        let server = crate::mcp::Server::new(self.store.clone(), self.db.clone(), caller)
+            .with_transcripts(self.transcripts.clone())
+            .in_quest(quest, session)
+            .in_run(read_only.then_some(lease.run_id))
+            .in_quick(quick)
+            .in_aside(lease.kind == "aside", Some(lease.session_id));
         let server = if read_only { server.read_only() } else { server };
         let asking = match quest {
             Some(task) => self.store.room_asking(task).await?.is_some_and(|room| room.mode().asks()),
@@ -1114,6 +1284,35 @@ impl RunnerCoordinator {
             }
         }
         Ok(shown)
+    }
+
+    pub async fn broadcast_live(
+        &self,
+        lease: &LeaseContext,
+        frames: Vec<loka_shared::live_stream::LiveFrame>,
+    ) -> Result<()> {
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let Some(ctx) = self.store.run_live_context(lease.run_id).await? else {
+            return Ok(());
+        };
+        if !ctx.owner_allowed() {
+            return Ok(());
+        }
+        let environment = self.store.secrets_for_agent(lease.agent_id).await?;
+        let redactor = loka_shared::redaction::Redactor::new(environment.values());
+        loka_shared::live_stream::broadcast(
+            &self.store,
+            lease.agent_id,
+            Some(lease.session_id),
+            lease.run_id,
+            &ctx,
+            &redactor,
+            frames,
+        )
+        .await;
+        Ok(())
     }
 
     async fn is_compaction(&self, run_id: Uuid, kind: &str) -> Result<bool> {
@@ -1206,7 +1405,7 @@ impl RunnerCoordinator {
         main: &AgentSession,
         run_id: Uuid,
         output: &str,
-    ) -> Result<()> {
+    ) -> Result<loka_shared::ledgers::WakeOutcome> {
         let linked_items = self.run_inbox_items(run_id).await?;
         let items: Vec<_> = linked_items.iter().filter(|item| item.status == "processing").cloned().collect();
         let output = if !linked_items.is_empty() && items.is_empty() { "" } else { output };
@@ -1214,6 +1413,7 @@ impl RunnerCoordinator {
         let thread = self.store.reply_thread(agent, &items).await?;
         let root = loka_shared::replies::reply_root(&items);
         let (text, actions) = prompts::split_actions(output);
+        let actions_count = actions.len();
         let mut problems = prompts::action_problems(output);
         let mut replied = false;
         let mut started = HashSet::new();
@@ -1278,7 +1478,7 @@ impl RunnerCoordinator {
                                 main,
                                 task_id,
                                 start_brief,
-                                review.unwrap_or(false) || choice.is_some(),
+                                review.unwrap_or(self.store.care_for_task(agent, task_id).await.reviews()) || choice.is_some(),
                                 choice.as_ref(),
                             )
                             .await
@@ -1431,7 +1631,9 @@ impl RunnerCoordinator {
                 .set_agent_status(agent.id, "idle", current.status_detail.as_deref())
                 .await?;
         }
-        Ok(())
+        let wake_outcome = loka_shared::ledgers::classify_turn_outcome(replied, actions_count, !started.is_empty(), !text.trim().is_empty(), false);
+        let _ = self.store.record_tick_outcomes(&items, wake_outcome == loka_shared::ledgers::WakeOutcome::Noop).await;
+        Ok(wake_outcome)
     }
 
     async fn start_task(
@@ -1487,7 +1689,8 @@ impl RunnerCoordinator {
         let options = self.store.quest_options(task.id).await?;
         let opening_attempts = if options.attempts > 1 { 1 } else { options.attempts.max(1) };
         let dirs: Vec<String> = (1..=opening_attempts).map(|i| crate::quests::attempt_dir(&workspace, i)).collect();
-        let rules = self.work_rules(agent).await?;
+        let brief_context = format!("{} {}", task.description.as_deref().unwrap_or(""), brief.unwrap_or(""));
+        let rules = self.work_rules(agent, task.repo.as_deref(), Some("task"), Some(&brief_context)).await?;
         let opened = crate::quests::open_sessions(
             &self.store,
             crate::quests::QuestStart { agent, main, task: &task, brief, review, reviewer, rules: &rules, options: &options, world_tools: true },
@@ -1545,7 +1748,8 @@ impl RunnerCoordinator {
         let workspace = current.working_dir.clone().ok_or_else(|| anyhow!("prework session has no workspace"))?;
         let brief = current.asked_by.as_ref().and_then(|value| value.get("brief")).and_then(Value::as_str);
         let dirs: Vec<String> = (1..=options.attempts.max(1)).map(|attempt| crate::quests::attempt_dir(&workspace, attempt)).collect();
-        let rules = self.work_rules(agent).await?;
+        let brief_context = format!("{} {}", task.description.as_deref().unwrap_or(""), brief.unwrap_or(""));
+        let rules = self.work_rules(agent, task.repo.as_deref(), Some("task"), Some(&brief_context)).await?;
         let opened = crate::quests::fan_out_sessions(
             &self.store,
             crate::quests::QuestStart {
@@ -1618,7 +1822,19 @@ impl RunnerCoordinator {
         match finish_step(&report, self.reviews_enabled && session.wants_review() && session.review_rounds < self.max_review_rounds, None) {
             Finish::Fail(_) if salvages(&report, has_repo) => self.queue_publish(agent, &session, run_id).await,
             Finish::Fail(error) => self.finalize_task(agent, &session, None, Some(error), None, None).await,
-            Finish::Review => self.queue_review(agent, &session, run_id).await,
+            Finish::Review => {
+                if let Some(task_id) = session.task_id {
+                    if let Some(breach) = self.store.quest_cap_breached(task_id).await? {
+                        let _ = self.store.record_quest_cap_handoff(task_id, agent.id, "starting an independent review", &breach).await;
+                        return if has_repo {
+                            self.queue_publish(agent, &session, run_id).await
+                        } else {
+                            self.finalize_task(agent, &session, None, None, None, None).await
+                        };
+                    }
+                }
+                self.queue_review(agent, &session, run_id).await
+            }
             Finish::Publish if has_repo => self.queue_publish(agent, &session, run_id).await,
             Finish::Publish => self.finalize_task(agent, &session, None, None, None, None).await,
         }
@@ -1682,18 +1898,22 @@ impl RunnerCoordinator {
         match outcome {
             AttemptsOutcome::Settled | AttemptsOutcome::Waiting => Ok(()),
             AttemptsOutcome::Winner(id) => {
-                let winner = crate::quests::settle(&self.store, agent, task_id, id, "The only attempt that finished").await?;
+                let Some(winner) = crate::quests::settle(&self.store, agent, task_id, id, "The only attempt that finished").await? else {
+                    return Ok(());
+                };
                 self.ship_winner(agent, &winner, None, run_id).await
             }
             AttemptsOutcome::Compare(ids) => {
                 let task = self.db.get_task(task_id).await?.ok_or_else(|| anyhow!("task disappeared"))?;
                 let candidates = crate::quests::candidates(&self.store, &ids).await?;
-                let rules = self.work_rules(agent).await?;
+                let rules = self.work_rules(agent, task.repo.as_deref(), Some("review"), task.description.as_deref()).await?;
                 crate::quests::queue_compare(&self.store, agent, &task, task.target_branch_or_default(), &rules, &candidates).await?;
                 Ok(())
             }
             AttemptsOutcome::NoneFinished => {
-                let last = crate::quests::settle(&self.store, agent, task_id, session.id, "No attempt finished").await?;
+                let Some(last) = crate::quests::settle(&self.store, agent, task_id, session.id, "No attempt finished").await? else {
+                    return Ok(());
+                };
                 match error {
                     Some(error) => {
                         self.db.set_error(task_id, &format!("Every attempt failed. Last error: {error}")).await?;
@@ -1718,7 +1938,9 @@ impl RunnerCoordinator {
         }
         let (winner, verdict) = crate::quests::pick(output, &candidates);
         let why = verdict.get("summary").and_then(Value::as_str).unwrap_or("").to_string();
-        let winner = crate::quests::settle(&self.store, agent, task_id, winner, &why).await?;
+        let Some(winner) = crate::quests::settle(&self.store, agent, task_id, winner, &why).await? else {
+            return Ok(());
+        };
         self.ship_winner(agent, &winner, Some(verdict), run_id).await
     }
 
@@ -1777,7 +1999,7 @@ impl RunnerCoordinator {
                 usage_baseline: json!({}),
             })
             .await?;
-        let rules = self.work_rules(agent).await?;
+        let rules = self.work_rules(agent, task.repo.as_deref(), Some("review"), task.description.as_deref()).await?;
         let mut prompt = prompts::review(&task, task.target_branch_or_default());
         let author_output = match self.store.last_run_id(task_session.id).await? {
             Some(id) => self.store.get_run(id).await?.and_then(|r| r.output),
@@ -1789,8 +2011,8 @@ impl RunnerCoordinator {
                 "\n\nThe author was bound by these rules. Any violation is a finding:\n{rules}"
             ));
         }
-        let run = self.store
-            .create_run(NewRun {
+        let Some(run) = self.store
+            .create_quest_run(NewRun {
                 session_id: review.id,
                 agent_id: agent.id,
                 task_id: Some(task.id),
@@ -1801,7 +2023,11 @@ impl RunnerCoordinator {
                 timeout_secs: task_timeout(),
                 request: None,
             })
-            .await?;
+            .await?
+        else {
+            self.store.set_session_status(review.id, "archived", None).await?;
+            return Ok(());
+        };
         self.store
             .set_run_activity(&run, &format!("Getting \"{}\" reviewed", task.title))
             .await?;
@@ -1904,10 +2130,19 @@ impl RunnerCoordinator {
             if fix_queued {
                 return Ok(());
             }
-            let round = self.store.bump_review_round(task_session.id).await?;
             let task_id = task_session
                 .task_id
                 .ok_or_else(|| anyhow!("task session has no task"))?;
+            if let Some(breach) = self.store.quest_cap_breached(task_id).await? {
+                let _ = self.store.record_quest_cap_handoff(task_id, agent.id, "starting another review-fix round", &breach).await;
+                let task = self.db.get_task(task_id).await?;
+                return if task.as_ref().and_then(|task| task.repo.as_ref()).is_some() {
+                    self.queue_publish(agent, &task_session, run_id).await
+                } else {
+                    self.finalize_task(agent, &task_session, Some(verdict_value), None, None, None).await
+                };
+            }
+            let round = self.store.bump_review_round(task_session.id).await?;
             let task = self
                 .db
                 .get_task(task_id)
@@ -1918,12 +2153,9 @@ impl RunnerCoordinator {
                 .working_dir
                 .clone()
                 .ok_or_else(|| anyhow!("task has no quest folder"))?;
-            let prompt = with_rules(
-                prompts::review_fix(&task, &workspace, &findings, round),
-                &self.work_rules(agent).await?,
-            );
-            let run = self.store
-                .create_run(NewRun {
+            let prompt = prompts::review_fix(&task, &workspace, &findings, round);
+            let Some(run) = self.store
+                .create_quest_run(NewRun {
                     session_id: task_session.id,
                     agent_id: agent.id,
                     task_id: Some(task.id),
@@ -1934,7 +2166,10 @@ impl RunnerCoordinator {
                     timeout_secs: task_timeout(),
                     request: Some(loka_shared::run_request::RunRequest::fix(&findings)),
                 })
-                .await?;
+                .await?
+            else {
+                return Ok(());
+            };
             self.store
                 .set_session_status(task_session.id, "active", None)
                 .await?;
@@ -1981,8 +2216,8 @@ impl RunnerCoordinator {
         if pending {
             return Ok(());
         }
-        let run = self.store
-            .create_run(NewRun {
+        let Some(run) = self.store
+            .create_quest_run(NewRun {
                 session_id: task_session.id,
                 agent_id: agent.id,
                 task_id: Some(task_id),
@@ -1993,7 +2228,10 @@ impl RunnerCoordinator {
                 timeout_secs: task_timeout(),
                 request: None,
             })
-            .await?;
+            .await?
+        else {
+            return Ok(());
+        };
         self.store
             .set_session_status(task_session.id, "active", None)
             .await?;
@@ -2126,6 +2364,9 @@ impl RunnerCoordinator {
                 self.store.record_published_head(task_id, reported.url(), head).await?;
             }
         }
+        if self.store.quest_held(task_id).await? {
+            return Ok(());
+        }
         if completion.publish_pr_state.as_deref() == Some("open") {
             if let (Some(reported), Some(observed_at)) = (pr, completion.publish_pr_checked_at.as_ref()) {
                 let milestones = MilestoneStore::new(self.store.pool().clone());
@@ -2137,16 +2378,16 @@ impl RunnerCoordinator {
                 let Some(reported) = pr else {
                     bail!("merged publish completion has no recorded pull request")
                 };
-                self.settle_merged(agent, session, task_id, reported.url()).await
+                if self.store.settle_published_pr(task_id, reported.url(), true, None).await? {
+                    self.store.set_session_status(session.id, "completed", None).await?;
+                }
+                Ok(())
             }
             Some("closed") => {
                 let Some(reported) = pr else {
                     bail!("closed publish completion has no recorded pull request")
                 };
-                let settled = match completion.publish_pr_checked_at.as_ref() {
-                    Some(observed_at) => self.store.settle_pr_observed(task_id, reported.url(), false, observed_at.to_owned()).await?,
-                    None => self.store.settle_pr(task_id, reported.url(), false).await?,
-                };
+                let settled = self.store.settle_published_pr(task_id, reported.url(), false, completion.publish_pr_checked_at).await?;
                 if !settled {
                     return Ok(());
                 }
@@ -2208,6 +2449,13 @@ impl RunnerCoordinator {
             None,
         )
         .await
+    }
+
+    async fn after_script_schedule(&self, run_id: Uuid, output: &str) -> Result<()> {
+        let result = loka_shared::script_schedules::ScriptResult::from_output(output)
+            .unwrap_or_else(|| loka_shared::script_schedules::ScriptResult::failed("the device sent back an unreadable script result; update the Loka app on it"));
+        let _ = self.store.settle_script_schedule(run_id, &result).await?;
+        Ok(())
     }
 
     async fn after_pr_action(&self, agent: &WorldAgent, run_id: Uuid, output: &str) -> Result<()> {
@@ -2326,7 +2574,7 @@ impl RunnerCoordinator {
                 was_completed,
                 &report,
                 self.reviews_enabled,
-                session.wants_review(),
+                session.wants_review() && session.review_rounds < self.max_review_rounds,
                 nudge_available,
                 has_repo,
                 pr_sync,
@@ -2345,6 +2593,17 @@ impl RunnerCoordinator {
                         .await?;
                 }
                 FollowupStep::Review => {
+                    if let Some(task_id) = session.task_id {
+                        if let Some(breach) = self.store.quest_cap_breached(task_id).await? {
+                            let _ = self.store.record_quest_cap_handoff(task_id, agent.id, "starting an independent review", &breach).await;
+                            if has_repo {
+                                self.queue_publish(agent, &session, run_id).await?;
+                            } else {
+                                self.finalize_task(agent, &session, verdict, None, None, None).await?;
+                            }
+                            return Ok(());
+                        }
+                    }
                     self.queue_review(agent, &session, run_id).await?;
                 }
                 FollowupStep::Settle => {
@@ -2386,31 +2645,35 @@ impl RunnerCoordinator {
         Ok(delivered)
     }
 
-    async fn quick_rules(&self, agent: &WorldAgent) -> Result<String> {
-        let rules: Vec<_> = self.store.rules_for(agent.owner_user_id, agent.org_id).await?.into_iter().filter(|r| r.scope == "talk").collect();
-        let talk = prompts::rules(&rules, "talk", &self.owner_name);
-        Ok([talk, self.work_rules(agent).await?].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n"))
+    async fn quick_rules(&self, agent: &WorldAgent, brief: Option<&str>) -> Result<String> {
+        let (rules, _) = self.rules_in_place(agent, None, Some("quick")).await?;
+        let talk_only: Vec<_> = rules.into_iter().filter(|r| r.scope == "talk").collect();
+        let talk = prompts::rules(&talk_only, "talk", &self.owner_name);
+        Ok([talk, self.work_rules(agent, None, Some("quick"), brief).await?].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n"))
     }
 
     async fn after_aside(
         &self,
         agent: &WorldAgent,
         session: &AgentSession,
+        run_id: Uuid,
         output: &str,
     ) -> Result<()> {
         let text = prompts::plain_dashes(&prompts::split_actions(output).0);
-        self.record_aside(agent, session, text, "completed").await
+        self.record_aside(agent, session, Some(run_id), text, "completed").await
     }
 
     async fn after_aside_failure(
         &self,
         agent: &WorldAgent,
         session: &AgentSession,
+        run_id: Option<Uuid>,
         error: &str,
     ) -> Result<()> {
         self.record_aside(
             agent,
             session,
+            run_id,
             format!("(could not answer: {error})"),
             "failed",
         )
@@ -2421,6 +2684,7 @@ impl RunnerCoordinator {
         &self,
         agent: &WorldAgent,
         session: &AgentSession,
+        run_id: Option<Uuid>,
         text: String,
         status: &str,
     ) -> Result<()> {
@@ -2463,7 +2727,7 @@ impl RunnerCoordinator {
                         author_agent_id: Some(agent.id),
                         body: &text,
                         session_id: Some(session.id),
-                        run_id: None,
+                        run_id,
                         meta: in_thread(Value::Null, thread),
                     })
                     .await?
@@ -2474,25 +2738,26 @@ impl RunnerCoordinator {
             .get("agent_id")
             .and_then(Value::as_str)
             .and_then(|value| value.parse::<Uuid>().ok());
+        let mut answered_event = NewEvent::new("aside.answered")
+            .agent(agent.id)
+            .session(session.id)
+            .payload(in_thread(
+                json!({
+                    "aside_session_id": session.id,
+                    "agent": agent.name,
+                    "agent_slug": agent.slug,
+                    "question": asked_by.get("question"),
+                    "answer": text,
+                    "asked_by": asked_by,
+                    "message_id": message_id
+                }),
+                thread,
+            ));
+        if let Some(run_id) = run_id {
+            answered_event = answered_event.run(run_id);
+        }
         self.store
-            .emit(
-                NewEvent::new("aside.answered")
-                    .agent(agent.id)
-                    .session(session.id)
-                    .payload(in_thread(
-                        json!({
-                            "aside_session_id": session.id,
-                            "agent": agent.name,
-                            "agent_slug": agent.slug,
-                            "question": asked_by.get("question"),
-                            "answer": text,
-                            "asked_by": asked_by,
-                            "message_id": message_id
-                        }),
-                        thread,
-                    )),
-                asker.map(|agent_id| (agent_id, "aside.answered")),
-            )
+            .emit(answered_event, asker.map(|agent_id| (agent_id, "aside.answered")))
             .await?;
         self.store.deliver_guest_answer(agent, session, &text, status == "completed").await?;
         Ok(())
@@ -2638,6 +2903,7 @@ impl RunnerCoordinator {
             "timing": wrap.timing
         });
         wrap.add_decisions(&mut payload);
+        wrap.add_pr_action(&mut payload);
         if let Some(diagnosis) = &diagnosis {
             diagnosis.merge_into(&mut payload);
         }
@@ -2663,8 +2929,13 @@ impl RunnerCoordinator {
         error: &str,
         timed_out: bool,
     ) -> Result<()> {
+        let _ = self.store.finish_wake_from_run(run_id, loka_shared::ledgers::WakeOutcome::Failed).await;
         if kind == pr_actions::KIND {
             self.store.settle_pr_action(run_id, &pr_actions::Outcome::failed(loka_shared::cli_errors::describe(error))).await?;
+            return Ok(());
+        }
+        if kind == loka_shared::script_schedules::KIND {
+            self.store.settle_script_schedule(run_id, &loka_shared::script_schedules::ScriptResult::failed(loka_shared::cli_errors::describe(error))).await?;
             return Ok(());
         }
         if self.is_compaction(run_id, kind).await? {
@@ -2775,7 +3046,7 @@ impl RunnerCoordinator {
             return Ok(());
         }
         if kind == "aside" {
-            self.after_aside_failure(agent, session, error).await?;
+            self.after_aside_failure(agent, session, Some(run_id), error).await?;
             return Ok(());
         }
         if kind == "quick" {
@@ -3085,14 +3356,85 @@ impl RunnerCoordinator {
         Ok(())
     }
 
-    async fn work_rules(&self, agent: &WorldAgent) -> Result<String> {
-        let rules = prompts::rules(
-            &self.store.rules_for(agent.owner_user_id, agent.org_id).await?,
-            "work",
-            &self.owner_name,
-        );
-        let teams = prompts::teams(&self.store.teams_of_agent(agent.id).await?, agent.id, "work");
-        Ok([rules, teams].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n"))
+    async fn rules_in_place(
+        &self,
+        agent: &WorldAgent,
+        repo: Option<&str>,
+        kind: Option<&str>,
+    ) -> Result<(Vec<loka_shared::world::WorldRule>, Vec<loka_shared::world::WorldRule>)> {
+        let (rules, teams) = tokio::try_join!(self.store.rules_for(agent.owner_user_id, agent.org_id), self.store.teams_of_agent(agent.id))?;
+        let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
+        let place = loka_shared::world::RulePlace { agent: agent.id, teams: &team_ids, repo, kind };
+        Ok(prompts::split_rules_for_place(rules, &place))
+    }
+
+    async fn work_rules(&self, agent: &WorldAgent, repo: Option<&str>, kind: Option<&str>, brief: Option<&str>) -> Result<String> {
+        let (rules, teams) = tokio::try_join!(self.store.rules_for(agent.owner_user_id, agent.org_id), self.store.teams_of_agent(agent.id))?;
+        let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
+        let place = loka_shared::world::RulePlace { agent: agent.id, teams: &team_ids, repo, kind };
+        let (matching, other_approvals) = prompts::split_rules_for_place(rules, &place);
+        Ok([
+            prompts::rules_for_work(&matching, &other_approvals, &self.owner_name, brief).text,
+            prompts::teams(&teams, agent.id, "work"),
+        ]
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n"))
+    }
+
+    async fn measure_job_rules(
+        &self,
+        agent: &WorldAgent,
+        kind: &str,
+        repo: Option<&str>,
+        prompt: &str,
+        skills: &[RunnerSkill],
+        instructions_sent: bool,
+    ) -> (usize, usize, usize) {
+        let skills_bytes: usize = skills.iter().map(|s| s.name.len() + 64).sum();
+        if kind == "turn" {
+            if !instructions_sent {
+                return (0, 0, 0);
+            }
+            let Ok((rules, teams, before_big_work)) = tokio::try_join!(
+                self.store.rules_for(agent.owner_user_id, agent.org_id),
+                async { Ok::<_, anyhow::Error>(self.store.teams_of_agent(agent.id).await.unwrap_or_default()) },
+                self.store.agent_before_big_work(agent),
+            ) else {
+                return (0, 0, skills_bytes);
+            };
+            let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
+            let rules = loka_shared::world::rules_for_main(rules, agent.id, &team_ids);
+            let care = loka_shared::care::level(&loka_shared::world::without_repo_rules(&rules)).before_big_work(before_big_work);
+            let bd = prompts::rules_breakdown(&rules, &[], "talk", &self.owner_name, None);
+            let notes_skills = skills_bytes + prompts::teams(&teams, agent.id, "talk").len();
+            return (bd.rules_bytes + prompts::before_big_work(care).len(), bd.approvals_bytes, notes_skills);
+        }
+        if !matches!(kind, "task" | "followup" | "review" | "quick" | "direct") {
+            return (0, 0, 0);
+        }
+        let rkind = match kind {
+            "review" => "review",
+            "quick" => "quick",
+            "direct" => "direct",
+            _ => "task",
+        };
+        let Ok((rules, teams)) = tokio::try_join!(self.store.rules_for(agent.owner_user_id, agent.org_id), self.store.teams_of_agent(agent.id)) else {
+            return (0, 0, skills_bytes);
+        };
+        let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
+        let place = loka_shared::world::RulePlace { agent: agent.id, teams: &team_ids, repo, kind: Some(rkind) };
+        let (matching, other_approvals) = prompts::split_rules_for_place(rules, &place);
+        let mut bd = prompts::rules_for_work(&matching, &other_approvals, &self.owner_name, Some(prompt));
+        if kind == "quick" {
+            let talk_only: Vec<_> = matching.into_iter().filter(|r| r.scope == "talk").collect();
+            let talk_bd = prompts::rules_breakdown(&talk_only, &[], "talk", &self.owner_name, None);
+            bd.rules_bytes += talk_bd.rules_bytes;
+            bd.approvals_bytes += talk_bd.approvals_bytes;
+        }
+        let notes_skills = skills_bytes + prompts::teams(&teams, agent.id, "work").len();
+        (bd.rules_bytes, bd.approvals_bytes, notes_skills)
     }
 
     async fn stop_typing(&self, agent: &WorldAgent, run_id: Uuid) {
@@ -3440,14 +3782,6 @@ fn task_timeout() -> i32 {
     env_i32("WORLD_TASK_TIMEOUT_SECS", 3600)
 }
 
-fn with_rules(prompt: String, rules: &str) -> String {
-    if rules.is_empty() {
-        prompt
-    } else {
-        format!("{prompt}\n\n{rules}")
-    }
-}
-
 fn safe_component(value: &str) -> String {
     value
         .chars()
@@ -3606,6 +3940,7 @@ fn redact_runner_event(
         kind: event.kind.clone(),
         tool,
         text,
+        raw_bytes: event.raw_bytes.filter(|&bytes| bytes >= 0).map(|bytes| bytes.min(64 * 1024 * 1024)),
     }))
 }
 
@@ -3624,18 +3959,22 @@ mod tests {
             kind: loka_shared::runners::TOOL_TIMING_EVENT.into(),
             tool: Some("Bash".into()),
             text: "{}".into(),
+            raw_bytes: None,
         };
         assert!(redact_runner_event(&malformed, &redactor).unwrap().is_none());
         let text = RunnerEvent {
             kind: "text".into(),
             tool: None,
             text: "kept".into(),
+            raw_bytes: Some(700_000),
         };
-        assert_eq!(redact_runner_event(&text, &redactor).unwrap().unwrap().text, "kept");
+        let kept = redact_runner_event(&text, &redactor).unwrap().unwrap();
+        assert_eq!((kept.text.as_str(), kept.raw_bytes), ("kept", Some(700_000)));
         let unknown = RunnerEvent {
             kind: "unknown".into(),
             tool: None,
             text: String::new(),
+            raw_bytes: None,
         };
         assert!(redact_runner_event(&unknown, &redactor).is_err());
     }
@@ -3872,7 +4211,7 @@ mod tests {
         harness.store.record_published_head(task, "https://github.com/Acme/Shop/pull/7", head).await?;
         let rule = harness.store.create_rule(Some(owner), None, "allow", "Merge reviewed PRs in Acme/Shop").await?;
         harness.store.set_rule_repos(rule.id, owner, None, &["Acme/Shop".to_string()]).await?.expect("allow rule");
-        let spec = ActionSpec { kind: ActionKind::Merge, repo: "Acme/Shop".into(), number: 7, sha: head.into(), check: None };
+        let spec = ActionSpec { kind: ActionKind::Merge, repo: "Acme/Shop".into(), number: 7, sha: head.into(), check: None, quiet_on_success: false };
         let action = harness
             .store
             .create_pr_action(NewAction { user_id: owner, agent_id: agent, task_id: task, spec: &spec, run_at: None, on_event: Some("task.finished"), wait_days: None, note: None })
@@ -3992,7 +4331,7 @@ mod tests {
         let rule = harness.store.create_rule(Some(owner), None, "allow", "Merge reviewed PRs in Acme/Shop").await?;
         harness.store.set_rule_repos(rule.id, owner, None, &["Acme/Shop".to_string()]).await?.expect("allow rule");
 
-        let spec = ActionSpec { kind: ActionKind::Merge, repo: "Acme/Shop".into(), number: 7, sha: head.into(), check: None };
+        let spec = ActionSpec { kind: ActionKind::Merge, repo: "Acme/Shop".into(), number: 7, sha: head.into(), check: None, quiet_on_success: false };
         let action = harness
             .store
             .create_pr_action(NewAction { user_id: owner, agent_id: agent, task_id: task, spec: &spec, run_at: None, on_event: None, wait_days: None, note: None })
@@ -5705,6 +6044,7 @@ mod tests {
             work_summary: None,
             context_sent: None,
             published_head: None,
+            transcript_span: None,
         };
         coordinator.after_publish(&quest.agent, &session(&harness).await?, &published).await?;
         let (status, error, pr): (String, Option<String>, Option<String>) =
@@ -6712,6 +7052,7 @@ mod tests {
                     work_summary: None,
                     context_sent: Some(sent),
                     published_head: None,
+                    transcript_span: None,
                 };
                 harness.coordinator.record_sent_context(&lease, &completion).await?;
                 harness.store.set_session_cli_id(main, &format!("cli-{tag}")).await?;

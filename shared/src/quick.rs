@@ -353,12 +353,15 @@ impl WorldStore {
             .bind(session.id)
             .execute(self.pool())
             .await?;
+        let mut ev = NewEvent::new("message.created")
+            .agent(agent.id)
+            .actor(msg.author_user_id)
+            .session(session.id);
+        if let Some(run_id) = msg.run_id {
+            ev = ev.run(run_id);
+        }
         self.emit(
-            NewEvent::new("message.created")
-                .agent(agent.id)
-                .actor(msg.author_user_id)
-                .session(session.id)
-                .payload(crate::guests::in_thread(
+            ev.payload(crate::guests::in_thread(
                     json!({
                         "message_id": msg.id,
                         "author": if msg.author_kind == "agent" { agent.name.clone() } else { asker_name(session) },

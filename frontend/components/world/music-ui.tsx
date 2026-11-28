@@ -34,7 +34,7 @@ export function MusicDock({ open, meId, onClose }: { open: boolean; meId: string
   return (
     <div
       className={cn(
-        open ? "pointer-events-auto max-h-[calc(100vh-10rem)] w-[22rem] max-w-[calc(100vw-1.5rem)] overflow-y-auto" : "pointer-events-none fixed bottom-0 left-0 h-px w-px overflow-hidden opacity-0",
+        open ? "pointer-events-auto max-h-[calc(100vh-10rem)] w-88 max-w-[calc(100vw-1.5rem)] overflow-y-auto" : "pointer-events-none fixed bottom-0 left-0 h-px w-px overflow-hidden opacity-0",
       )}
       aria-hidden={!open}
     >

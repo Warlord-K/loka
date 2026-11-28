@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
 import { Trash, Key, FileArrowUp } from "@phosphor-icons/react";
-import { AnimatePresence } from "framer-motion";
+import { AnimatePresence } from "motion/react";
 import { cn } from "@/lib/utils";
 import {
   worldApi,
@@ -212,7 +212,7 @@ export function EnvironmentPanel({ ownerId, embedded = false }: { ownerId: strin
   };
 
   return (
-    <section id="world-environment" tabIndex={-1} className={cn("scroll-mt-5 outline-none", !embedded && "rounded-xl border-2 border-w-line bg-w-field/50 p-4 focus-visible:ring-2 focus-visible:ring-w-teal")}>
+    <section id="world-environment" tabIndex={-1} className={cn("scroll-mt-5 outline-hidden", !embedded && "rounded-xl border-2 border-w-line bg-w-field/50 p-4 focus-visible:ring-2 focus-visible:ring-w-teal")}>
       {!embedded && (
         <>
           <h3 className="mb-3 text-w-sm font-semibold text-w-strong">Environment</h3>
@@ -221,7 +221,7 @@ export function EnvironmentPanel({ ownerId, embedded = false }: { ownerId: strin
           </p>
         </>
       )}
-      {!environment && !error && <p className="text-w-sm text-w-muted">Loading...</p>}
+      {!environment && !error && <p className="text-w-sm text-w-muted"><Shimmer>Loading</Shimmer></p>}
       {environment && !configured && (
         <p className="mb-3 rounded-lg border-2 border-w-coral bg-w-card p-3 text-w-xs text-w-text2">
           Ask the operator to configure WORLD_SECRETS_KEY for the API and agent services before adding values.
@@ -364,7 +364,7 @@ export function EnvironmentPanel({ ownerId, embedded = false }: { ownerId: strin
             <button type="button" onClick={clearDraft} disabled={pending} className={BTN_SECONDARY_SM}>Cancel</button>
           )}
           <button type="submit" disabled={!configured || pending || !name.trim() || !value} className={BTN_PRIMARY_SM}>
-            {pending ? "Saving..." : warning ? "Save anyway" : replacing ? "Replace value" : "Save value"}
+            {pending ? <Shimmer>Saving</Shimmer> : warning ? "Save anyway" : replacing ? "Replace value" : "Save value"}
           </button>
         </div>
       </form>
@@ -588,7 +588,7 @@ function KeyEnvironments({
             Cancel
           </button>
           <button type="submit" disabled={busy || !labelOk || !value} className={BTN_PRIMARY_SM}>
-            {busy ? "Saving..." : "Save"}
+            {busy ? <Shimmer>Saving</Shimmer> : "Save"}
           </button>
           {label && !labelOk && <p className="w-full text-w-2xs text-w-warn">Use lowercase letters, digits and dashes, starting with a letter, and not the word default.</p>}
         </form>

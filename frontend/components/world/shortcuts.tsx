@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowCounterClockwise, X } from "@phosphor-icons/react";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { cn } from "@/lib/utils";
 import { MODAL, SCRIM, PIXEL } from "./styles";
@@ -121,7 +121,7 @@ function ShortcutRow({ id, label, bindings }: { id: ShortcutId; label: string; b
             setProblem(null);
             setRecording((on) => !on);
           }}
-          className={cn("inline-flex h-8 min-w-[5.5rem] items-center justify-center rounded-lg border-2 px-1.5 transition-colors duration-150", FOCUS, recording ? "border-w-teal bg-w-aqua" : "border-transparent hover:border-w-line2 hover:bg-w-paper")}
+          className={cn("inline-flex h-8 min-w-22 items-center justify-center rounded-lg border-2 px-1.5 transition-colors duration-150", FOCUS, recording ? "border-w-teal bg-w-aqua" : "border-transparent hover:border-w-line2 hover:bg-w-paper")}
         >
           {recording ? <span className="px-1 text-w-xs font-semibold text-w-link">Press keys</span> : <Keys keys={comboKeys(bindings[id], mac)} />}
         </button>
@@ -238,7 +238,7 @@ export function ShortcutSheet({ onClose }: { onClose: () => void }) {
     };
   }, [onClose]);
   return (
-    <motion.div {...SCRIM_MOTION} className={cn(SCRIM, "z-[80]")} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+    <motion.div {...SCRIM_MOTION} className={cn(SCRIM, "z-80")} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <motion.div
         {...MODAL_MOTION}
         role="dialog"

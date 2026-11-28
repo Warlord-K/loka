@@ -18,6 +18,7 @@ mod metrics;
 mod msgpack;
 mod routes;
 mod runner_wakes;
+mod runner_rpc;
 mod terminal;
 
 pub use config::ApiConfig;
@@ -32,6 +33,7 @@ pub struct AppState {
     pub signal_tx: tokio::sync::broadcast::Sender<std::sync::Arc<loka_shared::world::WorldEvent>>,
     pub runner_tx: runner_wakes::RunnerWakes,
     pub term: Arc<terminal::TermHub>,
+    pub runner_rpc: Arc<runner_rpc::RpcHub>,
 }
 
 #[tokio::main]
@@ -112,6 +114,7 @@ async fn main() -> anyhow::Result<()> {
         schedule_notify.clone(),
     ));
     let term = terminal::TermHub::new();
+    let runner_rpc = runner_rpc::RpcHub::new(uuid::Uuid::new_v4().simple().to_string(), None);
     let state = AppState {
         db,
         config,
@@ -121,6 +124,7 @@ async fn main() -> anyhow::Result<()> {
         signal_tx,
         runner_tx,
         term,
+        runner_rpc,
     };
     tokio::spawn(sweep_runner_leases(state.clone()));
     tokio::spawn(watch_open_files(file_limit));
@@ -182,6 +186,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/agents/{id}/sessions", get(routes::world::list_sessions))
         .route("/world/agents/{id}/runs", get(routes::world::list_runs))
         .route("/world/agents/{id}/usage", get(routes::world::agent_usage))
+        .route("/world/usage/ledgers", get(routes::world::usage_ledgers))
+        .route("/world/usage/ledgers/ab", get(routes::world::usage_ledgers_ab))
         .route(
             "/world/agents/{id}/schedules",
             get(routes::world::list_schedules).post(routes::world::create_schedule),
@@ -266,6 +272,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/sessions/{id}/review", post(routes::world::session_review))
         .route("/world/runs/{id}/text", get(routes::world::run_text))
         .route("/world/runs/{id}/events", get(routes::world::run_events))
+        .route("/world/runs/{id}/transcript", get(routes::world::run_transcript))
         .route("/world/runs/{id}/retry", post(routes::world::retry_run))
         .route("/world/runs/{id}/stop", post(routes::world::stop_run))
         .route(
@@ -331,6 +338,14 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/world/command-rules/{id}",
             axum::routing::delete(routes::environment::delete_command_rule),
+        )
+        .route(
+            "/world/host-permissions",
+            get(routes::environment::list_host_permissions).post(routes::environment::add_host_permission),
+        )
+        .route(
+            "/world/host-permissions/{id}",
+            axum::routing::delete(routes::environment::delete_host_permission),
         )
         .route("/world/shared-keys", get(routes::environment::list_shared))
         .route(
@@ -465,16 +480,19 @@ async fn main() -> anyhow::Result<()> {
         .route("/{runner_id}/workspaces", post(routes::runners::workspaces))
         .route("/{runner_id}/disk", post(routes::runners::disk_low))
         .route("/{runner_id}/stream", get(routes::runners::stream))
+        .route("/{runner_id}/rpc", get(routes::runners::rpc_socket))
         .route(
             "/leases/{lease_id}/heartbeat",
             post(routes::runners::lease_heartbeat),
         )
         .route("/leases/{lease_id}/events", post(routes::runners::events))
+        .route("/leases/{lease_id}/live", post(routes::runners::live))
         .route(
             "/leases/{lease_id}/complete",
             post(routes::runners::complete),
         )
         .route("/leases/{lease_id}/mcp", post(routes::runners::mcp))
+        .route("/leases/{lease_id}/host-grants/{grant}/claim", post(routes::runners::claim_host_grant))
         .route("/leases/{lease_id}/uploads/{upload_id}", get(routes::runners::lease_upload))
         .route(
             "/leases/{lease_id}/media",
@@ -673,6 +691,11 @@ async fn sweep_runner_leases(state: AppState) {
                 Ok(removed) => tracing::info!(removed, "removed empty failed main turns"),
                 Err(error) => tracing::error!(%error, "failed to tidy failed main turns"),
             }
+            match state.world.prune_ledgers(loka_shared::ledgers::LEDGER_RETENTION_DAYS).await {
+                Ok((0, 0)) => {}
+                Ok((prefix, wakes)) => tracing::info!(prefix, wakes, "pruned expired prefix and wake ledgers"),
+                Err(error) => tracing::error!(%error, "failed to prune ledgers"),
+            }
         }
         let coordinator = loka_agent::runner_server::RunnerCoordinator::new(
             state.db.clone(),
@@ -708,6 +731,9 @@ async fn sweep_runner_leases(state: AppState) {
             }
             Ok(_) => {}
             Err(error) => tracing::error!(%error, "runner lease sweep failed"),
+        }
+        if let Err(error) = state.world.settle_closed_wakes().await {
+            tracing::error!(%error, "failed to settle closed wake ledgers");
         }
         if let Err(error) = state.runners.apply_pending_moves().await {
             tracing::error!(%error, "pending device moves failed");
@@ -801,6 +827,27 @@ async fn relay_signals(database_url: String, tx: tokio::sync::broadcast::Sender<
     }
 }
 
+async fn wake_pending_runners(pool: &sqlx::PgPool, tx: &runner_wakes::RunnerWakes) {
+    if let Ok(runner_ids) = sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT DISTINCT runner_id FROM (
+           SELECT a.runner_id FROM agent_profiles a
+           JOIN agent_inbox i ON i.agent_id = a.id
+           WHERE a.runner_id IS NOT NULL AND a.paused_reason IS NULL AND i.status = 'pending'
+           UNION
+           SELECT r.runner_id FROM session_runs r
+           JOIN agent_profiles a ON a.id = r.agent_id
+           WHERE r.runner_id IS NOT NULL AND a.paused_reason IS NULL AND r.status = 'queued'
+         ) pending",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        for runner_id in runner_ids {
+            tx.wake(runner_id);
+        }
+    }
+}
+
 async fn relay_runner_events(
     database_url: String,
     pool: sqlx::PgPool,
@@ -819,32 +866,22 @@ async fn relay_runner_events(
                     .await;
                 if listened.is_ok() {
                     schedules.notify_waiters();
-                    if let Ok(runner_ids) = sqlx::query_scalar::<_, uuid::Uuid>(
-                        "SELECT DISTINCT runner_id FROM (
-                           SELECT a.runner_id FROM agent_profiles a
-                           JOIN agent_inbox i ON i.agent_id = a.id
-                           WHERE a.runner_id IS NOT NULL AND i.status = 'pending'
-                           UNION
-                           SELECT r.runner_id FROM session_runs r
-                           WHERE r.runner_id IS NOT NULL AND r.status = 'queued'
-                         ) pending",
-                    )
-                    .fetch_all(&pool)
-                    .await
-                    {
-                        for runner_id in runner_ids {
-                            tx.wake(runner_id);
-                        }
-                    }
+                    wake_pending_runners(&pool, &tx).await;
                     while let Ok(notification) = listener.recv().await {
                         match notification.channel() {
                             loka_shared::runners::CHANNEL_RUNNER_JOBS => {
-                                if let Ok(runner_id) = notification.payload().parse() {
+                                let payload = notification.payload().trim();
+                                if payload.is_empty() {
+                                    wake_pending_runners(&pool, &tx).await;
+                                } else if let Ok(runner_id) = payload.parse() {
                                     tx.wake(runner_id);
                                 }
                             }
                             loka_shared::world::CHANNEL_INBOX => {
-                                if let Ok(agent_id) = notification.payload().parse::<uuid::Uuid>() {
+                                let payload = notification.payload().trim();
+                                if payload.is_empty() {
+                                    wake_pending_runners(&pool, &tx).await;
+                                } else if let Ok(agent_id) = payload.parse::<uuid::Uuid>() {
                                     let runners = loka_shared::runners::RunnerStore::new(pool.clone());
                                     if let Ok(Some(runner_id)) = runners.runner_for_stranded(agent_id).await {
                                         match runners.adopt_stranded(runner_id, Some(agent_id)).await {
@@ -899,4 +936,72 @@ fn print_login_link(base: Option<String>) -> anyhow::Result<()> {
         .unwrap_or_else(|| format!("http://localhost:{}", std::env::var("FRONTEND_PORT").ok().filter(|port| port.parse::<u16>().is_ok()).unwrap_or_else(|| "3000".into())));
     println!("{}", auth::login_link(&base, &secret));
     Ok(())
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wake_pending_runners_wakes_only_runners_with_unpaused_work() -> anyhow::Result<()> {
+        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?;
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let owner: uuid::Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'Wake') RETURNING id")
+            .bind(format!("wake-{tag}@example.test"))
+            .fetch_one(&pool)
+            .await?;
+        let ready_runner: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO world_runners (owner_user_id, name, token_hash, status) VALUES ($1, $2, $3, 'online') RETURNING id",
+        )
+        .bind(owner)
+        .bind(format!("ready-{tag}"))
+        .bind(uuid::Uuid::new_v4().simple().to_string().into_bytes())
+        .fetch_one(&pool)
+        .await?;
+        let paused_runner: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO world_runners (owner_user_id, name, token_hash, status) VALUES ($1, $2, $3, 'online') RETURNING id",
+        )
+        .bind(owner)
+        .bind(format!("paused-{tag}"))
+        .bind(uuid::Uuid::new_v4().simple().to_string().into_bytes())
+        .fetch_one(&pool)
+        .await?;
+        let active_agent: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, runner_id) VALUES ($1, 'Ready', 'claude', 'sonnet', $2, $3) RETURNING id",
+        )
+        .bind(format!("ready-{tag}"))
+        .bind(owner)
+        .bind(ready_runner)
+        .fetch_one(&pool)
+        .await?;
+        let paused_agent: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, runner_id, paused_reason) VALUES ($1, 'Paused', 'claude', 'sonnet', $2, $3, 'budget') RETURNING id",
+        )
+        .bind(format!("paused-{tag}"))
+        .bind(owner)
+        .bind(paused_runner)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("INSERT INTO agent_inbox (agent_id, kind, payload) VALUES ($1, 'message', '{}'::jsonb), ($2, 'message', '{}'::jsonb)")
+            .bind(active_agent)
+            .bind(paused_agent)
+            .execute(&pool)
+            .await?;
+
+        let wakes = runner_wakes::RunnerWakes::default();
+        let mut ready_sub = wakes.subscribe(ready_runner);
+        let mut paused_sub = wakes.subscribe(paused_runner);
+        wake_pending_runners(&pool, &wakes).await;
+
+        assert!(tokio::time::timeout(Duration::from_millis(200), ready_sub.woken()).await.is_ok());
+        assert!(tokio::time::timeout(Duration::from_millis(200), paused_sub.woken()).await.is_err());
+
+        sqlx::query("DELETE FROM agent_profiles WHERE id = ANY($1)").bind(vec![active_agent, paused_agent]).execute(&pool).await?;
+        sqlx::query("DELETE FROM world_runners WHERE id = ANY($1)").bind(vec![ready_runner, paused_runner]).execute(&pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(&pool).await?;
+        Ok(())
+    }
 }

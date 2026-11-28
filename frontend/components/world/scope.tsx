@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState, useSyncExternalStore } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { User, UsersThree } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { SEGMENT_SPRING } from "./motion";
@@ -77,7 +77,7 @@ export function ScopeToggle({ others, className, labelClassName }: { others: num
   };
   const segment = (on: boolean) =>
     cn(
-      "relative isolate inline-flex h-full select-none items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-w-xs font-semibold transition-[color,transform] duration-200 ease-w-out active:scale-[0.96] active:duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-w-teal motion-reduce:transform-none",
+      "relative isolate inline-flex h-full select-none items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-w-xs font-semibold transition-[color,transform,translate,scale,rotate] duration-200 ease-w-out active:scale-[0.96] active:duration-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal motion-reduce:transform-none",
       on ? "text-w-oninvert" : "text-w-text2 hover:text-w-strong",
     );
   const pill = (
@@ -109,7 +109,7 @@ export function ScopeToggle({ others, className, labelClassName }: { others: num
             <UsersThree size={14} weight="bold" className="relative" />
             <span className={cn("relative", labelClassName)}>Everyone&apos;s</span>
             {others > 0 && (
-              <span className={cn("relative min-w-[1.25rem] rounded px-1 text-center text-w-3xs font-semibold tabular-nums transition-colors duration-200", all ? "bg-w-oninvert/15 text-w-oninvert" : "bg-w-sand text-w-text2")}>
+              <span className={cn("relative min-w-5 rounded px-1 text-center text-w-3xs font-semibold tabular-nums transition-colors duration-200", all ? "bg-w-oninvert/15 text-w-oninvert" : "bg-w-sand text-w-text2")}>
                 {others}
               </span>
             )}

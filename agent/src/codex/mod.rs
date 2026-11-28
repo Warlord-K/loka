@@ -220,11 +220,12 @@ fn lean_overrides_for(opts: &CliOptions<'_>, mode: sandbox::Mode) -> Vec<String>
     LEAN_OFF_FEATURES.iter().chain(shell).map(|feature| format!("features.{feature}=false")).collect()
 }
 
-pub(crate) async fn writable_roots(dir: &Path) -> Vec<PathBuf> {
+pub(crate) async fn writable_roots(dir: &Path, extra: &[PathBuf]) -> Vec<PathBuf> {
     let env_dir = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
     let mut roots: Vec<PathBuf> = crate::cli::git_common_dir(dir).await.into_iter().collect();
     roots.extend(crate::cli::private_temp_dir(dir).into_iter().flat_map(|temp| crate::cli::both_spellings(&temp)));
     roots.extend(env_dir("WORLD_RUNNER_CODEX_STATE_DIR"));
+    roots.extend(extra.iter().cloned());
     if crate::cli::JobUid::current().is_none() {
         roots.extend(owner_cache_roots(env_dir("HOME").as_deref()));
     }
@@ -275,7 +276,7 @@ async fn run_exec(opts: CliOptions<'_>) -> Result<CliResult> {
         "workspace-write" => {
             cmd.arg("--approve-for-me");
             cmd.arg("-c").arg("sandbox_workspace_write.network_access=true");
-            let roots = writable_roots(opts.working_dir).await;
+            let roots = writable_roots(opts.working_dir, &crate::cli::extra_writable(&opts.environment)).await;
             if !roots.is_empty() {
                 cmd.arg("-c").arg(format!("sandbox_workspace_write.writable_roots={}", serde_json::to_string(&roots)?));
             }
@@ -684,8 +685,7 @@ pub(crate) fn mcp_args(cmd: &mut tokio::process::Command, opts: &CliOptions<'_>)
     }
     if let Some(mcp) = opts.mcp_config_json.as_deref() {
         cmd.arg("-c").arg("mcp_optional_startup_grace_ms=0");
-        let approve_tools = opts.approval == crate::cli::Approval::Full;
-        let (overrides, mcp_env) = mcp_overrides(mcp, &host, approve_tools)?;
+        let (overrides, mcp_env) = mcp_overrides(mcp, &host)?;
         for value in overrides {
             cmd.arg("-c").arg(value);
         }
@@ -694,7 +694,7 @@ pub(crate) fn mcp_args(cmd: &mut tokio::process::Command, opts: &CliOptions<'_>)
     Ok(())
 }
 
-fn mcp_overrides(mcp_json: &str, host: &std::collections::BTreeSet<String>, approve_tools: bool) -> Result<McpOverrides> {
+fn mcp_overrides(mcp_json: &str, host: &std::collections::BTreeSet<String>) -> Result<McpOverrides> {
     let v = serde_json::from_str::<serde_json::Value>(mcp_json)?;
     let Some(servers) = v.get("mcpServers").and_then(|s| s.as_object()) else {
         return Ok((Vec::new(), Vec::new()));
@@ -796,7 +796,7 @@ fn mcp_overrides(mcp_json: &str, host: &std::collections::BTreeSet<String>, appr
                 "{prefix}.default_tools_approval_mode={}",
                 serde_json::to_string(mode)?
             ));
-        } else if name == "world" || approve_tools {
+        } else if name == "world" {
             out.push(format!("{prefix}.default_tools_approval_mode=\"approve\""));
         }
     }
@@ -810,6 +810,29 @@ fn shorten_path(path: &str) -> String {
     }
     let shortened: Vec<&str> = parts.into_iter().rev().collect();
     format!("…/{}", shortened.join("/"))
+}
+
+pub(crate) fn extract_reasoning_text(item: &serde_json::Value) -> String {
+    if let Some(summary) = item.get("summary").and_then(|v| v.as_array()) {
+        let parts: Vec<&str> = summary
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .as_str()
+                    .or_else(|| entry.get("text").and_then(|v| v.as_str()))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !parts.is_empty() {
+            return parts.join("\n");
+        }
+    }
+    item.get("text")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn emit_item_events(
@@ -913,11 +936,28 @@ fn emit_item_events(
                 let _ = tx.send(timing);
             }
         }
+        "reasoning" if event_type == "item.completed" => {
+            let text = extract_reasoning_text(item);
+            if !text.is_empty() {
+                let _ = tx.send(StreamEvent::Thinking { text, done: true });
+            }
+        }
         "agent_message" if event_type == "item.completed" => {
             let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
             if !text.trim().is_empty() {
                 *last_agent_message = text.to_string();
                 let _ = tx.send(StreamEvent::AssistantText(text.trim().to_string()));
+                if item.get("phase").and_then(|v| v.as_str()) == Some("commentary") {
+                    let _ = tx.send(StreamEvent::Submessage {
+                        text: text.trim().to_string(),
+                        done: true,
+                    });
+                } else {
+                    let _ = tx.send(StreamEvent::TextDelta {
+                        text: text.to_string(),
+                        done: true,
+                    });
+                }
             }
         }
         _ => {}
@@ -978,7 +1018,7 @@ mod tests {
         let work = gates.base.join("work");
         std::fs::create_dir_all(&work).unwrap();
         {
-            let roots = super::writable_roots(&work).await;
+            let roots = super::writable_roots(&work, &[]).await;
             for gate in &gates.paths.readable {
                 assert!(!roots.iter().any(|root| gate.starts_with(root)), "{} must stay read only: {roots:?}", gate.display());
             }
@@ -1057,7 +1097,7 @@ mod tests {
     #[test]
     fn translates_mcp_json_to_config_overrides() {
         let json = r#"{"mcpServers":{"remote":{"url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer credential \"quoted\"","X-API-Key":"secret-key"}},"slack":{"command":"/usr/bin/python3","args":["slack_mcp.py"],"default_tools_approval_mode":"approve"},"world":{"command":"/bin/loka","args":["mcp"],"env":{"WORLD_AGENT_ID":"abc"}}}}"#;
-        let (overrides, child_env) = mcp_overrides(json, &Default::default(), false).unwrap();
+        let (overrides, child_env) = mcp_overrides(json, &Default::default()).unwrap();
         assert_eq!(
             overrides
                 .iter()
@@ -1074,8 +1114,6 @@ mod tests {
         assert!(!overrides
             .iter()
             .any(|value| value.starts_with("mcp_servers.remote.default_tools_approval_mode=")));
-        let (full, _) = mcp_overrides(json, &Default::default(), true).unwrap();
-        assert!(full.iter().any(|value| value == r#"mcp_servers.remote.default_tools_approval_mode="approve""#), "full access owner runs use their connectors");
         assert!(!overrides.join(" ").contains("credential"));
         assert!(!overrides.join(" ").contains("secret-key"));
         assert!(!overrides.join(" ").contains("\"abc\""));
@@ -1114,7 +1152,7 @@ mod tests {
         assert!(off.contains(&"mcp_servers.ghar.enabled=false".to_string()));
         assert!(!off.iter().any(|value| value.contains("node.repl")));
         let host = std::collections::BTreeSet::from(["github".to_string()]);
-        let (overrides, _) = mcp_overrides(r#"{"mcpServers":{"github":{"command":"x"}}}"#, &host, false).unwrap();
+        let (overrides, _) = mcp_overrides(r#"{"mcpServers":{"github":{"command":"x"}}}"#, &host).unwrap();
         assert!(overrides.iter().all(|value| value.starts_with("mcp_servers.github_world.")), "{overrides:?}");
     }
 
@@ -1161,7 +1199,7 @@ mod tests {
     #[test]
     fn skips_mcp_servers_without_exactly_one_transport() {
         let json = r#"{"mcpServers":{"bare":{"args":["-y","x"]},"headers":{"headers":{"K":"v"}},"both":{"command":"x","url":"https://x"},"typed":{"command":5},"empty":{},"ok":{"url":"https://x"}}}"#;
-        let (overrides, env) = mcp_overrides(json, &Default::default(), true).unwrap();
+        let (overrides, env) = mcp_overrides(json, &Default::default()).unwrap();
         assert!(overrides.iter().all(|value| value.starts_with("mcp_servers.ok.")), "{overrides:?}");
         assert!(overrides.iter().any(|value| value == r#"mcp_servers.ok.url="https://x""#));
         assert!(env.is_empty());
@@ -1170,7 +1208,7 @@ mod tests {
     #[test]
     fn keeps_same_mcp_key_values_isolated_per_server() {
         let json = r#"{"mcpServers":{"one":{"command":"one","env":{"TOKEN":"first"}},"two":{"command":"two","env":{"TOKEN":"second"}}}}"#;
-        let (overrides, child_env) = mcp_overrides(json, &Default::default(), false).unwrap();
+        let (overrides, child_env) = mcp_overrides(json, &Default::default()).unwrap();
         assert!(!overrides.join(" ").contains("first"));
         assert!(!overrides.join(" ").contains("second"));
         assert_eq!(child_env[0].1, "first");
@@ -1449,5 +1487,38 @@ mod redaction_tests {
             drop(tx);
             assert_whole_then_hidden(drain(rx), 4, "codex exec", pad);
         }
+    }
+
+    #[test]
+    fn exec_parser_emits_reasoning_and_commentary_and_drops_encrypted_content() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut last = String::new();
+        let mut timings = crate::cli::ToolTimings::default();
+        super::emit_item_events(
+            &tx,
+            "reasoning",
+            "item.completed",
+            &json!({"type": "reasoning", "summary": [{"text": "Inspecting tests"}], "encrypted_content": "opaque"}),
+            &mut last,
+            &mut timings,
+        );
+        super::emit_item_events(
+            &tx,
+            "agent_message",
+            "item.completed",
+            &json!({"type": "agent_message", "phase": "commentary", "text": "Running checks now."}),
+            &mut last,
+            &mut timings,
+        );
+        drop(tx);
+        let mut seen = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                crate::cli::StreamEvent::Thinking { text, done } => seen.push(format!("think:{text}:{done}")),
+                crate::cli::StreamEvent::Submessage { text, done } => seen.push(format!("sub:{text}:{done}")),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, ["think:Inspecting tests:true", "sub:Running checks now.:true"]);
     }
 }

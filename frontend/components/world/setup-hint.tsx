@@ -149,7 +149,7 @@ export function SetupChecklist({ onAction }: { onAction?: () => void }) {
         <div className="min-w-0 flex-1">
           <p className="text-w-sm font-semibold text-w-strong">{pending.length === 0 ? "Everything is set up" : `${ready.length} of ${total} ready`}</p>
           <div className="mt-2 h-1.5 overflow-hidden rounded-sm bg-w-sand">
-            <div className="h-full origin-left rounded-sm bg-w-teal motion-safe:animate-[w-grow-x_600ms_cubic-bezier(0.22,1,0.36,1)_both]" style={{ width: `${total ? Math.round((ready.length / total) * 100) : 100}%` }} />
+            <div className="h-full origin-left rounded-sm bg-w-teal motion-safe:animate-w-grow-x" style={{ width: `${total ? Math.round((ready.length / total) * 100) : 100}%` }} />
           </div>
         </div>
         {readiness.clis.length > 0 && <p className="hidden shrink-0 text-right text-w-xs text-w-muted @lg:block">Coding tools online<br /><span className="font-medium text-w-text2">{readiness.clis.join(", ")}</span></p>}

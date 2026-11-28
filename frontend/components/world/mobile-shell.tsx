@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion, useDragControls, useMotionValue, animate, type PanInfo } from "framer-motion";
+import { AnimatePresence, motion, useDragControls, useMotionValue, animate, type PanInfo } from "motion/react";
 import { DotsThreeOutline, MapTrifold, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { portraitRendering } from "./channel-ui";
@@ -95,7 +95,7 @@ function SheetBody({ onClose, label, title, children, className, bodyClassName, 
     controls.start(e);
   };
   return (
-    <div data-world-sheet className="fixed inset-0 z-[150] flex flex-col justify-end">
+    <div data-world-sheet className="fixed inset-0 z-150 flex flex-col justify-end">
       <motion.button
         type="button"
         aria-label="Close"
@@ -159,15 +159,15 @@ function TabButton({ label, icon: Glyph, image, badge, active, onClick }: { labe
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       aria-label={badge ? `${label}, ${badge} new` : label}
-      className={cn("group relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 pt-1.5 outline-none", FOCUS, "focus-visible:ring-offset-0")}
+      className={cn("group relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 pt-1.5 outline-hidden", FOCUS, "focus-visible:ring-offset-0")}
     >
       <span className="relative grid h-8 w-12 place-items-center">
         {active && <motion.span layoutId="tab-mark" transition={SEGMENT_SPRING} aria-hidden className="absolute inset-0 rounded-xl border-2 border-w-ink bg-w-paper shadow-[0_2px_0_rgb(var(--w-ink))]" />}
         <span className={cn("relative transition-transform duration-150 ease-w-press group-active:scale-90 motion-reduce:transform-none", active ? "text-w-strong" : "text-w-text2")}>
-          {image?.url ? <img src={image.url} alt="" className={cn("h-[1.25rem] w-auto", portraitRendering(image))} /> : <Glyph size={20} weight={active ? "fill" : "duotone"} />}
+          {image?.url ? <img src={image.url} alt="" className={cn("h-5 w-auto", portraitRendering(image))} /> : <Glyph size={20} weight={active ? "fill" : "duotone"} />}
         </span>
         {badge ? (
-          <span className="absolute -top-0.5 right-0.5 grid h-[1.0625rem] min-w-[1.0625rem] place-items-center rounded-md border-2 border-w-ink bg-w-alert px-0.5 text-w-3xs font-bold leading-none tabular-nums text-w-onalert">
+          <span className="absolute -top-0.5 right-0.5 grid h-4.25 min-w-4.25 place-items-center rounded-md border-2 border-w-ink bg-w-alert px-0.5 text-w-3xs font-bold leading-none tabular-nums text-w-onalert">
             {badge > 99 ? "99+" : badge}
           </span>
         ) : null}
@@ -185,6 +185,7 @@ export function AppTabBar({
   extra,
   hidden = false,
   homeLabel = "Loka",
+  homeIcon = MapTrifold,
 }: {
   slots: TabSlot[];
   active: string | null;
@@ -193,10 +194,11 @@ export function AppTabBar({
   extra?: { key: string; label: string; icon: Icon; onClick: () => void; active?: boolean }[];
   hidden?: boolean;
   homeLabel?: string;
+  homeIcon?: Icon;
 }) {
   const [more, setMore] = useState(false);
   const { tabs, rest } = splitTabs(slots);
-  const moreActive = !home && !tabs.some((t) => t.key === active);
+  const moreActive = !home && active !== null && !tabs.some((t) => t.key === active);
   const moreBadge = rest.reduce((sum, s) => sum + (s.badge ?? 0), 0);
   const pick = (fn?: () => void) => {
     setMore(false);
@@ -209,11 +211,11 @@ export function AppTabBar({
         inert={hidden}
         style={{ height: TAB_BAR_H }}
         className={cn(
-          "absolute inset-x-0 bottom-0 z-[3] flex items-start border-t-2 border-w-line bg-w-paper px-1 pb-[env(safe-area-inset-bottom)] [background-image:linear-gradient(rgb(var(--w-sand)/0.5),rgb(var(--w-sand)/0.5))] transition-transform duration-300 ease-w-drawer motion-reduce:transition-none md:hidden",
+          "absolute inset-x-0 bottom-0 z-3 flex items-start border-t-2 border-w-line bg-w-paper px-1 pb-safe bg-[linear-gradient(rgb(var(--w-sand)/0.5),rgb(var(--w-sand)/0.5))] transition-transform duration-300 ease-w-drawer motion-reduce:transition-none md:hidden",
           hidden && "translate-y-full",
         )}
       >
-        <TabButton label={homeLabel} icon={MapTrifold} active={home} onClick={onHome} />
+        <TabButton label={homeLabel} icon={homeIcon} active={home} onClick={onHome} />
         {tabs.map((t) => (
           <TabButton key={t.key} label={t.label} icon={t.icon} image={t.image} badge={t.badge} active={active === t.key && !home} onClick={() => t.onClick?.()} />
         ))}
@@ -240,7 +242,7 @@ function MoreTile({ label, icon: Glyph, image, badge, active, onClick }: { label
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "relative flex min-h-[5.25rem] flex-col items-center justify-center gap-1.5 rounded-xl border-2 px-1.5 py-2.5 text-center transition-[transform,background-color,border-color] duration-150 ease-w-press active:scale-[0.96] motion-reduce:transform-none",
+        "relative flex min-h-21 flex-col items-center justify-center gap-1.5 rounded-xl border-2 px-1.5 py-2.5 text-center transition-[transform,translate,scale,rotate,background-color,border-color] duration-150 ease-w-press active:scale-[0.96] motion-reduce:transform-none",
         FOCUS,
         active ? "border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]" : "border-w-line bg-w-card/60",
       )}
@@ -249,7 +251,7 @@ function MoreTile({ label, icon: Glyph, image, badge, active, onClick }: { label
         {image?.url ? <img src={image.url} alt="" className={cn("h-6 w-auto", portraitRendering(image))} /> : <Glyph size={20} weight="duotone" />}
       </span>
       <span className="line-clamp-2 text-w-xs font-semibold leading-tight text-w-text">{label}</span>
-      {badge ? <span className="absolute right-1.5 top-1.5 grid h-[1.0625rem] min-w-[1.0625rem] place-items-center rounded-md border-2 border-w-ink bg-w-alert px-0.5 text-w-3xs font-bold leading-none tabular-nums text-w-onalert">{badge}</span> : null}
+      {badge ? <span className="absolute right-1.5 top-1.5 grid h-4.25 min-w-4.25 place-items-center rounded-md border-2 border-w-ink bg-w-alert px-0.5 text-w-3xs font-bold leading-none tabular-nums text-w-onalert">{badge}</span> : null}
     </button>
   );
 }
@@ -292,7 +294,7 @@ export function DragHandle({ onClose, className, panel: panelSelector = "[data-d
 }
 
 export const SHEET_ON_PHONE =
-  "max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:mx-0 max-md:flex max-md:w-full max-md:max-w-none max-md:flex-col max-md:rounded-b-none max-md:rounded-t-[1.25rem] max-md:border-x-2 max-md:border-b-0 max-md:border-t-2 max-md:shadow-[0_-12px_40px_-12px_rgb(0_0_0/0.45)] max-md:pb-[env(safe-area-inset-bottom)] max-md:data-[state=open]:animate-w-sheet-in max-md:data-[state=closed]:animate-w-sheet-out";
+  "max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:mx-0 max-md:flex max-md:w-full max-md:max-w-none max-md:flex-col max-md:rounded-b-none max-md:rounded-t-[1.25rem] max-md:border-x-2 max-md:border-b-0 max-md:border-t-2 max-md:shadow-[0_-12px_40px_-12px_rgb(0_0_0/0.45)] max-md:pb-safe max-md:data-[state=open]:animate-w-sheet-in max-md:data-[state=closed]:animate-w-sheet-out";
 
 export function SheetDragLayer() {
   useEffect(() => {
@@ -354,77 +356,3 @@ export function SheetDragLayer() {
   return null;
 }
 
-const NO_SWIPE = "input, textarea, select, [contenteditable=true], pre, table, .cm-editor, .xterm, [data-no-swipe], [role=tablist], .overflow-x-auto";
-
-export function useSwipeAway(enabled: boolean, onClose: () => void) {
-  const close = useRef(onClose);
-  close.current = onClose;
-  const [node, setNode] = useState<HTMLElement | null>(null);
-  useEffect(() => {
-    if (!enabled || !node) return;
-    const onStart = (e: TouchEvent) => {
-      if (e.touches.length !== 1) return;
-      const target = e.target as HTMLElement | null;
-      if (target?.closest(NO_SWIPE)) return;
-      const t = e.touches[0];
-      const x0 = t.clientX;
-      const y0 = t.clientY;
-      const t0 = performance.now();
-      const width = node.getBoundingClientRect().width || window.innerWidth;
-      let dx = 0;
-      let state: "wait" | "drag" | "off" = "wait";
-      const move = (ev: TouchEvent) => {
-        const p = ev.touches[0];
-        if (!p) return;
-        dx = p.clientX - x0;
-        const dy = p.clientY - y0;
-        if (state === "wait") {
-          if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
-            state = "off";
-            return;
-          }
-          if (dx < 10 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
-          state = "drag";
-          node.style.transition = "none";
-        }
-        if (state !== "drag") return;
-        ev.preventDefault();
-        const over = Math.max(0, dx);
-        node.style.translate = `${over}px 0`;
-        const scrim = node.parentElement?.querySelector<HTMLElement>("[data-swipe-scrim]");
-        if (scrim) scrim.style.opacity = String(Math.max(0, 1 - over / width));
-      };
-      const end = () => {
-        window.removeEventListener("touchmove", move);
-        window.removeEventListener("touchend", end);
-        window.removeEventListener("touchcancel", end);
-        if (state !== "drag") return;
-        const velocity = (dx / Math.max(1, performance.now() - t0)) * 1000;
-        const projected = dx + (velocity / 1000) * (0.998 / (1 - 0.998));
-        const scrim = node.parentElement?.querySelector<HTMLElement>("[data-swipe-scrim]");
-        node.style.transition = "translate 260ms cubic-bezier(0.32, 0.72, 0, 1)";
-        if (projected > width * 0.5 || dx > width * 0.35) {
-          node.style.translate = `${width}px 0`;
-          window.setTimeout(() => {
-            close.current();
-            window.setTimeout(() => {
-              if (node.isConnected) node.style.translate = "";
-            }, 400);
-          }, 200);
-        } else {
-          node.style.translate = "";
-          if (scrim) {
-            scrim.style.transition = "opacity 260ms ease";
-            scrim.style.opacity = "";
-          }
-        }
-      };
-      window.addEventListener("touchmove", move, { passive: false });
-      window.addEventListener("touchend", end);
-      window.addEventListener("touchcancel", end);
-    };
-    node.addEventListener("touchstart", onStart, { passive: true });
-    return () => node.removeEventListener("touchstart", onStart);
-  }, [enabled, node]);
-  return setNode;
-}

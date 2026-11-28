@@ -9,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from slack_session import SlackSessionError, _opener, discover_sessions, recover_session, verify_connection_key
+from slack_session import SlackSessionError, _opener, discover_sessions, parse_retry_after, recover_session, verify_connection_key
 
 
 LOGGER = logging.getLogger("slack-mcp")
@@ -139,7 +139,8 @@ class SlackMCPServer:
             if 300 <= error.code < 400:
                 raise SlackMCPError("redirect_rejected") from None
             if error.code == 429:
-                raise SlackRateLimited(int(error.headers.get("Retry-After") or 30)) from None
+                header = error.headers.get("Retry-After") if error.headers else None
+                raise SlackRateLimited(parse_retry_after(header)) from None
             raise SlackMCPError("slack_http_failed") from None
         except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError):
             error = (

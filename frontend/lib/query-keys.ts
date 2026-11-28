@@ -5,6 +5,7 @@ export const qk = {
   people: () => ["world", "people"] as const,
   environment: (ownerId: string) => ["world", "environment", ownerId] as const,
   commandRules: (ownerId: string) => ["world", "command-rules", ownerId] as const,
+  hostPermissions: (ownerId: string) => ["world", "host-permissions", ownerId] as const,
   sharedKeys: () => ["world", "shared-keys"] as const,
   github: () => ["world", "github"] as const,
   backends: () => ["world", "backends"] as const,

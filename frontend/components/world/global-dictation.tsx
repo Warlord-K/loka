@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { Copy, WarningCircle } from "@phosphor-icons/react";
 import { escapeTaken, takeEscape } from "@/lib/escape";
 import { joinWords, padded } from "@/lib/dictation";
@@ -186,7 +186,7 @@ export function GlobalDictation() {
   const show = busy || notice !== null;
   return (
     <MotionConfig reducedMotion="user">
-      <div className="pointer-events-none fixed inset-x-0 bottom-[max(1.5rem,calc(1rem+env(safe-area-inset-bottom)))] z-[95] flex justify-center px-4">
+      <div className="pointer-events-none fixed inset-x-0 bottom-[max(1.5rem,calc(1rem+env(safe-area-inset-bottom)))] z-95 flex justify-center px-4">
         <AnimatePresence>
           {show && (
             <motion.div key="global-dictation" {...BOTTOM_TOAST_MOTION} className={cn(TOAST_CARD, "pointer-events-auto w-full max-w-[min(32rem,calc(100vw-2rem))]")}>

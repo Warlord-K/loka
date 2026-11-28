@@ -261,8 +261,8 @@ function syntheticKeyEvent(event: KeyboardEvent): ReactKeyboardEvent<HTMLElement
 }
 
 const COMPOSER_STYLES = cn(
-  "max-h-[min(9.5rem,28dvh)] w-full overflow-y-auto rounded-lg bg-transparent font-sans text-w-sm font-normal leading-[1.375] tracking-[-0.01em] text-w-text outline-none @[22rem]/composer:text-w-md [@media(max-height:540px)]:max-h-[min(6rem,26dvh)] [scroll-padding-bottom:0.75rem] [scrollbar-width:thin] [scrollbar-color:rgb(var(--w-line2))_transparent]",
-  "[&_.ProseMirror]:min-h-[2.0625rem] [&_.ProseMirror]:min-w-0 [&_.ProseMirror]:px-2.5 [&_.ProseMirror]:pb-1 [&_.ProseMirror]:pt-[0.4375rem] [&_.ProseMirror]:outline-none [&_.ProseMirror]:caret-w-ink [&_.ProseMirror]:[overflow-wrap:anywhere] [&_.ProseMirror]:transition-[padding] [&_.ProseMirror]:duration-150 [&_.ProseMirror]:ease-w-out motion-reduce:[&_.ProseMirror]:transition-none @[22rem]/composer:[&_.ProseMirror]:px-3",
+  "max-h-[min(9.5rem,28dvh)] w-full overflow-y-auto rounded-lg bg-transparent font-sans text-w-sm font-normal leading-snug tracking-[-0.01em] text-w-text outline-hidden @[22rem]/composer:text-w-md [@media(max-height:540px)]:max-h-[min(6rem,26dvh)] scroll-pb-3 scrollbar-thin [scrollbar-color:rgb(var(--w-line2))_transparent]",
+  "[&_.ProseMirror]:min-h-8.25 [&_.ProseMirror]:min-w-0 [&_.ProseMirror]:px-2.5 [&_.ProseMirror]:pb-1 [&_.ProseMirror]:pt-1.75 [&_.ProseMirror]:outline-hidden [&_.ProseMirror]:wrap-anywhere! [&_.ProseMirror]:transition-[padding] [&_.ProseMirror]:duration-150 [&_.ProseMirror]:ease-w-out motion-reduce:[&_.ProseMirror]:transition-none @[22rem]/composer:[&_.ProseMirror]:px-3",
   "[&_.ProseMirror>*:first-child]:mt-0 [&_.ProseMirror>*:last-child]:mb-0",
   "[&_p]:my-1",
   "[&_h1]:my-1 [&_h1]:origin-left [&_h1]:animate-w-md-heading [&_h1]:text-w-lg [&_h1]:font-semibold [&_h1]:leading-tight [&_h1]:tracking-[-0.01em] [&_h1]:text-w-strong",
@@ -280,9 +280,9 @@ const COMPOSER_STYLES = cn(
   "[&_pre_code]:animate-none [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-inherit",
   "[&_a]:animate-w-md-mark [&_a]:cursor-text [&_a]:rounded-[0.1875rem] [&_a]:text-w-link [&_a]:underline [&_a]:decoration-w-teal/50",
   "[&_hr]:my-2 [&_hr]:origin-left [&_hr]:animate-w-grow-x [&_hr]:border-dashed [&_hr]:border-w-line2",
-  "[&_.composer-mention]:animate-w-md-pill [&_.composer-mention]:rounded-md [&_.composer-mention]:bg-w-teal/15 [&_.composer-mention]:px-0.5 [&_.composer-mention]:font-medium [&_.composer-mention]:text-w-link [&_.composer-mention]:transition-colors [&_.composer-mention]:duration-150",
-  "[&_.composer-broadcast]:animate-w-md-pill [&_.composer-broadcast]:rounded-md [&_.composer-broadcast]:bg-w-gold/25 [&_.composer-broadcast]:px-0.5 [&_.composer-broadcast]:font-semibold [&_.composer-broadcast]:text-w-warn [&_.composer-broadcast]:transition-colors [&_.composer-broadcast]:duration-150",
-  "[&_.composer-channel]:animate-w-md-pill [&_.composer-channel]:rounded-md [&_.composer-channel]:bg-w-sand [&_.composer-channel]:px-0.5 [&_.composer-channel]:font-medium [&_.composer-channel]:text-w-warn [&_.composer-channel]:transition-colors [&_.composer-channel]:duration-150",
+  "[&_.composer-mention]:animate-[w-md-pill_150ms_cubic-bezier(0.22,1,0.36,1)_both] [&_.composer-mention]:rounded-md [&_.composer-mention]:bg-w-teal/15 [&_.composer-mention]:px-0.5 [&_.composer-mention]:font-medium [&_.composer-mention]:text-w-link [&_.composer-mention]:transition-colors [&_.composer-mention]:duration-150",
+  "[&_.composer-broadcast]:animate-[w-md-pill_150ms_cubic-bezier(0.22,1,0.36,1)_both] [&_.composer-broadcast]:rounded-md [&_.composer-broadcast]:bg-w-gold/25 [&_.composer-broadcast]:px-0.5 [&_.composer-broadcast]:font-semibold [&_.composer-broadcast]:text-w-warn [&_.composer-broadcast]:transition-colors [&_.composer-broadcast]:duration-150",
+  "[&_.composer-channel]:animate-[w-md-pill_150ms_cubic-bezier(0.22,1,0.36,1)_both] [&_.composer-channel]:rounded-md [&_.composer-channel]:bg-w-sand [&_.composer-channel]:px-0.5 [&_.composer-channel]:font-medium [&_.composer-channel]:text-w-warn [&_.composer-channel]:transition-colors [&_.composer-channel]:duration-150",
   "[&_.composer-provisional]:text-w-quiet",
   "motion-reduce:[&_h1]:animate-none motion-reduce:[&_h2]:animate-none motion-reduce:[&_h3]:animate-none motion-reduce:[&_li]:animate-none motion-reduce:[&_blockquote]:animate-none motion-reduce:[&_pre]:animate-none motion-reduce:[&_hr]:animate-none motion-reduce:[&_strong]:animate-none motion-reduce:[&_em]:animate-none motion-reduce:[&_s]:animate-none motion-reduce:[&_code]:animate-none motion-reduce:[&_a]:animate-none motion-reduce:[&_.composer-mention]:animate-none motion-reduce:[&_.composer-broadcast]:animate-none motion-reduce:[&_.composer-channel]:animate-none",
   "[&_.ProseMirror>p.is-empty:only-child]:relative [&_.ProseMirror>p.is-empty:only-child::before]:pointer-events-none [&_.ProseMirror>p.is-empty:only-child::before]:absolute [&_.ProseMirror>p.is-empty:only-child::before]:inset-x-0 [&_.ProseMirror>p.is-empty:only-child::before]:top-0 [&_.ProseMirror>p.is-empty:only-child::before]:select-none [&_.ProseMirror>p.is-empty:only-child::before]:truncate [&_.ProseMirror>p.is-empty:only-child::before]:font-normal [&_.ProseMirror>p.is-empty:only-child::before]:text-w-muted [&_.ProseMirror>p.is-empty:only-child::before]:content-[attr(data-placeholder)]",
@@ -682,7 +682,7 @@ export const ComposerEditor = forwardRef<
           appendTo={() => document.body}
           options={{ strategy: "fixed", placement: "top", offset: 8, flip: true, shift: { padding: 8 }, inline: true }}
           shouldShow={({ editor: ed, state }) => linking !== null && !state.selection.empty && ed.isEditable && !ed.isActive("codeBlock")}
-          className={cn(MENU, "z-50 flex max-w-[calc(100vw-1rem)] origin-bottom items-center gap-1 p-1 shadow-[0_3px_0_rgb(var(--w-ink)),0_12px_28px_-12px_rgb(0_0_0/0.45)] animate-w-menu-in motion-reduce:!animate-none")}
+          className={cn(MENU, "z-50 flex max-w-[calc(100vw-1rem)] origin-bottom items-center gap-1 p-1 shadow-[0_3px_0_rgb(var(--w-ink)),0_12px_28px_-12px_rgb(0_0_0/0.45)] animate-w-menu-in motion-reduce:animate-none!")}
         >
           <input
             autoFocus
@@ -702,7 +702,7 @@ export const ComposerEditor = forwardRef<
             }}
             placeholder="Paste a link, Enter to apply"
             aria-label="Link address"
-            className="h-7 w-[min(14rem,calc(100vw-2.5rem))] max-w-full rounded-md bg-w-field px-2 text-w-sm outline-none ring-1 ring-inset ring-w-line transition-shadow focus:ring-w-ink"
+            className="h-7 w-[min(14rem,calc(100vw-2.5rem))] max-w-full rounded-md bg-w-field px-2 text-w-sm outline-hidden ring-1 ring-inset ring-w-line transition-shadow focus:ring-w-ink"
           />
         </BubbleMenu>
       )}

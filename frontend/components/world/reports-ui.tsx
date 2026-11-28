@@ -4,11 +4,13 @@ import { ErrorState, InlineError } from "./error-ui";
 import { quoteProps } from "./quote";
 import { SOLO } from "@/lib/edition";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { applyLatest, latestOnly } from "@/lib/latest";
 import { guardedDetailLoader, mergeReportCandidates, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
 import { ArrowsOut, ArrowCounterClockwise, ArrowRight, SquaresFour, Student, GraduationCap, ArrowLeft, CaretDown, CaretRight, Check, ClockCounterClockwise, FileText, Folder, FolderOpen, Globe, Link as LinkIcon, ListBullets, Lock, Code, Copy, DownloadSimple, PencilSimple, Plus, Trash, Clock, Files, FolderSimple, Hash, Notebook, PushPinSimple, UserCircle, UsersThree, type Icon as PhosphorIcon, Phone } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
+import { useTabTitle } from "./tab-title";
 import { WindowHeader, EmptyState, GHOST_ICON_BTN, ListEmpty, SidebarEdgeToggle } from "./settings-shell";
 import { CollapsibleContent } from "./controls";
 import { AgentFace } from "./channel-ui";
@@ -49,13 +51,13 @@ import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, C
 import Glide from "./glide";
 import { Shimmer } from "./work-ui";
 import { scrollWithin } from "@/lib/scroll";
-import { escapeTaken } from "@/lib/escape";
+import { escapeTaken, takeEscape } from "@/lib/escape";
 import dynamic from "next/dynamic";
 import { focusPointAt, type FocusPoint } from "@/lib/caret";
 import { downloadText, fileSlug, useCopy } from "@/lib/copy";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { companionSourceProps, openCompanionSource, opensInNewTab } from "./companion-source";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { EASE_SMOOTH } from "./motion";
 import { attemptFromItem, keptInReport, subjectLabel } from "@/lib/practice";
 import { openAcademy } from "@/lib/loka";
@@ -158,8 +160,8 @@ interface FolderNode {
 const MAX_BYTES = 512 * 1024;
 const reportCache: Record<ReportCollection, ReportBrief[] | null> = { reports: null, workspaces: null };
 const PROSE = "text-w-md leading-[1.75] text-w-text [&_li]:my-1 [&_p]:my-3 [&_blockquote]:my-4 [&_ul]:my-3 [&_ol]:my-3";
-const TOOL_BTN = cn("inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-w-sm text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong", EASE, FOCUS, "focus-visible:ring-offset-0");
-const TOOL_ICON = cn("grid h-8 w-8 place-items-center rounded-lg text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong", EASE, FOCUS, "focus-visible:ring-offset-0");
+const TOOL_BTN = cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-w-xs font-medium text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong", EASE, FOCUS, "focus-visible:ring-offset-0");
+const TOOL_ICON = cn("grid h-8 w-8 shrink-0 place-items-center rounded-lg text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong", EASE, FOCUS, "focus-visible:ring-offset-0");
 const assumeLinkExists = () => true;
 
 function folderTree(reports: ReportBrief[]): FolderNode[] {
@@ -213,7 +215,7 @@ function RecentPicker({ items, agents, workspaces, onPick }: { items: ReportBrie
               <button
                 type="button"
                 onClick={() => onPick(r.id)}
-                className={cn("group flex w-full items-start gap-3 rounded-xl border-2 border-w-line bg-w-card/60 px-4 py-3 text-left transition-[border-color,background-color,transform] duration-200 hover:-translate-y-px hover:border-w-line2 hover:bg-w-card active:translate-y-0 motion-reduce:transform-none", FOCUS)}
+                className={cn("group flex w-full items-start gap-3 rounded-xl border-2 border-w-line bg-w-card/60 px-4 py-3 text-left transition-[border-color,background-color,transform,translate,scale,rotate] duration-200 hover:-translate-y-px hover:border-w-line2 hover:bg-w-card active:translate-y-0 motion-reduce:transform-none", FOCUS)}
               >
                 <span className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-w-sand text-w-text2">
                   {agent ? <AgentFace agent={agent} size={24} /> : workspaces ? <SquaresFour size={18} weight="duotone" /> : <Notebook size={18} weight="duotone" />}
@@ -225,7 +227,7 @@ function RecentPicker({ items, agents, workspaces, onPick }: { items: ReportBrie
                   </span>
                   {excerpt && <span className="mt-0.5 line-clamp-1 text-w-sm text-w-muted">{excerpt}</span>}
                 </span>
-                <ArrowRight size={14} weight="bold" className="mt-3 shrink-0 text-w-faint transition-[transform,color] duration-200 group-hover:translate-x-0.5 group-hover:text-w-text motion-reduce:transform-none" />
+                <ArrowRight size={14} weight="bold" className="mt-3 shrink-0 text-w-faint transition-[transform,translate,scale,rotate,color] duration-200 group-hover:translate-x-0.5 group-hover:text-w-text motion-reduce:transform-none" />
               </button>
             </li>
           );
@@ -389,7 +391,7 @@ function ReportCard({
     }
   };
   return (
-    <div className="my-5 text-w-base leading-normal [&_li]:!my-0 [&_ol]:!my-0 [&_p]:!my-0 [&_ul]:!my-0">
+    <div className="my-5 text-w-base leading-normal [&_li]:my-0! [&_ol]:my-0! [&_p]:my-0! [&_ul]:my-0!">
       <UiCard
         spec={spec}
         stateKey={stateKey}
@@ -565,6 +567,7 @@ export function ReportsPanel({
   useEffect(() => {
     if (reportTitle) onTitle?.(reportTitle);
   }, [reportTitle, onTitle]);
+  useTabTitle(pane ? undefined : selected ? reportTitle ?? undefined : null);
   const [missing, setMissing] = useState(false);
   const [panelFailure, setPanelFailure] = useState<PanelFailure | null>(null);
   const [mode, setMode] = useState<Mode>("read");
@@ -627,6 +630,7 @@ export function ReportsPanel({
     setRoomMoving(true);
     if (roomMoveTimer.current) window.clearTimeout(roomMoveTimer.current);
     roomMoveTimer.current = window.setTimeout(() => setRoomMoving(false), 360);
+    if (roomHidden) channelsPane.set(null);
     setRoomHidden((hidden) => {
       try {
         window.localStorage.setItem("world.workspace.side", hidden ? "shown" : "hidden");
@@ -676,6 +680,7 @@ export function ReportsPanel({
     if (libraryMoveTimer.current) window.clearTimeout(libraryMoveTimer.current);
     libraryMoveTimer.current = window.setTimeout(() => setLibraryMoving(false), 360);
     if (readerOpenRef.current) {
+      if (!readerLibrary) libraryPane.set(null);
       setReaderLibrary((v) => {
         try {
           window.localStorage.setItem(`world.${collection}.library.reader`, v ? "hidden" : "shown");
@@ -684,6 +689,7 @@ export function ReportsPanel({
       });
       return;
     }
+    if (libraryHidden) libraryPane.set(null);
     setLibraryHidden((v) => {
       try {
         window.localStorage.setItem(`world.${collection}.library`, v ? "shown" : "hidden");
@@ -1491,10 +1497,12 @@ export function ReportsPanel({
   useEffect(() => {
     if (!fullPage) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFullPage(false);
+      if (e.key !== "Escape") return;
+      takeEscape(e);
+      setFullPage(false);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [fullPage]);
   const shownMarkdown = () => (detail ? (htmlPage ? revision?.body ?? detail.report.body : asMarkdown(revision?.title ?? detail.report.title, revision?.body ?? detail.report.body)) : "");
 
@@ -1772,7 +1780,7 @@ export function ReportsPanel({
     );
 
   const editor = draft && (
-    <div className="mx-auto flex w-full max-w-[72rem] gap-12 px-5 pb-20 pt-5 @xl/reader:px-10 @xl/reader:pt-6 @4xl/reader:px-14">
+    <div className="mx-auto flex w-full max-w-6xl gap-12 px-5 pb-20 pt-5 @xl/reader:px-10 @xl/reader:pt-6 @4xl/reader:px-14">
       <article className="mx-auto min-w-0 max-w-[72ch] flex-1">
         <header className="mb-6">
           <div className="mb-6 flex flex-wrap items-center gap-2">
@@ -1843,7 +1851,7 @@ export function ReportsPanel({
             placeholder="Untitled"
             aria-label="Title"
             autoFocus={!draft.title}
-            className="block w-full resize-none overflow-hidden bg-transparent text-[2.1rem] font-bold leading-[1.15] tracking-[-0.02em] text-w-strong outline-none placeholder:text-w-faint @xl/reader:text-[2.5rem]"
+            className="block w-full resize-none overflow-hidden bg-transparent text-[2.1rem] font-bold leading-[1.15] tracking-[-0.02em] text-w-strong outline-hidden placeholder:text-w-faint @xl/reader:text-[2.5rem]"
           />
           <dl className="mt-5 grid grid-cols-[7.5rem_minmax(0,1fr)] items-center gap-x-3 border-b-2 border-w-line pb-5 @xl/reader:grid-cols-[9rem_minmax(0,1fr)]">
             <Property icon={Folder} label="Folder">
@@ -1853,7 +1861,7 @@ export function ReportsPanel({
                 onChange={(e) => changeDraft((current) => ({ ...current, folder: e.target.value }))}
                 placeholder="Empty, like research/infra"
                 aria-label="Folder"
-                className="-mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-0.5 text-w-sm text-w-text outline-none transition-colors placeholder:text-w-faint hover:bg-w-sand/70 focus:bg-w-field focus:ring-1 focus:ring-inset focus:ring-w-ink/40"
+                className="-mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-0.5 text-w-sm text-w-text outline-hidden transition-colors placeholder:text-w-faint hover:bg-w-sand/70 focus:bg-w-field focus:ring-1 focus:ring-inset focus:ring-w-ink/40"
               />
               <datalist id="report-folders">
                 {folders.map((f) => (
@@ -1867,7 +1875,7 @@ export function ReportsPanel({
                 onChange={(e) => changeDraft((current) => ({ ...current, tags: e.target.value }))}
                 placeholder="Empty, comma separated"
                 aria-label="Tags"
-                className="-mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-0.5 text-w-sm text-w-text outline-none transition-colors placeholder:text-w-faint hover:bg-w-sand/70 focus:bg-w-field focus:ring-1 focus:ring-inset focus:ring-w-ink/40"
+                className="-mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-0.5 text-w-sm text-w-text outline-hidden transition-colors placeholder:text-w-faint hover:bg-w-sand/70 focus:bg-w-field focus:ring-1 focus:ring-inset focus:ring-w-ink/40"
               />
             </Property>
           </dl>
@@ -1890,7 +1898,7 @@ export function ReportsPanel({
             placeholder="Write in markdown. Link other pages with [[Their title]]."
             aria-label="Page markdown"
             spellCheck
-            className="block min-h-[40vh] w-full resize-none overflow-hidden bg-transparent font-mono text-w-base leading-relaxed text-w-text outline-none placeholder:text-w-faint"
+            className="block min-h-[40vh] w-full resize-none overflow-hidden bg-transparent font-mono text-w-base leading-relaxed text-w-text outline-hidden placeholder:text-w-faint"
           />
         ) : (
           <DocEditor
@@ -1947,8 +1955,9 @@ export function ReportsPanel({
     </div>
   );
 
+  const pageChrome = !pane && Boolean(report && detail && report.kind === "doc" && !report.practice && mode === "read" && collection === "reports" && selected);
   const reader = report && (
-    <div key={`${report.id}:${revision?.revision ?? "live"}`} className="mx-auto flex w-full max-w-[72rem] gap-12 px-5 pb-20 pt-5 motion-safe:animate-w-rise @xl/reader:px-10 @xl/reader:pt-6 @4xl/reader:px-14">
+    <div key={`${report.id}:${revision?.revision ?? "live"}`} className={cn("mx-auto flex w-full max-w-6xl gap-12 px-5 pb-20 motion-safe:animate-w-rise @xl/reader:px-10 @4xl/reader:px-14", pageChrome ? "pt-1" : "pt-5 @xl/reader:pt-6")}>
       <article className={cn("mx-auto min-w-0 flex-1", !htmlPage && "max-w-[72ch]")}>
         <header className="mb-8">
           {practice.error && (
@@ -1956,23 +1965,35 @@ export function ReportsPanel({
               {practice.error}
             </p>
           )}
-          <div className="mb-6 flex flex-wrap items-center gap-2">
-            {report.folder ? (
-              <nav aria-label="Folder" className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-1 text-w-sm text-w-muted @lg/reader:basis-0">
-                <FolderSimple size={14} className="shrink-0" />
-                {folderParts(report.folder).map((part, i, parts) => (
-                  <span key={i} className="flex items-center gap-1">
-                    {i > 0 && <CaretRight size={10} weight="bold" className="text-w-faint" />}
-                    <button type="button" onClick={() => pickFolder(parts.slice(0, i + 1).join("/"))} className="rounded px-0.5 transition-colors hover:text-w-text">
-                      {part}
-                    </button>
-                  </span>
-                ))}
-              </nav>
-            ) : (
-              <span className="flex-1" />
+          <div className={cn("mb-6 flex flex-wrap items-center gap-x-2 gap-y-1.5", pageChrome && "sticky top-0 z-10 -mx-2 bg-w-paper/95 px-2 py-2 backdrop-blur-xs")}>
+            {(pageChrome || report.folder) && (
+              <div className="order-1 flex min-w-0 flex-1 items-center gap-1.5">
+                {pageChrome && (
+                  <button type="button" onClick={openLibrary} aria-label="Back to all pages" className={TOOL_ICON}>
+                    <ArrowLeft size={16} weight="bold" />
+                  </button>
+                )}
+                {report.folder && (
+                  <nav aria-label="Folder" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-w-sm text-w-muted">
+                    <FolderSimple size={14} className="shrink-0" />
+                    {folderParts(report.folder).map((part, i, parts) => (
+                      <span key={i} className={cn("flex min-w-0 items-center gap-1", i === parts.length - 1 ? "truncate" : "shrink-0")}>
+                        {i > 0 && <CaretRight size={10} weight="bold" className="shrink-0 text-w-faint" />}
+                        <button type="button" onClick={() => pickFolder(parts.slice(0, i + 1).join("/"))} className="truncate rounded px-0.5 transition-colors hover:text-w-text">
+                          {part}
+                        </button>
+                      </span>
+                    ))}
+                  </nav>
+                )}
+              </div>
             )}
-            <div className="-mx-1 flex max-w-full items-center gap-0.5 overflow-x-auto px-1 [scrollbar-width:none]">
+            {pageChrome && sideToggle && (
+              <span className={cn("order-2 shrink-0 [&>button]:h-8! [&>button]:px-2.5! [&>button]:text-w-xs! @sm/reader:[&>button]:px-3!", report.folder ? "@2xl/reader:order-3" : "@lg/reader:order-3")}>
+                {sideToggle}
+              </span>
+            )}
+            <div className={cn("order-3 -mx-1 flex max-w-full basis-full items-center gap-0.5 overflow-x-auto px-1 py-0.5 scrollbar-none", report.folder ? "@2xl/reader:order-2 @2xl/reader:ml-auto @2xl/reader:basis-auto" : "@lg/reader:order-2 @lg/reader:ml-auto @lg/reader:basis-auto")}>
               {htmlPage && !revision && (
                 <button type="button" onClick={() => setFullPage(true)} className={TOOL_BTN} title="Show the page on its own">
                   <ArrowsOut size={15} />
@@ -1985,7 +2006,9 @@ export function ReportsPanel({
                   <span>Edit</span>
                 </button>
               )}
-              <span aria-hidden className="mx-1 h-5 w-px bg-w-line" />
+              {(htmlPage && !revision || (detail.can_edit && !revision && report.kind !== "canvas" && !htmlPage)) && (
+                <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-w-line" />
+              )}
               <button type="button" onClick={() => void copyMarkdown()} className={copiedText ? TOOL_BTN : TOOL_ICON} aria-label={htmlPage ? "Copy the HTML" : "Copy as Markdown"} title={htmlPage ? "Copy the page's HTML" : revision ? `Copy revision ${revision.revision} as Markdown` : "Copy the whole page as Markdown"}>
                 {copiedText ? <Check size={15} weight="bold" className="text-w-ok" /> : <Copy size={16} />}
                 {copiedText && <span>Copied</span>}
@@ -2025,7 +2048,7 @@ export function ReportsPanel({
                   <PushPinSimple size={16} weight={report.pinned ? "fill" : "regular"} />
                 </button>
               )}
-              {detail.can_edit && <span aria-hidden className="mx-1 h-5 w-px bg-w-line" />}
+              {detail.can_edit && <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-w-line" />}
               {detail.can_edit && (
                 <button type="button" onClick={() => void remove()} title="Delete" aria-label="Delete" className={cn(TOOL_ICON, "hover:bg-w-rose hover:text-w-danger")}>
                   <Trash size={16} />
@@ -2057,13 +2080,13 @@ export function ReportsPanel({
                     type="button"
                     onClick={() => void patch({ visibility: report.visibility === "public" ? "private" : "public" })}
                     title={report.visibility === "public" ? "Make private" : "Share with everyone"}
-                    className={cn(report.visibility === "public" ? PILL_INFO : PILL_NEUTRAL, "py-1 transition-colors hover:border-w-ink")}
+                    className={cn(report.visibility === "public" ? PILL_INFO : PILL_NEUTRAL, "transition-colors hover:border-w-ink")}
                   >
                     {report.visibility === "public" ? <Globe size={11} weight="bold" /> : <Lock size={11} weight="bold" />}
                     {report.visibility === "public" ? "Everyone can read" : "Only you"}
                   </button>
                 ) : (
-                  <span className={cn(report.visibility === "public" ? PILL_INFO : PILL_NEUTRAL, "py-1")}>{report.visibility === "public" ? "Everyone can read" : "Private"}</span>
+                  <span className={cn(report.visibility === "public" ? PILL_INFO : PILL_NEUTRAL)}>{report.visibility === "public" ? "Everyone can read" : "Private"}</span>
                 )}
               </Property>
             )}
@@ -2177,30 +2200,34 @@ export function ReportsPanel({
           )}
         </div>
         )}
-        <AnimatePresence>
-        {fullPage && htmlPage && !revision && (
-          <motion.div
-            key="full-page"
-            initial={{ opacity: 0, scale: 0.97 }}
-            animate={{ opacity: 1, scale: 1, transition: { type: "spring", bounce: 0, visualDuration: 0.3 } }}
-            exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.16, ease: EASE_SMOOTH } }}
-            className="fixed inset-0 z-[80] flex flex-col bg-w-paper"
-            role="dialog"
-            aria-modal="true"
-            aria-label={report.title}
-          >
-            <div className="flex items-center gap-2 border-b-2 border-w-line px-4 py-2">
-              <span className="min-w-0 flex-1 truncate text-w-sm font-semibold text-w-strong">{report.title}</span>
-              <button type="button" onClick={() => setFullPage(false)} className={BTN_SECONDARY_SM}>
-                Close
-              </button>
-            </div>
-            <div className="min-h-0 flex-1">
-              <PageFrame src={pageFrameSrc(report.id)} title={report.title} fill />
-            </div>
-          </motion.div>
-        )}
-        </AnimatePresence>
+        {typeof document !== "undefined" &&
+          createPortal(
+            <AnimatePresence>
+              {fullPage && htmlPage && !revision && (
+                <motion.div
+                  key="full-page"
+                  initial={{ opacity: 0, scale: 0.97 }}
+                  animate={{ opacity: 1, scale: 1, transition: { type: "spring", bounce: 0, visualDuration: 0.3 } }}
+                  exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.16, ease: EASE_SMOOTH } }}
+                  className="fixed inset-0 z-96 flex flex-col bg-w-paper text-w-text"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={report.title}
+                >
+                  <div className="flex shrink-0 items-center gap-2 border-b-2 border-w-line px-4 py-2">
+                    <span className="min-w-0 flex-1 truncate text-w-sm font-semibold text-w-strong">{report.title}</span>
+                    <button type="button" onClick={() => setFullPage(false)} className={BTN_SECONDARY_SM}>
+                      Close
+                    </button>
+                  </div>
+                  <div className="min-h-0 flex-1">
+                    <PageFrame src={pageFrameSrc(report.id)} title={report.title} fill />
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>,
+            document.body,
+          )}
         {(detail.backlinks.length > 0 || detail.outlinks.length > 0) && (
           <footer className="mt-12 grid gap-4 border-t-2 border-w-line pt-5 @xl/reader:grid-cols-2 @4xl/reader:hidden">
             <LinkList title={`Linked from (${detail.backlinks.length})`} items={detail.backlinks} onOpen={(linked) => requestSelection({ id: linked.id, collection: reportCollection(linked) })} />
@@ -2225,44 +2252,66 @@ export function ReportsPanel({
   const workspaceMode = Boolean(workspace && selection.workspace && report?.kind === "canvas" && !report.practice && mode === "read");
   const openAsWorkspace = report?.kind === "canvas" && !report.practice && workspace ? () => requestSelection({ id: report.id, workspace: true, collection: "workspaces" }) : undefined;
   const surfaceTitle = collection === "workspaces" ? "Workspaces" : "Pages";
+  const canvasBack = Boolean(report && detail && report.kind === "canvas" && !report.practice && mode === "read" && (workspaceMode || collection === "workspaces"));
+  const canvasChrome = !pane && canvasBack;
+  const backButton = (
+    <button type="button" onClick={openLibrary} aria-label={collection === "workspaces" ? "Back to all workspaces" : "Back to all pages"} title={collection === "workspaces" ? "All workspaces" : "All pages"} className={GHOST_ICON_BTN}>
+      <ArrowLeft size={16} weight="bold" />
+    </button>
+  );
+  const createAction = canWrite && collection === "workspaces" ? (
+    <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={BTN_PRIMARY} aria-label="New workspace" title="Start a workspace for images, notes and live cards">
+      <SquaresFour size={14} weight="bold" />
+      <span className="hidden @lg:inline">{creatingWorkspace ? "Creating" : "New workspace"}</span>
+    </button>
+  ) : canWrite && collection === "reports" ? (
+    <button type="button" onClick={() => startNew()} className={BTN_PRIMARY} aria-label="New page">
+      <Plus size={14} weight="bold" />
+      <span className="hidden @lg:inline">New page</span>
+    </button>
+  ) : null;
+  const workspaceActions = workspace ? (
+    <>
+      {workspace.onCall && (
+        <button type="button" onClick={workspace.onCall} className={cn(CHUNKY, "inline-flex h-10 items-center gap-1.5 bg-w-teal px-3.5 text-w-sm font-semibold hover:bg-w-teal2")} title="Call your main agent about this workspace">
+          <Phone size={14} weight="bold" />
+          <span className="hidden @lg:inline">Call</span>
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => {
+          if (!workspaceList) libraryPane.set(null);
+          setWorkspaceList((open) => !open);
+        }}
+        aria-pressed={workspaceList}
+        className={cn(CHUNKY, "inline-flex h-10 items-center gap-1.5 px-3.5 text-w-sm font-semibold", workspaceList ? "bg-w-sand" : "bg-w-card hover:bg-w-sand")}
+        title={workspaceList ? "Back to this workspace's people and decisions" : "Show all workspaces beside the board"}
+      >
+        <SquaresFour size={14} weight="bold" />
+        <span className="hidden @lg:inline">All workspaces</span>
+      </button>
+      {sideToggle}
+    </>
+  ) : null;
   return (
     <div ref={rootRef} role={pane ? "region" : "dialog"} aria-modal={pane ? undefined : true} aria-label={workspaceMode ? "Workspace" : surfaceTitle} className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden @container", pane && "border-0 shadow-none")}>
-      {pane ? null : workspaceMode && workspace && report ? (
+      {pane || canvasChrome || pageChrome ? null : workspaceMode && workspace && report ? (
         <WindowHeader
           title={report.title}
           subtitle="Workspace: the board, its room and your agents in one place"
+          className="group-data-tabs/app:hidden"
           onClose={onClose}
-          actions={
-            <>
-              {workspace.onCall && (
-                <button type="button" onClick={workspace.onCall} className={cn(CHUNKY, "inline-flex h-10 items-center gap-1.5 bg-w-teal px-3.5 text-w-sm font-semibold hover:bg-w-teal2")} title="Call your main agent about this workspace">
-                  <Phone size={14} weight="bold" />
-                  <span className="hidden @lg:inline">Call</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setWorkspaceList((open) => !open)}
-                aria-pressed={workspaceList}
-                className={cn(CHUNKY, "inline-flex h-10 items-center gap-1.5 px-3.5 text-w-sm font-semibold", workspaceList ? "bg-w-sand" : "bg-w-card hover:bg-w-sand")}
-                title={workspaceList ? "Back to this workspace's people and decisions" : "Show all workspaces beside the board"}
-              >
-                <SquaresFour size={14} weight="bold" />
-                <span className="hidden @lg:inline">All workspaces</span>
-              </button>
-              {sideToggle}
-            </>
-          }
+          actions={workspaceActions}
         />
       ) : (
       <WindowHeader
         title={surfaceTitle}
         subtitle={collection === "workspaces" ? "Shared boards for notes, media and live work" : "Write-ups from your agents and you, linked like a notebook"}
+        className="group-data-tabs/app:hidden"
         leading={
           readerOpen ? (
-            <button type="button" onClick={openLibrary} aria-label={collection === "workspaces" ? "Back to all workspaces" : "Back to all pages"} title={collection === "workspaces" ? "All workspaces" : "All pages"} className={GHOST_ICON_BTN}>
-              <ArrowLeft size={16} weight="bold" />
-            </button>
+            backButton
           ) : (
             <ScopeToggle others={othersCount} labelClassName="sr-only @lg:not-sr-only" />
           )
@@ -2271,17 +2320,7 @@ export function ReportsPanel({
         actions={
           <>
             {readerOpen && <ScopeToggle others={othersCount} labelClassName="sr-only @3xl:not-sr-only" />}
-            {canWrite && collection === "workspaces" ? (
-              <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={BTN_PRIMARY} title="Start a workspace for images, notes and live cards">
-                <SquaresFour size={14} weight="bold" />
-                <span>{creatingWorkspace ? "Creating" : "New workspace"}</span>
-              </button>
-            ) : canWrite && collection === "reports" ? (
-              <button type="button" onClick={() => startNew()} className={BTN_PRIMARY}>
-                <Plus size={14} weight="bold" />
-                <span className="hidden @lg:inline">New page</span>
-              </button>
-            ) : null}
+            {createAction}
             {sideToggle}
           </>
         }
@@ -2295,10 +2334,10 @@ export function ReportsPanel({
       <div key={collection} className="flex min-h-0 flex-1 animate-w-fade motion-reduce:animate-none">
         {workspaceMode && workspace && !workspaceList && (
           <div className="relative hidden min-h-0 shrink-0 @3xl:flex">
-            <aside style={channelsPane.style} aria-label="This workspace" aria-hidden={roomHidden || undefined} className={cn("flex min-h-0 shrink-0 flex-col overflow-hidden border-r-2 border-w-line [&>*]:min-w-[16rem]", roomMoving && "transition-[width,opacity,visibility] duration-300 ease-w-drawer motion-reduce:transition-none", SIDEBAR, roomHidden ? "invisible !w-0 border-r-0 opacity-0" : channelsPane.custom ? "w-[var(--pane-w)]" : "w-[18rem] 2xl:w-[20rem]")}>
+            <aside style={channelsPane.style} aria-label="This workspace" aria-hidden={roomHidden || undefined} className={cn("flex min-h-0 shrink-0 flex-col overflow-hidden border-r-2 border-w-line *:min-w-[16rem]", roomMoving && "transition-[width,opacity,visibility] duration-300 ease-w-drawer motion-reduce:transition-none", SIDEBAR, roomHidden ? "invisible w-0! border-r-0 opacity-0" : channelsPane.custom ? "w-(--pane-w)" : "w-[18rem] 2xl:w-[20rem]")}>
               {workspace.summary}
             </aside>
-            {!roomHidden && <PaneResizer pane={channelsPane} edge="right" label="Resize the side" />}
+            {!roomHidden && <PaneResizer pane={channelsPane} edge="right" label="Resize the side" onCollapse={toggleRoom} />}
             <SidebarEdgeToggle
               open={!roomHidden}
               onToggle={toggleRoom}
@@ -2322,10 +2361,19 @@ export function ReportsPanel({
           className={cn(
             "flex min-h-0 w-full flex-1 flex-col overflow-hidden border-w-line @2xl:flex-initial @2xl:shrink-0",
             libraryMoving && "transition-[width,opacity,visibility] duration-300 ease-w-drawer motion-reduce:transition-none",
-            libraryShut && !workspaceMode ? "@2xl:invisible @2xl:!w-0 @2xl:border-r-0 @2xl:opacity-0" : cn("@2xl:border-r-2", libraryPane.custom ? "@2xl:w-[var(--pane-w)]" : "@2xl:w-72 @5xl:w-80"),
+            libraryShut && !workspaceMode ? "@2xl:invisible @2xl:w-0! @2xl:border-r-0 @2xl:opacity-0" : cn("@2xl:border-r-2", libraryPane.custom ? "@2xl:w-(--pane-w)" : "@2xl:w-72 @5xl:w-80"),
             SIDEBAR,
           )}
         >
+          {!pane && !canvasChrome && !pageChrome && (
+            <div className="hidden shrink-0 items-center justify-between gap-2 px-3 pt-3 group-data-tabs/app:flex @2xl:hidden!">
+              <ScopeToggle others={othersCount} labelClassName="sr-only @lg:not-sr-only" />
+              <div className="ml-auto flex items-center gap-2">
+                {createAction}
+                {sideToggle}
+              </div>
+            </div>
+          )}
           <div className={cn("shrink-0 p-3 @2xl:min-w-[16rem]", (libraryEmpty || firstLoadFailed) && "hidden")}>
             <FilterField
               value={query}
@@ -2359,7 +2407,7 @@ export function ReportsPanel({
             )}
           </div>
         </div>
-        {(workspaceMode ? workspaceList : !libraryShut) && <PaneResizer pane={libraryPane} edge="right" label="Resize the library" className="hidden @2xl:block" />}
+        {(workspaceMode ? workspaceList : !libraryShut) && <PaneResizer pane={libraryPane} edge="right" label="Resize the library" className="hidden @2xl:block" onCollapse={workspaceMode ? () => setWorkspaceList(false) : toggleLibrary} />}
         {!workspaceMode && !libraryEmpty && (
           <SidebarEdgeToggle
             open={!libraryCollapsed}
@@ -2370,7 +2418,24 @@ export function ReportsPanel({
           />
         )}
         </div>
-        <div ref={readerRef} data-report-reader className={cn("min-h-0 flex-1 @container/reader", report?.kind === "canvas" && mode === "read" ? "overflow-hidden" : "overflow-y-auto", !readerOpen && !libraryEmpty && "hidden @2xl:block")}>
+        <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col @container/reader", !readerOpen && !libraryEmpty && "hidden @2xl:flex")}>
+          {!pane && !canvasChrome && !pageChrome && (
+            <div className="hidden shrink-0 items-center gap-2 px-4 pt-3 pb-1 group-data-tabs/app:flex">
+              {workspaceMode && workspace && report ? (
+                <div className="ml-auto flex items-center gap-2">{workspaceActions}</div>
+              ) : (
+                <>
+                  {readerOpen && backButton}
+                  <div className="ml-auto flex items-center gap-2">
+                    <ScopeToggle others={othersCount} labelClassName="sr-only @3xl/reader:not-sr-only" />
+                    {createAction}
+                    {sideToggle}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          <div ref={readerRef} data-report-reader className={cn("min-h-0 flex-1", report?.kind === "canvas" && mode === "read" ? "overflow-hidden" : "overflow-y-auto")}>
           {mode === "edit" ? (
             editor
           ) : lessonRedirect ? (
@@ -2424,6 +2489,11 @@ export function ReportsPanel({
               inWorkspace={workspaceMode}
               workspaceChannel={workspaceMode ? (workspace?.channel ?? null) : null}
               onShowChannel={workspace?.onShowChannel}
+              onBack={canvasBack ? openLibrary : undefined}
+              backLabel="Back to all workspaces"
+              onAllWorkspaces={canvasChrome && workspaceMode ? () => setWorkspaceList((open) => !open) : undefined}
+              allWorkspacesOn={workspaceList}
+              chatToggle={canvasChrome ? sideToggle : undefined}
             />
           ) : reader ? (
             reader
@@ -2492,6 +2562,7 @@ export function ReportsPanel({
               </div>
             </div>
           )}
+        </div>
         </div>
       </div>
     </div>

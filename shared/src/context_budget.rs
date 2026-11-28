@@ -683,7 +683,7 @@ impl WorldStore {
     }
 
     pub async fn start_over(&self, run_id: Uuid, error: &str) -> Result<StartOver> {
-        if let Some(retry) = self.recover_overflow(run_id, crate::cli_errors::is_context_too_long(error)).await? {
+        if let Some(retry) = self.recover_overflow(run_id, crate::cli_errors::is_context_overflow(error)).await? {
             return Ok(StartOver::Retried(retry));
         }
         self.start_over_lost_session(run_id).await
@@ -918,7 +918,7 @@ impl WorldStore {
     }
 
     pub async fn recover_main_overflow(&self, agent_id: Uuid, error: &str, compaction_failed: bool) -> Result<Option<AutoAction>> {
-        if !crate::cli_errors::is_context_too_long(error) {
+        if !crate::cli_errors::is_context_overflow(error) {
             return Ok(None);
         }
         let Some(agent) = self.get_agent(agent_id).await? else {
@@ -1273,7 +1273,7 @@ mod tests {
         let (path, note) = f.path_of(native).await?;
         assert_eq!(path.as_deref(), Some("native"));
         let note = note.expect("note");
-        assert_eq!((note["budget"].as_i64(), note["window"].as_i64()), (Some(170_000), Some(200_000)));
+        assert_eq!((note["budget"].as_i64(), note["window"].as_i64()), (Some(140_000), Some(200_000)));
         assert!(f.cli_of(session).await?.0.is_some(), "native compaction keeps the CLI session");
         let sent: Value = sqlx::query_scalar("SELECT context_sent FROM agent_sessions WHERE id = $1").bind(session).fetch_one(&f.pool).await?;
         assert_eq!(sent, json!({}), "compaction drops what the session was told, so the next request sends the rules and skills again");
@@ -1459,6 +1459,94 @@ mod tests {
         assert_eq!(prompt, REPORT_NUDGE_LAST, "the checkpointed reminder counted as the first one");
         sqlx::query("UPDATE session_runs SET status = 'completed', output = 'Still working.' WHERE id = $1").bind(last).execute(&f.pool).await?;
         assert_eq!(f.store.nudge_missing(last, session, Required::Report).await?, Nudge::Exhausted);
+        f.cleanup().await
+    }
+
+    #[tokio::test]
+    async fn auto_cleanup_and_session_context_account_for_fallback_and_post_completion_growth() -> anyhow::Result<()> {
+        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let _db = crate::world::tests::steer_db().read().await;
+        let cursor = Fixture::new(&url, "cursor", "sonnet").await?;
+        cursor.set_context(cursor.main, 0).await?;
+        let cursor_turn = cursor.run(cursor.main, None, "turn", "completed", "hello", Some("ok")).await?;
+        sqlx::query("UPDATE session_runs SET created_at = NOW() - INTERVAL '3 minutes', finished_at = NOW() - INTERVAL '2 minutes' WHERE id = $1")
+            .bind(cursor_turn)
+            .execute(&cursor.pool)
+            .await?;
+        cursor.store.insert_run_event_sized(cursor_turn, "result", Some("Read"), &"x".repeat(4_000), Some(700_000)).await?;
+        let failed_compact = cursor.run(cursor.main, None, "turn", "failed", crate::world::COMPACT_PROMPT, None).await?;
+        sqlx::query("UPDATE session_runs SET created_at = NOW() - INTERVAL '1 minute', finished_at = NOW() - INTERVAL '50 seconds' WHERE id = $1")
+            .bind(failed_compact)
+            .execute(&cursor.pool)
+            .await?;
+        let failed_native = cursor.run(cursor.main, None, "turn", "failed", "retry", None).await?;
+        sqlx::query("UPDATE session_runs SET context_path = 'native', created_at = NOW() - INTERVAL '30 seconds', finished_at = NOW() - INTERVAL '20 seconds' WHERE id = $1")
+            .bind(failed_native)
+            .execute(&cursor.pool)
+            .await?;
+        let main_row = cursor.store.get_session(cursor.main).await?.expect("cursor main");
+        let cursor_used = cursor.store.session_context_tokens(&main_row, None).await?;
+        assert!(cursor_used >= 175_000, "failed compact/native must not clear zero-counter estimate using raw_bytes, got {cursor_used}");
+        assert_eq!(
+            cursor.store.auto_context_cleanup(cursor.agent, cursor_turn).await?,
+            Some(AutoAction::Reset),
+            "auto_context_cleanup must use session_context_tokens when context_tokens is 0"
+        );
+        let completed_compact = cursor.run(cursor.main, None, "turn", "completed", crate::world::COMPACT_PROMPT, Some("compacted")).await?;
+        sqlx::query("UPDATE session_runs SET created_at = NOW(), finished_at = NOW() WHERE id = $1")
+            .bind(completed_compact)
+            .execute(&cursor.pool)
+            .await?;
+        let after_compact = cursor.store.session_context_tokens(&main_row, None).await?;
+        assert_eq!(after_compact, 0, "a completed /compact resets the zero-counter estimate");
+        cursor.cleanup().await?;
+
+        let f = Fixture::new(&url, "claude", "sonnet").await?;
+        let quest = f.quest("in_progress").await?;
+        let session = f.session("task", "claude", Some(quest), 120_000, None).await?;
+        let completed = f.run(session, Some(quest), "task", "completed", "initial", Some("ok")).await?;
+        sqlx::query("UPDATE session_runs SET created_at = NOW() - INTERVAL '5 minutes', finished_at = NOW() - INTERVAL '4 minutes' WHERE id = $1")
+            .bind(completed)
+            .execute(&f.pool)
+            .await?;
+        let failed = f.run(session, Some(quest), "followup", "failed", &"p".repeat(120_000), None).await?;
+        sqlx::query("UPDATE session_runs SET created_at = NOW() - INTERVAL '2 minutes', finished_at = NOW() - INTERVAL '1 minute' WHERE id = $1")
+            .bind(failed)
+            .execute(&f.pool)
+            .await?;
+        f.store.insert_run_event_sized(failed, "result", Some("Bash"), &"e".repeat(4_000), Some(80_000)).await?;
+        let steered = f.run(session, Some(quest), "followup", "completed", &"s".repeat(40_000), Some("Delivered into the running work.")).await?;
+        sqlx::query("UPDATE session_runs SET steered_into = $2, created_at = NOW() - INTERVAL '90 seconds', finished_at = NOW() - INTERVAL '80 seconds' WHERE id = $1")
+            .bind(steered)
+            .bind(failed)
+            .execute(&f.pool)
+            .await?;
+        let published = f.run(session, Some(quest), "publish", "completed", "publish", Some("pushed")).await?;
+        sqlx::query("UPDATE session_runs SET created_at = NOW() - INTERVAL '40 seconds', finished_at = NOW() - INTERVAL '30 seconds' WHERE id = $1")
+            .bind(published)
+            .execute(&f.pool)
+            .await?;
+
+        let next = f.run(session, Some(quest), "followup", "queued", "continue", None).await?;
+        let session_row = f.store.get_session(session).await?.expect("session");
+        let used = f.store.session_context_tokens(&session_row, Some(next)).await?;
+        assert!(used >= 180_000, "completed publish must not hide post-completion failed/steered growth, got {used}");
+        assert_eq!(
+            f.store.prepare_request(next).await?,
+            Prepared::Compact,
+            "prepare_request must compact when failed and steered runs pushed past budget"
+        );
+
+        let newer_completed = f.run(session, Some(quest), "followup", "completed", "fresh", Some("ok")).await?;
+        sqlx::query("UPDATE session_runs SET created_at = NOW(), finished_at = NOW() WHERE id = $1")
+            .bind(newer_completed)
+            .execute(&f.pool)
+            .await?;
+        let after_complete = f.store.session_context_tokens(&session_row, None).await?;
+        assert_eq!(after_complete, 120_000, "once a newer run completes and persists context_tokens, older failed runs are not double-counted");
+
         f.cleanup().await
     }
 }

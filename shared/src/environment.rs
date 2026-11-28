@@ -201,6 +201,10 @@ pub fn valid_name(name: &str) -> bool {
         && !name.starts_with("GIT_")
 }
 
+pub fn runner_reserved_name(name: &str) -> bool {
+    matches!(name, "REDIS_URL" | "AUTH_SECRET" | "NEXTAUTH_SECRET" | "GH_TOKEN" | "GITHUB_TOKEN") || name.starts_with("WORLD_RUNNER_")
+}
+
 pub fn valid_value(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_VALUE_LEN
@@ -377,23 +381,43 @@ pub(crate) fn reference_names(mut text: &str) -> Result<Vec<&str>> {
     Ok(names)
 }
 
+const WORK_KINDS: [&str; 4] = ["task", "followup", "direct", "quick"];
+
+pub fn gets_environment(backend: &str, kind: &str, asked_by: Option<&Value>) -> bool {
+    WORK_KINDS.contains(&kind)
+        || backend == "omp"
+            && (kind == "turn" || kind == "aside" && !crate::world::toolless_aside(asked_by) && !crate::world::room_answer_aside(asked_by))
+}
+
+pub fn reads_stored_values_only(kind: &str) -> bool {
+    matches!(kind, "turn" | "aside")
+}
+
+pub fn gets_credential_file(kind: &str) -> bool {
+    WORK_KINDS.contains(&kind)
+}
+
 impl WorldStore {
     pub async fn job_keys(
         &self,
         agent_id: Uuid,
         backend: &str,
         kind: &str,
+        asked_by: Option<&Value>,
         guest: bool,
         keys: AgentKeys,
     ) -> Result<AgentKeys> {
-        let granted = matches!(kind, "task" | "followup" | "direct" | "quick")
-            || backend == "omp" && kind == "turn";
-        if guest || !granted {
+        if guest || !gets_environment(backend, kind, asked_by) {
             return Ok(AgentKeys::default());
         }
-        let AgentKeys { values, vault_refs, mut owner_values } = keys;
+        let AgentKeys { mut values, vault_refs, mut owner_values } = keys;
+        let vault_refs = if reads_stored_values_only(kind) {
+            values.retain(|name, _| valid_name(name) && !runner_reserved_name(name));
+            BTreeMap::new()
+        } else {
+            self.without_mcp_secrets(agent_id, vault_refs).await?
+        };
         let values = self.without_mcp_secrets(agent_id, values).await?;
-        let vault_refs = self.without_mcp_secrets(agent_id, vault_refs).await?;
         owner_values.retain(|name| values.contains_key(name));
         Ok(AgentKeys { values, vault_refs, owner_values })
     }
@@ -1067,6 +1091,33 @@ fn decrypt(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn every_omp_entry_point_gets_the_environment_and_only_work_runs_get_the_credential_file() {
+        for kind in ["turn", "aside", "task", "followup", "direct", "quick"] {
+            assert!(super::gets_environment("omp", kind, None), "{kind}");
+        }
+        for kind in ["review", "publish", "action"] {
+            assert!(!super::gets_environment("omp", kind, None), "{kind}");
+        }
+        assert!(!super::gets_environment("claude", "turn", None) && !super::gets_environment("claude", "aside", None));
+        for kind in ["task", "followup", "direct", "quick"] {
+            assert!(super::gets_credential_file(kind) && super::gets_environment("claude", kind, None), "{kind}");
+        }
+        for kind in ["turn", "aside", "review", "publish"] {
+            assert!(!super::gets_credential_file(kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn an_aside_a_guest_or_a_room_asked_gets_no_environment() {
+        for flag in ["guest", "lean", "room_chat"] {
+            let asked_by = serde_json::json!({ flag: true });
+            assert!(!super::gets_environment("omp", "aside", Some(&asked_by)), "{flag}");
+        }
+        let question = serde_json::json!({ "kind": "question" });
+        assert!(super::gets_environment("omp", "aside", Some(&question)));
+    }
 
     #[test]
     fn masked_values_and_the_runner_slack_key_never_reach_a_cli() {

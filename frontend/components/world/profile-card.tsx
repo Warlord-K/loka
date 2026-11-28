@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { ChatsCircle, Check, Copy, CrownSimple, Monitor, User } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
@@ -68,11 +68,11 @@ export function AuthorProfilePopover({
       : agent.status === "waiting"
         ? "bg-w-sand"
         : agent.is_main
-          ? "bg-w-honey/45 [[data-theme=dark]_&]:bg-w-sand"
-          : "bg-w-aqua/65 [[data-theme=dark]_&]:bg-w-aqua/80"
+          ? "bg-w-honey/45 in-data-[theme=dark]:bg-w-sand"
+          : "bg-w-aqua/65 in-data-[theme=dark]:bg-w-aqua/80"
     : isYou
-      ? "bg-w-honey/45 [[data-theme=dark]_&]:bg-w-sand"
-      : "bg-w-mint/60 [[data-theme=dark]_&]:bg-w-mint/80";
+      ? "bg-w-honey/45 in-data-[theme=dark]:bg-w-sand"
+      : "bg-w-mint/60 in-data-[theme=dark]:bg-w-mint/80";
   const summary = agent ? agent.persona || agent.expertise : null;
   const tags = agent ? agent.tags.filter(Boolean).slice(0, 4) : [];
 
@@ -93,12 +93,12 @@ export function AuthorProfilePopover({
             >
               <motion.div
                 {...POPOVER_MOTION}
-                className="z-[95] flex max-h-[min(32rem,var(--radix-popover-content-available-height))] w-[min(19.5rem,calc(100vw-1.5rem))] origin-[var(--radix-popover-content-transform-origin)] flex-col overflow-hidden rounded-2xl border-2 border-w-ink bg-w-paper text-w-text shadow-[0_3px_0_rgb(var(--w-ink)),0_18px_38px_-14px_rgb(0_0_0/0.35)] outline-none"
+                className="z-95 flex max-h-[min(32rem,var(--radix-popover-content-available-height))] w-[min(19.5rem,calc(100vw-1.5rem))] origin-(--radix-popover-content-transform-origin) flex-col overflow-hidden rounded-2xl border-2 border-w-ink bg-w-paper text-w-text shadow-[0_3px_0_rgb(var(--w-ink)),0_18px_38px_-14px_rgb(0_0_0/0.35)] outline-hidden"
               >
                 <div className="min-h-0 flex-1 overflow-y-auto">
                   <div className={cn("relative z-0 flex h-12 items-center justify-end border-b-2 border-dashed border-w-line2 px-3.5", bannerTone)}>
                     {agent ? (
-                      <span className="inline-flex max-w-[12.5rem] items-center gap-1.5 whitespace-nowrap rounded-md border border-w-ink/25 bg-w-paper/90 px-2 py-0.5 text-w-2xs font-semibold text-w-strong">
+                      <span className="inline-flex max-w-50 items-center gap-1.5 whitespace-nowrap rounded-md border border-w-ink/25 bg-w-paper/90 px-2 py-0.5 text-w-2xs font-semibold text-w-strong">
                         <CliMark cli={agent.cli} size={12} />
                         <span className="truncate">{runtimeName(agent.cli, agent.model)}</span>
                       </span>
@@ -120,7 +120,7 @@ export function AuthorProfilePopover({
                         )}
                       </div>
                       {agent && (
-                        <span className="inline-flex max-w-[10.5rem] items-center gap-1.5 whitespace-nowrap rounded-lg border border-w-line2 bg-w-card px-2 py-1 text-w-2xs font-medium text-w-text2">
+                        <span className="inline-flex max-w-42 items-center gap-1.5 whitespace-nowrap rounded-lg border border-w-line2 bg-w-card px-2 py-1 text-w-2xs font-medium text-w-text2">
                           <AgentStatus agent={agent} size={12} detail={false} />
                         </span>
                       )}

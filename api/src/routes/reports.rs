@@ -610,6 +610,7 @@ mod tests {
             signal_tx: tokio::sync::broadcast::channel(8).0,
             runner_tx: crate::runner_wakes::RunnerWakes::default(),
             term: crate::terminal::TermHub::new(),
+            runner_rpc: crate::runner_rpc::RpcHub::new("test".into(), None),
         })
     }
 

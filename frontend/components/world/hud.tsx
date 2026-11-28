@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { Bell, Globe, BellRinging, BookOpenText, CaretDown, ChatsTeardrop, ClockCounterClockwise, CrownSimple, Hammer, Keyboard, Lightning, Microphone, Newspaper, Notepad, Palette, Scroll, SquaresFour, TerminalWindow, X, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
@@ -46,7 +46,7 @@ export const OPEN_ADMIN = "world:open-admin";
 export type ProfileAction = "status" | "settings" | "progress" | "appearance" | "shortcuts" | "changelog";
 
 const PROFILE_ITEM = cn(
-  "relative z-[1] flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm font-medium text-w-text2 outline-none transition-colors duration-100 hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
+  "relative z-1 flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm font-medium text-w-text2 outline-hidden transition-colors duration-100 hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
 );
 
 export function ProfileMenu({ me, progress, onAction }: { me: Me | null; progress: Progress | null; onAction: (action: ProfileAction) => void }) {
@@ -82,11 +82,11 @@ export function ProfileMenu({ me, progress, onAction }: { me: Me | null; progres
             e.preventDefault();
             (e.currentTarget as HTMLElement).focus();
           }}
-          className={cn(MENU, "w-72 p-1.5 outline-none")}
+          className={cn(MENU, "w-72 p-1.5 outline-hidden")}
         >
           <div className="relative">
           <Glide hover="button[data-glide-item]" className="rounded-lg bg-w-sand" />
-          <button type="button" data-glide-item onClick={() => pick("status")} className="relative z-[1] flex w-full cursor-pointer items-center gap-3 rounded-lg p-2 text-left transition-colors duration-100">
+          <button type="button" data-glide-item onClick={() => pick("status")} className="relative z-1 flex w-full cursor-pointer items-center gap-3 rounded-lg p-2 text-left transition-colors duration-100">
             <PlayerAvatar userId={me?.id} name={name} portrait={portrait} size="2.75rem" tall />
             <span className="min-w-0 flex-1">
               <span className={cn(PIXEL, "block truncate text-w-lg leading-none text-w-strong")}>{name}</span>
@@ -134,7 +134,7 @@ function XpRow({ progress, onClick }: { progress: Progress; onClick: () => void 
       className={cn("flex w-full items-center gap-2 border-t-2 border-w-line px-3 py-1.5 text-left transition-colors duration-200 hover:bg-w-sand/70", FOCUS, "focus-visible:ring-inset focus-visible:ring-offset-0")}
     >
       <span className={cn(PIXEL, "shrink-0 text-w-sm leading-none text-w-text")}>Lv {progress.level}</span>
-      <span className="h-2.5 min-w-[4rem] flex-1 overflow-hidden rounded-[0.1875rem] border-[1.5px] border-w-ink bg-w-field p-px" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label="Progress to the next level">
+      <span className="h-2.5 min-w-16 flex-1 overflow-hidden rounded-[0.1875rem] border-[1.5px] border-w-ink bg-w-field p-px" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label="Progress to the next level">
         <span className="block h-full rounded-[1px] bg-w-teal bg-[repeating-linear-gradient(90deg,transparent_0_5px,rgb(var(--w-ink)/0.18)_5px_6px)] transition-[width] duration-500 motion-reduce:transition-none" style={{ width: `${pct}%` }} />
       </span>
       <span className={cn(PIXEL, "shrink-0 text-w-xs leading-none tabular-nums text-w-muted")}>{progress.xp} xp</span>
@@ -182,6 +182,7 @@ export interface Toast {
   id: number;
   text: string;
   detail?: string;
+  action?: string;
   kind?: string;
   onClick?: () => void;
   target?: string;
@@ -245,7 +246,7 @@ function ToastCard({
       {...bind}
       className={cn(
         TOAST_CARD,
-        behind && "pointer-events-none select-none",
+        behind && "select-none",
       )}
     >
       <ToastDismissButton onClick={() => dismiss(toast.id)} behind={behind} />
@@ -279,7 +280,7 @@ function ToastCard({
             </span>
             {clickable && (
               <span className="shrink-0 whitespace-nowrap rounded-lg border border-w-line2 bg-w-sand/90 px-2 py-0.5 text-w-2xs font-semibold text-w-strong">
-                Open
+                {toast.action ?? "Open"}
               </span>
             )}
           </button>
@@ -374,7 +375,7 @@ export function Toasts({
         aria-live="polite"
         className={cn(
           "pointer-events-none inset-x-0 z-40 flex justify-center px-3 sm:absolute sm:px-4",
-          overlay ? "absolute top-[4.25rem]" : "fixed top-[max(4.5rem,calc(env(safe-area-inset-top)+4rem))] sm:top-20",
+          overlay ? "absolute top-17" : "fixed top-[max(4.5rem,calc(env(safe-area-inset-top)+4rem))] sm:top-20",
         )}
       >
         <motion.div

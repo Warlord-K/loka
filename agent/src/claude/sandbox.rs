@@ -259,6 +259,8 @@ pub fn settings(
     if mode == Mode::Off {
         return if fast { Some(json!({ "fastMode": true })) } else { None };
     }
+    let writable: Vec<String> = writable.iter().cloned().chain(crate::cli::extra_writable(granted).iter().map(|p| p.display().to_string())).collect();
+    let writable = writable.as_slice();
     let mut deny_read: Vec<String> = HIDDEN_PATHS.iter().map(|p| p.to_string()).collect();
     deny_read.push("~/.ssh".into());
     let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());

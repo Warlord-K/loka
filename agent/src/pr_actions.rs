@@ -232,7 +232,7 @@ pub(crate) mod tests {
     fn job(kind: ActionKind) -> ActionJob {
         ActionJob {
             schedule_id: Uuid::new_v4(),
-            spec: ActionSpec { kind, repo: "acme/castle".into(), number: 264, sha: HEAD.into(), check: None },
+            spec: ActionSpec { kind, repo: "acme/castle".into(), number: 264, sha: HEAD.into(), check: None, quiet_on_success: false },
             facts: Facts {
                 granted: true,
                 quest_repo: Some("acme/castle".into()),

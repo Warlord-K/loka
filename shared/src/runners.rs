@@ -26,38 +26,108 @@ const AWAY_GRACE: &str = "make_interval(secs => CASE WHEN w.platform = 'macos' T
 const RUNNER_AWAY: &str = "(l.expires_at <= NOW() AND (w.last_seen_at IS NULL OR w.last_seen_at < l.expires_at)
                  AND l.expires_at > NOW() - __GRACE__)";
 
-pub fn vertex_environment_is_configured(
+pub const VERTEX_FILE_ENV: [&str; 3] = ["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"];
+
+pub fn vertex_environment_problem(
     model: &str,
     models_yml: Option<&str>,
     environment: &BTreeMap<String, String>,
-) -> bool {
+) -> Option<&'static str> {
     let Some(model_id) = model.strip_prefix("google-vertex/").filter(|id| id.starts_with("gemini-") && !id.contains('/')) else {
-        return false;
+        return Some("the run's model is not a google-vertex gemini model");
     };
     let Some(project) = environment.get("GOOGLE_CLOUD_PROJECT").filter(|project| !project.trim().is_empty()) else {
-        return false;
+        return Some("GOOGLE_CLOUD_PROJECT is not granted to the agent");
     };
-    if environment.get("GOOGLE_CLOUD_LOCATION").map(String::as_str) != Some("global")
-        || environment.get("GOOGLE_APPLICATION_CREDENTIALS").is_none_or(String::is_empty)
-    {
-        return false;
+    if environment.get("GOOGLE_CLOUD_LOCATION").map(String::as_str) != Some("global") {
+        return Some("GOOGLE_CLOUD_LOCATION is not granted to the agent as global");
+    }
+    if environment.get("GOOGLE_APPLICATION_CREDENTIALS").is_none_or(String::is_empty) {
+        return Some("GOOGLE_APPLICATION_CREDENTIALS is not granted to the agent");
     }
     let Some(provider) = models_yml
         .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(text).ok())
         .and_then(|config| config.get("providers")?.get("google-vertex").cloned())
     else {
-        return false;
+        return Some("the agent's omp model config has no google-vertex provider");
     };
-    provider.get("api").and_then(serde_yaml::Value::as_str) == Some("google-vertex")
-        && provider
-            .get("headers")
-            .and_then(|headers| headers.get("x-goog-user-project"))
-            .and_then(serde_yaml::Value::as_str)
-            == Some(project)
-        && provider
-            .get("models")
-            .and_then(serde_yaml::Value::as_sequence)
-            .is_some_and(|models| models.iter().any(|model| model.get("id").and_then(serde_yaml::Value::as_str) == Some(model_id)))
+    if provider.get("api").and_then(serde_yaml::Value::as_str) != Some("google-vertex") {
+        return Some("the google-vertex provider in the agent's omp model config does not use api google-vertex");
+    }
+    if provider
+        .get("headers")
+        .and_then(|headers| headers.get("x-goog-user-project"))
+        .and_then(serde_yaml::Value::as_str)
+        != Some(project)
+    {
+        return Some("the google-vertex provider in the agent's omp model config does not set x-goog-user-project to GOOGLE_CLOUD_PROJECT");
+    }
+    if !provider
+        .get("models")
+        .and_then(serde_yaml::Value::as_sequence)
+        .is_some_and(|models| models.iter().any(|model| model.get("id").and_then(serde_yaml::Value::as_str) == Some(model_id)))
+    {
+        return Some("the agent's omp model config does not list the run's model under google-vertex");
+    }
+    None
+}
+
+pub fn vertex_environment_is_configured(
+    model: &str,
+    models_yml: Option<&str>,
+    environment: &BTreeMap<String, String>,
+) -> bool {
+    vertex_environment_problem(model, models_yml, environment).is_none()
+}
+
+pub struct VertexFileRun<'a> {
+    pub on_mac: bool,
+    pub private_agent: bool,
+    pub room_answer: bool,
+    pub agent_cli: &'a str,
+    pub agent_model: &'a str,
+    pub agent_runner: Option<Uuid>,
+    pub backend: &'a str,
+    pub kind: &'a str,
+    pub model: &'a str,
+    pub runner: Uuid,
+    pub owner_values: &'a std::collections::BTreeSet<String>,
+    pub models_yml: Option<&'a str>,
+    pub environment: &'a BTreeMap<String, String>,
+}
+
+impl VertexFileRun<'_> {
+    pub fn wants_file(&self) -> bool {
+        self.backend == "omp"
+            && crate::environment::gets_credential_file(self.kind)
+            && self.model.starts_with("google-vertex/")
+            && self.environment.get("GOOGLE_APPLICATION_CREDENTIALS").is_some_and(|path| !path.is_empty())
+    }
+
+    pub fn grant(&self) -> Result<String, &'static str> {
+        if !self.on_mac {
+            return Err("the run is not on a Mac");
+        }
+        if !self.private_agent || self.room_answer {
+            return Err("the run is not a private agent's own run");
+        }
+        if self.backend != "omp" || !crate::environment::gets_credential_file(self.kind) {
+            return Err("only omp work runs get the file");
+        }
+        if self.agent_cli != self.backend || self.agent_model != self.model {
+            return Err("the run's cli or model is not the agent's own");
+        }
+        if self.agent_runner != Some(self.runner) {
+            return Err("the agent does not live on this device");
+        }
+        if VERTEX_FILE_ENV.iter().any(|name| !self.owner_values.contains(*name)) {
+            return Err("GOOGLE_APPLICATION_CREDENTIALS, GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION must each be a value stored for this agent, not shared by a team or read from a vault");
+        }
+        if let Some(problem) = vertex_environment_problem(self.model, self.models_yml, self.environment) {
+            return Err(problem);
+        }
+        self.environment.get("GOOGLE_APPLICATION_CREDENTIALS").cloned().ok_or("GOOGLE_APPLICATION_CREDENTIALS is not granted to the agent")
+    }
 }
 
 pub fn away_grace_secs(platform: &str) -> i64 {
@@ -195,6 +265,8 @@ fn serving(sql: &str) -> String {
         .replace("__QUEUE_PLACE__", &crate::world::queue_place_sql("q"))
         .replace("__FOLDER_FREE_Q__", &crate::world::folder_free_sql("q", "s"))
         .replace("__FOLDER_FREE_R__", &crate::world::folder_free_sql("r", "s"))
+        .replace("__NOT_PAUSED_Q__", &crate::world::quest_not_paused_sql("q", "s"))
+        .replace("__NOT_PAUSED_R__", &crate::world::quest_not_paused_sql("r", "s"))
 }
 
 pub const CLOUD_OFFLINE: &str = "No world server is running, so the cloud cannot run agents right now. Pick one of the devices instead.";
@@ -526,6 +598,8 @@ pub struct RunnerJob {
     pub environment: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vertex_adc_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertex_adc_denied: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub vault_refs: BTreeMap<String, String>,
     #[serde(default)]
@@ -555,6 +629,10 @@ pub struct RunnerJob {
     #[serde(default)]
     pub approved_actions: Vec<String>,
     #[serde(default)]
+    pub host_grants: crate::host_grants::JobGrants,
+    #[serde(default)]
+    pub agent_handle: Option<String>,
+    #[serde(default)]
     pub owner_id: Option<Uuid>,
     #[serde(default)]
     pub keys_version: Option<String>,
@@ -570,6 +648,8 @@ pub struct RunnerJob {
     pub task_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_action: Option<crate::pr_actions::ActionJob>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_schedule: Option<crate::script_schedules::ScriptJob>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compact_first: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -607,6 +687,8 @@ pub struct RunnerCompletion {
     pub context_sent: Option<crate::context::SentContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_span: Option<crate::transcripts::TranscriptSpan>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -627,6 +709,8 @@ pub struct LeaseSteers {
     pub keys: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apps: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_grants: Option<Vec<crate::host_grants::JobGrant>>,
 }
 
 pub const USAGE_EVENT: &str = "usage";
@@ -700,6 +784,8 @@ pub struct RunnerEvent {
     pub kind: String,
     pub tool: Option<String>,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_bytes: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1772,6 +1858,7 @@ impl RunnerStore {
                AND (a.runner_id = $1 OR (q.kind = 'direct' AND s.role = 'direct' AND a.owner_user_id = w.owner_user_id))
                AND (q.kind <> 'quick' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'quick')::boolean, FALSE)))
                AND (q.kind <> 'action' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'pr_actions')::boolean, FALSE)))
+               AND (q.kind <> 'script' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'script_schedules')::boolean, FALSE)))
                AND __SERVES__
                AND u.world_role IN ('read', 'write', 'admin')
                AND a.paused_reason IS NULL
@@ -1786,7 +1873,7 @@ impl RunnerStore {
                )
                AND (q.kind <> 'followup' OR s.cli_session_id IS NOT NULL)
                AND (q.not_before IS NULL OR q.not_before <= NOW())
-               AND __FOLDER_FREE_Q__
+               AND __FOLDER_FREE_Q__ AND __NOT_PAUSED_Q__
                AND (cardinality($2::text[]) = 0 OR q.kind = ANY($2))
              ORDER BY __URGENT__ DESC, __QUEUE_PLACE__
              FOR UPDATE OF q, s SKIP LOCKED LIMIT 1"),
@@ -2084,16 +2171,18 @@ impl RunnerStore {
                 })
                 .collect();
             let bodies: Vec<String> = batch.iter().map(|event| event.text.chars().take(20_000).collect()).collect();
+            let raw_bytes: Vec<Option<i64>> = batch.iter().map(|event| event.raw_bytes).collect();
             sqlx::query(
-                "INSERT INTO session_run_events (run_id, kind, tool, body)
-                 SELECT $1, e.kind, e.tool, e.body
-                 FROM UNNEST($2::text[], $3::text[], $4::text[]) WITH ORDINALITY AS e(kind, tool, body, ord)
+                "INSERT INTO session_run_events (run_id, kind, tool, body, raw_bytes)
+                 SELECT $1, e.kind, e.tool, e.body, e.raw_bytes
+                 FROM UNNEST($2::text[], $3::text[], $4::text[], $5::bigint[]) WITH ORDINALITY AS e(kind, tool, body, raw_bytes, ord)
                  ORDER BY e.ord",
             )
             .bind(lease.run_id)
             .bind(&kinds)
             .bind(&tools)
             .bind(&bodies)
+            .bind(&raw_bytes)
             .execute(&mut *tx)
             .await?;
         }
@@ -2617,6 +2706,7 @@ impl RunnerStore {
                  AND (a.runner_id = $1 OR (r.kind = 'direct' AND s.role = 'direct' AND a.owner_user_id = w.owner_user_id))
                  AND (r.kind <> 'quick' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'quick')::boolean, FALSE)))
                  AND (r.kind <> 'action' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'pr_actions')::boolean, FALSE)))
+                 AND (r.kind <> 'script' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'script_schedules')::boolean, FALSE)))
                  AND o.world_role IN ('read', 'write', 'admin') AND a.paused_reason IS NULL
                  AND (r.kind <> 'followup' OR s.cli_session_id IS NOT NULL)
                  AND NOT EXISTS (
@@ -2626,7 +2716,7 @@ impl RunnerStore {
                    SELECT 1 FROM runner_leases lease
                    JOIN session_runs leased ON leased.id = lease.run_id
                    WHERE leased.session_id = r.session_id AND lease.status IN ('active', 'finishing'))
-                 AND __FOLDER_FREE_R__
+                 AND __FOLDER_FREE_R__ AND __NOT_PAUSED_R__
                  AND w.status IN ('online', 'offline') AND u.world_role IN ('write', 'admin')
                UNION ALL
                SELECT 1 FROM agent_profiles a
@@ -2868,6 +2958,112 @@ mod tests {
         RunnerUsage { input_tokens: input, cached_input_tokens: cached, output_tokens: output, context_tokens: 0 }
     }
 
+    const VERTEX_FILE: &str = "/Users/me/.config/neon-usage/application_default_credentials.json";
+    const VERTEX_MODELS: &str = "providers:\n  google-vertex:\n    api: google-vertex\n    headers:\n      x-goog-user-project: demo\n    models:\n      - id: gemini-4-neon\n";
+
+    struct VertexAgent {
+        runner: Uuid,
+        owner_values: std::collections::BTreeSet<String>,
+        environment: BTreeMap<String, String>,
+        models: Option<String>,
+    }
+
+    impl VertexAgent {
+        fn granted() -> Self {
+            let environment: BTreeMap<String, String> = [
+                ("GOOGLE_APPLICATION_CREDENTIALS", VERTEX_FILE),
+                ("GOOGLE_CLOUD_PROJECT", "demo"),
+                ("GOOGLE_CLOUD_LOCATION", "global"),
+            ]
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+            Self { runner: Uuid::new_v4(), owner_values: environment.keys().cloned().collect(), environment, models: Some(VERTEX_MODELS.to_string()) }
+        }
+
+        fn request(&self) -> VertexFileRun<'_> {
+            VertexFileRun {
+                on_mac: true,
+                private_agent: true,
+                room_answer: false,
+                agent_cli: "omp",
+                agent_model: "google-vertex/gemini-4-neon",
+                agent_runner: Some(self.runner),
+                backend: "omp",
+                kind: "task",
+                model: "google-vertex/gemini-4-neon",
+                runner: self.runner,
+                owner_values: &self.owner_values,
+                models_yml: self.models.as_deref(),
+                environment: &self.environment,
+            }
+        }
+
+        fn run(&self, edit: impl FnOnce(&mut VertexFileRun<'_>)) -> Result<String, &'static str> {
+            let mut run = self.request();
+            edit(&mut run);
+            run.grant()
+        }
+    }
+
+    #[test]
+    fn any_agent_whose_own_environment_names_the_login_file_gets_it_and_nobody_else_does() {
+        let agent = VertexAgent::granted();
+        assert_eq!(agent.run(|_| {}), Ok(VERTEX_FILE.to_string()));
+        assert_eq!(agent.run(|run| run.kind = "followup"), Ok(VERTEX_FILE.to_string()));
+        let mut unrelated = VertexAgent::granted();
+        unrelated.environment.clear();
+        unrelated.owner_values.clear();
+        assert!(unrelated.run(|_| {}).is_err());
+        let mut shared = VertexAgent::granted();
+        shared.owner_values.remove("GOOGLE_CLOUD_PROJECT");
+        assert!(shared.run(|_| {}).unwrap_err().contains("stored for this agent"));
+    }
+
+    #[test]
+    fn a_refused_login_file_says_which_condition_failed() {
+        let agent = VertexAgent::granted();
+        let reason = |edit: fn(&mut VertexFileRun<'_>)| agent.run(edit).unwrap_err();
+        assert_eq!(reason(|run| run.on_mac = false), "the run is not on a Mac");
+        assert_eq!(reason(|run| run.private_agent = false), "the run is not a private agent's own run");
+        assert_eq!(reason(|run| run.kind = "turn"), "only omp work runs get the file");
+        assert_eq!(reason(|run| run.kind = "aside"), "only omp work runs get the file");
+        assert_eq!(reason(|run| run.backend = "claude"), "only omp work runs get the file");
+        assert_eq!(reason(|run| run.agent_model = "google-vertex/gemini-4-carbon"), "the run's cli or model is not the agent's own");
+        assert_eq!(reason(|run| run.agent_runner = Some(Uuid::new_v4())), "the agent does not live on this device");
+        assert_eq!(reason(|run| run.agent_runner = None), "the agent does not live on this device");
+        let mut no_header = VertexAgent::granted();
+        no_header.models = Some("providers:\n  google-vertex:\n    api: google-vertex\n    models:\n      - id: gemini-4-neon\n".into());
+        assert!(no_header.run(|_| {}).unwrap_err().contains("x-goog-user-project"));
+        let mut no_models = VertexAgent::granted();
+        no_models.models = None;
+        assert!(no_models.run(|_| {}).unwrap_err().contains("no google-vertex provider"));
+        let mut other_model = VertexAgent::granted();
+        other_model.models = Some(VERTEX_MODELS.replace("gemini-4-neon", "gemini-4-carbon"));
+        assert!(other_model.run(|_| {}).unwrap_err().contains("does not list the run's model"));
+        let mut europe = VertexAgent::granted();
+        europe.environment.insert("GOOGLE_CLOUD_LOCATION".into(), "europe-west1".into());
+        assert!(europe.run(|_| {}).unwrap_err().contains("GOOGLE_CLOUD_LOCATION"));
+    }
+
+    #[test]
+    fn only_runs_that_would_read_the_file_ask_for_it() {
+        let agent = VertexAgent::granted();
+        let wants = |edit: fn(&mut VertexFileRun<'_>)| {
+            let mut run = agent.request();
+            edit(&mut run);
+            run.wants_file()
+        };
+        assert!(wants(|_| {}));
+        assert!(wants(|run| run.kind = "followup"));
+        assert!(wants(|run| run.kind = "direct"));
+        assert!(wants(|run| run.kind = "quick"));
+        assert!(!wants(|run| run.backend = "claude"));
+        assert!(!wants(|run| run.kind = "turn"));
+        assert!(!wants(|run| run.kind = "aside"));
+        assert!(!wants(|run| run.model = "opus"));
+    }
+
     #[test]
     fn a_disk_notice_names_only_what_is_left_for_the_person() {
         let gb = 1_000_000_000;
@@ -3065,6 +3261,7 @@ mod tests {
             work_summary: None,
             context_sent: None,
             published_head: None,
+            transcript_span: None,
         }
     }
 
@@ -3966,7 +4163,7 @@ mod tests {
         let lease = store.lease_for_runner(runner, claim.lease_id).await.unwrap().expect("lease");
         store.record_events(&lease, &[]).await.unwrap();
         let mut events: Vec<RunnerEvent> = (0..105)
-            .map(|i| RunnerEvent { kind: if i % 2 == 0 { "tool".into() } else { "text".into() }, tool: (i % 2 == 0).then(|| format!("tool-{i}")), text: format!("step {i}") })
+            .map(|i| RunnerEvent { kind: if i % 2 == 0 { "tool".into() } else { "text".into() }, tool: (i % 2 == 0).then(|| format!("tool-{i}")), text: format!("step {i}"), raw_bytes: None })
             .collect();
         events[1].text = "x".repeat(25_000);
         events[2].tool = Some("t".repeat(300));

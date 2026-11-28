@@ -102,7 +102,7 @@ export function ShellRunCard({ meta, body, agentName, canRun }: { meta: MessageM
       </div>
       {(active || shown) && (
         <div className="group/code relative mt-2">
-          <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-w-line2 bg-w-field p-2 pr-10 font-mono text-w-xs leading-relaxed">
+          <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap wrap-break-word rounded-md border border-w-line2 bg-w-field p-2 pr-10 font-mono text-w-xs leading-relaxed">
             {active ? output || " " : shown}
           </pre>
           {!active && <CornerCopy text={shown} label="Copy output" className="absolute right-1.5 top-1.5" />}

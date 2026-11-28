@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pushStep, stepOps, UNDO_LIMIT } from "./canvas-undo.ts";
+import { applyOps, pushStep, stepOps, UNDO_LIMIT } from "./canvas-undo.ts";
 
 const item = (id, extra = {}) => ({ id, kind: "sticky", x: 0, y: 0, w: 100, h: 80, text: id, ...extra });
 const doc = (items, edges = []) => ({ items, edges });
@@ -46,4 +46,16 @@ test("redo replays the change and the stack stays bounded", () => {
   for (let i = 0; i < UNDO_LIMIT + 5; i += 1) stack = pushStep(stack, { before: doc([]), after: doc([item(`i${i}`)]) });
   assert.equal(stack.length, UNDO_LIMIT);
   assert.equal(pushStep([], { before, after: before }).length, 0);
+});
+
+test("applying undo ops locally lands on the earlier board at once", () => {
+  const before = doc([item("a", { x: 10 }), item("b")], [{ id: "e1", from: "a", to: "b" }]);
+  const after = doc([item("a", { x: 40 }), item("c")]);
+  assert.deepEqual(applyOps(after, stepOps(after, after, before)), doc([item("a", { x: 10 }), item("b")], [{ id: "e1", from: "a", to: "b" }]));
+});
+
+test("applying redo ops locally lands on the later board", () => {
+  const before = doc([item("a", { x: 10 }), item("b")], [{ id: "e1", from: "a", to: "b" }]);
+  const after = doc([item("a", { x: 40 }), item("c")]);
+  assert.deepEqual(applyOps(before, stepOps(before, before, after)), after);
 });

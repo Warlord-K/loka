@@ -60,8 +60,12 @@ fn existing(paths: impl IntoIterator<Item = PathBuf>) -> Vec<String> {
     out
 }
 
-pub(crate) fn policy(mode: Mode, working_dir: &Path, readable: &[PathBuf], temp: Option<&Path>) -> Option<Value> {
-    policy_with_gates(mode, working_dir, readable, temp, crate::cli::gate_paths())
+pub(crate) fn policy(mode: Mode, working_dir: &Path, readable: &[PathBuf], temp: Option<&Path>, extra: &[PathBuf]) -> Option<Value> {
+    let mut policy = policy_with_gates(mode, working_dir, readable, temp, crate::cli::gate_paths())?;
+    if let Some(write) = policy["additionalReadwritePaths"].as_array_mut() {
+        write.extend(existing(extra.to_vec()).into_iter().map(Value::String));
+    }
+    Some(policy)
 }
 
 fn policy_with_gates(mode: Mode, working_dir: &Path, readable: &[PathBuf], temp: Option<&Path>, gates: crate::cli::GatePaths) -> Option<Value> {
@@ -111,7 +115,7 @@ mod tests {
         let cwd = PathBuf::from(format!("/r/workspaces/tasks/{quest}/world"));
         let temp = run_temp(&cwd).unwrap();
         assert_eq!(temp.0, std::fs::canonicalize(&owned).unwrap());
-        let listed = policy(Mode::Auto, &cwd, &[], Some(&temp.0)).unwrap();
+        let listed = policy(Mode::Auto, &cwd, &[], Some(&temp.0), &[]).unwrap();
         let writable: Vec<&str> = listed["additionalReadwritePaths"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert!(writable.contains(&temp.0.to_string_lossy().as_ref()), "{writable:?}");
         drop(temp);
@@ -161,15 +165,15 @@ mod tests {
     #[test]
     fn credentials_stay_outside_the_read_boundary() {
         let dir = std::env::temp_dir();
-        let auto = policy(Mode::Auto, &dir, &[], None).unwrap();
+        let auto = policy(Mode::Auto, &dir, &[], None, &[]).unwrap();
         assert_eq!(auto["readBoundary"], "workspace");
         assert_eq!(auto["networkPolicy"]["default"], "allow");
-        assert_eq!(policy(Mode::Strict, &dir, &[], None).unwrap()["networkPolicy"]["default"], "deny");
+        assert_eq!(policy(Mode::Strict, &dir, &[], None, &[]).unwrap()["networkPolicy"]["default"], "deny");
         let listed: Vec<&str> = auto["additionalReadPaths"].as_array().unwrap().iter().chain(auto["additionalReadwritePaths"].as_array().unwrap()).filter_map(Value::as_str).collect();
         for secret in [".aws", ".codex", ".config/gh", ".kube", ".npmrc", ".cursor/agent-cli-state"] {
             assert!(!listed.iter().any(|path| path.contains(secret)), "{secret} must stay hidden: {listed:?}");
         }
         assert!(!listed.iter().any(|path| path.ends_with("/.ssh") || path.ends_with(".ssh/id_ed25519") || path.ends_with(".ssh/id_rsa")), "owners read only signing keys, config and known_hosts in ssh: {listed:?}");
-        assert!(policy(Mode::Off, &dir, &[], None).is_none());
+        assert!(policy(Mode::Off, &dir, &[], None, &[]).is_none());
     }
 }

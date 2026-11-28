@@ -6,7 +6,7 @@ use crate::{access::{Role, Viewer}, world::WorldStore};
 pub const TEXT_CHARS: usize = 2000;
 pub const CONTEXT_CHARS: usize = 4000;
 const LABEL_CHARS: usize = 120;
-const SOURCE_KINDS: &[&str] = &["msg:ch", "msg:", "report:", "todo:", "quest:", "agent:", "practice:", "team:", "list:", "challenge:", "course:"];
+const SOURCE_KINDS: &[&str] = &["msg:ch", "msg:", "report:", "todo:", "quest:", "agent:", "practice:", "team:", "list:", "challenge:", "course:", "run:"];
 
 fn capped(value: Option<&Value>, max: usize) -> Option<String> {
     let text = value?.as_str()?.trim();
@@ -20,7 +20,7 @@ fn source(value: Option<&Value>) -> Option<String> {
         return crate::canvas::quote_source(raw).map(|_| raw.to_string());
     }
     let id = &raw[kind.len()..];
-    if matches!(*kind, "team:" | "list:" | "challenge:" | "course:") {
+    if matches!(*kind, "team:" | "list:" | "challenge:" | "course:" | "run:") {
         return (id.len() == 36 && Uuid::parse_str(id).is_ok()).then(|| raw.to_string());
     }
     if *kind == "practice:" && id.chars().filter(|c| *c != '-').count() < crate::practice::MIN_PREFIX {
@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn team_and_list_sources_require_full_uuids() {
         let id = Uuid::new_v4();
-        for kind in ["team", "list"] {
+        for kind in ["team", "list", "run"] {
             let reference = format!("{kind}:{id}");
             assert_eq!(clean(Some(&json!({ "text": "x", "source": reference }))).unwrap()["source"], reference);
             for invalid in ["abcdef12".to_string(), id.simple().to_string(), format!("{id}#extra")] {

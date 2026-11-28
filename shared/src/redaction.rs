@@ -3,6 +3,18 @@ use std::sync::Arc;
 pub const MIN_SECRET_BYTES: usize = 4;
 pub const MASK: &str = "[REDACTED]";
 
+const SECRET_WORDS: &[&str] = &[
+    "KEY", "APIKEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "PASS", "CREDENTIAL", "CREDENTIALS", "DSN", "AUTHORIZATION",
+];
+
+pub fn secret_name(name: &str) -> bool {
+    name.to_ascii_uppercase().split(['_', '-']).any(|word| SECRET_WORDS.contains(&word))
+}
+
+pub fn is_identifier(value: &str) -> bool {
+    value.len() == 36 && uuid::Uuid::parse_str(value).is_ok()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Redactor {
     values: Arc<[String]>,
@@ -72,6 +84,19 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn plain_ids_are_identifiers_and_credential_names_are_secret() {
+        assert!(is_identifier("004d4f61-aa0f-470e-9d45-f8433ac161f1"));
+        assert!(!is_identifier("004d4f61aa0f470e9d45f8433ac161f1"));
+        assert!(!is_identifier("sk-live-0123456789abcdef"));
+        for name in ["API_KEY", "x-world-mcp-token", "Authorization", "DB_PASSWORD"] {
+            assert!(secret_name(name), "{name}");
+        }
+        for name in ["WORLD_AGENT_ID", "WORLD_TASK_SESSION", "KEYBOARD", "MONKEY"] {
+            assert!(!secret_name(name), "{name}");
         }
     }
 

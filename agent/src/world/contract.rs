@@ -75,6 +75,8 @@ fn the_scripted_stream_reads_the_same_for_cold_and_warm_turns() {
             StreamEvent::ToolUse { tool, input_summary } => format!("tool {tool} {input_summary}"),
             StreamEvent::ToolResult { tool, output } => format!("result {tool} {output}"),
             StreamEvent::ToolTiming { id, tool, .. } => format!("timing {tool} {id}"),
+            StreamEvent::Submessage { text, done } => format!("sub {text} {done}"),
+            StreamEvent::TextDelta { text, done } => format!("delta {text} {done}"),
             other => format!("{other:?}"),
         })
         .collect();
@@ -83,10 +85,12 @@ fn the_scripted_stream_reads_the_same_for_cold_and_warm_turns() {
         [
             "session cs-1",
             "usage 120/300/30",
+            "sub Running the tests. true",
             "tool Bash cargo test",
             "result Bash test result: ok. 3 passed",
             "timing Bash t1",
             "usage 130/800/70",
+            "delta All good. true",
         ],
         "events come in the order the CLI printed them, with live usage summed over calls"
     );

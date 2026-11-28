@@ -2,7 +2,7 @@ export type ViewTab = string;
 
 export const MAX_VIEW_TABS = 12;
 
-const VIEW = /^(chat|lists|pages|workspaces|browser|terminal|academy|quests|quick|workshop|agent:[0-9a-f-]{36})$/;
+const VIEW = /^(chat|lists|pages|workspaces|browser|terminal|academy|quests|quick|workshop|schedules|usage|feeds|history|changelog|agent:[0-9a-f-]{36})$/;
 
 export function isViewTab(value: unknown): value is ViewTab {
   return typeof value === "string" && VIEW.test(value);

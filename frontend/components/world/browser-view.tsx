@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { ArrowsIn, ArrowsOut, Check, Cursor, Eye, PushPin, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, WorldApiError, type WorldAgent } from "@/lib/world";
@@ -14,6 +14,7 @@ import { POPOVER_LAYOUT_MOTION } from "./motion";
 import { BTN_GHOST, BTN_PRIMARY_SM, BTN_SECONDARY_SM, ICON_BTN, PILL_INFO, PILL_NEUTRAL } from "./styles";
 
 const MOVE_EVERY_MS = 16;
+const VIEW_ICON_BTN = "grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-text2 transition-colors duration-150 hover:bg-w-sand hover:text-w-strong";
 const DOUBLE_CLICK_MS = 400;
 
 export const HELP_DONE = "Done";
@@ -329,7 +330,7 @@ export function BrowserStage({
       onKeyDown={(e) => key(e, "down")}
       onKeyUp={(e) => key(e, "up")}
       onContextMenu={(e) => driving && e.preventDefault()}
-      className={cn("relative w-full select-none bg-w-sand outline-none", driving ? "cursor-default ring-2 ring-inset ring-w-teal" : "cursor-not-allowed", className)}
+      className={cn("relative w-full select-none bg-w-sand outline-hidden", driving ? "cursor-default ring-2 ring-inset ring-w-teal" : "cursor-not-allowed", className)}
     >
       <textarea
         ref={keyboard}
@@ -355,7 +356,7 @@ export function BrowserStage({
       )}
       {status && (
         <div className="absolute inset-0 grid place-items-center p-6 text-center">
-          <div className="flex max-w-[22rem] flex-col items-center gap-3">{status}</div>
+          <div className="flex max-w-88 flex-col items-center gap-3">{status}</div>
         </div>
       )}
       {live && (
@@ -378,20 +379,44 @@ const connecting = (view: ViewState) => view.phase === "starting" || view.phase 
 
 const phaseLine = (view: ViewState) => (view.phase === "waiting" ? "Waiting for the first picture" : "Connecting to the Mac");
 
-function ControlButton({ control, disabled, onToggle, className }: { control: boolean; disabled: boolean; onToggle: () => void; className?: string }) {
+function ControlButton({ control, disabled, onToggle, className, compact = false }: { control: boolean; disabled: boolean; onToggle: () => void; className?: string; compact?: boolean }) {
+  const label = control ? "In control" : "Take control";
   return (
     <button
       type="button"
       aria-pressed={control}
+      aria-label={label}
       disabled={disabled}
       onClick={onToggle}
-      className={cn(BTN_SECONDARY_SM, control && "bg-w-invert text-w-oninvert hover:bg-w-invert", className)}
-      title={control ? "Back to watching only" : "Click and type in this browser"}
+      title={compact ? label : undefined}
+      className={cn(BTN_SECONDARY_SM, compact && "w-8 justify-center px-0 @[24rem]/bview:w-auto @[24rem]/bview:px-2.5", control && "bg-w-invert text-w-oninvert hover:bg-w-invert", className)}
     >
-      <Cursor size={14} weight="bold" />
-      {control ? "In control" : "Take control"}
+      <Cursor size={14} weight={control ? "fill" : "bold"} className="shrink-0" />
+      <span className={cn(compact && "hidden @[24rem]/bview:inline")}>{label}</span>
     </button>
   );
+}
+
+const VIEW_WIDTH_KEY = "world.browserview.w";
+const VIEW_MIN = 12;
+const VIEW_MAX = 64;
+const VIEW_DEFAULT = 20;
+
+function defaultViewWidth(): number {
+  if (typeof window === "undefined") return VIEW_DEFAULT;
+  if (window.matchMedia("(max-width: 767px)").matches) return 13;
+  if (window.matchMedia("(max-width: 1279px)").matches) return 16;
+  return VIEW_DEFAULT;
+}
+
+function readViewWidth(): number {
+  try {
+    const raw = Number(window.localStorage.getItem(VIEW_WIDTH_KEY));
+    if (!Number.isFinite(raw) || raw < VIEW_MIN || raw > VIEW_MAX) return defaultViewWidth();
+    return window.matchMedia("(max-width: 767px)").matches ? Math.min(raw, 16) : raw;
+  } catch {
+    return defaultViewWidth();
+  }
 }
 
 function usePinTarget(): string | null {
@@ -415,8 +440,8 @@ function PinButton({ agentId, questId, questTitle }: { agentId: string; questId:
         if (pinToWorkspace({ embed: { kind: "browser", target: browserTarget(agentId, questId) }, ...(questTitle ? { caption: questTitle } : {}) })) setPinned(target);
       }}
       aria-label={done ? "Pinned to the workspace" : "Pin to workspace"}
-      title="Pin this browser to the open workspace"
-      className={ICON_BTN}
+      title="Pin to the open workspace"
+      className={VIEW_ICON_BTN}
     >
       {done ? <Check size={14} weight="bold" /> : <PushPin size={14} weight="bold" />}
     </button>
@@ -447,6 +472,35 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
 
   const live = viewLive(view);
   const driving = control && live && !answered;
+  const [width, setWidth] = useState(VIEW_DEFAULT);
+  const [resizing, setResizing] = useState(false);
+  useEffect(() => setWidth(readViewWidth()), []);
+  const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const root = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const startX = e.clientX;
+    const startW = expanded ? Math.min(VIEW_MAX, (window.innerWidth - 32) / root) : width;
+    if (expanded) onExpand();
+    let next = startW;
+    setResizing(true);
+    const move = (ev: PointerEvent) => {
+      next = Math.min(VIEW_MAX, Math.max(VIEW_MIN, startW + (startX - ev.clientX) / root, 0), (window.innerWidth - 32) / root);
+      setWidth(next);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      setResizing(false);
+      try {
+        window.localStorage.setItem(VIEW_WIDTH_KEY, String(Math.round(next * 4) / 4));
+      } catch {}
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
 
   const answer = async (text: string) => {
     if (!help || sending) return;
@@ -504,40 +558,51 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
       layoutDependency={expanded}
       aria-label={title}
       data-find-skip=""
+      style={expanded ? undefined : { width: `min(${width}rem, calc(100vw - 2rem))` }}
       className={cn(
-        "pointer-events-auto flex flex-col overflow-hidden rounded-lg border-2 border-w-ink bg-w-paper text-w-text shadow-[0_4px_0_rgb(var(--w-ink))]",
-        expanded ? "w-[min(64rem,calc(100vw-2rem))]" : "w-[26rem]",
+        "@container/bview group/bview pointer-events-auto relative flex flex-col overflow-hidden rounded-xl border-2 border-w-ink bg-w-paper text-w-text shadow-[0_4px_0_rgb(var(--w-ink))]",
+        expanded && "w-[min(64rem,calc(100vw-2rem))]",
+        resizing && "select-none",
       )}
     >
+      <div
+        role="separator"
+        aria-label="Resize the browser"
+        onPointerDown={startResize}
+        onDoubleClick={() => {
+          setWidth(defaultViewWidth());
+          try {
+            window.localStorage.removeItem(VIEW_WIDTH_KEY);
+          } catch {}
+        }}
+        className="absolute left-0 top-0 z-20 h-5 w-5 cursor-nwse-resize rounded-br-md opacity-0 transition-opacity duration-150 before:absolute before:left-1 before:top-1 before:h-2 before:w-2 before:rounded-tl-sm before:border-l-2 before:border-t-2 before:border-w-text2 group-hover/bview:opacity-100 pointer-coarse:hidden"
+      />
       <header
         draggable
         onDragStart={(e) => {
           e.dataTransfer.effectAllowed = "copy";
           e.dataTransfer.setData(EMBED_DRAG, embedDragData({ kind: "browser", target: browserTarget(agent.id, questId) }, questTitle ?? undefined));
         }}
-        title="Drag onto a workspace to pin this browser there"
-        className="flex items-center gap-2 border-b-2 border-w-line px-2.5 py-2"
+        className="flex h-10 shrink-0 cursor-grab items-center gap-1.5 border-b-2 border-w-line pl-2 pr-1 active:cursor-grabbing @[18rem]/bview:h-11 @[18rem]/bview:gap-2 @[18rem]/bview:pl-2.5 @[18rem]/bview:pr-1.5"
       >
-        <AgentFace agent={agent} size={28} />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-w-sm font-semibold text-w-strong" title={title}>
-            {title}
-          </p>
-          <p className="truncate text-w-2xs text-w-muted" title={view.url ?? undefined}>
-            {view.url ?? (view.phase === "live" ? "Live" : "Not browsing")}
-          </p>
+        <AgentFace agent={agent} size={22} />
+        <div className="min-w-0 flex-1 leading-tight">
+          <p className="truncate text-w-xs font-semibold text-w-strong">{title}</p>
+          <p className="hidden truncate text-w-3xs text-w-muted @[20rem]/bview:block">{view.url ? view.url.replace(/^https?:\/\//, "") : view.phase === "live" ? "Live" : "Not browsing"}</p>
         </div>
-        <ControlButton control={control} disabled={!live || Boolean(answered)} onToggle={() => setControl((on) => !on)} />
-        <PinButton agentId={agent.id} questId={questId} questTitle={questTitle} />
-        <button type="button" onClick={onExpand} aria-label={expanded ? "Make smaller" : "Make larger"} className={ICON_BTN}>
-          {expanded ? <ArrowsIn size={14} weight="bold" /> : <ArrowsOut size={14} weight="bold" />}
-        </button>
-        <button type="button" onClick={() => onClose(interacted.current, answered !== null)} aria-label="Close" className={ICON_BTN}>
-          <X size={14} weight="bold" />
-        </button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <ControlButton compact control={control} disabled={!live || Boolean(answered)} onToggle={() => setControl((on) => !on)} className="mr-0.5" />
+          <span className="hidden @[18rem]/bview:contents"><PinButton agentId={agent.id} questId={questId} questTitle={questTitle} /></span>
+          <button type="button" onClick={onExpand} aria-label={expanded ? "Make smaller" : "Make larger"} className={VIEW_ICON_BTN}>
+            {expanded ? <ArrowsIn size={14} weight="bold" /> : <ArrowsOut size={14} weight="bold" />}
+          </button>
+          <button type="button" onClick={() => onClose(interacted.current, answered !== null)} aria-label="Close" className={VIEW_ICON_BTN}>
+            <X size={14} weight="bold" />
+          </button>
+        </div>
       </header>
       {help && (
-        <div className="flex items-center gap-2 border-b-2 border-w-line bg-w-aqua/60 px-2.5 py-2 text-w-sm">
+        <div className="flex flex-wrap items-center gap-2 border-b-2 border-w-line bg-w-aqua/60 px-2.5 py-2 text-w-sm">
           <p className="min-w-0 flex-1 text-w-text">
             {answered ? (answered === HELP_DONE ? `Thanks. ${agent.name} carries on.` : `Told ${agent.name}.`) : `Do the ${site} part here, then press Done.`}
           </p>
@@ -634,7 +699,7 @@ export function BrowserViews({ agents }: { agents: WorldAgent[] }) {
   };
 
   return (
-    <div className="pointer-events-none fixed bottom-24 right-4 z-[55] flex max-w-[calc(100vw-2rem)] flex-row-reverse items-end gap-3">
+    <div className="pointer-events-none fixed right-3 top-26 z-55 flex max-h-[calc(100dvh-8rem-var(--shell-bottom,0rem))] max-w-[calc(100vw-1.5rem)] flex-row-reverse flex-wrap-reverse items-start justify-start gap-3 sm:right-4 md:top-29">
       <AnimatePresence initial={false}>
         {[...views].reverse().map((request) => {
           const agent = agents.find((a) => a.id === request.agentId);

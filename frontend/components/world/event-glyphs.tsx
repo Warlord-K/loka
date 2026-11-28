@@ -19,6 +19,7 @@ import {
   Medal,
   PushPinSimple,
   Signpost,
+  SquareSplitHorizontal,
   Student,
   Timer,
   TreasureChest,
@@ -102,6 +103,8 @@ export function eventGlyph(type: string, error = false): EventGlyph {
       return { icon: Student, tone: "info", label: "Graded" };
     case "academy.unlocked":
       return { icon: TreasureChest, tone: "gold", label: "Unlocked" };
+    case "split.combined":
+      return { icon: SquareSplitHorizontal, tone: "info", label: "Split combined" };
     default:
       return { icon: BellSimple, tone: "quiet", label: "Notice" };
   }

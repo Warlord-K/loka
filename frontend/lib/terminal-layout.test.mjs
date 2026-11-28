@@ -44,8 +44,6 @@ import {
   renameTab,
   reorderTab,
   saveLayout,
-  setDock,
-  setDockSize,
   setRatio,
   splitPane,
   updatePane,
@@ -232,10 +230,9 @@ test("the pane and tab caps hold", () => {
   assert.equal(addTab(layout, newPane("mac")), layout);
 });
 
-test("the dock place and size persist per user and come back the same", () => {
+test("a saved layout persists per user and comes back the same", () => {
   const store = memory();
   let { layout } = grid();
-  layout = setDockSize(setDock(layout, "bottom"), 2);
   layout = updatePane(layout, focusedPane(layout).id, { native: "abc-123" });
   saveLayout(store, layoutKey("u1"), layout);
   assert.ok(store.data.has(layoutKey("u1")));
@@ -243,8 +240,7 @@ test("the dock place and size persist per user and come back the same", () => {
   assert.equal(loadLayout(store, workshopLayoutKey("s1")), null);
   const back = loadLayout(store, layoutKey("u1"));
   assert.deepEqual(back, layout);
-  assert.equal(back.dock, "bottom");
-  assert.equal(back.size, 0.8);
+  assert.equal("dock" in back, false);
   saveLayout(store, layoutKey("u1"), closeTab(back, back.active));
   assert.equal(store.data.has(layoutKey("u1")), false);
 });
@@ -268,7 +264,7 @@ test("a corrupt saved layout falls back to nothing instead of breaking the termi
   odd.tabs[0].focus = "gone";
   odd.panes[a].device = "../../etc";
   const fixed = parseLayout(odd);
-  assert.equal(fixed.dock, "window");
+  assert.equal("dock" in fixed, false);
   assert.equal(fixed.active, fixed.tabs[0].id);
   assert.equal(fixed.tabs[0].focus, a);
   assert.equal(fixed.panes[a].device, null);

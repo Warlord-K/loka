@@ -69,8 +69,13 @@ pub struct UsageReport {
     pub rows: Vec<UsageRow>,
     pub quests: Vec<QuestCost>,
     pub failures: Vec<FailureGroup>,
+    #[serde(default)]
+    pub prefix: Vec<crate::ledgers::PrefixSummaryRow>,
+    #[serde(default)]
+    pub wakes: Vec<crate::ledgers::WakeSummaryRow>,
+    #[serde(default)]
+    pub scaffold_ab: Vec<crate::ledgers::ScaffoldComparisonRow>,
 }
-
 impl WorldStore {
     pub async fn usage_report(&self, owner: Uuid, agent: Option<Uuid>, days: i32) -> Result<UsageReport> {
         let days = days.clamp(1, MAX_DAYS);
@@ -141,7 +146,8 @@ impl WorldStore {
         .bind(FAILURE_SAMPLES)
         .fetch_all(self.pool())
         .await?;
-        Ok(UsageReport { days, rows, quests, failures: group_failures(samples) })
+        let ledgers = self.ledger_summary(owner, agent, days).await?;
+        Ok(UsageReport { days, rows, quests, failures: group_failures(samples), prefix: ledgers.prefix, wakes: ledgers.wakes, scaffold_ab: ledgers.scaffold_ab })
     }
 }
 
@@ -313,6 +319,65 @@ pub fn render(report: &UsageReport) -> String {
             let _ = writeln!(out, "- {} {} {} x{}: {}", f.agent, f.kind, f.cause, f.count, f.example);
         }
     }
+    if !report.prefix.is_empty() {
+        out.push_str("\nPrompt prefix breakdown (role cli/model: runs, avg/max tokens; template/rules/approvals/notes+skills/tools/brief):\n");
+        for p in report.prefix.iter().take(15) {
+            let _ = writeln!(
+                out,
+                "- {} {}/{}: {} runs, avg {} max {} ({}/{}/{}/{}/{}/{})",
+                p.role,
+                p.cli,
+                p.model,
+                p.runs,
+                tokens(p.avg_total_tokens),
+                tokens(p.max_total_tokens),
+                tokens(p.avg_template_tokens),
+                tokens(p.avg_rules_tokens),
+                tokens(p.avg_approvals_tokens),
+                tokens(p.avg_notes_skills_tokens),
+                tokens(p.avg_tool_schemas_tokens),
+                tokens(p.avg_brief_messages_tokens)
+            );
+        }
+    }
+    if !report.wakes.is_empty() {
+        out.push_str("\nWakes by cause and outcome (role cause outcome: count, cost, tokens in/cached/out):\n");
+        for w in report.wakes.iter().take(20) {
+            let _ = writeln!(
+                out,
+                "- {} {} {}: {} wakes, ${:.2}, {}/{}/{}",
+                w.role,
+                w.cause,
+                w.outcome,
+                w.wakes,
+                w.cost_usd,
+                tokens(w.input_tokens),
+                tokens(w.cached_input_tokens),
+                tokens(w.output_tokens)
+            );
+        }
+    }
+    if !report.scaffold_ab.is_empty() {
+        out.push_str("\nPrompt scaffold A/B (frontier models, scaffold: quests, runs, avg prefix/template tokens, avg cost, avg wakes, pass rate):\n");
+        for row in &report.scaffold_ab {
+            let pass = match row.pass_rate {
+                Some(rate) => format!("{}% pass ({}/{})", (rate * 100.0).round() as i64, row.done_quests, row.done_quests + row.failed_quests),
+                None => "no settled quests".to_string(),
+            };
+            let _ = writeln!(
+                out,
+                "- {}: {} quests ({} runs), avg prefix {} (template {}), avg ${:.2}, {:.1} wakes, {}",
+                row.scaffold,
+                row.quests,
+                row.runs,
+                tokens(row.avg_prefix_tokens),
+                tokens(row.avg_template_tokens),
+                row.avg_cost_usd,
+                row.avg_wakes,
+                pass
+            );
+        }
+    }
     out
 }
 
@@ -340,7 +405,7 @@ mod tests {
 
     #[test]
     fn renders_empty_reports() {
-        let report = UsageReport { days: 7, rows: Vec::new(), quests: Vec::new(), failures: Vec::new() };
+        let report = UsageReport { days: 7, rows: Vec::new(), quests: Vec::new(), failures: Vec::new(), prefix: Vec::new(), wakes: Vec::new(), scaffold_ab: Vec::new() };
         assert_eq!(render(&report), "No runs in the last 7 days.");
     }
 }

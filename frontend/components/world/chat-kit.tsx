@@ -3,7 +3,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { chipMotion, EASE_SNAP, MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { createPortal } from "react-dom";
 import { ArrowsOut, ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
@@ -260,7 +260,7 @@ function ResizableTable({ children, prose }: { children: ReactNode; prose: boole
       onClick={() => setExpanded(true)}
       aria-label="Open table full screen"
       title="Open full screen"
-      className={cn(CHUNKY, "absolute -top-3 right-2 z-20 grid h-7 w-7 place-items-center bg-w-card text-w-text2 opacity-0 hover:bg-w-sand hover:text-w-strong focus-visible:opacity-100 group-hover/table:opacity-100 [@media(pointer:coarse)]:opacity-100")}
+      className={cn(CHUNKY, "absolute -top-3 right-2 z-20 grid h-7 w-7 place-items-center bg-w-card text-w-text2 opacity-0 hover:bg-w-sand hover:text-w-strong focus-visible:opacity-100 group-hover/table:opacity-100! pointer-coarse:opacity-100")}
     >
       <ArrowsOut size={13} weight="bold" />
     </button>
@@ -321,7 +321,7 @@ function TableSheet({ open, onClose, children }: { open: boolean; onClose: () =>
   return createPortal(
     <AnimatePresence>
       {open && (
-        <motion.div key="table" {...SCRIM_MOTION} className={cn(SCRIM, "z-[150]")} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+        <motion.div key="table" {...SCRIM_MOTION} className={cn(SCRIM, "z-150")} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
           <motion.div role="dialog" aria-modal="true" aria-label="Table" {...MODAL_MOTION} className={cn(MODAL, "flex max-h-[min(90dvh,60rem)] w-[min(96vw,96rem)] max-w-none flex-col overflow-hidden")}>
             <div className="flex shrink-0 items-center justify-end border-b-2 border-dashed border-w-line2 px-3 py-2">
               <button type="button" onClick={onClose} aria-label="Close" title="Close (Esc)" className="grid h-9 w-9 place-items-center rounded-lg text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong">
@@ -440,7 +440,7 @@ export function RichText({
             <button
               type="button"
               onClick={() => wikiRef.current?.(target)}
-              title={missing ? `No report called "${target}" yet` : undefined}
+              title={missing ? `No page called "${target}" yet` : undefined}
               className={cn(
                 "rounded-md px-0.5 font-medium underline decoration-dotted underline-offset-2",
                 missing ? "text-w-muted decoration-w-line2 hover:bg-w-sand" : "bg-w-gold/20 text-w-link decoration-w-gold/60 hover:bg-w-gold/35",
@@ -473,7 +473,7 @@ export function RichText({
         if (href && PR.test(href)) return <PrChip url={href} />;
         if (href && title === "card" && /^https?:\/\//i.test(href)) return <LinkPreview url={href}>{children}</LinkPreview>;
         return (
-          <ExternalLink href={href} className="break-words text-w-link underline decoration-w-teal/50 hover:decoration-w-link">
+          <ExternalLink href={href} className="wrap-break-word text-w-link underline decoration-w-teal/50 hover:decoration-w-link">
             {children}
           </ExternalLink>
         );
@@ -517,8 +517,8 @@ export function RichText({
         return source !== null && uiRef.current ? uiRef.current(source, uiIndex(markdownRef.current, node)) : <CodeBlock command={runnableCommand(node)}>{children}</CodeBlock>;
       },
       table: ({ children }) => <ResizableTable prose={prose}>{children}</ResizableTable>,
-      th: ({ children }) => <th className="min-w-[4.5rem] border-b-2 border-r border-w-line bg-w-sand/60 px-3 py-2 text-left text-w-sm font-semibold text-w-text2 [overflow-wrap:break-word]">{children}</th>,
-      td: ({ children }) => <td className="min-w-[4.5rem] border-b border-r border-w-line px-3 py-2 align-top [overflow-wrap:break-word]">{children}</td>,
+      th: ({ children }) => <th className="min-w-18 border-b-2 border-r border-w-line bg-w-sand/60 px-3 py-2 text-left text-w-sm font-semibold text-w-text2 wrap-break-word">{children}</th>,
+      td: ({ children }) => <td className="min-w-18 border-b border-r border-w-line px-3 py-2 align-top wrap-break-word">{children}</td>,
       img: ({ src, alt }) =>
         typeof src !== "string" ? null : localImage(src) ? (
           <span className="my-1 inline-block">
@@ -546,7 +546,7 @@ export function RichText({
     [markdown, components],
   );
   return (
-    <div className={cn("break-words font-normal [overflow-wrap:anywhere]", prose ? "tracking-[-0.005em]" : "leading-[1.375] tracking-[-0.01em]", className)}>
+    <div className={cn("font-normal wrap-anywhere", prose ? "tracking-[-0.005em]" : "leading-snug tracking-[-0.01em]", className)}>
       {rendered}
     </div>
   );
@@ -643,12 +643,12 @@ function CodeBlock({ children, command = null }: { children: React.ReactNode; co
   const done = state === "sent" || state === "opened";
   const iconButton = (visible: boolean) =>
     cn(
-      "grid h-7 w-7 place-items-center rounded-md border-2 border-w-ink transition-opacity focus-visible:opacity-100 group-hover/code:opacity-100 disabled:opacity-60 [@media(hover:none)]:opacity-100",
+      "grid h-7 w-7 place-items-center rounded-md border-2 border-w-ink transition-opacity focus-visible:opacity-100 group-hover/code:opacity-100! disabled:opacity-60 [@media(hover:none)]:opacity-100",
       visible ? "opacity-100" : "opacity-0",
     );
   return (
     <div className="group/code relative my-2">
-      <pre ref={ref} className={cn("overflow-x-auto rounded-lg border-2 border-w-line2 bg-w-sand/60 p-3 font-mono text-w-xs leading-relaxed text-w-strong", openable && runnable ? "pr-[6.75rem]" : openable || runnable ? "pr-[4.75rem]" : "pr-10")}>{children}</pre>
+      <pre ref={ref} className={cn("overflow-x-auto rounded-lg border-2 border-w-line2 bg-w-sand/60 p-3 font-mono text-w-xs leading-relaxed text-w-strong", openable && runnable ? "pr-27" : openable || runnable ? "pr-19" : "pr-10")}>{children}</pre>
       <div className="absolute right-1.5 top-1.5 flex items-center gap-1">
         {openable && !armed && (
           <button
@@ -693,7 +693,7 @@ function CodeBlock({ children, command = null }: { children: React.ReactNode; co
               ariaLabel="Device"
               value={chosen ?? ""}
               onChange={setPicked}
-              className="max-w-[12rem]"
+              className="max-w-48"
               options={(devices ?? []).map((d) => ({ value: d.id, label: d.name, hint: d.id === app?.id ? "this Mac" : d.id === runner?.home ? "agent's device" : undefined }))}
             />
           )}
@@ -815,8 +815,32 @@ function firstVisible(box: HTMLElement, previous?: Element | null): { el: Elemen
   return found;
 }
 
+const SWITCH_IN_MS = 220;
+const SWITCH_IN_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+
+export function useConversationReveal(key: string | null | undefined, ready: boolean, ...targets: RefObject<HTMLElement | null>[]) {
+  const shown = useRef<string | null>(null);
+  const running = useRef<Animation[]>([]);
+  const mounting = useRef(true);
+  useLayoutEffect(() => {
+    const first = mounting.current;
+    mounting.current = false;
+    if (!ready || !key || shown.current === key) return;
+    const els = targets.map((t) => t.current).filter((el): el is HTMLElement => !!el);
+    if (els.length === 0) return;
+    shown.current = key;
+    if (first) return;
+    for (const a of running.current) a.cancel();
+    running.current = [];
+    if (typeof window === "undefined" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    running.current = els.map((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: SWITCH_IN_MS, easing: SWITCH_IN_EASE }));
+  });
+}
+
 const AWAY_SHOW = 1.5;
 const AWAY_HIDE = 0.75;
+
+const SCROLLING_MS = 150;
 
 export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unknown, reset?: unknown) {
   const pinned = useRef(true);
@@ -831,7 +855,13 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
   }, []);
 
   const attached = useRef<{ box: HTMLElement; detach: () => void } | null>(null);
-  useEffect(() => () => attached.current?.detach(), []);
+  useEffect(
+    () => () => {
+      attached.current?.detach();
+      attached.current = null;
+    },
+    [],
+  );
   useLayoutEffect(() => {
     const box = scrollBox(endRef.current);
     if (attached.current?.box === box) return;
@@ -839,6 +869,7 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     attached.current = null;
     if (!box) return;
     box.style.overflowAnchor = "none";
+    box.style.overscrollBehaviorY = "none";
     pinned.current = true;
     setAway(false);
     setUnseen(false);
@@ -883,7 +914,14 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     const onPointerUp = () => {
       dragging = false;
     };
+    let scrollingTimer = 0;
+    const markScrolling = () => {
+      if (!("scrolling" in box.dataset)) box.dataset.scrolling = "";
+      window.clearTimeout(scrollingTimer);
+      scrollingTimer = window.setTimeout(() => delete box.dataset.scrolling, SCROLLING_MS);
+    };
     const onScroll = () => {
+      markScrolling();
       const gap = gapOf(box);
       const moved = box.scrollTop - lastTop;
       lastTop = box.scrollTop;
@@ -968,6 +1006,8 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
         window.removeEventListener("pointerup", onPointerUp);
         window.removeEventListener("pointercancel", onPointerUp);
         cancelAnimationFrame(settleFrame);
+        window.clearTimeout(scrollingTimer);
+        delete box.dataset.scrolling;
         mutated.disconnect();
         resized?.disconnect();
       },
@@ -1185,7 +1225,7 @@ export function DayPill({ endRef }: { endRef: RefObject<HTMLElement | null> }) {
     };
   }, [endRef]);
   return (
-    <div aria-hidden className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center transition-opacity duration-150 ease-w-out [[data-unread-pill]_&]:opacity-0">
+    <div aria-hidden className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center transition-opacity duration-150 ease-w-out in-data-unread-pill:opacity-0">
       <AnimatePresence>
         {shown && label && (
           <motion.span
@@ -1381,7 +1421,7 @@ function FileChip({ name, href, failed, faded }: { name: string; href?: string; 
   const body = (
     <>
       <FileIcon size={16} weight="bold" className="shrink-0" />
-      <span className="max-w-[12rem] truncate">{name || "file"}</span>
+      <span className="max-w-48 truncate">{name || "file"}</span>
     </>
   );
   const className = cn(
@@ -1419,18 +1459,40 @@ export function AttachmentGrid({ items, collapsed }: { items: Attachment[]; coll
   );
 }
 
-export function AskChoices({ choices, answered, allowReply = false, onAnswer }: { choices: string[]; answered: boolean; allowReply?: boolean; onAnswer: (choice: string) => void }) {
+export function AskChoices({
+  choices,
+  answered,
+  allowReply = false,
+  scopes,
+  scoped = [],
+  onAnswer,
+}: {
+  choices: string[];
+  answered: boolean;
+  allowReply?: boolean;
+  scopes?: string[];
+  scoped?: string[];
+  onAnswer: (choice: string) => void;
+}) {
   const [replying, setReplying] = useState(false);
   const [reply, setReply] = useState("");
+  const [scope, setScope] = useState(scopes?.[0] ?? "");
   if ((!choices.length && !allowReply) || answered) return null;
+  const withScope = (choice: string) => (scoped.includes(choice) && scope && scope !== scopes?.[0] ? `${choice}, ${scope}` : choice);
   return (
     <div className="mt-2 space-y-2">
+      {scopes && scopes.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2 text-w-xs text-w-muted">
+          <span>Always and similar apply</span>
+          <WSelect size="sm" className="w-52" ariaLabel="Who it applies to" value={scope} onChange={setScope} options={scopes.map((value) => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) }))} />
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         {choices.map((c, i) => (
           <button
             key={c}
             type="button"
-            onClick={() => onAnswer(c)}
+            onClick={() => onAnswer(withScope(c))}
             className={cn(CHUNKY, "px-3 py-1 text-w-sm", i === 0 ? "bg-w-teal hover:bg-w-teal2" : "bg-w-field hover:bg-w-sand")}
           >
             {c}
@@ -1523,7 +1585,7 @@ export function DraftQueue({ drafts, answered, onAnswer }: { drafts: Draft[]; an
             {d.path && <p className="mb-1 text-w-xs font-semibold text-w-muted">Comment</p>}
             {editing === i && !locked ? (
               <textarea
-                className="min-h-24 w-full resize-y rounded-md border border-w-line bg-w-field p-2 text-w-base leading-relaxed outline-none focus:border-w-ink"
+                className="min-h-24 w-full resize-y rounded-md border border-w-line bg-w-field p-2 text-w-base leading-relaxed outline-hidden focus:border-w-ink"
                 value={picks[i].body}
                 onChange={(e) => set(i, { body: e.target.value })}
                 aria-label={`Draft ${i + 1} text`}
@@ -1819,7 +1881,7 @@ export function useAttachments() {
   return { pending, add, remove, retry, clear, ready, uploading, dragging, notice, dropProps };
 }
 
-const ATTACH_ROW = "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors duration-100 hover:bg-w-sand focus-visible:bg-w-sand";
+const ATTACH_ROW = "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-hidden transition-colors duration-100 hover:bg-w-sand focus-visible:bg-w-sand";
 
 export function SendButton({ disabled, label = "Send", busy }: { disabled?: boolean; label?: string; busy?: boolean }) {
   const status = label === "Reply" ? "Replying" : label === "Answer" ? "Answering" : label === "Ask" ? "Asking" : "Sending";
@@ -1830,7 +1892,7 @@ export function SendButton({ disabled, label = "Send", busy }: { disabled?: bool
       aria-label={busy ? status : label}
       aria-busy={busy || undefined}
       title={label}
-      className={cn(CHUNKY, "inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-1.5 bg-w-teal px-2 text-w-xs font-semibold text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] hover:bg-w-teal2 active:translate-y-[2px] @[22rem]/composer:min-w-[4.25rem] @[22rem]/composer:px-2.5 @[22rem]/composer:text-w-sm [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:min-w-9")}
+      className={cn(CHUNKY, "inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-1.5 bg-w-teal px-2 text-w-xs font-semibold text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] hover:bg-w-teal2 active:translate-y-0.5 @[22rem]/composer:min-w-17 @[22rem]/composer:px-2.5 @[22rem]/composer:text-w-sm pointer-coarse:h-9 pointer-coarse:min-w-9")}
     >
       <PaperPlaneRight size={14} weight="bold" />
       <span className="hidden @[22rem]/composer:inline">{busy ? <Shimmer>{status}</Shimmer> : label}</span>
@@ -1856,7 +1918,7 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
       <input ref={media} type="file" multiple accept="image/*,video/*" className="hidden" onChange={take} />
       <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
         <PopoverPrimitive.Trigger asChild>
-          <button type="button" aria-label="Add files" title={open ? undefined : "Add images or files"} className={cn("group/attach grid size-7 shrink-0 place-items-center rounded-lg text-w-text2 outline-none transition-colors duration-150 hover:bg-w-sand hover:text-w-strong data-[state=open]:bg-w-sand data-[state=open]:text-w-strong [@media(pointer:coarse)]:size-9", FOCUS)}>
+          <button type="button" aria-label="Add files" title={open ? undefined : "Add images or files"} className={cn("group/attach grid size-7 shrink-0 place-items-center rounded-lg text-w-text2 outline-hidden transition-colors duration-150 hover:bg-w-sand hover:text-w-strong data-[state=open]:bg-w-sand data-[state=open]:text-w-strong pointer-coarse:size-9", FOCUS)}>
             <Plus size={15} weight="bold" className="transition-transform duration-200 ease-w-out group-data-[state=open]/attach:rotate-45 motion-reduce:transition-none" />
           </button>
         </PopoverPrimitive.Trigger>
@@ -1879,7 +1941,7 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
               const at = items.indexOf(document.activeElement as HTMLElement);
               items[(at + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
             }}
-            className={cn(MENU, "w-[min(18rem,calc(100vw-1.5rem))] p-1.5 outline-none")}
+            className={cn(MENU, "w-[min(18rem,calc(100vw-1.5rem))] p-1.5 outline-hidden")}
           >
             <button type="button" role="menuitem" onClick={() => pick(media.current)} className={ATTACH_ROW}>
               <span className="grid size-9 shrink-0 place-items-center rounded-lg border-2 border-w-line2 bg-w-mint text-w-strong">
@@ -1970,7 +2032,7 @@ function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => voi
       aria-label={busy ? `Cancel upload of ${p.name}` : `Remove ${p.name}`}
       title={busy ? "Cancel upload" : "Remove"}
       onClick={onRemove}
-      className="absolute -right-2 -top-2 z-10 grid size-5 place-items-center rounded-full border-2 border-w-ink bg-w-field text-w-text transition-[transform,background-color] duration-150 ease-w-press hover:scale-110 hover:bg-w-sand active:scale-95 motion-reduce:transform-none"
+      className="absolute -right-2 -top-2 z-10 grid size-5 place-items-center rounded-full border-2 border-w-ink bg-w-field text-w-text transition-[transform,translate,scale,rotate,background-color] duration-150 ease-w-press hover:scale-110 hover:bg-w-sand active:scale-95 motion-reduce:transform-none"
     >
       <X size={10} weight="bold" />
     </button>
@@ -1978,7 +2040,7 @@ function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => voi
   if (p.preview) {
     return (
       <span role="group" aria-label={label} title={p.error ?? p.name} className="relative block">
-        <span className={cn("relative flex max-h-16 min-h-8 min-w-[2.5rem] max-w-[14rem] items-center justify-center overflow-hidden rounded-lg border-2 bg-w-card", p.failed ? "border-w-danger" : "border-w-ink")}>
+        <span className={cn("relative flex max-h-16 min-h-8 min-w-10 max-w-56 items-center justify-center overflow-hidden rounded-lg border-2 bg-w-card", p.failed ? "border-w-danger" : "border-w-ink")}>
           {p.mime.startsWith("video/") ? (
             <video src={p.preview} muted playsInline preload="metadata" className="block max-h-16 w-auto max-w-full object-contain" />
           ) : (
@@ -2023,7 +2085,7 @@ function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => voi
             <ArrowClockwise size={14} weight="bold" />
           </button>
         )}
-        <span aria-hidden className={cn("absolute inset-x-0 bottom-0 h-0.5 origin-left bg-w-teal transition-[transform,opacity] duration-200 ease-w-out", busy ? "opacity-100" : "opacity-0")} style={{ transform: `scaleX(${Math.max(0.03, p.progress)})` }} />
+        <span aria-hidden className={cn("absolute inset-x-0 bottom-0 h-0.5 origin-left bg-w-teal transition-[transform,translate,scale,rotate,opacity] duration-200 ease-w-out", busy ? "opacity-100" : "opacity-0")} style={{ transform: `scaleX(${Math.max(0.03, p.progress)})` }} />
       </span>
       {close}
     </span>
@@ -2125,13 +2187,14 @@ export function TurnControls({
     }
   };
   return (
-    <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-dashed border-w-line2 bg-w-sand/30 px-2 py-1.5 text-w-xs text-w-muted [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 @md/composer:flex-wrap @md/composer:overflow-visible">
+    <div className="flex flex-nowrap items-center gap-0.5 overflow-x-auto border-b border-dashed border-w-line2 bg-w-sand/30 px-1 py-1.5 @[24rem]/composer:gap-1 @[24rem]/composer:px-1.5 text-w-xs text-w-muted scrollbar-none [&::-webkit-scrollbar]:hidden *:shrink-0 @[28rem]/composer:gap-1.5 @[28rem]/composer:px-2 @2xl/composer:flex-wrap @2xl/composer:overflow-visible">
       {onAgentUpdated && (
         <span className="flex" title="Switching CLI moves memory to a new session">
           <CliPicker
             size="sm"
             ariaLabel="Coding CLI"
-            className={cn("w-auto whitespace-nowrap", compact ? "max-w-[9.5rem] @md/composer:max-w-[12.5rem]" : "max-w-[11rem] sm:max-w-[14rem]")}
+            className={cn("w-auto whitespace-nowrap", compact ? "max-w-38 @md/composer:max-w-50" : "max-w-44 sm:max-w-56")}
+            labelClassName="hidden @[34rem]/composer:inline"
             value={targetCli}
             disabled={switching}
             loading={backendsLoading}
@@ -2141,7 +2204,7 @@ export function TurnControls({
           />
         </span>
       )}
-      <div className={cn("max-w-full shrink-0", compact ? "w-36 @md/composer:w-44" : "w-40 @[22rem]/composer:w-52")}>
+      <div className={cn("min-w-0 max-w-full shrink", compact ? "w-22 @[24rem]/composer:w-28 @[28rem]/composer:w-36" : "w-28 @[24rem]/composer:w-32 @[34rem]/composer:w-40 @2xl/composer:w-52")}>
         <ModelPicker
           size="sm"
           cli={agent.cli}
@@ -2164,7 +2227,7 @@ export function TurnControls({
         compact={compact}
       />
       {fastable && (
-        <FastToggle checked={Boolean(options.fast)} onChange={(next) => onChange({ fast: next })} />
+        <FastToggle checked={Boolean(options.fast)} onChange={(next) => onChange({ fast: next })} className="w-8 justify-center px-0 @[34rem]/composer:w-auto @[34rem]/composer:px-2.5" labelClassName="hidden @[34rem]/composer:inline" />
       )}
       <ResetOverridesButton
         visible={Boolean(options.model || options.effort || options.fast)}
@@ -2205,12 +2268,12 @@ export function AsideControls({ agent, choice, onChange }: { agent: WorldAgent; 
   const own = cli === agent.cli;
   const models = cliModelsFor(cli, backends);
   return (
-    <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-dashed border-w-line2 bg-w-sand/30 px-2 py-1.5 text-w-xs text-w-muted [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 @lg/composer:flex-wrap @lg/composer:overflow-visible">
+    <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-dashed border-w-line2 bg-w-sand/30 px-2 py-1.5 text-w-xs text-w-muted scrollbar-none [&::-webkit-scrollbar]:hidden *:shrink-0 @lg/composer:flex-wrap @lg/composer:overflow-visible">
       <span className="flex" title="Another CLI starts from notes, not full memory">
         <CliPicker
           size="sm"
           ariaLabel="CLI for this aside"
-          className="w-auto max-w-[11rem] whitespace-nowrap sm:max-w-[14rem]"
+          className="w-auto max-w-44 whitespace-nowrap sm:max-w-56"
           value={cli}
           loading={loading}
           currentCli={agent.cli}

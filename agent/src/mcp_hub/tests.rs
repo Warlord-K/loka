@@ -57,6 +57,15 @@ fn redaction_covers_bearer_parts() {
     assert!(secrets.contains(&"abcdefgh12345".to_string()));
 }
 
+#[test]
+fn ids_in_a_servers_environment_are_not_secrets() {
+    let id = "004d4f61-aa0f-470e-9d45-f8433ac161f1";
+    let key = "7c1f2a90-1b3d-4e5f-8a6b-9c0d1e2f3a4b";
+    let secrets = spec(json!({ "command": "npx", "env": { "WORLD_AGENT_ID": id, "SERVICE_API_KEY": key } })).secrets();
+    assert!(!secrets.contains(&id.to_string()));
+    assert!(secrets.contains(&key.to_string()));
+}
+
 async fn hub() -> &'static Hub {
     static STARTED: tokio::sync::OnceCell<&'static Hub> = tokio::sync::OnceCell::const_new();
     *STARTED

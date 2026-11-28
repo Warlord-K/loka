@@ -49,7 +49,7 @@ export const viewport: Viewport = {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
-    <html lang="en" className={`dark overscroll-none [&:has([data-landing])]:bg-white [&:has([data-landing])]:[color-scheme:light] [&:not(:has([data-landing]))_[class*=overflow-y-auto]]:[scrollbar-gutter:stable] [&:not(:has([data-landing]))_[class~=overflow-y-auto]:not([class*=':overflow-'])]:[overflow-y:scroll] [&:has([data-admin])]:[scrollbar-gutter:stable] ${GeistSans.variable} ${GeistMono.variable} ${terminalMono.variable}`} suppressHydrationWarning>
+    <html lang="en" className={`dark overscroll-none has-data-landing:bg-white has-data-landing:scheme-light ${GeistSans.variable} ${GeistMono.variable} ${terminalMono.variable}`} suppressHydrationWarning>
       <head>
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_SCRIPT + TEXT_SCALE_SCRIPT }} />
       </head>

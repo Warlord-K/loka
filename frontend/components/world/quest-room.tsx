@@ -343,7 +343,7 @@ function RunCard({
         {onWithdraw && (
           <div className="mt-1 flex justify-end">
             <button type="button" onClick={onWithdraw} disabled={withdrawing} title="Withdraw this run before it starts" className={BTN_SECONDARY_SM}>
-              {withdrawing ? "Withdrawing..." : "Withdraw"}
+              {withdrawing ? <Shimmer>Withdrawing</Shimmer> : "Withdraw"}
             </button>
           </div>
         )}
@@ -354,7 +354,7 @@ function RunCard({
                 <Shimmer>Loading the steps</Shimmer>
               </p>
             ) : (
-              <RunTurn run={fullRun} session={session} agentName={name} events={events} handles={handles} onOpenAgent={onOpenAgent} progress={progress} />
+              <RunTurn run={fullRun} session={session} agent={agent} agentName={name} events={events} handles={handles} onOpenAgent={onOpenAgent} progress={progress} />
             )}
           </div>
         )}
@@ -1599,8 +1599,8 @@ export function QuestRoom({
           <div className="flex shrink-0 items-center gap-1.5">
             {!gone && (
               <>
-                {main && meId && main.owner_user_id === meId && browserFeature?.state === "ready" && <WatchBrowserButton agentId={main.id} questId={taskId} questTitle={task?.title} className={cn(BTN_SECONDARY_SM, "hidden h-10 sm:inline-flex")} />}
-                {workshopSession && <OpenWorkshop detail={{ sessionId: executor?.id ?? null, taskId, agentId: workshopSession.agent_id }} label="Workshop" className="hidden h-10 rounded-lg px-2.5 text-w-xs sm:inline-flex" />}
+                {main && meId && main.owner_user_id === meId && browserFeature?.state === "ready" && <WatchBrowserButton agentId={main.id} questId={taskId} questTitle={task?.title} className={cn(BTN_SECONDARY_SM, "hidden! sm:inline-flex!")} />}
+                {workshopSession && <OpenWorkshop detail={{ sessionId: executor?.id ?? null, taskId, agentId: workshopSession.agent_id }} label="Workshop" className="hidden! h-10 rounded-lg px-2.5 text-w-xs sm:inline-flex!" />}
                 <button type="button" onClick={() => void copyLink(worldUrl("quest", taskId))} title={linkCopied ? "Link copied" : "Copy a link to this quest"} aria-label={linkCopied ? "Link copied" : "Copy a link to this quest"} className={ICON_BTN_MD}>
                   {linkCopied ? <Check size={16} weight="bold" className="text-w-ok" /> : <LinkIcon size={16} weight="bold" />}
                 </button>
@@ -1618,7 +1618,7 @@ export function QuestRoom({
       </header>
       <div ref={bodyRef} className="@container flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="shrink-0 space-y-2 px-4 pt-3 empty:hidden sm:px-6">
+          <div className="shrink-0 stacked:mt-2 stacked:mb-0 px-4 pt-3 empty:hidden sm:px-6">
             {roomNote && <p className="text-w-xs text-w-text2" role="status">{roomNote}</p>}
             {task && (
               <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-w-xs text-w-text2 empty:hidden">
@@ -1662,7 +1662,7 @@ export function QuestRoom({
               </button>
               <button type="button" onClick={() => void resume()} disabled={resuming} className={BTN_PRIMARY_SM}>
                 <Play size={12} weight="fill" />
-                {resuming ? "Resuming..." : "Resume quest"}
+                {resuming ? <Shimmer>Resuming</Shimmer> : "Resume quest"}
               </button>
             </div>
             <div className={cn("grid transition-[grid-template-rows,opacity] duration-300 ease-w-out motion-reduce:transition-none @lg:hidden", resumeOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}>
@@ -1683,12 +1683,12 @@ export function QuestRoom({
             </span>
             {liveRun?.status === "running" && (liveRun.kind === "task" || liveRun.kind === "followup") && (
               <button type="button" onClick={() => void stop("step")} disabled={!!stopping} title="Stop the current step, keep the quest going" className={BTN_SECONDARY_SM}>
-                {stopping === "step" ? "Stopping..." : "Stop step"}
+                {stopping === "step" ? <Shimmer>Stopping</Shimmer> : "Stop step"}
               </button>
             )}
             {liveRun?.status === "running" && (
               <button type="button" onClick={() => void stop("run")} disabled={!!stopping} className={cn(CHUNKY, "bg-w-alert px-2 py-0.5 text-w-xs text-w-onalert hover:bg-w-coral")}>
-                {stopping === "run" ? "Stopping..." : "Stop run"}
+                {stopping === "run" ? <Shimmer>Stopping</Shimmer> : "Stop run"}
               </button>
             )}
           </div>
@@ -1717,7 +1717,7 @@ export function QuestRoom({
       </div>}
         </div>
         {!gone && task && wide && (
-          <aside aria-label="Quest details" className="w-[21rem] shrink-0 space-y-6 overflow-y-auto border-l-2 border-w-line bg-w-sand/30 px-5 py-4">
+          <aside aria-label="Quest details" className="w-84 shrink-0 space-y-6 overflow-y-auto border-l-2 border-w-line bg-w-sand/30 px-5 py-4">
             {details}
           </aside>
         )}

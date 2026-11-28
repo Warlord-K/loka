@@ -509,7 +509,7 @@ fn wrapped(words: &[Word]) -> Option<(usize, Option<String>)> {
     Some((index, None))
 }
 
-fn check_command(policy: &Policy, words: &[Word], depth: usize) -> std::result::Result<(), Blocked> {
+fn check_command(policy: &Policy, words: &[Word], depth: usize, found: &mut Vec<Vec<String>>) -> std::result::Result<(), Blocked> {
     let mut words: Vec<Word> = words.iter().skip_while(|w| is_assignment(w)).cloned().collect();
     while words.first().is_some_and(|w| !w.dynamic && KEYWORDS.contains(&w.text.as_str())) {
         words.remove(0);
@@ -533,18 +533,22 @@ fn check_command(policy: &Policy, words: &[Word], depth: usize) -> std::result::
             return Err(Blocked { command: shown(&words), reason: "evaluates text only known when it runs, which command rules cannot check" });
         }
         let script = words[1..].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-        return check_script(policy, &script, depth + 1);
+        return check_script(policy, &script, depth + 1, found);
     }
     if matches!(name, "source" | ".") {
         let snapshot = words.get(1).is_some_and(|w| !w.dynamic && w.text.contains("/shell-snapshots/"));
-        if snapshot || policy.allow.is_empty() || policy.allow.iter().any(|rule| matches(rule, &words)) {
+        if snapshot || policy.allow.is_empty() {
+            return Ok(());
+        }
+        if policy.allow.iter().any(|rule| matches(rule, &words)) {
+            found.push(texts(&words));
             return Ok(());
         }
         return Err(Blocked { command: shown(&words), reason: "runs a script file that is not on the allowed command rules" });
     }
     if name == "trap" {
         if let Some(action) = words.get(1).filter(|w| !w.dynamic) {
-            check_script(policy, &action.text, depth + 1)?;
+            check_script(policy, &action.text, depth + 1, found)?;
         }
         return Ok(());
     }
@@ -557,23 +561,31 @@ fn check_command(policy: &Policy, words: &[Word], depth: usize) -> std::result::
             if script.is_empty() {
                 return Err(Blocked { command: shown(&words), reason: "runs shell text only known when it runs, which command rules cannot check" });
             }
-            return check_script(policy, &script, depth + 1);
+            return check_script(policy, &script, depth + 1, found);
         }
         if rest < words.len() {
-            return check_command(policy, &words[rest..], depth + 1);
+            return check_command(policy, &words[rest..], depth + 1, found);
         }
         return Ok(());
     }
-    if policy.allow.is_empty() || ALWAYS_ALLOWED.contains(&name) || policy.allow.iter().any(|rule| matches(rule, &words)) {
+    if policy.allow.is_empty() || ALWAYS_ALLOWED.contains(&name) {
+        return Ok(());
+    }
+    if policy.allow.iter().any(|rule| matches(rule, &words)) {
+        found.push(texts(&words));
         return Ok(());
     }
     Err(Blocked { command: shown(&words), reason: "is not on the allowed command rules" })
 }
 
-fn check_script(policy: &Policy, script: &str, depth: usize) -> std::result::Result<(), Blocked> {
+fn texts(words: &[Word]) -> Vec<String> {
+    words.iter().map(|w| w.text.clone()).collect()
+}
+
+fn check_script(policy: &Policy, script: &str, depth: usize, found: &mut Vec<Vec<String>>) -> std::result::Result<(), Blocked> {
     let commands = extract(script, depth).map_err(|reason| Blocked { command: script.chars().take(80).collect(), reason })?;
     for command in &commands {
-        check_command(policy, command, depth)?;
+        check_command(policy, command, depth, found)?;
     }
     Ok(())
 }
@@ -582,7 +594,145 @@ pub fn check(policy: &Policy, script: &str) -> std::result::Result<(), Blocked> 
     if policy.is_empty() {
         return Ok(());
     }
-    check_script(policy, script, 0)
+    check_script(policy, script, 0, &mut Vec::new())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub assignments: Vec<String>,
+    pub words: Vec<String>,
+}
+
+pub fn every_command(script: &str) -> std::result::Result<Vec<Seen>, &'static str> {
+    let mut out = Vec::new();
+    collect_script(script, 0, &mut out)?;
+    Ok(out)
+}
+
+fn seen_text(word: &Word) -> String {
+    if word.dynamic {
+        "$…".to_string()
+    } else {
+        word.text.clone()
+    }
+}
+
+fn collect_script(script: &str, depth: usize, out: &mut Vec<Seen>) -> std::result::Result<(), &'static str> {
+    if depth > MAX_DEPTH {
+        return Err("nests commands too deeply to check");
+    }
+    for command in extract(script, depth)? {
+        collect_command(&command, depth, out)?;
+    }
+    Ok(())
+}
+
+fn collect_command(words: &[Word], depth: usize, out: &mut Vec<Seen>) -> std::result::Result<(), &'static str> {
+    if depth > MAX_DEPTH {
+        return Err("nests commands too deeply to check");
+    }
+    let assignments: Vec<String> = words.iter().take_while(|w| is_assignment(w)).map(seen_text).collect();
+    let mut rest: Vec<Word> = words.iter().skip_while(|w| is_assignment(w)).cloned().collect();
+    while rest.first().is_some_and(|w| !w.dynamic && KEYWORDS.contains(&w.text.as_str())) {
+        rest.remove(0);
+    }
+    out.push(Seen { assignments, words: rest.iter().map(seen_text).collect() });
+    let Some(first) = rest.first() else { return Ok(()) };
+    if first.dynamic {
+        return Ok(());
+    }
+    let name = basename(&first.text);
+    if name == "eval" {
+        if rest[1..].iter().any(|w| w.dynamic) {
+            return Err("evaluates text only known when it runs");
+        }
+        let script = rest[1..].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        return collect_script(&script, depth + 1, out);
+    }
+    if name == "trap" {
+        if let Some(action) = rest.get(1).filter(|w| !w.dynamic) {
+            collect_script(&action.text, depth + 1, out)?;
+        }
+        return Ok(());
+    }
+    if let Some((at, script)) = wrapped(&rest) {
+        if name == "env" {
+            let set: Vec<String> = rest[1..at.min(rest.len())].iter().filter(|w| is_assignment(w)).map(seen_text).collect();
+            out.push(Seen { assignments: set, words: Vec::new() });
+        }
+        if let Some(script) = script {
+            if script.is_empty() {
+                return Err("runs shell text only known when it runs");
+            }
+            return collect_script(&script, depth + 1, out);
+        }
+        if at < rest.len() {
+            return collect_command(&rest[at..], depth + 1, out);
+        }
+    }
+    Ok(())
+}
+
+pub fn rule_matches(rule: &[String], words: &[String]) -> bool {
+    let words: Vec<Word> = words.iter().map(|text| Word { text: text.clone(), ..Word::default() }).collect();
+    matches(rule, &words)
+}
+
+pub fn granted_commands(grants: &[Vec<String>], script: &str) -> Option<Vec<Vec<String>>> {
+    if grants.is_empty() {
+        return None;
+    }
+    let policy = Policy { allow: grants.to_vec(), deny: Vec::new() };
+    let mut found = Vec::new();
+    check_script(&policy, script, 0, &mut found).ok()?;
+    (!found.is_empty()).then_some(found)
+}
+
+pub fn shell_script(args: &[String]) -> Option<&str> {
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c') {
+            let mut rest = args[index + 1..].iter().skip_while(|a| a.starts_with('-') && a.as_str() != "--");
+            let script = match rest.next() {
+                Some(dashes) if dashes == "--" => rest.next(),
+                other => other,
+            };
+            return script.map(String::as_str);
+        }
+        if arg.starts_with('-') || arg.starts_with('+') {
+            index += 1;
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
+pub fn granted_shell(grants: &[Vec<String>], args: &[String]) -> Option<Vec<Vec<String>>> {
+    granted_commands(grants, shell_script(args)?)
+}
+
+pub fn commands(script: &str) -> std::result::Result<Vec<Vec<String>>, &'static str> {
+    let mut out = Vec::new();
+    for words in extract(script, 0)? {
+        let mut words: Vec<Word> = words.into_iter().skip_while(is_assignment).collect();
+        while words.first().is_some_and(|w| !w.dynamic && KEYWORDS.contains(&w.text.as_str())) {
+            words.remove(0);
+        }
+        let Some(first) = words.first() else { continue };
+        if words.iter().any(|w| w.dynamic) {
+            return Err("uses values only known when it runs, so it cannot be approved ahead of time");
+        }
+        let name = basename(&first.text);
+        if HEADERS.contains(&first.text.as_str()) || ALWAYS_ALLOWED.contains(&name) {
+            continue;
+        }
+        out.push(texts(&words));
+    }
+    if out.is_empty() {
+        return Err("has no command to approve");
+    }
+    Ok(out)
 }
 
 pub fn check_shell_args(policy: &Policy, args: &[String]) -> std::result::Result<(), Blocked> {

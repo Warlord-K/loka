@@ -114,6 +114,7 @@ impl WorldStore {
     }
 
     pub async fn set_rule_model(&self, id: Uuid, user_id: Uuid, global_org: Option<Uuid>, model: Option<&ReviewerChoice>) -> Result<Option<crate::world::WorldRule>> {
+        self.materialize_default(id, user_id).await?;
         Ok(sqlx::query_as::<_, crate::world::WorldRule>(
             "UPDATE world_rules SET model = $4, updated_at = NOW()
              WHERE id = $1 AND scope <> 'allow' AND (user_id = $2 OR (user_id IS NULL AND org_id = $3))

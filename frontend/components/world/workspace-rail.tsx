@@ -2,20 +2,17 @@
 
 import { SOLO } from "@/lib/edition";
 import { useEffect, useMemo, useState } from "react";
-import { Eye, LockSimple, X } from "@phosphor-icons/react";
+import { LockSimple } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type ChannelDetail, type WorldAgent } from "@/lib/world";
 import { REPORTS_STALE, canvasItemKind, canvasItemLabel, reportsApi, type ReportDetail } from "@/lib/reports";
-import { boardConversation, decidedItems, roomAudience, roomReadOnly, type BoardConversation, type ChatPane } from "@/lib/workspace-rail";
+import { boardConversation, decidedItems, roomReadOnly, type BoardConversation } from "@/lib/workspace-rail";
 import { QuestRoom } from "./quest-room";
-import { ConversationPicker } from "./conversation-picker";
 import { AgentStatus, Shimmer } from "./work-ui";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { FOCUS } from "./styles";
 
 type ChannelState = { id: string; status: "loading" | "ok" | "denied" | "error"; detail: ChannelDetail | null };
-
-const ROOM = "room";
 
 function useBoardChannel(channelId: string | null): ChannelState | null {
   const [channel, setChannel] = useState<ChannelState | null>(null);
@@ -186,32 +183,18 @@ export function WorkspaceSummary({
 
 export function WorkspaceRail({
   detail,
-  pane,
-  onPane,
-  agentId,
   agents,
-  talkable,
-  mainId,
-  agentUnread = {},
   meId,
   renderChannel,
-  renderAgent,
   onOpenAgent,
   onOpenSession,
   onOpenQuest,
   onClose,
 }: {
   detail: ReportDetail | null;
-  pane: ChatPane;
-  onPane: (pane: ChatPane, agentId?: string) => void;
-  agentId: string | null;
   agents: WorldAgent[];
-  talkable: WorldAgent[];
-  mainId: string | null;
-  agentUnread?: Record<string, number>;
   meId: string | null;
   renderChannel: (channelId: string, readOnly: boolean) => React.ReactNode;
-  renderAgent: (agent: WorldAgent) => React.ReactNode;
   onOpenAgent: (id: string) => void;
   onOpenSession: (sessionId: string, agentId: string) => void;
   onOpenQuest: (taskId: string) => void;
@@ -220,8 +203,6 @@ export function WorkspaceRail({
   const { conversation, room } = useConversation(detail);
   const readOnly = roomReadOnly(detail);
   const channel = useBoardChannel(conversation.kind === "channel" ? conversation.channelId : null);
-  const agent = pane === "chat" ? (talkable.find((a) => a.id === agentId) ?? talkable.find((a) => a.id === mainId) ?? talkable[0] ?? null) : null;
-  const active = agent ? agent.id : ROOM;
 
   const roomBody = () => {
     if (!detail) return <p className="p-4 text-w-sm text-w-muted"><Shimmer>Opening the board</Shimmer></p>;
@@ -237,32 +218,7 @@ export function WorkspaceRail({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-14 shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 bg-w-sand px-3">
-        <ConversationPicker
-          agents={talkable}
-          room={{ value: ROOM, label: conversation.kind === "quest" ? "Quest room" : "Room", detail: "Everyone on the board" }}
-          value={active}
-          mainId={mainId}
-          agentUnread={agentUnread}
-          onSelect={(value) => {
-            if (value === active) return;
-            if (value === ROOM) onPane("room");
-            else onPane("chat", value);
-          }}
-          variant="inline"
-        />
-        <button type="button" onClick={onClose} aria-label="Hide the chat" title="Hide the chat" className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-text2 hover:bg-w-card", FOCUS)}>
-          <X size={14} weight="bold" />
-        </button>
-      </div>
-      {!agent && detail && (
-        <p className="flex shrink-0 items-center gap-1.5 border-b-2 border-dashed border-w-line2 px-3 py-1.5 text-w-2xs text-w-text2">
-          <Eye size={12} weight="bold" className="shrink-0" />
-          <span className="min-w-0 flex-1">{roomAudience(conversation, channel?.detail)}</span>
-          {readOnly && (conversation.kind === "quest" || channel?.detail?.kind === "room") && <span className="shrink-0 font-semibold">Read only</span>}
-        </p>
-      )}
-      {!agent && conversation.kind === "quest" && detail && (
+      {conversation.kind === "quest" && detail ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <QuestRoom
             key={conversation.taskId}
@@ -272,12 +228,29 @@ export function WorkspaceRail({
             onClose={onClose}
             onOpenAgent={onOpenAgent}
             onOpenSession={onOpenSession}
-            rail={{ tab: "room", onTab: () => onPane("room"), readOnly, canAnswer: !readOnly && detail.member_role === "edit", onOpenFull: () => onOpenQuest(conversation.taskId) }}
+            rail={{ tab: "room", onTab: () => {}, readOnly, canAnswer: !readOnly && detail.member_role === "edit", onOpenFull: () => onOpenQuest(conversation.taskId) }}
           />
         </div>
+      ) : (
+        roomBody()
       )}
-      {!agent && conversation.kind !== "quest" && roomBody()}
-      {agent && <div className="flex min-h-0 flex-1 flex-col">{renderAgent(agent)}</div>}
     </div>
   );
+}
+
+export function WorkspaceRoomTab({ reportId, detail, ...rail }: Omit<Parameters<typeof WorkspaceRail>[0], "detail"> & { reportId: string; detail: ReportDetail | null }) {
+  const [loaded, setLoaded] = useState<ReportDetail | null>(null);
+  const [failed, setFailed] = useState(false);
+  const known = detail?.report.id === reportId ? detail : loaded?.report.id === reportId ? loaded : null;
+  useEffect(() => {
+    if (detail?.report.id === reportId) return;
+    let gone = false;
+    setFailed(false);
+    reportsApi.get(reportId).then((next) => !gone && setLoaded(next), () => !gone && setFailed(true));
+    return () => {
+      gone = true;
+    };
+  }, [reportId, detail?.report.id]);
+  if (failed && !known) return <Note>Could not open this workspace&apos;s room. Close the tab and open it again from the workspace.</Note>;
+  return <WorkspaceRail {...rail} detail={known} />;
 }

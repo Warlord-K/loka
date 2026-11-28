@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { animate, motion, useMotionValue } from "framer-motion";
+import { animate, motion, useMotionValue } from "motion/react";
 import { X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { FOCUS } from "./styles";
 
-export const TOAST_WIDTH = "w-full max-w-[min(25rem,calc(100vw-1.5rem))] sm:w-[25rem]";
+export const TOAST_WIDTH = "w-full max-w-[min(25rem,calc(100vw-1.5rem))] sm:w-100";
 
 export const TOAST_CARD =
   "group/toast pointer-events-auto relative w-full rounded-2xl border-2 border-w-ink bg-w-paper text-w-text shadow-[0_3px_0_rgb(var(--w-ink)),0_16px_32px_-12px_rgb(0_0_0/0.24)]";
@@ -36,7 +36,7 @@ export function ToastDismissButton({
         onClick();
       }}
       className={cn(
-        "absolute -left-2.5 -top-2.5 z-10 grid size-6 place-items-center rounded-full border-2 border-w-ink bg-w-paper text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] transition-[opacity,transform,background-color] duration-200 ease-w-out hover:bg-w-sand active:scale-90 motion-reduce:transform-none",
+        "absolute -left-2.5 -top-2.5 z-10 grid size-6 place-items-center rounded-full border-2 border-w-ink bg-w-paper text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] transition-[opacity,transform,translate,scale,rotate,background-color] duration-200 ease-w-out hover:bg-w-sand active:scale-90 motion-reduce:scale-none",
         behind
           ? "pointer-events-none scale-75 opacity-0"
           : "pointer-events-none scale-75 opacity-0 group-hover/toast:pointer-events-auto group-hover/toast:scale-100 group-hover/toast:opacity-100 group-focus-within/toast:pointer-events-auto group-focus-within/toast:scale-100 group-focus-within/toast:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:scale-100 [@media(hover:none)]:opacity-100",

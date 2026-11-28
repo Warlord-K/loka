@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowCounterClockwise, ArrowRight, Brain, CaretDown, Check, Desktop, Lightning, Plug, Terminal, Warning } from "@phosphor-icons/react";
@@ -155,7 +155,7 @@ export function RuntimeBadge({
   const label = model ? runtimeName(cli, model) : cliName(cli);
   if (!label) return null;
   return (
-    <span title={`Runs on ${label}`} className={cn(PILL_NEUTRAL, "min-w-0 max-w-[13rem] gap-1.5", className)}>
+    <span title={`Runs on ${label}`} className={cn(PILL_NEUTRAL, "min-w-0 max-w-52 gap-1.5", className)}>
       <CliMark cli={cli} size={11} />
       <span className="truncate">{label}</span>
     </span>
@@ -170,10 +170,10 @@ export interface CliChoiceOption {
 }
 
 const PICKER_TRIGGER =
-  "group inline-flex min-w-0 items-center justify-between gap-2 border-2 border-w-ink bg-w-field text-left text-w-text outline-none transition-[background-color,box-shadow] duration-150 ease-w-press hover:bg-w-paper focus-visible:ring-2 focus-visible:ring-w-teal data-[state=open]:bg-w-paper data-[state=open]:ring-2 data-[state=open]:ring-w-teal/60 disabled:pointer-events-none disabled:opacity-50";
+  "group inline-flex min-w-0 items-center justify-between gap-2 border-2 border-w-ink bg-w-field text-left text-w-text outline-hidden transition-[background-color,box-shadow] duration-150 ease-w-press hover:bg-w-paper focus-visible:ring-2 focus-visible:ring-w-teal data-[state=open]:bg-w-paper data-[state=open]:ring-2 data-[state=open]:ring-w-teal/60 disabled:pointer-events-none disabled:opacity-50";
 const PICKER_CARET =
   "shrink-0 text-w-muted transition-transform duration-200 ease-w-out group-data-[state=open]:rotate-180 motion-reduce:transition-none";
-const PICKER_OPTION = `${MENU_ITEM} w-full text-left data-[highlighted=true]:bg-transparent hover:bg-transparent [@media(pointer:coarse)]:py-2.5`;
+const PICKER_OPTION = `${MENU_ITEM} w-full text-left hover:bg-transparent pointer-coarse:py-2.5`;
 
 interface OptionMenuItem {
   value: string;
@@ -286,7 +286,7 @@ function OptionMenu({
             tabIndex={0}
             aria-label={ariaLabel}
             onKeyDown={onListboxKeyDown}
-            className="relative max-h-[min(22rem,calc(var(--radix-popover-content-available-height)_-_4rem))] overflow-y-auto overscroll-contain outline-none"
+            className="relative max-h-[min(22rem,calc(var(--radix-popover-content-available-height)-4rem))] overflow-y-auto overscroll-contain outline-hidden"
           >
             <Glide target='[role="option"][data-highlighted="true"]' className="rounded-lg bg-w-sand" />
             {options.map((option, idx) => {
@@ -339,7 +339,7 @@ function OptionMenu({
                   footerAction.onClick();
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-w-xs font-medium text-w-link transition-colors hover:bg-w-sand [@media(pointer:coarse)]:py-2.5",
+                  "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-w-xs font-medium text-w-link transition-colors hover:bg-w-sand pointer-coarse:py-2.5",
                   FOCUS,
                   "focus-visible:ring-offset-0",
                 )}
@@ -372,7 +372,9 @@ export function CliPicker({
   currentCli,
   pendingCli,
   className,
+  labelClassName,
 }: {
+  labelClassName?: string;
   value: string;
   onChange: (value: string) => void;
   options?: CliChoiceOption[];
@@ -458,7 +460,7 @@ export function CliPicker({
           aria-label={ariaLabel}
           className={cn(
             PICKER_TRIGGER,
-            sm ? "h-8 rounded-md px-2 text-w-xs [@media(pointer:coarse)]:h-9" : "h-10 rounded-lg px-3 text-w-sm [@media(pointer:coarse)]:h-11",
+            sm ? "h-8 rounded-md px-2 text-w-xs pointer-coarse:h-9" : "h-10 rounded-lg px-3 text-w-sm pointer-coarse:h-11",
             className,
           )}
         >
@@ -467,7 +469,7 @@ export function CliPicker({
             {isLoading && !active ? (
               <Shimmer className="truncate font-medium">Loading</Shimmer>
             ) : (
-              <span className="truncate font-medium text-w-strong">{active?.label ?? (value ? cliName(value) : "Pick CLI")}</span>
+              <span className={cn("truncate font-medium text-w-strong", labelClassName)}>{active?.label ?? (value ? cliName(value) : "Pick CLI")}</span>
             )}
             {active?.status === "needs_setup" && (
               <Warning size={12} weight="bold" className="shrink-0 text-w-warn" aria-hidden />
@@ -535,7 +537,7 @@ export function ModelPicker({
           className={cn(
             PICKER_TRIGGER,
             "w-full",
-            sm ? "h-8 rounded-md px-2 text-w-xs [@media(pointer:coarse)]:h-9" : "h-10 rounded-lg px-3 text-w-sm [@media(pointer:coarse)]:h-11",
+            sm ? "h-8 rounded-md px-2 text-w-xs pointer-coarse:h-9" : "h-10 rounded-lg px-3 text-w-sm pointer-coarse:h-11",
             className,
           )}
         >
@@ -639,14 +641,14 @@ export function EffortControl({
   if (compact) {
     return (
       <span className={cn("flex shrink-0", className)}>
-        <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-[11rem] whitespace-nowrap [@media(pointer:coarse)]:h-9" value={value} onChange={onChange} options={selectOptions} />
+        <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-44 whitespace-nowrap pointer-coarse:h-9" value={value} onChange={onChange} options={selectOptions} />
       </span>
     );
   }
   return (
     <div className={cn("flex shrink-0 items-center", className)}>
       <div className="flex @xl/composer:hidden">
-        <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-[11rem] whitespace-nowrap [@media(pointer:coarse)]:h-9" value={value} onChange={onChange} options={selectOptions} />
+        <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-44 whitespace-nowrap pointer-coarse:h-9" value={value} onChange={onChange} options={selectOptions} />
       </div>
       <div className="hidden items-center @xl/composer:flex">
         <EffortRail value={value} onChange={onChange} options={segmentOptions.map((option, index) => ({ ...option, full: selectOptions[index].label }))} />
@@ -680,7 +682,7 @@ export function ResetOverridesButton({
           exit={{ opacity: 0, scale: 0.86, rotate: 18, transition: { duration: 0.12, ease: EASE_SMOOTH } }}
           className={cn(
             CHUNKY,
-            "group grid h-8 w-8 shrink-0 place-items-center rounded-md bg-w-card text-w-text2 hover:bg-w-sand hover:text-w-strong [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9",
+            "group grid h-8 w-8 shrink-0 place-items-center rounded-md bg-w-card text-w-text2 hover:bg-w-sand hover:text-w-strong pointer-coarse:h-9 pointer-coarse:w-9",
             className,
           )}
         >
@@ -700,28 +702,31 @@ export function FastToggle({
   checked,
   onChange,
   className,
+  labelClassName,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   className?: string;
+  labelClassName?: string;
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-label="Fast"
       onClick={() => onChange(!checked)}
       title="Faster answers, higher cost"
       className={cn(
-        "inline-flex h-8 shrink-0 items-center gap-1 rounded-md border-2 border-w-ink px-2.5 text-w-xs font-semibold transition-[background-color,box-shadow,transform] duration-150 ease-w-press active:translate-y-[2px] active:shadow-none motion-reduce:transform-none [@media(pointer:coarse)]:h-9",
+        "inline-flex h-8 shrink-0 items-center gap-1 rounded-md border-2 border-w-ink px-2.5 text-w-xs font-semibold transition-[background-color,box-shadow,transform,translate,scale,rotate] duration-150 ease-w-press active:translate-y-[2px] active:shadow-none motion-reduce:transform-none pointer-coarse:h-9",
         FOCUS,
         "focus-visible:ring-offset-0",
         checked ? "bg-w-honey text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))]" : "bg-w-field text-w-text hover:bg-w-paper",
         className,
       )}
     >
-      <Lightning size={13} weight={checked ? "fill" : "bold"} />
-      Fast
+      <Lightning size={13} weight={checked ? "fill" : "bold"} className="shrink-0" />
+      <span className={labelClassName}>Fast</span>
     </button>
   );
 }
@@ -781,7 +786,7 @@ export function DevicePicker({
           aria-label={ariaLabel}
           className={cn(
             PICKER_TRIGGER,
-            "h-10 rounded-lg px-3 text-w-sm [@media(pointer:coarse)]:h-11",
+            "h-10 rounded-lg px-3 text-w-sm pointer-coarse:h-11",
             className,
           )}
         >

@@ -138,6 +138,23 @@ pub fn core(role: Role) -> &'static [&'static str] {
     }
 }
 
+pub fn estimate_schema_bytes(delivery: Delivery, role: Role, external_servers: usize) -> usize {
+    let world_bytes = match (role, delivery) {
+        (Role::Server, _) => 0,
+        (Role::Main, Delivery::Full) => 132_000,
+        (Role::Quick, Delivery::Full) => 36_000,
+        (Role::Aside, Delivery::Full) => 8_000,
+        (Role::Quest, Delivery::Full) => 5_000,
+        (role, Delivery::Native) => core(role).len() * 480 + 2_400,
+        (role, Delivery::Index) => (core(role).len() + 2) * 480,
+    };
+    let external_per_server = match delivery {
+        Delivery::Full => 3_600,
+        Delivery::Native | Delivery::Index => 900,
+    };
+    world_bytes + external_servers * external_per_server
+}
+
 fn name_of(tool: &Value) -> &str {
     tool.get("name").and_then(Value::as_str).unwrap_or("")
 }

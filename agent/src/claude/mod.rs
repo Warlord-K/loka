@@ -200,7 +200,7 @@ fn lean_read_settings(files: &[PathBuf], working_dir: &Path, fast: bool) -> serd
 }
 
 const AUTH_SETTINGS: &[&str] = &["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "forceLoginMethod", "forceLoginOrgUUID"];
-const AUTH_ENV_PREFIXES: &[&str] = &["ANTHROPIC_", "AWS_", "CLAUDE_CODE_USE_", "CLOUD_ML_REGION", "VERTEX_REGION_", "GOOGLE_", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS"];
+const AUTH_ENV_PREFIXES: &[&str] = &["ANTHROPIC_", "AWS_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_SKIP_", "CLAUDE_CODE_OAUTH_TOKEN", "CLOUD_ML_REGION", "VERTEX_REGION_", "GOOGLE_", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS"];
 
 fn auth_settings_from(text: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
     let settings: serde_json::Value = serde_json::from_str(text).ok()?;
@@ -235,11 +235,6 @@ fn user_settings_path() -> Option<PathBuf> {
     Some(config_dir_from(&|name| std::env::var(name).ok())?.join("settings.json"))
 }
 
-fn run_settings_path(cmd: &Command) -> Option<PathBuf> {
-    let env = crate::key_proxy::env_of(cmd);
-    Some(config_dir_from(&|name| env.get(name).cloned())?.join("settings.json"))
-}
-
 pub(crate) fn trusted_settings_file(path: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -254,16 +249,8 @@ pub(crate) fn trusted_settings_file(path: &Path) -> bool {
     }
 }
 
-fn settings_trusted(path: Option<&Path>) -> bool {
-    crate::cli::job_user().is_none() || path.is_none_or(|path| !path.exists() || trusted_settings_file(path))
-}
-
-pub(crate) fn user_settings(opts: &CliOptions<'_>, cmd: &Command) -> detect::UserSettings {
-    if opts.lean || !settings_trusted(run_settings_path(cmd).as_deref()) {
-        detect::UserSettings::AppliedByLoka
-    } else {
-        detect::UserSettings::ReadByCli
-    }
+pub(crate) fn user_settings(_opts: &CliOptions<'_>) -> detect::UserSettings {
+    detect::UserSettings::AppliedByLoka
 }
 
 pub(crate) fn user_auth_settings() -> Option<serde_json::Map<String, serde_json::Value>> {
@@ -271,14 +258,10 @@ pub(crate) fn user_auth_settings() -> Option<serde_json::Map<String, serde_json:
 }
 
 pub(crate) fn auth_settings_at(path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
-    if !trusted_settings_file(path) {
+    if crate::cli::job_user().is_some() && !trusted_settings_file(path) {
         return None;
     }
     auth_settings_from(&std::fs::read_to_string(path).ok()?)
-}
-
-pub(crate) fn settings_at(path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
-    serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(path).ok()?).ok()?.as_object().cloned()
 }
 
 fn without_attribution(settings: Option<serde_json::Value>) -> serde_json::Value {
@@ -309,7 +292,7 @@ enum Permission {
     Bypass,
 }
 
-pub(crate) const AUTO_UNAVAILABLE_FIX: &str = "Auto mode is not available for this Claude account, model or device settings, and Loka never switches to full access on its own. Pick a model with auto mode (Sonnet or Opus), set the agent's approval to Full to allow full access, or set it to Read only.";
+pub(crate) const AUTO_UNAVAILABLE_FIX: &str = "Auto mode is not available for this Claude account, model or device settings, and Loka never switches to full access on its own. Pick a model with auto mode (Sonnet or Opus), or set the agent's approval to Read only.";
 
 fn permission(opts: &CliOptions<'_>, launch: &Launch) -> Permission {
     match (opts.lean, opts.approval) {
@@ -348,7 +331,7 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     if room_answer && !launch.caps.confirmed("--safe-mode") {
         anyhow::bail!("Claude Code on this device cannot isolate a quest room answer. Update it with `claude update`, then try again.");
     }
-    let source = user_settings(opts, &cmd);
+    let source = user_settings(opts);
     let tool_search = !room_answer && !mcp_server_rules(opts.mcp_config_json.as_deref()).is_empty() && {
         let facts = crate::world::tool_catalog::ClaudeFacts { version: launch.caps.version.clone(), first_party: detect::ClaudeEnv::of(&cmd, source).first_party_route() };
         crate::world::tool_catalog::delivery_for("claude", opts.model, &facts) == crate::world::tool_catalog::Delivery::Native
@@ -401,6 +384,9 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     }
     cmd.arg("--verbose");
     cmd.arg("--output-format").arg("stream-json");
+    if launch.caps.confirmed("--include-partial-messages") {
+        cmd.arg("--include-partial-messages");
+    }
     cmd.arg("--max-turns").arg(opts.max_turns.to_string());
     cmd.arg("--model").arg(opts.model);
     if let Some(level) = launch.caps.effort(effort) {
@@ -414,7 +400,6 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
         .flatten();
     let settings = (!lean_reads).then(|| sandbox::settings(sandbox_mode, &opts.environment, mcp_config_path, &writable, opts.fast)).flatten();
     let settings = if opts.lean { settings } else { Some(without_attribution(settings)) };
-    let skip_user_settings = !opts.lean && !sign_in.reads_user_settings();
     let settings = if lean_reads { settings } else { sign_in.settings(settings) };
     if let Some(mut settings) = settings {
         sandbox::open_for_owner(&mut settings);
@@ -435,13 +420,10 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
             settings["autoMode"] = serde_json::json!({ "allow": owner_allow(&opts.environment, private_temp.as_deref(), stop.as_deref(), outside.as_deref()) });
         }
         cmd.arg("--settings").arg(settings.to_string());
-        let brokered = opts.environment.get(crate::github_gate::SHIMS_ENV).filter(|_| sandbox_mode != sandbox::Mode::Off);
-        if let Some(shims) = brokered {
-            let path = cmd.as_std().get_envs().find(|(name, _)| *name == "PATH").and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string));
-            let path = crate::github_gate::path_with_shims(shims, path.as_deref().or(std::env::var_os("PATH").as_deref()));
-            cmd.env("PATH", path).env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN");
-        } else if let Some(token) = (sandbox_mode != sandbox::Mode::Off).then(|| sandbox::github_token(&opts.environment)).flatten() {
-            cmd.env("GH_TOKEN", token);
+        if sandbox_mode != sandbox::Mode::Off && !crate::github_gate::give_shims(&mut cmd, &opts.environment) {
+            if let Some(token) = sandbox::github_token(&opts.environment) {
+                cmd.env("GH_TOKEN", token);
+            }
         }
     }
     cmd.arg("--disallowed-tools").arg("AskUserQuestion");
@@ -495,7 +477,7 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     } else if let Some(tools) = opts.allowed_tools.filter(|_| opts.approval != crate::cli::Approval::ReadOnly) {
         cmd.arg("--allowedTools").arg(tools);
     }
-    if skip_user_settings {
+    if !opts.lean {
         cmd.arg("--setting-sources").arg("project,local");
     }
 
@@ -514,6 +496,13 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     Ok(cmd)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamBlock {
+    Thinking,
+    Text,
+    Other,
+}
+
 pub(crate) struct TurnReader {
     started: Instant,
     pub result_text: String,
@@ -529,6 +518,9 @@ pub(crate) struct TurnReader {
     tool_timings: crate::cli::ToolTimings,
     last_context_tokens: u64,
     live_calls: HashMap<String, crate::cli::Usage>,
+    active_block: Option<StreamBlock>,
+    streamed_thinking: bool,
+    streamed_text: bool,
 }
 
 impl TurnReader {
@@ -548,9 +540,11 @@ impl TurnReader {
             tool_timings: crate::cli::ToolTimings::default(),
             last_context_tokens: 0,
             live_calls: HashMap::new(),
+            active_block: None,
+            streamed_thinking: false,
+            streamed_text: false,
         }
     }
-
     pub(crate) fn expecting(mut self, mode: Option<&'static str>) -> Self {
         self.expect_mode = mode;
         self
@@ -590,6 +584,71 @@ impl TurnReader {
             }
         }
         match kind {
+            Some("stream_event") => {
+                let Some(event) = json.get("event") else {
+                    return false;
+                };
+                match event.get("type").and_then(|v| v.as_str()) {
+                    Some("content_block_start") => {
+                        self.active_block = match event.pointer("/content_block/type").and_then(|v| v.as_str()) {
+                            Some("thinking") => Some(StreamBlock::Thinking),
+                            Some("text") => Some(StreamBlock::Text),
+                            _ => Some(StreamBlock::Other),
+                        };
+                    }
+                    Some("content_block_delta") => match event.pointer("/delta/type").and_then(|v| v.as_str()) {
+                        Some("thinking_delta") => {
+                            if let Some(text) = event.pointer("/delta/thinking").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                                let now = self.elapsed_ms();
+                                self.timing.first_output_ms.get_or_insert(now);
+                                self.timing.last_output_ms = Some(now);
+                                self.streamed_thinking = true;
+                                if let Some(tx) = event_tx {
+                                    let _ = tx.send(StreamEvent::Thinking {
+                                        text: text.to_string(),
+                                        done: false,
+                                    });
+                                }
+                            }
+                        }
+                        Some("text_delta") => {
+                            if let Some(text) = event.pointer("/delta/text").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                                let now = self.elapsed_ms();
+                                self.timing.first_output_ms.get_or_insert(now);
+                                self.timing.last_output_ms = Some(now);
+                                self.streamed_text = true;
+                                if let Some(tx) = event_tx {
+                                    let _ = tx.send(StreamEvent::TextDelta {
+                                        text: text.to_string(),
+                                        done: false,
+                                    });
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
+                    Some("content_block_stop") => match self.active_block.take() {
+                        Some(StreamBlock::Thinking) if self.streamed_thinking => {
+                            if let Some(tx) = event_tx {
+                                let _ = tx.send(StreamEvent::Thinking {
+                                    text: String::new(),
+                                    done: true,
+                                });
+                            }
+                        }
+                        Some(StreamBlock::Text) if self.streamed_text => {
+                            if let Some(tx) = event_tx {
+                                let _ = tx.send(StreamEvent::TextDelta {
+                                    text: String::new(),
+                                    done: true,
+                                });
+                            }
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
             Some("assistant") => {
                 let now = self.elapsed_ms();
                 self.timing.first_output_ms.get_or_insert(now);
@@ -613,26 +672,66 @@ impl TurnReader {
                     }
                 }
                 let Some(content) = json.pointer("/message/content").and_then(|v| v.as_array()) else {
+                    self.streamed_thinking = false;
+                    self.streamed_text = false;
                     return false;
                 };
+                let has_tool_use = content.iter().any(|b| b.get("type").and_then(|v| v.as_str()) == Some("tool_use"));
                 for block in content {
-                    if block.get("type").and_then(|v| v.as_str()) != Some("tool_use") {
-                        continue;
-                    }
-                    self.timing.tool_calls += 1;
-                    let tool = block.get("name").and_then(|v| v.as_str()).unwrap_or("unknown");
-                    if let Some(tool_use_id) = block.get("id").and_then(|v| v.as_str()) {
-                        self.tool_use_names.insert(tool_use_id.to_string(), tool.to_string());
-                        self.tool_timings.start(tool_use_id, tool);
-                    }
-                    if let Some(tx) = event_tx {
-                        let input = block.get("input").cloned().unwrap_or(serde_json::Value::Null);
-                        let _ = tx.send(StreamEvent::ToolUse {
-                            tool: tool.to_string(),
-                            input_summary: summarize_tool_input(tool, &input),
-                        });
+                    match block.get("type").and_then(|v| v.as_str()) {
+                        Some("thinking") => {
+                            if !self.streamed_thinking {
+                                let text = block.get("thinking").and_then(|v| v.as_str()).unwrap_or("");
+                                if !text.trim().is_empty() {
+                                    if let Some(tx) = event_tx {
+                                        let _ = tx.send(StreamEvent::Thinking {
+                                            text: text.to_string(),
+                                            done: true,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        Some("text") => {
+                            if !self.streamed_text {
+                                let text = block.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                                if !text.trim().is_empty() {
+                                    if let Some(tx) = event_tx {
+                                        if has_tool_use {
+                                            let _ = tx.send(StreamEvent::Submessage {
+                                                text: text.trim().to_string(),
+                                                done: true,
+                                            });
+                                        } else {
+                                            let _ = tx.send(StreamEvent::TextDelta {
+                                                text: text.to_string(),
+                                                done: true,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some("tool_use") => {
+                            self.timing.tool_calls += 1;
+                            let tool = block.get("name").and_then(|v| v.as_str()).unwrap_or("unknown");
+                            if let Some(tool_use_id) = block.get("id").and_then(|v| v.as_str()) {
+                                self.tool_use_names.insert(tool_use_id.to_string(), tool.to_string());
+                                self.tool_timings.start(tool_use_id, tool);
+                            }
+                            if let Some(tx) = event_tx {
+                                let input = block.get("input").cloned().unwrap_or(serde_json::Value::Null);
+                                let _ = tx.send(StreamEvent::ToolUse {
+                                    tool: tool.to_string(),
+                                    input_summary: summarize_tool_input(tool, &input),
+                                });
+                            }
+                        }
+                        _ => {}
                     }
                 }
+                self.streamed_thinking = false;
+                self.streamed_text = false;
             }
             Some("user") => {
                 let Some(tx) = event_tx else {
@@ -1267,6 +1366,31 @@ mod tests {
     }
 
     #[test]
+    fn owner_runs_never_load_the_persons_own_permission_rules() {
+        let approvals = serde_json::json!(["Read one staging secret field"]).to_string();
+        let build = |approval: Approval, resume: bool, fork: bool| {
+            let mut opts = options(false, Vec::new(), false, approval, "sonnet");
+            opts.environment.insert(loka_shared::approvals::ENV.into(), approvals.clone());
+            if resume || fork {
+                opts.session_id = Some("0b1d4e5c-7f43-4a6e-9a0e-1f2a3b4c5d6e");
+                opts.resume = resume;
+                opts.fork = fork;
+            }
+            args(&opts, &Launch::assume("claude"))
+        };
+        for approval in [Approval::Auto, Approval::Full] {
+            for (resume, fork) in [(false, false), (true, false), (false, true)] {
+                let built = build(approval, resume, fork);
+                assert_eq!(after(&built, "--setting-sources"), Some("project,local"), "{approval:?} resume {resume} fork {fork}: the personal settings file is never read");
+                let settings: serde_json::Value = serde_json::from_str(after(&built, "--settings").unwrap()).unwrap();
+                if approval == Approval::Auto {
+                    assert!(settings["autoMode"]["allow"].as_array().unwrap().iter().any(|entry| entry.as_str().is_some_and(|entry| entry.contains("Read one staging secret field"))));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn owner_auto_runs_may_force_push_their_own_branch() {
         let auto = args(&options(false, Vec::new(), false, Approval::Auto, "sonnet"), &Launch::assume("claude"));
         let settings: serde_json::Value = serde_json::from_str(after(&auto, "--settings").unwrap()).unwrap();
@@ -1585,7 +1709,7 @@ mod tests {
         let launch = Launch { plan_signed_in, ..Launch::assume("claude") };
         let mut cmd = super::run_command(&opts, &launch).expect("command builds");
         cmd.env("CLAUDE_CONFIG_DIR", "/nonexistent/loka-test-claude-config");
-        let source = super::user_settings(&opts, &cmd);
+        let source = super::user_settings(&opts);
         super::detect::SignIn::settle(&mut cmd, source, &launch);
         cmd.as_std().get_envs().filter_map(|(name, value)| Some((name.to_string_lossy().into_owned(), value?.to_string_lossy().into_owned()))).collect()
     }
@@ -1628,7 +1752,7 @@ mod tests {
             if token {
                 cmd.env("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-plan");
             }
-            super::detect::SignIn::settle(&mut cmd, super::detect::UserSettings::ReadByCli, &Launch { plan_signed_in, ..Launch::assume("claude") });
+            super::detect::SignIn::settle(&mut cmd, super::detect::UserSettings::AppliedByLoka, &Launch { plan_signed_in, ..Launch::assume("claude") });
             cmd.as_std().get_envs().filter(|(_, value)| value.is_some()).map(|(name, _)| name.to_string_lossy().into_owned()).collect::<Vec<_>>()
         };
         assert!(shell_env(false, false).contains(&"ANTHROPIC_API_KEY".to_string()), "key only: the shell key is used");
@@ -1652,7 +1776,7 @@ mod tests {
         let launch = Launch { plan_signed_in, ..Launch::assume("claude") };
         let mut cmd = super::run_command(&opts, &launch).expect("command builds");
         cmd.env_remove("CLAUDE_CONFIG_DIR").env("HOME", home);
-        let source = super::user_settings(&opts, &cmd);
+        let source = super::user_settings(&opts);
         let sign_in = super::detect::SignIn::settle(&mut cmd, source, &launch);
         let settings = sign_in.settings(Some(serde_json::json!({}))).unwrap();
         let env = cmd.as_std().get_envs().filter_map(|(name, value)| Some((name.to_string_lossy().into_owned(), value?.to_string_lossy().into_owned()))).collect();
@@ -1668,23 +1792,21 @@ mod tests {
 
     #[test]
     fn an_api_key_in_settings_json_never_beats_the_plan_sign_in() {
-        let home = job_home(r#"{"apiKeyHelper": "/opt/helper", "env": {"ANTHROPIC_API_KEY": "sk-ant-api03-from-settings", "ANTHROPIC_SMALL_FAST_MODEL": "haiku"}}"#);
+        let home = job_home(r#"{"apiKeyHelper": "/opt/helper", "env": {"ANTHROPIC_API_KEY": "sk-ant-api03-from-settings", "ANTHROPIC_SMALL_FAST_MODEL": "haiku", "CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1"}}"#);
 
-        let work = settled_run(false, &home, &[], true);
-        assert!(!work.env.contains_key("ANTHROPIC_API_KEY"));
-        assert_eq!(work.settings["env"]["ANTHROPIC_API_KEY"], serde_json::json!(""), "Claude Code applies settings.json env over the process env, so the key is blanked through --settings");
-        assert!(work.settings.get("apiKeyHelper").is_none(), "the CLI reads its own settings.json on work runs");
+        for lean in [false, true] {
+            let run = settled_run(lean, &home, &[], true);
+            assert!(!run.env.contains_key("ANTHROPIC_API_KEY"), "lean {lean}: the plan wins over the settings key");
+            assert_eq!(run.env.get("ANTHROPIC_SMALL_FAST_MODEL").map(String::as_str), Some("haiku"), "lean {lean}: the rest of the settings env still applies");
+            assert_eq!(run.settings["apiKeyHelper"], serde_json::json!("/opt/helper"), "lean {lean}: Loka applies the sign-in the CLI no longer reads itself");
+            assert!(run.settings.get("env").is_none());
+            assert_eq!(run.env.get("CLAUDE_CODE_SKIP_BEDROCK_AUTH").map(String::as_str), Some("1"), "lean {lean}: gateway sign-in switches from settings.json still apply");
+        }
 
-        let main_turn = settled_run(true, &home, &[], true);
-        assert!(!main_turn.env.contains_key("ANTHROPIC_API_KEY"), "lean turns never copy the settings key back after the plan won");
-        assert_eq!(main_turn.env.get("ANTHROPIC_SMALL_FAST_MODEL").map(String::as_str), Some("haiku"), "the rest of the settings env still applies");
-        assert_eq!(main_turn.settings["apiKeyHelper"], serde_json::json!("/opt/helper"));
-        assert!(main_turn.settings.get("env").is_none());
-
-        let no_plan = settled_run(false, &home, &[], false);
-        assert!(no_plan.settings.get("env").is_none(), "with no plan sign-in the settings key stays the fallback");
-        let no_plan_turn = settled_run(true, &home, &[], false);
-        assert_eq!(no_plan_turn.env.get("ANTHROPIC_API_KEY").map(String::as_str), Some("sk-ant-api03-from-settings"));
+        for lean in [false, true] {
+            let no_plan = settled_run(lean, &home, &[], false);
+            assert_eq!(no_plan.env.get("ANTHROPIC_API_KEY").map(String::as_str), Some("sk-ant-api03-from-settings"), "lean {lean}: with no plan sign-in the settings key stays the fallback");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -2068,5 +2190,58 @@ exit 0"#
         let (result, _) = tokio::time::timeout(Duration::from_secs(10), run).await.expect("a closed CLI ends the wait").unwrap();
         assert_eq!(result.output, "Waiting.");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn turn_reader_emits_live_thinking_submessages_and_partial_deltas_without_duplication() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut reader = TurnReader::new(Instant::now());
+        let events = [
+            serde_json::json!({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "thinking"}}}),
+            serde_json::json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "Checking "}}}),
+            serde_json::json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "auth."}}}),
+            serde_json::json!({"type": "stream_event", "event": {"type": "content_block_stop"}}),
+            serde_json::json!({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}}),
+            serde_json::json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Looking now"}}}),
+            serde_json::json!({"type": "stream_event", "event": {"type": "content_block_stop"}}),
+            serde_json::json!({"type": "assistant", "message": {"id": "m1", "content": [
+                {"type": "thinking", "thinking": "Checking auth."},
+                {"type": "text", "text": "Looking now"},
+                {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "a.rs"}}
+            ]}}),
+            serde_json::json!({"type": "assistant", "message": {"id": "m2", "content": [
+                {"type": "thinking", "thinking": "Fallback thought"},
+                {"type": "text", "text": "Running tests."},
+                {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "cargo test"}}
+            ]}}),
+        ];
+        for line in &events {
+            reader.feed(line, Some(&tx));
+        }
+        drop(tx);
+        let mut seen = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                crate::cli::StreamEvent::Thinking { text, done } => seen.push(format!("think:{text}:{done}")),
+                crate::cli::StreamEvent::Submessage { text, done } => seen.push(format!("sub:{text}:{done}")),
+                crate::cli::StreamEvent::TextDelta { text, done } => seen.push(format!("delta:{text}:{done}")),
+                crate::cli::StreamEvent::ToolUse { tool, .. } => seen.push(format!("tool:{tool}")),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "think:Checking :false",
+                "think:auth.:false",
+                "think::true",
+                "delta:Looking now:false",
+                "delta::true",
+                "tool:Read",
+                "think:Fallback thought:true",
+                "sub:Running tests.:true",
+                "tool:Bash",
+            ]
+        );
     }
 }

@@ -35,8 +35,8 @@ pub fn world_server(agent_id: Uuid, delivery: super::tool_catalog::Delivery) -> 
     world_server_for(agent_id, None, None, delivery)
 }
 
-pub fn world_server_for_task(agent_id: Uuid, task_session: Uuid, delivery: super::tool_catalog::Delivery) -> Map<String, Value> {
-    world_server_from(super::mcp::task_config_json_for(agent_id, task_session, delivery))
+pub fn world_server_for_task(agent_id: Uuid, task_session: Uuid, task_run: Uuid, delivery: super::tool_catalog::Delivery) -> Map<String, Value> {
+    world_server_from(super::mcp::task_config_json_for(agent_id, task_session, Some(task_run), delivery))
 }
 
 pub fn world_server_for(agent_id: Uuid, quick: Option<Uuid>, aside: Option<Uuid>, delivery: super::tool_catalog::Delivery) -> Map<String, Value> {

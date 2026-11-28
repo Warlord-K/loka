@@ -49,7 +49,7 @@ const GAP: Record<string, string> = { sm: "gap-1.5", md: "gap-3", lg: "gap-5" };
 const BUTTON: Record<string, string> = {
   primary: BTN_PRIMARY_SM,
   secondary: BTN_SECONDARY_SM,
-  danger: `${BTN_SECONDARY_SM} !text-w-danger hover:!bg-w-rose`,
+  danger: `${BTN_SECONDARY_SM} text-w-danger! hover:bg-w-rose!`,
 };
 
 function Bar({ value, label }: { value: number; label?: string }) {
@@ -62,7 +62,7 @@ function Bar({ value, label }: { value: number; label?: string }) {
   return (
     <div className="h-3 overflow-hidden rounded-md border-2 border-w-ink bg-w-field" role="progressbar" aria-valuenow={value} aria-valuemin={0} aria-valuemax={100} aria-label={label ?? "Progress"}>
       <div
-        className="h-full border-r-2 border-w-ink bg-w-teal bg-[linear-gradient(135deg,rgb(255_255_255/0.22)_25%,transparent_25%,transparent_50%,rgb(255_255_255/0.22)_50%,rgb(255_255_255/0.22)_75%,transparent_75%)] bg-[length:0.75rem_0.75rem] transition-[width] duration-700 ease-w-out motion-reduce:transition-none"
+        className="h-full border-r-2 border-w-ink bg-w-teal bg-[linear-gradient(135deg,rgb(255_255_255/0.22)_25%,transparent_25%,transparent_50%,rgb(255_255_255/0.22)_50%,rgb(255_255_255/0.22)_75%,transparent_75%)] bg-size-[0.75rem_0.75rem] transition-[width] duration-700 ease-w-out motion-reduce:transition-none"
         style={{ width: `${shown}%`, borderRightWidth: shown >= 100 || shown <= 0 ? 0 : undefined }}
       />
     </div>
@@ -94,7 +94,7 @@ const { registry } = defineRegistry(uiCatalog, {
         {(props.title || props.subtitle) && (
           <div className="border-b-2 border-w-line bg-w-paper/45 px-4 py-3.5">
             {props.title && <p className={cn(PIXEL, "text-w-lg leading-tight text-w-strong")}>{props.title}</p>}
-            {props.subtitle && <p className="mt-1 max-w-[52rem] text-w-sm leading-relaxed text-w-text2">{props.subtitle}</p>}
+            {props.subtitle && <p className="mt-1 max-w-208 text-w-sm leading-relaxed text-w-text2">{props.subtitle}</p>}
           </div>
         )}
         <div className="flex flex-col gap-4 p-4">{children}</div>
@@ -106,7 +106,7 @@ const { registry } = defineRegistry(uiCatalog, {
     Heading: ({ props }) => <p className="text-w-md font-semibold leading-snug text-w-strong">{props.text}</p>,
     Text: ({ props }) => <Md text={props.text} className={TONE[props.tone ?? "normal"]} />,
     Metric: ({ props }) => (
-      <div className="@container/metric flex min-w-[9rem] flex-1 flex-col rounded-xl border-2 border-w-line bg-w-paper px-4 py-3.5 shadow-[0_1px_0_rgb(var(--w-line))]">
+      <div className="@container/metric flex min-w-36 flex-1 flex-col rounded-xl border-2 border-w-line bg-w-paper px-4 py-3.5 shadow-[0_1px_0_rgb(var(--w-line))]">
         <p className="truncate text-w-sm font-semibold text-w-text2">{props.label}</p>
         <p className="mt-2 flex items-end gap-2">
           <span className="text-w-2xl font-bold leading-none tracking-tight tabular-nums text-w-strong @[13rem]/metric:text-w-3xl">{cell(props.value)}</span>
@@ -188,7 +188,7 @@ const { registry } = defineRegistry(uiCatalog, {
     Button: ({ props, emit }) => {
       const { locked } = useContext(UiContext);
       return (
-        <button type="button" disabled={locked} onClick={() => emit("press")} className={cn(BUTTON[props.variant ?? "primary"], "w-fit min-w-[6rem]")}>
+        <button type="button" disabled={locked} onClick={() => emit("press")} className={cn(BUTTON[props.variant ?? "primary"], "w-fit min-w-24")}>
           {props.label}
         </button>
       );
@@ -358,7 +358,7 @@ export function UiCard({
   if (!spec) return <p className="mt-2 text-w-xs text-w-muted">This card could not be shown here.</p>;
   return (
     <UiContext.Provider value={ctx}>
-      <div className="mt-2 flex flex-col gap-2">
+      <div className="mt-2 flex flex-col gap-2 motion-safe:animate-w-fade">
         <JSONUIProvider registry={registry} store={card.store} handlers={handlers}>
           <Renderer spec={spec} registry={registry} />
         </JSONUIProvider>

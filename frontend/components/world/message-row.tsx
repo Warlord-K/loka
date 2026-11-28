@@ -112,9 +112,9 @@ export function MessageToolbar({ actions, className }: { actions: MessageActions
     <div
       ref={host}
       className={cn(
-        "pointer-events-none absolute -top-4 right-4 z-10 flex origin-bottom-right translate-y-1 scale-95 items-center gap-0.5 rounded-lg border-2 border-w-line2 bg-w-paper p-0.5 opacity-0 shadow-[0_4px_12px_rgb(var(--w-ink)/0.18)] transition-[opacity,transform] duration-150 ease-w-out group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:scale-100 group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100 group-data-[menu=open]:pointer-events-auto group-data-[menu=open]:translate-y-0 group-data-[menu=open]:scale-100 group-data-[menu=open]:opacity-100 motion-reduce:transform-none",
-        "[&>button]:grid [&>button]:size-7 [&>button]:place-items-center [&>button]:p-0 [&>button]:opacity-100 [&>button]:outline-none [&>button]:transition-colors [&>button:focus-visible]:ring-2 [&>button:focus-visible]:ring-w-teal [&_svg]:h-[0.9375rem] [&_svg]:w-[0.9375rem]",
-        "[@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:translate-y-0 [@media(pointer:coarse)]:scale-100 [@media(pointer:coarse)]:opacity-100 [@media(pointer:coarse)]:[&>button]:hidden [@media(pointer:coarse)]:[&>button:last-of-type]:grid [@media(pointer:coarse)]:[&>button:last-of-type]:size-8 [@media(pointer:coarse)]:top-1 [@media(pointer:coarse)]:right-2 [@media(pointer:coarse)]:border-transparent [@media(pointer:coarse)]:bg-transparent [@media(pointer:coarse)]:shadow-none [@media(pointer:coarse)]:group-data-[menu=open]:bg-w-sand",
+        "pointer-events-none absolute -top-4 right-4 z-10 flex items-center gap-0.5 rounded-lg border-2 border-w-line2 bg-w-paper p-0.5 opacity-0 shadow-[0_4px_12px_rgb(var(--w-ink)/0.18)] transition-opacity duration-100 ease-w-out group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 group-data-[menu=open]:pointer-events-auto group-data-[menu=open]:opacity-100",
+        "[&>button]:grid [&>button]:size-7 [&>button]:place-items-center [&>button]:p-0 [&>button]:opacity-100 [&>button]:outline-hidden [&>button]:transition-colors [&>button:focus-visible]:ring-2 [&>button:focus-visible]:ring-w-teal [&_svg]:h-3.75 [&_svg]:w-3.75",
+        "pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 pointer-coarse:[&>button]:hidden pointer-coarse:[&>button:last-of-type]:grid pointer-coarse:[&>button:last-of-type]:size-8 pointer-coarse:top-1 pointer-coarse:right-2 pointer-coarse:border-transparent pointer-coarse:bg-transparent pointer-coarse:shadow-none pointer-coarse:group-data-[menu=open]:bg-w-sand",
         className,
       )}
     >
@@ -123,7 +123,7 @@ export function MessageToolbar({ actions, className }: { actions: MessageActions
       {copy !== undefined && <CopyButton text={copy} />}
       {link && <LinkButton reference={link} />}
       {onSaveReport && (
-        <button type="button" onClick={onSaveReport} aria-label="Save as report" title="Save as report" className="rounded-md p-0.5 text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong">
+        <button type="button" onClick={onSaveReport} aria-label="Save as page" title="Save as page" className="rounded-md p-0.5 text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong">
           <BookOpenText size={12} weight="bold" />
         </button>
       )}
@@ -168,7 +168,7 @@ export function MessageAuthor({
       ) : (
         <span className="font-semibold tracking-[-0.015em] text-w-strong">{name}</span>
       )}
-      {agent && <span className="self-center rounded-[0.25rem] bg-w-sand px-1.5 py-[0.0625rem] text-[0.625rem] font-semibold uppercase tracking-[0.03em] text-w-muted">Agent</span>}
+      {agent && <span className="self-center rounded-lg bg-w-sand px-1.5 py-px text-w-3xs font-semibold uppercase tracking-[0.03em] text-w-muted">Agent</span>}
       {you && <span className="text-w-2xs font-medium text-w-faint">you</span>}
       {badges}
       <MessageStamp createdAt={createdAt} editedAt={editedAt} />
@@ -210,11 +210,11 @@ export function MessageRow({
     <div
       data-message-id={id}
       className={cn(
-        "group relative flex select-text gap-3.5 px-4 font-normal text-w-md leading-[1.375] tracking-[-0.01em] transition-colors data-[menu=open]:bg-w-sand/50",
+        "group relative flex select-text gap-3.5 px-4 font-normal text-w-md leading-snug tracking-[-0.01em] transition-colors in-data-scrolling:pointer-events-none data-[menu=open]:bg-w-sand/50",
         fresh === "in" && MSG_IN,
         fresh === "out" && MSG_OUT,
         hover && "hover:bg-w-sand/50",
-        flat ? "py-1.5" : first ? "mt-3.5 pb-[0.1875rem] pt-1" : "py-[0.125rem]",
+        flat ? "py-1.5" : first ? "mt-3.5 pb-0.75 pt-1" : "py-0.5",
         highlighted && HIGHLIGHT,
         className,
       )}

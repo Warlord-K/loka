@@ -3,12 +3,15 @@
 import { SOLO } from "@/lib/edition";
 import { AgentFace, PlayerAvatar, usePortrait } from "./channel-ui";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { ArrowsClockwise, Broom, Camera, HandPalm, Buildings, ClockCounterClockwise, Code, Crown, Database, Desktop, DeviceMobile, GithubLogo, LockKey, Star, UserPlus, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SignOut, SlackLogo, SpeakerHigh, TerminalWindow, UserCircle, UsersThree } from "@phosphor-icons/react";
+import { ArrowsClockwise, Broom, Camera, HandPalm, Buildings, ClockCounterClockwise, Code, Crown, Database, Desktop, DeviceMobile, GithubLogo, LockKey, Star, UserPlus, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SignOut, SlackLogo, SpeakerHigh, TerminalWindow, UserCircle, UsersThree, Check } from "@phosphor-icons/react";
 import { AvatarPickerModal } from "./avatar-picker-modal";
 import { useAvatar } from "@/lib/avatars";
 import { cn } from "@/lib/utils";
 import { ShortcutGroups } from "./shortcuts";
-import { worldApi, type WorldAgent, type WorldRule } from "@/lib/world";
+import { worldApi, type RulePatch, type WorldAgent, type WorldRule } from "@/lib/world";
+import { teamsApi, type Team } from "@/lib/teams";
+import { AgentGrants } from "./agent-grants";
+import { HostPermissionsPanel } from "./host-permissions-ui";
 import { useQuery } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
 import { ConfirmDelete, WSelect, Segmented } from "./controls";
@@ -43,6 +46,29 @@ const SCOPES = [
   { value: "work", label: "When working", hint: "how they do quests" },
   { value: "allow", label: "Approved action", hint: "quests may do it without being stopped" },
 ];
+
+const CARE_LEVELS = [
+  { value: "careful", label: "Careful", hint: "reviews, plans first, asks before risky steps" },
+  { value: "balanced", label: "Balanced", hint: "the default" },
+  { value: "fun", label: "Just for fun", hint: "moves fast, no ceremony" },
+];
+
+function promptTokens(rule: WorldRule) {
+  return Math.ceil(rule.body.length / 4);
+}
+
+const RULE_TASK_KINDS = [
+  { value: "task", label: "Quests" },
+  { value: "review", label: "Reviews" },
+  { value: "quick", label: "Quick chats" },
+  { value: "direct", label: "Folders" },
+];
+
+function reachesEveryQuest(rule: WorldRule) {
+  const kinds = rule.task_kinds ?? [];
+  const coversQuests = kinds.length === 0 || kinds.includes("task");
+  return rule.enabled && ["all", "work", "allow"].includes(rule.scope) && coversQuests && !(rule.agent_ids ?? []).length && !(rule.team_ids ?? []).length && !(rule.github_repos ?? []).length;
+}
 
 const BEFORE_BIG_WORK = [
   { value: "ask_when_unclear", label: "Ask when unclear", hint: "default" },
@@ -206,7 +232,7 @@ function SoundsPage() {
           <SettingsRow
             title="Volume"
             control={
-              <div className={cn("flex w-full max-w-[14rem] items-center gap-3 @lg:w-56", !prefs.on && "opacity-50")}>
+              <div className={cn("flex w-full max-w-56 items-center gap-3 @lg:w-56", !prefs.on && "opacity-50")}>
                 <input
                   type="range"
                   min={0}
@@ -248,16 +274,43 @@ function SoundsPage() {
   );
 }
 
-function RuleRow({ rule, editable, onChanged, focused }: { rule: WorldRule; editable: boolean; onChanged: () => void; focused: boolean }) {
+type RuleReach = { agents: WorldAgent[]; teams: Team[] };
+
+function reachLabel(rule: WorldRule, reach: RuleReach) {
+  const agents = (rule.agent_ids ?? []).map((id) => reach.agents.find((a) => a.id === id)?.name ?? "a removed agent");
+  const teams = (rule.team_ids ?? []).map((id) => reach.teams.find((t) => t.id === id)?.name ?? "a removed team");
+  const repos = rule.github_repos ?? [];
+  const kinds = (rule.task_kinds ?? []).map((k) => RULE_TASK_KINDS.find((x) => x.value === k)?.label ?? k);
+  const who = [...agents, ...teams];
+  if (!who.length && !repos.length && !kinds.length) return null;
+  return [
+    who.length ? who.join(", ") : null,
+    repos.length ? `in ${repos.join(", ")}` : null,
+    kinds.length ? `on ${kinds.join(", ")}` : null,
+  ].filter(Boolean).join(" ");
+}
+
+function RuleRow({ rule, editable, onChanged, focused, reach }: { rule: WorldRule; editable: boolean; onChanged: () => void; focused: boolean; reach: RuleReach }) {
   const [body, setBody] = useState(rule.body);
   const savedRepos = (rule.github_repos ?? []).join(", ");
   const [repos, setRepos] = useState(savedRepos);
   const repoList = repos.split(/[\s,]+/).map((r) => r.trim()).filter(Boolean);
-  const reposDirty = rule.scope === "allow" && repoList.join(", ") !== savedRepos;
+  const reposDirty = repoList.join(", ") !== savedRepos;
   const dirty = body.trim() !== rule.body || reposDirty;
   const [saveError, setSaveError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
-  const save = async (patch: { body?: string; scope?: string; enabled?: boolean; github_repos?: string[] }) => {
+  const [busy, setBusy] = useState(false);
+  const agentIds = rule.agent_ids ?? [];
+  const teamIds = rule.team_ids ?? [];
+  const taskKinds = rule.task_kinds ?? [];
+  const only = reachLabel(rule, reach);
+  const toggle = (list: string[], id: string, on: boolean) => (on ? [...list.filter((x) => x !== id), id] : list.filter((x) => x !== id));
+  const retarget = async (patch: { agent_ids?: string[]; team_ids?: string[]; task_kinds?: string[] }) => {
+    setBusy(true);
+    await save(patch);
+    setBusy(false);
+  };
+  const save = async (patch: RulePatch) => {
     try {
       await worldApi.updateRule(rule.id, patch);
       setSaveError(null);
@@ -276,10 +329,12 @@ function RuleRow({ rule, editable, onChanged, focused }: { rule: WorldRule; edit
     <li {...(focused ? SEARCH_ROW_FOCUS : {})} className={cn("group/rule px-4 py-3", SEARCH_ROW_RING)}>
       <div className="flex items-start gap-3">
         <div className={cn("min-w-0 flex-1 transition-opacity duration-200", !rule.enabled && "opacity-55")}>
-          {editing ? (
+          {editing && rule.scope === "care" ? (
+            <WSelect size="sm" className="w-52" ariaLabel="How careful" value={body} onChange={setBody} options={CARE_LEVELS} />
+          ) : editing ? (
             <VoiceField multiline value={body} onChange={setBody} ariaLabel="Rule" />
           ) : editable ? (
-            <button type="button" onClick={() => setEditing(true)} title="Edit this rule" className="-mx-1.5 -my-0.5 block w-[calc(100%+0.75rem)] rounded-md px-1.5 py-0.5 text-left text-w-sm leading-relaxed text-w-text outline-none transition-[background-color,color] duration-150 ease-w-out hover:bg-w-sand/60 hover:text-w-strong active:bg-w-sand focus-visible:ring-2 focus-visible:ring-w-teal">
+            <button type="button" onClick={() => setEditing(true)} title="Edit this rule" className="-mx-1.5 -my-0.5 block w-[calc(100%+0.75rem)] rounded-md px-1.5 py-0.5 text-left text-w-sm leading-relaxed text-w-text outline-hidden transition-[background-color,color] duration-150 ease-w-out hover:bg-w-sand/60 hover:text-w-strong active:bg-w-sand focus-visible:ring-2 focus-visible:ring-w-teal">
               {rule.body}
             </button>
           ) : (
@@ -287,28 +342,75 @@ function RuleRow({ rule, editable, onChanged, focused }: { rule: WorldRule; edit
           )}
           {!editing && (
             <p className="mt-1 flex flex-wrap items-center gap-1.5 text-w-xs text-w-muted">
-              <span className={PILL_NEUTRAL}>{scopeLabel}</span>
+              <span className={PILL_NEUTRAL}>{rule.scope === "care" ? CARE_LEVELS.find((c) => c.value === rule.body)?.label ?? rule.body : scopeLabel}</span>
+              {rule.default_key && <span className={PILL_NEUTRAL}>{rule.stock ? "Loka default" : "Changed Loka default"}</span>}
               {!rule.enabled && <span className={PILL_NEUTRAL}>Off</span>}
-              {rule.scope === "allow" && savedRepos && <span className="truncate">Pull request actions in {savedRepos}</span>}
+              {reachesEveryQuest(rule) && <span title="Roughly what this rule adds to every quest's prompt">~{promptTokens(rule)} tokens per quest</span>}
+              {only && <span className="truncate">Only for {only}</span>}
             </p>
           )}
         </div>
         {editable && !editing && (
           <span className="flex shrink-0 items-center gap-1.5">
             <Switch label={rule.enabled ? "Turn this rule off" : "Turn this rule on"} checked={rule.enabled} onChange={(enabled) => void save({ enabled })} />
-            <ConfirmDelete label="Delete rule" onConfirm={() => void worldApi.deleteRule(rule.id).then(onChanged)} />
+            {!rule.stock && (
+              <ConfirmDelete label={rule.default_key ? "Reset to Loka default" : "Delete rule"} onConfirm={() => void worldApi.deleteRule(rule.id).then(onChanged)} />
+            )}
           </span>
         )}
       </div>
       <Disclose open={editing} className="space-y-3 pt-3">
-        {rule.scope === "allow" && (
-          <div className="space-y-1">
-            <input className={cn(INPUT, "w-full")} placeholder="owner/repo, owner/other" value={repos} onChange={(e) => setRepos(e.target.value)} aria-label="Repositories for pull request actions" />
-            <p className="text-w-xs text-w-muted">In these repositories agents may merge, close or rerun checks on their quest&apos;s reviewed pull request. Loka still checks the review first.</p>
-          </div>
-        )}
+        <div className="space-y-2">
+          <p className="text-w-xs font-medium text-w-text2">Applies to</p>
+          <AgentGrants agents={reach.agents} granted={agentIds} busy={busy} label="Limit this rule to agents" onChange={(id, on) => void retarget({ agent_ids: toggle(agentIds, id, on) })} />
+          {reach.teams.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {reach.teams.map((team) => {
+                const on = teamIds.includes(team.id);
+                return (
+                  <button
+                    key={team.id}
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={on}
+                    onClick={() => void retarget({ team_ids: toggle(teamIds, team.id, !on) })}
+                    className={cn(BTN_SECONDARY_SM, on && "border-w-ink text-w-strong")}
+                  >
+                    {on ? <Check size={12} weight="bold" /> : <UsersThree size={12} weight="bold" />}
+                    {team.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {rule.scope !== "talk" && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {RULE_TASK_KINDS.map((kind) => {
+                const on = taskKinds.includes(kind.value);
+                return (
+                  <button
+                    key={kind.value}
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={on}
+                    onClick={() => void retarget({ task_kinds: toggle(taskKinds, kind.value, !on) })}
+                    className={cn(BTN_SECONDARY_SM, on && "border-w-ink text-w-strong")}
+                  >
+                    {on && <Check size={12} weight="bold" />}
+                    {kind.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <input className={cn(INPUT, "w-full")} placeholder="Only in these repos: owner/repo, owner/*" value={repos} onChange={(e) => setRepos(e.target.value)} aria-label="Repositories this rule applies to" />
+          <p className="text-w-xs text-w-muted">
+            Leave all of these empty and every agent follows it everywhere. Limit by agents, teams, repos (including owner/* for an org) or work kinds so every other quest stays shorter and cheaper.
+            {rule.scope === "allow" && " In exact owner/repo names you list, agents may also merge, close or rerun checks on their quest's reviewed pull request."}
+          </p>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
-          <WSelect size="sm" className="w-44" ariaLabel="When it applies" value={rule.scope} onChange={(v) => void save({ scope: v })} options={SCOPES} />
+          {rule.scope !== "care" && <WSelect size="sm" className="w-44" ariaLabel="When it applies" value={rule.scope} onChange={(v) => void save({ scope: v })} options={SCOPES} />}
           <span className="ml-auto flex items-center gap-2">
             <button type="button" onClick={close} className={BTN_SECONDARY_SM}>Cancel</button>
             <button
@@ -455,8 +557,12 @@ export function YouPanel({
 
   const [rulesLoaded, setRulesLoaded] = useState(false);
   const [rulesFailed, setRulesFailed] = useState(false);
+  const [reach, setReach] = useState<RuleReach>({ agents: [], teams: [] });
   const refresh = useCallback(() => {
     setRulesFailed(false);
+    void Promise.all([worldApi.agents().catch(() => [] as WorldAgent[]), teamsApi.list().catch(() => [] as Team[])]).then(([agents, teams]) =>
+      setReach({ agents: agents.filter((a) => a.owner_user_id === me?.id && !a.archived_at), teams }),
+    );
     return worldApi
       .rules()
       .then((next) => {
@@ -464,12 +570,40 @@ export function YouPanel({
         setRulesLoaded(true);
       })
       .catch(() => setRulesFailed(true));
-  }, []);
+  }, [me?.id]);
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  const mine = rules.filter((r) => r.user_id === me?.id);
+  const mine = rules.filter((r) => r.user_id === me?.id && !r.default_key && r.scope !== "care");
+  const defaults = rules.filter((r) => r.user_id === me?.id && r.default_key);
+  const care = rules.filter((r) => r.user_id === me?.id && r.scope === "care");
+  const untargeted = (r: WorldRule) => !(r.agent_ids ?? []).length && !(r.team_ids ?? []).length && !(r.github_repos ?? []).length && !(r.task_kinds ?? []).length;
+  const careEverywhere = care.filter(untargeted).sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""))[0];
+  const careScoped = care.filter((r) => !untargeted(r));
+  const everyQuestTokens = rules.filter(reachesEveryQuest).reduce((sum, r) => sum + promptTokens(r), 0);
+  const setCareEverywhere = async (level: string) => {
+    if (careEverywhere) await worldApi.updateRule(careEverywhere.id, { body: level, enabled: true }).catch(() => {});
+    else if (level !== "balanced") await worldApi.addRule(level, "care", false).catch(() => {});
+    refresh();
+  };
+  const [careLevel, setCareLevel] = useState("fun");
+  const [careRepo, setCareRepo] = useState("");
+  const [careError, setCareError] = useState<string | null>(null);
+  const addScopedCare = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const repo = careRepo.trim();
+    if (!repo) return;
+    setCareError(null);
+    try {
+      const rule = await worldApi.addRule(careLevel, "care", false, { github_repos: [repo] });
+      if (!(rule.github_repos ?? []).length) await worldApi.deleteRule(rule.id);
+      setCareRepo("");
+    } catch (error) {
+      setCareError(error instanceof Error && error.message ? error.message : "Could not save that. Use owner/repo.");
+    }
+    refresh();
+  };
   const everyone = rules.filter((r) => r.user_id === null);
 
   const add = async (e: React.FormEvent) => {
@@ -502,7 +636,7 @@ export function YouPanel({
                   onClick={() => setAvatarOpen(true)}
                   aria-label="Change profile picture"
                   title="Change profile picture"
-                  className="group relative shrink-0 rounded-xl outline-none transition-transform duration-150 ease-w-press active:scale-95 focus-visible:ring-2 focus-visible:ring-w-teal focus-visible:ring-offset-2 focus-visible:ring-offset-w-paper motion-reduce:transform-none"
+                  className="group relative shrink-0 rounded-xl outline-hidden transition-transform duration-150 ease-w-press active:scale-95 focus-visible:ring-2 focus-visible:ring-w-teal focus-visible:ring-offset-2 focus-visible:ring-offset-w-paper motion-reduce:transform-none"
                 >
                   <PlayerAvatar userId={me?.id} name={me?.name ?? me?.email} portrait={portrait} size="4.75rem" tall rounded="rounded-xl" />
                   <span aria-hidden className="absolute -bottom-1 -right-1 grid h-6 w-6 place-items-center rounded-md border-2 border-w-ink bg-w-paper text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] transition-colors duration-150 group-hover:bg-w-sand">
@@ -616,7 +750,7 @@ export function YouPanel({
           <SettingsGroup title="Rules" description="Instructions every one of your agents follows. Changes reach them on their next turn.">
             {canWrite && (
               <form onSubmit={add} className="overflow-hidden rounded-xl border-2 border-w-line2 bg-w-field transition-colors focus-within:border-w-ink">
-                <div className="px-2 pt-2 [&_textarea]:min-h-[4.5rem] [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:shadow-none [&_textarea]:ring-0 [&_textarea]:focus-visible:ring-0">
+                <div className="px-2 pt-2 [&_textarea]:min-h-18 [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:shadow-none [&_textarea]:ring-0 focus-visible:[&_textarea]:ring-0">
                   <VoiceField multiline placeholder="For example: always write tests for new code" ariaLabel="New rule" value={draft} onChange={setDraft} />
                 </div>
                 <div className="flex flex-wrap items-center gap-3 border-t-2 border-w-line bg-w-card/60 px-3 py-2.5">
@@ -634,7 +768,30 @@ export function YouPanel({
                 </div>
               </form>
             )}
-            <InfoNote>Talking rules shape replies, working rules cover quests, code and reviews. Approved actions are things you allow for good, so the safety check stops asking.</InfoNote>
+            <InfoNote>Talking rules shape replies, working rules cover quests, code and reviews. Approved actions are things you allow for good, so the safety check stops asking. Rules for every quest add about {everyQuestTokens} tokens to each one, so limit rules that only some agents or repos need.</InfoNote>
+          </SettingsGroup>
+          <SettingsGroup title="How careful" description="How much ceremony agents use: reviews, plans and asking first. Set it for everything, then for repos, agents or teams that differ.">
+            <SettingsCard rows>
+              <div className="space-y-3 px-4 py-3">
+                <Segmented ariaLabel="How careful everywhere" value={careEverywhere?.enabled ? careEverywhere.body : "balanced"} onChange={(v) => void setCareEverywhere(String(v))} options={CARE_LEVELS.map(({ value, label }) => ({ value, label }))} />
+                <p className="text-w-xs text-w-muted">{CARE_LEVELS.find((c) => c.value === (careEverywhere?.enabled ? careEverywhere.body : "balanced"))?.hint}</p>
+              </div>
+              {careScoped.length > 0 && (
+                <ul className="divide-y-2 divide-w-line border-t-2 border-w-line">
+                  {careScoped.map((r) => (
+                    <RuleRow key={`${r.id}:${r.body}:${r.enabled}:${(r.github_repos ?? []).join()}:${(r.task_kinds ?? []).join()}`} rule={r} reach={reach} editable={canWrite} onChanged={refresh} focused={false} />
+                  ))}
+                </ul>
+              )}
+              {canWrite && (
+                <form onSubmit={addScopedCare} className="flex flex-wrap items-center gap-2 border-t-2 border-w-line px-4 py-3">
+                  <WSelect size="sm" className="w-40" ariaLabel="Level" value={careLevel} onChange={setCareLevel} options={CARE_LEVELS} />
+                  <input className={cn(INPUT, "min-w-40 flex-1")} placeholder="For a repo: owner/repo" value={careRepo} onChange={(e) => setCareRepo(e.target.value)} aria-label="Repository" />
+                  <button type="submit" disabled={!careRepo.trim()} className={BTN_SECONDARY_SM}>Add</button>
+                  {careError && <p role="alert" className="w-full text-w-xs text-w-danger">{careError}</p>}
+                </form>
+              )}
+            </SettingsCard>
           </SettingsGroup>
           <SettingsGroup title="Your rules" action={mine.length > 0 ? <span className={COUNT_PILL}>{mine.length}</span> : undefined}>
             {mine.length === 0 ? (
@@ -643,18 +800,34 @@ export function YouPanel({
               <SettingsCard rows>
                 <ul className="divide-y-2 divide-w-line">
                   {mine.map((r) => (
-                    <RuleRow key={`${r.id}:${r.body}:${r.scope}:${r.enabled}:${(r.github_repos ?? []).join()}`} rule={r} editable={canWrite} onChanged={refresh} focused={focusSection?.id === "world-rules" && focusSection.recordId === r.id} />
+                    <RuleRow key={`${r.id}:${r.body}:${r.scope}:${r.enabled}:${(r.github_repos ?? []).join()}:${(r.task_kinds ?? []).join()}`} rule={r} reach={reach} editable={canWrite} onChanged={refresh} focused={focusSection?.id === "world-rules" && focusSection.recordId === r.id} />
                   ))}
                 </ul>
               </SettingsCard>
             )}
           </SettingsGroup>
+          {defaults.length > 0 && (
+            <SettingsGroup title="Loka defaults" description="Good habits every agent starts with. Edit one, limit it to some agents or repos, or switch it off; Reset brings back the original." action={<span className={COUNT_PILL}>{defaults.filter((r) => r.enabled).length}</span>}>
+              <SettingsCard rows>
+                <ul className="divide-y-2 divide-w-line">
+                  {defaults.map((r) => (
+                    <RuleRow key={`${r.id}:${r.body}:${r.scope}:${r.enabled}:${r.stock}:${(r.github_repos ?? []).join()}:${(r.task_kinds ?? []).join()}`} rule={r} reach={reach} editable={canWrite} onChanged={refresh} focused={focusSection?.id === "world-rules" && focusSection.recordId === r.id} />
+                  ))}
+                </ul>
+              </SettingsCard>
+            </SettingsGroup>
+          )}
+          {canWrite && me?.id && (
+            <SettingsGroup title="Allowed outside the sandbox" description="Commands and folders your quests may use on your Mac beyond their own folder.">
+              <HostPermissionsPanel ownerId={me.id} agents={reach.agents} teams={reach.teams} />
+            </SettingsGroup>
+          )}
           {everyone.length > 0 && (
             <SettingsGroup title="Everyone's rules" description={admin ? "Set by admins for every person. You can edit these." : "Set by admins for every person."} action={<span className={COUNT_PILL}>{everyone.length}</span>}>
               <SettingsCard rows>
                 <ul className="divide-y-2 divide-w-line">
                   {everyone.map((r) => (
-                    <RuleRow key={`${r.id}:${r.body}:${r.scope}:${r.enabled}:${(r.github_repos ?? []).join()}`} rule={r} editable={admin} onChanged={refresh} focused={focusSection?.id === "world-rules" && focusSection.recordId === r.id} />
+                    <RuleRow key={`${r.id}:${r.body}:${r.scope}:${r.enabled}:${(r.github_repos ?? []).join()}:${(r.task_kinds ?? []).join()}`} rule={r} reach={reach} editable={admin} onChanged={refresh} focused={focusSection?.id === "world-rules" && focusSection.recordId === r.id} />
                   ))}
                 </ul>
               </SettingsCard>

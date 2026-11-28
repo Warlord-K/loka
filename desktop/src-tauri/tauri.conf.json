@@ -32,7 +32,7 @@
       "icons/icon-rgba.png"
     ],
     "macOS": {
-      "minimumSystemVersion": "13.0",
+      "minimumSystemVersion": "13.3",
       "infoPlist": "Info.plist",
       "entitlements": "Loka.entitlements",
       "signingIdentity": "-"

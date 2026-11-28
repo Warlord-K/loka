@@ -1,5 +1,8 @@
 use std::convert::Infallible;
 use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
@@ -13,7 +16,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use loka_shared::world::{
-    AgentMessage, AgentSchedule, AgentSession, AgentUpdate, HandleRename, McpServerEntry, RunEvent, SessionBrief, NewAgent, NewEvent, NewMessage, RenameHandleError, RetryRunError, Rewound, SessionRunView, SkillEntry, WorldRule, SessionRun, WorldAgent, WorldEvent,
+    AgentMessage, AgentSchedule, AgentSession, AgentUpdate, HandleRename, McpServerEntry, RunEvent, SessionBrief, NewAgent, NewEvent, NewMessage, RenameHandleError, RetryRunError, Rewound, RuleTargets, SessionRunView, SkillEntry, WorldRule, SessionRun, WorldAgent, WorldEvent,
 };
 use loka_shared::links::LinkedMessage;
 use loka_shared::quests::{ClarificationAnswer, ClarificationReply, PlanAnswer};
@@ -1925,6 +1928,37 @@ pub async fn agent_usage(
 }
 
 #[derive(Deserialize)]
+pub struct LedgerQuery {
+    days: Option<i32>,
+    agent: Option<Uuid>,
+    frontier_only: Option<bool>,
+}
+
+pub async fn usage_ledgers(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Query(q): Query<LedgerQuery>,
+) -> Result<Json<loka_shared::ledgers::LedgerSummary>, StatusCode> {
+    let days = q.days.unwrap_or(14).clamp(1, 90);
+    Ok(Json(state.world.ledger_summary(user.0, q.agent, days).await.map_err(internal)?))
+}
+
+pub async fn usage_ledgers_ab(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Query(q): Query<LedgerQuery>,
+) -> Result<Json<loka_shared::ledgers::ScaffoldComparison>, StatusCode> {
+    let days = q.days.unwrap_or(14).clamp(1, 90);
+    let frontier_only = q.frontier_only.unwrap_or(true);
+    Ok(Json(
+        state
+            .world
+            .scaffold_comparison(user.0, q.agent, days, frontier_only)
+            .await
+            .map_err(internal)?,
+    ))
+}
+#[derive(Deserialize)]
 pub struct CreateSchedule {
     name: String,
     prompt: String,
@@ -1932,6 +1966,12 @@ pub struct CreateSchedule {
     run_at: Option<DateTime<Utc>>,
     #[serde(default)]
     kind: Option<String>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
 }
 
 pub async fn create_schedule(
@@ -1954,8 +1994,35 @@ pub async fn create_schedule(
     let kind = match body.kind.as_deref() {
         None | Some("routine") => "routine",
         Some("heartbeat") if body.cron_expression.is_some() => "heartbeat",
+        Some("script") => "script",
         _ => return Err(StatusCode::BAD_REQUEST),
     };
+    if kind == loka_shared::script_schedules::KIND {
+        let Some(command) = body.command.as_deref() else {
+            return Err(StatusCode::BAD_REQUEST);
+        };
+        let spec = loka_shared::script_schedules::ScriptSpec::validated(
+            command,
+            body.cwd.as_deref(),
+            body.timeout_secs,
+            Some(body.name.trim()),
+        )
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let schedule = state
+            .world
+            .create_script_schedule(
+                user.0,
+                id,
+                body.name.trim(),
+                body.prompt.trim(),
+                body.cron_expression.as_deref(),
+                body.run_at,
+                &spec,
+            )
+            .await
+            .map_err(internal)?;
+        return Ok((StatusCode::CREATED, Json(schedule)));
+    }
     let schedule = state
         .world
         .create_agent_schedule(
@@ -2090,6 +2157,9 @@ fn visible_event(
     open_rooms: &HashSet<Uuid>,
     open_parts: &HashSet<Uuid>,
 ) -> Option<WorldEvent> {
+    if loka_shared::signals::owner_only(&event) && !loka_shared::signals::owner_allows(&event, viewer, owned) {
+        return None;
+    }
     let room = loka_shared::rooms::scoped_room(&event);
     let part = loka_shared::rooms::scoped_part(&event);
     let hidden_subject = event.agent_id.is_some_and(|agent| hidden.contains(&agent)) && !loka_shared::event_scope::board_member(&event, viewer);
@@ -2288,9 +2358,10 @@ async fn live_signal(
     member_checked: &mut tokio::time::Instant,
 ) -> Live {
     let scoped = loka_shared::signals::needs_scope(event);
+    let sensitive = loka_shared::signals::owner_only(event);
     let mut current = None;
     let mut send = event.clone();
-    if scoped || member_checked.elapsed() > MEMBER_RECHECK {
+    if scoped || sensitive || member_checked.elapsed() > MEMBER_RECHECK {
         match store.role_in_org(viewer, Some(org)).await {
             Ok(Some(role)) => {
                 *member_checked = tokio::time::Instant::now();
@@ -2304,6 +2375,15 @@ async fn live_signal(
         return Live::Skip;
     }
     if let (true, Some(current)) = (scoped, current) {
+        if sensitive {
+            let Ok(owned) = store.owned_agent_ids(viewer).await else {
+                return Live::Skip;
+            };
+            if !loka_shared::signals::owner_allows(event, viewer, &owned) {
+                return Live::Skip;
+            }
+            return serde_json::to_string(&send).map(Live::Send).unwrap_or(Live::Skip);
+        }
         let (Ok(hidden), Ok(channels), Ok(owned)) = (
             store.hidden_agents(&current).await,
             store.hidden_channels_among(Some(viewer), None, std::slice::from_ref(event)).await,
@@ -2346,11 +2426,28 @@ pub struct CreateRule {
     body: String,
     scope: Option<String>,
     global: Option<bool>,
+    #[serde(default)]
+    agent_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    team_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    github_repos: Option<Vec<String>>,
+    #[serde(default)]
+    task_kinds: Option<Vec<String>>,
+}
+fn valid_scope(scope: &str) -> bool {
+    matches!(scope, "all" | "talk" | "work" | "allow" | "care")
 }
 
-fn valid_scope(scope: &str) -> bool {
-    matches!(scope, "all" | "talk" | "work" | "allow")
+fn rule_body(scope: &str, body: &str) -> Option<String> {
+    let body = body.trim();
+    match scope {
+        "care" => loka_shared::care::Care::parse(body).map(|care| care.as_str().to_string()),
+        _ => (!body.is_empty()).then(|| body.to_string()),
+    }
 }
+
+pub const CARE_VALUES: &str = "How careful takes careful, balanced or fun.";
 
 pub async fn create_rule(
     State(state): State<AppState>,
@@ -2358,20 +2455,67 @@ pub async fn create_rule(
     Extension(role): Extension<Role>,
     Extension(viewer): Extension<Viewer>,
     Json(body): Json<CreateRule>,
-) -> Result<(StatusCode, Json<WorldRule>), StatusCode> {
+) -> Result<(StatusCode, Json<WorldRule>), (StatusCode, Json<Value>)> {
+    let refuse = |status: StatusCode, error: &str| (status, Json(json!({ "error": error })));
+    let failed = |error: anyhow::Error| (internal(error), Json(json!({})));
     let scope = body.scope.as_deref().unwrap_or("all");
-    if body.body.trim().is_empty() || !valid_scope(scope) {
-        return Err(StatusCode::BAD_REQUEST);
+    if !valid_scope(scope) {
+        return Err(refuse(StatusCode::BAD_REQUEST, "A rule needs some text and a known scope."));
     }
+    let Some(text) = rule_body(scope, &body.body) else {
+        return Err(refuse(StatusCode::BAD_REQUEST, if scope == "care" { CARE_VALUES } else { "A rule needs some text and a known scope." }));
+    };
     if body.global.unwrap_or(false) && role != Role::Admin {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(refuse(StatusCode::FORBIDDEN, "Only admins can add rules for everyone."));
+    }
+    if let Some(Err(error)) = body.github_repos.as_deref().map(loka_shared::pr_actions::clean_rule_repos) {
+        return Err(refuse(StatusCode::BAD_REQUEST, &error.to_string()));
+    }
+    if let Some(Err(error)) = body.task_kinds.as_deref().map(loka_shared::world::clean_task_kinds) {
+        return Err(refuse(StatusCode::BAD_REQUEST, &error.to_string()));
     }
     let owner = if body.global.unwrap_or(false) { None } else { Some(user.0) };
-    let rule = state
-        .world
-        .create_rule(owner, viewer.org, scope, body.body.trim())
-        .await
-        .map_err(internal)?;
+    let global_org = viewer.org.filter(|_| owner.is_none());
+    let untargeted = [
+        body.agent_ids.as_ref().map(Vec::len),
+        body.team_ids.as_ref().map(Vec::len),
+        body.github_repos.as_ref().map(Vec::len),
+        body.task_kinds.as_ref().map(Vec::len),
+    ]
+    .iter()
+    .all(|n| n.unwrap_or(0) == 0);
+    if scope == "care" && untargeted && owner.is_some() {
+        if let Some(existing) = state.world.untargeted_care_rule(user.0, viewer.org).await.map_err(failed)? {
+            let updated = state.world.update_rule(existing.id, user.0, None, None, Some(&text), Some(true)).await.map_err(failed)?.unwrap_or(existing);
+            return Ok((StatusCode::OK, Json(updated)));
+        }
+    }
+    let mut rule = state.world.create_rule(owner, viewer.org, scope, &text).await.map_err(failed)?;
+    if body.agent_ids.is_some() || body.team_ids.is_some() {
+        match state
+            .world
+            .set_rule_targets(rule.id, user.0, global_org, body.agent_ids.as_deref(), body.team_ids.as_deref())
+            .await
+            .map_err(failed)?
+        {
+            RuleTargets::Saved(saved) => rule = *saved,
+            RuleTargets::Missing => return Err(refuse(StatusCode::NOT_FOUND, "That rule is gone.")),
+            RuleTargets::Refused(why) => {
+                state.world.delete_rule(rule.id, user.0, global_org).await.map_err(failed)?;
+                return Err(refuse(StatusCode::BAD_REQUEST, &why));
+            }
+        }
+    }
+    if let Some(repos) = body.github_repos.as_deref() {
+        if let Some(saved) = state.world.set_rule_repos(rule.id, user.0, global_org, repos).await.map_err(failed)? {
+            rule = saved;
+        }
+    }
+    if let Some(kinds) = body.task_kinds.as_deref() {
+        if let Some(saved) = state.world.set_rule_task_kinds(rule.id, user.0, global_org, kinds).await.map_err(failed)? {
+            rule = saved;
+        }
+    }
     Ok((StatusCode::CREATED, Json(rule)))
 }
 
@@ -2382,11 +2526,14 @@ pub struct UpdateRule {
     enabled: Option<bool>,
     github_repos: Option<Vec<String>>,
     #[serde(default)]
+    agent_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    team_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    task_kinds: Option<Vec<String>>,
+    #[serde(default)]
     model: Option<Value>,
 }
-
-pub const RULE_REPOS_ONLY_ON_APPROVED: &str = "Only approved actions can name repositories for pull request actions.";
-
 pub async fn update_rule(
     State(state): State<AppState>,
     Extension(user): Extension<UserId>,
@@ -2400,7 +2547,17 @@ pub async fn update_rule(
     if body.scope.as_deref().is_some_and(|s| !valid_scope(s)) || body.body.as_deref().is_some_and(|b| b.trim().is_empty()) {
         return Err(refuse(StatusCode::BAD_REQUEST, "A rule needs some text and a known scope."));
     }
-    if let Some(Err(error)) = body.github_repos.as_deref().map(loka_shared::pr_actions::clean_repos) {
+    let existing = state.world.list_rules(user.0, viewer.org).await.map_err(failed)?.into_iter().find(|r| r.id == id);
+    let scope_after = body.scope.clone().or_else(|| existing.as_ref().map(|r| r.scope.clone())).unwrap_or_default();
+    let text = match (&body.body, scope_after.as_str()) {
+        (Some(text), scope) => Some(rule_body(scope, text).ok_or_else(|| refuse(StatusCode::BAD_REQUEST, CARE_VALUES))?),
+        (None, "care") if existing.as_ref().is_some_and(|r| r.scope != "care") => return Err(refuse(StatusCode::BAD_REQUEST, CARE_VALUES)),
+        _ => None,
+    };
+    if let Some(Err(error)) = body.github_repos.as_deref().map(loka_shared::pr_actions::clean_rule_repos) {
+        return Err(refuse(StatusCode::BAD_REQUEST, &error.to_string()));
+    }
+    if let Some(Err(error)) = body.task_kinds.as_deref().map(loka_shared::world::clean_task_kinds) {
         return Err(refuse(StatusCode::BAD_REQUEST, &error.to_string()));
     }
     let pin = match body.model.as_ref().map(loka_shared::variety::rule_model).transpose() {
@@ -2410,7 +2567,7 @@ pub async fn update_rule(
     let global_org = viewer.org.filter(|_| role == Role::Admin);
     let rule = state
         .world
-        .update_rule(id, user.0, global_org, body.scope.as_deref(), body.body.as_deref().map(str::trim), body.enabled)
+        .update_rule(id, user.0, global_org, body.scope.as_deref(), text.as_deref(), body.enabled)
         .await
         .map_err(failed)?
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "That rule is gone."))?;
@@ -2423,16 +2580,39 @@ pub async fn update_rule(
             .ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "Approved actions cannot pin a model."))?,
         None => rule,
     };
-    let Some(repos) = body.github_repos.as_deref() else {
+    let rule = if body.agent_ids.is_some() || body.team_ids.is_some() {
+        match state
+            .world
+            .set_rule_targets(rule.id, user.0, global_org, body.agent_ids.as_deref(), body.team_ids.as_deref())
+            .await
+            .map_err(failed)?
+        {
+            RuleTargets::Saved(saved) => *saved,
+            RuleTargets::Missing => return Err(refuse(StatusCode::NOT_FOUND, "That rule is gone.")),
+            RuleTargets::Refused(why) => return Err(refuse(StatusCode::BAD_REQUEST, &why)),
+        }
+    } else {
+        rule
+    };
+    let rule = match body.github_repos.as_deref() {
+        Some(repos) => state
+            .world
+            .set_rule_repos(rule.id, user.0, global_org, repos)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "That rule is gone."))?,
+        None => rule,
+    };
+    let Some(kinds) = body.task_kinds.as_deref() else {
         return Ok(Json(rule));
     };
     state
         .world
-        .set_rule_repos(rule.id, user.0, global_org, repos)
+        .set_rule_task_kinds(rule.id, user.0, global_org, kinds)
         .await
         .map_err(failed)?
         .map(Json)
-        .ok_or_else(|| refuse(StatusCode::BAD_REQUEST, RULE_REPOS_ONLY_ON_APPROVED))
+        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "That rule is gone."))
 }
 
 pub async fn delete_rule(
@@ -2921,7 +3101,81 @@ pub async fn session_runs(
     Ok(Json(state.world.list_runs_page(id, q.before, limit, q.light).await.map_err(internal)?))
 }
 
-pub async fn run_text(State(state): State<AppState>, Path(id): Path<Uuid>) -> Result<Json<Value>, StatusCode> {
+#[allow(clippy::too_many_arguments)]
+fn run_access_allowed(
+    viewer: &Viewer,
+    agent_org_id: Option<Uuid>,
+    agent_owner_id: Option<Uuid>,
+    run_kind: &str,
+    has_task: bool,
+    has_explicit_room_grant: bool,
+    session_asker: Option<Uuid>,
+) -> bool {
+    if viewer.org.is_none() || agent_org_id != viewer.org {
+        return false;
+    }
+    if agent_owner_id == Some(viewer.user) {
+        return true;
+    }
+    if has_task {
+        return has_explicit_room_grant;
+    }
+    match run_kind {
+        "aside" => session_asker == Some(viewer.user),
+        _ => false,
+    }
+}
+
+async fn ensure_run_access(state: &AppState, viewer: &Viewer, run_id: Uuid) -> Result<(), StatusCode> {
+    let run = state.world.get_run(run_id).await.map_err(internal)?.ok_or(StatusCode::NOT_FOUND)?;
+    let agent = state.world.get_agent(run.agent_id).await.map_err(internal)?.ok_or(StatusCode::NOT_FOUND)?;
+    let has_explicit_room_grant = match run.task_id {
+        Some(task_id) if agent.owner_user_id != Some(viewer.user) => {
+            let canonical = state.world.room_of(task_id).await.map_err(internal)?;
+            if state.world.room_owner(canonical).await.map_err(internal)? == Some(viewer.user) {
+                true
+            } else {
+                let non_admin = Viewer {
+                    role: viewer.role.min(Role::Write),
+                    org_role: None,
+                    instance_admin: false,
+                    ..viewer.clone()
+                };
+                state.world.open_rooms(&[canonical], &non_admin).await.map_err(internal)?.contains(&canonical)
+            }
+        }
+        _ => false,
+    };
+    let session_asker = if run.kind == "aside" && agent.owner_user_id != Some(viewer.user) {
+        state
+            .world
+            .get_session(run.session_id)
+            .await
+            .map_err(internal)?
+            .and_then(|session| loka_shared::quick::asker(&session))
+    } else {
+        None
+    };
+    if !run_access_allowed(
+        viewer,
+        agent.org_id,
+        agent.owner_user_id,
+        &run.kind,
+        run.task_id.is_some(),
+        has_explicit_room_grant,
+        session_asker,
+    ) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(())
+}
+
+pub async fn run_text(
+    State(state): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, StatusCode> {
+    ensure_run_access(&state, &viewer, id).await?;
     let (prompt, output) = state.world.run_text(id).await.map_err(internal)?.ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(json!({ "id": id, "prompt": prompt, "output": output })))
 }
@@ -3039,10 +3293,243 @@ pub async fn reset_agent_context(
 
 pub async fn run_events(
     State(state): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
     Path(id): Path<Uuid>,
     Query(q): Query<RunEventsQuery>,
 ) -> Result<Json<Vec<RunEvent>>, StatusCode> {
+    ensure_run_access(&state, &viewer, id).await?;
     Ok(Json(state.world.run_events_after(id, q.after, 2000).await.map_err(internal)?))
+}
+
+#[derive(Deserialize)]
+pub struct RunTranscriptQuery {
+    cursor: Option<String>,
+    limit: Option<usize>,
+    thinking: Option<String>,
+}
+
+fn parse_thinking_flag(raw: Option<&str>) -> bool {
+    !matches!(raw.map(str::trim), Some("0" | "false" | "FALSE" | "no" | "off"))
+}
+
+fn transcript_owner_user_allowed(
+    user: Uuid,
+    agent_owner_user_id: Option<Uuid>,
+    runner_owner_user_id: Option<Uuid>,
+) -> bool {
+    agent_owner_user_id == Some(user) && runner_owner_user_id == Some(user)
+}
+
+#[cfg(test)]
+fn transcript_owner_allowed(
+    viewer: &Viewer,
+    agent_owner_user_id: Option<Uuid>,
+    runner_owner_user_id: Option<Uuid>,
+) -> bool {
+    transcript_owner_user_allowed(viewer.user, agent_owner_user_id, runner_owner_user_id)
+}
+
+fn transcript_http_response(
+    status: StatusCode,
+    body: impl IntoResponse,
+) -> axum::response::Response {
+    let mut response = (status, body).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    response
+}
+
+fn redact_transcript_layer2(
+    response: &mut loka_shared::transcripts::TranscriptResponse,
+    secrets: &std::collections::BTreeMap<String, String>,
+) {
+    let redactor = loka_shared::redaction::Redactor::new(
+        secrets
+            .values()
+            .filter(|value| !loka_shared::redaction::is_identifier(value)),
+    );
+    response.redact(&redactor);
+}
+
+pub(crate) enum RunTranscriptError {
+    NotFound,
+    Forbidden,
+    Timeout,
+    Busy,
+    BadGateway,
+    Internal(anyhow::Error),
+}
+
+pub(crate) async fn fetch_run_transcript(
+    state: &AppState,
+    viewer_user_id: Uuid,
+    run_id: Uuid,
+    cursor: Option<String>,
+    limit: usize,
+    include_thinking: bool,
+) -> std::result::Result<loka_shared::transcripts::TranscriptResponse, RunTranscriptError> {
+    use loka_shared::transcripts::{
+        valid_cli_session_id, ReadTranscriptRequest, TranscriptResponse, TranscriptState,
+        MAX_TRANSCRIPT_LIMIT, RPC_CMD_READ_TRANSCRIPT,
+    };
+    let target = state
+        .world
+        .run_transcript_target(run_id)
+        .await
+        .map_err(RunTranscriptError::Internal)?
+        .ok_or(RunTranscriptError::NotFound)?;
+    if !transcript_owner_user_allowed(
+        viewer_user_id,
+        target.agent_owner_user_id,
+        target.runner_owner_user_id,
+    ) {
+        return Err(RunTranscriptError::Forbidden);
+    }
+    let device = target.device();
+    let Some(runner_id) = target.runner_id else {
+        return Ok(TranscriptResponse::empty(TranscriptState::Missing, device));
+    };
+    if target.runner_status.as_deref() == Some("revoked") {
+        return Ok(TranscriptResponse::empty(TranscriptState::Offline, device));
+    }
+    if !matches!(target.cli_backend.as_str(), "claude" | "codex" | "omp" | "cursor") {
+        return Ok(TranscriptResponse::empty(TranscriptState::Unsupported, device));
+    }
+    let Some(cli_session_id) = target.cli_session_id.as_deref().filter(|sid| valid_cli_session_id(sid)) else {
+        return Ok(TranscriptResponse::empty(TranscriptState::Missing, device));
+    };
+    if !state.runner_rpc.online(runner_id).await {
+        return Ok(TranscriptResponse::empty(TranscriptState::Offline, device));
+    }
+    let rpc_req = ReadTranscriptRequest {
+        cli_backend: target.cli_backend.clone(),
+        cli_session_id: cli_session_id.to_string(),
+        span: target.parsed_span(),
+        started_at: target.started_at,
+        finished_at: target.finished_at,
+        cursor,
+        limit: limit.clamp(1, MAX_TRANSCRIPT_LIMIT),
+        include_thinking,
+    };
+    let args = serde_json::to_value(&rpc_req)
+        .map_err(|err| RunTranscriptError::Internal(err.into()))?;
+    let raw = match state
+        .runner_rpc
+        .call(runner_id, RPC_CMD_READ_TRANSCRIPT, args, crate::runner_rpc::DEFAULT_RPC_TIMEOUT)
+        .await
+    {
+        Ok(value) => value,
+        Err(crate::runner_rpc::RpcError::Offline) => {
+            return Ok(TranscriptResponse::empty(TranscriptState::Offline, device));
+        }
+        Err(crate::runner_rpc::RpcError::Timeout) => return Err(RunTranscriptError::Timeout),
+        Err(crate::runner_rpc::RpcError::Busy) => return Err(RunTranscriptError::Busy),
+        Err(crate::runner_rpc::RpcError::Remote(_)) => return Err(RunTranscriptError::BadGateway),
+    };
+    let mut response = serde_json::from_value::<TranscriptResponse>(raw)
+        .map_err(|_| RunTranscriptError::BadGateway)?;
+    response.device = device;
+    let secrets = state
+        .world
+        .secrets_for_agent(target.agent_id)
+        .await
+        .map_err(RunTranscriptError::Internal)?;
+    redact_transcript_layer2(&mut response, &secrets);
+    Ok(response)
+}
+
+struct ApiTranscriptFetcher {
+    state: AppState,
+}
+
+impl loka_agent::mcp::TranscriptFetcher for ApiTranscriptFetcher {
+    fn fetch(
+        &self,
+        request: loka_agent::mcp::TranscriptFetchRequest,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = std::result::Result<
+                        loka_shared::transcripts::TranscriptResponse,
+                        loka_agent::mcp::TranscriptFetchError,
+                    >,
+                > + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            fetch_run_transcript(
+                &self.state,
+                request.viewer_user_id,
+                request.run_id,
+                request.cursor,
+                request.limit,
+                request.include_thinking,
+            )
+            .await
+            .map_err(|err| match err {
+                RunTranscriptError::NotFound => loka_agent::mcp::TranscriptFetchError::NotFound,
+                RunTranscriptError::Forbidden => loka_agent::mcp::TranscriptFetchError::Forbidden,
+                RunTranscriptError::Timeout => {
+                    loka_agent::mcp::TranscriptFetchError::Unavailable("device timed out".into())
+                }
+                RunTranscriptError::Busy => {
+                    loka_agent::mcp::TranscriptFetchError::Unavailable("device is busy".into())
+                }
+                RunTranscriptError::BadGateway => {
+                    loka_agent::mcp::TranscriptFetchError::Unavailable("device returned an error".into())
+                }
+                RunTranscriptError::Internal(_) => {
+                    loka_agent::mcp::TranscriptFetchError::Unavailable("transcript service error".into())
+                }
+            })
+        })
+    }
+}
+
+pub(crate) fn transcript_fetcher(state: AppState) -> Arc<dyn loka_agent::mcp::TranscriptFetcher> {
+    Arc::new(ApiTranscriptFetcher { state })
+}
+
+pub async fn run_transcript(
+    State(state): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    Path(id): Path<Uuid>,
+    Query(q): Query<RunTranscriptQuery>,
+) -> axum::response::Response {
+    let limit = q
+        .limit
+        .unwrap_or(loka_shared::transcripts::DEFAULT_TRANSCRIPT_LIMIT)
+        .clamp(1, loka_shared::transcripts::MAX_TRANSCRIPT_LIMIT);
+    match fetch_run_transcript(
+        &state,
+        viewer.user,
+        id,
+        q.cursor,
+        limit,
+        parse_thinking_flag(q.thinking.as_deref()),
+    )
+    .await
+    {
+        Ok(response) => transcript_http_response(StatusCode::OK, Json(response)),
+        Err(RunTranscriptError::NotFound) => transcript_http_response(StatusCode::NOT_FOUND, StatusCode::NOT_FOUND),
+        Err(RunTranscriptError::Forbidden) => transcript_http_response(StatusCode::FORBIDDEN, StatusCode::FORBIDDEN),
+        Err(RunTranscriptError::Timeout) => {
+            transcript_http_response(StatusCode::GATEWAY_TIMEOUT, StatusCode::GATEWAY_TIMEOUT)
+        }
+        Err(RunTranscriptError::Busy) => {
+            transcript_http_response(StatusCode::SERVICE_UNAVAILABLE, StatusCode::SERVICE_UNAVAILABLE)
+        }
+        Err(RunTranscriptError::BadGateway) => {
+            transcript_http_response(StatusCode::BAD_GATEWAY, StatusCode::BAD_GATEWAY)
+        }
+        Err(RunTranscriptError::Internal(err)) => {
+            let status = internal(err);
+            transcript_http_response(status, status)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -4276,6 +4763,7 @@ mod stream_resume_tests {
             signal_tx: tokio::sync::broadcast::channel(8).0,
             runner_tx: crate::runner_wakes::RunnerWakes::default(),
             term: crate::terminal::TermHub::new(),
+            runner_rpc: crate::runner_rpc::RpcHub::new("test".into(), None),
         })
     }
 
@@ -4651,6 +5139,7 @@ mod milestone_route_tests {
             signal_tx: tokio::sync::broadcast::channel(8).0,
             runner_tx: crate::runner_wakes::RunnerWakes::default(),
             term: crate::terminal::TermHub::new(),
+            runner_rpc: crate::runner_rpc::RpcHub::new("test".into(), None),
         })
     }
 
@@ -4729,7 +5218,7 @@ mod milestone_route_tests {
 mod message_task_tests {
     use super::*;
 
-    async fn state(url: &str) -> anyhow::Result<AppState> {
+    pub(super) async fn state(url: &str) -> anyhow::Result<AppState> {
         let db = loka_shared::db::Database::connect(url).await?;
         let pool = db.pool().clone();
         Ok(AppState {
@@ -4741,6 +5230,7 @@ mod message_task_tests {
             signal_tx: tokio::sync::broadcast::channel(8).0,
             runner_tx: crate::runner_wakes::RunnerWakes::default(),
             term: crate::terminal::TermHub::new(),
+            runner_rpc: crate::runner_rpc::RpcHub::new("test".into(), None),
         })
     }
 
@@ -5801,5 +6291,391 @@ mod message_route_tests {
         assert!(correction_agent_allowed(lead, &question));
         assert!(correction_agent_allowed(target, &question));
         assert!(!correction_agent_allowed(Uuid::new_v4(), &question));
+    }
+
+    #[test]
+    fn run_access_enforces_owner_and_explicit_room_grant_even_for_admins() {
+        let org = Uuid::new_v4();
+        let other_org = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        let outsider = Uuid::new_v4();
+        let viewer_owner = Viewer { user: owner, org: Some(org), role: Role::Write, org_role: None, instance_admin: false };
+        let viewer_outsider = Viewer { user: outsider, org: Some(org), role: Role::Write, org_role: None, instance_admin: false };
+        let viewer_admin = Viewer { user: outsider, org: Some(org), role: Role::Admin, org_role: None, instance_admin: true };
+        let viewer_other_org = Viewer { user: owner, org: Some(other_org), role: Role::Admin, org_role: None, instance_admin: false };
+
+        assert!(run_access_allowed(&viewer_owner, Some(org), Some(owner), "quick", false, false, None));
+        assert!(run_access_allowed(&viewer_owner, Some(org), Some(owner), "turn", false, false, None));
+        assert!(!run_access_allowed(&viewer_other_org, Some(org), Some(owner), "task", true, true, None));
+        assert!(!run_access_allowed(&viewer_outsider, Some(org), Some(owner), "task", true, false, None));
+        assert!(!run_access_allowed(&viewer_admin, Some(org), Some(owner), "task", true, false, None));
+        assert!(run_access_allowed(&viewer_outsider, Some(org), Some(owner), "task", true, true, None));
+        assert!(!run_access_allowed(&viewer_admin, Some(org), Some(owner), "quick", false, false, None));
+        assert!(!run_access_allowed(&viewer_admin, Some(org), Some(owner), "direct", false, false, None));
+        assert!(!run_access_allowed(&viewer_admin, Some(org), Some(owner), "turn", false, false, None));
+        assert!(!run_access_allowed(&viewer_outsider, Some(org), Some(owner), "turn", false, false, None));
+        assert!(run_access_allowed(&viewer_outsider, Some(org), Some(owner), "aside", false, false, Some(outsider)));
+        assert!(!run_access_allowed(&viewer_admin, Some(org), Some(owner), "aside", false, false, Some(owner)));
+    }
+
+    #[test]
+    fn visible_event_blocks_run_live_for_non_owners_and_admins() {
+        let owner = Uuid::new_v4();
+        let admin = Uuid::new_v4();
+        let agent = Uuid::new_v4();
+        let org = Uuid::new_v4();
+        let event = loka_shared::signals::wire(
+            NewEvent::new(loka_shared::live_stream::EVENT)
+                .agent(agent)
+                .actor(Some(owner))
+                .payload(json!({ "kind": "thinking", "delta": "reasoning" })),
+            Some(org),
+        )
+        .unwrap();
+        let owner_agents = HashSet::from([agent]);
+        let empty = HashSet::new();
+        assert!(visible_event(event.clone(), owner, &[], &owner_agents, false, &empty, &empty, &empty).is_some());
+        assert!(visible_event(event, admin, &[], &empty, true, &empty, &empty, &empty).is_none());
+    }
+
+    #[tokio::test]
+    async fn mounted_run_text_and_events_routes_reject_same_org_admin_and_allow_owner() -> anyhow::Result<()> {
+        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        use axum::routing::get;
+        let state = super::message_task_tests::state(&url).await?;
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email, name, world_role, active_org_id) VALUES ($1, 'Own', 'write', $2) RETURNING id",
+        )
+        .bind(format!("run-auth-own-{tag}@example.test"))
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(state.db.pool())
+        .await?;
+        let admin: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email, name, world_role, active_org_id) VALUES ($1, 'Adm', 'admin', $2) RETURNING id",
+        )
+        .bind(format!("run-auth-adm-{tag}@example.test"))
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(state.db.pool())
+        .await?;
+        for (uid, role) in [(owner, "member"), (admin, "admin")] {
+            sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+                .bind(loka_shared::orgs::DEFAULT_ORG)
+                .bind(uid)
+                .bind(role)
+                .execute(state.db.pool())
+                .await?;
+        }
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id, visibility)
+             VALUES ($1, 'Sec', 'claude', 'sonnet', $2, $3, 'private') RETURNING id",
+        )
+        .bind(format!("run-auth-{tag}"))
+        .bind(owner)
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(state.db.pool())
+        .await?;
+        let session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, kind, status, cli, model)
+             VALUES ($1, 'main', 'active', 'claude', 'sonnet') RETURNING id",
+        )
+        .bind(agent)
+        .fetch_one(state.db.pool())
+        .await?;
+        let run = state
+            .world
+            .create_run(loka_shared::world::NewRun {
+                session_id,
+                agent_id: agent,
+                task_id: None,
+                kind: "turn",
+                prompt: "secret owner prompt",
+                request: None,
+                fork_from: None,
+                status: "running",
+                timeout_secs: 300,
+            })
+            .await?;
+        let admin_viewer = Viewer { user: admin, org: Some(loka_shared::orgs::DEFAULT_ORG), role: Role::Admin, org_role: None, instance_admin: true };
+        let owner_viewer = Viewer { user: owner, org: Some(loka_shared::orgs::DEFAULT_ORG), role: Role::Write, org_role: None, instance_admin: false };
+        let make_app = |viewer: Viewer| {
+            axum::Router::new()
+                .route("/world/runs/{id}/text", get(run_text))
+                .route("/world/runs/{id}/events", get(run_events))
+                .layer(axum::Extension(viewer))
+                .with_state(state.clone())
+        };
+        let client = reqwest::Client::new();
+        for (viewer, expected) in [(admin_viewer, StatusCode::FORBIDDEN), (owner_viewer, StatusCode::OK)] {
+            let app = make_app(viewer);
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+            let addr = listener.local_addr()?;
+            let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+            for path in [format!("/world/runs/{}/text", run.id), format!("/world/runs/{}/events", run.id)] {
+                let res = client.get(format!("http://{addr}{path}")).send().await?;
+                assert_eq!(res.status(), expected, "unexpected status for {path}");
+            }
+            serving.abort();
+        }
+        sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent).execute(state.db.pool()).await?;
+        for uid in [owner, admin] {
+            sqlx::query("DELETE FROM org_members WHERE user_id = $1").bind(uid).execute(state.db.pool()).await?;
+            sqlx::query("DELETE FROM users WHERE id = $1").bind(uid).execute(state.db.pool()).await?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn transcript_owner_auth_is_strictly_owner_of_both_agent_and_runner() {
+        let owner = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let org = Uuid::new_v4();
+        let owner_viewer = Viewer { user: owner, org: Some(org), role: Role::Write, org_role: None, instance_admin: false };
+        let admin_viewer = Viewer { user: other, org: Some(org), role: Role::Admin, org_role: Some(loka_shared::orgs::OrgRole::Admin), instance_admin: true };
+        let guest_viewer = Viewer { user: other, org: Some(org), role: Role::Read, org_role: None, instance_admin: false };
+
+        assert!(transcript_owner_allowed(&owner_viewer, Some(owner), Some(owner)));
+        assert!(!transcript_owner_allowed(&owner_viewer, Some(owner), Some(other)));
+        assert!(!transcript_owner_allowed(&owner_viewer, Some(owner), None));
+        assert!(!transcript_owner_allowed(&owner_viewer, Some(other), Some(owner)));
+        assert!(!transcript_owner_allowed(&admin_viewer, Some(owner), Some(owner)));
+        assert!(!transcript_owner_allowed(&guest_viewer, Some(owner), Some(owner)));
+    }
+
+    #[test]
+    fn layer2_redaction_masks_agent_secrets_and_preserves_uuids() {
+        use loka_shared::transcripts::{TranscriptBlock, TranscriptResponse, TranscriptState};
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        let mut secrets = std::collections::BTreeMap::new();
+        secrets.insert("API_KEY".into(), "agent-only-secret-xyz".into());
+        secrets.insert("TENANT_ID".into(), uuid.into());
+        let mut resp = TranscriptResponse {
+            state: TranscriptState::Ok,
+            device: None,
+            items: vec![TranscriptBlock::Submessage {
+                id: "s1".into(),
+                seq: 1,
+                ts: None,
+                text: format!("tenant={uuid} key=agent-only-secret-xyz"),
+                phase: None,
+            }],
+            next_cursor: None,
+            prev_cursor: None,
+            has_more: false,
+        };
+        redact_transcript_layer2(&mut resp, &secrets);
+        let json = serde_json::to_string(&resp).unwrap();
+        assert!(!json.contains("agent-only-secret-xyz"));
+        assert!(json.contains(uuid));
+    }
+
+    #[test]
+    fn transcript_http_response_always_sets_private_no_store() {
+        let ok = transcript_http_response(StatusCode::OK, Json(json!({"state": "offline"})));
+        assert_eq!(ok.headers().get(axum::http::header::CACHE_CONTROL).and_then(|v| v.to_str().ok()), Some("private, no-store"));
+        let denied = transcript_http_response(StatusCode::FORBIDDEN, StatusCode::FORBIDDEN);
+        assert_eq!(denied.headers().get(axum::http::header::CACHE_CONTROL).and_then(|v| v.to_str().ok()), Some("private, no-store"));
+        assert!(parse_thinking_flag(None));
+        assert!(parse_thinking_flag(Some("1")));
+        assert!(parse_thinking_flag(Some("true")));
+        assert!(!parse_thinking_flag(Some("0")));
+        assert!(!parse_thinking_flag(Some("false")));
+    }
+
+    #[tokio::test]
+    async fn mounted_run_transcript_enforces_owner_auth_offline_and_layer2_redaction() -> anyhow::Result<()> {
+        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        use axum::routing::get;
+        let state = super::message_task_tests::state(&url).await?;
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email, name, world_role, active_org_id) VALUES ($1, 'Own', 'write', $2) RETURNING id",
+        )
+        .bind(format!("tr-own-{tag}@example.test"))
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(state.db.pool())
+        .await?;
+        let admin: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email, name, world_role, active_org_id) VALUES ($1, 'Adm', 'admin', $2) RETURNING id",
+        )
+        .bind(format!("tr-adm-{tag}@example.test"))
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(state.db.pool())
+        .await?;
+        for (uid, role) in [(owner, "member"), (admin, "admin")] {
+            sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+                .bind(loka_shared::orgs::DEFAULT_ORG)
+                .bind(uid)
+                .bind(role)
+                .execute(state.db.pool())
+                .await?;
+        }
+        let reg = state
+            .runners
+            .register(
+                owner,
+                &loka_shared::runners::CreateRunner {
+                    name: format!("mac-{tag}"),
+                    platform: "macos".into(),
+                },
+            )
+            .await?;
+        let runner_id = reg.runner.id;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id, visibility, runner_id)
+             VALUES ($1, 'Tr', 'claude', 'sonnet', $2, $3, 'private', $4) RETURNING id",
+        )
+        .bind(format!("tr-agent-{tag}"))
+        .bind(owner)
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .bind(runner_id)
+        .fetch_one(state.db.pool())
+        .await?;
+        let session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, status, backend, model, runner_id)
+             VALUES ($1, 'main', 'active', 'claude', 'sonnet', $2) RETURNING id",
+        )
+        .bind(agent)
+        .bind(runner_id)
+        .fetch_one(state.db.pool())
+        .await?;
+        let run = state
+            .world
+            .create_run(loka_shared::world::NewRun {
+                session_id,
+                agent_id: agent,
+                task_id: None,
+                kind: "turn",
+                prompt: "hello",
+                request: None,
+                fork_from: None,
+                status: "completed",
+                timeout_secs: 300,
+            })
+            .await?;
+        state
+            .world
+            .set_run_transcript_pointer(
+                run.id,
+                Some("claude"),
+                Some("550e8400-e29b-41d4-a716-446655440000"),
+                Some(&loka_shared::transcripts::TranscriptSpan::byte_range(0, 512)),
+            )
+            .await?;
+        sqlx::query("UPDATE session_runs SET runner_id = $2 WHERE id = $1")
+            .bind(run.id)
+            .bind(runner_id)
+            .execute(state.db.pool())
+            .await?;
+
+        let make_app = |viewer: Viewer| {
+            axum::Router::new()
+                .route("/world/runs/{id}/transcript", get(run_transcript))
+                .layer(axum::Extension(viewer))
+                .with_state(state.clone())
+        };
+        let client = reqwest::Client::new();
+
+        let admin_viewer = Viewer { user: admin, org: Some(loka_shared::orgs::DEFAULT_ORG), role: Role::Admin, org_role: Some(loka_shared::orgs::OrgRole::Admin), instance_admin: true };
+        let owner_viewer = Viewer { user: owner, org: Some(loka_shared::orgs::DEFAULT_ORG), role: Role::Write, org_role: None, instance_admin: false };
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let admin_app = make_app(admin_viewer);
+        let serving = tokio::spawn(async move { let _ = axum::serve(listener, admin_app).await; });
+        let denied = client.get(format!("http://{addr}/world/runs/{}/transcript?limit=50&thinking=1", run.id)).send().await?;
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(denied.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some("private, no-store"));
+        serving.abort();
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let owner_app = make_app(owner_viewer);
+        let serving = tokio::spawn(async move { let _ = axum::serve(listener, owner_app).await; });
+        let offline = client.get(format!("http://{addr}/world/runs/{}/transcript?limit=50&thinking=1", run.id)).send().await?;
+        assert_eq!(offline.status(), StatusCode::OK);
+        assert_eq!(offline.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some("private, no-store"));
+        let offline_body: Value = offline.json().await?;
+        assert_eq!(offline_body["state"], "offline");
+        assert_eq!(offline_body["device"]["id"], runner_id.to_string());
+
+        let fetcher = transcript_fetcher(state.clone());
+        let admin_fetch = fetcher
+            .fetch(loka_agent::mcp::TranscriptFetchRequest {
+                run_id: run.id,
+                viewer_user_id: admin,
+                cursor: Some("tail".into()),
+                limit: 50,
+                include_thinking: true,
+            })
+            .await;
+        assert_eq!(admin_fetch, Err(loka_agent::mcp::TranscriptFetchError::Forbidden));
+        let offline_fetch = fetcher
+            .fetch(loka_agent::mcp::TranscriptFetchRequest {
+                run_id: run.id,
+                viewer_user_id: owner,
+                cursor: Some("tail".into()),
+                limit: 50,
+                include_thinking: true,
+            })
+            .await
+            .expect("offline transcript response");
+        assert_eq!(offline_fetch.state, loka_shared::transcripts::TranscriptState::Offline);
+
+        let (conn, mut rx) = state.runner_rpc.register_runner(runner_id);
+        let hub = state.runner_rpc.clone();
+        let responder = tokio::spawn(async move {
+            while let Some(raw) = rx.recv().await {
+                let req: Value = serde_json::from_str(&raw).unwrap();
+                let cursor = req["args"]["cursor"].as_str().map(str::to_string);
+                let reply = json!({
+                    "id": req["id"],
+                    "ok": {
+                        "state": "ok",
+                        "items": [{
+                            "kind": "thinking",
+                            "id": "th-1",
+                            "seq": 1,
+                            "text": "thinking ok 550e8400-e29b-41d4-a716-446655440000"
+                        }],
+                        "prev_cursor": cursor,
+                        "has_more": false
+                    }
+                });
+                hub.on_runner_frame(runner_id, conn, &reply.to_string());
+            }
+        });
+        let ok = client.get(format!("http://{addr}/world/runs/{}/transcript?limit=50&thinking=1", run.id)).send().await?;
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(ok.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some("private, no-store"));
+        let ok_body: Value = ok.json().await?;
+        assert_eq!(ok_body["state"], "ok");
+        assert_eq!(ok_body["items"][0]["kind"], "thinking");
+        let ok_fetch = fetcher
+            .fetch(loka_agent::mcp::TranscriptFetchRequest {
+                run_id: run.id,
+                viewer_user_id: owner,
+                cursor: Some("tail".into()),
+                limit: 50,
+                include_thinking: true,
+            })
+            .await
+            .expect("online transcript response");
+        assert_eq!(ok_fetch.state, loka_shared::transcripts::TranscriptState::Ok);
+        assert_eq!(ok_fetch.prev_cursor.as_deref(), Some("tail"));
+        state.runner_rpc.runner_gone(runner_id, conn);
+        responder.abort();
+        serving.abort();
+        sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent).execute(state.db.pool()).await?;
+        sqlx::query("DELETE FROM world_runners WHERE id = $1").bind(runner_id).execute(state.db.pool()).await?;
+        for uid in [owner, admin] {
+            sqlx::query("DELETE FROM org_members WHERE user_id = $1").bind(uid).execute(state.db.pool()).await?;
+            sqlx::query("DELETE FROM users WHERE id = $1").bind(uid).execute(state.db.pool()).await?;
+        }
+        Ok(())
     }
 }

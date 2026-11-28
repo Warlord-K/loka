@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { ArrowsClockwise, Check, WarningCircle } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { desktopApi, isDesktopApp, UPDATE_EVENT, type UpdateParts, type UpdateView } from "@/lib/desktop";
-import { NOTICE_MOTION, SWAP_MOTION } from "./motion";
+import { EASE_SMOOTH, NOTICE_MOTION, SPRING_SNAPPY, SWAP_MOTION } from "./motion";
 import { Switch } from "./settings-shell";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM } from "./styles";
 import { Shimmer } from "./shimmer";
@@ -14,6 +14,7 @@ import { TOAST_CARD, TOAST_INNER, TOAST_TILE, TOAST_WIDTH, ToastDismissButton, T
 
 const LATER_KEY = "world.update.later";
 const VERSION_KEY = "world.update.version";
+const CHECKING_DWELL_MS = 450;
 const PARTS_LATER_KEY = "world.update.parts.later";
 const PARTS_SEEN_KEY = "world.update.parts.seen";
 const RELOADED_KEY = "world.update.parts.reloaded";
@@ -54,6 +55,12 @@ function reloadForUpdate(parts: UpdateParts) {
   window.location.reload();
 }
 
+const GLYPH_SWAP = {
+  initial: { opacity: 0, transform: "scale(0.76)" },
+  animate: { opacity: 1, transform: "scale(1)", transition: { duration: 0.16, ease: EASE_SMOOTH } },
+  exit: { opacity: 0, transform: "scale(0.76)", transition: { duration: 0.1, ease: EASE_SMOOTH } },
+};
+
 function laterFor(version: string | null): boolean {
   try {
     return !!version && window.sessionStorage.getItem(LATER_KEY) === version;
@@ -81,15 +88,74 @@ function firstLine(notes: string | null): string | null {
   return line ? (line.length > 140 ? `${line.slice(0, 137)}...` : line) : null;
 }
 
+function UpdateCardFrame({
+  children,
+  stateKey,
+  bind,
+  dismiss,
+  canDismiss,
+}: {
+  children: React.ReactNode;
+  stateKey: string;
+  bind: ReturnType<typeof useToastHold>["bind"];
+  dismiss: () => void;
+  canDismiss: boolean;
+}) {
+  const innerRef = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number | null>(null);
+
+  useLayoutEffect(() => {
+    const el = innerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.ceil(el.getBoundingClientRect().height);
+      if (next > 0) setHeight((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [stateKey]);
+
+  return (
+    <motion.div
+      key="update"
+      role="status"
+      aria-live="polite"
+      {...NOTICE_MOTION}
+      {...bind}
+      className={cn(TOAST_CARD, TOAST_WIDTH)}
+    >
+      {canDismiss && <ToastDismissButton onClick={dismiss} label="Close" />}
+      <motion.div
+        initial={false}
+        animate={height !== null ? { height } : undefined}
+        transition={SPRING_SNAPPY}
+        className={TOAST_INNER}
+      >
+        <div ref={innerRef}>{children}</div>
+      </motion.div>
+    </motion.div>
+  );
+}
+
 export function UpdateCard() {
   const [view, setView] = useState<UpdateView | null>(null);
   const [updated, setUpdated] = useState<string | null>(null);
   const [hidden, setHidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const checkingAtRef = useRef<number | null>(null);
+  const currentTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!isDesktopApp()) return;
     let live = true;
+    const clearDwell = () => {
+      if (currentTimerRef.current !== null) {
+        window.clearTimeout(currentTimerRef.current);
+        currentTimerRef.current = null;
+      }
+    };
     void desktopApi
       .status()
       .then((status) => (status.features?.includes("updates") ? desktopApi.updateStatus() : null))
@@ -103,14 +169,33 @@ export function UpdateCard() {
     const onUpdate = (event: Event) => {
       const next = (event as CustomEvent<UpdateView>).detail;
       if (!next || (next.state === "ready" && laterFor(next.version) && !partsWorthShowing(next.parts))) return;
+      clearDwell();
       setError(null);
       setHidden(false);
       setUpdated(null);
+      if (next.state === "checking") {
+        checkingAtRef.current = performance.now();
+        setView(next);
+        return;
+      }
+      if (next.state === "current" && checkingAtRef.current !== null) {
+        const wait = CHECKING_DWELL_MS - (performance.now() - checkingAtRef.current);
+        checkingAtRef.current = null;
+        if (wait > 24) {
+          currentTimerRef.current = window.setTimeout(() => {
+            currentTimerRef.current = null;
+            if (live) setView(next);
+          }, wait);
+          return;
+        }
+      }
+      checkingAtRef.current = null;
       setView(next);
     };
     window.addEventListener(UPDATE_EVENT, onUpdate);
     return () => {
       live = false;
+      clearDwell();
       window.removeEventListener(UPDATE_EVENT, onUpdate);
     };
   }, []);
@@ -216,7 +301,6 @@ export function UpdateCard() {
   const version = view?.version ? `Loka ${view.version}` : "Loka";
   const note = firstLine(view?.notes ?? null);
   const stateKey = parts ? `parts:${parts.state}` : updated && !view ? `updated:${updated}` : view?.state ?? "idle";
-  const hasActions = parts ? parts.state !== "applying" : view?.state === "ready" || view?.state === "waiting";
   const dismiss = parts ? closeParts : updated && !view ? () => setUpdated(null) : view?.state === "ready" ? later : () => setHidden(true);
   const tileTone =
     parts?.state === "applied" || (!parts && ((updated && !view) || view?.state === "current"))
@@ -226,137 +310,156 @@ export function UpdateCard() {
         : parts?.state === "available" || (!parts && (view?.state === "ready" || view?.state === "waiting"))
           ? "bg-w-lemon text-w-warn"
           : "bg-w-aqua text-w-link";
+  const tileGlyph = parts
+    ? parts.state === "applied"
+      ? "ok"
+      : parts.state === "failed"
+        ? "failed"
+        : parts.state === "applying"
+          ? "spinning"
+          : "idle"
+    : view?.state === "downloading"
+      ? "progress"
+      : (updated && !view) || view?.state === "current"
+        ? "ok"
+        : view?.state === "failed"
+          ? "failed"
+          : view?.state === "checking" || view?.state === "installing"
+            ? "spinning"
+            : "idle";
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="pointer-events-none fixed inset-x-0 top-[max(4.5rem,calc(env(safe-area-inset-top)+4rem))] z-[60] flex justify-center px-3 sm:px-4">
+      <div className="pointer-events-none fixed inset-x-0 top-[max(4.5rem,calc(env(safe-area-inset-top)+4rem))] z-60 flex justify-center px-3 sm:px-4">
         <AnimatePresence>
           {show && (
-            <motion.div
+            <UpdateCardFrame
               key="update"
-              role="status"
-              aria-live="polite"
-              {...NOTICE_MOTION}
-              {...bind}
-              className={cn(TOAST_CARD, TOAST_WIDTH)}
+              stateKey={stateKey}
+              bind={bind}
+              dismiss={dismiss}
+              canDismiss={view?.state !== "installing" && parts?.state !== "applying"}
             >
-              {view?.state !== "installing" && parts?.state !== "applying" && <ToastDismissButton onClick={dismiss} label="Close" />}
-              <div className={TOAST_INNER}>
-                <div className={cn("flex gap-2.5 p-2 text-left", hasActions ? "items-start" : "items-center")}>
-                  <span className={cn(TOAST_TILE, "transition-colors duration-200", tileTone)}>
-                    {!parts && view?.state === "downloading" ? (
-                      <ProgressCircle
-                        value={view.progress}
-                        size={18}
-                        title={view.progress != null ? `${Math.round(view.progress * 100)}% downloaded` : "Downloading update"}
-                      />
-                    ) : parts ? (
-                      parts.state === "applied" ? <Check size={16} weight="bold" aria-hidden /> : parts.state === "failed" ? <WarningCircle size={16} weight="duotone" aria-hidden /> : <ArrowsClockwise size={16} weight="duotone" aria-hidden />
-                    ) : (updated && !view) || view?.state === "current" ? (
-                      <Check size={16} weight="bold" aria-hidden />
-                    ) : view?.state === "failed" ? (
-                      <WarningCircle size={16} weight="duotone" aria-hidden />
-                    ) : (
-                      <ArrowsClockwise size={16} weight="duotone" aria-hidden />
-                    )}
-                  </span>
+              <div className="flex items-start gap-2.5 p-2 text-left">
+                <span className={cn(TOAST_TILE, "transition-colors duration-250 ease-w-out", tileTone)}>
                   <AnimatePresence mode="wait" initial={false}>
-                    <motion.div key={stateKey} {...SWAP_MOTION} className="min-w-0 flex-1 py-0.5 leading-tight">
-                      {parts && <PartsBody parts={parts} auto={!!view?.auto_parts} error={error} onApply={applyParts} onLater={closeParts} onAuto={setAutoParts} />}
-                      {!parts && updated && !view && (
-                        <>
-                          <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">{`Updated to Loka ${updated}`}</p>
-                          <p className="truncate text-w-xs leading-snug text-w-muted">Agents pick up automatically</p>
-                        </>
+                    <motion.span key={tileGlyph} {...GLYPH_SWAP} className="grid place-items-center">
+                      {tileGlyph === "progress" ? (
+                        <ProgressCircle
+                          value={view?.progress}
+                          size={18}
+                          title={view?.progress != null ? `${Math.round(view.progress * 100)}% downloaded` : "Downloading update"}
+                        />
+                      ) : tileGlyph === "ok" ? (
+                        <Check size={16} weight="bold" aria-hidden />
+                      ) : tileGlyph === "failed" ? (
+                        <WarningCircle size={16} weight="duotone" aria-hidden />
+                      ) : (
+                        <ArrowsClockwise
+                          size={16}
+                          weight="duotone"
+                          className={tileGlyph === "spinning" ? "animate-spin [animation-duration:1.4s] motion-reduce:animate-none" : undefined}
+                          aria-hidden
+                        />
                       )}
-                      {!parts && view?.state === "checking" && (
-                        <Shimmer className="block truncate text-w-sm font-semibold leading-snug">Checking for updates</Shimmer>
-                      )}
-                      {!parts && view?.state === "downloading" && (
-                        <>
-                          <p className="flex min-w-0 items-baseline gap-1.5">
-                            <span className="truncate text-w-sm font-semibold leading-snug text-w-strong">{version}</span>
-                            <Shimmer className="shrink-0 text-w-xs font-medium">Downloading</Shimmer>
-                          </p>
-                          <p className="truncate text-w-xs leading-snug text-w-muted">
-                            {view.progress != null ? `${Math.round(view.progress * 100)}% downloaded` : "Fetching update"}
-                          </p>
-                        </>
-                      )}
-                      {!parts && view?.state === "installing" && (
-                        <>
-                          <p className="flex min-w-0 items-baseline gap-1.5">
-                            <span className="truncate text-w-sm font-semibold leading-snug text-w-strong">{version}</span>
-                            <Shimmer className="shrink-0 text-w-xs font-medium">Installing</Shimmer>
-                          </p>
-                          <p className="truncate text-w-xs leading-snug text-w-muted">{busy > 0 ? "Pausing agents briefly before restart" : "Restarting Loka"}</p>
-                        </>
-                      )}
-                      {!parts && view?.state === "current" && (
-                        <p className="truncate text-w-sm font-medium leading-snug text-w-strong">{`Up to date (${view.current})`}</p>
-                      )}
-                      {!parts && view?.state === "failed" && (
-                        <>
-                          <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">Update check failed</p>
-                          {view.error && <p className="truncate text-w-xs leading-snug text-w-muted">{view.error}</p>}
-                        </>
-                      )}
-                      {!parts && view?.state === "waiting" && (
-                        <>
-                          <p className="flex min-w-0 items-baseline gap-1.5">
-                            <span className="truncate text-w-sm font-semibold leading-snug text-w-strong">{`Restarting for ${version}`}</span>
-                            <Shimmer className="shrink-0 text-w-xs font-medium">Waiting</Shimmer>
-                          </p>
-                          <p className="truncate text-w-xs leading-snug text-w-muted">{busy > 0 ? working(busy) : "Almost there"}</p>
-                          {error && <p role="alert" className="mt-1 text-w-xs text-w-danger">{error}</p>}
-                          <div className="mt-2.5 flex flex-wrap gap-2">
-                            <button type="button" onClick={() => void restart()} className={BTN_PRIMARY_SM}>
-                              Restart now
-                            </button>
-                            <button type="button" onClick={() => void stopWaiting()} className={BTN_SECONDARY_SM}>
-                              Not yet
-                            </button>
-                          </div>
-                        </>
-                      )}
-                      {!parts && view?.state === "ready" && (
-                        <>
-                          <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">{`${version} is ready`}</p>
-                          <p className="mt-0.5 text-w-xs leading-snug text-w-muted">
-                            {busy > 0
-                              ? `${working(busy)}. Restarting pauses them briefly and they pick up where they left off.`
-                              : note ?? "Restart to finish updating. It takes a few seconds."}
-                          </p>
-                          {error && <p role="alert" className="mt-1 text-w-xs text-w-danger">{error}</p>}
-                          <div className="mt-2.5 flex flex-wrap gap-2">
-                            <button type="button" onClick={() => void restart()} className={BTN_PRIMARY_SM}>
-                              Restart now
-                            </button>
-                            {busy > 0 ? (
-                              <button type="button" onClick={() => void whenIdle()} className={BTN_SECONDARY_SM}>
-                                When they finish
-                              </button>
-                            ) : (
-                              <button type="button" onClick={later} className={BTN_SECONDARY_SM}>
-                                Later
-                              </button>
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </motion.div>
+                    </motion.span>
                   </AnimatePresence>
-                </div>
-                {timedMs > 0 && (
-                  <ToastTimedBar
-                    durationMs={timedMs}
-                    paused={paused}
-                    resetKey={stateKey}
-                    onExpire={dismiss}
-                  />
-                )}
+                </span>
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.div key={stateKey} {...SWAP_MOTION} className="min-w-0 flex-1 py-0.5 leading-tight">
+                    {parts && <PartsBody parts={parts} auto={!!view?.auto_parts} error={error} onApply={applyParts} onLater={closeParts} onAuto={setAutoParts} />}
+                    {!parts && updated && !view && (
+                      <>
+                        <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">{`Updated to Loka ${updated}`}</p>
+                        <p className="truncate text-w-xs leading-snug text-w-muted">Agents pick up automatically</p>
+                      </>
+                    )}
+                    {!parts && view?.state === "checking" && (
+                      <>
+                        <Shimmer className="block truncate text-w-sm font-semibold leading-snug">Checking for updates</Shimmer>
+                        <p className="truncate text-w-xs leading-snug text-w-muted">{`Loka ${view.current}`}</p>
+                      </>
+                    )}
+                    {!parts && view?.state === "downloading" && (
+                      <>
+                        <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">{version}</p>
+                        <Shimmer className="block truncate text-w-xs font-medium leading-snug">Downloading</Shimmer>
+                      </>
+                    )}
+                    {!parts && view?.state === "installing" && (
+                      <>
+                        <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">{version}</p>
+                        <Shimmer className="block truncate text-w-xs font-medium leading-snug">
+                          {busy > 0 ? "Installing, pausing agents" : "Installing and restarting"}
+                        </Shimmer>
+                      </>
+                    )}
+                    {!parts && view?.state === "current" && (
+                      <>
+                        <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">You&apos;re up to date</p>
+                        <p className="truncate text-w-xs leading-snug text-w-muted">{`Loka ${view.current}`}</p>
+                      </>
+                    )}
+                    {!parts && view?.state === "failed" && (
+                      <>
+                        <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">Update check failed</p>
+                        {view.error && <p className="truncate text-w-xs leading-snug text-w-muted">{view.error}</p>}
+                      </>
+                    )}
+                    {!parts && view?.state === "waiting" && (
+                      <>
+                        <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">{`Restarting for ${version}`}</p>
+                        <Shimmer className="block truncate text-w-xs font-medium leading-snug">
+                          {busy > 0 ? `Waiting on ${busy === 1 ? "1 agent" : `${busy} agents`}` : "Almost there"}
+                        </Shimmer>
+                        {error && <p role="alert" className="mt-1 text-w-xs text-w-danger">{error}</p>}
+                        <div className="mt-2.5 flex flex-wrap gap-2">
+                          <button type="button" onClick={() => void restart()} className={BTN_PRIMARY_SM}>
+                            Restart now
+                          </button>
+                          <button type="button" onClick={() => void stopWaiting()} className={BTN_SECONDARY_SM}>
+                            Not yet
+                          </button>
+                        </div>
+                      </>
+                    )}
+                    {!parts && view?.state === "ready" && (
+                      <>
+                        <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">{`${version} is ready`}</p>
+                        <p className="mt-0.5 text-w-xs leading-snug text-w-muted">
+                          {busy > 0
+                            ? `${working(busy)}. Restarting pauses them briefly.`
+                            : note ?? "Restart to finish updating."}
+                        </p>
+                        {error && <p role="alert" className="mt-1 text-w-xs text-w-danger">{error}</p>}
+                        <div className="mt-2.5 flex flex-wrap gap-2">
+                          <button type="button" onClick={() => void restart()} className={BTN_PRIMARY_SM}>
+                            Restart now
+                          </button>
+                          {busy > 0 ? (
+                            <button type="button" onClick={() => void whenIdle()} className={BTN_SECONDARY_SM}>
+                              When they finish
+                            </button>
+                          ) : (
+                            <button type="button" onClick={later} className={BTN_SECONDARY_SM}>
+                              Later
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </motion.div>
+                </AnimatePresence>
               </div>
-            </motion.div>
+              {timedMs > 0 && (
+                <ToastTimedBar
+                  durationMs={timedMs}
+                  paused={paused}
+                  resetKey={stateKey}
+                  onExpire={dismiss}
+                />
+              )}
+            </UpdateCardFrame>
           )}
         </AnimatePresence>
       </div>

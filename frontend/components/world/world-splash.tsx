@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { cn } from "@/lib/utils";
 import { PixelCloud } from "@/components/landing/clouds";
 import { Shimmer } from "./shimmer";
@@ -41,9 +41,9 @@ const SKY: CSSProperties = {
   background: "linear-gradient(180deg, rgb(var(--w-sky-1)) 0%, rgb(var(--w-sky-2)) 55%, rgb(var(--w-sky-3)) 100%)",
 };
 
-const DAY_TOWN = "absolute inset-x-0 bottom-0 h-[150px] bg-[url(/landing/town-strip.webp)] bg-[length:auto_150px] bg-bottom bg-repeat-x [image-rendering:pixelated] [[data-theme=dark]_&]:hidden";
+const DAY_TOWN = "absolute inset-x-0 bottom-0 h-[150px] bg-[url(/landing/town-strip.webp)] bg-size-[auto_150px] bg-bottom bg-repeat-x [image-rendering:pixelated] in-data-[theme=dark]:hidden";
 const NIGHT_TOWN =
-  "absolute inset-x-0 bottom-0 hidden h-[300px] bg-[url(/landing/town-night.webp)] bg-[length:auto_300px] bg-bottom bg-repeat-x [image-rendering:pixelated] [mask-image:linear-gradient(to_bottom,transparent,#000_35%)] [[data-theme=dark]_&]:block";
+  "absolute inset-x-0 bottom-0 hidden h-[300px] bg-[url(/landing/town-night.webp)] bg-size-[auto_300px] bg-bottom bg-repeat-x [image-rendering:pixelated] mask-[linear-gradient(to_bottom,transparent,#000_35%)] in-data-[theme=dark]:block";
 
 function useSplashClock() {
   const [since] = useState(() => startedAt);
@@ -66,7 +66,7 @@ type Rise = ReturnType<typeof useSplashClock>["rise"];
 function SplashBackdrop({ clock }: { clock: ReturnType<typeof useSplashClock>["clock"]; rise?: Rise }) {
   return (
     <>
-      <div aria-hidden className="pointer-events-none absolute inset-0 [[data-theme=dark]_&]:opacity-[0.12]">
+      <div aria-hidden className="pointer-events-none absolute inset-0 in-data-[theme=dark]:opacity-[0.12]">
         {CLOUDS.map((c, i) => (
           <div key={i} className="absolute" style={{ left: c.x, top: c.y, opacity: c.o }}>
             <div style={clock.drifts[i]} className="motion-safe:animate-w-drift">
@@ -79,7 +79,7 @@ function SplashBackdrop({ clock }: { clock: ReturnType<typeof useSplashClock>["c
       <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-[300px]">
         <div className={DAY_TOWN} />
         <div className={NIGHT_TOWN} />
-        <div className="absolute inset-x-0 bottom-[22px] mx-auto h-[34px] max-w-[52rem]">
+        <div className="absolute inset-x-0 bottom-[22px] mx-auto h-[34px] max-w-208">
           {CREW.map((c, i) => (
             <img
               key={c.file}
@@ -139,7 +139,7 @@ export function WorldSplash({ exit = false }: { exit?: boolean }) {
     <motion.div
       initial={false}
       exit={exit ? { transform: "translateY(-100%)", pointerEvents: "none", transition: { duration: 0.46, delay: 0.06, ease: WIPE } } : undefined}
-      className="fixed inset-0 z-[200] overflow-hidden text-w-strong shadow-[0_2px_0_rgb(var(--w-ink)),0_16px_40px_-10px_rgb(var(--w-ink)/0.32)] will-change-transform"
+      className="fixed inset-0 z-200 overflow-hidden text-w-strong shadow-[0_2px_0_rgb(var(--w-ink)),0_16px_40px_-10px_rgb(var(--w-ink)/0.32)] will-change-transform"
       style={SKY}
       role="status"
       aria-label="Loading Loka"
@@ -160,7 +160,7 @@ export function WorldSplash({ exit = false }: { exit?: boolean }) {
           </div>
           <div
             style={rise(2).style}
-            className={cn("mt-7 rounded-xl bg-w-field/80 px-4 py-2 text-w-sm font-medium shadow-[0_10px_30px_-14px_rgb(var(--w-ink)/0.35)] backdrop-blur-sm", rise(2).className)}
+            className={cn("mt-7 rounded-xl bg-w-field/80 px-4 py-2 text-w-sm font-medium shadow-[0_10px_30px_-14px_rgb(var(--w-ink)/0.35)] backdrop-blur-xs", rise(2).className)}
           >
             <Shimmer style={clock.shimmer}>{reload ? "Rebuilding your world" : "Building your world"}</Shimmer>
           </div>

@@ -307,7 +307,7 @@ impl AppServer {
         if mode == "workspace-write" {
             params["approvalPolicy"] = json!("on-request");
             params["approvalsReviewer"] = json!("auto_review");
-            let roots = super::writable_roots(opts.working_dir).await;
+            let roots = super::writable_roots(opts.working_dir, &crate::cli::extra_writable(&opts.environment)).await;
             params["config"] = json!({ "sandbox_workspace_write": { "writable_roots": roots, "network_access": true } });
         }
         let response = match opts.session_id {
@@ -370,6 +370,7 @@ impl AppServer {
         let mut interrupting = false;
         let mut commands: std::collections::HashMap<String, Instant> = std::collections::HashMap::new();
         let mut tool_timings = crate::cli::ToolTimings::default();
+        let mut live_stream = LiveStreamTracker::default();
         let server_pid = self.pid();
 
         loop {
@@ -401,6 +402,11 @@ impl AppServer {
                             timing.init_ms.get_or_insert(elapsed(started));
                             turn_id = params.pointer("/turn/id").and_then(Value::as_str).map(String::from);
                         }
+                        "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" | "item/agentMessage/delta" => {
+                            timing.first_output_ms.get_or_insert(elapsed(started));
+                            let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+                            live_stream.on_delta(method, &params, opts.event_tx.as_ref());
+                        }
                         "item/started" => {
                             let item = params.get("item").cloned().unwrap_or(Value::Null);
                             if let Some(id) = item.get("id").and_then(Value::as_str) {
@@ -411,6 +417,7 @@ impl AppServer {
                                     commands.insert(id.to_string(), Instant::now());
                                 }
                             }
+                            live_stream.on_started(&item, opts.event_tx.as_ref());
                             emit_item(opts.event_tx.as_ref(), &item, false, &mut tool_timings);
                         }
                         "item/completed" => {
@@ -435,6 +442,7 @@ impl AppServer {
                                 "commandExecution" | "mcpToolCall" | "fileChange" | "webSearch" => timing.tool_calls += 1,
                                 _ => {}
                             }
+                            live_stream.on_completed(&item, opts.event_tx.as_ref());
                             emit_item(opts.event_tx.as_ref(), &item, true, &mut tool_timings);
                         }
                         "thread/tokenUsage/updated" => {
@@ -460,6 +468,7 @@ impl AppServer {
                             timing.result_ms = Some(elapsed(started));
                             tools.clear();
                             turn_id = None;
+                            live_stream = LiveStreamTracker::default();
                             let status = params.pointer("/turn/status").and_then(Value::as_str).unwrap_or("completed");
                             let stopped_by_us = status == "interrupted" && interrupting;
                             if status != "completed" && !stopped_by_us {
@@ -593,6 +602,7 @@ impl AppServer {
         let mut last_error: Option<String> = None;
         let mut model_turns = 0u64;
         let mut turn_id: Option<String> = None;
+        let mut live_stream = LiveStreamTracker::default();
         loop {
             let message = self.read().await?;
             if message.get("method").is_some() && message.get("id").is_some() {
@@ -614,11 +624,18 @@ impl AppServer {
                     timing.init_ms.get_or_insert(elapsed(started));
                     turn_id = params.pointer("/turn/id").and_then(Value::as_str).map(String::from);
                 }
-                "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" => {
+                "item/started" => {
+                    let item = params.get("item").cloned().unwrap_or(Value::Null);
+                    live_stream.on_started(&item, opts.event_tx.as_ref());
+                }
+                "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
                     timing.first_output_ms.get_or_insert(elapsed(started));
+                    let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+                    live_stream.on_delta(method, &params, opts.event_tx.as_ref());
                 }
                 "item/completed" => {
                     let item = params.get("item").cloned().unwrap_or(Value::Null);
+                    live_stream.on_completed(&item, opts.event_tx.as_ref());
                     match item.get("type").and_then(Value::as_str).unwrap_or("") {
                         "agentMessage" => {
                             let now = elapsed(started);
@@ -781,6 +798,153 @@ fn stop_commands(server_pid: Option<u32>, commands: &mut std::collections::HashM
             age + Duration::from_secs(2),
             &["codex", "node_repl", "cua-repl", "loka-agent mcp"],
         ));
+    }
+}
+#[derive(Default)]
+struct LiveStreamTracker {
+    streamed_reasoning: bool,
+    streamed_message: bool,
+    streamed_commentary: bool,
+    item_phases: std::collections::HashMap<String, String>,
+}
+
+impl LiveStreamTracker {
+    fn on_started(&mut self, item: &Value, events: Option<&crate::cli::EventSender>) {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "agentMessage" {
+            if let (Some(id), Some(phase)) = (
+                item.get("id").and_then(Value::as_str),
+                item.get("phase").and_then(Value::as_str),
+            ) {
+                self.item_phases.insert(id.to_string(), phase.to_string());
+            }
+        }
+        if kind != "reasoning" {
+            self.close_thinking(events);
+        }
+    }
+
+    fn on_delta(&mut self, method: &str, params: &Value, events: Option<&crate::cli::EventSender>) {
+        let Some(tx) = events else {
+            return;
+        };
+        let Some(delta) = params.get("delta").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        match method {
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                self.streamed_reasoning = true;
+                let _ = tx.send(StreamEvent::Thinking {
+                    text: delta.to_string(),
+                    done: false,
+                });
+            }
+            "item/agentMessage/delta" => {
+                self.close_thinking(Some(tx));
+                let phase = params
+                    .get("itemId")
+                    .and_then(Value::as_str)
+                    .and_then(|id| self.item_phases.get(id))
+                    .map(String::as_str);
+                if phase == Some("commentary") {
+                    self.streamed_commentary = true;
+                    let _ = tx.send(StreamEvent::Submessage {
+                        text: delta.to_string(),
+                        done: false,
+                    });
+                } else {
+                    self.streamed_message = true;
+                    let _ = tx.send(StreamEvent::TextDelta {
+                        text: delta.to_string(),
+                        done: false,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn close_thinking(&mut self, events: Option<&crate::cli::EventSender>) {
+        if self.streamed_reasoning {
+            self.streamed_reasoning = false;
+            if let Some(tx) = events {
+                let _ = tx.send(StreamEvent::Thinking {
+                    text: String::new(),
+                    done: true,
+                });
+            }
+        }
+    }
+
+    fn on_completed(&mut self, item: &Value, events: Option<&crate::cli::EventSender>) {
+        let phase_from_start = item
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| self.item_phases.remove(id));
+        let Some(tx) = events else {
+            self.streamed_reasoning = false;
+            self.streamed_message = false;
+            self.streamed_commentary = false;
+            return;
+        };
+        match item.get("type").and_then(Value::as_str).unwrap_or("") {
+            "reasoning" => {
+                if self.streamed_reasoning {
+                    self.streamed_reasoning = false;
+                    let _ = tx.send(StreamEvent::Thinking {
+                        text: String::new(),
+                        done: true,
+                    });
+                } else {
+                    let summary = super::extract_reasoning_text(item);
+                    if !summary.is_empty() {
+                        let _ = tx.send(StreamEvent::Thinking {
+                            text: summary,
+                            done: true,
+                        });
+                    }
+                }
+            }
+            "agentMessage" => {
+                self.close_thinking(Some(tx));
+                let is_commentary = item
+                    .get("phase")
+                    .and_then(Value::as_str)
+                    .or(phase_from_start.as_deref())
+                    == Some("commentary");
+                if self.streamed_commentary {
+                    self.streamed_commentary = false;
+                    let _ = tx.send(StreamEvent::Submessage {
+                        text: String::new(),
+                        done: true,
+                    });
+                } else if self.streamed_message {
+                    self.streamed_message = false;
+                    let _ = tx.send(StreamEvent::TextDelta {
+                        text: String::new(),
+                        done: true,
+                    });
+                } else {
+                    let text = item.get("text").and_then(Value::as_str).unwrap_or("");
+                    if !text.trim().is_empty() {
+                        if is_commentary {
+                            let _ = tx.send(StreamEvent::Submessage {
+                                text: text.trim().to_string(),
+                                done: true,
+                            });
+                        } else {
+                            let _ = tx.send(StreamEvent::TextDelta {
+                                text: text.to_string(),
+                                done: true,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {
+                self.close_thinking(Some(tx));
+            }
+        }
     }
 }
 
@@ -1099,6 +1263,66 @@ mod tests {
         let unlabelled = json!({ "tokenUsage": { "total": { "inputTokens": 40, "cachedInputTokens": 10, "outputTokens": 2 } } });
         assert_eq!(thread_usage(&unlabelled, "task").unwrap().input_tokens, 30);
         assert!(thread_usage(&json!({ "threadId": "task" }), "task").is_none());
+    }
+
+    #[test]
+    fn live_stream_tracker_emits_reasoning_deltas_commentary_and_drops_encrypted_content() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut tracker = super::LiveStreamTracker::default();
+        tracker.on_delta("item/reasoning/summaryTextDelta", &json!({"delta": "Plan "}), Some(&tx));
+        tracker.on_delta("item/reasoning/summaryTextDelta", &json!({"delta": "step 1"}), Some(&tx));
+        tracker.on_completed(
+            &json!({"type": "reasoning", "summary": ["Plan step 1"], "encrypted_content": "opaque"}),
+            Some(&tx),
+        );
+        tracker.on_started(
+            &json!({"id": "c1", "type": "agentMessage", "phase": "commentary"}),
+            Some(&tx),
+        );
+        tracker.on_delta(
+            "item/agentMessage/delta",
+            &json!({"itemId": "c1", "delta": "Checking files."}),
+            Some(&tx),
+        );
+        tracker.on_completed(
+            &json!({"id": "c1", "type": "agentMessage", "phase": "commentary", "text": "Checking files."}),
+            Some(&tx),
+        );
+        tracker.on_started(
+            &json!({"id": "f1", "type": "agentMessage", "phase": "final_answer"}),
+            Some(&tx),
+        );
+        tracker.on_delta(
+            "item/agentMessage/delta",
+            &json!({"itemId": "f1", "delta": "All done."}),
+            Some(&tx),
+        );
+        tracker.on_completed(
+            &json!({"id": "f1", "type": "agentMessage", "phase": "final_answer", "text": "All done."}),
+            Some(&tx),
+        );
+        drop(tx);
+        let mut seen = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                crate::cli::StreamEvent::Thinking { text, done } => seen.push(format!("think:{text}:{done}")),
+                crate::cli::StreamEvent::Submessage { text, done } => seen.push(format!("sub:{text}:{done}")),
+                crate::cli::StreamEvent::TextDelta { text, done } => seen.push(format!("delta:{text}:{done}")),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "think:Plan :false",
+                "think:step 1:false",
+                "think::true",
+                "sub:Checking files.:false",
+                "sub::true",
+                "delta:All done.:false",
+                "delta::true",
+            ]
+        );
     }
 }
 

@@ -1313,9 +1313,9 @@ impl WorldStore {
         .bind(revision)
         .fetch_one(&mut *tx)
         .await?;
-        tx.commit().await?;
         let activity = planned.and_then(|ops| activity_of(&ops, &before, &added));
-        self.report_event_with(
+        Self::report_event_in(
+            &mut tx,
             "report.updated",
             &report,
             by,
@@ -1323,6 +1323,7 @@ impl WorldStore {
             ReportEventOptions { activity: activity.as_ref(), canvas_change: true },
         )
         .await?;
+        tx.commit().await?;
         Ok(Some((report, added)))
     }
 

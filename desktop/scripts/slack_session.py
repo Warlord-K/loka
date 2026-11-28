@@ -1,7 +1,10 @@
 import ctypes
+import datetime
+import email.utils
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import sqlite3
@@ -17,12 +20,34 @@ from pathlib import Path
 
 TOKEN_PATTERN = re.compile(rb"xoxc-[A-Za-z0-9-]{10,}")
 COOKIE_HOSTS = (".slack.com", "slack.com", "app.slack.com", ".app.slack.com")
+MAX_RETRY_AFTER_SECS = 600
 
 
 class SlackSessionError(Exception):
     pass
 
 
+def parse_retry_after(value, default=30, max_secs=MAX_RETRY_AFTER_SECS, now=None):
+    fallback = min(max(1, int(default)), max_secs)
+    if value is None:
+        return fallback
+    text = str(value).strip()
+    if not text:
+        return fallback
+    try:
+        secs = int(text)
+    except ValueError:
+        try:
+            parsed = email.utils.parsedate_to_datetime(text)
+        except (TypeError, ValueError, OverflowError):
+            return fallback
+        if parsed is None:
+            return fallback
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        base = time.time() if now is None else now
+        secs = int(math.ceil(parsed.timestamp() - base))
+    return min(max(1, secs), max_secs)
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, file_pointer, code, message, headers, new_url):
         return None

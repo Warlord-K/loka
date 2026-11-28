@@ -2,7 +2,7 @@ use std::convert::Infallible;
 
 use axum::{
     body::Bytes,
-    extract::{Path, State},
+    extract::{ws::WebSocketUpgrade, Path, State},
     http::{HeaderMap, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -693,6 +693,22 @@ pub async fn stream(
     ))
 }
 
+pub async fn rpc_socket(
+    State(state): State<AppState>,
+    Path(runner_id): Path<Uuid>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if let Err(err) = authenticate_runner(&state, &headers, Some(runner_id)).await {
+        return err.into_response();
+    }
+    let hub = state.runner_rpc.clone();
+    upgrade
+        .max_message_size(crate::runner_rpc::RPC_FRAME_MAX)
+        .max_frame_size(crate::runner_rpc::RPC_FRAME_MAX)
+        .on_upgrade(move |socket| crate::runner_rpc::serve_runner(socket, hub, runner_id))
+}
+
 pub async fn lease_heartbeat(
     State(state): State<AppState>,
     Path(lease_id): Path<Uuid>,
@@ -742,8 +758,33 @@ pub async fn lease_heartbeat(
             Ok(None)
         }
     };
-    let (steers, keys, apps) = tokio::try_join!(steering, keys, apps)?;
-    Ok(Json(LeaseSteers { steers, timeout_secs, keys: Some(keys), apps }).into_response())
+    let grants = async {
+        if !matches!(lease.kind.as_str(), "task" | "followup" | "direct" | "quick" | "review") {
+            return Ok(None);
+        }
+        Ok::<_, ApiError>(match state.world.host_grants_for_run(lease.run_id).await {
+            Ok(grants) => grants.map(|grants| grants.commands),
+            Err(error) => {
+                tracing::warn!(error = %error, "Could not load host grants for a lease heartbeat");
+                None
+            }
+        })
+    };
+    let (steers, keys, apps, host_grants) = tokio::try_join!(steering, keys, apps, grants)?;
+    Ok(Json(LeaseSteers { steers, timeout_secs, keys: Some(keys), apps, host_grants }).into_response())
+}
+
+pub async fn claim_host_grant(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((lease_id, grant)): Path<(Uuid, Uuid)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let runner = authenticate_runner(&state, &headers, None).await?;
+    let Some(renewed) = state.runners.heartbeat_lease(runner.id, lease_id).await.map_err(internal)? else {
+        return Err(problem(StatusCode::CONFLICT, "lease_stopped", "Stop the local job"));
+    };
+    let claimed = state.world.claim_host_grant(renewed.lease.run_id, grant).await.map_err(internal)?;
+    Ok(Json(serde_json::json!({ "claimed": claimed })))
 }
 
 async fn mark_steered(state: &AppState, agent_id: Uuid, run_id: Uuid, delivered: &[Uuid]) -> Result<(), ApiError> {
@@ -793,6 +834,45 @@ pub async fn events(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn live(
+    State(state): State<AppState>,
+    Path(lease_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<loka_shared::live_stream::RunnerLiveFrames>,
+) -> Result<StatusCode, ApiError> {
+    let runner = authenticate_runner(&state, &headers, None).await?;
+    if request.frames.len() > loka_shared::live_stream::MAX_BATCH_FRAMES {
+        return Err(problem(
+            StatusCode::BAD_REQUEST,
+            "too_many_live_frames",
+            "Send at most 20 live frames at a time",
+        ));
+    }
+    if request
+        .frames
+        .iter()
+        .any(|frame| frame.delta.len() > loka_shared::live_stream::MAX_FRAME_BYTES)
+    {
+        return Err(problem(
+            StatusCode::BAD_REQUEST,
+            "live_frame_too_large",
+            "Live frame exceeds size cap",
+        ));
+    }
+    let lease = state
+        .runners
+        .lease_for_runner(runner.id, lease_id)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| problem(StatusCode::CONFLICT, "lease_stopped", "Stop the local job"))?;
+    let coordinator = RunnerCoordinator::new(state.db.clone(), state.world.clone());
+    coordinator
+        .broadcast_live(&lease, request.frames)
+        .await
+        .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn complete(
     State(state): State<AppState>,
     Path(lease_id): Path<Uuid>,
@@ -810,6 +890,10 @@ pub async fn complete(
             .session_id
             .as_deref()
             .is_some_and(|session_id| session_id.len() > 512)
+        || completion
+            .transcript_span
+            .as_ref()
+            .is_some_and(|span| !span.valid())
     {
         return Err(problem(
             StatusCode::BAD_REQUEST,
@@ -923,7 +1007,8 @@ pub async fn mcp(
                 "MCP lease is invalid",
             )
     })?;
-    let coordinator = RunnerCoordinator::new(state.db.clone(), state.world.clone());
+    let coordinator = RunnerCoordinator::new(state.db.clone(), state.world.clone())
+        .with_transcripts(crate::routes::world::transcript_fetcher(state.clone()));
     match coordinator.mcp(&lease, &message).await.map_err(internal)? {
         Some(response) => Ok(Json(response).into_response()),
         None => Ok(StatusCode::NO_CONTENT.into_response()),

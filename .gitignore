@@ -19,3 +19,4 @@ signing/
 *.tsbuildinfo
 .claude/launch.json
 .claude/worktrees/
+/frontend/AGENTS.md

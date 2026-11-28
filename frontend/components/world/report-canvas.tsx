@@ -14,17 +14,19 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
-  applyNodeChanges,
   useReactFlow,
-  useStore,
+  useViewportStore,
   type Edge,
   type Node,
-  type NodeChange,
+  type NodeChangeset,
   type NodeProps,
 } from "@xyflow/react";
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
+  ArrowLeft,
+  DotsThree,
+  SquaresFour,
   ArrowsOut,
   ArrowUpRight,
   Cards,
@@ -59,7 +61,7 @@ import {
   type Icon as PhosphorIcon,
 } from "@phosphor-icons/react";
 import { PRACTICE_THIS_HINT, usePracticeThis } from "./practice-this";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type ChannelSummary, type SearchResults, type WorldAgent } from "@/lib/world";
 import { canvasItemKind, canvasItemLabel, openReport, ReportError, reportsApi, wikify, type CanvasDoc, type CanvasItem, type CanvasMark, type CanvasOp, type ReportBrief, type ReportDetail, type StickyColor } from "@/lib/reports";
@@ -89,7 +91,7 @@ import { readDraft, saveDraft } from "./drafts";
 import { CALL_ABOUT_EVENT, MAX_QUOTED, quoteItems } from "@/lib/canvas-quote";
 import { EMBED_DRAG, embedItem, offerPinTarget, readEmbedDrag, shownHeight, type EmbedDrop } from "@/lib/canvas-embeds";
 import { EmbedItem, EmbedPicker, EmbedStage, embedBarHeight, useCollapsedEmbeds, type EmbedHost } from "./canvas-embed";
-import { pushStep, stepOps, type CanvasStep } from "@/lib/canvas-undo";
+import { applyOps, pushStep, stepOps, type CanvasStep } from "@/lib/canvas-undo";
 
 let activeBoard: string | null = null;
 
@@ -134,6 +136,7 @@ const FLOW_VARS = {
   "--xy-edge-stroke-width": "2.5",
   "--xy-edge-label-background-color": "rgb(var(--w-paper))",
   "--xy-edge-label-color": "rgb(var(--w-text2))",
+  "--xy-background-color": "transparent",
 } as CSSProperties;
 
 interface Ctx {
@@ -278,7 +281,7 @@ function ItemBody({ item }: { item: CanvasItem }) {
       return <ItemCard item={item} />;
     case "ref":
       return (
-        <div className="nowheel h-full w-full overflow-hidden [&>*]:!my-0 [&>*]:h-full [&>*]:!max-w-none [&>*]:overflow-hidden [&>span>*]:!my-0 [&>span>*]:h-full [&>span>*]:!max-w-none [&>span>*]:overflow-hidden [&_.line-clamp-3]:min-h-0 [&_.line-clamp-3]:[-webkit-line-clamp:unset]">
+        <div className="nowheel h-full w-full overflow-hidden *:my-0! *:h-full *:max-w-none! *:overflow-hidden [&>span>*]:my-0! [&>span>*]:h-full [&>span>*]:max-w-none! [&>span>*]:overflow-hidden [&_.line-clamp-3]:min-h-0 [&_.line-clamp-3]:[-webkit-line-clamp:unset]">
           <RefCard target={item.target ?? ""} />
         </div>
       );
@@ -326,18 +329,18 @@ function ItemView({ data, selected }: NodeProps<ItemNode>) {
         isVisible={canEdit && selected && item.kind !== "ink" && !folded}
         minWidth={40}
         minHeight={32}
-        lineClassName="!border-w-teal"
-        handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-2 !border-w-ink !bg-w-paper"
+        lineClassName="border-w-teal!"
+        handleClassName="h-2.5! w-2.5! rounded-sm! border-2! border-w-ink! bg-w-paper!"
         onResizeEnd={(_, box) => resize(item, box)}
       />
       {SIDES.map(([side, position]) => (
-        <Handle key={`t${side}`} id={`t${side}`} type="target" position={position} isConnectable={false} className="!invisible" />
+        <Handle key={`t${side}`} id={`t${side}`} type="target" position={position} isConnectable={false} className="invisible!" />
       ))}
       <ItemBody item={item} />
       {item.kind !== "frame" && item.kind !== "note" && item.kind !== "embed" && <Caption item={item} />}
       {item.kind === "note" && item.caption && <p className="absolute left-0 right-0 top-full mt-1.5 text-w-xs text-w-text2">{item.caption}</p>}
       {SIDES.map(([side, position]) => (
-        <Handle key={`s${side}`} id={`s${side}`} type="source" position={position} isConnectable={false} className="!invisible" />
+        <Handle key={`s${side}`} id={`s${side}`} type="source" position={position} isConnectable={false} className="invisible!" />
       ))}
     </div>
   );
@@ -345,7 +348,7 @@ function ItemView({ data, selected }: NodeProps<ItemNode>) {
 
 function MarkPopover({ marks }: { marks: CanvasMark[] }) {
   const { resolve, removeMark, canEdit } = useCtx();
-  const zoom = useStore((state) => state.transform[2]);
+  const zoom = useViewportStore((state) => state.transform[2]);
   return (
     <div className="absolute left-0 top-1 z-10 origin-top-left" style={{ transform: `scale(${1 / zoom})` }}>
       <motion.div {...POPOVER_MOTION} className="nowheel w-72 origin-top-left space-y-2 rounded-lg border-2 border-w-ink bg-w-paper p-3 shadow-[0_3px_0_rgb(var(--w-ink))]">
@@ -405,7 +408,7 @@ function MarkView({ data }: NodeProps<MarkNode>) {
 const nodeTypes = { item: ItemView, mark: MarkView };
 
 function StrokePreview({ stroke }: { stroke: [number, number][] }) {
-  const zoom = useStore((state) => state.transform[2]);
+  const zoom = useViewportStore((state) => state.transform[2]);
   return (
     <svg className="pointer-events-none absolute inset-0 h-full w-full text-[rgb(var(--w-chart-5))]">
       <polyline points={stroke.map(([x, y]) => `${x},${y}`).join(" ")} fill="none" stroke="currentColor" strokeWidth={3 * zoom} strokeLinecap="round" strokeLinejoin="round" />
@@ -414,7 +417,7 @@ function StrokePreview({ stroke }: { stroke: [number, number][] }) {
 }
 
 function ZoomPercent() {
-  const zoom = useStore((state) => state.transform[2]);
+  const zoom = useViewportStore((state) => state.transform[2]);
   return <span className="min-w-11 select-none text-center text-w-xs font-medium tabular-nums text-w-text2">{Math.round(zoom * 100)}%</span>;
 }
 
@@ -482,9 +485,24 @@ interface BoardProps {
   inWorkspace?: boolean;
   workspaceChannel?: string | null;
   onShowChannel?: (id: string) => void;
+  onBack?: () => void;
+  backLabel?: string;
+  onAllWorkspaces?: () => void;
+  allWorkspacesOn?: boolean;
+  chatToggle?: React.ReactNode;
 }
 
-function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgent, onChanged, onHistory, onRename, folders, onMoveFolder, onWorkspace, inWorkspace = false, workspaceChannel = null, onShowChannel }: BoardProps) {
+function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgent, onChanged, onHistory, onRename, folders, onMoveFolder, onWorkspace, inWorkspace = false, workspaceChannel = null, onShowChannel, onBack, backLabel = "Back", onAllWorkspaces, allWorkspacesOn = false, chatToggle }: BoardProps) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const away = (e: PointerEvent) => {
+      if (!moreBox.current?.contains(e.target as globalThis.Node)) setMoreOpen(false);
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, [moreOpen]);
   const report = detail.report;
   const canEdit = detail.can_edit;
   const flow = useReactFlow<CanvasNode, Edge>();
@@ -492,6 +510,8 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
   const fileInput = useRef<HTMLInputElement>(null);
   const folderButton = useRef<HTMLButtonElement>(null);
   const [rawDoc, setDoc] = useState<CanvasDoc>(() => report.canvas ?? { items: [], edges: [] });
+  const shownDoc = useRef(rawDoc);
+  shownDoc.current = rawDoc;
   const [rawMarks, setMarks] = useState<CanvasMark[]>(detail.marks);
   const [deletes, setDeletes] = useState<Map<string, MarkDelete>>(() => new Map());
   const [undoing, setUndoing] = useState<MarkDelete | null>(null);
@@ -503,7 +523,23 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
   const [draftText, setDraftText] = useState("");
   const [arrowFrom, setArrowFrom] = useState<string | null>(null);
   const [stroke, setStroke] = useState<{ screen: [number, number][]; flow: [number, number][] } | null>(null);
-  const [minimap, setMinimap] = useState(() => typeof window === "undefined" || window.matchMedia("(min-width: 640px)").matches);
+  const [minimap, setMinimapState] = useState(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      const saved = window.localStorage.getItem(MINIMAP_KEY);
+      if (saved !== null) return saved === "1";
+    } catch {}
+    return window.matchMedia("(min-width: 640px)").matches;
+  });
+  const setMinimap = (next: (open: boolean) => boolean) =>
+    setMinimapState((open) => {
+      const value = next(open);
+      try {
+        window.localStorage.setItem(MINIMAP_KEY, value ? "1" : "0");
+      } catch {}
+      return value;
+    });
+  const remPx = useRootRem();
   const [marksOpen, setMarksOpen] = useState(false);
   const [linksOpen, setLinksOpen] = useState(false);
   const [single, setSingle] = useState<string | null>(null);
@@ -583,15 +619,21 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
       const from = redo ? redoStack.current : undoStack.current;
       const step = from[from.length - 1];
       if (!step || !canEdit) return;
-      const ops = redo ? stepOps(serverDoc.current, step.before, step.after) : stepOps(serverDoc.current, step.after, step.before);
-      if (redo) redoStack.current = from.slice(0, -1);
-      else undoStack.current = from.slice(0, -1);
+      const base = shownDoc.current;
+      const ops = redo ? stepOps(base, step.before, step.after) : stepOps(base, step.after, step.before);
+      if (redo) {
+        redoStack.current = from.slice(0, -1);
+        undoStack.current = pushStep(undoStack.current, step);
+      } else {
+        undoStack.current = from.slice(0, -1);
+        redoStack.current = pushStep(redoStack.current, step);
+      }
       countSteps();
       if (!ops.length) return;
-      void change(ops, () => {
-        if (redo) undoStack.current = pushStep(undoStack.current, step);
-        else redoStack.current = pushStep(redoStack.current, step);
-      });
+      const preview = applyOps(base, ops);
+      shownDoc.current = preview;
+      setDoc(preview);
+      void change(ops, () => {});
     },
     [canEdit, change, countSteps],
   );
@@ -707,10 +749,10 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
     });
   }, [doc.items, doc.edges, canEdit]);
 
-  const onNodesChange = useCallback((changes: NodeChange<CanvasNode>[]) => {
-    const selectionChanged = changes.some((change) => change.type !== "position" && change.type !== "dimensions");
+  const onNodesChange = useCallback((changes: NodeChangeset<CanvasNode>) => {
+    const selectionChanged = changes.toArray().some((change) => change.type !== "position" && change.type !== "dimensions");
     setNodes((list) => {
-      const next = applyNodeChanges(changes, list);
+      const next = changes.applyTo(list);
       if (!selectionChanged) return next;
       selected.current = new Set(next.filter((n) => n.type === "item" && n.selected).map((n) => n.id));
       setSingle(selected.current.size === 1 ? [...selected.current][0] : null);
@@ -930,8 +972,8 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (target.closest("input,textarea,[contenteditable=true],[data-board-dialog]") || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest("input,textarea,[contenteditable=true],[data-board-dialog]") || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "Escape" && (composer || tool !== "select" || openMark)) {
         takeEscape(e);
         e.stopPropagation();
@@ -981,7 +1023,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
     return () => window.removeEventListener("keydown", onKey);
   }, [report.id, stepBack, selectAll]);
 
-  const fit = () => void flow.fitView({ padding: 0.15, duration: reduced() ? 0 : 260 });
+  const fit = () => void flow.fitView({ padding: "6.5%", duration: reduced() ? 0 : 260 });
   const openMedia = useCallback((item: CanvasItem) => setViewing(item.id), []);
   const closeMedia = useCallback(() => setViewing(null), []);
   const focused = useRef<unknown>(null);
@@ -1067,11 +1109,29 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
     { label: "Links to", list: detail.outlinks },
   ];
   const tools = canEdit ? TOOLS : TOOLS.filter((t) => t.tool === "select" || t.tool === "hand");
+  const extraActions: { icon: PhosphorIcon; label: string; menu?: string; active?: boolean; onClick: () => void }[] = [
+    {
+      icon: TreeStructure,
+      label: "Links to and from this workspace",
+      menu: "Links",
+      active: linksOpen,
+      onClick: () => {
+        setLinksOpen((v) => !v);
+        setMarksOpen(false);
+      },
+    },
+    { icon: Quotes, label: "Quote this workspace in chat", menu: "Quote in chat", onClick: quoteCanvas },
+    ...(ownCanvas ? [{ icon: Phone, label: "Call your main agent about this workspace", menu: "Call about this", onClick: callAbout }] : []),
+    ...(onWorkspace && !inWorkspace ? [{ icon: Layout, label: "Open as workspace, with its room and your agents beside it", menu: "Open with room and agents", onClick: onWorkspace }] : []),
+    ...(ownCanvas ? [{ icon: GraduationCap, label: practice.busy ? "Making the lesson" : practice.error ?? PRACTICE_THIS_HINT, menu: "Practice this", active: practice.busy, onClick: practice.run }] : []),
+    { icon: ClockCounterClockwise, label: "History", onClick: onHistory },
+    { icon: copied ? Check : LinkIcon, label: copied ? "Link copied" : "Copy a link", onClick: () => copy(workspaceHref(window.location.origin, report.id)) },
+  ];
 
   return (
     <CanvasCtx.Provider value={ctx}>
       <EmbedStage items={doc.items} host={embedHost}>
-      <div ref={wrap} style={FLOW_VARS} onPointerDownCapture={() => (activeBoard = report.id)} onDragOver={overEmbed} onDrop={dropEmbed} className={cn("@container/board relative h-full w-full bg-w-paper", tool === "pin" || tool === "sticky" || tool === "arrow" ? "[&_.react-flow__pane]:cursor-crosshair" : "")}>
+      <div ref={wrap} style={FLOW_VARS} onPointerDownCapture={() => (activeBoard = report.id)} onDragOver={overEmbed} onDrop={dropEmbed} className={cn("@container/board relative h-full w-full bg-w-paper [&_.react-flow]:[color-scheme:inherit]", tool === "pin" || tool === "sticky" || tool === "arrow" ? "[&_.react-flow__pane]:cursor-crosshair [&_.react-flow__pane::before]:cursor-crosshair" : "")}>
         <ReactFlow<CanvasNode, Edge>
           nodes={nodes}
           edges={edges}
@@ -1151,8 +1211,9 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
           minZoom={0.05}
           maxZoom={4}
           fitView
-          fitViewOptions={{ padding: 0.15 }}
+          fitViewOptions={{ padding: "6.5%" }}
           onlyRenderVisibleElements
+          elevateEdgesOnSelect={false}
           proOptions={{ hideAttribution: true }}
         >
           <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} className="[&_circle]:fill-w-line2" />
@@ -1164,7 +1225,8 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
               position="bottom-right"
               bgColor="rgb(var(--w-card))"
               maskColor="rgb(var(--w-scrim) / 0.12)"
-              className="!bottom-28 !right-3 !m-0 overflow-hidden @3xl/board:!bottom-14 rounded-lg border-2 border-w-ink"
+              style={{ width: Math.round(MINIMAP_REM.w * remPx), height: Math.round(MINIMAP_REM.h * remPx) }}
+              className="bottom-28! right-3! m-0! overflow-hidden rounded-lg border-2 border-w-ink @3xl/board:bottom-14!"
               nodeClassName={(n) => ((n as CanvasNode).type === "mark" ? "fill-w-alert" : "fill-w-line2")}
               nodeBorderRadius={4}
             />
@@ -1178,7 +1240,15 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
         )}
 
         <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
-          <div className="pointer-events-auto relative flex min-w-0 items-center gap-2 whitespace-nowrap rounded-lg border-2 border-w-ink bg-w-paper/95 px-3 py-1.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
+          <div className={cn("pointer-events-auto relative flex h-10 min-w-0 items-center gap-2 whitespace-nowrap rounded-lg border-2 border-w-ink bg-w-paper/95 shadow-[0_3px_0_rgb(var(--w-ink))]", onBack ? (canEdit ? "pl-0.5 pr-3" : "px-0.5 @lg/board:pr-3") : "px-3")}>
+            {onBack && (
+              <>
+                <button type="button" onClick={onBack} aria-label={backLabel} className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong", EASE, FOCUS)}>
+                  <ArrowLeft size={16} weight="bold" />
+                </button>
+                <span aria-hidden className={cn("h-5 w-0.5 shrink-0 rounded-sm bg-w-line2", !canEdit && "hidden @lg/board:block")} />
+              </>
+            )}
             {naming !== null ? (
               <form
                 className="min-w-0"
@@ -1203,15 +1273,15 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                       setNaming(null);
                     }
                   }}
-                  className="h-7 w-[min(18rem,50vw)] rounded-md border-2 border-w-ink bg-w-field px-1.5 text-w-base font-bold text-w-strong outline-none focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+                  className="h-7 w-[min(18rem,50vw)] rounded-md border-2 border-w-ink bg-w-field px-1.5 text-w-base font-bold text-w-strong outline-hidden focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
                 />
               </form>
             ) : canEdit ? (
-              <button type="button" disabled={movingFolder} onClick={() => { setFoldering(null); setNaming(report.title); }} title="Rename" className={cn("hidden truncate rounded-md text-left text-w-base font-bold text-w-strong hover:bg-w-sand @xl/board:block", FOCUS)}>
+              <button type="button" disabled={movingFolder} onClick={() => { setFoldering(null); setNaming(report.title); }} className={cn("hidden min-w-0 max-w-[16rem] truncate rounded-md px-1 text-left text-w-base font-bold text-w-strong hover:bg-w-sand @lg/board:block @5xl/board:max-w-[24rem]", FOCUS)}>
                 {report.title}
               </button>
             ) : (
-              <span className="hidden truncate text-w-base font-bold text-w-strong @xl/board:block">{report.title}</span>
+              <span className="hidden min-w-0 max-w-[16rem] truncate text-w-base font-bold text-w-strong @lg/board:block @5xl/board:max-w-[24rem]">{report.title}</span>
             )}
             {canEdit && (
               <button
@@ -1262,7 +1332,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                     onChange={(e) => setFoldering(e.target.value)}
                     placeholder="Top level"
                     aria-describedby={`workspace-folder-help-${report.id}`}
-                    className="h-9 w-full rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm text-w-text outline-none placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+                    className="h-9 w-full rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm text-w-text outline-hidden placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
                   />
                   <datalist id={`workspace-folders-${report.id}`}>
                     {folders.map((folder) => <option key={folder} value={folder} />)}
@@ -1271,43 +1341,68 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                   {folderError && <p role="alert" className="text-w-xs text-w-danger">{folderError}</p>}
                   <div className="flex justify-end gap-1.5">
                     <button type="button" disabled={movingFolder} onClick={closeFolder} className={cn(BTN_GHOST, BTN_SM)}>Cancel</button>
-                    <button type="submit" disabled={movingFolder} className={cn(BTN_PRIMARY, BTN_SM)}>{movingFolder ? "Moving" : "Move"}</button>
+                    <button type="submit" disabled={movingFolder} className={cn(BTN_PRIMARY, BTN_SM, "h-8!")}>{movingFolder ? "Moving" : "Move"}</button>
                   </div>
                 </motion.form>
               )}
             </AnimatePresence>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-          {!SOLO && <HereNow reportId={report.id} meId={meId} agents={agents} />}
+          <div className="pointer-events-auto flex shrink-0 items-center gap-2">
+          {!SOLO && <span className="hidden @3xl/board:contents"><HereNow reportId={report.id} meId={meId} agents={agents} /></span>}
           {!SOLO && (
             <button
               type="button"
               onClick={() => setSharing(true)}
-              title={detail.can_manage ? "Share with people in your organization" : "See who this is shared with"}
-              className={cn("pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-lg border-2 border-w-ink bg-w-teal px-3 text-w-sm font-semibold text-w-strong shadow-[0_3px_0_rgb(var(--w-ink))] transition-colors hover:bg-w-teal2", EASE, FOCUS)}
+              aria-label={detail.can_manage ? "Share" : "Shared with"}
+              className={cn("pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-lg border-2 border-w-ink bg-w-teal px-2.5 text-w-sm font-semibold text-w-strong shadow-[0_3px_0_rgb(var(--w-ink))] transition-colors hover:bg-w-teal2 @2xl/board:px-3", EASE, FOCUS)}
             >
               <UsersThree size={16} weight="bold" />
-              <span className="hidden @lg/board:inline">Share</span>
+              <span className="hidden @2xl/board:inline">Share</span>
             </button>
           )}
-          <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-lg border-2 border-w-ink bg-w-paper/95 p-0.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
+          <div ref={moreBox} className="pointer-events-auto relative flex h-10 shrink-0 items-center gap-0.5 rounded-lg border-2 border-w-ink bg-w-paper/95 p-0.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
+            {onAllWorkspaces && <ClusterButton icon={SquaresFour} label={allWorkspacesOn ? "Back to this workspace's side" : "All workspaces"} active={allWorkspacesOn} onClick={onAllWorkspaces} />}
             <ClusterButton icon={ChatCircleDots} label="Marks" active={marksOpen} onClick={() => setMarksOpen((v) => !v)} />
-            <ClusterButton
-              icon={TreeStructure}
-              label="Links to and from this workspace"
-              active={linksOpen}
-              onClick={() => {
-                setLinksOpen((v) => !v);
-                setMarksOpen(false);
-              }}
-            />
-            <ClusterButton icon={Quotes} label="Quote this workspace in chat" onClick={quoteCanvas} />
-            {ownCanvas && !inWorkspace && <ClusterButton icon={Phone} label="Call your main agent about this workspace" onClick={callAbout} />}
-            {onWorkspace && !inWorkspace && <ClusterButton icon={Layout} label="Open as workspace, with its room and your agents beside it" onClick={onWorkspace} />}
-            {ownCanvas && <ClusterButton icon={GraduationCap} label={practice.busy ? "Making the lesson" : practice.error ?? PRACTICE_THIS_HINT} active={practice.busy} onClick={practice.run} />}
-            <ClusterButton icon={ClockCounterClockwise} label="History" onClick={onHistory} />
-            <ClusterButton icon={copied ? Check : LinkIcon} label={copied ? "Link copied" : "Copy a link"} onClick={() => copy(workspaceHref(window.location.origin, report.id))} />
+            <span className="hidden @4xl/board:contents">
+              {extraActions.map((a) => <ClusterButton key={a.label} icon={a.icon} label={a.label} active={a.active} onClick={a.onClick} />)}
+            </span>
+            <span className="contents @4xl/board:hidden">
+              <ClusterButton icon={DotsThree} label="More" active={moreOpen} onClick={() => setMoreOpen((v) => !v)} />
+            </span>
+            <AnimatePresence>
+              {moreOpen && (
+                <motion.div
+                  {...POPOVER_MOTION}
+                  role="menu"
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setMoreOpen(false);
+                    }
+                  }}
+                  className="absolute right-0 top-full z-30 mt-2 w-60 origin-top-right rounded-lg border-2 border-w-ink bg-w-paper p-1 shadow-[0_3px_0_rgb(var(--w-ink))]"
+                >
+                  {extraActions.map((a) => (
+                    <button
+                      key={a.label}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        a.onClick();
+                      }}
+                      className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-w-sm text-w-text hover:bg-w-sand", FOCUS)}
+                    >
+                      <a.icon size={16} weight="bold" className="shrink-0 text-w-text2" />
+                      <span className="min-w-0 flex-1 truncate">{a.menu ?? a.label}</span>
+                    </button>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
+          {chatToggle}
           </div>
         </div>
 
@@ -1428,13 +1523,13 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                 rows={3}
                 maxLength={2000}
                 placeholder={composer.kind === "sticky" ? "What do you think?" : "What should change here?"}
-                className="w-full resize-none rounded-md border-2 border-w-ink bg-w-field px-2 py-1.5 text-w-sm outline-none placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+                className="w-full resize-none rounded-md border-2 border-w-ink bg-w-field px-2 py-1.5 text-w-sm outline-hidden placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
               />
               <div className="flex items-center justify-end gap-1.5">
                 <button type="button" onClick={() => setComposer(null)} className={cn(BTN_GHOST, "h-8 text-w-xs")}>
                   Cancel
                 </button>
-                <button type="submit" disabled={!draftText.trim() || busy} className={cn(BTN_PRIMARY, BTN_SM)}>
+                <button type="submit" disabled={!draftText.trim() || busy} className={cn(BTN_PRIMARY, BTN_SM, "h-8!")}>
                   {composer.kind === "sticky" ? "Stick it" : "Pin it"}
                 </button>
               </div>
@@ -1455,7 +1550,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
               </span>
               <p className="mt-5 text-w-base font-semibold text-w-strong">An empty board</p>
               <p className="mt-1.5 text-balance text-w-sm leading-relaxed text-w-muted">Drop in notes, pictures and live work, or ask an agent to fill it.</p>
-              <p className="mt-3 hidden text-w-xs text-w-muted max-md:block [@media(pointer:coarse)]:block">Add something from the toolbar below.</p>
+              <p className="mt-3 hidden text-w-xs text-w-muted max-md:block pointer-coarse:block">Add something from the toolbar below.</p>
               <ul className={cn("mt-4 flex flex-wrap justify-center gap-x-4 gap-y-2 text-w-xs text-w-muted", COARSE_HIDE)}>
                 {([["S", "Sticky note"], ["I", "Picture"], ["L", "Card"], ["E", "Live terminal or quest"]] as const).map(([key, label]) => (
                   <li key={key} className="flex items-center gap-1.5 whitespace-nowrap">
@@ -1513,7 +1608,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
           <SelectionBar count={chosen.length} agents={agents} actions={guide} channelHint={inWorkspace && workspaceChannel ? "in the open channel" : null} />
         )}
 
-        <div role="toolbar" aria-label="Workspace tools" className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border-2 border-w-ink bg-w-paper/95 p-0.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
+        <div role="toolbar" aria-label="Workspace tools" className="absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-0.5 overflow-x-auto rounded-lg scrollbar-none @3xl/board:left-1/2 @3xl/board:-translate-x-1/2 border-2 border-w-ink bg-w-paper/95 p-0.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
           {tools.map((t) => (
             <ClusterButton key={t.tool} icon={t.icon} label={t.label} hint={t.key} active={t.tool === tool} onClick={() => pick(t.tool)} />
           ))}
@@ -1528,7 +1623,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
         </div>
 
         <div className="absolute bottom-16 right-3 z-20 flex items-center gap-0.5 @3xl/board:bottom-3 rounded-lg border-2 border-w-ink bg-w-paper/95 p-0.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
-          <ClusterButton icon={MapTrifold} label="Minimap" active={minimap} onClick={() => setMinimap((v) => !v)} />
+          <ClusterButton icon={MapTrifold} label={minimap ? "Hide minimap" : "Show minimap"} active={minimap} onClick={() => setMinimap((v) => !v)} />
           <ClusterButton icon={Minus} label="Zoom out" onClick={() => void flow.zoomOut({ duration: reduced() ? 0 : 180 })} />
           <ZoomPercent />
           <ClusterButton icon={Plus} label="Zoom in" onClick={() => void flow.zoomIn({ duration: reduced() ? 0 : 180 })} />
@@ -1604,7 +1699,7 @@ function ThingPicker({ onPick, onClose }: { onPick: (targets: string[]) => void;
           }}
           aria-label="Find a quest, page, to-do, message or agent"
           placeholder="Find a quest, page, to-do or message, or paste quest:..."
-          className="h-9 min-w-0 flex-1 rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-none placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+          className="h-9 min-w-0 flex-1 rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-hidden placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
         />
         <button type="button" onClick={onClose} aria-label="Close" className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-muted hover:bg-w-sand">
           <X size={14} weight="bold" />
@@ -1731,6 +1826,20 @@ function ClusterButton({ icon: Icon, label, hint, active, disabled, onClick }: {
       <Icon size={16} weight={active ? "fill" : "bold"} />
     </button>
   );
+}
+
+const MINIMAP_KEY = "world.canvas.minimap";
+const MINIMAP_REM = { w: 8.5, h: 5.5 };
+
+function useRootRem() {
+  const [rem, setRem] = useState(16);
+  useEffect(() => {
+    const read = () => setRem(parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+    read();
+    window.addEventListener("resize", read);
+    return () => window.removeEventListener("resize", read);
+  }, []);
+  return rem;
 }
 
 export default function ReportCanvas(props: BoardProps) {

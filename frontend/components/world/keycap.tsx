@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 
-export const COARSE_HIDE = "max-md:!hidden [@media(hover:none)]:!hidden [@media(pointer:coarse)]:!hidden";
+export const COARSE_HIDE = "max-md:hidden! [@media(hover:none)]:hidden! pointer-coarse:hidden!";
 
 const TONES = {
   paper: "border-w-line2 border-b-w-ink/50 bg-w-card text-w-text2",

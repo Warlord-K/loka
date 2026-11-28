@@ -298,3 +298,68 @@ def test_main_refuses_without_connection_key(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(slack_watch, "CONNECTION_PATH", tmp_path / "missing.key")
     assert slack_watch.main() == 2
     assert json.loads(capsys.readouterr().out)["error"] == "slack_connection_not_authorized"
+
+
+def test_parse_retry_after_caps_numeric_and_parses_http_date():
+    now = 1794650400.0
+    assert slack_session.parse_retry_after("691200", now=now) == 600
+    assert slack_session.parse_retry_after("45", now=now) == 45
+    assert slack_session.parse_retry_after("0", now=now) == 1
+    assert slack_session.parse_retry_after("Sat, 14 Nov 2026 10:02:00 GMT", now=now) == 120
+    assert slack_session.parse_retry_after("Sun, 22 Nov 2026 10:00:00 GMT", now=now) == 600
+    assert slack_session.parse_retry_after("Fri, 13 Nov 2026 10:00:00 GMT", now=now) == 1
+    assert slack_session.parse_retry_after("not-a-date", now=now) == 30
+    assert slack_session.parse_retry_after(None, now=now) == 30
+
+
+def test_workspace_api_429_caps_retry_after_and_accepts_http_date():
+    import email.message
+    import urllib.error
+
+    class FailingHttp:
+        def __init__(self, header):
+            self.header = header
+
+        def open(self, request, timeout=20):
+            headers = email.message.Message()
+            if self.header is not None:
+                headers["Retry-After"] = self.header
+            raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", headers, None)
+
+    for header, expected in [
+        ("691200", 600),
+        ("Sun, 22 Nov 2099 10:00:00 GMT", 600),
+        ("garbage", 30),
+    ]:
+        workspace = slack_watch.Workspace(SESSION, http=FailingHttp(header))
+        try:
+            workspace.api("client.counts")
+        except slack_watch.RateLimited as limited:
+            assert limited.retry_after == expected
+        else:
+            raise AssertionError("expected RateLimited")
+
+
+def test_watcher_caps_rate_limit_sleep(monkeypatch):
+    watcher = slack_watch.Watcher(interval=4.0)
+    watcher.workspaces = [object()]
+    sleeps = []
+
+    class StopLoop(Exception):
+        pass
+
+    def fake_step():
+        raise slack_watch.RateLimited(691200)
+
+    def fake_sleep(secs):
+        sleeps.append(secs)
+        raise StopLoop()
+
+    monkeypatch.setattr(watcher, "step", fake_step)
+    monkeypatch.setattr(slack_watch.time, "sleep", fake_sleep)
+    monkeypatch.setattr(slack_watch.threading.Thread, "start", lambda self: None)
+    try:
+        watcher.run()
+    except StopLoop:
+        pass
+    assert sleeps == [slack_session.MAX_RETRY_AFTER_SECS]

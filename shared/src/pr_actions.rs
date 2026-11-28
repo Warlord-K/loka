@@ -64,6 +64,47 @@ pub struct ActionSpec {
     pub sha: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet_on_success: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportPrAction {
+    #[serde(alias = "kind")]
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl ReportPrAction {
+    pub fn resolved_sha(&self) -> Option<String> {
+        self.sha
+            .as_deref()
+            .or(self.head_sha.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+    }
+
+    pub fn resolved_on_event(&self) -> Result<Option<&'static str>> {
+        match self.on.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => Ok(None),
+            Some("finished" | "task.finished") => Ok(Some("task.finished")),
+            Some("merged" | "task.merged") => Ok(Some("task.merged")),
+            Some("closed" | "pr_closed" | "task.pr_closed") => Ok(Some("task.pr_closed")),
+            Some(other) => bail!("pr_action.on must be finished, merged or closed, not {other}"),
+        }
+    }
 }
 
 impl ActionSpec {
@@ -303,14 +344,17 @@ pub fn merge_record_problem(spec: &ActionSpec, facts: &Facts) -> Option<String> 
 
 pub const MAX_RULE_REPOS: usize = 20;
 
-pub fn clean_repos(repos: &[String]) -> Result<Vec<String>> {
+fn clean_repos_inner(repos: &[String], allow_org_wildcard: bool) -> Result<Vec<String>> {
     let mut clean: Vec<String> = Vec::new();
     for repo in repos.iter().map(|r| r.trim().trim_start_matches("https://github.com/").trim_end_matches('/')).filter(|r| !r.is_empty()) {
         let valid = repo.split_once('/').is_some_and(|(owner, name)| {
             let part = |p: &str| !p.is_empty() && p.len() <= 100 && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) && p != "." && p != "..";
-            part(owner) && part(name) && !name.contains('/')
+            part(owner) && ((allow_org_wildcard && name == "*") || (part(name) && !name.contains('/')))
         });
         if !valid {
+            if allow_org_wildcard {
+                bail!("{repo} is not a repository name like owner/repo or owner/*.");
+            }
             bail!("{repo} is not a repository name like owner/repo.");
         }
         if !clean.iter().any(|known| known.eq_ignore_ascii_case(repo)) {
@@ -321,6 +365,14 @@ pub fn clean_repos(repos: &[String]) -> Result<Vec<String>> {
         bail!("An approved action can name at most {MAX_RULE_REPOS} repositories.");
     }
     Ok(clean)
+}
+
+pub fn clean_repos(repos: &[String]) -> Result<Vec<String>> {
+    clean_repos_inner(repos, false)
+}
+
+pub fn clean_rule_repos(repos: &[String]) -> Result<Vec<String>> {
+    clean_repos_inner(repos, true)
 }
 
 pub fn checks_on_record(checks: &[Value]) -> Checks {
@@ -377,17 +429,21 @@ pub struct NewAction<'a> {
 }
 
 impl WorldStore {
-    pub async fn grants_repo(&self, owner: Option<Uuid>, org: Option<Uuid>, repo: &str) -> Result<bool> {
+    pub async fn grants_repo(&self, owner: Option<Uuid>, org: Option<Uuid>, repo: &str, agent: Uuid, teams: &[Uuid]) -> Result<bool> {
         Ok(sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (
                SELECT 1 FROM world_rules
                WHERE enabled AND scope = 'allow'
                  AND ((user_id IS NULL AND org_id = $2) OR (user_id = $1 AND (org_id IS NULL OR org_id = $2)))
-                 AND EXISTS (SELECT 1 FROM unnest(github_repos) granted WHERE lower(granted) = lower($3)))",
+                 AND EXISTS (SELECT 1 FROM unnest(github_repos) granted WHERE lower(granted) = lower($3))
+                 AND (cardinality(task_kinds) = 0 OR 'task' = ANY(task_kinds))
+                 AND ((cardinality(agent_ids) = 0 AND cardinality(team_ids) = 0) OR $4 = ANY(agent_ids) OR team_ids && $5))",
         )
         .bind(owner)
         .bind(org)
         .bind(repo)
+        .bind(agent)
+        .bind(teams)
         .fetch_one(self.pool())
         .await?)
     }
@@ -449,10 +505,11 @@ impl WorldStore {
     }
 
     pub async fn set_rule_repos(&self, id: Uuid, user_id: Uuid, global_org: Option<Uuid>, repos: &[String]) -> Result<Option<crate::world::WorldRule>> {
-        let repos = clean_repos(repos)?;
+        let repos = clean_rule_repos(repos)?;
+        self.materialize_default(id, user_id).await?;
         Ok(sqlx::query_as::<_, crate::world::WorldRule>(
             "UPDATE world_rules SET github_repos = $4, updated_at = NOW()
-             WHERE id = $1 AND scope = 'allow' AND (user_id = $2 OR (user_id IS NULL AND org_id = $3))
+             WHERE id = $1 AND (user_id = $2 OR (user_id IS NULL AND org_id = $3))
              RETURNING *",
         )
         .bind(id)
@@ -644,7 +701,8 @@ impl WorldStore {
                 "merge_sha": outcome.merge_sha,
                 "line": line,
             }));
-        crate::world::emit_in(&mut tx, &event, Some((agent_id, outcome.status.event()))).await?;
+        let wake = (!spec.quiet_on_success || outcome.status != OutcomeStatus::Ran).then_some((agent_id, outcome.status.event()));
+        crate::world::emit_in(&mut tx, &event, wake).await?;
         tx.commit().await?;
         Ok(Some(spec))
     }
@@ -721,7 +779,7 @@ mod tests {
     const OTHER: &str = "2222222222222222222222222222222222222222";
 
     fn spec(kind: ActionKind) -> ActionSpec {
-        ActionSpec { kind, repo: "acme/castle".into(), number: 264, sha: HEAD.into(), check: None }
+        ActionSpec { kind, repo: "acme/castle".into(), number: 264, sha: HEAD.into(), check: None, quiet_on_success: false }
     }
 
     fn facts() -> Facts {
@@ -939,7 +997,7 @@ mod tests {
         }
 
         async fn action(&self, kind: ActionKind, on_event: Option<&str>) -> anyhow::Result<AgentSchedule> {
-            let spec = ActionSpec { kind, repo: "Acme/Shop".into(), number: 7, sha: "1111111111111111111111111111111111111111".into(), check: None };
+            let spec = ActionSpec { kind, repo: "Acme/Shop".into(), number: 7, sha: "1111111111111111111111111111111111111111".into(), check: None, quiet_on_success: false };
             self.store
                 .create_pr_action(NewAction { user_id: self.user, agent_id: self.agent, task_id: self.task, spec: &spec, run_at: None, on_event, wait_days: None, note: None })
                 .await
@@ -955,22 +1013,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn loka_defaults_can_be_switched_off_edited_and_reset_and_care_follows_the_repo() -> anyhow::Result<()> {
+        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let q = quest(&url).await?;
+        let defaults = crate::default_rules::DEFAULTS.len();
+        let listed = q.store.list_rules(q.user, q.org).await?;
+        assert_eq!(listed.iter().filter(|r| r.stock).count(), defaults);
+        let id = crate::default_rules::default_id(q.user, "root_cause");
+        q.store.update_rule(id, q.user, None, None, None, Some(false)).await?.expect("a stock default turns into a real rule when changed");
+        assert!(!q.store.rules_for(Some(q.user), q.org).await?.iter().any(|r| r.default_key.as_deref() == Some("root_cause")), "switched off");
+        q.store.update_rule(id, q.user, None, None, Some("Fix the cause."), Some(true)).await?;
+        let edited = q.store.rules_for(Some(q.user), q.org).await?.into_iter().find(|r| r.id == id).unwrap();
+        assert_eq!((edited.body.as_str(), edited.stock), ("Fix the cause.", false));
+        assert_eq!(q.store.delete_rule(id, q.user, None).await?, 1);
+        let reset = q.store.rules_for(Some(q.user), q.org).await?.into_iter().find(|r| r.id == id).unwrap();
+        assert!(reset.stock && reset.body == crate::default_rules::find("root_cause").unwrap().body, "deleting a changed default brings the stock one back");
+        q.store.update_rule(id, q.user, None, None, None, Some(false)).await?;
+
+        let agent = q.store.get_agent(q.agent).await?.unwrap();
+        assert_eq!(q.store.care_for(&agent, Some("Acme/Shop")).await, crate::care::Care::Balanced);
+        q.store.create_rule(Some(q.user), q.org, "care", "careful").await?;
+        let fun = q.store.create_rule(Some(q.user), q.org, "care", "fun").await?;
+        q.store.set_rule_repos(fun.id, q.user, None, &["Acme/Shop".into()]).await?;
+        assert_eq!(q.store.care_for(&agent, Some("acme/shop")).await, crate::care::Care::Fun, "the repo setting wins there");
+        assert_eq!(q.store.care_for(&agent, Some("acme/other")).await, crate::care::Care::Careful);
+        assert!(q.store.create_rule(Some(q.user), q.org, "care", "reckless").await.is_err(), "the database only takes the three levels");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rules_name_only_reachable_targets_and_switch_off_when_their_last_target_goes() -> anyhow::Result<()> {
+        use crate::world::RuleTargets;
+        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let q = quest(&url).await?;
+        let stranger = quest_in(q.pool.clone()).await?;
+        let team: Uuid = sqlx::query_scalar("INSERT INTO agent_teams (owner_user_id, name, slug) VALUES ($1, 'Fleet', $2) RETURNING id")
+            .bind(q.user)
+            .bind(format!("fleet-{}", Uuid::new_v4().simple()))
+            .fetch_one(&q.pool)
+            .await?;
+        let rule = q.store.create_rule(Some(q.user), q.org, "allow", "Restart the Utah trial VM").await?;
+        assert!(matches!(q.store.set_rule_targets(rule.id, q.user, None, Some(&[stranger.agent]), None).await?, RuleTargets::Refused(_)), "never another owner's agent");
+        let RuleTargets::Saved(saved) = q.store.set_rule_targets(rule.id, q.user, None, Some(&[q.agent, q.agent]), Some(&[team])).await? else {
+            panic!("own agent and team are fine");
+        };
+        assert_eq!((saved.agent_ids, saved.team_ids), (vec![q.agent], vec![team]));
+        assert!(matches!(stranger.store.set_rule_targets(rule.id, stranger.user, None, Some(&[]), None).await?, RuleTargets::Missing), "only the rule's owner changes it");
+
+        sqlx::query("DELETE FROM agent_teams WHERE id = $1").bind(team).execute(&q.pool).await?;
+        let kept = q.store.list_rules(q.user, q.org).await?.into_iter().find(|r| r.id == rule.id).unwrap();
+        assert!(kept.enabled && kept.team_ids.is_empty() && kept.agent_ids == vec![q.agent], "one target left keeps it on");
+        sqlx::query("DELETE FROM agent_sessions WHERE agent_id = $1").bind(q.agent).execute(&q.pool).await?;
+        sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(q.agent).execute(&q.pool).await?;
+        let orphan = q.store.list_rules(q.user, q.org).await?.into_iter().find(|r| r.id == rule.id).unwrap();
+        assert!(!orphan.enabled && orphan.agent_ids.is_empty(), "a rule whose last target is gone switches off instead of reaching everyone");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn only_an_enabled_allow_rule_naming_the_repo_grants_actions() -> anyhow::Result<()> {
         let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
             return Ok(());
         };
         let q = quest(&url).await?;
-        assert!(!q.store.grants_repo(Some(q.user), q.org, "Acme/Shop").await?);
+        assert!(!q.store.grants_repo(Some(q.user), q.org, "Acme/Shop", q.agent, &[]).await?);
         let talk = q.store.create_rule(Some(q.user), q.org, "talk", "Be brief").await?;
-        assert!(q.store.set_rule_repos(talk.id, q.user, None, &["Acme/Shop".into()]).await?.is_none());
+        assert!(q.store.set_rule_repos(talk.id, q.user, None, &["Acme/Shop".into()]).await?.is_some(), "any rule can be limited to repos");
+        assert!(!q.store.grants_repo(Some(q.user), q.org, "Acme/Shop", q.agent, &[]).await?, "only an approved action grants pull request actions");
         let allow = q.store.create_rule(Some(q.user), q.org, "allow", "Merge reviewed PRs in Acme/Shop pinned to the head").await?;
         let saved = q.store.set_rule_repos(allow.id, q.user, None, &[" https://github.com/Acme/Shop ".into(), "acme/shop".into()]).await?.unwrap();
         assert_eq!(saved.github_repos, vec!["Acme/Shop".to_string()]);
-        assert!(q.store.grants_repo(Some(q.user), q.org, "acme/shop").await?);
-        assert!(!q.store.grants_repo(Some(q.user), q.org, "Acme/Other").await?);
+        assert!(q.store.grants_repo(Some(q.user), q.org, "acme/shop", q.agent, &[]).await?);
+        assert!(!q.store.grants_repo(Some(q.user), q.org, "Acme/Other", q.agent, &[]).await?);
+        assert!(matches!(q.store.set_rule_targets(allow.id, q.user, None, Some(&[Uuid::new_v4()]), None).await?, crate::world::RuleTargets::Refused(_)));
+        let other: Uuid = sqlx::query_scalar("INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Other', 'claude', 'haiku', $2) RETURNING id")
+            .bind(format!("other-{}", Uuid::new_v4().simple()))
+            .bind(q.user)
+            .fetch_one(&q.pool)
+            .await?;
+        q.store.set_rule_targets(allow.id, q.user, None, Some(&[other]), None).await?;
+        assert!(!q.store.grants_repo(Some(q.user), q.org, "acme/shop", q.agent, &[]).await?, "an approval limited to another agent grants this one nothing");
+        assert!(q.store.grants_repo(Some(q.user), q.org, "acme/shop", other, &[]).await?);
+        q.store.set_rule_targets(allow.id, q.user, None, Some(&[]), None).await?;
         assert!(q.store.set_rule_repos(allow.id, q.user, None, &["not a repo".into()]).await.is_err());
         q.store.update_rule(allow.id, q.user, None, None, None, Some(false)).await?;
-        assert!(!q.store.grants_repo(Some(q.user), q.org, "Acme/Shop").await?);
+        assert!(!q.store.grants_repo(Some(q.user), q.org, "Acme/Shop", q.agent, &[]).await?);
         Ok(())
     }
 
@@ -1167,4 +1298,57 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn quiet_on_success_suppresses_ran_wake_but_wakes_on_skip_and_fail() -> anyhow::Result<()> {
+        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let q = quest(&url).await?;
+        let quiet_spec = ActionSpec {
+            kind: ActionKind::Merge,
+            repo: "Acme/Shop".into(),
+            number: 7,
+            sha: "1111111111111111111111111111111111111111".into(),
+            check: None,
+            quiet_on_success: true,
+        };
+        let green = q
+            .store
+            .create_pr_action(NewAction { user_id: q.user, agent_id: q.agent, task_id: q.task, spec: &quiet_spec, run_at: None, on_event: None, wait_days: None, note: None })
+            .await?;
+        let run_green = q.store.queue_pr_action(&green).await?.unwrap();
+        let merged = Outcome { merge_sha: Some("2222222222222222222222222222222222222222".into()), ..Outcome::ran("") };
+        assert!(q.store.settle_pr_action(run_green, &merged).await?.is_some());
+        let ran_wakes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_inbox WHERE agent_id = $1 AND kind = 'action.ran'")
+            .bind(q.agent)
+            .fetch_one(&q.pool)
+            .await?;
+        assert_eq!(ran_wakes, 0, "quiet_on_success must not wake main session on green path");
+        assert_eq!(q.events("action.ran").await?, 1);
+
+        let skipped = q
+            .store
+            .create_pr_action(NewAction { user_id: q.user, agent_id: q.agent, task_id: q.task, spec: &quiet_spec, run_at: None, on_event: None, wait_days: None, note: None })
+            .await?;
+        let run_skip = q.store.queue_pr_action(&skipped).await?.unwrap();
+        assert!(q.store.settle_pr_action(run_skip, &Outcome::skipped("head moved")).await?.is_some());
+        let skip_wakes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_inbox WHERE agent_id = $1 AND kind = 'action.skipped'")
+            .bind(q.agent)
+            .fetch_one(&q.pool)
+            .await?;
+        assert_eq!(skip_wakes, 1, "quiet_on_success must still wake on skip");
+
+        let failed = q
+            .store
+            .create_pr_action(NewAction { user_id: q.user, agent_id: q.agent, task_id: q.task, spec: &quiet_spec, run_at: None, on_event: None, wait_days: None, note: None })
+            .await?;
+        let run_fail = q.store.queue_pr_action(&failed).await?.unwrap();
+        assert!(q.store.settle_pr_action(run_fail, &Outcome::failed("gh error")).await?.is_some());
+        let fail_wakes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_inbox WHERE agent_id = $1 AND kind = 'action.failed'")
+            .bind(q.agent)
+            .fetch_one(&q.pool)
+            .await?;
+        assert_eq!(fail_wakes, 1, "quiet_on_success must still wake on failure");
+        Ok(())
+    }
 }

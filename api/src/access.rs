@@ -49,10 +49,11 @@ pub fn min_role(method: &Method, path: &str) -> Role {
         ["world", "runners", ..] => Role::Write,
         ["world", "storage", ..] => Role::Write,
         ["world", "environment", ..] => Role::Write,
-        ["world", "command-rules", ..] => Role::Write,
+        ["world", "command-rules", ..] | ["world", "host-permissions", ..] => Role::Write,
         ["world", "shared-keys", ..] => Role::Admin,
         ["world", "people", _, "avatar"] if get => Role::View,
         ["world", "quests"] if get => Role::Read,
+        ["world", "usage", ..] if get => Role::Read,
         ["world", "rules", ..] if !get => Role::Write,
         ["world", "mcp-servers", ..] if !get => Role::Admin,
         ["world", "skills", ..] if !get => Role::Admin,
@@ -289,6 +290,8 @@ mod tests {
         assert_eq!(min_role(&Method::POST, "/world/environment/import"), Role::Write);
         assert_eq!(min_role(&Method::GET, "/world/command-rules"), Role::Write);
         assert_eq!(min_role(&Method::DELETE, "/world/command-rules/x"), Role::Write);
+        assert_eq!(min_role(&Method::GET, "/world/host-permissions"), Role::Write);
+        assert_eq!(min_role(&Method::DELETE, "/world/host-permissions/x"), Role::Write);
         assert_eq!(min_role(&Method::PUT, "/world/environment/TOKEN"), Role::Write);
         assert_eq!(min_role(&Method::DELETE, "/world/environment/TOKEN"), Role::Write);
         assert_eq!(min_role(&Method::GET, "/world/agents/abc/omp-config"), Role::Write);

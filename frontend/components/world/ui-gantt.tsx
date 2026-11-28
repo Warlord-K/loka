@@ -87,11 +87,11 @@ export function GanttView({ title, rows }: { title: string; rows: GanttRow[] }) 
         <Segmented kind="toggle" ariaLabel="Gantt view" value={mode} onChange={setMode} className="shrink-0 border-w-line2 shadow-none" options={[{ value: "timeline", label: "Timeline" }, { value: "list", label: "List" }]} />
       </div>
       {mode === "timeline" ? (
-        <div className="min-w-0 max-w-full max-h-[28rem] overflow-auto [scrollbar-width:thin]" role="region" aria-label={`${title} timeline`} tabIndex={0}>
+        <div className="min-w-0 max-w-full max-h-112 overflow-auto scrollbar-thin" role="region" aria-label={`${title} timeline`} tabIndex={0}>
           {range ? (
-            <div className="min-w-[40rem]">
-              <div className="sticky top-0 z-[3] grid grid-cols-[14rem_minmax(26rem,1fr)] border-b border-w-line bg-w-card text-w-2xs font-semibold text-w-muted">
-                <div className="sticky left-0 z-[4] border-r border-w-line bg-w-card px-3 py-1.5">Work</div>
+            <div className="min-w-160">
+              <div className="sticky top-0 z-3 grid grid-cols-[14rem_minmax(26rem,1fr)] border-b border-w-line bg-w-card text-w-2xs font-semibold text-w-muted">
+                <div className="sticky left-0 z-4 border-r border-w-line bg-w-card px-3 py-1.5">Work</div>
                 <div className="flex items-center justify-between px-3 py-1.5 tabular-nums">
                   <span>Planned dates: {DATE.format(new Date(range.first * DAY))}</span>
                   <span>{DATE.format(new Date(range.last * DAY))}</span>
@@ -106,8 +106,8 @@ export function GanttView({ title, rows }: { title: string; rows: GanttRow[] }) 
                   const width = ((end - start + 1) / total) * 100;
                   const dates = `${dateLabel(row.start)} to ${dateLabel(row.end)}`;
                   return (
-                    <div key={row.id} role="listitem" className="grid min-h-[4.25rem] grid-cols-[14rem_minmax(26rem,1fr)] border-b border-w-line last:border-b-0">
-                      <div className="sticky left-0 z-[2] min-w-0 border-r border-w-line bg-w-card px-3 py-2">
+                    <div key={row.id} role="listitem" className="grid min-h-17 grid-cols-[14rem_minmax(26rem,1fr)] border-b border-w-line last:border-b-0">
+                      <div className="sticky left-0 z-2 min-w-0 border-r border-w-line bg-w-card px-3 py-2">
                         <p className="truncate text-w-xs font-semibold text-w-strong" title={row.label}>{row.label}</p>
                         <RowMeta row={row} />
                         <DependencyText row={row} labels={labels} />
@@ -145,11 +145,11 @@ export function GanttView({ title, rows }: { title: string; rows: GanttRow[] }) 
           )}
         </div>
       ) : (
-        <div className="max-h-[28rem] divide-y divide-w-line overflow-auto [scrollbar-width:thin]" role="list">
+        <div className="max-h-112 divide-y divide-w-line overflow-auto scrollbar-thin" role="list">
           {rows.map((row) => (
             <div key={row.id} role="listitem" className="grid gap-1.5 px-3 py-2.5">
               <div className="min-w-0">
-                <p className="text-w-sm font-semibold text-w-strong [overflow-wrap:anywhere]">{row.label}</p>
+                <p className="text-w-sm font-semibold text-w-strong wrap-anywhere">{row.label}</p>
                 <RowMeta row={row} />
                 <DependencyText row={row} labels={labels} />
               </div>

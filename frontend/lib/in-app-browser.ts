@@ -68,13 +68,6 @@ export function loadPanes(raw: string | null, profiles: string[], fallback: stri
   return panes.length > 0 ? panes : [{ slot: 0, kind: "web", profile: first }];
 }
 
-export function addPane(panes: BrowserPane[], profile: string): BrowserPane[] {
-  if (panes.length >= MAX_PANES) return panes;
-  const used = new Set(panes.map((p) => p.slot));
-  const slot = [0, 1, 2, 3].find((n) => !used.has(n)) ?? panes.length;
-  return [...panes, { slot, kind: "web", profile }];
-}
-
 export function crewChannelName(names: string[]): string {
   const words = [...new Set(names.map((n) => n.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")).filter(Boolean))].sort();
   return `browse-${words.join("-") || "crew"}`.slice(0, 60).replace(/-+$/g, "");
@@ -97,10 +90,6 @@ export function browserShowFrom(seq: number, payload: Record<string, unknown>): 
   const logins = typeof payload.logins === "string" && payload.logins.trim() ? payload.logins.trim().slice(0, 40) : null;
   const by = typeof payload.by === "string" && payload.by.trim() ? payload.by.trim().slice(0, 60) : null;
   return { id: seq, panes, logins, by };
-}
-
-export function shownPanes(show: BrowserShow): BrowserPane[] {
-  return show.panes.map((p, slot) => (p.title ? { slot, kind: "agent", agent: p.agent, title: p.title } : { slot, kind: "agent", agent: p.agent }));
 }
 
 export function pageQuote(page: { url: string; title: string; selection: string; text: string }): { text: string; label: string; context: string } {

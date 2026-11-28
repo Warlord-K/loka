@@ -4,7 +4,23 @@ type ResizeDragEnvironment = {
   requestFrame: (callback: FrameRequestCallback) => number;
   cancelFrame: (handle: number) => void;
   bodyStyle: ResizeStyle;
+  root?: Pick<HTMLElement, "setAttribute" | "removeAttribute">;
 };
+
+let resizing = 0;
+
+function markResizing(root: ResizeDragEnvironment["root"]): () => void {
+  if (!root) return () => {};
+  resizing += 1;
+  root.setAttribute("data-pane-resizing", "");
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    resizing = Math.max(0, resizing - 1);
+    if (resizing === 0) root.removeAttribute("data-pane-resizing");
+  };
+}
 
 type ResizeDragOptions = {
   target: HTMLElement;
@@ -58,13 +74,15 @@ function browserEnvironment(): ResizeDragEnvironment {
     requestFrame: (callback) => window.requestAnimationFrame(callback),
     cancelFrame: (handle) => window.cancelAnimationFrame(handle),
     bodyStyle: document.body.style,
+    root: document.documentElement,
   };
 }
 
-export function startPaneResizeDrag(options: ResizeDragOptions, environment = browserEnvironment()): { cancel: () => void } {
+export function startPaneResizeDrag(options: ResizeDragOptions, environment = browserEnvironment()): { cancel: () => void; stop: () => void } {
   const { target, pointerId, start, axis, cursor, preview, commit, rollback } = options;
   const position = (event: PointerEvent) => axis === "x" ? event.clientX : event.clientY;
   const releaseStyle = acquireStyle(environment.bodyStyle, cursor);
+  const releaseMark = markResizing(environment.root);
   let frame: number | null = null;
   let latest = start;
   let rendered: number | null = null;
@@ -81,13 +99,23 @@ export function startPaneResizeDrag(options: ResizeDragOptions, environment = br
     rendered = latest;
     preview(latest);
   };
+  let captured = false;
+  const globalTarget = typeof window !== "undefined" ? window : null;
   const removeListeners = () => {
     target.removeEventListener("pointermove", move);
     target.removeEventListener("pointerup", up);
     target.removeEventListener("pointercancel", cancel);
     target.removeEventListener("lostpointercapture", lostCapture);
-    if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+    if (!captured && globalTarget) {
+      globalTarget.removeEventListener("pointermove", move);
+      globalTarget.removeEventListener("pointerup", up);
+      globalTarget.removeEventListener("pointercancel", cancel);
+    }
+    try {
+      if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+    } catch {}
     releaseStyle();
+    releaseMark();
   };
   const finish = (next: number | null) => {
     if (settled) return;
@@ -125,7 +153,22 @@ export function startPaneResizeDrag(options: ResizeDragOptions, environment = br
   target.addEventListener("pointerup", up);
   target.addEventListener("pointercancel", cancel);
   target.addEventListener("lostpointercapture", lostCapture);
-  target.setPointerCapture(pointerId);
+  try {
+    target.setPointerCapture(pointerId);
+    captured = target.hasPointerCapture(pointerId);
+  } catch {}
+  if (!captured && globalTarget) {
+    globalTarget.addEventListener("pointermove", move);
+    globalTarget.addEventListener("pointerup", up);
+    globalTarget.addEventListener("pointercancel", cancel);
+  }
 
-  return { cancel: () => finish(null) };
+  const stop = () => {
+    if (settled) return;
+    settled = true;
+    clearFrame();
+    removeListeners();
+  };
+
+  return { cancel: () => finish(null), stop };
 }

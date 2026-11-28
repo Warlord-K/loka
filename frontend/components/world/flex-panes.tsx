@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { useReducedMotion } from "framer-motion";
+import { useReducedMotion } from "motion/react";
 import { cn } from "@/lib/utils";
 
 export type FlexPane = { key: string; grow: number; className?: string; before?: ReactNode; node: ReactNode };
@@ -45,18 +45,28 @@ function Leaving({ grow, className, onGone }: { grow: number; className?: string
       window.clearTimeout(timer);
     };
   }, []);
-  return <div aria-hidden style={{ flexGrow: shrunk ? 0.0001 : grow, flexBasis: 0 }} className={cn("min-h-0 min-w-0 bg-w-sand/40 transition-[flex-grow,opacity] duration-300 ease-w-drawer", shrunk && "opacity-0", className)} />;
+  return <div aria-hidden style={{ flexGrow: shrunk ? 0.0001 : grow, flexBasis: 0 }} className={cn("min-h-0 min-w-0 bg-w-paper/60 transition-[flex-grow,opacity] duration-300 ease-w-drawer", shrunk ? "opacity-0" : "opacity-50", className)} />;
 }
 
 export function FlexPanes({ panes, className }: { panes: FlexPane[]; className?: string }) {
   const reduce = useReducedMotion();
+  const rootRef = useRef<HTMLDivElement>(null);
   const previous = useRef<FlexPane[]>(panes);
   const seen = useRef(new Set(panes.map((pane) => pane.key)));
   const [leaving, setLeaving] = useState<{ key: string; grow: number; className?: string; at: number }[]>([]);
   useLayoutEffect(() => {
     const now = new Set(panes.map((pane) => pane.key));
-    const gone = previous.current.flatMap((pane, at) => (now.has(pane.key) ? [] : [{ key: pane.key, grow: pane.grow, className: pane.className, at }]));
+    const prevTotal = previous.current.reduce((sum, pane) => sum + pane.grow, 0);
+    const nextTotal = panes.reduce((sum, pane) => sum + pane.grow, 0);
+    const customShare = Number(rootRef.current?.getAttribute("data-leave-share"));
+    const gone = previous.current.flatMap((pane, at) => {
+      if (now.has(pane.key)) return [];
+      const share = Number.isFinite(customShare) && customShare > 0 && customShare < 0.99 ? customShare : prevTotal > 0 ? pane.grow / prevTotal : 0;
+      const grow = share > 0 && share < 0.99 && nextTotal > 0 ? (share / (1 - share)) * nextTotal : pane.grow;
+      return [{ key: pane.key, grow, className: pane.className, at }];
+    });
     previous.current = panes;
+    if (rootRef.current?.hasAttribute("data-no-pane-leave")) return;
     if (!gone.length || reduce || panes.length === 0) return;
     setLeaving((current) => [...current.filter((ghost) => !now.has(ghost.key) && !gone.some((g) => g.key === ghost.key)), ...gone]);
   }, [panes, reduce]);
@@ -79,5 +89,5 @@ export function FlexPanes({ panes, className }: { panes: FlexPane[]; className?:
     );
   });
   for (const ghost of ghosts.filter((g) => g.at >= panes.length)) rows.push(<Leaving key={`gone:${ghost.key}`} grow={ghost.grow} className={ghost.className} onGone={() => drop(ghost.key)} />);
-  return <div className={className}>{rows}</div>;
+  return <div ref={rootRef} className={className}>{rows}</div>;
 }

@@ -1,20 +1,17 @@
 export type SplitDir = "row" | "column";
 export type Zone = "left" | "right" | "top" | "bottom" | "center";
 export type Direction = "left" | "right" | "up" | "down";
-export type Dock = "window" | "bottom" | "left" | "right";
 
 export type LayoutNode = { kind: "pane"; id: string } | { kind: "split"; dir: SplitDir; ratio: number; a: LayoutNode; b: LayoutNode };
 export type TermPane = { id: string; device: string | null; native: string | null };
 export type TermTab = { id: string; name: string | null; root: LayoutNode; focus: string };
-export type TermLayout = { v: 1; tabs: TermTab[]; active: string; panes: Record<string, TermPane>; dock: Dock; size: number };
+export type TermLayout = { v: 1; tabs: TermTab[]; active: string; panes: Record<string, TermPane> };
 export type Rect = { x: number; y: number; w: number; h: number };
 
 export const MAX_PANES = 16;
 export const MAX_TABS = 12;
 export const MAX_NAME = 40;
 export const MIN_RATIO = 0.12;
-export const DOCK_SIZE = 0.38;
-export const DOCKS: Dock[] = ["window", "bottom", "left", "right"];
 
 const EPS = 1e-6;
 
@@ -29,10 +26,10 @@ export function newPane(device: string | null = null): TermPane {
   return { id: newId("p"), device, native: null };
 }
 
-export function freshLayout(device: string | null = null, dock: Dock = "window", size = DOCK_SIZE): TermLayout {
+export function freshLayout(device: string | null = null): TermLayout {
   const pane = newPane(device);
   const tab: TermTab = { id: newId("t"), name: null, root: { kind: "pane", id: pane.id }, focus: pane.id };
-  return { v: 1, tabs: [tab], active: tab.id, panes: { [pane.id]: pane }, dock, size };
+  return { v: 1, tabs: [tab], active: tab.id, panes: { [pane.id]: pane } };
 }
 
 export function panesIn(node: LayoutNode): string[] {
@@ -408,15 +405,6 @@ export function clearClosedShellIds(layout: TermLayout, results: ReadonlyMap<str
   return next;
 }
 
-export function setDock(layout: TermLayout, dock: Dock): TermLayout {
-  return layout.dock === dock ? layout : { ...layout, dock };
-}
-
-export function setDockSize(layout: TermLayout, size: number): TermLayout {
-  const clean = Number.isFinite(size) ? Math.min(0.8, Math.max(0.18, size)) : DOCK_SIZE;
-  return { ...layout, size: clean };
-}
-
 export function rectsOf(node: LayoutNode, area: Rect = { x: 0, y: 0, w: 1, h: 1 }): Record<string, Rect> {
   if (node.kind === "pane") return { [node.id]: area };
   const r = node.ratio;
@@ -524,9 +512,7 @@ export function parseLayout(raw: unknown): TermLayout | null {
   }
   if (!tabs.length || Object.keys(panes).length > MAX_PANES) return null;
   const active = typeof data.active === "string" && tabs.some((t) => t.id === data.active) ? data.active : tabs[0].id;
-  const dock = DOCKS.includes(data.dock as Dock) ? (data.dock as Dock) : "window";
-  const size = typeof data.size === "number" && Number.isFinite(data.size) ? Math.min(0.8, Math.max(0.18, data.size)) : DOCK_SIZE;
-  return { v: 1, tabs, active, panes, dock, size };
+  return { v: 1, tabs, active, panes };
 }
 
 export function layoutKey(userId: string | null): string {

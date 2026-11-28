@@ -121,7 +121,7 @@ export function DiffView({ path, patch, summary, side: givenSide, line, startLin
               onClick={(event) => event.stopPropagation()}
               aria-label={`Open ${pullRequest} on GitHub`}
               title={pullRequest ?? undefined}
-              className="inline-flex min-w-0 shrink items-center gap-1 rounded-md border border-w-line2 bg-w-card px-1.5 py-0.5 font-sans text-w-2xs font-semibold text-w-link outline-none hover:bg-w-aqua focus-visible:ring-2 focus-visible:ring-w-teal"
+              className="inline-flex min-w-0 shrink items-center gap-1 rounded-md border border-w-line2 bg-w-card px-1.5 py-0.5 font-sans text-w-2xs font-semibold text-w-link outline-hidden hover:bg-w-aqua focus-visible:ring-2 focus-visible:ring-w-teal"
             >
               <GitPullRequest size={11} weight="bold" className="shrink-0" />
               <span>{pullNumber ? `#${pullNumber}` : "PR"}</span>
@@ -131,7 +131,7 @@ export function DiffView({ path, patch, summary, side: givenSide, line, startLin
       </div>
       {rows.length > 0 ? (
         <div
-          className="overflow-x-auto outline-none [scrollbar-width:thin] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-w-teal"
+          className="overflow-x-auto outline-hidden scrollbar-thin focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-w-teal"
           role="region"
           aria-label={`Code changes in ${path || "review comment"}`}
           tabIndex={0}
@@ -146,9 +146,9 @@ export function DiffView({ path, patch, summary, side: givenSide, line, startLin
                     </tr>
                   ) : (
                     <tr className={cn(value.kind === "ctx" && "bg-w-field", value.kind === "add" && "bg-w-mint", value.kind === "del" && "bg-w-rose")}>
-                      <td className={cn("sticky left-0 z-[2] w-10 min-w-10 select-none border-r border-w-line bg-inherit px-1.5 text-right tabular-nums text-w-muted", marked(value) && "shadow-[inset_3px_0_0_rgb(var(--w-gold))]")}>{value.old ?? ""}</td>
-                      <td className="sticky left-10 z-[2] w-10 min-w-10 select-none border-r border-w-line bg-inherit px-1.5 text-right tabular-nums text-w-muted">{value.new ?? ""}</td>
-                      <td className={cn("sticky left-20 z-[2] w-5 min-w-5 select-none bg-inherit text-center", value.kind === "add" ? "text-w-ok" : value.kind === "del" ? "text-w-danger" : "text-transparent")}>
+                      <td className={cn("sticky left-0 z-2 w-10 min-w-10 select-none border-r border-w-line bg-inherit px-1.5 text-right tabular-nums text-w-muted", marked(value) && "shadow-[inset_3px_0_0_rgb(var(--w-gold))]")}>{value.old ?? ""}</td>
+                      <td className="sticky left-10 z-2 w-10 min-w-10 select-none border-r border-w-line bg-inherit px-1.5 text-right tabular-nums text-w-muted">{value.new ?? ""}</td>
+                      <td className={cn("sticky left-20 z-2 w-5 min-w-5 select-none bg-inherit text-center", value.kind === "add" ? "text-w-ok" : value.kind === "del" ? "text-w-danger" : "text-transparent")}>
                         {value.kind === "add" ? "+" : value.kind === "del" ? "-" : " "}
                       </td>
                       <td className="whitespace-pre pr-3 text-w-strong">{value.text}</td>
@@ -162,7 +162,7 @@ export function DiffView({ path, patch, summary, side: givenSide, line, startLin
       ) : (
         <p className="px-3 py-2.5 text-w-xs text-w-muted">No diff lines came with this comment.</p>
       )}
-      {summary && <p className="whitespace-pre-wrap break-words border-t border-w-line2 bg-w-card px-3 py-2.5 text-w-sm leading-relaxed text-w-text">{summary}</p>}
+      {summary && <p className="whitespace-pre-wrap wrap-break-word border-t border-w-line2 bg-w-card px-3 py-2.5 text-w-sm leading-relaxed text-w-text">{summary}</p>}
     </div>
   );
 }

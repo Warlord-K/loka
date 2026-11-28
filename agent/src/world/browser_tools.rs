@@ -10,7 +10,7 @@ const PROFILE_CHARS: usize = 40;
 pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
     vec![tool(
         "show_browsers",
-        "Lay out up to four of your person's agents' live browsers side by side in their Loka browser window, so they can watch each agent work and take control when needed. Use it when they ask to watch agents browse, or right after you hand several agents browser work (one quest or message each). pages is one entry per pane in order: agent (name or handle of one of your person's agents, you included) and an optional short title such as the task. logins asks your person to let those agents use the cookies of one of their browser profiles (for example Personal or Work); they approve or decline it in the window, you never grant it yourself. It only shows in the Loka Mac app.",
+        "Lay out up to four of your person's agents' live browsers as tabs split side by side in Loka, so they can watch each agent work and take control when needed. Use it when they ask to watch agents browse, or right after you hand several agents browser work (one quest or message each). pages is one entry per browser in order: agent (name or handle of one of your person's agents, you included) and an optional short title such as the task. logins asks your person to let those agents use the cookies of one of their browser profiles (for example Personal or Work); they approve or decline it above the first browser, you never grant it yourself. It only shows in the Loka Mac app.",
         json!({
             "pages": {
                 "type": "array",
@@ -76,7 +76,7 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, name: &str, args: &Va
         None => String::new(),
     };
     Ok(format!(
-        "Asked the Loka Mac app to show {} side by side. It opens the browser window when your person has the Mac app open.{login_note}",
+        "Asked the Loka Mac app to show {} side by side. Your person gets a notice in the Mac app, and the browsers open as split tabs when they click it.{login_note}",
         names.join(", ")
     ))
 }

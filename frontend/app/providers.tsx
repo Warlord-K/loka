@@ -6,6 +6,7 @@ import dynamic from 'next/dynamic';
 import { TooltipLayer } from '@/components/tooltip-layer';
 import { UpdateCard } from '@/components/world/update-card';
 import { SheetDragLayer } from '@/components/world/mobile-shell';
+import { installScrollReveal } from '@/lib/scroll-reveal';
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
@@ -54,7 +55,11 @@ export function Providers({ children }: { children: React.ReactNode }) {
       }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
-    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+    const stopScrollReveal = installScrollReveal();
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      stopScrollReveal();
+    };
   }, []);
 
   return (

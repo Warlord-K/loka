@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { ArrowSquareOut, Play, Books, Buildings, CalendarDots, CheckSquare, Devices, FileText, FlowArrow, Hash, ListChecks, MapTrifold, Square, Student, Terminal, Timer, UserCircle, UsersThree } from "@phosphor-icons/react";
+import { ArrowSquareOut, Globe, Play, Books, Buildings, CalendarDots, CheckSquare, Devices, FileText, FlowArrow, Hash, ListChecks, MapTrifold, Square, Student, Terminal, Timer, UserCircle, UsersThree } from "@phosphor-icons/react";
 import { latestOnly } from "@/lib/latest";
 import { externalFeatureHref, featureLinkFromHref } from "@/lib/feature-links";
 import { cn, safeDecode } from "@/lib/utils";
 import { messageTime, dayLabel, prActionState, worldApi, type ChannelSummary, type TaskBrief, type Todo, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { AgentFace } from "./channel-ui";
+import { SiteIcon } from "./site-icon";
 import { MessageLink, messageRefFromHref, openWorldLink, worldRefFromHref } from "./message-links";
 import { requestSetup, SetupCard } from "./setup-hint";
 import { SlackMark } from "./panels";
@@ -224,7 +225,7 @@ export function useChannelNames(): Map<string, string> {
 }
 
 const CHIP =
-  "inline-flex max-w-[min(22rem,80vw)] items-center gap-1 rounded-md border-2 border-w-ink bg-w-sand px-1.5 py-px align-middle text-w-xs font-semibold text-w-warn no-underline shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,background-color] duration-100 hover:bg-w-field active:translate-y-px";
+  "inline-flex max-w-[min(22rem,80vw)] items-center gap-1 rounded-md border-2 border-w-ink bg-w-sand px-1.5 py-px align-middle text-w-xs font-semibold text-w-warn no-underline shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,translate,scale,rotate,background-color] duration-100 hover:bg-w-field active:translate-y-px";
 const CARD = EMBED_CARD_CLASS;
 
 function Shell({
@@ -240,9 +241,11 @@ function Shell({
   drag,
   source,
   loading = false,
+  lines = 1,
 }: {
   card: boolean;
   loading?: boolean;
+  lines?: 1 | 3;
   icon: ReactNode;
   label: string;
   byline?: ReactNode;
@@ -261,7 +264,7 @@ function Shell({
         <span className="min-w-0 truncate">{byline ?? label}</span>
       </span>
       {loading ? (
-        <span className="text-w-sm leading-snug">
+        <span className={cn("block text-w-sm leading-snug", lines === 3 && "min-h-[4.125em]")}>
           <Shimmer>Loading</Shimmer>
         </span>
       ) : (
@@ -700,7 +703,7 @@ function ReportEmbed({ refId, item, workspace = false, label, card }: { refId: s
     };
   }, [refId]);
   const icon = <FileText size={12} weight="bold" />;
-  if (!state || state.ref !== refId) return <Shell card={card} loading icon={icon} label={label || "page"} />;
+  if (!state || state.ref !== refId) return <Shell card={card} loading lines={3} icon={icon} label={label || "page"} />;
   const report = state.report;
   if (!report) return <Missing label={label || "a page you cannot open"} />;
   const canvas = report.kind === "canvas";
@@ -840,7 +843,7 @@ function PracticeEmbed({ refId, label, card }: { refId: string; label?: string; 
         e.stopPropagation();
         open();
       }}
-      className={cn(CARD, "!flex-row items-start gap-3")}
+      className={cn(CARD, "flex-row! items-start gap-3")}
     >
       {attempt.image_upload_id ? (
         <img src={`/api/world/uploads/${attempt.image_upload_id}`} alt="" loading="lazy" className="h-16 w-16 shrink-0 rounded-md border-2 border-w-line2 bg-w-field object-contain" />
@@ -901,9 +904,36 @@ function linkDetail(url: string): Promise<LinkDetail | null> {
 
 const linkPictures = new Map<string, "shown" | "failed">();
 
+const SITE_NAMES: Record<string, string> = {
+  "meet.google.com": "Google Meet",
+  "docs.google.com": "Google Docs",
+  "drive.google.com": "Google Drive",
+  "calendar.google.com": "Google Calendar",
+  "mail.google.com": "Gmail",
+  "zoom.us": "Zoom",
+  "teams.microsoft.com": "Microsoft Teams",
+  "figma.com": "Figma",
+  "github.com": "GitHub",
+  "x.com": "X",
+  "twitter.com": "X",
+};
+
+function linkSite(url: string): { host: string; name: string; rest: string } | null {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\./, "");
+    const named = SITE_NAMES[host] ?? Object.entries(SITE_NAMES).find(([h]) => host.endsWith(`.${h}`))?.[1];
+    const rest = `${u.pathname === "/" ? "" : u.pathname}${u.search}`.slice(0, 120);
+    return { host: u.hostname, name: named ?? host, rest };
+  } catch {
+    return null;
+  }
+}
+
 export function LinkPreview({ url, children }: { url: string; children: ReactNode }) {
   const known = linkSeen.has(url);
   const [detail, setDetail] = useState<LinkDetail | null>(() => linkSeen.get(url) ?? null);
+  const [settled, setSettled] = useState(known);
   const [instant] = useState(known);
   const [pictured, setPictureState] = useState<"wait" | "shown" | "failed">(() => {
     const image = linkSeen.get(url)?.image;
@@ -916,15 +946,21 @@ export function LinkPreview({ url, children }: { url: string; children: ReactNod
   useEffect(() => {
     if (linkSeen.has(url)) return;
     let live = true;
-    void linkDetail(url).then((d) => live && setDetail(d));
+    void linkDetail(url).then((d) => {
+      if (!live) return;
+      setDetail(d);
+      setSettled(true);
+    });
     return () => {
       live = false;
     };
   }, [url]);
-  const open = !!detail?.title;
+  const site = linkSite(url);
+  const plain = settled && !detail?.title && !!site;
+  const open = !!detail?.title || plain;
   return (
     <span className="block">
-      <ExternalLink href={url} className="break-words text-w-link underline decoration-w-teal/50 hover:decoration-w-link">
+      <ExternalLink href={url} className="wrap-break-word text-w-link underline decoration-w-teal/50 hover:decoration-w-link">
         {children}
       </ExternalLink>
       <span
@@ -932,12 +968,27 @@ export function LinkPreview({ url, children }: { url: string; children: ReactNod
         className={cn("grid", !instant && "transition-[grid-template-rows,opacity] duration-300 ease-w-out motion-reduce:transition-none", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}
       >
         <span className="min-h-0 overflow-hidden">
+          {plain && site && (
+            <ExternalLink
+              href={url}
+              tabIndex={open ? undefined : -1}
+              onClick={(e) => e.stopPropagation()}
+              className="group mt-1.5 flex w-full max-w-md items-center gap-2.5 overflow-hidden rounded-xl border-2 border-w-ink bg-w-card px-3 py-2 no-underline shadow-[0_2px_0_rgb(var(--w-ink))] transition-transform duration-150 ease-w-press active:translate-y-px motion-reduce:transform-none"
+            >
+              <SiteIcon host={site.host} size={18} fallback={<Globe size={18} weight="duotone" className="shrink-0 text-w-muted" />} />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-w-sm font-semibold leading-snug text-w-strong group-hover:text-w-link">{site.name}</span>
+                {site.rest && <span className="truncate text-w-xs leading-snug text-w-text2">{site.rest}</span>}
+              </span>
+              <ArrowSquareOut size={12} weight="bold" className="shrink-0 text-w-muted transition-colors group-hover:text-w-text" />
+            </ExternalLink>
+          )}
           {detail?.title && (
             <ExternalLink
               href={url}
               tabIndex={open ? undefined : -1}
               onClick={(e) => e.stopPropagation()}
-              className="group mt-1.5 block w-full max-w-[28rem] overflow-hidden rounded-xl border-2 border-w-ink bg-w-card no-underline shadow-[0_2px_0_rgb(var(--w-ink))] transition-transform duration-150 ease-w-press active:translate-y-px motion-reduce:transform-none"
+              className="group mt-1.5 block w-full max-w-md overflow-hidden rounded-xl border-2 border-w-ink bg-w-card no-underline shadow-[0_2px_0_rgb(var(--w-ink))] transition-transform duration-150 ease-w-press active:translate-y-px motion-reduce:transform-none"
             >
               {detail.image && pictured !== "failed" && (
                 <span className="relative block aspect-[1.91/1] w-full overflow-hidden border-b-2 border-w-ink bg-w-sand">
@@ -1071,7 +1122,7 @@ function NotionEmbed({ url, title, workspace, page, published, label, card }: { 
           loading="lazy"
           referrerPolicy="no-referrer"
           sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-          className="mt-1 h-[28rem] w-full rounded-lg border-2 border-w-ink bg-w-card"
+          className="mt-1 h-112 w-full rounded-lg border-2 border-w-ink bg-w-card"
           {...{ credentialless: "" }}
         />
       )}
@@ -1112,7 +1163,7 @@ function YouTubeEmbed({ url, id, start, label, card }: { url: string; id: string
   const name = label || "YouTube video";
   if (!card) return <Shell card={false} href={url} icon={<YouTubeMark />} label={name} />;
   return (
-    <span className="my-1.5 block w-full max-w-[28rem] overflow-hidden rounded-xl border-2 border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]" onClick={(e) => e.stopPropagation()}>
+    <span className="my-1.5 block w-full max-w-md overflow-hidden rounded-xl border-2 border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]" onClick={(e) => e.stopPropagation()}>
       <span className="relative block aspect-video w-full overflow-hidden bg-w-ink">
         {playing ? (
           <iframe
@@ -1125,7 +1176,7 @@ function YouTubeEmbed({ url, id, start, label, card }: { url: string; id: string
             className="absolute inset-0 h-full w-full motion-safe:animate-w-fade"
           />
         ) : (
-          <button type="button" onClick={() => setPlaying(true)} aria-label={`Play ${name}`} className="group absolute inset-0 grid place-items-center outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-w-teal">
+          <button type="button" onClick={() => setPlaying(true)} aria-label={`Play ${name}`} className="group absolute inset-0 grid place-items-center outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-w-teal">
             <img
               src={`https://i.ytimg.com/vi/${id}/hqdefault.jpg`}
               alt=""

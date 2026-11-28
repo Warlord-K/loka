@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  CHAT_TAB,
   EMPTY_COMPANION,
   MAIN_TAB,
   MAX_PANES,
@@ -22,22 +21,21 @@ import {
   newGroup,
   companionForStorage,
   cycleTab,
-  dockTab,
+  focusPane,
+  openBeside,
+  openChatSplit,
+  placeBeside,
   makeTab,
   makeThreadTab,
   makeViewTab,
   moveTab,
-  newShellTab,
   newWebTab,
   openTab,
   paneOf,
   readCompanion,
-  regionPanes,
   rehomeHiddenMain,
   resizePanes,
-  shellIds,
   stageCompanionTab,
-  stageChatTab,
   showMain,
   showTab,
   splitTab,
@@ -52,61 +50,73 @@ const Q = "bbbbbbbb-0000-4000-8000-000000000002";
 const S = "cccccccc-0000-4000-8000-000000000003";
 const D = "eeeeeeee-0000-4000-8000-000000000005";
 const keys = (state) => state.panes.map((p) => p.tabs.map((t) => t.key));
-const side = (state) => showTab(state, 0, CHAT_TAB);
 
-test("a fresh layout has the side chat on the right and the main view as the only middle tab", () => {
+test("a fresh layout has the main view as the only middle tab and an empty staging slot", () => {
   assert.deepEqual(keys(EMPTY_COMPANION), [[], [MAIN_TAB]]);
   assert.deepEqual(EMPTY_COMPANION.panes.map((p) => p.region), ["right", "center"]);
   assert.equal(tabShown(EMPTY_COMPANION, MAIN_TAB), true);
   assert.equal(closeTab(EMPTY_COMPANION, MAIN_TAB), EMPTY_COMPANION, "the main tab never closes");
-  assert.equal(dockTab(EMPTY_COMPANION, MAIN_TAB, "left"), EMPTY_COMPANION, "the main tab stays in the middle");
+  assert.equal(placeBeside(EMPTY_COMPANION, MAIN_TAB, "left"), EMPTY_COMPANION, "the main tab stays where it is");
 });
 
 test("opening a tab focuses it and never duplicates it", () => {
-  let state = openTab(side(EMPTY_COMPANION), makeTab("report", R, "Launch notes"));
-  state = openTab(state, makeTab("quest", Q));
+  let state = openTab(EMPTY_COMPANION, makeTab("report", R, "Launch notes"), 1);
+  state = openTab(state, makeTab("quest", Q), 1);
   state = openTab(state, makeTab("report", R));
-  assert.deepEqual(keys(state)[0], [`report:${R}`, `quest:${Q}`]);
-  assert.equal(state.panes[0].active, `report:${R}`);
-  assert.equal(state.open, true);
-  assert.equal(allTabs(state)[0].title, "Launch notes", "a reopen keeps the known title");
+  assert.deepEqual(keys(state)[1], [MAIN_TAB, `report:${R}`, `quest:${Q}`]);
+  assert.equal(state.panes[1].active, `report:${R}`);
+  assert.equal(state.open, false);
+  assert.equal(allTabs(state).find((t) => t.key === `report:${R}`).title, "Launch notes", "a reopen keeps the known title");
 });
 
-test("an implicit chat stages without focus changes, eviction, or duplicate metadata", () => {
+test("opening beside makes a split to the right, reuses it, and moves a hidden sibling out", () => {
   const agent = makeTab("agent", R, "Priya");
-  const staged = stageChatTab(EMPTY_COMPANION, agent);
-  assert.notEqual(staged, EMPTY_COMPANION);
-  assert.deepEqual(keys(EMPTY_COMPANION), [[], [MAIN_TAB]]);
-  assert.deepEqual(keys(staged), [[agent.key], [MAIN_TAB]]);
-  assert.equal(staged.panes[0].active, CHAT_TAB);
-  assert.equal(staged.focus, EMPTY_COMPANION.focus);
-  assert.equal(staged.open, EMPTY_COMPANION.open);
-  const moved = moveTab(staged, agent.key, paneOf(staged, MAIN_TAB));
-  assert.equal(paneOf(moved, agent.key), paneOf(moved, MAIN_TAB));
-  assert.equal(allTabs(moved).filter((tab) => tab.key === agent.key).length, 1);
+  let state = openTab(EMPTY_COMPANION, agent, 1);
+  state = openBeside(state, makeTab("report", Q));
+  assert.deepEqual(centerColumns(state).map((col) => keys(state)[col[0]]), [[MAIN_TAB, agent.key], [`report:${Q}`]]);
+  assert.equal(activeKey(state), `report:${Q}`);
+  state = focusPane(state, paneOf(state, agent.key));
+  state = openBeside(state, makeTab("report", S));
+  assert.equal(centerColumns(state).length, 2, "the next link reuses the column on the right");
+  assert.equal(paneOf(state, `report:${S}`), paneOf(state, `report:${Q}`));
+  const again = openBeside(state, makeTab("report", Q));
+  assert.equal(allTabs(again).filter((t) => t.key === `report:${Q}`).length, 1);
+  assert.equal(activeKey(again), `report:${Q}`);
 
-  const existing = openTab(EMPTY_COMPANION, makeTab("agent", R, "Known title"), 1);
-  assert.equal(stageChatTab(existing, makeTab("agent", R, "Side title")), existing);
-  assert.equal(allTabs(existing).find((tab) => tab.key === agent.key).title, "Known title");
+  let sibling = openTab(openTab(EMPTY_COMPANION, agent, 1), makeTab("report", Q), 1);
+  sibling = showTab(sibling, paneOf(sibling, agent.key), agent.key);
+  sibling = openBeside(sibling, makeTab("report", Q));
+  assert.equal(centerColumns(sibling).length, 2);
+  assert.notEqual(paneOf(sibling, `report:${Q}`), paneOf(sibling, agent.key));
+});
 
-  let full = EMPTY_COMPANION;
-  for (let i = 0; i < MAX_TABS - 1; i++) full = openTab(full, makeTab("report", `cccccccc-0000-4000-8000-0000000000${String(i).padStart(2, "0")}`), 1);
-  assert.equal(allTabs(full).length, MAX_TABS);
-  assert.equal(stageChatTab(full, makeTab("channel", Q, "General")), null);
-  assert.equal(stageChatTab(EMPTY_COMPANION, makeTab("report", Q)), null);
+test("chat split opens directly beside the triggering pane without covering an adjacent non-chat pane", () => {
+  const pages = makeViewTab("pages");
+  const workspaces = makeViewTab("workspaces");
+  const chat = makeTab("agent", R, "Olive");
+  const room = makeTab("room", Q, "Launch week room");
+  let state = openTab(EMPTY_COMPANION, pages, 1);
+  state = placeBeside(stageCompanionTab(state, workspaces), workspaces.key, "right", paneOf(state, pages.key));
+  state = openChatSplit(state, chat, "right", paneOf(state, pages.key));
+  assert.deepEqual(centerColumns(state).map((col) => keys(state)[col[0]]), [[MAIN_TAB, pages.key], [chat.key], [workspaces.key]]);
+  state = openChatSplit(state, room, "right", paneOf(state, workspaces.key));
+  assert.deepEqual(centerColumns(state).map((col) => keys(state)[col[0]]), [[MAIN_TAB, pages.key], [chat.key], [workspaces.key], [room.key]]);
+  state = closeTab(state, chat.key);
+  assert.deepEqual(centerColumns(state).map((col) => keys(state)[col[0]]), [[MAIN_TAB, pages.key], [workspaces.key], [room.key]]);
 });
 
 test("a companion source places without eviction and moves an existing entity", () => {
   const report = makeTab("report", R, "Launch notes");
-  const right = moveTab(stageCompanionTab(EMPTY_COMPANION, report), report.key, 0);
-  assert.equal(paneOf(right, report.key), 0);
-  assert.equal(right.panes[0].active, report.key);
+  const beside = placeBeside(stageCompanionTab(EMPTY_COMPANION, report), report.key, "right");
+  assert.equal(centerColumns(beside).length, 2);
+  assert.equal(beside.panes[paneOf(beside, report.key)].active, report.key);
+  assert.equal(beside.panes[0].tabs.length, 0, "the staging slot never keeps a tab");
   const placed = moveTab(stageCompanionTab(EMPTY_COMPANION, report), report.key, paneOf(EMPTY_COMPANION, MAIN_TAB));
   assert.equal(paneOf(placed, report.key), paneOf(placed, MAIN_TAB));
   assert.equal(placed.panes[paneOf(placed, report.key)].active, report.key);
 
-  const moved = moveTab(stageCompanionTab(placed, makeTab("report", R, "Changed title")), report.key, 0);
-  assert.equal(paneOf(moved, report.key), 0);
+  const moved = placeBeside(stageCompanionTab(placed, makeTab("report", R, "Changed title")), report.key, "right");
+  assert.equal(centerColumns(moved).length, 2);
   assert.equal(allTabs(moved).filter((tab) => tab.key === report.key).length, 1);
   assert.equal(allTabs(moved).find((tab) => tab.key === report.key).title, "Launch notes");
 
@@ -133,19 +143,19 @@ test("the browser and the terminal each have one tab, and bad ids make no tab", 
 });
 
 test("tabs are capped, dropping the oldest other tab but never the main view", () => {
-  let state = side(EMPTY_COMPANION);
-  for (let i = 0; i < MAX_TABS + 3; i++) state = openTab(state, makeTab("report", `cccccccc-0000-4000-8000-0000000000${String(i).padStart(2, "0")}`), 0);
+  let state = EMPTY_COMPANION;
+  for (let i = 0; i < MAX_TABS + 3; i++) state = openTab(state, makeTab("report", `cccccccc-0000-4000-8000-0000000000${String(i).padStart(2, "0")}`), 1);
   assert.equal(allTabs(state).length, MAX_TABS);
   assert.ok(allTabs(state).some((t) => t.key === MAIN_TAB));
 });
 
-test("closing the active tab moves to its neighbour, then back to the chat", () => {
-  let state = openTab(openTab(side(EMPTY_COMPANION), makeTab("report", R)), makeTab("quest", Q));
-  state = closeTab(showTab(state, 0, `report:${R}`), `report:${R}`);
-  assert.equal(state.panes[0].active, `quest:${Q}`);
+test("closing the active tab moves to its neighbour, then back to the main view", () => {
+  let state = openTab(openTab(EMPTY_COMPANION, makeTab("report", R), 1), makeTab("quest", Q), 1);
+  state = closeTab(showTab(state, 1, `report:${R}`), `report:${R}`);
+  assert.equal(state.panes[1].active, `quest:${Q}`);
   state = closeTab(state, `quest:${Q}`);
   assert.deepEqual(keys(state), [[], [MAIN_TAB]]);
-  assert.equal(state.panes[0].active, CHAT_TAB);
+  assert.equal(state.panes[1].active, MAIN_TAB);
   assert.equal(state.open, false);
   assert.equal(closeTab(state, "nope"), state);
 });
@@ -177,36 +187,33 @@ test("a split lands right after the column it came from", () => {
   assert.deepEqual(order, [MAIN_TAB, `report:${Q}`, `report:${S}`]);
 });
 
-test("the pane cap holds across the middle and the docks", () => {
-  let state = side(EMPTY_COMPANION);
+test("the pane cap holds however the middle is split", () => {
+  let state = EMPTY_COMPANION;
   for (let i = 0; i < 12; i++) state = openTab(state, makeTab("report", `dddddddd-0000-4000-8000-0000000000${String(i).padStart(2, "0")}`), 1);
   for (let i = 0; i < 12; i++) state = splitTab(state, `report:dddddddd-0000-4000-8000-0000000000${String(i).padStart(2, "0")}`, i % 2 ? "down" : "right");
   assert.equal(state.panes.length, MAX_PANES);
 });
 
-test("tabs dock to the left, right, bottom or the middle and keep their area", () => {
-  let state = openTab(openTab(openTab(side(EMPTY_COMPANION), makeTab("report", R)), makeTab("quest", Q)), makeTab("terminal", null));
-  state = dockTab(state, "terminal", "bottom");
-  assert.deepEqual(state.panes.map((p) => p.region), ["right", "center", "bottom"]);
+test("a tab splits to the left, right or below the pane it sits in", () => {
+  let state = openTab(openTab(openTab(EMPTY_COMPANION, makeTab("report", R), 1), makeTab("quest", Q), 1), makeTab("terminal", null), 1);
+  state = placeBeside(state, "terminal", "down");
+  assert.deepEqual(centerColumns(state).map((col) => col.map((i) => keys(state)[i])), [[[MAIN_TAB, `report:${R}`, `quest:${Q}`], ["terminal"]]]);
   assert.equal(activeKey(state), "terminal");
-  state = dockTab(state, `quest:${Q}`, "bottom");
-  assert.deepEqual(keys(state)[2], ["terminal", `quest:${Q}`]);
-  state = dockTab(state, `report:${R}`, "left");
-  assert.deepEqual(regionPanes(state, "left"), [3]);
-  state = dockTab(state, "terminal", "center");
-  assert.deepEqual(keys(state)[1], [MAIN_TAB, "terminal"]);
-  assert.equal(state.panes[1].active, "terminal");
-  state = dockTab(state, `report:${R}`, "right");
-  assert.deepEqual(regionPanes(state, "left"), [], "an emptied area disappears");
+  state = placeBeside(state, `report:${R}`, "left", paneOf(state, MAIN_TAB));
+  assert.deepEqual(centerColumns(state).map((col) => keys(state)[col[0]][0]), [`report:${R}`, MAIN_TAB]);
+  state = placeBeside(state, "terminal", "right", paneOf(state, "terminal"));
+  assert.deepEqual(centerColumns(state).map((col) => keys(state)[col[0]][0]), [`report:${R}`, MAIN_TAB, "terminal"], "a lone stacked tab can still take its own column");
+  assert.equal(placeBeside(state, "terminal", "down", paneOf(state, "terminal")), state, "a lone tab has nothing to split from");
+  assert.ok(state.panes.every((p) => p.region === "center" || p.tabs.length === 0));
 });
 
-test("tab cycling wraps through the chat and the tabs of the focused pane", () => {
-  let state = showTab(openTab(openTab(side(EMPTY_COMPANION), makeTab("report", R)), makeTab("quest", Q)), 0, CHAT_TAB);
+test("tab cycling wraps through the tabs of the focused pane", () => {
+  let state = showTab(openTab(openTab(EMPTY_COMPANION, makeTab("report", R), 1), makeTab("quest", Q), 1), 1, MAIN_TAB);
   state = cycleTab(state, 1);
-  assert.equal(state.panes[0].active, `report:${R}`);
+  assert.equal(state.panes[1].active, `report:${R}`);
   state = cycleTab(cycleTab(state, 1), 1);
-  assert.equal(state.panes[0].active, CHAT_TAB);
-  assert.equal(cycleTab(state, -1).panes[0].active, `quest:${Q}`);
+  assert.equal(state.panes[1].active, MAIN_TAB);
+  assert.equal(cycleTab(state, -1).panes[1].active, `quest:${Q}`);
 });
 
 test("collapsing a split merges its tabs behind the surviving pane and focuses it", () => {
@@ -239,7 +246,8 @@ test("expanding one pane to full view keeps tab groups and gives it the full wid
   assert.equal(survivor.groups?.length, 1, "the group survives the merge");
   assert.ok(survivor.tabs.find((t) => t.key === `report:${Q}`)?.group, "the moved tab stays in its group");
   const narrow = paneOf(state, `report:${Q}`);
-  assert.equal(state.panes[narrow].w, 0.4);
+  const main = state.panes[paneOf(state, MAIN_TAB)];
+  assert.ok(Math.abs(state.panes[narrow].w / main.w - 0.4) < 1e-9, "the narrow pane keeps its share");
   const widened = collapsePanes(state, [paneOf(state, MAIN_TAB)], narrow);
   assert.equal(widened.panes[paneOf(widened, `report:${Q}`)].w, 1, "the pane left on its own takes the full width");
 });
@@ -306,17 +314,13 @@ test("web pages are separate tabs, each on its own browser slot", () => {
   assert.equal(makeTab("web", "abcdef123", null, "3"), null, "slots below the classic browser's are refused");
 });
 
-test("chats, channels, single shells and agent browsers are tabs too, and shells keep their device", () => {
-  const shell = newShellTab(D);
-  assert.equal(shell.target, D);
-  assert.notEqual(newShellTab(D).key, shell.key);
-  assert.equal(makeTab("shell", "abcdef123", "x", "not-a-device"), null);
-  let state = openTab(openTab(openTab(EMPTY_COMPANION, makeTab("agent", R, "Priya")), makeTab("channel", Q)), shell);
+test("chats, channels, the terminal and agent browsers are tabs too, and old single shell tabs are dropped", () => {
+  let state = openTab(openTab(openTab(EMPTY_COMPANION, makeTab("agent", R, "Priya")), makeTab("channel", Q)), makeTab("terminal", null));
   state = openTab(state, makeTab("agentbrowser", R));
   assert.deepEqual(allTabs(state).slice(1).map((t) => tabLabel(t)), ["Priya", "Channel", "Terminal", "Agent browser"]);
-  assert.deepEqual(shellIds(state), [shell.id]);
-  const loaded = readCompanion(JSON.stringify(companionForStorage(state)));
-  assert.equal(allTabs(loaded).find((t) => t.kind === "shell").target, D);
+  assert.equal(makeTab("terminal", D).key, "terminal", "there is one terminal tab");
+  const old = readCompanion(JSON.stringify({ panes: [{ tabs: [] }, { region: "center", tabs: [{ kind: "main" }, { kind: "shell", id: "abcdef123", target: D }] }] }));
+  assert.deepEqual(allTabs(old).map((t) => t.key), [MAIN_TAB]);
 });
 
 test("pane sizes are kept within sane bounds", () => {
@@ -324,15 +328,30 @@ test("pane sizes are kept within sane bounds", () => {
   state = resizePanes(state, [{ index: 1, w: 3 }, { index: 2, w: 100 }]);
   assert.deepEqual([state.panes[1].w, state.panes[2].w], [3, 8]);
   const loaded = readCompanion(JSON.stringify(state));
-  assert.deepEqual([loaded.panes[1].w, loaded.panes[2].w], [3, 8]);
+  assert.ok(Math.abs(loaded.panes[2].w / loaded.panes[1].w - 8 / 3) < 1e-9, "a reload keeps the proportions");
+  assert.ok(Math.abs(loaded.panes[1].w + loaded.panes[2].w - 2) < 1e-9, "the columns fill the width");
 });
 
-test("saved layouts load safely, including older shapes", () => {
+test("a pane left alone after a resize fills its whole column and row", () => {
+  let state = openTab(openTab(EMPTY_COMPANION, makeTab("report", R), 1), makeTab("quest", Q), 1);
+  state = placeBeside(state, `quest:${Q}`, "down");
+  state = resizePanes(state, [{ index: paneOf(state, `report:${R}`), h: 0.4 }, { index: paneOf(state, `quest:${Q}`), h: 1.6 }]);
+  state = closeTab(state, `quest:${Q}`);
+  const left = state.panes[paneOf(state, `report:${R}`)];
+  assert.equal(left.h, 1);
+  assert.equal(left.w, 1);
+});
+
+test("saved layouts load safely, and older side and docked tabs come back as splits", () => {
   const oldest = readCompanion(JSON.stringify({ tabs: [{ kind: "report", id: R, title: "Notes" }, { kind: "browser" }, { kind: "evil", id: R }, { kind: "quest", id: "bad" }], active: "browser", open: true }));
-  assert.deepEqual(keys(oldest), [[`report:${R}`, "browser"], [MAIN_TAB]], "an old layout gains the main view in the middle");
-  assert.equal(oldest.panes[0].active, "browser");
-  const docked = readCompanion(JSON.stringify({ panes: [{ tabs: [], region: "left" }, { tabs: [{ kind: "terminal" }], region: "bottom" }, { tabs: [{ kind: "main" }], region: "left" }], open: true }));
-  assert.deepEqual(docked.panes.map((p) => p.region), ["right", "bottom", "center"], "the main view never loads outside the middle");
+  assert.deepEqual(keys(oldest), [[], [MAIN_TAB, `report:${R}`, "browser"]], "an old side pane moves into the middle with the main view");
+  assert.equal(oldest.panes[1].active, "browser");
+  assert.equal(oldest.open, false);
+  const docked = readCompanion(JSON.stringify({ panes: [{ tabs: [], region: "right" }, { tabs: [{ kind: "terminal" }], region: "bottom" }, { tabs: [{ kind: "report", id: R }], region: "left" }, { tabs: [{ kind: "main" }], region: "center" }] }));
+  assert.ok(docked.panes.every((p, i) => (i === 0 ? p.tabs.length === 0 : p.region === "center")), "only the middle holds tabs");
+  assert.deepEqual(centerColumns(docked).map((col) => col.map((i) => keys(docked)[i])), [[[`report:${R}`]], [["terminal"], [MAIN_TAB]]]);
+  const stray = readCompanion(JSON.stringify({ panes: [{ tabs: [], region: "left" }, { tabs: [{ kind: "main" }], region: "left" }] }));
+  assert.equal(stray.panes[paneOf(stray, MAIN_TAB)].region, "center", "the main view never loads outside the middle");
   const twice = readCompanion(JSON.stringify({ panes: [{ tabs: [] }, { tabs: [{ kind: "web", id: "abcdef1234", target: "4" }, { kind: "web", id: "abcdef5678", target: "4" }], region: "center" }] }));
   assert.equal(allTabs(twice).filter((t) => t.kind === "web").length, 1, "two tabs never share a browser slot");
   assert.deepEqual(readCompanion("{nope"), EMPTY_COMPANION);
@@ -341,12 +360,12 @@ test("saved layouts load safely, including older shapes", () => {
 
 test("patch tabs work in memory but never enter or return from storage", () => {
   const patch = makeTab("patch", R, "Review these changes");
-  const state = openTab(openTab(side(EMPTY_COMPANION), makeTab("report", Q, "Notes")), patch);
+  const state = openTab(openTab(EMPTY_COMPANION, makeTab("report", Q, "Notes"), 1), patch, 1);
   assert.equal(tabLabel(patch), "Review these changes");
   const stored = companionForStorage(state);
-  assert.deepEqual(keys(stored)[0], [`report:${Q}`]);
+  assert.deepEqual(keys(stored)[1], [MAIN_TAB, `report:${Q}`]);
   assert.equal(JSON.stringify(stored).includes(R), false);
-  assert.deepEqual(keys(readCompanion(JSON.stringify(state)))[0], [`report:${Q}`]);
+  assert.deepEqual(keys(readCompanion(JSON.stringify(state)))[1], [MAIN_TAB, `report:${Q}`]);
 });
 
 test("a group keeps a short clean name through a save and a reload", async () => {
@@ -379,31 +398,13 @@ test("thread tabs support channel and agent scopes and persist across storage", 
   assert.equal(agThread.key, `thread:agent:${R}:${Q}`);
   assert.equal(makeThreadTab("channel", "bad", "42"), null);
   assert.equal(makeThreadTab("agent", R, "bad"), null);
-  let state = openTab(openTab(EMPTY_COMPANION, chThread, 0), agThread, 0);
-  state = dockTab(state, agThread.key, "bottom");
+  let state = openTab(openTab(EMPTY_COMPANION, chThread, 1), agThread, 1);
+  state = placeBeside(state, agThread.key, "down");
   const loaded = readCompanion(JSON.stringify(companionForStorage(state)));
-  assert.equal(paneOf(loaded, chThread.key), 0);
+  assert.equal(paneOf(loaded, chThread.key), 1);
+  assert.notEqual(paneOf(loaded, agThread.key), 1);
   assert.equal(allTabs(loaded).find((t) => t.key === chThread.key)?.target, `channel:${R}`);
   assert.equal(allTabs(loaded).find((t) => t.key === agThread.key)?.target, `agent:${R}`);
-});
-
-test("promoteToCenter expands docked tabs to full screen when center closes", async () => {
-  const { promoteToCenter } = await import("./companion.ts");
-  let state = openTab(openTab(EMPTY_COMPANION, makeViewTab("lists")), makeViewTab("pages"));
-  state = dockTab(state, "view:lists", "left");
-  state = closeTab(state, "view:pages");
-  const promotedLeft = promoteToCenter(state);
-  assert.equal(centerTabsCount(promotedLeft), 1);
-  assert.equal(promotedLeft.panes[promotedLeft.focus]?.active, "view:lists");
-  assert.equal(promotedLeft.panes.find((p) => p.tabs.some((t) => t.key === "view:lists"))?.region, "center");
-
-  let rightDock = openTab(openTab(EMPTY_COMPANION, makeViewTab("lists")), makeViewTab("pages"));
-  rightDock = dockTab(rightDock, "view:lists", "right");
-  rightDock = { ...closeTab(rightDock, "view:pages"), open: true };
-  const promotedRight = promoteToCenter(rightDock);
-  assert.equal(centerTabsCount(promotedRight), 1);
-  assert.equal(promotedRight.open, false);
-  assert.equal(promotedRight.panes[promotedRight.focus]?.active, "view:lists");
 });
 
 test("moveTab reorders tabs forward and backward within the same pane and supports settings", () => {
@@ -447,7 +448,7 @@ test("groups survive storage and disappear when emptied", async () => {
   assert.equal(groupOf(gone, b.key)?.id, id);
 });
 
-test("collapsing a group moves focus off its tabs and showing one expands it", async () => {
+test("collapsing a group keeps its active tab selected and hides inactive members", async () => {
   const { groupWith, groupOf, updateGroup } = await import("./companion.ts");
   const a = makeTab("report", "aaaaaaaa", "A");
   const b = makeTab("report", "bbbbbbbb", "B");
@@ -458,9 +459,29 @@ test("collapsing a group moves focus off its tabs and showing one expands it", a
   state = showTab(state, at, b.key);
   const id = groupOf(state, a.key).id;
   state = updateGroup(state, id, { collapsed: true });
-  assert.notEqual(state.panes[at].active, b.key);
-  assert.notEqual(state.panes[at].active, a.key);
+  assert.equal(state.panes[at].active, b.key);
+  assert.equal(groupOf(state, a.key).collapsed, true);
+  state = showTab(state, at, c.key);
+  state = updateGroup(state, id, { collapsed: true });
+  assert.equal(state.panes[at].active, c.key);
   state = showTab(state, at, a.key);
+  assert.equal(groupOf(state, a.key).collapsed, false);
+});
+
+test("a group holding every tab in its pane still collapses and expands", async () => {
+  const { groupWith, groupOf, updateGroup } = await import("./companion.ts");
+  const a = makeTab("report", "aaaaaaaa", "A");
+  const b = makeTab("report", "bbbbbbbb", "B");
+  let state = [a, b].reduce((s, t) => openTab(s, t, 1), EMPTY_COMPANION);
+  state = groupWith(state, b.key, a.key);
+  const at = paneOf(state, a.key);
+  state = { ...state, panes: state.panes.map((p, i) => (i === at ? { ...p, tabs: p.tabs.filter((t) => t.key !== MAIN_TAB) } : p)) };
+  state = showTab(state, at, b.key);
+  const id = groupOf(state, a.key).id;
+  state = updateGroup(state, id, { collapsed: true });
+  assert.equal(groupOf(state, a.key).collapsed, true);
+  assert.equal(state.panes[at].active, b.key);
+  state = updateGroup(state, id, { collapsed: false });
   assert.equal(groupOf(state, a.key).collapsed, false);
 });
 

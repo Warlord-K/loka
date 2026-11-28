@@ -173,7 +173,7 @@ mod tests {
         assert!(pick(&work, "").is_none());
     }
 
-    const TOOL_SOURCES: [&str; 15] = [
+    const TOOL_SOURCES: [&str; 16] = [
         include_str!("mcp.rs"),
         include_str!("mcp_rooms.rs"),
         include_str!("mcp_control.rs"),
@@ -189,6 +189,7 @@ mod tests {
         include_str!("canvas_tools.rs"),
         include_str!("practice_tools.rs"),
         include_str!("teams_tools.rs"),
+        include_str!("mcp_keys.rs"),
     ];
 
     const TASK_TEMPLATE: &str = include_str!("../../templates/world_task.txt");
@@ -207,6 +208,8 @@ mod tests {
         let fields = TOOL_SOURCES.iter().chain([&TASK_TEMPLATE]).flat_map(|text| json_keys(text)).chain(quest_options.as_object().into_iter().flat_map(|o| o.keys().map(String::as_str)));
         fields
             .chain(super::super::super::prompts::REPORT_KEYS.iter().copied())
+            .chain(json_keys(super::super::super::prompts::REVIEW_COMMENTS_SECTION))
+            .chain(super::super::super::tabs_tools::PLACEMENTS.iter().copied())
             .chain([super::super::super::tool_catalog::FIND_TOOLS, super::super::super::tool_catalog::USE_TOOL, "tool_search"])
             .chain(loka_shared::powers::ALL.iter().map(|(power, _)| *power))
             .chain(loka_shared::run_causes::Cause::ALL.iter().map(|cause| cause.as_str()))

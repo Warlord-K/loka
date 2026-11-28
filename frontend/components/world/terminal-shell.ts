@@ -129,7 +129,7 @@ export class Shell {
     this.term.loadAddon(this.fitter);
     bindTerminalKeys(this.term, (action) => this.events.shortcut(this.id, action), profile);
     const parking = document.createElement("div");
-    parking.className = "fixed -left-[9999px] top-0 h-[300px] w-[800px]";
+    parking.className = "fixed left-[-9999px] top-0 h-[300px] w-[800px]";
     document.body.appendChild(parking);
     parking.appendChild(this.host);
     this.term.open(this.host);

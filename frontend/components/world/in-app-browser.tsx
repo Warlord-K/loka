@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { ArrowClockwise, ArrowLeft, ArrowRight, ArrowSquareOut, CaretDown, ChatsCircle, ClockCounterClockwise, Globe, HandPointing, LockSimple, MagnifyingGlass, Plus, Quotes, SquareSplitHorizontal, UsersThree, WarningCircle, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { InlineError } from "./error-ui";
@@ -9,7 +9,6 @@ import { SiteIcon } from "./site-icon";
 import { BROWSER_EVENT, browserApi, isDesktopApp, type BrowserBox, type BrowserPage } from "@/lib/desktop";
 import { worldApi, type WorldAgent, type WorldEvent } from "@/lib/world";
 import {
-  addPane,
   addressFor,
   addressParts,
   BROWSER_HOME,
@@ -25,14 +24,12 @@ import {
   loadPanes,
   loadProfiles,
   loadRecent,
-  MAX_PANES,
   pageQuote,
   PANE_TITLE_MAX,
   paneLastKey,
   paneTitle,
   rememberRecent,
   saveProfiles,
-  shownPanes,
   stepHistory,
   type BrowserPane,
   type BrowserShow,
@@ -149,97 +146,45 @@ function settled(el: HTMLElement | null): Promise<void> {
 
 type Talk = (channelId: string) => void | Promise<void>;
 
-export function InAppBrowser({
-  visible,
-  onClose,
-  sideToggle,
-  startUrl,
-  agents = [],
-  onTalk,
-  show = null,
-  inTab = false,
-}: {
-  visible: boolean;
-  onClose: () => void;
-  sideToggle?: ReactNode;
-  startUrl?: string | null;
-  agents?: WorldAgent[];
-  onTalk?: Talk;
-  show?: BrowserShow | null;
-  inTab?: boolean;
-}) {
-  const desktop = isDesktopApp();
+export async function openCrewChannel(crew: WorldAgent[], onTalk: Talk) {
+  const name = crewChannelName(crew.map((a) => a.name));
+  const ids = crew.map((a) => a.id);
+  let channelId: string | null = null;
+  try {
+    channelId = (await worldApi.createChannel(name, "Agents browsing side by side", ids)).id;
+  } catch {
+    const existing = (await worldApi.channels()).find((c) => c.name === name);
+    if (existing) {
+      channelId = existing.id;
+      await Promise.all(ids.map((id) => worldApi.addMember(existing.id, "agent", id).catch(() => null)));
+    }
+  }
+  if (!channelId) throw new Error("no channel");
+  saveDraft(`channel:${channelId}`, "@channel ");
+  await onTalk(channelId);
+}
+
+function useProfiles() {
   const [profiles, setProfiles] = useState<string[]>(() => (typeof window === "undefined" ? [DEFAULT_PROFILE] : loadProfiles(read(PROFILES_KEY))));
-  const [panes, setPanes] = useState<BrowserPane[]>(() =>
-    typeof window === "undefined" ? [{ slot: 0, kind: "web", profile: DEFAULT_PROFILE }] : loadPanes(read(PANES_KEY), loadProfiles(read(PROFILES_KEY)), read(PROFILE_KEY) ?? DEFAULT_PROFILE),
-  );
+  const newProfile = (name: string): string | null => {
+    const clean = name.trim();
+    if (!clean || clean.length > 40) return null;
+    const next = profiles.includes(clean) ? profiles : [...profiles, clean];
+    setProfiles(next);
+    write(PROFILES_KEY, saveProfiles(next));
+    return clean;
+  };
+  return { profiles, newProfile };
+}
+
+function useGrants(desktop: boolean) {
   const [grants, setGrants] = useState<Record<string, string>>({});
   const [granting, setGranting] = useState<string | null>(null);
-  const [sharing, setSharing] = useState(false);
-  const [talking, setTalking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [consent, setConsent] = useState<BrowserShow | null>(null);
-  const shownId = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (!show || shownId.current === show.id) return;
-    shownId.current = show.id;
-    setPanes((all) => {
-      for (const p of all) if (p.kind === "web") void browserApi.close(p.slot).catch(() => {});
-      return shownPanes(show);
-    });
-    setConsent(show.logins ? show : null);
-  }, [show]);
-  const [active, setActive] = useState<number>(() => panes[0]?.slot ?? 0);
-  const activeSlot = panes.some((p) => p.slot === active) ? active : (panes[0]?.slot ?? 0);
-
-  useEffect(() => {
-    if (!desktop || !visible) return;
-    const send = (slot: number, action: PaneAction) => window.dispatchEvent(new CustomEvent(PANE_KEY, { detail: { slot, action } }));
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.defaultPrevented) return;
-      const key = e.key.toLowerCase();
-      if (key === "t" && !e.shiftKey) {
-        e.preventDefault();
-        setPanes((all) => addPane(all, profiles[0] ?? DEFAULT_PROFILE));
-        return;
-      }
-      if (/^[1-4]$/.test(e.key)) {
-        const pane = panes[Number(e.key) - 1];
-        if (!pane) return;
-        e.preventDefault();
-        setActive(pane.slot);
-        send(pane.slot, "focus");
-        return;
-      }
-      const action: PaneAction | null = key === "l" ? "focus" : key === "r" && !e.shiftKey ? "reload" : e.key === "[" ? "back" : e.key === "]" ? "forward" : null;
-      if (!action) return;
-      e.preventDefault();
-      send(activeSlot, action);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [desktop, visible, panes, profiles, activeSlot]);
-
-  useLayoutEffect(() => {
-    if (read(LAST_MIGRATION_KEY)) return;
-    const legacy = read(LAST_KEY);
-    const first = read(PROFILE_KEY) ?? DEFAULT_PROFILE;
-    if (!read(browserLastKey(first)) && legacy) write(browserLastKey(first), legacy);
-    write(LAST_MIGRATION_KEY, "1");
-  }, []);
-
-  useEffect(() => {
-    write(PANES_KEY, JSON.stringify(panes));
-  }, [panes]);
-
   useEffect(() => {
     if (!desktop) return;
     browserApi.grants().then(setGrants, () => {});
   }, [desktop]);
-
-  useLayoutEffect(() => () => void browserApi.close().catch(() => {}), []);
-
   const grant = async (agentId: string, profile: string | null): Promise<boolean> => {
     setGranting(agentId);
     try {
@@ -253,83 +198,103 @@ export function InAppBrowser({
       setGranting(null);
     }
   };
+  return { grants, granting, grant, problem, setProblem };
+}
 
-  const allow = async (ask: BrowserShow) => {
-    setConsent(null);
-    if (!ask.logins) return;
-    if (!profiles.includes(ask.logins)) newProfile(ask.logins);
-    for (const p of ask.panes) await grant(p.agent, ask.logins);
-  };
-
-  const change = (slot: number, next: BrowserPane) => {
-    if (next.kind === "web") write(PROFILE_KEY, next.profile);
-    const current = panes.find((pane) => pane.slot === slot);
-    if (current?.kind === "web" && next.kind === "agent") void browserApi.close(slot).catch(() => {});
-    setPanes((all) => all.map((p) => (p.slot === slot ? next : p)));
-  };
-
-  const remove = (slot: number) => {
-    void browserApi.close(slot).catch(() => {});
-    setPanes((all) => (all.length > 1 ? all.filter((p) => p.slot !== slot) : all));
-  };
-
-  const newProfile = (name: string): string | null => {
-    const clean = name.trim();
-    if (!clean || clean.length > 40) return null;
-    const next = profiles.includes(clean) ? profiles : [...profiles, clean];
-    setProfiles(next);
-    write(PROFILES_KEY, saveProfiles(next));
-    return clean;
-  };
-
+function LoginConsent({ ask, agents, onAllow, onDismiss }: { ask: BrowserShow; agents: WorldAgent[]; onAllow: () => void; onDismiss: () => void }) {
   const byId = new Map(agents.map((a) => [a.id, a]));
-  const crew = [...new Set(panes.flatMap((p) => (p.kind === "agent" && byId.has(p.agent) ? [p.agent] : [])))].map((id) => byId.get(id)!);
-  const firstWeb = panes.find((p) => p.kind === "web")?.slot ?? null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b border-w-line bg-w-lemon/40 px-3 py-2 text-w-sm">
+      <span className="min-w-0 flex-1 text-w-text">
+        {ask.by ?? "Your agent"} asks to let {ask.panes.map((p) => byId.get(p.agent)?.name ?? "an agent").join(", ")} use your {ask.logins} logins.
+      </span>
+      <button type="button" onClick={onDismiss} className={cn(CHIP, CHIP_OFF)}>
+        Not now
+      </button>
+      <button type="button" onClick={onAllow} className={cn(CHIP, CHIP_ON)}>
+        Allow
+      </button>
+    </div>
+  );
+}
 
-  const talk = async () => {
-    if (crew.length === 0 || !onTalk) return;
-    setTalking(true);
-    try {
-      const name = crewChannelName(crew.map((a) => a.name));
-      const ids = crew.map((a) => a.id);
-      let channelId: string | null = null;
-      try {
-        channelId = (await worldApi.createChannel(name, "Agents browsing side by side", ids)).id;
-      } catch {
-        const existing = (await worldApi.channels()).find((c) => c.name === name);
-        if (existing) {
-          channelId = existing.id;
-          await Promise.all(ids.map((id) => worldApi.addMember(existing.id, "agent", id).catch(() => null)));
-        }
+export function InAppBrowser({
+  visible,
+  onClose,
+  sideToggle,
+  startUrl,
+  agents = [],
+  onSplit,
+  onWatch,
+  inTab = false,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  sideToggle?: ReactNode;
+  startUrl?: string | null;
+  agents?: WorldAgent[];
+  onSplit?: () => void;
+  onWatch?: (agentId: string) => void;
+  inTab?: boolean;
+}) {
+  const desktop = isDesktopApp();
+  const { profiles, newProfile } = useProfiles();
+  const [pane, setPane] = useState<BrowserPane>(() => {
+    const saved = typeof window === "undefined" ? [] : loadPanes(read(PANES_KEY), loadProfiles(read(PROFILES_KEY)), read(PROFILE_KEY) ?? DEFAULT_PROFILE);
+    const first = saved.find((p) => p.kind === "web") ?? null;
+    return first ? { ...first, slot: 0 } : { slot: 0, kind: "web", profile: read(PROFILE_KEY) ?? DEFAULT_PROFILE };
+  });
+  const { grants, granting, grant, problem } = useGrants(desktop);
+  const [sharing, setSharing] = useState(false);
+
+  useEffect(() => {
+    if (!desktop || !visible) return;
+    const send = (action: PaneAction) => window.dispatchEvent(new CustomEvent(PANE_KEY, { detail: { slot: pane.slot, action } }));
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.defaultPrevented) return;
+      const key = e.key.toLowerCase();
+      if (key === "t" && !e.shiftKey && onSplit) {
+        e.preventDefault();
+        onSplit();
+        return;
       }
-      if (!channelId) throw new Error("no channel");
-      saveDraft(`channel:${channelId}`, "@channel ");
-      await onTalk(channelId);
-      setProblem(null);
-    } catch {
-      setProblem("The channel could not open. Try again.");
-    } finally {
-      setTalking(false);
+      const action: PaneAction | null = key === "l" ? "focus" : key === "r" && !e.shiftKey ? "reload" : e.key === "[" ? "back" : e.key === "]" ? "forward" : null;
+      if (!action) return;
+      e.preventDefault();
+      send(action);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [desktop, visible, pane.slot, onSplit]);
+
+  useLayoutEffect(() => {
+    if (read(LAST_MIGRATION_KEY)) return;
+    const legacy = read(LAST_KEY);
+    const first = read(PROFILE_KEY) ?? DEFAULT_PROFILE;
+    if (!read(browserLastKey(first)) && legacy) write(browserLastKey(first), legacy);
+    write(LAST_MIGRATION_KEY, "1");
+  }, []);
+
+  useEffect(() => {
+    write(PANES_KEY, JSON.stringify([pane]));
+  }, [pane]);
+
+  useLayoutEffect(() => () => void browserApi.close().catch(() => {}), []);
+
+  const change = (next: BrowserPane) => {
+    if (next.kind === "agent") {
+      onWatch?.(next.agent);
+      return;
     }
+    write(PROFILE_KEY, next.profile);
+    setPane({ ...next, slot: 0 });
   };
 
-  const single = panes.length === 1;
   const controls = (
     <>
-      <button
-        type="button"
-        aria-label="Add a page beside this one"
-        title="Add a page beside this one"
-        disabled={panes.length >= MAX_PANES}
-        onClick={() => setPanes((all) => addPane(all, profiles[0] ?? DEFAULT_PROFILE))}
-        className={GHOST_ICON_BTN}
-      >
-        <SquareSplitHorizontal size={16} weight="bold" />
-      </button>
-      {crew.length > 0 && onTalk && (
-        <button type="button" disabled={talking} onClick={() => void talk()} title="Open a channel with these agents beside the pages" className={cn(GHOST_ICON_BTN, "w-auto gap-1.5 px-2.5 text-w-xs font-semibold")}>
-          <ChatsCircle size={16} weight="bold" />
-          Talk to {crew.length === 1 ? crew[0].name : `these ${crew.length}`}
+      {onSplit && (
+        <button type="button" aria-label="Open a page beside this one" title="Open a page beside this one (Cmd T)" onClick={onSplit} className={GHOST_ICON_BTN}>
+          <SquareSplitHorizontal size={16} weight="bold" />
         </button>
       )}
       <button
@@ -360,7 +325,6 @@ export function InAppBrowser({
 
   return (
     <section className="flex h-full min-h-0 w-full flex-col">
-      {!single && <div className="flex h-14 shrink-0 items-center justify-end gap-1.5 border-b-2 border-dashed border-w-line2 px-3">{controls}</div>}
       <Reveal show={sharing}>
         <div className="border-b border-w-line bg-w-paper px-3 py-3">
           <p className="text-w-sm font-semibold text-w-strong">Which logins your agents use</p>
@@ -377,53 +341,71 @@ export function InAppBrowser({
           </div>
         </div>
       </Reveal>
-      {consent && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-w-line bg-w-lemon/40 px-3 py-2 text-w-sm">
-          <span className="min-w-0 flex-1 text-w-text">
-            {consent.by ?? "Your agent"} asks to let {consent.panes.map((p) => byId.get(p.agent)?.name ?? "an agent").join(", ")} use your {consent.logins} logins.
-          </span>
-          <button type="button" onClick={() => setConsent(null)} className={cn(CHIP, CHIP_OFF)}>
-            Not now
-          </button>
-          <button type="button" onClick={() => void allow(consent)} className={cn(CHIP, CHIP_ON)}>
-            Allow
-          </button>
-        </div>
-      )}
       {problem && <Notice text={problem} />}
-      <div className={cn("grid min-h-0 flex-1 gap-0.5 bg-w-line2", panes.length > 1 && "grid-cols-2", panes.length > 2 && "grid-rows-2")}>
-        {panes.map((pane, i) => {
-          const wide = panes.length === 3 && i === 2;
-          const shared = {
-            pane,
-            profiles,
-            agents,
-            removable: !single,
-            active: !single && pane.slot === activeSlot,
-            trailing: single ? controls : null,
-            grants,
-            onGrant: grant,
-            onChange: (next: BrowserPane) => change(pane.slot, next),
-            onRemove: () => remove(pane.slot),
-            onNewProfile: newProfile,
-          };
-          return (
-            <div key={pane.slot} onPointerDownCapture={() => setActive(pane.slot)} onFocusCapture={() => setActive(pane.slot)} className={cn("flex min-h-0 min-w-0 flex-col bg-w-paper", wide && "col-span-2")}>
-              {pane.kind === "web" ? (
-                <WebPane {...shared} profile={pane.profile} visible={visible} startUrl={pane.slot === firstWeb ? startUrl ?? null : null} />
-              ) : (
-                <AgentPane
-                  {...shared}
-                  agent={byId.get(pane.agent) ?? null}
-                  visible={visible}
-                  login={grants[pane.agent] ?? null}
-                  granting={granting === pane.agent}
-                  onLogin={(p) => void grant(pane.agent, p)}
-                />
-              )}
-            </div>
-          );
-        })}
+      <div className="flex min-h-0 flex-1 flex-col bg-w-paper">
+        <WebPane
+          pane={pane}
+          profiles={profiles}
+          agents={onWatch ? agents : []}
+          removable={false}
+          active={false}
+          trailing={controls}
+          grants={grants}
+          onGrant={grant}
+          onChange={change}
+          onRemove={() => {}}
+          onNewProfile={newProfile}
+          profile={pane.kind === "web" ? pane.profile : DEFAULT_PROFILE}
+          visible={visible}
+          startUrl={startUrl ?? null}
+        />
+      </div>
+    </section>
+  );
+}
+
+export function AgentBrowserTab({ agent, agents, visible, consent, crew, onConsentDone, onTalk }: { agent: WorldAgent | null; agents: WorldAgent[]; visible: boolean; consent?: BrowserShow | null; crew?: WorldAgent[]; onConsentDone?: () => void; onTalk?: Talk }) {
+  const desktop = isDesktopApp();
+  const { profiles, newProfile } = useProfiles();
+  const { grants, granting, grant, problem, setProblem } = useGrants(desktop);
+  const [talking, setTalking] = useState(false);
+  const login = agent ? grants[agent.id] ?? null : null;
+  const allow = async (ask: BrowserShow) => {
+    onConsentDone?.();
+    if (!ask.logins) return;
+    if (!profiles.includes(ask.logins)) newProfile(ask.logins);
+    for (const p of ask.panes) await grant(p.agent, ask.logins);
+  };
+  const talk = async () => {
+    if (!crew?.length || !onTalk) return;
+    setTalking(true);
+    try {
+      await openCrewChannel(crew, onTalk);
+      setProblem(null);
+    } catch {
+      setProblem("The channel could not open. Try again.");
+    } finally {
+      setTalking(false);
+    }
+  };
+  if (!agent) return <p className="m-4 text-w-sm text-w-text2">This agent is not here anymore.</p>;
+  return (
+    <section aria-label={`${agent.name}'s browser`} className="flex min-h-0 min-w-0 flex-1 flex-col bg-w-paper">
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 px-3 text-w-xs">
+        <AgentFace agent={agent} size={16} />
+        <span className="min-w-0 flex-1 truncate font-semibold text-w-text">{agent.status === "thinking" ? <Shimmer>{`${agent.name} is browsing`}</Shimmer> : agent.name}</span>
+        {crew && crew.length > 1 && onTalk && (
+          <button type="button" disabled={talking} onClick={() => void talk()} title="Open a channel with these agents" className={cn(GHOST_ICON_BTN, "w-auto gap-1.5 px-2.5 text-w-xs font-semibold")}>
+            <ChatsCircle size={16} weight="bold" />
+            Talk to these {crew.length}
+          </button>
+        )}
+        {desktop && <LoginPicker profiles={profiles} value={login} busy={granting === agent.id} onPick={(p) => void grant(agent.id, p)} />}
+      </div>
+      {consent?.logins && <LoginConsent ask={consent} agents={agents} onAllow={() => void allow(consent)} onDismiss={() => onConsentDone?.()} />}
+      {problem && <Notice text={problem} />}
+      <div className="min-h-0 flex-1">
+        <BrowserTile key={agent.id} agentId={agent.id} questId={null} name={agent.name} hidden={!visible} />
       </div>
     </section>
   );
@@ -471,7 +453,7 @@ function PaneBar({
   children,
 }: PaneProps & { label: string; icon: ReactNode; choosing: boolean; onChoose: () => void; loading?: boolean; children: ReactNode }) {
   return (
-    <div className={cn("@container/bar relative flex shrink-0 items-center gap-0.5 border-b-2 border-dashed border-w-line2 bg-w-paper px-2", trailing ? "h-[3.75rem]" : "h-12")}>
+    <div className={cn("@container/bar relative flex shrink-0 items-center gap-0.5 border-b-2 border-dashed border-w-line2 bg-w-paper px-2", trailing ? "h-15" : "h-12")}>
       <button
         type="button"
         aria-expanded={choosing}
@@ -714,17 +696,21 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
       still = 0;
       if (!frame) frame = requestAnimationFrame(step);
     };
+    const moves = (e: Event) => {
+      const target = e.target;
+      if (target instanceof Element && host.current && target.contains(host.current)) follow();
+    };
     const observer = new ResizeObserver(follow);
     if (host.current) observer.observe(host.current);
     window.addEventListener("resize", follow);
-    window.addEventListener("transitionrun", follow, true);
-    window.addEventListener("animationstart", follow, true);
+    window.addEventListener("transitionrun", moves, true);
+    window.addEventListener("animationstart", moves, true);
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
       window.removeEventListener("resize", follow);
-      window.removeEventListener("transitionrun", follow, true);
-      window.removeEventListener("animationstart", follow, true);
+      window.removeEventListener("transitionrun", moves, true);
+      window.removeEventListener("animationstart", moves, true);
     };
   }, [desktop, shown, profile, slot, box, blank]);
 
@@ -1023,13 +1009,13 @@ function StartPage({ recent, onOpen, onSearch }: { recent: string[]; onOpen: (ur
   const sites = recent.map((url) => ({ url, parts: addressParts(url) })).filter((site) => site.parts);
   return (
     <div className="relative flex h-full flex-col overflow-y-auto">
-      <div className="relative z-[1] mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-6 pb-40 pt-10 motion-safe:animate-w-rise">
+      <div className="relative z-1 mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-6 pb-40 pt-10 motion-safe:animate-w-rise">
         <h2 className={cn(PIXEL, "text-center text-w-xl leading-tight text-w-strong")}>Where to next?</h2>
         <p className="mt-1.5 text-center text-w-sm text-w-text2">Browse beside your agents. Quote any page into a chat, or hand it to an agent to work on.</p>
         <button
           type="button"
           onClick={onSearch}
-          className={cn("mt-6 flex h-12 w-full items-center gap-3 rounded-xl border-2 border-w-ink bg-w-field px-4 text-left text-w-base text-w-faint shadow-[0_3px_0_rgb(var(--w-ink))] transition-[transform,box-shadow] duration-150 ease-w-out hover:-translate-y-px hover:shadow-[0_4px_0_rgb(var(--w-ink))] active:translate-y-[2px] active:shadow-[0_1px_0_rgb(var(--w-ink))]", FOCUS)}
+          className={cn("mt-6 flex h-12 w-full items-center gap-3 rounded-xl border-2 border-w-ink bg-w-field px-4 text-left text-w-base text-w-faint shadow-[0_3px_0_rgb(var(--w-ink))] transition-[transform,translate,scale,rotate,box-shadow] duration-150 ease-w-out hover:-translate-y-px hover:shadow-[0_4px_0_rgb(var(--w-ink))] active:translate-y-[2px] active:shadow-[0_1px_0_rgb(var(--w-ink))]", FOCUS)}
         >
           <MagnifyingGlass size={18} weight="bold" className="text-w-text2" />
           <span className="flex-1">Search or type a web address</span>
@@ -1051,7 +1037,7 @@ function StartPage({ recent, onOpen, onSearch }: { recent: string[]; onOpen: (ur
                   type="button"
                   onClick={() => onOpen(url)}
                   title={url}
-                  className={cn("flex min-w-0 items-center gap-2.5 rounded-xl border-2 border-w-line bg-w-card px-3 py-2.5 text-left transition-[border-color,background-color,transform] duration-150 ease-w-out hover:border-w-line2 hover:bg-w-paper active:scale-[0.98] motion-reduce:transform-none", FOCUS)}
+                  className={cn("flex min-w-0 items-center gap-2.5 rounded-xl border-2 border-w-line bg-w-card px-3 py-2.5 text-left transition-[border-color,background-color,transform,translate,scale,rotate] duration-150 ease-w-out hover:border-w-line2 hover:bg-w-paper active:scale-[0.98] motion-reduce:transform-none", FOCUS)}
                 >
                   <span className="grid size-8 shrink-0 place-items-center rounded-lg border-2 border-w-line bg-w-paper">
                     <SiteIcon host={parts!.host} size={18} fallback={<span className="text-w-sm font-bold text-w-link">{parts!.host.replace(/^www\./, "").charAt(0).toUpperCase()}</span>} />
@@ -1068,7 +1054,7 @@ function StartPage({ recent, onOpen, onSearch }: { recent: string[]; onOpen: (ur
           <p className="mt-6 text-center text-w-sm text-w-muted">Sites you open here show up for one click next time.</p>
         )}
       </div>
-      <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-36 bg-[url('/landing/town-strip.webp')] bg-[length:auto_100%] bg-bottom bg-repeat-x [image-rendering:pixelated] [mask-image:linear-gradient(to_bottom,transparent,black_45%)]" />
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-36 bg-[url('/landing/town-strip.webp')] bg-size-[auto_100%] bg-bottom bg-repeat-x [image-rendering:pixelated] mask-[linear-gradient(to_bottom,transparent,black_45%)]" />
     </div>
   );
 }

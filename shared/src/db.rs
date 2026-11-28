@@ -39,25 +39,27 @@ const LEGACY_TASK_ACCESS: &str =
     "(user_id = $2 OR ($3 AND org_id = $4 AND assigned_agent_id IS NULL AND assignee_user_id IS NULL))";
 
 async fn set_pr_in(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: Uuid, pr_url: &str, pr_number: i32, promote: bool) -> Result<bool> {
-    let changed = sqlx::query(
-        "UPDATE agent_tasks SET pr_url = COALESCE(pr_url, $1), pr_number = COALESCE(pr_number, $2),
-                status = CASE WHEN $4 AND (pr_url IS NULL OR pr_number IS NULL) AND status NOT IN ('done', 'cancelled') THEN 'review' ELSE status END
-         WHERE id = $3 AND status <> 'cancelled'
-           AND (pr_url IS NULL OR lower(pr_url) = lower($1))
-           AND (pr_number IS NULL OR pr_number = $2)",
-    )
+    crate::world::lock_quest(tx, id).await?;
+    let held = sqlx::query_scalar::<_, bool>(&format!(
+        "UPDATE agent_tasks t SET pr_url = COALESCE(t.pr_url, $1), pr_number = COALESCE(t.pr_number, $2),
+                status = CASE WHEN $4 AND (t.pr_url IS NULL OR t.pr_number IS NULL) AND t.status NOT IN ('done', 'cancelled')
+                              AND NOT {held} THEN 'review' ELSE t.status END
+         WHERE t.id = $3 AND t.status <> 'cancelled'
+           AND (t.pr_url IS NULL OR lower(t.pr_url) = lower($1))
+           AND (t.pr_number IS NULL OR t.pr_number = $2)
+         RETURNING {held}",
+        held = crate::world::QUEST_HELD,
+    ))
     .bind(pr_url)
     .bind(pr_number)
     .bind(id)
     .bind(promote)
-    .execute(&mut **tx)
-    .await?
-    .rows_affected()
-        > 0;
-    if changed {
+    .fetch_optional(&mut **tx)
+    .await?;
+    if held.is_some_and(|held| !held || !promote) {
         crate::milestones::arm_merge_in(tx, id).await?;
     }
-    Ok(changed)
+    Ok(held.is_some())
 }
 
 #[derive(Clone)]
@@ -746,24 +748,28 @@ impl Database {
         let old_url = old_pr.url();
         let new_url = new_pr.url();
         let mut tx = self.pool.begin().await?;
-        let changed = sqlx::query(
-            "UPDATE agent_tasks
-             SET pr_url = $4, pr_number = $5, status = 'review', error_message = NULL
-             WHERE id = $1 AND status <> 'cancelled'
-               AND lower(pr_url) = lower($2) AND (pr_number IS NULL OR pr_number = $3)
-               AND lower(regexp_replace(trim(trailing '/' from regexp_replace(trim(COALESCE(repo, '')), '^https?://github\\.com/', '', 'i')), '\\.git$', '')) = lower($6)",
-        )
+        crate::world::lock_quest(&mut tx, task_id).await?;
+        let held = sqlx::query_scalar::<_, bool>(&format!(
+            "UPDATE agent_tasks t
+             SET pr_url = $4, pr_number = $5,
+                 status = CASE WHEN {held} THEN t.status ELSE 'review' END,
+                 error_message = CASE WHEN {held} THEN t.error_message END
+             WHERE t.id = $1 AND t.status <> 'cancelled'
+               AND lower(t.pr_url) = lower($2) AND (t.pr_number IS NULL OR t.pr_number = $3)
+               AND lower(regexp_replace(trim(trailing '/' from regexp_replace(trim(COALESCE(t.repo, '')), '^https?://github\\.com/', '', 'i')), '\\.git$', '')) = lower($6)
+             RETURNING {held}",
+            held = crate::world::QUEST_HELD,
+        ))
         .bind(task_id)
         .bind(old_url)
         .bind(expected_old_number)
         .bind(new_url)
         .bind(new_number)
         .bind(old_pr.repo())
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-            == 1;
-        if changed {
+        .fetch_optional(&mut *tx)
+        .await?;
+        let changed = held.is_some();
+        if held == Some(false) {
             crate::milestones::arm_merge_in(&mut tx, task_id).await?;
         }
         tx.commit().await?;

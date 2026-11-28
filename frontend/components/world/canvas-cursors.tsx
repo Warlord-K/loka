@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { useStoreApi } from "@xyflow/react";
+import { useReactFlowStoreApi } from "@xyflow/react";
 import { cn } from "@/lib/utils";
 import { canvasItemKind, canvasItemLabel, reportsApi, type CanvasItem } from "@/lib/reports";
 import { SIGNAL_EVENT, type WorldAgent, type WorldEvent } from "@/lib/world";
@@ -53,7 +53,7 @@ interface Waiting {
 const stillMotion = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function CanvasCursors({ reportId, items, agents, meId }: { reportId: string; items: CanvasItem[]; agents: WorldAgent[]; meId: string | null }) {
-  const store = useStoreApi();
+  const { viewportStore: store, optionsStore } = useReactFlowStoreApi();
   const [shown, setShown] = useState<Shown[]>([]);
   const cursors = useRef(new Map<string, Cursor>());
   const incoming = useRef(new Map<string, Waiting>());
@@ -272,7 +272,7 @@ export function CanvasCursors({ reportId, items, agents, meId }: { reportId: str
 
   const tab = useRef<string | null>(null);
   useEffect(() => {
-    const pane = store.getState().domNode;
+    const pane = optionsStore.getState().domNode;
     if (!pane || !meId) return;
     tab.current ??= newTabId();
     const me = tab.current;
@@ -338,11 +338,11 @@ export function CanvasCursors({ reportId, items, agents, meId }: { reportId: str
       if (raf !== null) window.cancelAnimationFrame(raf);
       leave(true);
     };
-  }, [store, reportId, meId]);
+  }, [store, optionsStore, reportId, meId]);
 
   if (!shown.length) return null;
   return (
-    <div aria-hidden className="pointer-events-none absolute inset-0 z-[6] overflow-hidden">
+    <div aria-hidden className="pointer-events-none absolute inset-0 z-6 overflow-hidden">
       {shown.map(({ actor, agent, person, label }) => (
         <CursorRow key={actor} actor={actor} agent={agent} person={person} label={label} register={register} />
       ))}

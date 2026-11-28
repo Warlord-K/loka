@@ -5,16 +5,17 @@ import { parseTokens, tokenText } from "@/lib/budgets";
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
-import { Archive, ArrowCounterClockwise, Broom, Stack, Star, Globe, HandArrowUp, LockSimple, MagnifyingGlass, Plus, ShieldCheck, Trash, X, Rss, CalendarBlank, Plugs, BookOpen, ChartBar, GithubLogo, UsersThree } from "@phosphor-icons/react";
+import { Archive, ArrowCounterClockwise, Broom, Stack, Star, Globe, HandArrowUp, Heartbeat, LockSimple, MagnifyingGlass, Plus, ShieldCheck, Trash, X, Rss, CalendarBlank, Plugs, BookOpen, ChartBar, GithubLogo, UsersThree } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { APPROVAL_MODES, compactNumber, formatUsage, reviewerLabel, type AgentUsageRow, POWERS, SUBSCRIPTION_EVENTS, worldApi, WorldApiError, type AgentFeed, type FeedSecret, type AgentSchedule, prActionState, type AgentWatch, type WorldEvent, type AgentUsage, type ApprovalMode, type QuestContext, type McpServer, type Person, type Skill, type WorldAgent } from "@/lib/world";
-import { BTN, BTN_MD, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT } from "./styles";
+import { APPROVAL_MODES, approvalHint, compactNumber, formatUsage, reviewerLabel, type AgentUsageRow, POWERS, SUBSCRIPTION_EVENTS, worldApi, WorldApiError, type AgentFeed, type FeedSecret, type AgentSchedule, prActionState, type AgentWatch, type WorldEvent, type AgentUsage, type ApprovalMode, type QuestContext, type McpServer, type Person, type Skill, type WorldAgent } from "@/lib/world";
+import { BTN, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, PILL_DANGER, PILL_INFO, PILL_NEUTRAL, PILL_OK, PILL_WARN } from "./styles";
 import { ConfirmDelete, WSelect } from "./controls";
 import { CliPicker, ModelPicker, cliModelsFor, useBackendCatalog } from "./runtime-controls";
 import { QuestContextPicker } from "./context-control";
 import { VoiceField } from "./voice-ui";
 import { SlackMark, useWorldRefresh } from "./panels";
-import { EmptyState, SEARCH_ROW_FOCUS, SEARCH_ROW_RING, SwitchMark } from "./settings-shell";
+import { Disclose, EmptyState, InfoNote, Loaded, SEARCH_ROW_FOCUS, SEARCH_ROW_RING, SettingsCard, SettingsGroup, Switch, SwitchMark } from "./settings-shell";
+import { Shimmer } from "./shimmer";
 import { CornerCopy } from "./chat-kit";
 import { CrewMix } from "./crew-ui";
 import { ASKING_MODES, askingServed, cleanVariants, MAX_CREW } from "@/lib/quest-room-api";
@@ -101,7 +102,7 @@ export function TagChips({
             }}
             placeholder="tag"
             aria-label="New tag"
-            className="w-24 rounded-[0.3rem] border-[1.5px] border-w-ink bg-w-field px-2 py-0.5 text-w-2xs outline-none focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+            className="w-24 rounded-[0.3rem] border-[1.5px] border-w-ink bg-w-field px-2 py-0.5 text-w-2xs outline-hidden focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
           />
         ) : (
           <button
@@ -167,7 +168,7 @@ export function ApprovalRow({ agent, canChange, onUpdated }: { agent: WorldAgent
       setBusy(false);
     }
   };
-  const fallback = agent.cli === "claude" ? "Haiku models cannot run auto approve, so pick Sonnet or Opus, or Full access." : agent.cli === "codex" ? null : `${agent.cli} has no safety check, so it always runs with full access.`;
+  const fallback = agent.cli === "claude" ? "Haiku models cannot run auto approve, so pick Sonnet or Opus." : agent.cli === "codex" ? null : `${agent.cli} has no safety check, so Auto approve works like Full access, still inside the sandbox.`;
   return (
     <section className={cn(SECTION, "flex flex-wrap items-center gap-3 space-y-0")}>
       <span aria-hidden className={cn(ROW_ICON, "text-w-link")}>
@@ -180,11 +181,11 @@ export function ApprovalRow({ agent, canChange, onUpdated }: { agent: WorldAgent
       </span>
       <WSelect
         ariaLabel="Approval mode"
-        className="w-full max-w-[12rem] @md:w-44"
+        className="w-full max-w-48 @md:w-44"
         value={mode}
         disabled={busy}
         onChange={(v) => void pick(v as ApprovalMode)}
-        options={APPROVAL_MODES.map((m) => ({ value: m.value, label: m.label, hint: m.hint }))}
+        options={APPROVAL_MODES.map((m) => ({ value: m.value, label: m.label, hint: approvalHint(m, agent.cli) }))}
       />
     </section>
   );
@@ -261,7 +262,7 @@ export function AskingRow({ agent, canChange, onUpdated }: { agent: WorldAgent; 
         </span>
         <WSelect
           ariaLabel="Access"
-          className="w-full max-w-[12rem] @md:w-44"
+          className="w-full max-w-48 @md:w-44"
           value={mode}
           disabled={busy}
           onChange={(v) => v !== mode && void save({ asking: v as Asking })}
@@ -605,7 +606,7 @@ export function SubscriptionsSection({ agentId, agentName, canChange }: { agentI
       )}
       {canChange && (
         <form onSubmit={addCustom} className="flex flex-wrap gap-2">
-          <input className={cn(INPUT, "min-w-[12rem] font-mono text-w-sm")} placeholder="task.merged or task." value={custom} onChange={(e) => setCustom(e.target.value)} aria-label="Other event type" />
+          <input className={cn(INPUT, "min-w-48 font-mono text-w-sm")} placeholder="task.merged or task." value={custom} onChange={(e) => setCustom(e.target.value)} aria-label="Other event type" />
           <button type="submit" disabled={!custom.trim()} className={BTN_SECONDARY_SM}>
             <Plus size={12} weight="bold" />
             Add
@@ -919,8 +920,8 @@ function FeedRanges({ agentId, feed, canChange, onSaved }: { agentId: string; fe
 
 export function FeedsSection({ agentId, agentName, canChange, focusId }: { agentId: string; agentName: string; canChange: boolean; focusId?: string }) {
   const queryClient = useQueryClient();
-  const feedsQuery = useQuery({ queryKey: qk.agent.feeds(agentId), queryFn: () => worldApi.feeds(agentId) });
-  const feeds: AgentFeed[] | null = feedsQuery.data ?? (feedsQuery.isError ? EMPTY_FEEDS : null);
+  const feedsQuery = useQuery({ queryKey: qk.agent.feeds(agentId), queryFn: () => worldApi.feeds(agentId), staleTime: 30_000 });
+  const feeds: AgentFeed[] = feedsQuery.data ?? EMPTY_FEEDS;
   const [error, setError] = useState<string | null>(null);
   const [making, setMaking] = useState(false);
   const [shown, setShown] = useState<FeedSecret | null>(null);
@@ -940,124 +941,140 @@ export function FeedsSection({ agentId, agentName, canChange, focusId }: { agent
       setShown(await run());
       setRotating(null);
     }, failure);
-  if (feeds === null) return null;
   return (
-    <section className={SECTION}>
-      <div className="flex items-center gap-2">
-        <p className="flex-1 text-w-sm font-semibold text-w-strong">Feeds</p>
-        {canChange && !making && (
-          <button type="button" onClick={() => { setMaking(true); setShown(null); }} className={BTN_SECONDARY_SM}>
-            <Plus size={12} weight="bold" /> New webhook
-          </button>
-        )}
-      </div>
-      <p className="text-w-xs text-w-muted">
-        {agentName} wakes up when something new lands on these. Ask in chat to add one, like &quot;watch this RSS feed for critical CVEs&quot;. Every webhook call is checked before {agentName} sees it: who sent it, whether it is the kind of call you expect, and which fields are passed on.
-      </p>
-      {making && (
-        <NewWebhookForm
-          agentId={agentId}
-          onCancel={() => setMaking(false)}
-          onMade={(data) => {
-            setMaking(false);
-            setShown(data);
-            refresh();
-          }}
-        />
-      )}
-      {shown && <FeedSecretCard data={shown} onDone={() => setShown(null)} />}
-      <ul className="space-y-1.5">
-        {feeds.length === 0 && (
-          <li>
+    <Loaded
+      ready={!feedsQuery.isPending}
+      label="Loading feeds"
+      error={feedsQuery.isError ? "Could not load feeds" : null}
+      onRetry={() => void feedsQuery.refetch()}
+    >
+      <SettingsGroup
+        title="Feeds and webhooks"
+        description={`${agentName} wakes up when something new lands here. Every webhook call is checked before ${agentName} sees it.`}
+        action={
+          canChange && (
+            <button
+              type="button"
+              onClick={() => {
+                setMaking((cur) => !cur);
+                setShown(null);
+              }}
+              className={making ? BTN_SECONDARY_SM : BTN_PRIMARY_SM}
+            >
+              {making ? <X size={12} weight="bold" /> : <Plus size={12} weight="bold" />}
+              {making ? "Cancel" : "New webhook"}
+            </button>
+          )
+        }
+      >
+        <div className="space-y-3">
+          <Disclose open={making}>
+            <SettingsCard>
+              <NewWebhookForm
+                agentId={agentId}
+                onCancel={() => setMaking(false)}
+                onMade={(data) => {
+                  setMaking(false);
+                  setShown(data);
+                  refresh();
+                }}
+              />
+            </SettingsCard>
+          </Disclose>
+          {shown && <FeedSecretCard data={shown} onDone={() => setShown(null)} />}
+          {feeds.length === 0 ? (
             <EmptyState icon={Rss} title="Feeds will live here" description="An RSS feed or webhook wakes this agent when something new arrives." />
-          </li>
-        )}
-        {feeds.map((f) => {
-          const auth = feedAuthLine(f);
-          return (
-            <li key={f.id} {...(focusId === f.id ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-start gap-2 rounded-md border border-w-line bg-w-field/70 px-2.5 py-1.5", f.paused && "opacity-60", SEARCH_ROW_RING)}>
-              <span className="min-w-0 flex-1 space-y-0.5">
-                <span className="flex items-center gap-1.5">
-                  <span className="rounded-md border border-w-line2 px-1 text-w-3xs text-w-muted">{f.kind === "rss" ? "RSS" : "Webhook"}</span>
-                  <span className="truncate font-medium">{f.name}</span>
-                </span>
-                <span className="block truncate font-mono text-w-xs text-w-text2 select-all" title={f.kind === "rss" ? (f.url ?? "") : (f.webhook_url ?? "")}>
-                  {f.kind === "rss" ? f.url : f.webhook_url}
-                </span>
-                <span className="block text-w-xs text-w-muted">
-                  {f.kind === "rss" ? feedEvery(f.poll_secs) : f.intake?.source ? `from ${f.intake.source}` : `${f.format} format`}
-                  {f.filter ? ` · filter: ${f.filter}` : ""}
-                  {` · ${f.item_count} delivered`}
-                  {f.last_item_at ? <RelativeTime at={f.last_item_at} prefix=" · last " /> : ""}
-                  {f.paused ? " · paused" : ""}
-                </span>
-                {auth && (
-                  <span className={cn("flex items-center gap-1 text-w-xs", auth.tone === "ok" ? "text-w-ok" : auth.tone === "warn" ? "text-w-danger" : "text-w-muted")}>
-                    {auth.tone === "ok" ? <ShieldCheck size={12} weight="bold" /> : <LockSimple size={12} weight="bold" />}
-                    {auth.text}
-                  </span>
-                )}
-                {f.kind === "webhook" && <FeedRanges agentId={agentId} feed={f} canChange={canChange} onSaved={refresh} />}
-                {f.kind === "webhook" && f.checks && <span className="block text-w-xs text-w-muted">Checks: {f.checks}</span>}
-                {f.kind === "webhook" && (f.turned_away ?? 0) > 0 && (
-                  <span className="block text-w-xs text-w-warn">
-                    {f.turned_away} {f.turned_away === 1 ? "call" : "calls"} turned away by its checks{f.turned_away_why ? `, last because ${f.turned_away_why}` : ""}
-                  </span>
-                )}
-                {f.last_error && <span className="block text-w-xs text-w-danger">{f.last_error}</span>}
-                {canChange && f.kind === "webhook" && (
-                  <span className="flex flex-wrap gap-1.5 pt-1">
-                    {f.secret_unseen && (
-                      <button type="button" onClick={() => void show(() => worldApi.revealFeedSecret(agentId, f.id), "Could not show that secret.")} className={BTN_SECONDARY_SM}>
-                        Show secret once
-                      </button>
-                    )}
-                    {f.auth_mode === "address" ? (
-                      <button type="button" onClick={() => void act(() => worldApi.updateFeedChecks(agentId, f.id, { auth: "secret" }), "Could not change how this sender is checked.")} className={BTN_SECONDARY_SM}>
-                        Require the secret
-                      </button>
-                    ) : (
-                      (f.allowed_ips?.length ?? 0) > 0 && (
-                        <button type="button" onClick={() => void act(() => worldApi.updateFeedChecks(agentId, f.id, { auth: "address" }), "Could not change how this sender is checked.")} className={BTN_SECONDARY_SM}>
-                          Accept by address only
-                        </button>
-                      )
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (rotating !== f.id) {
-                          setRotating(f.id);
-                          return;
-                        }
-                        void show(() => worldApi.rotateFeedSecret(agentId, f.id), "Could not rotate that secret.");
-                      }}
-                      onBlur={() => setRotating(null)}
-                      className={cn(BTN_SECONDARY_SM, rotating === f.id && "bg-w-alert text-w-onalert hover:bg-w-alert")}
-                    >
-                      {rotating === f.id ? "The old secret stops working. Rotate?" : f.has_secret ? "Rotate secret" : "Make secret"}
-                    </button>
-                  </span>
-                )}
-              </span>
-              {canChange && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void act(() => worldApi.pauseFeed(agentId, f.id, !f.paused), "Could not change that feed.")}
-                    className={BTN_SECONDARY_SM}
-                  >
-                    {f.paused ? "Resume" : "Pause"}
-                  </button>
-                  <ConfirmDelete label={`Remove ${f.name}`} onConfirm={() => void act(() => worldApi.removeFeed(agentId, f.id), "Could not remove that feed.")} />
-                </>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {error && <p role="alert" className="text-w-xs text-w-danger">{error}</p>}
-    </section>
+          ) : (
+            <SettingsCard rows>
+              <ul className="divide-y divide-w-line/80">
+                {feeds.map((f) => {
+                  const auth = feedAuthLine(f);
+                  return (
+                    <li key={f.id} {...(focusId === f.id ? SEARCH_ROW_FOCUS : {})} className={cn("flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-w-sand/20 @lg:flex-row @lg:items-start", f.paused && "opacity-65", SEARCH_ROW_RING)}>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={PILL_NEUTRAL}>{f.kind === "rss" ? "RSS" : "Webhook"}</span>
+                          <span className="truncate text-w-sm font-semibold text-w-strong">{f.name}</span>
+                          {f.paused && <span className={PILL_NEUTRAL}>Paused</span>}
+                        </div>
+                        <p className="truncate font-mono text-w-xs text-w-text2 select-all" title={f.kind === "rss" ? (f.url ?? "") : (f.webhook_url ?? "")}>
+                          {f.kind === "rss" ? f.url : f.webhook_url}
+                        </p>
+                        <p className="text-w-xs text-w-muted tabular-nums">
+                          {f.kind === "rss" ? feedEvery(f.poll_secs) : f.intake?.source ? `from ${f.intake.source}` : `${f.format} format`}
+                          {f.filter ? ` · filter: ${f.filter}` : ""}
+                          {` · ${f.item_count} delivered`}
+                          {f.last_item_at ? <RelativeTime at={f.last_item_at} prefix=" · last " /> : ""}
+                        </p>
+                        {auth && (
+                          <p className={cn("flex items-center gap-1 text-w-xs", auth.tone === "ok" ? "text-w-ok" : auth.tone === "warn" ? "text-w-danger" : "text-w-muted")}>
+                            {auth.tone === "ok" ? <ShieldCheck size={12} weight="bold" /> : <LockSimple size={12} weight="bold" />}
+                            {auth.text}
+                          </p>
+                        )}
+                        {f.kind === "webhook" && <FeedRanges agentId={agentId} feed={f} canChange={canChange} onSaved={refresh} />}
+                        {f.kind === "webhook" && f.checks && <p className="text-w-xs text-w-muted">Checks: {f.checks}</p>}
+                        {f.kind === "webhook" && (f.turned_away ?? 0) > 0 && (
+                          <p className="text-w-xs text-w-warn">
+                            {f.turned_away} {f.turned_away === 1 ? "call" : "calls"} turned away by its checks{f.turned_away_why ? `, last because ${f.turned_away_why}` : ""}
+                          </p>
+                        )}
+                        {f.last_error && <p className="text-w-xs text-w-danger">{f.last_error}</p>}
+                        {canChange && f.kind === "webhook" && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {f.secret_unseen && (
+                              <button type="button" onClick={() => void show(() => worldApi.revealFeedSecret(agentId, f.id), "Could not show that secret.")} className={BTN_SECONDARY_SM}>
+                                Show secret once
+                              </button>
+                            )}
+                            {f.auth_mode === "address" ? (
+                              <button type="button" onClick={() => void act(() => worldApi.updateFeedChecks(agentId, f.id, { auth: "secret" }), "Could not change how this sender is checked.")} className={BTN_SECONDARY_SM}>
+                                Require the secret
+                              </button>
+                            ) : (
+                              (f.allowed_ips?.length ?? 0) > 0 && (
+                                <button type="button" onClick={() => void act(() => worldApi.updateFeedChecks(agentId, f.id, { auth: "address" }), "Could not change how this sender is checked.")} className={BTN_SECONDARY_SM}>
+                                  Accept by address only
+                                </button>
+                              )
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (rotating !== f.id) {
+                                  setRotating(f.id);
+                                  return;
+                                }
+                                void show(() => worldApi.rotateFeedSecret(agentId, f.id), "Could not rotate that secret.");
+                              }}
+                              onBlur={() => setRotating(null)}
+                              className={cn(BTN_SECONDARY_SM, rotating === f.id && "bg-w-alert text-w-onalert hover:bg-w-alert")}
+                            >
+                              {rotating === f.id ? "The old secret stops working. Rotate?" : f.has_secret ? "Rotate secret" : "Make secret"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      {canChange && (
+                        <div className="flex shrink-0 items-center gap-2 self-end @lg:self-start">
+                          <Switch
+                            checked={!f.paused}
+                            onChange={(next) => void act(() => worldApi.pauseFeed(agentId, f.id, !next), "Could not change that feed.")}
+                            label={`${f.paused ? "Resume" : "Pause"} ${f.name}`}
+                          />
+                          <ConfirmDelete label={`Remove ${f.name}`} onConfirm={() => void act(() => worldApi.removeFeed(agentId, f.id), "Could not remove that feed.")} />
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </SettingsCard>
+          )}
+          {error && <p role="alert" className="text-w-xs text-w-danger">{error}</p>}
+        </div>
+      </SettingsGroup>
+    </Loaded>
   );
 }
 
@@ -1211,96 +1228,108 @@ function HeartbeatPanel({ agentId, agentName, beat, onChanged, focused }: { agen
   };
 
   return (
-    <div {...(focused ? SEARCH_ROW_FOCUS : {})} className={cn("space-y-2 rounded-md border border-w-line bg-w-field/70 px-2.5 py-2", beat && !beat.enabled && "opacity-70", SEARCH_ROW_RING)}>
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1">
-          <span className="block font-medium">Heartbeat</span>
-          <span className="block text-w-xs text-w-muted">
-            {agentName} checks this list on a timer and only speaks up when something needs you.
-            {beat?.enabled && beat.next_run_at ? ` Next ${new Date(beat.next_run_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.` : beat && !beat.enabled ? " Paused." : ""}
-          </span>
-        </span>
-        {beat && (
-          <>
+    <SettingsGroup
+      title="Heartbeat"
+      description={`${agentName} checks this list on a timer and only speaks up when something needs you.`}
+      action={
+        beat && (
+          <div className="flex shrink-0 items-center gap-2">
+            <span className={beat.enabled ? PILL_INFO : PILL_NEUTRAL}>
+              <Heartbeat size={11} weight="bold" />
+              {beat.enabled && beat.next_run_at ? <RelativeTime at={beat.next_run_at} prefix="Next " /> : beat.enabled ? "Active" : "Paused"}
+            </span>
+            <Switch
+              checked={beat.enabled}
+              onChange={(next) => void worldApi.toggleSchedule(agentId, beat.id, next).then(onChanged)}
+              label={beat.enabled ? "Pause heartbeat" : "Resume heartbeat"}
+            />
+            <ConfirmDelete label="Remove heartbeat" onConfirm={() => void worldApi.deleteSchedule(agentId, beat.id).then(onChanged)} />
+          </div>
+        )
+      }
+    >
+      <div {...(focused ? SEARCH_ROW_FOCUS : {})} className={cn("rounded-xl", SEARCH_ROW_RING)}>
+        <SettingsCard className={cn("space-y-3", beat && !beat.enabled && "opacity-75")}>
+          <VoiceField
+            multiline
+            ariaLabel="Heartbeat checklist"
+            placeholder={"- Any PR of mine with new review comments?\n- Anything failing in CI on main?\n- Slack messages that still need an answer?"}
+            value={checklist}
+            onChange={setChecklist}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <WSelect ariaLabel="Heartbeat interval" className="min-w-0 flex-1 @sm:flex-initial @sm:w-56" value={every} onChange={setEvery} options={options} />
             <button
               type="button"
-              onClick={() => void worldApi.toggleSchedule(agentId, beat.id, !beat.enabled).then(onChanged)}
-              className={BTN_SECONDARY_SM}
+              disabled={busy || !checklist.trim() || !dirty}
+              onClick={() => void save()}
+              className={BTN_PRIMARY}
             >
-              {beat.enabled ? "Pause" : "Resume"}
+              {beat ? "Save" : "Start heartbeat"}
             </button>
-            <ConfirmDelete label="Remove heartbeat" onConfirm={() => void worldApi.deleteSchedule(agentId, beat.id).then(onChanged)} />
-          </>
-        )}
+            {error && <span role="alert" className="text-w-xs font-medium text-w-danger">{error}</span>}
+          </div>
+        </SettingsCard>
       </div>
-      <VoiceField
-        multiline
-        ariaLabel="Heartbeat checklist"
-        placeholder={"- Any PR of mine with new review comments?\n- Anything failing in CI on main?\n- Slack messages that still need an answer?"}
-        value={checklist}
-        onChange={setChecklist}
-      />
-      <div className="flex items-center gap-2">
-        <WSelect ariaLabel="Heartbeat interval" className="w-56" value={every} onChange={setEvery} options={options} />
-        <button
-          type="button"
-          disabled={busy || !checklist.trim() || !dirty}
-          onClick={() => void save()}
-          className={BTN_PRIMARY}
-        >
-          {beat ? "Save" : "Start heartbeat"}
-        </button>
-        {error && <span className="text-w-sm text-w-danger">{error}</span>}
-      </div>
-    </div>
+    </SettingsGroup>
   );
 }
 
-const ACTION_TONES = { ok: "text-w-ok", warn: "text-w-warn", danger: "text-w-danger", muted: "text-w-muted" } as const;
+const ACTION_PILLS = { ok: PILL_OK, warn: PILL_WARN, danger: PILL_DANGER, muted: PILL_NEUTRAL } as const;
 
 function PrActions({ agentId, agentName, actions, focusId, onChanged }: { agentId: string; agentName: string; actions: AgentSchedule[]; focusId?: string; onChanged: () => void }) {
   const newestFirst = [...actions].reverse();
   return (
-    <div className="space-y-1.5 border-t-2 border-w-line pt-3">
-      <p className="text-w-sm font-semibold text-w-strong">Pull request actions</p>
-      <p className="text-w-xs text-w-muted">Merges, branch clean-ups, closes and check reruns {agentName} asked Loka to do without AI. Loka checks the rules again right before each one and skips it when anything changed.</p>
-      <ul className="space-y-1.5">
-        {newestFirst.map((s) => {
-          const state = prActionState(s);
-          const open = !s.outcome;
-          return (
-            <li key={s.id} {...(focusId === s.id ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-start gap-2 rounded-md border border-w-line bg-w-field/70 px-2.5 py-1.5", SEARCH_ROW_RING)}>
-              <span className="min-w-0 flex-1">
-                <span className="block font-medium">{s.name}</span>
-                <span className={cn("block text-w-xs", ACTION_TONES[state.tone])}>{state.text}</span>
-                {s.prompt !== s.name && <span className="line-clamp-2 block text-w-xs text-w-text2">{s.prompt}</span>}
-              </span>
-              {s.task_id && (
-                <button
-                  type="button"
-                  onClick={() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: s.task_id, agentId } }))}
-                  className={BTN_SECONDARY_SM}
-                >
-                  Quest
-                </button>
-              )}
-              <ConfirmDelete label={open ? `Cancel ${s.name}` : `Remove ${s.name}`} onConfirm={() => void worldApi.deleteSchedule(agentId, s.id).then(onChanged)} />
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+    <SettingsGroup
+      title="Pull request actions"
+      description={`Merges, branch clean-ups, closes and check reruns ${agentName} asked Loka to do without AI. Loka checks the rules again right before each one.`}
+    >
+      <SettingsCard rows>
+        <ul className="divide-y divide-w-line/80">
+          {newestFirst.map((s) => {
+            const state = prActionState(s);
+            const open = !s.outcome;
+            return (
+              <li key={s.id} {...(focusId === s.id ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-w-sand/20", SEARCH_ROW_RING)}>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-w-sm font-semibold text-w-strong">{s.name}</span>
+                    <span className={ACTION_PILLS[state.tone]}>{state.text}</span>
+                  </div>
+                  {s.prompt !== s.name && <p className="line-clamp-2 text-w-xs leading-relaxed text-w-text2">{s.prompt}</p>}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {s.task_id && (
+                    <button
+                      type="button"
+                      onClick={() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: s.task_id, agentId } }))}
+                      className={BTN_SECONDARY_SM}
+                    >
+                      Quest
+                    </button>
+                  )}
+                  <ConfirmDelete label={open ? `Cancel ${s.name}` : `Remove ${s.name}`} onConfirm={() => void worldApi.deleteSchedule(agentId, s.id).then(onChanged)} />
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </SettingsCard>
+    </SettingsGroup>
   );
 }
 
 export function SchedulesSection({ agentId, agentName, focusId }: { agentId: string; agentName: string; focusId?: string }) {
   const queryClient = useQueryClient();
-  const list: AgentSchedule[] = useQuery({ queryKey: qk.agent.schedules(agentId), queryFn: () => worldApi.schedules(agentId) }).data ?? EMPTY_SCHEDULES;
+  const schedulesQuery = useQuery({ queryKey: qk.agent.schedules(agentId), queryFn: () => worldApi.schedules(agentId), staleTime: 30_000 });
+  const list: AgentSchedule[] = schedulesQuery.data ?? EMPTY_SCHEDULES;
+  const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [repeat, setRepeat] = useState(REPEATS[0].value);
   const [cron, setCron] = useState("");
   const [at, setAt] = useState("");
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const refresh = () => void queryClient.invalidateQueries({ queryKey: qk.agent.schedules(agentId) });
   const reload = useCallback(() => void queryClient.invalidateQueries({ queryKey: qk.agent.schedules(agentId) }), [queryClient, agentId]);
@@ -1309,7 +1338,9 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
 
   const add = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setError(null);
+    setSaving(true);
     try {
       await worldApi.addSchedule(agentId, {
         name: name.trim(),
@@ -1320,96 +1351,244 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
       });
       setName("");
       setPrompt("");
+      setCron("");
+      setAt("");
+      setAdding(false);
       refresh();
     } catch {
       setError("That schedule did not work. Check the time or cron.");
+    } finally {
+      setSaving(false);
     }
   };
 
   const routines = list.filter((s) => s.kind !== "heartbeat" && s.kind !== "action");
   const actions = list.filter((s) => s.kind === "action");
   const beat = list.find((s) => s.kind === "heartbeat");
-  const ready = name.trim() && prompt.trim() && (repeat === "once" ? Boolean(at) : repeat !== "custom" || cron.trim());
+  const ready = Boolean(name.trim() && prompt.trim() && (repeat === "once" ? Boolean(at) : repeat !== "custom" || cron.trim()));
 
   return (
-    <section className={SECTION}>
-      <p className="text-w-sm font-semibold text-w-strong">Routines</p>
-      <HeartbeatPanel agentId={agentId} agentName={agentName} beat={beat} onChanged={refresh} focused={Boolean(beat && beat.id === focusId)} />
-      <p className="text-w-xs text-w-muted">{agentName} wakes up on these and does the prompt on their own.</p>
-      <ul className="space-y-1.5">
-        {routines.length === 0 && (
-          <li>
-            <EmptyState icon={CalendarBlank} title="Routines will live here" description="Recurring work you schedule runs on its own, on time." />
-          </li>
-        )}
-        {routines.map((s) => (
-          <li key={s.id} {...(focusId === s.id ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-start gap-2 rounded-md border border-w-line bg-w-field/70 px-2.5 py-1.5", !s.enabled && "opacity-60", SEARCH_ROW_RING)}>
-            <span className="min-w-0 flex-1">
-              <span className="block font-medium">{s.name}</span>
-              <span className="block text-w-xs text-w-muted">
-                {when(s)}
-                {s.enabled && s.next_run_at ? <RelativeTime at={s.next_run_at} prefix=" · next " /> : s.enabled ? "" : " · paused"}
-              </span>
-              <span className="line-clamp-2 block text-w-xs text-w-text2">{s.prompt}</span>
-            </span>
+    <Loaded
+      ready={!schedulesQuery.isPending}
+      label="Loading schedules"
+      error={schedulesQuery.isError ? "Could not load schedules" : null}
+      onRetry={() => void schedulesQuery.refetch()}
+    >
+      <div className="space-y-6">
+        <HeartbeatPanel agentId={agentId} agentName={agentName} beat={beat} onChanged={refresh} focused={Boolean(beat && beat.id === focusId)} />
+
+        <SettingsGroup
+          title="Routines"
+          description={`${agentName} wakes up on these and runs the prompt on its own.`}
+          action={
             <button
               type="button"
-              onClick={() => void worldApi.toggleSchedule(agentId, s.id, !s.enabled).then(refresh)}
-              className={BTN_SECONDARY_SM}
+              onClick={() => {
+                setAdding((cur) => !cur);
+                setError(null);
+              }}
+              className={adding ? BTN_SECONDARY_SM : BTN_PRIMARY_SM}
             >
-              {s.enabled ? "Pause" : "Resume"}
+              {adding ? <X size={13} weight="bold" /> : <Plus size={13} weight="bold" />}
+              {adding ? "Cancel" : "Add routine"}
             </button>
-            <ConfirmDelete label={`Delete ${s.name}`} onConfirm={() => void worldApi.deleteSchedule(agentId, s.id).then(refresh)} />
-          </li>
-        ))}
-      </ul>
-      {actions.length > 0 && <PrActions agentId={agentId} agentName={agentName} actions={actions} focusId={focusId} onChanged={refresh} />}
-      <form onSubmit={add} className="space-y-2 border-t-2 border-w-line pt-3">
-        <div className="flex gap-2">
-          <input className={INPUT} placeholder="Morning standup" value={name} onChange={(e) => setName(e.target.value)} aria-label="Routine name" />
-          <WSelect ariaLabel="Repeat" className="w-48" value={repeat} onChange={setRepeat} options={REPEATS} />
-        </div>
-        {repeat === "custom" && <input className={cn(INPUT, "w-full font-mono")} placeholder="*/30 * * * *" value={cron} onChange={(e) => setCron(e.target.value)} aria-label="Cron expression" />}
-        {repeat === "once" && <input type="datetime-local" className={cn(INPUT, "w-full")} value={at} onChange={(e) => setAt(e.target.value)} aria-label="Run at" />}
-        <VoiceField multiline ariaLabel="Routine prompt" placeholder="Check open PRs and tell me which need me." value={prompt} onChange={setPrompt} />
-        <div className="flex items-center gap-2">
-          <button type="submit" disabled={!ready} className={BTN_PRIMARY}>
-            Add routine
-          </button>
-          {error && <span className="text-w-sm text-w-danger">{error}</span>}
-        </div>
-      </form>
-    </section>
+          }
+        >
+          <div className="space-y-3">
+            <Disclose open={adding}>
+              <SettingsCard>
+                <form onSubmit={add} className="space-y-3">
+                  <div className="flex flex-col gap-2 @md:flex-row">
+                    <input className={INPUT} placeholder="Morning standup" value={name} onChange={(e) => setName(e.target.value)} aria-label="Routine name" />
+                    <WSelect ariaLabel="Repeat" className="w-full @md:w-52" value={repeat} onChange={setRepeat} options={REPEATS} />
+                  </div>
+                  {repeat === "custom" && <input className={cn(INPUT, "w-full font-mono")} placeholder="*/30 * * * *" value={cron} onChange={(e) => setCron(e.target.value)} aria-label="Cron expression" />}
+                  {repeat === "once" && <input type="datetime-local" className={cn(INPUT, "w-full")} value={at} onChange={(e) => setAt(e.target.value)} aria-label="Run at" />}
+                  <VoiceField multiline ariaLabel="Routine prompt" placeholder="Check open PRs and tell me which need me." value={prompt} onChange={setPrompt} />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="submit" disabled={!ready || saving} className={BTN_PRIMARY}>
+                      Add routine
+                    </button>
+                    {error && <span role="alert" className="text-w-xs font-medium text-w-danger">{error}</span>}
+                  </div>
+                </form>
+              </SettingsCard>
+            </Disclose>
+
+            {routines.length === 0 ? (
+              <EmptyState icon={CalendarBlank} title="Routines will live here" description="Recurring work you schedule runs on its own, on time." />
+            ) : (
+              <SettingsCard rows>
+                <ul className="divide-y divide-w-line/80">
+                  {routines.map((s) => (
+                    <li key={s.id} {...(focusId === s.id ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-w-sand/20", !s.enabled && "opacity-65", SEARCH_ROW_RING)}>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-w-sm font-semibold text-w-strong">{s.name}</span>
+                          <span className={s.enabled ? PILL_INFO : PILL_NEUTRAL}>
+                            {when(s)}
+                            {s.enabled && s.next_run_at ? <RelativeTime at={s.next_run_at} prefix=" · next " /> : s.enabled ? "" : " · paused"}
+                          </span>
+                        </div>
+                        <p className="line-clamp-2 text-w-xs leading-relaxed text-w-text2">{s.prompt}</p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <Switch
+                          checked={s.enabled}
+                          onChange={(next) => void worldApi.toggleSchedule(agentId, s.id, next).then(refresh)}
+                          label={`${s.enabled ? "Pause" : "Resume"} ${s.name}`}
+                        />
+                        <ConfirmDelete label={`Delete ${s.name}`} onConfirm={() => void worldApi.deleteSchedule(agentId, s.id).then(refresh)} />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </SettingsCard>
+            )}
+          </div>
+        </SettingsGroup>
+
+        {actions.length > 0 && <PrActions agentId={agentId} agentName={agentName} actions={actions} focusId={focusId} onChanged={refresh} />}
+      </div>
+    </Loaded>
   );
 }
 
 function UsageBlock({ title, rows }: { title: string; rows: AgentUsageRow[] }) {
   if (rows.length === 0) return null;
   return (
-    <div className="space-y-1">
-      <p className="text-w-xs font-medium text-w-muted">{title}</p>
-      <ul className="space-y-1">
-        {rows.map((r) => {
-          const tokens = r.input_tokens + r.cached_input_tokens + r.output_tokens;
-          return (
-            <li key={r.bucket} className="flex items-baseline gap-2 rounded-md border border-w-line bg-w-field/70 px-2.5 py-1.5 text-w-xs">
-              <span className="min-w-0 flex-1 truncate">{r.bucket}</span>
+    <div className="space-y-1.5">
+      <p className="px-1 text-w-xs font-semibold text-w-muted">{title}</p>
+      <SettingsCard rows>
+        <ul className="divide-y divide-w-line/80">
+          {rows.map((r) => {
+            const tokens = r.input_tokens + r.cached_input_tokens + r.output_tokens;
+            return (
+              <li key={r.bucket} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-w-xs transition-colors hover:bg-w-sand/20 tabular-nums">
+                <span className="min-w-0 flex-1 truncate font-medium text-w-strong">{r.bucket}</span>
+                <span className="text-w-muted">{r.runs} runs</span>
+                {tokens > 0 && <span className="text-w-muted">{compactNumber(tokens)} tokens</span>}
+                {r.cost_usd > 0 && <span className="font-semibold text-w-text">${r.cost_usd < 0.01 ? r.cost_usd.toFixed(4) : r.cost_usd.toFixed(2)}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      </SettingsCard>
+    </div>
+  );
+}
+function PrefixUsageBlock({ rows }: { rows: NonNullable<AgentUsage["prefix"]> }) {
+  if (rows.length === 0) return null;
+  return (
+    <div className="space-y-1.5">
+      <p className="px-1 text-w-xs font-semibold text-w-muted">Prompt size by role</p>
+      <SettingsCard rows>
+        <ul className="divide-y divide-w-line/80">
+          {rows.map((r) => (
+            <li key={`${r.role}:${r.cli}:${r.model}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-w-xs transition-colors hover:bg-w-sand/20 tabular-nums">
+              <span className="min-w-0 flex-1 truncate font-medium text-w-strong">{r.role} · {r.cli}/{r.model}</span>
               <span className="text-w-muted">{r.runs} runs</span>
-              {tokens > 0 && <span className="text-w-muted">{compactNumber(tokens)} tokens</span>}
-              {r.cost_usd > 0 && <span className="text-w-muted">cost ${r.cost_usd < 0.01 ? r.cost_usd.toFixed(4) : r.cost_usd.toFixed(2)}</span>}
+              <span className="text-w-muted">avg ~{compactNumber(r.avg_total_tokens)} tokens</span>
+              {r.avg_rules_tokens > 0 && <span className="text-w-muted">rules {compactNumber(r.avg_rules_tokens)}</span>}
+              {r.avg_approvals_tokens > 0 && <span className="text-w-muted">approvals {compactNumber(r.avg_approvals_tokens)}</span>}
+              {r.avg_tool_schemas_tokens > 0 && <span className="text-w-muted">tools {compactNumber(r.avg_tool_schemas_tokens)}</span>}
             </li>
-          );
-        })}
-      </ul>
+          ))}
+        </ul>
+      </SettingsCard>
+    </div>
+  );
+}
+
+function WakeUsageBlock({ rows }: { rows: NonNullable<AgentUsage["wakes"]> }) {
+  if (rows.length === 0) return null;
+  return (
+    <div className="space-y-1.5">
+      <p className="px-1 text-w-xs font-semibold text-w-muted">Wakes by cause</p>
+      <SettingsCard rows>
+        <ul className="divide-y divide-w-line/80">
+          {rows.map((r) => (
+            <li key={`${r.role}:${r.cause}:${r.outcome}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-w-xs transition-colors hover:bg-w-sand/20 tabular-nums">
+              <span className="min-w-0 flex-1 truncate font-medium text-w-strong">{r.role} · {r.cause}</span>
+              <span className="text-w-muted">{r.outcome}</span>
+              <span className="text-w-muted">{r.wakes} wakes</span>
+              {r.cost_usd > 0 && <span className="font-semibold text-w-text">${r.cost_usd < 0.01 ? r.cost_usd.toFixed(4) : r.cost_usd.toFixed(2)}</span>}
+            </li>
+          ))}
+        </ul>
+      </SettingsCard>
+    </div>
+  );
+}
+
+function ScaffoldAbBlock({
+  agentId,
+  days,
+  rows,
+}: {
+  agentId: string;
+  days: number;
+  rows: NonNullable<AgentUsage["scaffold_ab"]>;
+}) {
+  const [allModels, setAllModels] = useState(false);
+  const allQuery = useQuery({
+    queryKey: ["world", "usage", "ledgers", "ab", agentId, days, "all"],
+    queryFn: () => worldApi.usageLedgersAb(days, agentId, false),
+    enabled: allModels,
+    staleTime: 30_000,
+  });
+  const shown = allModels ? (allQuery.data?.rows ?? rows) : rows;
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2 px-1">
+        <p className="text-w-xs font-semibold text-w-muted">
+          Prompt scaffold A/B ({allModels ? "all models" : "frontier models"})
+        </p>
+        <button
+          type="button"
+          onClick={() => setAllModels((prev) => !prev)}
+          className="text-w-2xs font-medium text-w-teal hover:underline"
+        >
+          {allModels ? "Frontier only" : "Include all models"}
+        </button>
+      </div>
+      <SettingsCard rows>
+        {allModels && allQuery.isPending ? (
+          <p className="px-4 py-2.5 text-w-xs text-w-muted"><Shimmer>Loading all models</Shimmer></p>
+        ) : allModels && allQuery.isError ? (
+          <p className="px-4 py-2.5 text-w-xs text-w-rust">Could not load all-model comparison.</p>
+        ) : shown.length === 0 ? (
+          <p className="px-4 py-2.5 text-w-xs text-w-muted">
+            {allModels ? "No quests in this window." : "No frontier-model quests in this window."}
+          </p>
+        ) : (
+          <ul className="divide-y divide-w-line/80">
+            {shown.map((r) => (
+              <li key={r.scaffold} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-w-xs transition-colors hover:bg-w-sand/20 tabular-nums">
+                <span className="min-w-0 flex-1 truncate font-medium text-w-strong">{r.scaffold}</span>
+                <span className="text-w-muted">{r.quests} quests ({r.runs} runs)</span>
+                <span className="text-w-muted">avg ~{compactNumber(r.avg_prefix_tokens)} tokens</span>
+                <span className="text-w-muted">{r.avg_wakes.toFixed(1)} wakes</span>
+                {r.pass_rate !== null && (
+                  <span className="text-w-muted">{Math.round(r.pass_rate * 100)}% pass ({r.done_quests}/{r.done_quests + r.failed_quests})</span>
+                )}
+                {r.avg_cost_usd > 0 && (
+                  <span className="font-semibold text-w-text">avg ${r.avg_cost_usd < 0.01 ? r.avg_cost_usd.toFixed(4) : r.avg_cost_usd.toFixed(2)}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </SettingsCard>
     </div>
   );
 }
 
 export function UsageSection({ agent, canChange, onUpdated }: { agent: WorldAgent; canChange: boolean; onUpdated: (agent: WorldAgent) => void }) {
   const { id: agentId, name: agentName } = agent;
-  const usageQuery = useQuery({ queryKey: qk.agent.usage(agentId), queryFn: () => worldApi.usage(agentId) });
+  const usageQuery = useQuery({ queryKey: qk.agent.usage(agentId), queryFn: () => worldApi.usage(agentId), staleTime: 30_000 });
   const usage: AgentUsage | undefined = usageQuery.data;
-  const failed = !usage && usageQuery.isError;
+  const failed = usageQuery.isError;
   const [budget, setBudget] = useState(agent.daily_budget_usd ? String(agent.daily_budget_usd) : "");
   const [tokenBudget, setTokenBudget] = useState(agent.daily_token_budget ? tokenText(agent.daily_token_budget) : "");
   const [budgetError, setBudgetError] = useState("");
@@ -1444,43 +1623,68 @@ export function UsageSection({ agent, canChange, onUpdated }: { agent: WorldAgen
   const totalLabel = usage ? formatUsage(usage.total.cost_usd, totalTokens) : "";
 
   return (
-    <section className={SECTION}>
-      <p className="text-w-sm font-semibold text-w-strong">Usage</p>
-      <p className="text-w-xs text-w-muted">What {agentName} used in tokens, and what that costs at API list prices, last {usage?.days ?? 14} days.</p>
-      {failed && <p className="text-w-sm text-w-danger">Could not load usage.</p>}
-      {usage && usage.total.runs === 0 && <EmptyState icon={ChartBar} title="No runs in this window" description="Try a longer time range." />}
-      {usage && usage.total.runs > 0 && (
-        <>
-          <p className="text-w-base">
-            {usage.total.runs} runs{totalLabel ? ` · ${totalLabel}` : ""}
-          </p>
-          <UsageBlock title="By day" rows={usage.per_day} />
-          <UsageBlock title="By model" rows={usage.per_backend} />
-          <UsageBlock title="By work kind" rows={usage.per_kind} />
-        </>
-      )}
-      {canChange && (
-        <form onSubmit={saveBudget} className="space-y-1 border-t-2 border-w-line pt-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor={`budget-${agentId}`} className="text-w-sm text-w-text2">Daily budget (USD)</label>
-            <input id={`budget-${agentId}`} className={cn(INPUT, "w-24")} inputMode="decimal" placeholder="No cap" value={budget} onChange={(e) => setBudget(e.target.value)} />
-            <label htmlFor={`tokens-${agentId}`} className="text-w-sm text-w-text2">Tokens</label>
-            <input id={`tokens-${agentId}`} className={cn(INPUT, "w-24")} placeholder="No cap" value={tokenBudget} onChange={(e) => setTokenBudget(e.target.value)} />
-            <button
-              type="submit"
-              disabled={budget.trim() === saved && tokenBudget.trim() === savedTokens}
-              className={BTN_PRIMARY}
-            >
-              Save
-            </button>
-          </div>
-          <p className="text-w-xs text-w-muted">
-            Every CLI counts. Dollars are API list prices: Claude, omp and OpenCode report them, Cursor and Codex are priced from public lists. With a Claude or ChatGPT plan you pay the plan, not these dollars, but the budget still counts them. Tokens are new input plus output, and also cover models with no known price. {agentName} warns you at 80%, and at 100% its running work stops and it pauses until 00:00 UTC.
-          </p>
-          {budgetError && <p className="text-w-sm text-w-danger">{budgetError}</p>}
-        </form>
-      )}
-    </section>
+    <Loaded
+      ready={!usageQuery.isPending}
+      label="Loading usage"
+      error={failed ? "Could not load usage" : null}
+      onRetry={() => void usageQuery.refetch()}
+    >
+      <div className="space-y-6">
+        <SettingsGroup
+          title="Usage"
+          description={`What ${agentName} used in tokens, and what that costs at API list prices, last ${usage?.days ?? 14} days.`}
+          action={
+            usage && usage.total.runs > 0 && (
+              <span className={cn(PILL_NEUTRAL, "tabular-nums")}>
+                {usage.total.runs} runs{totalLabel ? ` · ${totalLabel}` : ""}
+              </span>
+            )
+          }
+        >
+          {usage && usage.total.runs === 0 ? (
+            <EmptyState icon={ChartBar} title="No runs in this window" description="Try a longer time range." />
+          ) : (
+            usage && (
+              <div className="space-y-4">
+                <UsageBlock title="By day" rows={usage.per_day} />
+                <UsageBlock title="By model" rows={usage.per_backend} />
+                <UsageBlock title="By work kind" rows={usage.per_kind} />
+                {usage.prefix && usage.prefix.length > 0 && <PrefixUsageBlock rows={usage.prefix} />}
+                {usage.wakes && usage.wakes.length > 0 && <WakeUsageBlock rows={usage.wakes} />}
+                {((usage.scaffold_ab && usage.scaffold_ab.length > 0) || (usage.prefix && usage.prefix.some((p) => p.role === "quest"))) && (
+                  <ScaffoldAbBlock agentId={agentId} days={usage.days} rows={usage.scaffold_ab ?? []} />
+                )}
+              </div>
+            )
+          )}
+        </SettingsGroup>
+        {canChange && (
+          <SettingsGroup title="Daily budgets">
+            <SettingsCard>
+              <form onSubmit={saveBudget} className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label htmlFor={`budget-${agentId}`} className="text-w-sm font-medium text-w-text2">Daily budget (USD)</label>
+                  <input id={`budget-${agentId}`} className={cn(INPUT, "w-28 flex-initial tabular-nums")} inputMode="decimal" placeholder="No cap" value={budget} onChange={(e) => setBudget(e.target.value)} />
+                  <label htmlFor={`tokens-${agentId}`} className="text-w-sm font-medium text-w-text2">Tokens</label>
+                  <input id={`tokens-${agentId}`} className={cn(INPUT, "w-28 flex-initial tabular-nums")} placeholder="No cap" value={tokenBudget} onChange={(e) => setTokenBudget(e.target.value)} />
+                  <button
+                    type="submit"
+                    disabled={budget.trim() === saved && tokenBudget.trim() === savedTokens}
+                    className={BTN_PRIMARY}
+                  >
+                    Save
+                  </button>
+                </div>
+                <InfoNote>
+                  Every CLI counts. Dollars are API list prices: Claude, omp and OpenCode report them, Cursor and Codex are priced from public lists. With a Claude or ChatGPT plan you pay the plan, not these dollars, but the budget still counts them. Tokens are new input plus output, and also cover models with no known price. {agentName} warns you at 80%, and at 100% its running work stops and it pauses until 00:00 UTC.
+                </InfoNote>
+                {budgetError && <p role="alert" className="text-w-xs font-medium text-w-danger">{budgetError}</p>}
+              </form>
+            </SettingsCard>
+          </SettingsGroup>
+        )}
+      </div>
+    </Loaded>
   );
 }
 
@@ -1595,14 +1799,14 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
       {canInstall && (
         <div className="space-y-2 border-t-2 border-w-line pt-3">
           <form onSubmit={installMcp} className="flex flex-wrap gap-2">
-            <input className={cn(INPUT, "w-full @md:max-w-[9rem]")} placeholder="github" value={mcpName} onChange={(e) => setMcpName(e.target.value)} aria-label="Server name" />
-            <input className={cn(INPUT, "min-w-[12rem] font-mono text-w-sm")} placeholder="npx -y @modelcontextprotocol/server-github or https://..." value={mcpTarget} onChange={(e) => setMcpTarget(e.target.value)} aria-label="Command or URL" />
+            <input className={cn(INPUT, "w-full @md:max-w-36")} placeholder="github" value={mcpName} onChange={(e) => setMcpName(e.target.value)} aria-label="Server name" />
+            <input className={cn(INPUT, "min-w-48 font-mono text-w-sm")} placeholder="npx -y @modelcontextprotocol/server-github or https://..." value={mcpTarget} onChange={(e) => setMcpTarget(e.target.value)} aria-label="Command or URL" />
             <button type="submit" disabled={!mcpName.trim() || !mcpTarget.trim()} className={cn(BTN_PRIMARY, "shrink-0")}>
               Install
             </button>
           </form>
           <form onSubmit={installSkill} className="flex flex-wrap gap-2">
-            <input className={cn(INPUT, "min-w-[12rem] font-mono text-w-sm")} placeholder="https://raw.githubusercontent.com/.../SKILL.md" value={skillUrl} onChange={(e) => setSkillUrl(e.target.value)} aria-label="Skill URL" />
+            <input className={cn(INPUT, "min-w-48 font-mono text-w-sm")} placeholder="https://raw.githubusercontent.com/.../SKILL.md" value={skillUrl} onChange={(e) => setSkillUrl(e.target.value)} aria-label="Skill URL" />
             <button type="submit" disabled={!skillUrl.trim()} className={cn(BTN_PRIMARY, "shrink-0")}>
               Add skill
             </button>

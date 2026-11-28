@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { ArrowClockwise, Check, CloudSlash, Copy, House, Lifebuoy, SignIn, UserCircleDashed, WarningCircle, WifiSlash, type Icon } from "@phosphor-icons/react";
 import { ERROR_COPY, errorKind, type ErrorKind } from "@/lib/error-kind";
 import { useOnline } from "@/lib/use-online";

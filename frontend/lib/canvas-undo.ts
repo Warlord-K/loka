@@ -61,6 +61,37 @@ export function stepOps(current: CanvasDoc, from: CanvasDoc, to: CanvasDoc): Can
   return ops;
 }
 
+export function applyOps(doc: CanvasDoc, ops: CanvasOp[]): CanvasDoc {
+  let items = doc.items;
+  let edges = doc.edges;
+  for (const op of ops) {
+    if (op.op === "add") items = [...items, ...(op.items as CanvasItem[])];
+    else if (op.op === "update") {
+      const patches = new Map(op.items.map((patch) => [patch.id, patch]));
+      items = items.map((item) => {
+        const patch = patches.get(item.id);
+        return patch ? ({ ...item, ...patch } as CanvasItem) : item;
+      });
+    } else if (op.op === "remove") {
+      const gone = new Set(op.ids);
+      items = items.filter((item) => !gone.has(item.id));
+      edges = edges.filter((edge) => !gone.has(edge.from) && !gone.has(edge.to));
+    } else if (op.op === "disconnect") {
+      const gone = new Set(op.ids);
+      edges = edges.filter((edge) => !gone.has(edge.id));
+    } else if (op.op === "connect") {
+      for (const edge of op.edges) {
+        const key = `${edge.from}>${edge.to}`;
+        const at = edges.findIndex((e) => edgeKey(e) === key);
+        const next = { ...(at >= 0 ? edges[at] : { id: edge.id ?? `local:${key}` }), ...edge } as CanvasEdge;
+        if (!edge.label) delete next.label;
+        edges = at >= 0 ? edges.map((e, i) => (i === at ? next : e)) : [...edges, next];
+      }
+    }
+  }
+  return { items, edges };
+}
+
 export function pushStep(stack: CanvasStep[], step: CanvasStep): CanvasStep[] {
   if (same(step.before, step.after)) return stack;
   return [...stack, step].slice(-UNDO_LIMIT);

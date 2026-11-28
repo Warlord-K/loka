@@ -243,7 +243,7 @@ impl Diagnosis {
     }
 
     pub fn overflowed(&self) -> bool {
-        self.cause == Cause::CliError && self.failure.as_deref() == Some("context_too_long")
+        self.cause == Cause::CliError && matches!(self.failure.as_deref(), Some("context_too_long" | "stream_stalled"))
     }
 
     pub fn lost_session(&self) -> bool {
@@ -351,6 +351,14 @@ mod tests {
         assert!(diagnose(&end(Some("Prompt is too long"), "", 40)).overflowed());
         assert!(!diagnose(&end(Some("API Error: 529 Overloaded"), "", 0)).overflowed());
         assert!(!d.transient(), "an overflow is recovered once in a fresh session, never resumed as is");
+    }
+
+    #[test]
+    fn a_model_that_keeps_stalling_is_recovered_like_an_overflow() {
+        let error = "omp model call failed: Provider stream stalled while waiting for the next event. The model stalled 3 times in a row on the same request, so Loka stopped retrying.";
+        let d = diagnose(&end(Some(error), "", 52));
+        assert_eq!((d.cause, d.failure.as_deref()), (Cause::CliError, Some("stream_stalled")));
+        assert!(d.overflowed() && !d.transient());
     }
 
     #[test]

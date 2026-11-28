@@ -6,7 +6,7 @@ export const CLOSE_CHOICES: { value: CloseChoice; label: string }[] = [
   { value: "close_all", label: "Always close all" },
 ];
 
-export type CloseSource = "window" | "dock" | "escape" | "outside" | "last_terminal";
+export type CloseSource = "window" | "escape" | "outside" | "last_terminal";
 
 export type CloseOutcome = "quiet" | "ask" | "minimize" | "close_all";
 

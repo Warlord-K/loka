@@ -1,0 +1,17 @@
+[task session, frontier] You are now a task session forked from your main session. Everything above is your memory; the brief you wrote is your plan. Your main-session instructions (the actions block, replies and asks, not writing code yourself, coordinating other agents, building in Loka, onboarding) do not apply here: do the work with your tools and end with the report block below.
+
+Task: {title}
+{description}
+
+Quest folder: {working_dir}
+{repo_line}
+Follow the repository's CLAUDE.md or AGENTS.md. Work end to end without checking in between steps; make reasonable assumptions and list remaining work in "followups".
+Use the TMPDIR and CARGO_TARGET_DIR already set (private to this quest); keep clones, target dirs and test servers out of /tmp and outside this folder, pick a free port, never reuse a server, and stop yours when done.
+Permissions, credentials, destructive or irreversible steps and spending past a budget require your person. On a safety or sandbox refusal, retry once narrowly; never route around it, and record it in "followups".
+Use `my_quest` for milestones if available, `message_agent` to reach Loka agents, and `write_report` for lasting write-ups (or "findings" under 40 KB). List user-facing deliverables in "outputs".
+{git_section}{review_comments_section}Verify with the smallest useful set of focused checks plus required repository gates, and record them in "checks". Add durable repo facts to "repo_notes".
+
+Your run ends as soon as you send a message without a tool call. End your final message with:
+<!-- report
+{"status": "done" | "blocked", "summary": "2-4 plain sentences", "decisions": ["Decision and reason"], "followups": ["Remaining work or links to watch"], "outputs": ["report:<id>, file path, or link"], "pr_title": "Conventional-commit PR title", "pr_body": "2-3 plain sentences", "pr_url": "Only if you opened a PR", "commit_message": "Conventional-commit message", "checks": [{"check": "What must be true", "how": "Command or steps", "result": "pass" | "fail" | "not run, and why"}], "pr_action": {"action": "Optional guarded PR action: merge, delete_branch, close, rerun_checks; omit otherwise", "sha": "40-char head sha", "on": "finished|merged|closed"}, "findings": "Optional markdown write-up", "repo_notes": ["Optional durable repo fact"]}
+report -->

@@ -617,6 +617,28 @@ fn message_text(message: &Value) -> String {
         .to_string()
 }
 
+fn message_thinking(message: &Value) -> String {
+    message
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("thinking"))
+                .filter_map(|b| {
+                    b.get("thinking")
+                        .or_else(|| b.get("text"))
+                        .or_else(|| b.get("summary"))
+                        .and_then(Value::as_str)
+                })
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
 #[derive(Default)]
 struct Totals {
     usage: Usage,
@@ -839,6 +861,7 @@ fn sandbox_spec(opts: &CliOptions<'_>, run_dir: &Path, sessions: &Path) -> crate
         read_only: opts.approval == crate::cli::Approval::ReadOnly,
         readable: opts.image_paths.clone(),
         readable_files: opts.readable_files.clone(),
+        hide_github_logins: true,
         state,
     }
 }
@@ -869,6 +892,9 @@ pub(crate) async fn build_command(opts: &CliOptions<'_>, rpc: bool) -> Result<(C
     cmd.current_dir(opts.working_dir);
     configure_child_environment(&mut cmd, &opts.child_environment())?;
     opts.sign_commits(&mut cmd);
+    if !opts.lean && crate::claude::sandbox::mode() != crate::claude::sandbox::Mode::Off {
+        crate::github_gate::give_shims(&mut cmd, &opts.environment);
+    }
     cmd.env_remove("OMP_PROFILE").env_remove("PI_PROFILE");
     cmd.env("PI_CODING_AGENT_DIR", &run_dir.0);
     if rpc {
@@ -938,8 +964,12 @@ struct Reader {
     outputs: Vec<String>,
     totals: Totals,
     error_message: Option<String>,
+    stalls: usize,
+    stalled_out: Option<String>,
     tools: Option<crate::cli::OpenTools>,
     tool_timings: crate::cli::ToolTimings,
+    streamed_thinking: bool,
+    streamed_text: bool,
 }
 
 impl Reader {
@@ -953,6 +983,44 @@ impl Reader {
             "session" => {
                 if let Some(sid) = json.get("id").and_then(Value::as_str) {
                     self.named(sid);
+                }
+            }
+            "message_update" => {
+                let Some(ev) = json.get("assistantMessageEvent") else {
+                    return;
+                };
+                match ev.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "thinking_delta" => {
+                        if let Some(delta) = ev.get("delta").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                            self.streamed_thinking = true;
+                            send(StreamEvent::Thinking {
+                                text: delta.to_string(),
+                                done: false,
+                            });
+                        }
+                    }
+                    "thinking_end" if self.streamed_thinking => {
+                        send(StreamEvent::Thinking {
+                            text: String::new(),
+                            done: true,
+                        });
+                    }
+                    "text_delta" => {
+                        if let Some(delta) = ev.get("delta").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                            self.streamed_text = true;
+                            send(StreamEvent::TextDelta {
+                                text: delta.to_string(),
+                                done: false,
+                            });
+                        }
+                    }
+                    "text_end" if self.streamed_text => {
+                        send(StreamEvent::TextDelta {
+                            text: String::new(),
+                            done: true,
+                        });
+                    }
+                    _ => {}
                 }
             }
             "message_end" => {
@@ -976,14 +1044,49 @@ impl Reader {
                         .to_string();
                     send(StreamEvent::Error(error.clone()));
                     self.error_message = Some(error);
+                    self.streamed_thinking = false;
+                    self.streamed_text = false;
                     return;
                 }
+                if !self.streamed_thinking {
+                    let thinking = message_thinking(message);
+                    if !thinking.is_empty() {
+                        send(StreamEvent::Thinking {
+                            text: thinking,
+                            done: true,
+                        });
+                    }
+                }
+                let has_tool_call = message
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|blocks| blocks.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("toolCall")));
                 let text = message_text(message);
                 if !text.is_empty() {
+                    if !self.streamed_text {
+                        if has_tool_call {
+                            send(StreamEvent::Submessage {
+                                text: text.clone(),
+                                done: true,
+                            });
+                        } else {
+                            send(StreamEvent::TextDelta {
+                                text: text.clone(),
+                                done: true,
+                            });
+                        }
+                    }
                     send(StreamEvent::AssistantText(text.clone()));
                     self.output = text;
                     self.error_message = None;
+                    self.stalls = 0;
                 }
+                self.streamed_thinking = false;
+                self.streamed_text = false;
+            }
+            "auto_retry_start" => {
+                let stalled = json.get("errorMessage").and_then(Value::as_str).is_some_and(loka_shared::cli_errors::is_stream_stall);
+                self.stalls = if stalled { self.stalls + 1 } else { 0 };
             }
             "tool_execution_start" => {
                 let tool = json.get("toolName").and_then(Value::as_str).unwrap_or("tool");
@@ -1017,6 +1120,18 @@ impl Reader {
             }
             _ => {}
         }
+    }
+
+    fn give_up_on_stalls(&mut self, limit: usize) -> bool {
+        if limit == 0 || self.stalls < limit || self.stalled_out.is_some() {
+            return false;
+        }
+        let error = self.error_message.as_deref().unwrap_or("Provider stream stalled while waiting for the next event");
+        self.stalled_out = Some(format!(
+            "{error}. The model stalled {} times in a row on the same request, so Loka stopped retrying.",
+            self.stalls
+        ));
+        true
     }
 
     fn named(&mut self, sid: &str) {
@@ -1096,6 +1211,7 @@ where
     W: tokio::io::AsyncWrite + Unpin,
     R: tokio::io::AsyncBufRead + Unpin,
 {
+    let stall_limit = crate::cli::stream_stall_limit();
     let interrupt_after = crate::cli::steer_interrupt_after();
     let hang_after = crate::cli::tool_hang_after();
     let mut watchdog = tokio::time::interval(std::time::Duration::from_secs(15));
@@ -1161,6 +1277,12 @@ where
                         if first_output_ms.is_none() && !reader.output.is_empty() {
                             first_output_ms = Some(started.elapsed().as_millis() as u64);
                         }
+                        if reader.give_up_on_stalls(stall_limit) {
+                            warn!(stalls = reader.stalls, "omp keeps stalling on the same request, giving up");
+                            let _ = stdin.write_all(frame("abort_retry", "abort-retry", None).as_bytes()).await;
+                            let _ = stdin.flush().await;
+                            break;
+                        }
                     }
                 }
             }
@@ -1215,6 +1337,9 @@ where
 
 fn turn_result(turn: Turn, session_id: Option<String>, stderr: &str) -> Result<CliResult> {
     let Turn { reader, failure, .. } = turn;
+    if let Some(error) = reader.stalled_out {
+        anyhow::bail!("omp model call failed: {error}");
+    }
     if reader.outputs.is_empty() {
         if let Some(error) = failure.or(reader.error_message) {
             anyhow::bail!("omp model call failed: {error}");
@@ -1387,14 +1512,23 @@ async fn run_print(opts: CliOptions<'_>) -> Result<CliResult> {
 
     let mut lines = BufReader::new(child.stdout.take().expect("stdout piped")).lines();
     let mut reader = Reader::default();
+    let stall_limit = crate::cli::stream_stall_limit();
 
     while let Some(line) = lines.next_line().await? {
         let Ok(json) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
         reader.feed(&json, opts.event_tx.as_ref());
+        if reader.give_up_on_stalls(stall_limit) {
+            warn!(stalls = reader.stalls, "omp keeps stalling on the same request, giving up");
+            let _ = child.kill().await;
+            break;
+        }
     }
-    let Reader { session_id, output, totals, error_message, .. } = reader;
+    let Reader { session_id, output, totals, error_message, stalled_out, .. } = reader;
+    if let Some(error) = stalled_out {
+        anyhow::bail!("omp model call failed: {error}");
+    }
 
     let status = child.wait().await?;
     let exit_code = status.code().unwrap_or(-1);
@@ -1968,6 +2102,36 @@ mod unsaved_session_tests {
         (turn.reader.session_id, started(&mut rx))
     }
 
+    fn stall_retry(attempt: u32) -> String {
+        format!(r#"{{"type":"auto_retry_start","attempt":{attempt},"maxAttempts":10,"delayMs":500,"errorMessage":"Provider stream stalled while waiting for the next event"}}"#)
+    }
+
+    fn answer(text: &str) -> String {
+        format!(r#"{{"type":"message_end","message":{{"role":"assistant","content":[{{"type":"text","text":"{text}"}}],"stopReason":"stop"}}}}"#)
+    }
+
+    async fn rpc_turn(lines: &[String]) -> super::Turn {
+        let mut child = fake_omp(lines);
+        let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
+        let dir = std::env::temp_dir();
+        let opts = super::tests::options(&dir, "go", "", None, false);
+        let mut stdin = tokio::io::sink();
+        super::drive(&mut stdin, &mut out, &opts, &mut None, &mut 1, std::time::Instant::now(), None).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn omp_that_keeps_stalling_on_one_request_is_stopped_with_a_stall_error() {
+        let stalled = rpc_turn(&[stall_retry(1), stall_retry(2), stall_retry(3), answer("late")]).await;
+        assert!(stalled.reader.output.is_empty(), "nothing after the third stall is read");
+        let error = super::turn_result(stalled, None, "").err().unwrap().to_string();
+        assert!(error.contains("stalled 3 times in a row"), "{error}");
+        assert!(loka_shared::cli_errors::is_context_overflow(&error), "{error}");
+
+        let recovered = rpc_turn(&[stall_retry(1), stall_retry(2), answer("fine"), stall_retry(1), stall_retry(2)]).await;
+        assert!(recovered.reader.stalled_out.is_none(), "an answer between stalls resets the count");
+        assert_eq!(super::turn_result(recovered, None, "").unwrap().output, "fine");
+    }
+
     #[tokio::test]
     async fn omp_that_dies_before_answering_leaves_no_session_to_resume() {
         assert_eq!(print_mode(&[header()]).await, (None, vec![]), "omp saves nothing before the first answer");
@@ -1986,5 +2150,52 @@ mod unsaved_session_tests {
         let answer = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop"}}"#.to_string();
         let done = r#"{"type":"prompt_result","id":"prompt-0","status":"ok"}"#.to_string();
         assert_eq!(rpc_mode(&[state, answer, done]).await, saved);
+    }
+
+    #[test]
+    fn omp_reader_emits_message_update_deltas_and_fallback_thinking() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut reader = super::Reader::default();
+        let lines = [
+            serde_json::json!({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "Weighing "}}),
+            serde_json::json!({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "options"}}),
+            serde_json::json!({"type": "message_update", "assistantMessageEvent": {"type": "thinking_end"}}),
+            serde_json::json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "Ready."}}),
+            serde_json::json!({"type": "message_update", "assistantMessageEvent": {"type": "text_end"}}),
+            serde_json::json!({"type": "message_end", "message": {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "Weighing options", "thoughtSignature": "sig-secret"},
+                {"type": "text", "text": "Ready."}
+            ], "stopReason": "stop"}}),
+            serde_json::json!({"type": "message_end", "message": {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "Second step", "thoughtSignature": "sig-2"},
+                {"type": "text", "text": "Running check."},
+                {"type": "toolCall", "id": "c1", "name": "bash", "arguments": {}}
+            ], "stopReason": "toolUse"}}),
+        ];
+        for line in &lines {
+            reader.feed(line, Some(&tx));
+        }
+        drop(tx);
+        let mut seen = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                crate::cli::StreamEvent::Thinking { text, done } => seen.push(format!("think:{text}:{done}")),
+                crate::cli::StreamEvent::Submessage { text, done } => seen.push(format!("sub:{text}:{done}")),
+                crate::cli::StreamEvent::TextDelta { text, done } => seen.push(format!("delta:{text}:{done}")),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "think:Weighing :false",
+                "think:options:false",
+                "think::true",
+                "delta:Ready.:false",
+                "delta::true",
+                "think:Second step:true",
+                "sub:Running check.:true",
+            ]
+        );
     }
 }

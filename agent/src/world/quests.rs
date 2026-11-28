@@ -254,17 +254,43 @@ async fn problem_wake(store: &WorldStore, agent_id: Uuid, items: &[InboxItem]) -
 
 pub const REPO_NOTES_PROMPT_CAP: usize = 4096;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReportPrActionOutcome {
+    None,
+    Armed { schedule_id: Uuid, run_id: Option<Uuid>, line: String },
+    Refused(String),
+}
+
 pub struct Wrapup {
     pub wake: bool,
     pub pace: String,
     pub timing: Value,
     pub decisions: Option<String>,
+    pub pr_action: ReportPrActionOutcome,
 }
 
 impl Wrapup {
     pub fn add_decisions(&self, payload: &mut Value) {
         if let (Some(decisions), Some(map)) = (&self.decisions, payload.as_object_mut()) {
             map.insert("decisions".into(), json!(decisions));
+        }
+    }
+
+    pub fn add_pr_action(&self, payload: &mut Value) {
+        let Some(map) = payload.as_object_mut() else {
+            return;
+        };
+        match &self.pr_action {
+            ReportPrActionOutcome::None => {}
+            ReportPrActionOutcome::Armed { schedule_id, run_id, line } => {
+                map.insert(
+                    "pr_action".into(),
+                    json!({ "status": "armed", "schedule_id": schedule_id, "run_id": run_id, "line": line }),
+                );
+            }
+            ReportPrActionOutcome::Refused(reason) => {
+                map.insert("pr_action".into(), json!({ "status": "refused", "reason": reason }));
+            }
         }
     }
 }
@@ -277,6 +303,27 @@ pub fn wakes_main(options: &QuestOptions, report: &prompts::Report, error: Optio
         || report.findings.as_deref().is_some_and(|f| !f.trim().is_empty())
         || !report.followups.is_empty()
         || !report.review_comments.is_empty()
+}
+
+pub fn wakes_main_with_pr_action(
+    options: &QuestOptions,
+    report: &prompts::Report,
+    error: Option<&str>,
+    changes_requested: bool,
+    pr_action: &ReportPrActionOutcome,
+) -> bool {
+    match pr_action {
+        ReportPrActionOutcome::None => wakes_main(options, report, error, changes_requested),
+        ReportPrActionOutcome::Refused(_) => true,
+        ReportPrActionOutcome::Armed { .. } => {
+            error.is_some()
+                || changes_requested
+                || report.status.as_deref() != Some("done")
+                || report.findings.as_deref().is_some_and(|f| !f.trim().is_empty())
+                || !report.followups.is_empty()
+                || !report.review_comments.is_empty()
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -304,14 +351,17 @@ pub async fn wrapup(
         let current = map.get("publish_secs").and_then(Value::as_f64).unwrap_or(0.0);
         map.insert("publish_secs".into(), json!(current + secs as f64));
     }
+    let pr_action = arm_report_pr_action(store, agent, task, report, error, changes_requested).await;
+    let wake = wakes_main_with_pr_action(&options, report, error, changes_requested, &pr_action);
     Wrapup {
-        wake: wakes_main(&options, report, error, changes_requested),
+        wake,
         pace: if options.pace.is_empty() { "normal".into() } else { options.pace },
         timing,
         decisions: match session.task_id {
             Some(id) => store.quest_decisions_note(id).await.ok().flatten(),
             None => None,
         },
+        pr_action,
     }
 }
 
@@ -398,11 +448,16 @@ fn base_task_prompt(
     task: &AgentTask,
     dir: &str,
     options: &QuestOptions,
+    scaffold: loka_shared::ledgers::PromptScaffold,
     context: [&str; 3],
     handoff: Option<&str>,
     brief: Option<&str>,
 ) -> String {
-    let mut prompt = if options.quick() { prompts::quick_task(task, dir) } else { prompts::task(task, dir) };
+    let mut prompt = if options.quick() {
+        prompts::quick_task(task, dir)
+    } else {
+        prompts::task_for(task, dir, scaffold)
+    };
     for part in context {
         if !part.is_empty() {
             prompt.push_str(&format!("\n\n{part}"));
@@ -411,10 +466,15 @@ fn base_task_prompt(
     if let Some(handoff) = handoff.filter(|value| !value.is_empty()) {
         prompt.push_str(&format!("\n\n{handoff}"));
     }
-    if let Some(brief) = brief.filter(|value| !value.is_empty()) {
+    if let Some(brief) = brief.filter(|value| !value.trim().is_empty() && !repeats_description(task, value)) {
         prompt.push_str(&format!("\n\nYour brief:\n{brief}"));
     }
     prompt
+}
+
+fn repeats_description(task: &AgentTask, brief: &str) -> bool {
+    let squash = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    task.description.as_deref().is_some_and(|description| squash(description).contains(&squash(brief)))
 }
 
 fn best_of_prework_policy(attempts: i16) -> String {
@@ -543,7 +603,7 @@ pub async fn open_sessions(
         }
         None => None,
     };
-    let before_big_work = store.agent_before_big_work(agent).await?;
+    let before_big_work = store.care_for(agent, task.repo.as_deref()).await.before_big_work(store.agent_before_big_work(agent).await?);
     let launch_eligible = !options.quick()
         && !racing
         && prompts::feature_launch_active(loka_shared::features::LaunchScope::Quest);
@@ -578,11 +638,17 @@ pub async fn open_sessions(
             })
             .await?;
         let session = store.set_session_review(session.id, review && !racing && !options.quick(), reviewer).await?;
-        let mut prompt = base_task_prompt(task, dir, options, [rules, &block, &notes], handoff.as_deref(), brief);
-        if !options.quick() && !racing {
+        let (scaffold, model_tier) = loka_shared::ledgers::choose_prompt_scaffold(
+            loka_shared::ledgers::ScaffoldMode::from_env(),
+            &model,
+            task.id,
+        );
+        let recorded_scaffold = if options.quick() { "quick" } else { scaffold.as_str() };
+        let mut prompt = base_task_prompt(task, dir, options, scaffold, [rules, &block, &notes], handoff.as_deref(), brief);
+        if !options.quick() && !racing && scaffold != loka_shared::ledgers::PromptScaffold::Frontier {
             prompt.push_str(&format!("\n\n{}", prompts::quest_feature_map("your person")));
         }
-        if launch_eligible {
+        if launch_eligible && scaffold != loka_shared::ledgers::PromptScaffold::Frontier {
             let launch = prompts::quest_feature_launch(task, &recent, "your person");
             if !launch.is_empty() {
                 prompt.push_str(&format!("\n\n{launch}"));
@@ -606,7 +672,11 @@ pub async fn open_sessions(
                         "run_request": loka_shared::run_request::RunRequest::task(
                             task.description.as_deref(),
                             if continuation.is_some() { None } else { brief },
-                        ).value(),
+                        )
+                        .with_scaffold(recorded_scaffold, model_tier.as_str())
+                        .value(),
+                        "prompt_scaffold": recorded_scaffold,
+                        "model_tier": model_tier.as_str(),
                         "quest_handoff": handoff.clone(),
                     }),
                 )
@@ -621,6 +691,8 @@ pub async fn open_sessions(
                         "before_big_work": before_big_work.as_str(),
                         "before_big_work_phase": "pending",
                         "before_big_work_automatic": automatic_plan_policy(policy),
+                        "prompt_scaffold": recorded_scaffold,
+                        "model_tier": model_tier.as_str(),
                     }),
                 )
                 .await?;
@@ -641,10 +713,13 @@ pub async fn open_sessions(
             fork_from: fork.then_some(main.id),
             prompt: &prompt,
             timeout_secs: loka_shared::world::default_task_timeout_secs(),
-            request: Some(loka_shared::run_request::RunRequest::task(
-                task.description.as_deref(),
-                if continuation.is_some() { None } else { brief },
-            )),
+            request: Some(
+                loka_shared::run_request::RunRequest::task(
+                    task.description.as_deref(),
+                    if continuation.is_some() { None } else { brief },
+                )
+                .with_scaffold(recorded_scaffold, model_tier.as_str()),
+            ),
         };
         let run = match continuation {
             Some(item) => match store.create_clarification_run(item, new_run).await? {
@@ -721,7 +796,13 @@ pub async fn fan_out_sessions(
             }
         };
         let fork = matches!(too_large, Some(ForkChoice::Fork));
-        let mut prompt = base_task_prompt(task, dir, options, [rules, &block, &notes], quest_handoff.as_deref(), brief);
+        let (scaffold, model_tier) = loka_shared::ledgers::choose_prompt_scaffold(
+            loka_shared::ledgers::ScaffoldMode::from_env(),
+            &model,
+            task.id,
+        );
+        let recorded_scaffold = if options.quick() { "quick" } else { scaffold.as_str() };
+        let mut prompt = base_task_prompt(task, dir, options, scaffold, [rules, &block, &notes], quest_handoff.as_deref(), brief);
         prompt.push_str(&format!(
             "\n\nYou are attempt {attempt} of {} at this quest. The other attempts work on the same task at the same time in their own workspaces, and an independent judge picks the one that ships. Work only in your workspace and do your best complete version.\n\n[best-of prework handoff]\nThe preference check already ran once for every attempt. Do not repeat it or ask the settled questions again. Use this shared context:\n{prework_handoff}",
             options.attempts
@@ -740,7 +821,12 @@ pub async fn fan_out_sessions(
             usage_baseline: if fork { main.usage_baseline.clone() } else { json!({}) },
             fork_from: fork.then_some(main.id),
             prompt,
-            request: request.clone(),
+            request: Some(
+                request
+                    .clone()
+                    .unwrap_or_default()
+                    .with_scaffold(recorded_scaffold, model_tier.as_str()),
+            ),
         });
     }
     store.fan_out_best_of(agent.id, task.id, prework_session.id, prework_run.id, &attempts).await
@@ -971,7 +1057,7 @@ pub async fn queue_compare(
     base_branch: &str,
     rules: &str,
     candidates: &[AgentSession],
-) -> Result<SessionRun> {
+) -> Result<Option<SessionRun>> {
     let first = candidates.first().ok_or_else(|| anyhow!("no attempts to compare"))?;
     let home = first.working_dir.clone().unwrap_or_default();
     let (backend, model) = store.reviewer_for(agent, first).await?;
@@ -1003,8 +1089,8 @@ pub async fn queue_compare(
     if !rules.is_empty() {
         prompt.push_str(&format!("\n\nThe authors were bound by these rules. A violation counts against an attempt:\n{rules}"));
     }
-    let run = store
-        .create_run(NewRun {
+    let Some(run) = store
+        .create_quest_run(NewRun {
             session_id: review.id,
             agent_id: agent.id,
             task_id: Some(task.id),
@@ -1015,11 +1101,15 @@ pub async fn queue_compare(
             timeout_secs: loka_shared::world::default_task_timeout_secs(),
             request: None,
         })
-        .await?;
+        .await?
+    else {
+        store.set_session_status(review.id, "archived", None).await?;
+        return Ok(None);
+    };
     store
         .set_run_activity(&run, &format!("Judging {} attempts at \"{}\"", candidates.len(), task.title))
         .await?;
-    Ok(run)
+    Ok(Some(run))
 }
 
 pub fn pick(output: Option<&str>, candidates: &[AgentSession]) -> (Uuid, Value) {
@@ -1050,11 +1140,13 @@ pub fn pick(output: Option<&str>, candidates: &[AgentSession]) -> (Uuid, Value) 
     (winner, verdict)
 }
 
-pub async fn settle(store: &WorldStore, agent: &WorldAgent, task_id: Uuid, winner: Uuid, why: &str) -> Result<AgentSession> {
-    let lost = store.settle_attempts(task_id, winner).await?;
+pub async fn settle(store: &WorldStore, agent: &WorldAgent, task_id: Uuid, winner: Uuid, why: &str) -> Result<Option<AgentSession>> {
+    let Some(lost) = store.settle_attempts(task_id, winner).await? else {
+        return Ok(None);
+    };
     let session = store.get_session(winner).await?.ok_or_else(|| anyhow!("winning attempt disappeared"))?;
     store.announce_attempts(agent.id, task_id, &session, &lost, why).await?;
-    Ok(session)
+    Ok(Some(session))
 }
 
 #[cfg(test)]
@@ -1626,6 +1718,128 @@ mod tests {
     }
 
     #[test]
+    fn guarded_report_pr_action_suppresses_clean_wake_and_wakes_on_refusal() {
+        let normal = QuestOptions { attempts: 1, pace: "normal".into(), ..Default::default() };
+        let done = prompts::Report { status: Some("done".into()), ..Default::default() };
+        let armed = ReportPrActionOutcome::Armed { schedule_id: Uuid::nil(), run_id: Some(Uuid::nil()), line: "Merge Acme/Shop#7".into() };
+        assert!(!wakes_main_with_pr_action(&normal, &done, None, false, &armed), "clean armed pr_action skips main wake");
+        let with_followup = prompts::Report { followups: vec!["Check docs".into()], ..done.clone() };
+        assert!(wakes_main_with_pr_action(&normal, &with_followup, None, false, &armed), "followups still wake main");
+        let refused = ReportPrActionOutcome::Refused("no allow rule".into());
+        assert!(wakes_main_with_pr_action(&normal, &done, None, false, &refused), "refusal wakes main");
+    }
+
+    #[tokio::test]
+    async fn arm_report_pr_action_fails_closed_and_arms_quietly_when_guards_hold() -> Result<()> {
+        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let head = "1111111111111111111111111111111111111111";
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("{}@report-pr.test", Uuid::new_v4()))
+            .fetch_one(&pool)
+            .await?;
+        let slug = format!("p{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Merger', 'claude', 'opus', $2) RETURNING id",
+        )
+        .bind(&slug)
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+        let agent = store.get_agent(agent_id).await?.expect("agent");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id, repo, pr_number, pr_url, branch)
+             VALUES ($1, 'Ship fix', 'review', $2, 'Acme/Shop', 7, 'https://github.com/Acme/Shop/pull/7', 'quest-7')
+             RETURNING id",
+        )
+        .bind(owner)
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await?;
+        let task = loka_shared::db::Database::from_pool(pool.clone()).get_task(task_id).await?.expect("task");
+        let task_session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, status, task_id) VALUES ($1, 'task', 'claude', 'opus', 'active', $2) RETURNING id",
+        )
+        .bind(agent_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await?;
+        let review_session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, status, task_id, parent_session_id) VALUES ($1, 'review', 'claude', 'opus', 'completed', $2, $3) RETURNING id",
+        )
+        .bind(agent_id)
+        .bind(task_id)
+        .bind(task_session)
+        .fetch_one(&pool)
+        .await?;
+        let report_block = "Done.\n<!-- report\n{\"status\":\"done\",\"summary\":\"ok\",\"checks\":[{\"check\":\"tests\",\"how\":\"cargo test\",\"result\":\"pass\"}]}\nreport -->";
+        sqlx::query(
+            "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt, output, finished_at)
+             VALUES ($1, $2, $3, 'task', 'completed', 'p', $4, NOW() - INTERVAL '5 seconds')",
+        )
+        .bind(task_session)
+        .bind(agent_id)
+        .bind(task_id)
+        .bind(report_block)
+        .execute(&pool)
+        .await?;
+        store.record_published_head(task_id, "https://github.com/Acme/Shop/pull/7", head).await?;
+
+        let merge_report = |sha: &str| prompts::Report {
+            status: Some("done".into()),
+            summary: Some("All green".into()),
+            pr_action: Some(pr_actions::ReportPrAction {
+                action: "merge".into(),
+                pr: None,
+                sha: Some(sha.into()),
+                head_sha: None,
+                on: None,
+                check: None,
+                note: Some("green".into()),
+            }),
+            ..Default::default()
+        };
+
+        let ungranted = arm_report_pr_action(&store, &agent, Some(&task), &merge_report(head), None, false).await;
+        assert!(matches!(ungranted, ReportPrActionOutcome::Refused(_)), "must fail closed without allow rule: {ungranted:?}");
+
+        let rule = store.create_rule(Some(owner), None, "allow", "Merge reviewed PRs in Acme/Shop").await?;
+        store.set_rule_repos(rule.id, owner, None, &["Acme/Shop".to_string()]).await?.expect("allow rule");
+
+        let no_review = arm_report_pr_action(&store, &agent, Some(&task), &merge_report(head), None, false).await;
+        assert!(matches!(&no_review, ReportPrActionOutcome::Refused(r) if r.contains("review")), "must fail closed without review approval: {no_review:?}");
+
+        sqlx::query(
+            "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt, output, finished_at)
+             VALUES ($1, $2, $3, 'review', 'completed', 'r', '<!-- verdict\n{\"verdict\":\"approve\",\"summary\":\"looks good\"}\nverdict -->', NOW())",
+        )
+        .bind(review_session)
+        .bind(agent_id)
+        .bind(task_id)
+        .execute(&pool)
+        .await?;
+
+        let wrong_sha = arm_report_pr_action(&store, &agent, Some(&task), &merge_report("2222222222222222222222222222222222222222"), None, false).await;
+        assert!(matches!(wrong_sha, ReportPrActionOutcome::Refused(_)), "must fail closed on mismatched SHA: {wrong_sha:?}");
+
+        let armed = arm_report_pr_action(&store, &agent, Some(&task), &merge_report(head), None, false).await;
+        let ReportPrActionOutcome::Armed { schedule_id, run_id, .. } = armed else {
+            panic!("expected Armed when all guards hold, got {armed:?}");
+        };
+        assert!(run_id.is_some(), "immediate report pr_action queues a run");
+        let sched = store.schedule_by_id(schedule_id).await?.expect("schedule");
+        let spec: pr_actions::ActionSpec = serde_json::from_value(sched.action.unwrap())?;
+        assert!(spec.quiet_on_success, "report pr_action sets quiet_on_success");
+
+        let idempotent = arm_report_pr_action(&store, &agent, Some(&task), &merge_report(head), None, false).await;
+        assert!(matches!(idempotent, ReportPrActionOutcome::Armed { schedule_id: id, .. } if id == schedule_id));
+        Ok(())
+    }
+
+    #[test]
     fn one_finish_rule_reviews_what_was_never_reviewed_and_never_dead_ends() {
         use loka_shared::runners::PrSync;
         let report = |status: Option<&str>| prompts::Report { status: status.map(String::from), summary: Some("Ship it".into()), ..Default::default() };
@@ -1775,7 +1989,8 @@ pub fn followup_step(
 
 pub async fn pr_action_facts(store: &WorldStore, agent: &WorldAgent, task_id: Uuid, repo: &str) -> Result<pr_actions::Facts> {
     let record = store.quest_record(task_id).await?.ok_or_else(|| anyhow!("the quest is gone"))?;
-    let granted = store.grants_repo(agent.owner_user_id, agent.org_id, repo).await?;
+    let teams: Vec<Uuid> = store.teams_of_agent(agent.id).await.unwrap_or_default().iter().map(|t| t.team.id).collect();
+    let granted = store.grants_repo(agent.owner_user_id, agent.org_id, repo, agent.id, &teams).await?;
     let review = match record.review_output {
         None => pr_actions::Review::Missing,
         Some(output) => {
@@ -1812,4 +2027,134 @@ pub async fn pr_action_job(store: &WorldStore, schedule: &AgentSchedule) -> Resu
         spec,
         facts,
     })
+}
+
+pub async fn arm_report_pr_action(
+    store: &WorldStore,
+    agent: &WorldAgent,
+    task: Option<&AgentTask>,
+    report: &prompts::Report,
+    error: Option<&str>,
+    changes_requested: bool,
+) -> ReportPrActionOutcome {
+    let Some(req) = report.pr_action.as_ref() else {
+        return ReportPrActionOutcome::None;
+    };
+    if error.is_some() || changes_requested || report.status.as_deref() != Some("done") {
+        return ReportPrActionOutcome::Refused("the quest did not finish cleanly".into());
+    }
+    let Some(task) = task else {
+        return ReportPrActionOutcome::Refused("the session has no quest".into());
+    };
+    let Some(owner) = agent.owner_user_id else {
+        return ReportPrActionOutcome::Refused("the quest's agent has no owner".into());
+    };
+    let Some(kind) = pr_actions::ActionKind::parse(&req.action) else {
+        return ReportPrActionOutcome::Refused(format!("unknown pr_action {:?}", req.action));
+    };
+    let Some(sha) = req.resolved_sha() else {
+        return ReportPrActionOutcome::Refused("pr_action requires a full 40 character head_sha".into());
+    };
+    let pr_ref = match req.pr.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => match loka_shared::watches::parse_pr_ref(raw) {
+            Some(parsed) => parsed,
+            None => return ReportPrActionOutcome::Refused(format!("{raw:?} is not a pull request URL or owner/repo#number")),
+        },
+        None => match task.pr_url.as_deref().and_then(loka_shared::watches::parse_pr_ref) {
+            Some(parsed) => parsed,
+            None => return ReportPrActionOutcome::Refused("the quest has no recorded pull request".into()),
+        },
+    };
+    let on_event = match req.resolved_on_event() {
+        Ok(on) => on,
+        Err(err) => return ReportPrActionOutcome::Refused(err.to_string()),
+    };
+    let mut spec = pr_actions::ActionSpec {
+        kind,
+        repo: pr_ref.0,
+        number: pr_ref.1,
+        sha,
+        check: req.check.clone(),
+        quiet_on_success: true,
+    };
+    let facts = match pr_action_facts(store, agent, task.id, &spec.repo).await {
+        Ok(facts) => facts,
+        Err(err) => return ReportPrActionOutcome::Refused(loka_shared::cli_errors::chain(&err)),
+    };
+    if let Some(problem) = pr_actions::ownership_problem(&spec, &facts) {
+        return ReportPrActionOutcome::Refused(problem);
+    }
+    if let Some(repo) = facts.quest_repo.clone() {
+        spec.repo = repo;
+    }
+    if kind == pr_actions::ActionKind::Merge && on_event.is_none() {
+        if let Some(problem) = pr_actions::merge_record_problem(&spec, &facts) {
+            return ReportPrActionOutcome::Refused(problem);
+        }
+    }
+    if let Ok(existing) = store.open_pr_actions(task.id).await {
+        for open in existing {
+            if let Some(existing_spec) = open.action.as_ref().and_then(|v| serde_json::from_value::<pr_actions::ActionSpec>(v.clone()).ok()) {
+                if existing_spec.kind == spec.kind
+                    && existing_spec.number == spec.number
+                    && existing_spec.sha == spec.sha
+                    && existing_spec.repo.eq_ignore_ascii_case(&spec.repo)
+                {
+                    return ReportPrActionOutcome::Armed {
+                        schedule_id: open.id,
+                        run_id: open.run_id,
+                        line: spec.title(),
+                    };
+                }
+            }
+        }
+    }
+    let schedule = match store
+        .create_pr_action(pr_actions::NewAction {
+            user_id: owner,
+            agent_id: agent.id,
+            task_id: task.id,
+            spec: &spec,
+            run_at: None,
+            on_event,
+            wait_days: None,
+            note: req.note.as_deref(),
+        })
+        .await
+    {
+        Ok(schedule) => schedule,
+        Err(err) => return ReportPrActionOutcome::Refused(loka_shared::cli_errors::chain(&err)),
+    };
+    let _ = store
+        .emit(
+            NewEvent::new("action.scheduled").agent(agent.id).task(Some(task.id)).payload(json!({
+                "schedule_id": schedule.id,
+                "action": spec.kind,
+                "repo": spec.repo,
+                "number": spec.number,
+                "sha": spec.sha,
+                "on": on_event,
+                "by": "report",
+                "line": format!("{} ({})", spec.title(), pr_actions::schedule_state(&schedule)),
+                "quiet": true,
+            })),
+            None,
+        )
+        .await;
+    let run_id = if on_event.is_none() {
+        match store.queue_pr_action(&schedule).await {
+            Ok(run_id) => {
+                let _ = store.set_schedule_next_run(schedule.id, None, false).await;
+                run_id
+            }
+            Err(err) => return ReportPrActionOutcome::Refused(loka_shared::cli_errors::chain(&err)),
+        }
+    } else {
+        None
+    };
+    ReportPrActionOutcome::Armed {
+        schedule_id: schedule.id,
+        run_id,
+        line: spec.title(),
+    }
 }

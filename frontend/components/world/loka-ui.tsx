@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { AnimatePresence } from "framer-motion";
+import { AnimatePresence } from "motion/react";
 import {
   ArrowRight,
   Books,
@@ -269,7 +269,7 @@ function StateMark({ card }: { card: ChallengeCard }) {
 
 function CardRow({ card, onOpen }: { card: ChallengeCard; onOpen: () => void }) {
   return (
-    <button type="button" onClick={onOpen} className={cn(ITEM_CARD, "flex w-full items-center gap-3 px-3.5 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-w-teal")}>
+    <button type="button" onClick={onOpen} className={cn(ITEM_CARD, "flex w-full items-center gap-3 px-3.5 py-3 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal")}>
       <div className="min-w-0 flex-1">
         <p className="truncate text-w-sm font-semibold text-w-strong">{card.title}</p>
         <p className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-w-xs text-w-muted">
@@ -445,7 +445,7 @@ export function AcademySheet({
           options={[{ value: "courses", label: "Courses" }, { value: "progress", label: "Progress" }]}
         />
         {progress && (
-          <span className={cn(PILL_NEUTRAL, "ml-auto py-1 tabular-nums")}>
+          <span className={cn(PILL_NEUTRAL, "ml-auto tabular-nums")}>
             <Star size={11} weight="fill" className="text-w-warn" />
             Level {progress.level} · {progress.xp} xp
           </span>
@@ -568,7 +568,7 @@ function LessonCanvas({
   );
   if (!detail) return gone ? <p className="text-w-sm text-w-muted">This lesson's practice workspace is gone.</p> : <Shimmer>Opening the practice workspace</Shimmer>;
   return (
-    <div className="h-[min(46rem,78vh)] min-h-[28rem] overflow-hidden rounded-xl border-2 border-w-ink bg-w-card">
+    <div className="h-[min(46rem,78vh)] min-h-112 overflow-hidden rounded-xl border-2 border-w-ink bg-w-card">
       <PracticeView embedded detail={detail} agents={agents} meId={meId} focusItem={attempt ? `${ATTEMPT_ITEM}${attempt}` : null} focusRequest={focusRequest} onOpenAgent={onOpenAgent}
         onChanged={() => {
           load();
@@ -745,7 +745,7 @@ function ChallengeView({
             <p className="text-w-sm text-w-muted">This lesson's practice workspace is gone.</p>
           )
         ) : card.type === "quiz" && detail.choices.length > 0 ? (
-          <fieldset className="space-y-2">
+          <fieldset className="stacked:mt-2 stacked:mb-0">
             <legend className="mb-1 text-w-sm text-w-muted">Pick every answer that fits</legend>
             {detail.choices.map((c, i) => (
               <label key={i} className={cn(CHUNKY, "flex cursor-pointer items-center gap-3 px-3 py-2", chosen.has(i + 1) ? "bg-w-teal/25" : "bg-w-card hover:bg-w-sand")}>
@@ -784,7 +784,7 @@ function ChallengeView({
         ) : (
           <button type="button" onClick={() => void submit()} disabled={!answer.trim() || sending} className={BTN_PRIMARY}>
             <Check size={16} weight="bold" />
-            {sending ? "Sending..." : "Submit answer"}
+            {sending ? <Shimmer>Sending</Shimmer> : "Submit answer"}
           </button>
         )}
         {result && <GradeCard result={result} />}
@@ -977,7 +977,7 @@ export function TravelSheet({
                 type="button"
                 disabled={here || !seen}
                 onClick={() => onTravel(r.id)}
-                className={cn(CHUNKY, "flex w-full items-center gap-3 p-3 text-left disabled:opacity-100", here ? "bg-w-teal/20" : seen ? "bg-w-card hover:bg-w-sand" : "bg-w-field text-w-muted")}
+                className={cn(CHUNKY, "flex w-full items-center gap-3 p-3 text-left", here ? "bg-w-teal/20" : seen ? "bg-w-card hover:bg-w-sand" : "bg-w-field text-w-muted")}
               >
                 <MapTrifold size={20} weight="bold" className="shrink-0" />
                 <div className="min-w-0 flex-1">

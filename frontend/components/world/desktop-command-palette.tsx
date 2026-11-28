@@ -4,14 +4,15 @@ import { SOLO } from "@/lib/edition";
 import { AgentFace } from "./channel-ui";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { runningTerminals, terminalSummaries, watchTerminals, type Dock, type TerminalDevice, type TerminalSummary } from "@/lib/terminal-layout";
+import { runningTerminals, terminalSummaries, watchTerminals, type TerminalDevice, type TerminalSummary } from "@/lib/terminal-layout";
 import { keyProfile, shortcutKeycaps } from "@/lib/terminal-keys";
 import { Command } from "cmdk";
 import Glide from "./glide";
-import { AppleLogo, Globe, ArrowsClockwise, Crown, ArrowCounterClockwise, Bell, BookOpenText, Buildings, CalendarDots, ChatCircleDots, CheckSquare, CircleHalf, ClockCounterClockwise, Code, Coins, Compass, CornersOut, Star, Desktop, DeviceMobile, DownloadSimple, FileText, FlowArrow, Gavel, GearSix, GraduationCap, Hash, Hammer, House, IdentificationBadge, IdentificationCard, Key, Keyboard, Lightning, ListChecks, MagnifyingGlass, MapTrifold, Microphone, Monitor, Moon, MusicNotes, Pause, PaperPlaneRight, Play, Plugs, Plus, PuzzlePiece, Rss, Scroll, ShareNetwork, SidebarSimple, SignOut, SkipForward, SlackLogo, Smiley, SpeakerHigh, SpeakerSlash, Square, SquareHalfBottom, SquareSplitHorizontal, SquareSplitVertical, SquaresFour, Student, Sun, Sword, TerminalWindow, TextAa, Timer, Trophy, UploadSimple, User, UserCircle, UserSwitch, UsersThree, X } from "@phosphor-icons/react";
+import { AppleLogo, Globe, ArrowsClockwise, Crown, ArrowCounterClockwise, Bell, BookOpenText, Buildings, CalendarDots, ChatCircleDots, CheckSquare, CircleHalf, ClockCounterClockwise, Code, Coins, Compass, Star, Desktop, DeviceMobile, DownloadSimple, FileText, FlowArrow, Gavel, GearSix, GraduationCap, Hash, Hammer, House, IdentificationBadge, IdentificationCard, Key, Keyboard, Lightning, ListChecks, MagnifyingGlass, MapTrifold, Microphone, Monitor, Moon, MusicNotes, Pause, PaperPlaneRight, Play, Plugs, Plus, PuzzlePiece, Rss, Scroll, ShareNetwork, SignOut, SkipForward, SlackLogo, Smiley, SpeakerHigh, SpeakerSlash, Square, SquareSplitHorizontal, SquareSplitVertical, SquaresFour, Student, Sun, Sword, TerminalWindow, TextAa, Timer, Trophy, UploadSimple, User, UserCircle, UserSwitch, UsersThree, X } from "@phosphor-icons/react";
 import { openBrowser } from "./in-app-browser";
 import { openQuickChat } from "./quick-chat";
 import { cn } from "@/lib/utils";
+import { Shimmer } from "./shimmer";
 import { DragHandle, SHEET_ON_PHONE } from "./mobile-shell";
 import { worldApi, type SearchResults, type WorldAgent } from "@/lib/world";
 import { openMessage, plainExcerpt } from "./message-links";
@@ -132,8 +133,8 @@ function matchesAll(terms: string[], hay: string[] | Set<string>): boolean {
   return terms.every((t) => list.some((w) => w.startsWith(t)));
 }
 
-const GROUP = "[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-w-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-w-muted";
-const ITEM = "relative flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-w-base outline-none";
+const GROUP = "**:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1 **:[[cmdk-group-heading]]:text-w-xs **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-w-muted";
+const ITEM = "relative flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-w-base outline-hidden";
 
 function shortDate(iso: string | null): string {
   if (!iso) return "";
@@ -178,7 +179,7 @@ function cronLabel(cron: string | null, next: string | null): string {
 
 function HitRow({ value, icon, title, detail, aside, onSelect }: { value: string; icon: ReactNode; title: string; detail?: string | null; aside?: string | null; onSelect: () => void }) {
   return (
-    <Command.Item value={value} onSelect={onSelect} className={cn(ITEM, detail && "items-start")}>
+    <Command.Item value={value} onSelect={onSelect} className={ITEM}>
       {icon}
       <span className="min-w-0 flex-1">
         <span className="block truncate">{title}</span>
@@ -201,7 +202,7 @@ type ActionGroup = "Go to" | "Create" | "Terminal" | "Settings" | "Preferences" 
 
 const ACTION_GROUPS: ActionGroup[] = ["Go to", "Create", "Terminal", "Settings", "Preferences", "Account", "Help"];
 
-export type TerminalPaletteCommand = { action: "new_tab" | "split_right" | "split_down"; device?: string } | { focus: string } | { dock: Dock };
+export type TerminalPaletteCommand = { action: "new_tab" | "split_right" | "split_down"; device?: string } | { focus: string } | { beside: "right" | "down" };
 
 const NO_TERMINALS = (): TerminalSummary[] => [];
 
@@ -357,10 +358,8 @@ export function DesktopCommandPalette({
     { id: "terminal-new", label: "New terminal", hint: shortcutKeycaps("new_tab", terminalKeys), icon: TerminalWindow, available: canTerminal, run: () => onTerminal({ action: "new_tab" }), group: "Terminal", keywords: "shell tab console open another" },
     { id: "terminal-split-right", label: "Split terminal right", hint: shortcutKeycaps("split_right", terminalKeys), icon: SquareSplitHorizontal, available: canTerminal, run: () => onTerminal({ action: "split_right" }), group: "Terminal", keywords: "shell pane side by side" },
     { id: "terminal-split-down", label: "Split terminal down", hint: shortcutKeycaps("split_down", terminalKeys), icon: SquareSplitVertical, available: canTerminal, run: () => onTerminal({ action: "split_down" }), group: "Terminal", keywords: "shell pane stacked below" },
-    { id: "terminal-dock-bottom", label: "Dock the terminal to the bottom", hint: "", icon: SquareHalfBottom, available: canTerminal, run: () => onTerminal({ dock: "bottom" }), group: "Terminal", keywords: "shell panel drawer place" },
-    { id: "terminal-dock-left", label: "Dock the terminal to the left", hint: "", icon: SidebarSimple, available: canTerminal, run: () => onTerminal({ dock: "left" }), group: "Terminal", keywords: "shell side panel place" },
-    { id: "terminal-dock-right", label: "Dock the terminal to the right", hint: "", icon: SidebarSimple, available: canTerminal, run: () => onTerminal({ dock: "right" }), group: "Terminal", keywords: "shell side panel place" },
-    { id: "terminal-dock-window", label: "Open the terminal as a window", hint: "", icon: CornersOut, available: canTerminal, run: () => onTerminal({ dock: "window" }), group: "Terminal", keywords: "shell full undock maximise" },
+    { id: "terminal-beside", label: "Open the terminal beside", hint: "", icon: SquareSplitHorizontal, available: canTerminal, run: () => onTerminal({ beside: "right" }), group: "Terminal", keywords: "shell split side panel place dock" },
+    { id: "terminal-below", label: "Open the terminal below", hint: "", icon: SquareSplitVertical, available: canTerminal, run: () => onTerminal({ beside: "down" }), group: "Terminal", keywords: "shell split bottom panel drawer place dock" },
     ...(terminalDevices.length > 1
       ? terminalDevices.map((d) => ({
           id: `terminal-new-on-${d.id}`,
@@ -604,18 +603,18 @@ export function DesktopCommandPalette({
           void tell();
         } else if (selected === TELL && pending) e.preventDefault();
       }}
-      overlayClassName="fixed inset-0 z-[80] bg-w-scrim/45 backdrop-blur-[6px] data-[state=open]:animate-w-fade-quick max-md:data-[state=closed]:animate-out max-md:data-[state=closed]:fade-out-0 max-md:data-[state=closed]:duration-200 motion-reduce:!animate-none"
-      contentClassName={cn("fixed inset-x-0 top-[12vh] z-[81] mx-auto w-[calc(100%-1.5rem)] max-w-xl md:data-[state=open]:animate-w-fade-quick motion-reduce:!animate-none overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none", SHEET_ON_PHONE, "max-md:h-[calc(100svh-3rem)]")}
+      overlayClassName="fixed inset-0 z-80 bg-w-scrim/45 backdrop-blur-[6px] data-[state=open]:animate-w-fade-quick max-md:data-[state=closed]:animate-[w-fade_200ms_ease_reverse] motion-reduce:animate-none!"
+      contentClassName={cn("fixed inset-x-0 top-[12vh] z-81 mx-auto w-[calc(100%-1.5rem)] max-w-xl md:data-[state=open]:animate-w-fade-quick motion-reduce:animate-none! overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none", SHEET_ON_PHONE, "max-md:h-[calc(100svh-3rem)]")}
     >
         <DragHandle onClose={() => onOpenChange(false)} panel="[cmdk-dialog]" className="-mb-1" />
         <div className="flex items-center gap-2 border-b-2 border-dashed border-w-line2 px-3">
           <MagnifyingGlass size={18} weight="bold" className="text-w-muted" />
-          <Command.Input ref={inputRef} autoFocus value={search} onValueChange={setSearch} placeholder={tellTarget ? `Search everything, or type a message for ${tellTarget.name}` : "Search everything in Loka"} className="h-12 min-w-0 flex-1 bg-transparent text-w-md outline-none placeholder:text-w-faint" />
+          <Command.Input ref={inputRef} autoFocus value={search} onValueChange={setSearch} placeholder={tellTarget ? `Search everything, or type a message for ${tellTarget.name}` : "Search everything in Loka"} className="h-12 min-w-0 flex-1 bg-transparent text-w-md outline-hidden placeholder:text-w-faint" />
           <button type="button" onClick={() => onOpenChange(false)} aria-label="Close command palette" className={cn(CHUNKY, "bg-w-card p-1 hover:bg-w-sand")}>
             <X size={14} weight="bold" />
           </button>
         </div>
-        <Command.List ref={listRef} className="max-h-[min(60vh,28rem)] overflow-y-auto overscroll-contain p-2 max-md:max-h-none max-md:min-h-0 max-md:flex-1 [&_[cmdk-list-sizer]]:relative">
+        <Command.List ref={listRef} className="max-h-[min(60vh,28rem)] overflow-y-auto overscroll-contain p-2 max-md:max-h-none max-md:min-h-0 max-md:flex-1 **:[[cmdk-list-sizer]]:relative">
           <Glide target={"[cmdk-item][data-selected=\"true\"]"} className="rounded-lg bg-w-sand" />
           <Command.Empty className={cn("px-3 py-8 text-center text-w-sm text-w-muted", pending && "hidden")}>Nothing matches.</Command.Empty>
           {search.trim() ? (
@@ -629,7 +628,7 @@ export function DesktopCommandPalette({
               {(results.reports?.length ?? 0) > 0 && (
                 <HitGroup heading="Pages and workspaces">
                   {results.reports?.map((report) => [
-                    <Command.Item key={report.id} value={`hit:report:${report.id}`} onSelect={() => selectRecord(() => (report.practice ? openPractice(report.id) : openReport(report.id, null, true)))} className={cn(ITEM, "items-start")}>
+                    <Command.Item key={report.id} value={`hit:report:${report.id}`} onSelect={() => selectRecord(() => (report.practice ? openPractice(report.id) : openReport(report.id, null, true)))} className={ITEM}>
                       {report.practice ? <Student size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-link" /> : report.kind === "canvas" ? <FlowArrow size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-link" /> : <FileText size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-link" />}
                       <span className="min-w-0 flex-1">
                         <span className="flex items-baseline gap-1.5 text-w-xs text-w-muted">
@@ -646,7 +645,7 @@ export function DesktopCommandPalette({
                         key={`${report.id}#${item.id}`}
                         value={`hit:canvas-item:${report.id}#${item.id}`}
                         onSelect={() => selectRecord(() => openReport(report.id, item.id, true))}
-                        className={cn(ITEM, "items-start pl-9")}
+                        className={cn(ITEM, "pl-9")}
                       >
                         <span className="mt-0.5 w-12 shrink-0 text-w-2xs font-semibold text-w-muted">{CANVAS_KIND_LABEL[item.kind as CanvasKind] ?? "Item"}</span>
                         <span className="line-clamp-2 min-w-0 flex-1 text-w-sm leading-snug">{item.label.replace(/[#*_`>]+/g, " ").replace(/\s+/g, " ").trim()}</span>
@@ -662,7 +661,7 @@ export function DesktopCommandPalette({
                       key={hit.ref}
                       value={`hit:message:${hit.ref}`}
                       onSelect={() => selectRecord(() => openMessage(hit))}
-                      className={cn(ITEM, "items-start")}
+                      className={ITEM}
                     >
                       <span aria-hidden="true" className="shrink-0 pt-0.5">{(() => {
                         const agent = hit.kind === "agent" ? agents.find((a) => a.id === hit.agent_id) : null;
@@ -691,7 +690,7 @@ export function DesktopCommandPalette({
                         key={quest.id}
                         value={`hit:quest:${quest.id}`}
                         onSelect={() => selectRecord(() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: quest.id, agentId: quest.assigned_agent_id, primary: true } })))}
-                        className={cn(ITEM, "items-start")}
+                        className={ITEM}
                       >
                         <StatusIcon status={quest.status} />
                         <span className="min-w-0 flex-1">
@@ -905,16 +904,16 @@ export function DesktopCommandPalette({
               ))}
             </HitGroup>
           )}
-          {pending && <Command.Loading className="px-3 py-2 text-w-xs text-w-muted">Searching everything...</Command.Loading>}
+          {pending && <Command.Loading className="px-3 py-2 text-w-xs text-w-muted"><Shimmer>Searching everything</Shimmer></Command.Loading>}
           {tellTarget && tellText && (
             <Command.Group heading={`Ask ${tellTarget.name}`} className={GROUP}>
-              <Command.Item value={TELL} onSelect={() => void tell()} disabled={sending} className={cn(ITEM, "items-start")}>
+              <Command.Item value={TELL} onSelect={() => void tell()} disabled={sending} className={ITEM}>
                 <PaperPlaneRight size={16} weight="bold" className="mt-0.5 shrink-0 text-w-link" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">
                     <span className="font-medium text-w-strong">Tell {tellTarget.name}:</span> {tellText}
                   </span>
-                  {tellError ? <span className="block text-w-xs text-w-alert">{tellError}</span> : <span className="block text-w-xs text-w-muted">{sending ? "Sending..." : "Sends this as a message and opens the chat"}</span>}
+                  {tellError ? <span className="block text-w-xs text-w-alert">{tellError}</span> : <span className="block text-w-xs text-w-muted">{sending ? <Shimmer>Sending</Shimmer> : "Sends this as a message and opens the chat"}</span>}
                 </span>
                 <Keys keys={["⌘", "↵"]} size="sm" className={cn("shrink-0", COARSE_HIDE)} />
               </Command.Item>

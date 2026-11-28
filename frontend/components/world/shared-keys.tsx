@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
 import { Trash, ShareNetwork } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
+import { Shimmer } from "./shimmer";
 import { worldApi, type SharedKeysResponse, type WorldAgent } from "@/lib/world";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, INPUT } from "./styles";
 import { EmptyState, InfoNote } from "./settings-shell";
@@ -116,7 +117,7 @@ export function SharedKeysPanel({ embedded = false }: { embedded?: boolean } = {
   const configured = data?.configured === true;
 
   return (
-    <section id="world-shared-keys" tabIndex={-1} className={cn("scroll-mt-5 outline-none", !embedded && "rounded-xl border-2 border-w-line bg-w-field/50 p-4 focus-visible:ring-2 focus-visible:ring-w-teal")}>
+    <section id="world-shared-keys" tabIndex={-1} className={cn("scroll-mt-5 outline-hidden", !embedded && "rounded-xl border-2 border-w-line bg-w-field/50 p-4 focus-visible:ring-2 focus-visible:ring-w-teal")}>
       {!embedded && (
         <>
           <h3 className="mb-3 text-w-sm font-semibold text-w-strong">Shared keys</h3>
@@ -125,7 +126,7 @@ export function SharedKeysPanel({ embedded = false }: { embedded?: boolean } = {
           </p>
         </>
       )}
-      {!data && !error && <p className="text-w-sm text-w-muted">Loading...</p>}
+      {!data && !error && <p className="text-w-sm text-w-muted"><Shimmer>Loading</Shimmer></p>}
       <form onSubmit={save} className="mb-4 flex flex-col gap-2 rounded-lg border-2 border-w-line2 bg-w-card p-3">
         <p className="text-w-sm font-semibold text-w-strong">{replacing ? `Change ${replacing}` : "Add a shared key"}</p>
         <input
@@ -164,7 +165,7 @@ export function SharedKeysPanel({ embedded = false }: { embedded?: boolean } = {
             <button type="button" onClick={clearDraft} disabled={pending} className={BTN_SECONDARY_SM}>Cancel</button>
           )}
           <button type="submit" disabled={!configured || pending || !name.trim() || (!replacing && !value)} className={BTN_PRIMARY_SM}>
-            {pending ? "Saving..." : replacing ? "Save changes" : "Save key"}
+            {pending ? <Shimmer>Saving</Shimmer> : replacing ? "Save changes" : "Save key"}
           </button>
         </div>
       </form>

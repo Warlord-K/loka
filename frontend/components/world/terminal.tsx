@@ -2,10 +2,10 @@
 
 import "@xterm/xterm/css/xterm.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { ArrowClockwise, CaretDown, Columns, CornersOut, DotsSixVertical, Monitor, Plus, SidebarSimple, Skull, SquareHalfBottom, SquareSplitHorizontal, SquareSplitVertical, TerminalWindow, X } from "@phosphor-icons/react";
+import { ArrowClockwise, CaretDown, ChatCircleDots, DotsSixVertical, Monitor, Plus, Skull, SquareSplitHorizontal, SquareSplitVertical, TerminalWindow, X } from "@phosphor-icons/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { cn } from "@/lib/utils";
-import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { SEGMENT_SPRING } from "./motion";
 import type { TerminalQuote } from "@/lib/terminal-context";
 import { keyProfile, shortcutLabel, terminalShortcut, type LabelledAction, type TerminalAction } from "@/lib/terminal-keys";
@@ -61,7 +61,6 @@ import {
   type LocalCheck,
   type QueuedAction,
   type RestoredPlan,
-  type Dock,
   type LayoutNode,
   type SplitDir,
   type TermLayout,
@@ -93,8 +92,6 @@ export type TerminalCloser = (source: CloseSource) => void;
 
 export type TerminalRequest = { id: number; command: string; runnerId: string | null };
 
-export type TerminalPlace = { dock: Dock; size: number };
-
 export type TerminalCommand = { id: number; action: CommandAction; tab?: string; device?: string };
 
 export type TerminalTitle = { device: string | null; shell: string | null };
@@ -104,13 +101,6 @@ export type TerminalSource = { kind: "devices" } | { kind: "workshop"; sessionKe
 const WORKSHOP_PLACE = "the Workshop terminal";
 
 type QueuedCommand = TerminalCommand & QueuedAction;
-
-const DOCK_CHOICES: { dock: Dock; label: string; icon: typeof CornersOut; flip?: boolean }[] = [
-  { dock: "window", label: "Open as a window", icon: CornersOut },
-  { dock: "bottom", label: "Dock to the bottom", icon: SquareHalfBottom },
-  { dock: "left", label: "Dock to the left", icon: SidebarSimple },
-  { dock: "right", label: "Dock to the right", icon: SidebarSimple, flip: true },
-];
 
 const CHROME_BTN = cn(
   "grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-term-dim transition-colors hover:bg-w-term-raise hover:text-w-term-text disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none",
@@ -227,15 +217,13 @@ export function TerminalPanel({
   onClose,
   onMinimize,
   sideToggle,
+  chatSide,
   readerRef,
   closerRef,
   front = true,
   request = null,
   notice,
   onTyped,
-  place = { dock: "window", size: 0.38 },
-  onPlace,
-  onBeside,
   inPane = false,
   command = null,
   source = { kind: "devices" },
@@ -248,15 +236,13 @@ export function TerminalPanel({
   onClose: () => void;
   onMinimize?: () => void;
   sideToggle?: ReactNode;
+  chatSide?: { open: boolean; onToggle: (e?: React.MouseEvent<HTMLButtonElement>) => void };
   readerRef?: MutableRefObject<TerminalReader | null>;
   closerRef?: MutableRefObject<TerminalCloser | null>;
   front?: boolean;
   request?: TerminalRequest | null;
   notice?: ReactNode;
   onTyped?: (request: number, report: TypedReport | null) => void;
-  place?: TerminalPlace;
-  onPlace?: (place: TerminalPlace) => void;
-  onBeside?: () => void;
   inPane?: boolean;
   command?: TerminalCommand | null;
   source?: TerminalSource;
@@ -269,7 +255,7 @@ export function TerminalPanel({
   const embed = source.kind === "embed" ? source : null;
   const storageKey = workshop ? workshopLayoutKey(workshop) : embed ? embedLayoutKey(embed.key) : layoutKey(meId);
   const devicesPanel = !workshop && !embed;
-  const docked = devicesPanel && place.dock !== "window";
+  const docked = devicesPanel && inPane;
   const profile = useMemo(() => keyProfile(isDesktopApp()), []);
   const hint = (action: LabelledAction) => shortcutLabel(action, profile);
   const [all, setAll] = useState<RunnerView[] | null>(null);
@@ -293,7 +279,7 @@ export function TerminalPanel({
       restored.current = new Set([pane.id]);
       return updatePane(fresh, pane.id, { native: embed.shell });
     }
-    return freshLayout(null, place.dock, place.size);
+    return freshLayout(null);
   });
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -526,8 +512,8 @@ export function TerminalPanel({
   const fallback = useMemo(() => (devices ? defaultDevice({ devices: devices.map((d) => d.id), home: null, appRunner: localRunner }) : null), [devices, localRunner]);
 
   useEffect(() => {
-    saveLayout(window.localStorage, storageKey, { ...layout, dock: place.dock, size: place.size });
-  }, [layout, storageKey, place.dock, place.size]);
+    saveLayout(window.localStorage, storageKey, layout);
+  }, [layout, storageKey]);
 
   const tab = activeTab(layout);
   const treeBox = useRef<HTMLDivElement>(null);
@@ -695,8 +681,7 @@ export function TerminalPanel({
     const paneIds = Object.keys(layoutRef.current.panes);
     const results = await closePanes(paneIds, homeInventory);
     const failed = paneIds.filter((id) => results.get(id)?.status === "failed");
-    let saved = clearClosedShellIds(layoutRef.current, results);
-    saved = { ...saved, dock: place.dock, size: place.size };
+    const saved = clearClosedShellIds(layoutRef.current, results);
     setLayout(() => saved);
     saveLayout(window.localStorage, storageKey, saved);
     closingRef.current = false;
@@ -707,7 +692,7 @@ export function TerminalPanel({
     }
     publishTerminals(terminalSummaries().map((summary) => ({ ...summary, running: 0 })));
     onCloseRef.current();
-  }, [closePanes, place.dock, place.size, setLayout, setTypedNote, storageKey]);
+  }, [closePanes, setLayout, setTypedNote, storageKey]);
 
   const requestCloseTerminals = useCallback(
     (source: CloseSource) => {
@@ -1073,7 +1058,7 @@ export function TerminalPanel({
         dropOnTab(null);
       }}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scrollbar-none">
         <LayoutGroup id="terminal-tabs">
           <AnimatePresence initial={false} mode="popLayout">
             {layout.tabs.map((t) => (
@@ -1115,10 +1100,10 @@ export function TerminalPanel({
         {ready && choices.length > 1 && <NewOnMenu choices={choices} canSplit={!!focus} blocked={(device) => problemFor(layout, device)} hint={hint} onPick={(action, device) => run(action, undefined, device)} />}
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
-        <button type="button" onClick={() => run("split_right")} disabled={!focus} aria-disabled={!!newBlock} aria-label="Split right" title={newBlock ?? `Split right (${hint("split_right")})`} className={cn(CHROME_BTN, blockedBtn(newBlock))}>
+        <button type="button" onClick={() => run("split_right")} disabled={!focus} aria-disabled={!!newBlock} aria-label="New terminal on the right" title={newBlock ?? `New terminal on the right (${hint("split_right")})`} className={cn(CHROME_BTN, blockedBtn(newBlock))}>
           <SquareSplitHorizontal size={15} weight="bold" />
         </button>
-        <button type="button" onClick={() => run("split_down")} disabled={!focus} aria-disabled={!!newBlock} aria-label="Split down" title={newBlock ?? `Split down (${hint("split_down")})`} className={cn(CHROME_BTN, blockedBtn(newBlock))}>
+        <button type="button" onClick={() => run("split_down")} disabled={!focus} aria-disabled={!!newBlock} aria-label="New terminal below" title={newBlock ?? `New terminal below (${hint("split_down")})`} className={cn(CHROME_BTN, blockedBtn(newBlock))}>
           <SquareSplitVertical size={15} weight="bold" />
         </button>
         {focus && (workshop || docked) && shells.current.get(focus)?.busy && (
@@ -1126,55 +1111,28 @@ export function TerminalPanel({
             <Skull size={15} weight="bold" />
           </button>
         )}
-        {onPlace && !workshop && (
-          <div role="group" aria-label="Where the terminal sits" className="ml-1 flex items-center gap-0.5 border-l border-w-term-line pl-1.5">
-            {DOCK_CHOICES.map((choice) => {
-              const on = !inPane && place.dock === choice.dock;
-              const Icon = choice.icon;
-              return (
-                <button
-                  key={choice.dock}
-                  type="button"
-                  aria-pressed={on}
-                  aria-label={choice.label}
-                  title={choice.label}
-                  onClick={() => {
-                    requestFocus();
-                    onPlace({ dock: choice.dock, size: place.size });
-                  }}
-                  className={cn(CHROME_BTN, on && "bg-w-term-raise text-w-term-focus")}
-                >
-                  <Icon size={15} weight={on ? "fill" : "bold"} className={choice.flip ? "-scale-x-100" : undefined} />
-                </button>
-              );
-            })}
-            {onBeside && (
-              <button
-                type="button"
-                aria-pressed={inPane}
-                aria-label="Open beside, as a side pane tab"
-                title="Open beside, as a side pane tab"
-                onClick={() => {
-                  requestFocus();
-                  if (!inPane) onBeside();
-                }}
-                className={cn(CHROME_BTN, inPane && "bg-w-term-raise text-w-term-focus")}
-              >
-                <Columns size={15} weight={inPane ? "fill" : "bold"} />
-              </button>
+        {docked && chatSide && (
+          <button
+            type="button"
+            onClick={chatSide.onToggle}
+            aria-pressed={chatSide.open}
+            aria-label={chatSide.open ? "Hide agent chat" : "Talk to an agent here"}
+            title={chatSide.open ? "Hide agent chat" : "Open a chat beside this"}
+            className={cn(
+              "ml-1 inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-w-xs font-semibold transition-colors motion-reduce:transition-none",
+              chatSide.open ? "bg-w-term-raise text-w-term-focus" : "text-w-term-dim hover:bg-w-term-raise hover:text-w-term-text",
+              FOCUS,
+              "focus-visible:ring-offset-0",
             )}
-          </div>
+          >
+            <ChatCircleDots size={14} weight="bold" />
+            <span className="hidden sm:inline">Chat</span>
+          </button>
         )}
-        {workshop ? (
+        {workshop && (
           <button type="button" onClick={onClose} aria-label="Hide terminal panel" title="Hide the terminal, your shells keep running" className={cn(CHROME_BTN, "ml-1")}>
             <CaretDown size={15} weight="bold" />
           </button>
-        ) : (
-          docked && (
-            <button type="button" onClick={() => requestCloseTerminals("dock")} aria-label="Close terminal" title={closeHint(closeChoice)} className={cn(CHROME_BTN, "ml-1")}>
-              <X size={15} weight="bold" />
-            </button>
-          )
         )}
       </div>
     </div>
@@ -1318,7 +1276,7 @@ function NewOnMenu({
         </button>
       </PopoverPrimitive.Trigger>
       <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content side="bottom" align="start" sideOffset={6} collisionPadding={12} className={cn(MENU, "z-[80] w-72")}>
+        <PopoverPrimitive.Content side="bottom" align="start" sideOffset={6} collisionPadding={12} className={cn(MENU, "z-80 w-72")}>
           <p className="px-2.5 pb-1.5 pt-1 text-w-2xs text-w-muted">New terminal on</p>
           {choices.map((d) => {
             const full = blocked(d.id);
@@ -1410,7 +1368,7 @@ function TabButton({
         onDropBefore();
       }}
       className={cn(
-        "group/tab relative isolate flex h-7 min-w-0 max-w-[14rem] shrink-0 items-center rounded-md text-w-sm transition-colors motion-reduce:transition-none",
+        "group/tab relative isolate flex h-7 min-w-0 max-w-56 shrink-0 items-center rounded-md text-w-sm transition-colors motion-reduce:transition-none",
         active ? "text-w-term-text" : "text-w-term-dim hover:bg-w-term-raise/60 hover:text-w-term-text",
         dragging && "opacity-40",
         over && "shadow-[inset_2px_0_0_rgb(var(--w-term-focus))]",
@@ -1431,7 +1389,7 @@ function TabButton({
             }
           }}
           onBlur={(e) => onRenamed(e.currentTarget.value)}
-          className="h-7 w-40 rounded-md border border-w-term-focus/60 bg-w-term-bg px-2 text-w-sm text-w-term-text outline-none"
+          className="h-7 w-40 rounded-md border border-w-term-focus/60 bg-w-term-bg px-2 text-w-sm text-w-term-text outline-hidden"
         />
       ) : (
         <button
@@ -1547,7 +1505,7 @@ function Tree({ node, path, ...props }: TreeProps & { node: LayoutNode; path: st
         onKeyDown={nudge}
         onDoubleClick={() => props.onRatio(path, 0.5)}
         className={cn(
-          "group/sep relative z-10 shrink-0 outline-none",
+          "group/sep relative z-10 shrink-0 outline-hidden",
           row ? "w-px cursor-col-resize bg-w-term-line before:absolute before:inset-y-0 before:-left-1.5 before:w-3.5" : "h-px cursor-row-resize bg-w-term-line before:absolute before:inset-x-0 before:-top-1.5 before:h-3.5",
           "hover:bg-w-term-focus/70 focus-visible:bg-w-term-focus",
         )}
@@ -1619,9 +1577,12 @@ function PaneView({ id, panes, shells, states, focus, many, drag, workshop, read
   else if (phase === "idle" && workshop)
     cover = (
       <div className="flex flex-col items-center gap-3">
-        <p className="text-w-sm text-w-term-dim">No shell running here.</p>
+        <div className="space-y-1 text-center">
+          <p className="text-w-base font-semibold tracking-[-0.01em] text-w-term-text">No shell running</p>
+          <p className="text-w-xs text-w-term-dim">Start one to run commands in this folder.</p>
+        </div>
         <button type="button" onClick={() => onOpen(id, null)} className={NOTE_BTN}>
-          <ArrowClockwise size={14} weight="bold" />
+          <Plus size={14} weight="bold" />
           New shell
         </button>
       </div>
@@ -1684,7 +1645,7 @@ function PaneView({ id, panes, shells, states, focus, many, drag, workshop, read
   return (
     <div
       data-pane={id}
-      className="group/pane relative h-full w-full min-w-0 transition-[transform,clip-path,opacity] duration-300 ease-w-drawer motion-reduce:transition-none"
+      className="group/pane relative h-full w-full min-w-0 transition-[transform,translate,scale,rotate,clip-path,opacity] duration-300 ease-w-drawer motion-reduce:transition-none"
       onPointerDown={() => {
         if (!focused) onFocus(id);
       }}
@@ -1726,13 +1687,13 @@ function PaneView({ id, panes, shells, states, focus, many, drag, workshop, read
           drag ? "pointer-events-none" : "focus-within:opacity-100 group-hover/pane:opacity-100",
         )}
       >
-        {device && !workshop && <span className="max-w-[10rem] truncate px-1.5 text-w-2xs text-w-term-dim">{deviceName(device)}</span>}
+        {device && !workshop && <span className="max-w-40 truncate px-1.5 text-w-2xs text-w-term-dim">{deviceName(device)}</span>}
         <span
           draggable
           role="button"
           tabIndex={-1}
           aria-label="Drag to move this terminal"
-          title="Drag onto another terminal's edge to dock it there, or onto the tabs"
+          title="Drag onto another terminal's edge to place it there, or onto the tabs"
           onDragStart={(e) => {
             e.dataTransfer.effectAllowed = "move";
             e.dataTransfer.setData("text/plain", deviceName(device));
@@ -1743,7 +1704,7 @@ function PaneView({ id, panes, shells, states, focus, many, drag, workshop, read
         >
           <DotsSixVertical size={13} weight="bold" />
         </span>
-        <button type="button" onClick={() => onSplit(id)} aria-label="Split right" title={(device && blocked(device)) || "Split right"} className={PANE_BTN}>
+        <button type="button" onClick={() => onSplit(id)} aria-label="New terminal on the right" title={(device && blocked(device)) || "New terminal on the right"} className={PANE_BTN}>
           <SquareSplitHorizontal size={13} weight="bold" />
         </button>
         <button type="button" onClick={() => onClosePane(id)} aria-label="Close this terminal" title="Close this terminal" className={cn(PANE_BTN, "hover:text-w-term-red")}>

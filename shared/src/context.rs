@@ -433,10 +433,14 @@ impl WorldStore {
         let auto = self.auto_context(agent.id).await?;
         let started = main.as_ref().is_some_and(|session| session.cli_session_id.is_some());
         let reason = compact_unsupported(&cli).or((!started).then_some(NOTHING_TO_COMPACT));
+        let used_tokens = match &main {
+            Some(session) => self.session_context_tokens(session, None).await?.max(0),
+            None => 0,
+        };
         Ok(ContextView {
             agent_id: agent.id,
             session_id: main.as_ref().map(|session| session.id),
-            used_tokens: main.as_ref().map_or(0, |session| session.context_tokens.max(0)),
+            used_tokens,
             max_tokens: window(&cli, &model),
             updated_at: main.as_ref().map(|session| session.updated_at),
             compact_supported: reason.is_none(),
@@ -587,26 +591,110 @@ impl WorldStore {
     }
 
     pub async fn session_context_tokens(&self, session: &AgentSession, before_run: Option<Uuid>) -> Result<i64> {
+        let recovery = crate::context_budget::RECOVERY_CAUSES.map(String::from).to_vec();
         if session.context_tokens > 0 {
-            return Ok(session.context_tokens);
+            let extra_bytes: i64 = sqlx::query_scalar(
+                "WITH reset_at AS (
+                   SELECT COALESCE(
+                     (SELECT MAX(c.created_at) FROM session_runs c
+                      WHERE c.session_id = $1 AND c.id IS DISTINCT FROM $3
+                        AND (
+                          ((c.prompt = $2 OR c.context_path = 'native') AND c.status = 'completed')
+                          OR c.context_path = 'checkpoint'
+                          OR c.retry_cause = ANY($4)
+                        )),
+                     '-infinity'::timestamptz
+                   ) AS at
+                 ),
+                 last_completed AS (
+                   SELECT COALESCE(
+                     (SELECT MAX(COALESCE(c.finished_at, c.created_at)) FROM session_runs c
+                      WHERE c.session_id = $1 AND c.id IS DISTINCT FROM $3
+                        AND c.status = 'completed'
+                        AND c.steered_into IS NULL
+                        AND c.kind NOT IN ('publish', 'action')
+                        AND c.prompt NOT LIKE '[context reset]%'),
+                     '-infinity'::timestamptz
+                   ) AS at
+                 )
+                 SELECT COALESCE(SUM(
+                   octet_length(COALESCE(r.prompt, ''))
+                   + GREATEST(
+                       octet_length(COALESCE(r.output, '')),
+                       COALESCE(
+                         (SELECT SUM(GREATEST(COALESCE(e.raw_bytes, 0), octet_length(e.body)))
+                          FROM session_run_events e
+                          WHERE e.run_id = r.id AND e.kind = 'text'),
+                         0
+                       )
+                     )
+                   + COALESCE(
+                       (SELECT SUM(GREATEST(COALESCE(e.raw_bytes, 0), octet_length(e.body)))
+                        FROM session_run_events e
+                        WHERE e.run_id = r.id AND e.kind IN ('tool', 'result', 'error')),
+                       0
+                     )
+                 ), 0)::bigint
+                 FROM session_runs r, reset_at, last_completed
+                 WHERE r.session_id = $1
+                   AND r.id IS DISTINCT FROM $3
+                   AND r.kind NOT IN ('publish', 'action')
+                   AND r.context_note->>'recovered_by' IS NULL
+                   AND r.prompt <> $2
+                   AND COALESCE(r.finished_at, r.created_at) >= GREATEST(reset_at.at, last_completed.at)
+                   AND (
+                     r.status IN ('failed', 'timed_out')
+                     OR (r.steered_into IS NOT NULL
+                         AND EXISTS (SELECT 1 FROM session_runs p WHERE p.id = r.steered_into AND p.status <> 'completed'))
+                   )",
+            )
+            .bind(session.id)
+            .bind(COMPACT_PROMPT)
+            .bind(before_run)
+            .bind(&recovery)
+            .fetch_one(self.pool())
+            .await?;
+            return Ok(session.context_tokens.saturating_add(estimated_tokens(0, extra_bytes)));
         }
         let bytes: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(octet_length(COALESCE(r.prompt, '')) + octet_length(COALESCE(r.output, ''))), 0)::bigint
+            "SELECT COALESCE(SUM(
+               octet_length(COALESCE(r.prompt, ''))
+               + GREATEST(
+                   octet_length(COALESCE(r.output, '')),
+                   COALESCE(
+                     (SELECT SUM(GREATEST(COALESCE(e.raw_bytes, 0), octet_length(e.body)))
+                      FROM session_run_events e
+                      WHERE e.run_id = r.id AND e.kind = 'text'),
+                     0
+                   )
+                 )
+               + COALESCE(
+                   (SELECT SUM(GREATEST(COALESCE(e.raw_bytes, 0), octet_length(e.body)))
+                    FROM session_run_events e
+                    WHERE e.run_id = r.id AND e.kind IN ('tool', 'result', 'error')),
+                   0
+                 )
+             ), 0)::bigint
              FROM session_runs r
              WHERE r.session_id = $1
                AND r.id IS DISTINCT FROM $3
+               AND r.kind NOT IN ('publish', 'action')
                AND r.context_note->>'recovered_by' IS NULL
                AND r.prompt <> $2
                AND r.created_at >= COALESCE(
                  (SELECT MAX(c.created_at) FROM session_runs c
                   WHERE c.session_id = $1 AND c.id IS DISTINCT FROM $3
-                    AND (c.prompt = $2 OR c.context_path IN ('native', 'checkpoint') OR c.retry_cause = ANY($4))),
+                    AND (
+                      ((c.prompt = $2 OR c.context_path = 'native') AND c.status = 'completed')
+                      OR c.context_path = 'checkpoint'
+                      OR c.retry_cause = ANY($4)
+                    )),
                  '-infinity'::timestamptz)",
         )
         .bind(session.id)
         .bind(COMPACT_PROMPT)
         .bind(before_run)
-        .bind(crate::context_budget::RECOVERY_CAUSES.map(String::from).to_vec())
+        .bind(&recovery)
         .fetch_one(self.pool())
         .await?;
         Ok(estimated_tokens(0, bytes))

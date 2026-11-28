@@ -118,16 +118,17 @@ impl Spec {
     }
 
     fn secrets(&self) -> Vec<String> {
-        let values: Vec<&String> = match &self.transport {
-            Transport::Stdio { env, .. } => env.values().collect(),
-            Transport::Http { headers, .. } => headers.values().collect(),
+        let entries: Vec<(&String, &String)> = match &self.transport {
+            Transport::Stdio { env, .. } => env.iter().collect(),
+            Transport::Http { headers, .. } => headers.iter().collect(),
         };
         let mut out = Vec::new();
-        for value in values {
-            if value.len() >= 4 {
+        for (name, value) in entries {
+            let hides = |text: &str| loka_shared::redaction::secret_name(name) || !loka_shared::redaction::is_identifier(text);
+            if value.len() >= 4 && hides(value) {
                 out.push(value.clone());
             }
-            out.extend(value.split_whitespace().filter(|part| part.len() >= 8 && part.len() < value.len()).map(String::from));
+            out.extend(value.split_whitespace().filter(|part| part.len() >= 8 && part.len() < value.len() && hides(part)).map(String::from));
         }
         out
     }

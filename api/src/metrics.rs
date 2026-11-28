@@ -19,7 +19,7 @@ pub async fn track(request: Request, next: Next) -> Response {
     let response = tracing::Instrument::instrument(next.run(request), span).await;
     let elapsed = started.elapsed();
     let status = response.status();
-    let long_lived = route.ends_with("/stream") || route.ends_with("/socket") || route.ends_with("/workshop");
+    let long_lived = route.ends_with("/stream") || route.ends_with("/socket") || route.ends_with("/workshop") || route.ends_with("/rpc");
     if status.is_server_error() {
         tracing::warn!(route = %route, method = %method, status = status.as_u16(), ms = elapsed.as_millis() as u64, "Request failed");
     } else if elapsed >= SLOW_REQUEST && !long_lived {

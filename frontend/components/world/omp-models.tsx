@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Cpu, Key, X } from "@phosphor-icons/react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { cn } from "@/lib/utils";
 import { worldApi, type OmpConfig, type WorldAgent } from "@/lib/world";

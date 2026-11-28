@@ -153,8 +153,8 @@ async fn check(app: &AppHandle, quiet: bool) {
             move |chunk, size| {
                 let got = seen.fetch_add(chunk as u64, std::sync::atomic::Ordering::Relaxed) + chunk as u64;
                 if let Some(size) = size.filter(|size| *size > 0) {
-                    let percent = got * 100 / size;
-                    if percent >= last + 10 {
+                    let percent = (got * 100 / size).min(100);
+                    if percent >= last + 2 || (percent == 100 && last < 100) {
                         last = percent;
                         set(&progress_app, UpdateView { progress: Some(percent as f64 / 100.0), ..progress_base.clone() }, !quiet);
                     }

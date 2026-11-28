@@ -22,8 +22,73 @@ pub struct Watch {
     pub expires_at: Option<DateTime<Utc>>,
     pub note: Option<String>,
     pub created_at: DateTime<Utc>,
+    #[sqlx(default)]
+    pub change_only: bool,
+    #[sqlx(default)]
+    pub last_digest: Option<String>,
+    #[sqlx(default)]
+    pub suppressed_count: i32,
+    #[sqlx(default)]
+    pub last_suppressed_at: Option<DateTime<Utc>>,
 }
 
+const VOLATILE_DIGEST_KEYS: &[&str] = &[
+    "timestamp", "at", "created_at", "updated_at", "checked_at", "seen_at",
+    "observed_at", "received_at", "sent_at", "ts", "event_ts", "seq",
+    "event_seq", "notification_id", "delivery_id", "id", "run_id",
+    "message_id", "subject_agent_id", "subject_agent", "subscribed",
+    "watch", "owner_user_id",
+];
+
+pub fn state_digest(event_type: &str, payload: &Value) -> String {
+    let cleaned = match payload {
+        Value::Object(map) => {
+            let mut sorted = std::collections::BTreeMap::new();
+            for (k, v) in map {
+                if !VOLATILE_DIGEST_KEYS.contains(&k.as_str()) {
+                    sorted.insert(k.as_str(), v);
+                }
+            }
+            serde_json::to_string(&sorted).unwrap_or_else(|_| "{}".into())
+        }
+        other => other.to_string(),
+    };
+    let input = format!("{event_type}:{cleaned}");
+    let sum = ring::digest::digest(&ring::digest::SHA256, input.as_bytes());
+    sum.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn is_error_transition(event_type: &str, payload: &Value) -> bool {
+    if event_type.ends_with(".failed")
+        || event_type.ends_with(".error")
+        || matches!(event_type, "task.failed" | "action.failed" | "run.failed" | "script.failed")
+    {
+        return true;
+    }
+    let Some(map) = payload.as_object() else {
+        return false;
+    };
+    if map.get("error").and_then(Value::as_str).is_some_and(|e| !e.trim().is_empty()) {
+        return true;
+    }
+    if map
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "failed" | "failure" | "error" | "timed_out" | "cancelled"))
+    {
+        return true;
+    }
+    if map
+        .get("conclusion")
+        .and_then(Value::as_str)
+        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "failure" | "failed" | "error" | "timed_out" | "cancelled" | "startup_failure"))
+    {
+        return true;
+    }
+    map.get("state")
+        .and_then(Value::as_str)
+        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "failed" | "failure" | "error"))
+}
 impl Watch {
     pub fn label(&self) -> String {
         let fields = self.matcher.as_object().cloned().unwrap_or_default();
@@ -50,6 +115,13 @@ impl Watch {
             _ => self.matcher.to_string(),
         };
         let mut out = format!("{} on {target}", self.event_type);
+        if self.change_only {
+            if self.suppressed_count > 0 {
+                out.push_str(&format!(" (change-only, {} unchanged skipped)", self.suppressed_count));
+            } else {
+                out.push_str(" (change-only)");
+            }
+        }
         if let Some(task) = self.task_id {
             out.push_str(&format!(" (quest {}, ends with its pull request)", &task.to_string()[..8]));
         } else if let Some(at) = self.expires_at {
@@ -119,7 +191,8 @@ impl WorldStore {
             .execute(self.pool())
             .await?;
         Ok(sqlx::query_as::<_, Watch>(
-            "SELECT id, event_type, match, task_id, expires_at, note, created_at FROM agent_subscriptions
+            "SELECT id, event_type, match, task_id, expires_at, note, created_at, change_only, last_digest, suppressed_count, last_suppressed_at
+             FROM agent_subscriptions
              WHERE agent_id = $1 AND (match <> '{}'::jsonb OR task_id IS NOT NULL)
              ORDER BY task_id NULLS LAST, created_at",
         )
@@ -129,14 +202,36 @@ impl WorldStore {
     }
 
     pub async fn add_watch(&self, agent_id: Uuid, event_type: &str, matcher: Value, days: Option<i64>, note: Option<&str>) -> Result<Watch> {
-        self.upsert_watch(agent_id, event_type, matcher, days, note, false).await
+        self.upsert_watch(agent_id, event_type, matcher, days, note, false, false).await
+    }
+
+    pub async fn add_watch_with_options(
+        &self,
+        agent_id: Uuid,
+        event_type: &str,
+        matcher: Value,
+        days: Option<i64>,
+        note: Option<&str>,
+        change_only: bool,
+    ) -> Result<Watch> {
+        self.upsert_watch(agent_id, event_type, matcher, days, note, false, change_only).await
     }
 
     pub async fn extend_watch(&self, agent_id: Uuid, event_type: &str, matcher: Value, days: i64, note: Option<&str>) -> Result<Watch> {
-        self.upsert_watch(agent_id, event_type, matcher, Some(days), note, true).await
+        self.upsert_watch(agent_id, event_type, matcher, Some(days), note, true, false).await
     }
 
-    async fn upsert_watch(&self, agent_id: Uuid, event_type: &str, matcher: Value, days: Option<i64>, note: Option<&str>, extend_only: bool) -> Result<Watch> {
+    #[allow(clippy::too_many_arguments)]
+    async fn upsert_watch(
+        &self,
+        agent_id: Uuid,
+        event_type: &str,
+        matcher: Value,
+        days: Option<i64>,
+        note: Option<&str>,
+        extend_only: bool,
+        change_only: bool,
+    ) -> Result<Watch> {
         let Some(event_type) = crate::world::normalize_event_type(event_type) else {
             bail!("{event_type:?} is not an event type");
         };
@@ -155,17 +250,20 @@ impl WorldStore {
             "EXCLUDED.expires_at"
         };
         let watch = sqlx::query_as::<_, Watch>(&format!(
-            "INSERT INTO agent_subscriptions (agent_id, event_type, match, expires_at, note)
-             VALUES ($1, $2, $3, NOW() + make_interval(days => $4), $5)
+            "INSERT INTO agent_subscriptions (agent_id, event_type, match, expires_at, note, change_only)
+             VALUES ($1, $2, $3, NOW() + make_interval(days => $4), $5, $6)
              ON CONFLICT (agent_id, event_type, match, COALESCE(task_id, '00000000-0000-0000-0000-000000000000'::uuid))
-             DO UPDATE SET expires_at = {expires}, note = COALESCE(EXCLUDED.note, agent_subscriptions.note)
-             RETURNING id, event_type, match, task_id, expires_at, note, created_at"
+             DO UPDATE SET expires_at = {expires}, note = COALESCE(EXCLUDED.note, agent_subscriptions.note),
+                           change_only = CASE WHEN $7 THEN agent_subscriptions.change_only ELSE EXCLUDED.change_only END
+             RETURNING id, event_type, match, task_id, expires_at, note, created_at, change_only, last_digest, suppressed_count, last_suppressed_at"
         ))
         .bind(agent_id)
         .bind(&event_type)
         .bind(&matcher)
         .bind(days as i32)
         .bind(note)
+        .bind(change_only)
+        .bind(extend_only)
         .fetch_one(&mut *tx)
         .await?;
         let count: i64 = sqlx::query_scalar(
@@ -236,5 +334,84 @@ mod tests {
         assert_eq!(parse_pr_ref("acme/world"), None);
         assert_eq!(parse_pr_ref("acme/world#0"), None);
         assert_eq!(parse_pr_ref("../x#4"), None);
+    }
+
+    #[test]
+    fn state_digest_ignores_volatile_keys_and_detects_errors() {
+        let a = json!({ "repo": "acme/app", "status": "pending", "timestamp": "2026-01-01T00:00:00Z", "seq": 1, "id": "x" });
+        let b = json!({ "repo": "acme/app", "status": "pending", "timestamp": "2026-01-02T00:00:00Z", "seq": 99, "id": "y" });
+        let c = json!({ "repo": "acme/app", "status": "passed", "timestamp": "2026-01-02T00:00:00Z" });
+        assert_eq!(state_digest("github.ci", &a), state_digest("github.ci", &b));
+        assert_ne!(state_digest("github.ci", &a), state_digest("github.ci", &c));
+        assert!(!is_error_transition("github.ci", &c));
+        assert!(is_error_transition("github.ci", &json!({ "conclusion": "failure" })));
+        assert!(is_error_transition("github.ci", &json!({ "error": "network timeout" })));
+        assert!(is_error_transition("script.failed", &json!({})));
+    }
+
+    #[tokio::test]
+    async fn change_only_watch_suppresses_unchanged_state_and_wakes_on_diff_or_error() -> Result<()> {
+        let Ok(url) = std::env::var("WATCHES_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("{}@watch.test", Uuid::new_v4()))
+            .fetch_one(&pool)
+            .await?;
+        let slug = format!("w{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Watcher', 'claude', 'opus', $2) RETURNING id",
+        )
+        .bind(&slug)
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+        let watch = store
+            .add_watch_with_options(agent, "github.", json!({ "repo": "acme/app" }), Some(7), Some("CI watch"), true)
+            .await?;
+        assert!(watch.change_only);
+        assert!(watch.label().contains("change-only"));
+
+        let emit = |payload: Value| {
+            let store = &store;
+            async move {
+                store
+                    .emit(crate::world::NewEvent::new("github.ci").actor(Some(owner)).payload(payload), None)
+                    .await
+            }
+        };
+        let inbox_count = || {
+            let pool = &pool;
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agent_inbox WHERE agent_id = $1 AND kind = 'github.ci'")
+                    .bind(agent)
+                    .fetch_one(pool)
+                    .await
+            }
+        };
+
+        emit(json!({ "owner_user_id": owner, "repo": "acme/app", "state": "running", "timestamp": 1 })).await?;
+        assert_eq!(inbox_count().await?, 1, "first observation wakes and records digest");
+
+        emit(json!({ "owner_user_id": owner, "repo": "acme/app", "state": "running", "timestamp": 2, "delivery_id": "d2" })).await?;
+        assert_eq!(inbox_count().await?, 1, "identical state digest is suppressed");
+        let listed = store.watches(agent).await?;
+        assert_eq!(listed[0].suppressed_count, 1);
+        assert!(listed[0].last_suppressed_at.is_some());
+
+        emit(json!({ "owner_user_id": owner, "repo": "acme/app", "state": "green", "timestamp": 3 })).await?;
+        assert_eq!(inbox_count().await?, 2, "state change wakes agent");
+        emit(json!({ "owner_user_id": owner, "repo": "acme/app", "state": "failed", "conclusion": "failure", "timestamp": 4 })).await?;
+        assert_eq!(inbox_count().await?, 3, "error transition wakes agent");
+        emit(json!({ "owner_user_id": owner, "repo": "acme/app", "state": "failed", "conclusion": "failure", "timestamp": 5 })).await?;
+        assert_eq!(inbox_count().await?, 4, "repeated error transitions still wake agent");
+
+        store.set_subscriptions(agent, &["github.".to_string()], &[]).await?;
+        emit(json!({ "owner_user_id": owner, "repo": "acme/app", "state": "green", "timestamp": 6 })).await?;
+        emit(json!({ "owner_user_id": owner, "repo": "acme/app", "state": "green", "timestamp": 7 })).await?;
+        assert_eq!(inbox_count().await?, 6, "plain non-change-only subscription is preferred over change-only watch");
+        Ok(())
     }
 }

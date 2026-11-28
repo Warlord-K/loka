@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "framer-motion";
+import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "motion/react";
 import { ArrowsOutCardinal, Check, MagnifyingGlassPlus, Trash, UploadSimple, UserCircle } from "@phosphor-icons/react";
 import {
   AVATAR_BACKDROPS,
@@ -27,12 +27,23 @@ import { BTN_DANGER_GHOST, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, 
 type TabMode = "presets" | "upload";
 
 const SUPPORTED_FORMATS = "PNG, JPG, WebP, GIF, AVIF, SVG";
+const PASTE_KEY = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "Cmd+V" : "Ctrl+V";
 
-const TAB_PANEL_MOTION = {
-  initial: { opacity: 0, transform: "scale(0.985)" },
-  animate: { opacity: 1, transform: "scale(1)", transition: { duration: 0.18, ease: EASE_SMOOTH } },
-  exit: { opacity: 0, transform: "scale(0.985)", transition: { duration: 0.11, ease: EASE_SMOOTH } },
-};
+const PANEL_ON = { opacity: 1, scale: 1, transition: { duration: 0.2, delay: 0.06, ease: EASE_SMOOTH } };
+const PANEL_OFF = { opacity: 0, scale: 0.985, transition: { duration: 0.12, ease: EASE_SMOOTH } };
+
+function pastedImage(data: DataTransfer | null) {
+  if (!data) return null;
+  for (const item of Array.from(data.items)) {
+    if (item.kind === "file" && item.type.startsWith("image/")) {
+      const blob = item.getAsFile();
+      if (!blob) continue;
+      const ext = item.type.split("/")[1]?.replace("svg+xml", "svg") || "png";
+      return blob.name && blob.name !== "image.png" ? blob : new File([blob], `pasted-image.${ext}`, { type: item.type });
+    }
+  }
+  return null;
+}
 
 function PresetThumb({ preset }: { preset: HumanAvatarPreset }) {
   const portrait = usePortrait(preset.look, 4);
@@ -96,6 +107,20 @@ export function AvatarPickerModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
+
+  const acceptRef = useRef<(next: File | null) => void>(() => {});
+
+  useEffect(() => {
+    if (!open) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const image = pastedImage(e.clipboardData);
+      if (!image) return;
+      e.preventDefault();
+      acceptRef.current(image);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [open]);
 
   useEffect(() => {
     if (!file) {
@@ -168,6 +193,7 @@ export function AvatarPickerModal({
     setCrop({ zoom: 1, panX: 0, panY: 0 });
     setTab("upload");
   };
+  acceptRef.current = acceptFile;
 
   const canSave = tab === "presets" || Boolean(file);
   const displayName = me ? me.name || me.email?.split("@")[0] || "You" : "You";
@@ -213,7 +239,7 @@ export function AvatarPickerModal({
             onClick={(e) => {
               if (e.target === e.currentTarget && !saving) onClose();
             }}
-            className={cn(SCRIM, "z-[80]")}
+            className={cn(SCRIM, "z-80")}
           >
             <motion.div
               role="dialog"
@@ -221,7 +247,7 @@ export function AvatarPickerModal({
               aria-labelledby={titleId}
               {...MODAL_MOTION}
               onClick={(e) => e.stopPropagation()}
-              className={cn(MODAL, "@container/avatar flex max-h-[min(46rem,calc(100dvh-1.5rem))] max-w-[38rem] flex-col overflow-hidden")}
+              className={cn(MODAL, "@container/avatar flex max-h-[min(46rem,calc(100dvh-1.5rem))] max-w-152 flex-col overflow-hidden")}
             >
               <header className="flex shrink-0 items-center justify-between gap-3 border-b-2 border-dashed border-w-line2 px-4 py-3 sm:px-5 sm:py-3.5">
                 <div className="flex min-w-0 items-center gap-2.5">
@@ -238,7 +264,7 @@ export function AvatarPickerModal({
                 <CloseButton onClose={() => !saving && onClose()} />
               </header>
 
-              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5 [scrollbar-width:thin] sm:px-5 sm:py-4">
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5 scrollbar-thin sm:px-5 sm:py-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <LayoutGroup id={groupId}>
                     <div role="tablist" aria-label="Avatar source" className={SEGMENT}>
@@ -282,11 +308,16 @@ export function AvatarPickerModal({
                   </AnimatePresence>
                 </div>
 
-                <div className="min-h-[16.5rem] @md/avatar:min-h-[17rem]">
-                  <AnimatePresence mode="wait" initial={false}>
-                    {tab === "presets" ? (
-                      <motion.div key="presets" {...TAB_PANEL_MOTION} className="space-y-3.5">
-                        <div role="radiogroup" aria-label="First-party Loka avatars" className="grid grid-cols-3 gap-2 min-[380px]:grid-cols-4 @md/avatar:grid-cols-6">
+                <div className="grid">
+                    <motion.div
+                      key="presets"
+                      initial={false}
+                      animate={tab === "presets" ? PANEL_ON : PANEL_OFF}
+                      inert={tab !== "presets"}
+                      aria-hidden={tab !== "presets"}
+                      className={cn("space-y-3.5 [grid-area:1/1]", tab !== "presets" && "pointer-events-none")}
+                    >
+                        <div role="radiogroup" aria-label="First-party Loka avatars" className="grid grid-cols-3 gap-2 min-[380px]:grid-cols-4">
                           {FIRST_PARTY_AVATARS.map((item) => {
                             const picked = selectedPreset.id === item.id;
                             const bg = picked ? backdrop : item.tint;
@@ -301,7 +332,7 @@ export function AvatarPickerModal({
                                   if (!customBackdrop) setBackdrop(item.tint);
                                 }}
                                 className={cn(
-                                  "group flex flex-col items-center gap-1.5 rounded-xl border-2 p-2 transition-[transform,border-color,background-color,box-shadow] duration-150 ease-w-press active:scale-95 motion-reduce:transform-none",
+                                  "group flex flex-col items-center gap-1.5 rounded-xl border-2 p-2 transition-[transform,translate,scale,rotate,border-color,background-color,box-shadow] duration-150 ease-w-press active:scale-95 motion-reduce:transform-none",
                                   picked
                                     ? "border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]"
                                     : "border-w-line bg-w-field/60 hover:border-w-line2 hover:bg-w-card",
@@ -346,7 +377,7 @@ export function AvatarPickerModal({
                                   }}
                                   style={{ backgroundColor: swatch.hex }}
                                   className={cn(
-                                    "grid h-7 w-7 place-items-center rounded-md border-2 transition-[transform,box-shadow] duration-150 hover:scale-105 active:scale-95 motion-reduce:transform-none",
+                                    "grid h-7 w-7 place-items-center rounded-md border-2 transition-[transform,translate,scale,rotate,box-shadow] duration-150 hover:scale-105 active:scale-95 motion-reduce:transform-none",
                                     active ? "border-w-ink shadow-[0_2px_0_rgb(var(--w-ink))]" : "border-w-line2",
                                     FOCUS,
                                   )}
@@ -363,9 +394,15 @@ export function AvatarPickerModal({
                             })}
                           </div>
                         </div>
-                      </motion.div>
-                    ) : (
-                      <motion.div key="upload" {...TAB_PANEL_MOTION} className="flex min-h-[16.5rem] flex-col @md/avatar:min-h-[17rem]">
+                    </motion.div>
+                    <motion.div
+                      key="upload"
+                      initial={false}
+                      animate={tab === "upload" ? PANEL_ON : PANEL_OFF}
+                      inert={tab !== "upload"}
+                      aria-hidden={tab !== "upload"}
+                      className={cn("flex min-h-66 flex-col [grid-area:1/1] @md/avatar:min-h-68", tab !== "upload" && "pointer-events-none")}
+                    >
                         <input
                           ref={fileInputRef}
                           type="file"
@@ -400,8 +437,8 @@ export function AvatarPickerModal({
                                 <UploadSimple size={20} weight="bold" />
                               </span>
                               <div className="space-y-0.5">
-                                <p className="text-w-sm font-semibold text-w-strong">Drop a picture here, or choose from your device</p>
-                                <p className="text-w-xs text-w-muted">{SUPPORTED_FORMATS} supported. Crop before saving.</p>
+                                <p className="text-w-sm font-semibold text-w-strong">Drop, paste or choose a picture</p>
+                                <p className="text-w-xs text-w-muted">Copy any image and press {PASTE_KEY} here. Crop before saving.</p>
                               </div>
                               <button type="button" onClick={() => fileInputRef.current?.click()} className={cn(BTN_SECONDARY, "whitespace-nowrap")}>
                                 Choose picture
@@ -456,7 +493,7 @@ export function AvatarPickerModal({
                                     <i />
                                     <i />
                                   </span>
-                                  <span className="pointer-events-none absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-md border border-w-ink/50 bg-w-paper/90 px-1.5 py-0.5 text-[0.65rem] font-semibold text-w-strong shadow-sm">
+                                  <span className="pointer-events-none absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-md border border-w-ink/50 bg-w-paper/90 px-1.5 py-0.5 text-[0.65rem] font-semibold text-w-strong shadow-xs">
                                     <ArrowsOutCardinal size={11} weight="bold" />
                                     Drag
                                   </span>
@@ -506,9 +543,7 @@ export function AvatarPickerModal({
                             </motion.div>
                           )}
                         </AnimatePresence>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
+                    </motion.div>
                 </div>
 
                 {error && (

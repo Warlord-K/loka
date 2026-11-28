@@ -27,8 +27,8 @@ export interface SearchPickerGroup {
   items: SearchPickerItem[];
 }
 
-const GROUP = "[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-w-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-w-muted";
-const ROW = "relative z-[1] flex cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-w-sm font-medium text-w-text2 outline-none transition-colors duration-100 data-[selected=true]:text-w-strong data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-40";
+const GROUP = "**:[[cmdk-group-heading]]:px-2.5 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:pt-2 **:[[cmdk-group-heading]]:text-w-xs **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-w-muted";
+const ROW = "relative z-1 flex cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-w-sm font-medium text-w-text2 outline-hidden transition-colors duration-100 data-[selected=true]:text-w-strong data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-40";
 
 export function SearchPicker({
   trigger,
@@ -112,7 +112,7 @@ export function SearchPicker({
           }}
           className={cn(
             MENU,
-            "origin-[var(--radix-popover-content-transform-origin)] !p-0",
+            "origin-(--radix-popover-content-transform-origin) p-0!",
             width === "trigger"
               ? "w-[min(max(var(--radix-popover-trigger-width),14rem),calc(100vw-1rem),var(--radix-popover-content-available-width))]"
               : "w-[min(22rem,calc(100vw-1rem),var(--radix-popover-content-available-width))]",
@@ -131,10 +131,10 @@ export function SearchPicker({
                 onValueChange={setQuery}
                 aria-label={searchLabel}
                 placeholder={searchLabel}
-                className="h-10 min-w-0 flex-1 bg-transparent text-w-sm outline-none placeholder:text-w-faint"
+                className="h-10 min-w-0 flex-1 bg-transparent text-w-sm outline-hidden placeholder:text-w-faint"
               />
             </div>
-            <Command.List className="max-h-[min(22rem,calc(var(--radix-popover-content-available-height)_-_3rem))] overscroll-contain overflow-y-auto p-1.5 [&_[cmdk-list-sizer]]:relative">
+            <Command.List className="max-h-[min(22rem,calc(var(--radix-popover-content-available-height)-3rem))] overscroll-contain overflow-y-auto p-1.5 **:[[cmdk-list-sizer]]:relative">
               <Glide target={'[cmdk-item][data-selected="true"]'} className="rounded-lg bg-w-sand" />
               {!customValue && (
                 <Command.Empty>

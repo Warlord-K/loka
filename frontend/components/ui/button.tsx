@@ -42,7 +42,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         ref={ref}
         className={cn(
           'inline-flex items-center justify-center font-medium tracking-[-0.01em] whitespace-nowrap select-none',
-          'transition-smooth press-scale focus-ring',
+          'press-scale focus-ring',
           'disabled:opacity-50 disabled:pointer-events-none',
           VARIANTS[variant],
           SIZES[size],

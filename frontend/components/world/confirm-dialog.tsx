@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { cn } from "@/lib/utils";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { BTN_DANGER, BTN_PRIMARY, BTN_SECONDARY, MODAL, PIXEL, SCRIM } from "./styles";
@@ -37,7 +37,7 @@ function Dialog({ request, onDone }: { request: ConfirmRequest; onDone: () => vo
     };
   }, [onDone]);
   return (
-    <motion.div {...SCRIM_MOTION} className={cn(SCRIM, "z-[160]")} onPointerDown={(e) => e.target === e.currentTarget && onDone()}>
+    <motion.div {...SCRIM_MOTION} className={cn(SCRIM, "z-160")} onPointerDown={(e) => e.target === e.currentTarget && onDone()}>
       <motion.div
         role="alertdialog"
         aria-modal="true"

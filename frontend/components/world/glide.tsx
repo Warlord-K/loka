@@ -85,7 +85,7 @@ export default function Glide({ target, hover, className, marker }: { target?: s
       aria-hidden
       data-glide={marker}
       className={cn(
-        "pointer-events-none absolute left-0 top-0 z-0 opacity-0 transition-[transform,width,height,opacity] duration-100 ease-w-out motion-reduce:!transition-[opacity]",
+        "pointer-events-none absolute left-0 top-0 z-0 opacity-0 transition-[transform,translate,scale,rotate,width,height,opacity] duration-100 ease-w-out motion-reduce:transition-opacity!",
         className,
       )}
     />
@@ -93,5 +93,5 @@ export default function Glide({ target, hover, className, marker }: { target?: s
 }
 
 export function TabUnderline() {
-  return <Glide marker="tabs" target='[role="tab"][aria-selected="true"]' className="z-[1] duration-200 after:absolute after:inset-x-2 after:bottom-0 after:h-[2.5px] after:rounded-t-sm after:bg-w-teal" />;
+  return <Glide marker="tabs" target='[role="tab"][aria-selected="true"]' className="z-1 duration-200 after:absolute after:inset-x-2 after:bottom-0 after:h-[2.5px] after:rounded-t-sm after:bg-w-teal" />;
 }

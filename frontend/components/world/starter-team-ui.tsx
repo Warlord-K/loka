@@ -106,7 +106,7 @@ export function StarterTeamCard({ agentCount, className }: { agentCount: number;
   }
   if (!loaded) {
     return (
-      <div aria-hidden className={cn(ITEM_CARD, "h-[20rem] p-4 sm:p-5", className)}>
+      <div aria-hidden className={cn(ITEM_CARD, "h-80 p-4 sm:p-5", className)}>
         <div className="flex items-start gap-3">
           <span className="h-10 w-10 shrink-0 rounded-xl bg-w-sand" />
           <span className="min-w-0 flex-1 space-y-2 pt-1">

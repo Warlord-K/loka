@@ -25,6 +25,9 @@ export const APPROVAL_MODES: { value: ApprovalMode; label: string; hint: string 
   { value: "read_only", label: "Read only", hint: "Can look, cannot change anything" },
 ];
 
+export const approvalHint = (mode: (typeof APPROVAL_MODES)[number], cli: string) =>
+  mode.value === "full" && cli === "codex" ? "No safety check and no sandbox" : mode.hint;
+
 export type QuestContext = "lean" | "auto" | "full";
 
 export const QUEST_CONTEXTS: { value: QuestContext; label: string; hint: string }[] = [
@@ -210,6 +213,7 @@ export interface AgentMessage {
   id: string;
   agent_id: string;
   session_id: string | null;
+  run_id?: string | null;
   author_kind: "user" | "agent" | "system";
   author_user_id: string | null;
   author_agent_id: string | null;
@@ -333,6 +337,7 @@ export interface MessageMeta {
   memory_answered?: "kept" | "skipped";
   failed?: boolean;
   browser_help?: { task_id: string; session_id: string; site: string; url: string; title?: string };
+  host_access?: { task_id: string; session_id: string; command: string; similar?: string | null; repo?: string | null; scopes?: string[] };
 }
 
 export interface QuickBrief {
@@ -470,12 +475,68 @@ export interface AgentUsageRow {
   output_tokens: number;
 }
 
+export interface PrefixSummaryRow {
+  role: string;
+  cli: string;
+  model: string;
+  runs: number;
+  avg_total_tokens: number;
+  max_total_tokens: number;
+  avg_template_tokens: number;
+  avg_rules_tokens: number;
+  avg_approvals_tokens: number;
+  avg_notes_skills_tokens: number;
+  avg_tool_schemas_tokens: number;
+  avg_brief_messages_tokens: number;
+}
+
+export interface WakeSummaryRow {
+  role: string;
+  cause: string;
+  outcome: string;
+  wakes: number;
+  cost_usd: number;
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+}
+
+export interface ScaffoldComparisonRow {
+  scaffold: string;
+  quests: number;
+  runs: number;
+  avg_prefix_tokens: number;
+  avg_template_tokens: number;
+  avg_cost_usd: number;
+  avg_wakes: number;
+  done_quests: number;
+  failed_quests: number;
+  pass_rate: number | null;
+}
+
+export interface ScaffoldComparison {
+  days: number;
+  frontier_models_only: boolean;
+  mode: string;
+  rows: ScaffoldComparisonRow[];
+}
+
+export interface LedgerSummary {
+  days: number;
+  prefix: PrefixSummaryRow[];
+  wakes: WakeSummaryRow[];
+  scaffold_ab?: ScaffoldComparisonRow[];
+}
+
 export interface AgentUsage {
   days: number;
   total: AgentUsageRow;
   per_day: AgentUsageRow[];
   per_kind: AgentUsageRow[];
   per_backend: AgentUsageRow[];
+  prefix?: PrefixSummaryRow[];
+  wakes?: WakeSummaryRow[];
+  scaffold_ab?: ScaffoldComparisonRow[];
 }
 
 export interface SessionRun {
@@ -509,8 +570,66 @@ export interface RunAsk {
   retry?: number;
 }
 
-export const LIVE_EVENTS: ReadonlySet<string> = new Set(["agent.typing", "presence.canvas"]);
+export type TranscriptState = "ok" | "offline" | "missing" | "encrypted" | "unsupported";
+export type SubmessagePhase = "commentary" | "final";
+
+export interface TranscriptDevice {
+  id: string;
+  name: string;
+  platform: string;
+}
+
+export type TranscriptBlock =
+  | {
+      kind: "thinking";
+      id: string;
+      seq: number;
+      ts?: string | null;
+      text: string;
+      duration_ms?: number | null;
+      truncated?: boolean | null;
+    }
+  | {
+      kind: "submessage";
+      id: string;
+      seq: number;
+      ts?: string | null;
+      text: string;
+      phase?: SubmessagePhase | null;
+    }
+  | {
+      kind: "tool";
+      id: string;
+      seq: number;
+      ts?: string | null;
+      tool: string;
+      intent?: string | null;
+      input: unknown;
+      output?: string | null;
+      duration_ms?: number | null;
+      is_error?: boolean | null;
+      truncated?: boolean | null;
+    }
+  | {
+      kind: "error";
+      id: string;
+      seq: number;
+      ts?: string | null;
+      text: string;
+    };
+
+export interface TranscriptResponse {
+  state: TranscriptState;
+  device?: TranscriptDevice | null;
+  items: TranscriptBlock[];
+  next_cursor?: string | null;
+  prev_cursor?: string | null;
+  has_more: boolean;
+}
+
+export const LIVE_EVENTS: ReadonlySet<string> = new Set(["agent.typing", "presence.canvas", "run.live"]);
 export const SIGNAL_EVENT = "world-signal";
+export const RUN_LIVE_EVENT = "world-run-live";
 
 export const WAITING_FOR_DISK = "Waiting for disk space on its device";
 
@@ -562,6 +681,7 @@ export interface ChannelMessage {
   author_agent_id: string | null;
   author_name: string | null;
   author_emoji: string | null;
+  author_look?: LokaLook | null;
   body: string;
   created_at: string;
   edited_at?: string | null;
@@ -634,12 +754,35 @@ export interface WorldItem {
 export interface WorldRule {
   id: string;
   user_id: string | null;
-  scope: "all" | "talk" | "work" | "allow";
+  scope: "all" | "talk" | "work" | "allow" | "care";
   body: string;
   enabled: boolean;
   position: number;
   github_repos?: string[];
+  agent_ids?: string[];
+  team_ids?: string[];
+  task_kinds?: string[];
+  default_key?: string | null;
+  stock?: boolean;
+  updated_at?: string;
 }
+
+export interface HostPermission {
+  id: string;
+  kind: "command" | "path";
+  words: string[];
+  path: string | null;
+  agent_ids: string[];
+  team_ids: string[];
+  github_repos: string[];
+  task_id: string | null;
+  uses_left: number | null;
+  created_by: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export type RulePatch = { body?: string; scope?: string; enabled?: boolean; github_repos?: string[]; agent_ids?: string[]; team_ids?: string[]; task_kinds?: string[] };
 
 export interface EnvironmentEntry {
   name: string;
@@ -1473,6 +1616,21 @@ export const worldApi = {
     }),
   usage: (id: string, days?: number) =>
     fetch(`/api/world/agents/${id}/usage${days ? `?days=${days}` : ""}`, { cache: "no-store" }).then((r) => json<AgentUsage>(r)),
+  usageLedgers: (days?: number, agentId?: string) => {
+    const qs = new URLSearchParams();
+    if (days) qs.set("days", String(days));
+    if (agentId) qs.set("agent", agentId);
+    const tail = qs.toString();
+    return fetch(`/api/world/usage/ledgers${tail ? `?${tail}` : ""}`, { cache: "no-store" }).then((r) => json<LedgerSummary>(r));
+  },
+  usageLedgersAb: (days?: number, agentId?: string, frontierOnly?: boolean) => {
+    const qs = new URLSearchParams();
+    if (days) qs.set("days", String(days));
+    if (agentId) qs.set("agent", agentId);
+    if (frontierOnly !== undefined) qs.set("frontier_only", frontierOnly ? "true" : "false");
+    const tail = qs.toString();
+    return fetch(`/api/world/usage/ledgers/ab${tail ? `?${tail}` : ""}`, { cache: "no-store" }).then((r) => json<ScaffoldComparison>(r));
+  },
   subscriptions: (id: string) => fetch(`/api/world/agents/${id}/subscriptions`, { cache: "no-store" }).then((r) => json<string[]>(r)),
   watches: (id: string) => fetch(`/api/world/agents/${id}/watches`, { cache: "no-store" }).then((r) => json<AgentWatch[]>(r)),
   removeWatch: async (id: string, watch: string) => {
@@ -1604,6 +1762,15 @@ export const worldApi = {
       after,
       complete,
     ),
+  runTranscript: async (id: string, opts?: { cursor?: string | null; limit?: number; thinking?: boolean }) => {
+    const params = new URLSearchParams();
+    if (opts?.cursor) params.set("cursor", opts.cursor);
+    params.set("limit", String(opts?.limit ?? 40));
+    params.set("thinking", opts?.thinking === false ? "0" : "1");
+    const res = await fetch(`/api/world/runs/${id}/transcript?${params.toString()}`, { cache: "no-store" });
+    if (!res.ok) throw new WorldApiError(res.status, res.statusText);
+    return res.json() as Promise<TranscriptResponse>;
+  },
   retryRun,
   stopRun: async (id: string, mode: "step" | "run") => {
     const res = await fetch(`/api/world/runs/${id}/stop`, {
@@ -1740,13 +1907,13 @@ export const worldApi = {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
   },
   rules: () => fetch("/api/world/rules", { cache: "no-store" }).then((r) => json<WorldRule[]>(r)),
-  addRule: (body: string, scope: string, global: boolean) =>
+  addRule: (body: string, scope: string, global: boolean, targets: { github_repos?: string[]; agent_ids?: string[]; team_ids?: string[]; task_kinds?: string[] } = {}) =>
     fetch("/api/world/rules", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ body, scope, global }),
-    }).then((r) => json<WorldRule>(r)),
-  updateRule: (id: string, patch: { body?: string; scope?: string; enabled?: boolean; github_repos?: string[] }) =>
+      body: JSON.stringify({ body, scope, global, ...targets }),
+    }).then((r) => sendJson<WorldRule>(r)),
+  updateRule: (id: string, patch: RulePatch) =>
     fetch(`/api/world/rules/${id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
@@ -1799,6 +1966,19 @@ export const worldApi = {
     }
     return (await r.json()) as CommandRule;
   },
+  hostPermissions: () => fetch("/api/world/host-permissions", { cache: "no-store" }).then((r) => json<{ permissions: HostPermission[] }>(r)),
+  addHostPermission: async (body: { command?: string; folder?: string; agent_ids?: string[]; team_ids?: string[]; github_repos?: string[] }) => {
+    const r = await fetch("/api/world/host-permissions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    if (!r.ok) {
+      const detail = await r.json().catch(() => null);
+      throw new Error(detail?.error ?? "Could not add that permission.");
+    }
+    return (await r.json()) as HostPermission;
+  },
+  deleteHostPermission: (id: string) =>
+    fetch(`/api/world/host-permissions/${id}`, { method: "DELETE" }).then((r) => {
+      if (!r.ok) throw new Error(String(r.status));
+    }),
   deleteCommandRule: (id: string) =>
     fetch(`/api/world/command-rules/${id}`, { method: "DELETE" }).then((r) => {
       if (!r.ok) throw new Error(String(r.status));

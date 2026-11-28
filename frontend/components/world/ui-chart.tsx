@@ -75,7 +75,7 @@ function useBox<T extends HTMLElement>(active: boolean, trackWidth: boolean) {
 }
 
 function Swatch({ color, line }: { color: string; line?: boolean }) {
-  return <span aria-hidden className={cn("inline-block w-2.5 shrink-0 rounded-[0.125rem]", line ? "h-[0.1875rem]" : "h-2.5")} style={{ background: color }} />;
+  return <span aria-hidden className={cn("inline-block w-2.5 shrink-0 rounded-xs", line ? "h-0.75" : "h-2.5")} style={{ background: color }} />;
 }
 
 function Legend({ items }: { items: { name: string; color: string; detail?: string }[] }) {
@@ -97,7 +97,7 @@ function Tip({ x, width, title, rows }: { x: number; width: number; title: strin
   return (
     <div
       role="status"
-      className="pointer-events-none absolute top-1 z-10 min-w-[9rem] max-w-[14rem] rounded-md border-2 border-w-ink bg-w-card px-2.5 py-2 text-w-xs shadow-[0_2px_0_rgb(var(--w-ink))]"
+      className="pointer-events-none absolute top-1 z-10 min-w-36 max-w-56 rounded-md border-2 border-w-ink bg-w-card px-2.5 py-2 text-w-xs shadow-[0_2px_0_rgb(var(--w-ink))]"
       style={right ? { right: width - x + 10 } : { left: x + 10 }}
     >
       <p className="truncate font-semibold text-w-strong">{title}</p>
@@ -116,7 +116,7 @@ function DataTable({ labels, series, unit }: { labels: string[]; series: ChartSe
   return (
     <WorldDataTable
       ariaLabel="Chart data"
-      maxHeight="max-h-[16rem]"
+      maxHeight="max-h-64"
       columns={[{ label: "Label" }, ...series.map((item) => ({ label: item.name, numeric: true }))]}
       rows={labels.map((label, row) => ({
         id: row,
@@ -234,7 +234,7 @@ function Plot({ kind, labels, series, unit, stacked, width, u }: { kind: "bar" |
         role="img"
         aria-label={`${kind} chart, ${count} points, ${series.map((s) => s.name).join(", ")}. Use the arrow keys to read values.`}
         tabIndex={0}
-        className="absolute left-0 top-0 touch-pan-y rounded-md outline-none focus-visible:ring-2 focus-visible:ring-w-teal"
+        className="absolute left-0 top-0 touch-pan-y rounded-md outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal"
         onPointerMove={(e) => pick(e.clientX, e.currentTarget)}
         onPointerDown={(e) => pick(e.clientX, e.currentTarget)}
         onPointerLeave={() => setActive(null)}
@@ -307,7 +307,7 @@ function Pie({ slices, unit, u }: { slices: { name: string; value: number; color
           {shown ? (shown.name.length > 14 ? `${shown.name.slice(0, 13)}…` : shown.name) : "Total"}
         </text>
       </svg>
-      <ul className="min-w-[8rem] flex-1 space-y-1 text-w-xs text-w-text2">
+      <ul className="min-w-32 flex-1 space-y-1 text-w-xs text-w-text2">
         {slices.map((s, i) => (
           <li key={i} className={cn("flex items-center gap-1.5", active !== null && active !== i && "opacity-50")} onPointerEnter={() => setActive(i)} onPointerLeave={() => setActive(null)}>
             <Swatch color={s.color} />

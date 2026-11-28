@@ -30,7 +30,7 @@ export function LinkedText({ text, className }: { text: string; className?: stri
     at = index + m[0].length;
   }
   if (at < text.length) parts.push(text.slice(at));
-  return <p className={cn("whitespace-pre-wrap break-words", className)}>{parts}</p>;
+  return <p className={cn("whitespace-pre-wrap wrap-break-word", className)}>{parts}</p>;
 }
 
 export function ReviewDiff({ draft }: { draft: Draft }) {

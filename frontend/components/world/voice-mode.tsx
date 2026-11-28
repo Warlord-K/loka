@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { Microphone, MicrophoneSlash, PhoneDisconnect, SpeakerHigh, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type WorldAgent, type WorldEvent } from "@/lib/world";
@@ -26,7 +26,7 @@ export function engineChoice(): Engine {
   return "live";
 }
 
-const PILL_FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-w-teal";
+const PILL_FOCUS = "outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-w-teal";
 
 const NOT_HEARD = "You can't hear the call yet. Tap to hear.";
 
@@ -300,7 +300,7 @@ export function VoiceMode({
           ariaLabel="Voice engine"
           value={engine}
           onChange={pick}
-          className={cn("hidden shrink-0 @lg:inline-flex", quickId && "@lg:hidden")}
+          className={cn("hidden! shrink-0", !quickId && "@lg:inline-flex!")}
           options={(live?.state === "unavailable" ? (["device"] as const) : (["live", "device"] as const)).map((e) => ({
             value: e,
             label: e === "live" ? "Live" : "On-device",
@@ -348,7 +348,7 @@ export function VoiceMode({
         )}
       </div>
       {latest && (
-        <p className={cn("line-clamp-2 text-w-sm leading-snug [overflow-wrap:anywhere]", latest.who === "you" ? "text-w-text2" : "text-w-text")}>
+        <p className={cn("line-clamp-2 text-w-sm leading-snug wrap-anywhere", latest.who === "you" ? "text-w-text2" : "text-w-text")}>
           <span className="font-semibold text-w-strong">{latest.who === "you" ? "You" : agent.name}: </span>
           {latest.text}
           {latest.partial && <span aria-hidden>...</span>}
@@ -385,7 +385,7 @@ export function VoiceMode({
                 className={cn(PILL_FOCUS, "flex min-w-0 items-center gap-2 pl-1.5 pr-3 hover:bg-w-sand")}
               >
                 <AgentFace agent={agent} size="2rem" soft rounded="rounded-md" />
-                <span className="min-w-0 max-w-[9rem] truncate font-semibold text-w-strong sm:max-w-[14rem]">{agent.name}</span>
+                <span className="min-w-0 max-w-36 truncate font-semibold text-w-strong sm:max-w-56">{agent.name}</span>
                 <span className={cn("shrink-0", ended || silent ? "text-w-danger" : "tabular-nums text-w-text2")}>{ended ? "Call ended" : silent ? "Tap to hear" : elapsed}</span>
               </button>
               {!ended && (

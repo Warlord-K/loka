@@ -25,7 +25,7 @@ type Item = {
 };
 
 const ROW =
-  "group/item relative z-[1] flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg py-1.5 pl-2 pr-1.5 text-left text-w-sm text-w-text2 outline-none transition-colors duration-100 data-[highlighted]:text-w-strong";
+  "group/item relative z-1 flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg py-1.5 pl-2 pr-1.5 text-left text-w-sm text-w-text2 outline-hidden transition-colors duration-100 data-highlighted:text-w-strong";
 
 function plain(e: KeyboardEvent, key: string) {
   return !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === key;
@@ -37,7 +37,7 @@ function groups(actions: MessageActions, copyText: (t: string) => Promise<boolea
   const talk: Item[] = [];
   if (onReply) talk.push({ key: "reply", label: "Reply in thread", icon: <ChatsCircle size={16} weight="bold" />, keys: ["R"], hotkey: (e) => plain(e, "r"), run: onReply });
   if (onQuote) talk.push({ key: "quote", label: "Quote", icon: <Quotes size={16} weight="bold" />, keys: ["Q"], hotkey: (e) => plain(e, "q"), run: onQuote });
-  if (onSaveReport) talk.push({ key: "report", label: "Save as report", icon: <BookOpenText size={16} weight="bold" />, run: onSaveReport });
+  if (onSaveReport) talk.push({ key: "report", label: "Save as page", icon: <BookOpenText size={16} weight="bold" />, run: onSaveReport });
   const share: Item[] = [];
   if (copy?.trim())
     share.push({
@@ -171,7 +171,7 @@ export function MessageMenu({ at, onClose, actions }: { at: Point | null; onClos
             const focused = document.activeElement as HTMLElement | null;
             if (focused?.closest("[role=menuitem]")) focused.blur();
           }}
-          className={cn(MENU, "relative w-[min(15rem,calc(100vw-1rem))] p-1 outline-none")}
+          className={cn(MENU, "relative w-[min(15rem,calc(100vw-1rem))] p-1 outline-hidden")}
         >
           <Glide target="[data-highlighted]" className={cn("rounded-lg", sections.flat().find((i) => i.key === hi)?.danger ? "bg-w-rose" : "bg-w-sand")} />
           {sections.map((items, i) => (
@@ -189,9 +189,9 @@ export function MessageMenu({ at, onClose, actions }: { at: Point | null; onClos
                     }}
                     onFocus={() => setHi(item.key)}
                     onClick={() => choose(item)}
-                    className={cn(ROW, item.danger && "text-w-danger data-[highlighted]:text-w-danger")}
+                    className={cn(ROW, item.danger && "text-w-danger data-highlighted:text-w-danger")}
                   >
-                    <span className={cn("grid size-5 shrink-0 place-items-center transition-colors", ok ? "text-w-ok" : item.danger ? "text-w-danger" : "text-w-muted group-data-[highlighted]/item:text-w-strong")}>
+                    <span className={cn("grid size-5 shrink-0 place-items-center transition-colors", ok ? "text-w-ok" : item.danger ? "text-w-danger" : "text-w-muted group-data-highlighted/item:text-w-strong")}>
                       {ok ? <Check size={16} weight="bold" className="motion-safe:animate-w-pop" /> : item.icon}
                     </span>
                     <span className={cn("min-w-0 flex-1 truncate", ok && "text-w-ok")}>{ok ? item.done : item.label}</span>

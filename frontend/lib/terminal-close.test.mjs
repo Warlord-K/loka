@@ -47,7 +47,7 @@ function memoryStorage() {
 
 test("nothing running closes quietly without asking, whatever was remembered", () => {
   for (const choice of ["ask", "minimize", "close_all"]) {
-    for (const source of ["window", "dock", "escape", "outside", "last_terminal"]) {
+    for (const source of ["window", "escape", "outside", "last_terminal"]) {
       const { calls, effects } = recorder();
       const plan = requestClose({ source, running: [], choice }, effects);
       assert.equal(plan.outcome, "quiet");
@@ -143,7 +143,7 @@ test("several terminals across devices give the count and every device once", ()
   assert.equal(runningWhere(running), "3 terminals on Studio Mac and this Mac");
   assert.equal(runningWhere([...running, { device: "Build box" }]), "4 terminals on Studio Mac, this Mac and Build box");
   const { calls, effects } = recorder();
-  requestClose({ source: "dock", running, choice: "ask" }, effects);
+  requestClose({ source: "window", running, choice: "ask" }, effects);
   assert.deepEqual(calls, [["ask", 3, "3 terminals on Studio Mac and this Mac"]]);
 });
 
@@ -160,7 +160,7 @@ test("a remembered choice is used without asking", () => {
 test("the docked panel and the full page go through the same decision", () => {
   const running = [{ device: "this Mac" }, { device: "Studio Mac" }];
   for (const choice of ["ask", "minimize", "close_all"]) {
-    const outcomes = ["window", "dock", "escape", "outside", "last_terminal"].map((source) => {
+    const outcomes = ["window", "escape", "outside", "last_terminal"].map((source) => {
       const { calls, effects } = recorder();
       requestClose({ source, running, choice }, effects);
       return calls;
@@ -233,7 +233,8 @@ test("the game moves the terminal only through the presence reducer and the pane
   assert.doesNotMatch(game, /setTerminalOpen|terminalKept/);
   assert.match(game, /useReducer\(nextPresence, "closed"\)/);
   assert.match(game, /\{presenceMounted\(terminalPresence\) &&/);
-  assert.match(game, /closeTerminal: \(\) => \{\s*if \(terminalDockedRef\.current\) return;\s*moveTerminal\("cover"\);/);
+  assert.match(game, /closeTerminal: \(\) => moveTerminal\("cover"\)/);
+  assert.doesNotMatch(game, /terminalDocked|terminalPlace|DockFrame/);
   assert.match(game, /terminalFront\) terminalCloser\.current\?\.\("outside"\)/);
 });
 
@@ -241,8 +242,6 @@ test("after a reload the saved layout and the Mac's live shells give the running
   const layout = {
     v: 1,
     active: "t1",
-    dock: "window",
-    size: 0.38,
     panes: { p1: { id: "p1", device: "mac", native: "n1" }, p2: { id: "p2", device: "mac", native: "n2" }, p3: { id: "p3", device: "box", native: null } },
     tabs: [
       { id: "t1", name: null, focus: "p1", root: { kind: "split", dir: "row", ratio: 0.5, a: { kind: "pane", id: "p1" }, b: { kind: "pane", id: "p2" } } },

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { useQuery } from "@tanstack/react-query";
 import { Check, Globe, Link as LinkIcon, Lock, SignOut, Trash, UserPlus } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
@@ -218,7 +218,7 @@ export function ShareDialog({
           {error && <p role="alert" className="rounded-lg bg-w-rose px-3 py-2 text-w-sm text-w-danger">{error}</p>}
         </div>
         <footer className="flex shrink-0 items-center justify-between gap-2 border-t-2 border-w-line px-4 py-3 sm:px-5">
-          <button type="button" onClick={() => copy(workspaceHref(window.location.origin, report.id))} className={cn(BTN_SECONDARY, BTN_SM)}>
+          <button type="button" onClick={() => copy(workspaceHref(window.location.origin, report.id))} className={cn(BTN_SECONDARY, BTN_SM, "h-8!")}>
             {copied ? <Check size={14} weight="bold" /> : <LinkIcon size={14} weight="bold" />}
             {copied ? "Link copied" : "Copy link"}
           </button>

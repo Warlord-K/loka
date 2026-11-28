@@ -2,14 +2,14 @@
 
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { CaretRight, ChatsCircle, SquareSplitHorizontal } from "@phosphor-icons/react";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { companionSourceProps, openCompanionSource, type CompanionSource } from "./companion-source";
 import { SIDE_CONTENT_MOTION } from "./motion";
 import { cn } from "@/lib/utils";
 import type { Attachment, Person, ReplyAuthor, WorldAgent, WorldEvent } from "@/lib/world";
 import { AgentAvatar, AgentFace, PersonAvatar, lookPortrait } from "./channel-ui";
 import { RelativeTime } from "./relative-time";
-import { AttachButton, AttachmentGrid, DropHint, MessageEditor, NewMessagesPill, PendingStrip, RichText, SendButton, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
+import { useConversationReveal, AttachButton, AttachmentGrid, DropHint, MessageEditor, NewMessagesPill, PendingStrip, RichText, SendButton, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
 import { MSG_IN, MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
 import { AuthorProfilePopover, type ProfileSubject } from "./profile-card";
 export { ReplyButton } from "./message-row";
@@ -77,14 +77,15 @@ export function RepliesButton({
   onOpen: () => void;
 }) {
   if (!count) return null;
-  const faces = (Array.isArray(authors) ? authors : []).filter(Boolean).slice(0, 4);
+  const faceKey = (a: ReplyAuthor) => `${a.kind}:${a.agent_id ?? a.user_id ?? a.name}`;
+  const faces = (Array.isArray(authors) ? authors : []).filter(Boolean).filter((a, i, all) => all.findIndex((b) => faceKey(b) === faceKey(a)) === i).slice(0, 4);
   const names = faces.map((a) => a.name).filter(Boolean).join(", ");
   return (
     <button
       type="button"
       onClick={onOpen}
       title={names ? `Replies from ${names}` : undefined}
-      className="group/replies -ml-1 mt-1 flex w-[calc(100%+0.25rem)] max-w-xl items-center gap-2 rounded-lg border-2 border-transparent py-1 pl-1 pr-2 text-left text-w-xs transition-[background-color,border-color,box-shadow] duration-150 ease-w-out hover:border-w-line hover:bg-w-card hover:shadow-[0_1px_0_rgb(var(--w-line))] focus-visible:border-w-line focus-visible:bg-w-card focus-visible:outline-none"
+      className="group/replies -ml-1 mt-1 flex w-[calc(100%+0.25rem)] max-w-xl items-center gap-2 rounded-lg border-2 border-transparent py-1 pl-1 pr-2 text-left text-w-xs transition-[background-color,border-color,box-shadow] duration-150 ease-w-out hover:border-w-line hover:bg-w-card hover:shadow-[0_1px_0_rgb(var(--w-line))] focus-visible:border-w-line focus-visible:bg-w-card focus-visible:outline-hidden"
     >
       {faces.length > 0 ? (
         <span className="flex shrink-0 -space-x-0.5">
@@ -92,7 +93,7 @@ export function RepliesButton({
             const agent =
               (a.agent_id ? agents.find((x) => x.id === a.agent_id) : undefined) ??
               (a.kind === "agent" && a.name ? agents.find((x) => x.name.trim().toLowerCase() === a.name!.trim().toLowerCase()) : undefined);
-            const key = `${a.kind}:${a.agent_id ?? a.user_id ?? a.name}`;
+            const key = faceKey(a);
             if (agent) {
               return <AgentFace key={key} agent={agent} size={20} rounded="rounded-md" className="ring-2 ring-w-paper group-hover/replies:ring-w-card" />;
             }
@@ -118,7 +119,7 @@ export function RepliesButton({
           View thread
         </span>
       </span>
-      <CaretRight size={13} weight="bold" className="shrink-0 -translate-x-1 text-w-muted opacity-0 transition-[opacity,transform] duration-150 ease-w-out group-hover/replies:translate-x-0 group-hover/replies:opacity-100 group-focus-visible/replies:translate-x-0 group-focus-visible/replies:opacity-100 motion-reduce:transform-none" />
+      <CaretRight size={13} weight="bold" className="shrink-0 -translate-x-1 text-w-muted opacity-0 transition-[opacity,transform,translate,scale,rotate] duration-150 ease-w-out group-hover/replies:translate-x-0 group-hover/replies:opacity-100 group-focus-visible/replies:translate-x-0 group-focus-visible/replies:opacity-100 motion-reduce:translate-none" />
     </button>
   );
 }
@@ -316,6 +317,8 @@ export function ThreadPanel({
   useRefetchOnResume(refresh);
 
   const follow = useFollowBottom(endRef, items?.[items.length - 1]?.key, draftKey);
+  const threadBody = useRef<HTMLDivElement>(null);
+  useConversationReveal(draftKey, items !== null, threadBody);
 
   useEffect(() => {
     if (!window.matchMedia("(pointer: fine)").matches) return;
@@ -433,7 +436,7 @@ export function ThreadPanel({
         onClose();
       }}
       style={style}
-      className={cn("flex min-h-0 min-w-0 flex-col bg-w-paper", className)}
+      className={cn("flex min-h-0 min-w-0 flex-col overflow-hidden bg-w-paper", className)}
     >
       <header
         {...(dock ? companionSourceProps(dock.source, undefined, dock.onDocked) : {})}
@@ -461,7 +464,7 @@ export function ThreadPanel({
         {!inTab && <CloseButton onClose={onClose} label="Close thread" />}
       </header>
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <div className="min-h-0 flex-1 overflow-y-auto pb-4 pt-3 [mask-image:linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)]">
+        <div ref={threadBody} className="min-h-0 flex-1 overflow-y-auto pb-4 pt-3 mask-[linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)]">
         {items === null ? (
           <p className="px-4 text-w-sm text-w-muted">{failed ? "Could not load this thread." : <Shimmer>Loading the thread</Shimmer>}</p>
         ) : !root ? (
@@ -479,7 +482,7 @@ export function ThreadPanel({
               </Fragment>
             ))}
             {thinking && (
-              <p className={cn("px-4 py-2 pl-[4.25rem] text-w-sm", MSG_IN)}>
+              <p className={cn("px-4 py-2 pl-17 text-w-sm", MSG_IN)}>
                 <Shimmer>{`${waitingFor} is thinking`}</Shimmer>
               </p>
             )}
@@ -579,7 +582,7 @@ function Row({
       avatar={
         item.subject ? (
           <AuthorProfilePopover subject={item.subject}>
-            <button type="button" aria-label={`Inspect ${item.name}`} className="block rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-w-teal">
+            <button type="button" aria-label={`Inspect ${item.name}`} className="block rounded-md focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal">
               {item.avatar}
             </button>
           </AuthorProfilePopover>

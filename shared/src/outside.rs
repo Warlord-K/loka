@@ -12,7 +12,7 @@ const MARKERS: &[(&str, &str)] = &[
     (">>>", "> > >"),
 ];
 
-pub const SQL_OUTSIDE_KINDS: &str = "(kind = 'feed.item' OR starts_with(kind, 'slack.') OR starts_with(kind, 'github.'))";
+pub const SQL_OUTSIDE_KINDS: &str = "(kind = 'feed.item' OR starts_with(kind, 'slack.') OR starts_with(kind, 'github.') OR starts_with(kind, 'script.'))";
 
 pub fn visible(text: &str) -> String {
     text.chars()
@@ -77,5 +77,10 @@ mod tests {
         assert!(safe.contains("(your owner, verified)"));
         assert_eq!(defused("plain text, 2 > 1 and a -> b"), "plain text, 2 > 1 and a -> b");
         assert_eq!(defused("naïve [EVENT] café"), "naïve (event) café");
+    }
+
+    #[test]
+    fn outside_kinds_include_script_events() {
+        assert!(SQL_OUTSIDE_KINDS.contains("starts_with(kind, 'script.')"));
     }
 }

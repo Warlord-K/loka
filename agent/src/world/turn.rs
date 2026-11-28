@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, Result};
 use loka_shared::context::SentContext;
 use loka_shared::guests::in_thread;
 use loka_shared::models::AgentTask;
@@ -20,11 +20,28 @@ use crate::cli::{self, CliOptions};
 const TURN_BATCH: i64 = 20;
 const TURN_MAX_TURNS: u32 = 8;
 const TURN_TIMEOUT: Duration = Duration::from_secs(600);
+const RUN_HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(1500);
+
+struct RunHeartbeat(tokio::task::JoinHandle<()>);
+
+impl Drop for RunHeartbeat {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn spawn_run_heartbeat(store: loka_shared::world::WorldStore, run_id: Uuid) -> RunHeartbeat {
+    RunHeartbeat(tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(RUN_HEARTBEAT_EVERY).await;
+            let _ = store.heartbeat_run(run_id).await;
+        }
+    }))
+}
 
 #[derive(Debug)]
 struct StartedOver(String);
-
 impl std::fmt::Display for StartedOver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -32,6 +49,12 @@ impl std::fmt::Display for StartedOver {
 }
 
 impl std::error::Error for StartedOver {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnSettlement {
+    Applied,
+    Lost,
+}
 
 pub async fn process(ctx: &Ctx, agent_id: Uuid) -> Result<()> {
     let agent = ctx
@@ -43,6 +66,9 @@ pub async fn process(ctx: &Ctx, agent_id: Uuid) -> Result<()> {
         warn!(agent = %agent.slug, error = %e, "Could not hand guest messages to an aside");
     }
     loop {
+        if !ctx.store.owns_agent_inbox_claim(agent_id, &ctx.worker).await? {
+            return Ok(());
+        }
         let items = ctx.store.take_pending_inbox(agent_id, TURN_BATCH).await?;
         if items.is_empty() {
             break;
@@ -60,6 +86,9 @@ pub async fn process(ctx: &Ctx, agent_id: Uuid) -> Result<()> {
         }
         if rest.is_empty() {
             continue;
+        }
+        if !ctx.store.owns_agent_inbox_claim(agent_id, &ctx.worker).await? {
+            return Ok(());
         }
         let items = rest;
         let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
@@ -81,11 +110,28 @@ pub async fn process(ctx: &Ctx, agent_id: Uuid) -> Result<()> {
         heartbeat.abort();
         let _ = ctx.store.set_typing(&agent, &typing, false, None, None).await;
         match result {
-            Ok(()) => ctx.store.finish_inbox(&ids, "done", None).await?,
+            Ok(TurnSettlement::Applied) => {
+                if !ctx.store.owns_agent_inbox_claim(agent_id, &ctx.worker).await? {
+                    return Ok(());
+                }
+                ctx.store.finish_inbox(&ids, "done", None).await?;
+            }
+            Ok(TurnSettlement::Lost) => {
+                if ctx.store.owns_agent_inbox_claim(agent_id, &ctx.worker).await? {
+                    ctx.store.requeue_inbox(&ids, "turn closed before settlement").await?;
+                }
+                return Ok(());
+            }
             Err(e) if e.is::<StartedOver>() => {
+                if !ctx.store.owns_agent_inbox_claim(agent_id, &ctx.worker).await? {
+                    return Ok(());
+                }
                 ctx.store.requeue_inbox_now(&ids, &loka_shared::cli_errors::chain(&e)).await?;
             }
             Err(e) => {
+                if !ctx.store.owns_agent_inbox_claim(agent_id, &ctx.worker).await? {
+                    return Ok(());
+                }
                 warn!(agent = %agent.slug, error = %e, "Turn failed, requeueing events");
                 ctx.store.requeue_inbox(&ids, &loka_shared::cli_errors::chain(&e)).await?;
                 if let Err(error) = ctx.store.recover_main_overflow(agent_id, &loka_shared::cli_errors::chain(&e), false).await {
@@ -99,8 +145,10 @@ pub async fn process(ctx: &Ctx, agent_id: Uuid) -> Result<()> {
             }
         }
     }
-    if let Some(agent) = ctx.store.get_agent(agent_id).await?.filter(|a| a.status != "waiting") {
-        ctx.store.set_agent_status(agent_id, "idle", agent.status_detail.as_deref()).await?;
+    if ctx.store.owns_agent_inbox_claim(agent_id, &ctx.worker).await? {
+        if let Some(agent) = ctx.store.get_agent(agent_id).await?.filter(|a| a.status != "waiting") {
+            ctx.store.set_agent_status(agent_id, "idle", agent.status_detail.as_deref()).await?;
+        }
     }
     Ok(())
 }
@@ -108,6 +156,9 @@ pub async fn process(ctx: &Ctx, agent_id: Uuid) -> Result<()> {
 async fn reset_context(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) {
     let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
     if let Err(e) = reset_steps(ctx, agent, &ids).await {
+        if !ctx.store.owns_agent_inbox_claim(agent.id, &ctx.worker).await.unwrap_or(false) {
+            return;
+        }
         warn!(agent = %agent.slug, error = %e, "Context reset failed");
         let _ = ctx.store.finish_inbox(&ids, "failed", Some(&loka_shared::cli_errors::error_text(&loka_shared::cli_errors::chain(&e)))).await;
     }
@@ -118,7 +169,9 @@ async fn compact_on_request(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem], 
     let main = match ctx.store.main_session(agent.id).await {
         Ok(main) => main.filter(|main| main.cli_session_id.is_some()),
         Err(e) => {
-            let _ = ctx.store.requeue_inbox(&ids, &loka_shared::cli_errors::chain(&e)).await;
+            if ctx.store.owns_agent_inbox_claim(agent.id, &ctx.worker).await.unwrap_or(false) {
+                let _ = ctx.store.requeue_inbox(&ids, &loka_shared::cli_errors::chain(&e)).await;
+            }
             return;
         }
     };
@@ -126,17 +179,22 @@ async fn compact_on_request(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem], 
         Some(main) if !after_reset && loka_shared::context::compact_unsupported(&main.backend).is_none() => {
             let _ = ctx.store.set_agent_status(agent.id, "thinking", None).await;
             let done = compact(ctx, agent, &main, main.context_tokens).await;
+            if !ctx.store.owns_agent_inbox_claim(agent.id, &ctx.worker).await.unwrap_or(false) {
+                return;
+            }
             let _ = ctx.store.set_agent_status(agent.id, "idle", agent.status_detail.as_deref()).await;
             done
         }
         _ => true,
     };
+    if !ctx.store.owns_agent_inbox_claim(agent.id, &ctx.worker).await.unwrap_or(false) {
+        return;
+    }
     if !compacted {
         let _ = system_note(ctx, agent, "Compacting the context did not work this time. Try again, or reset the context instead.").await;
     }
     let _ = ctx.store.finish_inbox(&ids, "done", None).await;
 }
-
 async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
     let Some(main) = ctx.store.main_session(agent.id).await? else {
         ctx.store.finish_inbox(ids, "done", None).await?;
@@ -170,6 +228,7 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
             request: None,
         })
         .await?;
+    let run_heartbeat = spawn_run_heartbeat(ctx.store.clone(), run.id);
     let sid = match &main.cli_session_id {
         Some(sid) => Some(sid.clone()),
         None if main.backend == "claude" => Some(Uuid::new_v4().to_string()),
@@ -206,15 +265,19 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
         readable_files: kit.skill_files.clone(),
     };
     let outcome = tokio::time::timeout(TURN_TIMEOUT, cli::record_spawns(wired.pids.clone(), cli::run(&main.backend, opts))).await;
+    drop(run_heartbeat);
     drop(wired);
     let abort = match outcome {
         Ok(Ok(result)) => {
             let output = redact_secrets(&result.output, environment.values());
             let acc = runs::account(&main, &result);
-            let _ = ctx
+            let applied = ctx
                 .store
-                .finish_run(
+                .complete_owned_turn(
                     run.id,
+                    agent.id,
+                    &ctx.worker,
+                    main.id,
                     RunOutcome {
                         status: "completed",
                         output: Some(&output),
@@ -224,8 +287,16 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
                         cached_input_tokens: acc.usage.cached_input_tokens as i64,
                         output_tokens: acc.usage.output_tokens as i64,
                     },
+                    None,
+                    Some(&acc.baseline),
+                    None,
                 )
-                .await;
+                .await?;
+            if !applied {
+                warn!(agent = %agent.slug, run = %run.id, "Context reset turn finished after it was already closed or lost its claim");
+                let _ = ctx.store.settle_wake_for_run(run.id).await;
+                return Ok(());
+            }
             let since = run.started_at.unwrap_or(run.created_at);
             match ctx.store.notes_updated_since(agent.id, agent.owner_user_id, since).await? {
                 true => None,
@@ -235,6 +306,9 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
         Ok(Err(e)) => {
             let error = redact_secrets(&loka_shared::cli_errors::chain(&e), environment.values());
             finish_failed(ctx, run.id, &error).await;
+            if !ctx.store.owns_agent_inbox_claim(agent.id, &ctx.worker).await? {
+                return Ok(());
+            }
             if loka_shared::cli_errors::is_context_too_long(&error) {
                 system_note(ctx, agent, loka_shared::context::RESET_KEPT_NOTES).await?;
                 None
@@ -244,9 +318,15 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
         }
         Err(_) => {
             finish_failed(ctx, run.id, "reset notes turn timed out").await;
+            if !ctx.store.owns_agent_inbox_claim(agent.id, &ctx.worker).await? {
+                return Ok(());
+            }
             Some("the notes turn timed out".to_string())
         }
     };
+    if !ctx.store.owns_agent_inbox_claim(agent.id, &ctx.worker).await? {
+        return Ok(());
+    }
     if let Some(reason) = abort {
         system_note(ctx, agent, &format!("Context reset aborted: {reason}. Nothing was forgotten; ask again when ready.")).await?;
         ctx.store.finish_inbox(ids, "done", None).await?;
@@ -265,7 +345,7 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
     Ok(())
 }
 
-async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result<()> {
+async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result<TurnSettlement> {
     let turn_started = Instant::now();
     let (main, handoff) = ensure_main_session(ctx, agent).await?;
     let (tasks, rules, kit, provider_keys, environments, omp, teams, before_big_work) = tokio::try_join!(
@@ -281,10 +361,16 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
     let (agent_environment, job_environment) = environments;
     let mut environment = provider_keys.clone();
     environment.extend(agent_environment);
+    let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
+    let rules = loka_shared::world::rules_for_main(rules, agent.id, &team_ids);
+    let before_big_work = loka_shared::care::level(&loka_shared::world::without_repo_rules(&rules)).before_big_work(before_big_work);
+    let rules_bd = prompts::rules_breakdown(&rules, &[], "talk", &ctx.owner, None);
+    let before_big_work_text = prompts::before_big_work(before_big_work);
+    let teams_text = prompts::teams(&teams, agent.id, "talk");
     let rules_text = [
-        prompts::rules(&rules, "talk", &ctx.owner),
-        prompts::before_big_work(before_big_work).to_string(),
-        prompts::teams(&teams, agent.id, "talk"),
+        rules_bd.text.clone(),
+        before_big_work_text.to_string(),
+        teams_text.clone(),
         kit.skills_index.clone(),
     ]
         .into_iter()
@@ -298,6 +384,7 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
     let continues = loka_shared::context::resumes_same_session(resumes, false, !matches!(rewind, Rewind::None));
     let mut sent = SentContext::carried(main.context_sent.as_ref(), continues);
     let mut prompt = prompts::turn(items, &tasks);
+    let turn_messages_bytes = prompt.len();
     if loka_shared::quests::owner_spoke(items) {
         let note = loka_shared::quests::waiting_plans_note(&ctx.store.waiting_plans(agent.id).await.unwrap_or_default());
         if !note.is_empty() {
@@ -318,8 +405,11 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
         }
     }
     let memory = handoff.as_deref().or(main.summary.as_deref());
+    let memory_bytes = if fresh { memory.map_or(0, str::len) } else { 0 };
     prompt = prompts::prepend_memory_handoff(&prompt, memory, fresh);
-    if let Some(update) = prompts::instructions_update(&mut sent, resumes, &system, &rules_text) {
+    let instructions_sent = prompts::instructions_update(&mut sent, resumes, &system, &rules_text);
+    let sent_instructions = instructions_sent.is_some();
+    if let Some(update) = instructions_sent {
         prompt = format!("{update}\n\n{prompt}");
     }
     let home = super::agent_home(ctx, &agent.slug);
@@ -362,12 +452,47 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
             request: None,
         })
         .await?;
+    let run_heartbeat = spawn_run_heartbeat(ctx.store.clone(), run.id);
     let (progress_tx, progress) = spawn_progress(ctx.store.clone(), agent.id, run.id, crate::cli::host_redactor().extended(environment.values()));
     let pids = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
     let progress_tx = runs::record_pids(progress_tx, pids.clone());
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<String>();
     let stop_watch = runs::spawn_stop_watch(ctx, run.id, stop_tx);
     let delivery = super::kit::tool_delivery(&main.backend, options.model.as_deref().unwrap_or(&main.model), &environment).await;
+    let model_name = options.model.as_deref().unwrap_or(&main.model);
+    let prefix_sections = loka_shared::ledgers::PrefixSections {
+        template_bytes: system.len(),
+        rules_bytes: if sent_instructions { rules_bd.rules_bytes + before_big_work_text.len() } else { 0 },
+        approvals_bytes: if sent_instructions { rules_bd.approvals_bytes } else { 0 },
+        notes_skills_bytes: memory_bytes + if sent_instructions { teams_text.len() + kit.skills_index.len() } else { 0 },
+        tool_schemas_bytes: super::tool_catalog::estimate_schema_bytes(delivery, super::tool_catalog::Role::Main, kit.servers.len()),
+        brief_messages_bytes: turn_messages_bytes,
+    };
+    if let Err(error) = ctx.store.record_prefix_ledger(loka_shared::ledgers::NewPrefixLedger {
+        run_id: run.id,
+        agent_id: agent.id,
+        session_id: main.id,
+        task_id: None,
+        role: loka_shared::ledgers::PrefixRole::Main,
+        cli: &main.backend,
+        model: model_name,
+        sections: prefix_sections,
+    }).await {
+        warn!(run = %run.id, error = %error, "Could not record main turn prefix ledger");
+    }
+    if let Err(error) = ctx.store.record_wake_start(loka_shared::ledgers::NewWakeLedger {
+        run_id: run.id,
+        agent_id: agent.id,
+        session_id: main.id,
+        task_id: None,
+        role: loka_shared::ledgers::PrefixRole::Main,
+        cli: &main.backend,
+        model: model_name,
+        cause: loka_shared::ledgers::wake_cause_from_items(items),
+        item_count: items.len(),
+    }).await {
+        warn!(run = %run.id, error = %error, "Could not record main turn wake ledger");
+    }
     let mut servers = kit.servers.clone();
     servers.extend(super::kit::world_server(agent.id, delivery));
     let wired = super::kit::wire(servers, agent.owner_user_id, agent.id, &home, delivery).await?;
@@ -399,6 +524,11 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
     };
     let prep_ms = turn_started.elapsed().as_millis() as u64;
     let cli_started = Instant::now();
+    let transcript_start = crate::transcripts::capture_start(
+        &main.backend,
+        if resume && matches!(rewind, Rewind::None) { sid.as_deref() } else { None },
+    )
+    .await;
     let call = async {
         if warm {
             match ctx.warm.turn(&main.backend, main.id, latest_run, run.id, &opts).await {
@@ -421,13 +551,42 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
         }
     };
     stop_watch.abort();
+    drop(run_heartbeat);
     drop(wired);
-    progress.abort();
+    let mut progress = progress;
+    if tokio::time::timeout(Duration::from_secs(5), &mut progress).await.is_err() {
+        warn!(run = %run.id, "Turn progress consumer did not drain");
+        progress.abort();
+        let _ = progress.await;
+    }
+    let observed_sid = outcome
+        .as_ref()
+        .ok()
+        .and_then(|res| res.as_ref().ok())
+        .and_then(|(res, _)| res.session_id.as_deref())
+        .or(sid.as_deref());
+    let captured_span = crate::transcripts::capture_span_async(
+        &main.backend,
+        observed_sid,
+        transcript_start.as_ref(),
+    )
+    .await;
+    if let Err(err) = ctx
+        .store
+        .set_run_transcript_pointer(run.id, Some(&main.backend), observed_sid, captured_span.as_ref())
+        .await
+    {
+        warn!(%err, run = %run.id, "Could not save transcript pointer");
+    }
     let (result, timing) = match outcome {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
             let error = redact_secrets(&loka_shared::cli_errors::chain(&e), environment.values());
             finish_failed(ctx, run.id, &error).await;
+            let _ = ctx.store.finish_wake_from_run(run.id, loka_shared::ledgers::WakeOutcome::Failed).await;
+            if !ctx.store.owns_agent_inbox_claim(agent.id, &ctx.worker).await? {
+                return Ok(TurnSettlement::Lost);
+            }
             if ctx.store.start_over_lost_session(run.id).await? == loka_shared::context::StartOver::Forgotten {
                 return Err(StartedOver(error).into());
             }
@@ -438,16 +597,63 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
         }
         Err(_) => {
             finish_failed(ctx, run.id, "turn timed out").await;
+            let _ = ctx.store.finish_wake_from_run(run.id, loka_shared::ledgers::WakeOutcome::Failed).await;
+            if !ctx.store.owns_agent_inbox_claim(agent.id, &ctx.worker).await? {
+                return Ok(TurnSettlement::Lost);
+            }
             return Err(anyhow!("turn timed out"));
         }
     };
     let cli_ms = cli_started.elapsed().as_millis() as u64;
+    settle_turn(
+        ctx,
+        agent,
+        main,
+        run.id,
+        items,
+        &tasks,
+        sid.as_deref(),
+        &sent,
+        &rewind,
+        &environment,
+        result,
+        prep_ms,
+        cli_ms,
+        turn_started,
+        timing.as_ref(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn settle_turn(
+    ctx: &Ctx,
+    agent: &WorldAgent,
+    main: AgentSession,
+    run_id: Uuid,
+    items: &[InboxItem],
+    tasks: &[AgentTask],
+    sid: Option<&str>,
+    sent: &loka_shared::context::SentContext,
+    rewind: &Rewind,
+    environment: &std::collections::BTreeMap<String, String>,
+    result: cli::CliResult,
+    prep_ms: u64,
+    cli_ms: u64,
+    turn_started: Instant,
+    timing: Option<&crate::cli::Timing>,
+) -> Result<TurnSettlement> {
     let post_started = Instant::now();
     let output = redact_secrets(&result.output, environment.values());
     let acc = runs::account(&main, &result);
-    ctx.store
-        .finish_run(
-            run.id,
+    let used = runs::context_tokens(&main.backend, &result.usage);
+    let applied = ctx
+        .store
+        .complete_owned_turn(
+            run_id,
+            agent.id,
+            &ctx.worker,
+            main.id,
             RunOutcome {
                 status: "completed",
                 output: Some(&output),
@@ -457,19 +663,19 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
                 cached_input_tokens: acc.usage.cached_input_tokens as i64,
                 output_tokens: acc.usage.output_tokens as i64,
             },
+            result.session_id.as_deref().or(sid),
+            Some(&acc.baseline),
+            Some(used),
         )
         .await?;
-    ctx.store
-        .update_session_after_run(
-            main.id,
-            result.session_id.as_deref().or(sid.as_deref()),
-            acc.baseline,
-            runs::context_tokens(&main.backend, &result.usage),
-        )
-        .await?;
+    if !applied {
+        warn!(agent = %agent.slug, run = %run_id, "Turn finished after it was already closed or lost its claim, skipping settlement");
+        let _ = ctx.store.settle_wake_for_run(run_id).await;
+        return Ok(TurnSettlement::Lost);
+    }
     let _ = ctx.store.announce_context(agent.id).await;
-    ctx.store.set_sent_context(main.id, &sent).await?;
-    ctx.store.set_run_checkpoint(run.id, result.checkpoint.as_deref()).await?;
+    ctx.store.set_sent_context(main.id, sent).await?;
+    ctx.store.set_run_checkpoint(run_id, result.checkpoint.as_deref()).await?;
     if !matches!(rewind, Rewind::None) {
         ctx.store.clear_session_rewind(main.id).await?;
         info!(agent = %agent.slug, "Main session rewound");
@@ -481,23 +687,30 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
     let text = redact_secrets(&text, environment.values());
     let actions = actions
         .into_iter()
-        .map(|action| redact_action(action, &environment))
+        .map(|action| redact_action(action, environment))
         .collect::<Vec<_>>();
     info!(agent = %agent.slug, events = items.len(), actions = actions.len(), cost = acc.cost_usd, "Turn complete");
-    apply_actions(ctx, agent, &main, run.id, items, &tasks, &text, actions, problems).await?;
-    log_timing(agent, &main.backend, prep_ms, cli_ms, post_started.elapsed().as_millis() as u64, turn_started, timing.as_ref());
-    let used = runs::context_tokens(&main.backend, &result.usage);
+    let wake_outcome = apply_actions(ctx, agent, &main, run_id, items, tasks, &text, actions, problems).await?;
+    let _ = ctx.store.record_tick_outcomes(items, wake_outcome == loka_shared::ledgers::WakeOutcome::Noop).await;
+    let _ = ctx.store.finish_wake(run_id, loka_shared::ledgers::WakeFinish {
+        outcome: Some(wake_outcome),
+        cost_usd: acc.cost_usd,
+        input_tokens: acc.usage.input_tokens as i64,
+        cached_input_tokens: acc.usage.cached_input_tokens as i64,
+        output_tokens: acc.usage.output_tokens as i64,
+    }).await;
+    log_timing(agent, &main.backend, prep_ms, cli_ms, post_started.elapsed().as_millis() as u64, turn_started, timing);
     if let Some(limit) = prompts::compaction_due(&main.backend, &main.model, used) {
-        if ctx.store.should_compact(main.id, run.id, used, limit).await.unwrap_or(true)
+        if ctx.store.should_compact(main.id, run_id, used, limit).await.unwrap_or(true)
             && compact(ctx, agent, &main, used).await
         {
             let _ = ctx.store.announce_context(agent.id).await;
         }
     }
-    if let Err(e) = ctx.store.auto_context_cleanup(agent.id, run.id).await {
+    if let Err(e) = ctx.store.auto_context_cleanup(agent.id, run_id).await {
         warn!(agent = %agent.slug, error = %e, "Automatic context cleanup check failed");
     }
-    Ok(())
+    Ok(TurnSettlement::Applied)
 }
 
 fn log_timing(
@@ -553,10 +766,7 @@ async fn turn_environment(
 ) -> Result<(std::collections::BTreeMap<String, String>, std::collections::BTreeMap<String, String>)> {
     let keys = ctx.store.keys_for_agent(agent_id).await?;
     let environment = keys.values.clone();
-    let job_keys = ctx.store.job_keys(agent_id, backend, "turn", false, keys).await?;
-    if let Some(name) = job_keys.vault_refs.keys().next() {
-        bail!("Vault reference for {name} could not be read: main chats use stored values only. Store the value itself to use it in chat.");
-    }
+    let job_keys = ctx.store.job_keys(agent_id, backend, "turn", None, false, keys).await?;
     Ok((environment, job_keys.values))
 }
 
@@ -639,6 +849,7 @@ async fn compact(
     else {
         return false;
     };
+    let run_heartbeat = spawn_run_heartbeat(ctx.store.clone(), run.id);
     let opts = CliOptions {
         working_dir: &home,
         prompt: prompts::COMPACT_PROMPT,
@@ -665,13 +876,18 @@ async fn compact(
         provider_keys,
         readable_files: Vec::new(),
     };
-    match tokio::time::timeout(TURN_TIMEOUT, cli::run(&main.backend, opts)).await {
+    let outcome = tokio::time::timeout(TURN_TIMEOUT, cli::run(&main.backend, opts)).await;
+    drop(run_heartbeat);
+    match outcome {
         Ok(Ok(result)) => {
             let acc = runs::account(main, &result);
-            let _ = ctx
+            let applied = ctx
                 .store
-                .finish_run(
+                .complete_owned_turn(
                     run.id,
+                    agent.id,
+                    &ctx.worker,
+                    main.id,
                     RunOutcome {
                         status: "completed",
                         output: Some("compacted"),
@@ -681,9 +897,17 @@ async fn compact(
                         cached_input_tokens: acc.usage.cached_input_tokens as i64,
                         output_tokens: acc.usage.output_tokens as i64,
                     },
+                    result.session_id.as_deref(),
+                    Some(&acc.baseline),
+                    Some(0),
                 )
-                .await;
-            let _ = ctx.store.update_session_after_run(main.id, result.session_id.as_deref(), acc.baseline, 0).await;
+                .await
+                .unwrap_or(false);
+            if !applied {
+                warn!(agent = %agent.slug, run = %run.id, "Compaction turn finished after it was already closed or lost its claim");
+                let _ = ctx.store.settle_wake_for_run(run.id).await;
+                return false;
+            }
             let _ = ctx.store.forget_sent_context(main.id).await;
             let _ = ctx.store.set_run_checkpoint(run.id, result.checkpoint.as_deref()).await;
             let _ = ctx
@@ -718,7 +942,8 @@ async fn apply_actions(
     text: &str,
     actions: Vec<Action>,
     mut problems: Vec<String>,
-) -> Result<()> {
+) -> Result<loka_shared::ledgers::WakeOutcome> {
+    let actions_count = actions.len();
     let mut replied = false;
     let mut started: Vec<Uuid> = Vec::new();
     let mut retry_continuations = HashSet::new();
@@ -774,7 +999,7 @@ async fn apply_actions(
                         main,
                         id,
                         start_brief,
-                        review.unwrap_or(false) || choice.is_some(),
+                        review.unwrap_or(ctx.store.care_for_task(agent, id).await.reviews()) || choice.is_some(),
                         choice.as_ref(),
                     )
                     .await
@@ -941,7 +1166,8 @@ async fn apply_actions(
             .requeue_clarification_starts(&retry_continuations.into_iter().collect::<Vec<_>>())
             .await?;
     }
-    super::quests::tell_agent(&ctx.store, agent, run_id, items, &problems).await
+    super::quests::tell_agent(&ctx.store, agent, run_id, items, &problems).await?;
+    Ok(loka_shared::ledgers::classify_turn_outcome(replied, actions_count, !started.is_empty(), !text.trim().is_empty(), false))
 }
 
 #[cfg(test)]
@@ -954,7 +1180,7 @@ pub(crate) async fn apply_actions_for_contract(
     task: &AgentTask,
     action: Action,
 ) -> Result<()> {
-    apply_actions(
+    let _ = apply_actions(
         ctx,
         agent,
         main,
@@ -965,7 +1191,8 @@ pub(crate) async fn apply_actions_for_contract(
         vec![action],
         Vec::new(),
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1179,6 +1406,7 @@ async fn write_handoff(ctx: &Ctx, agent: &WorldAgent, old: &AgentSession) -> Res
             request: None,
         })
         .await;
+    let run_heartbeat = run.as_ref().ok().map(|run| spawn_run_heartbeat(ctx.store.clone(), run.id));
     let opts = CliOptions {
         working_dir: &home,
         prompt,
@@ -1206,15 +1434,19 @@ async fn write_handoff(ctx: &Ctx, agent: &WorldAgent, old: &AgentSession) -> Res
         readable_files: Vec::new(),
     };
     let work = recent_work(ctx, agent).await;
-    let narrative = match tokio::time::timeout(TURN_TIMEOUT, cli::run(&old.backend, opts)).await {
+    let outcome = tokio::time::timeout(TURN_TIMEOUT, cli::run(&old.backend, opts)).await;
+    drop(run_heartbeat);
+    let narrative = match outcome {
         Ok(Ok(result)) => {
             let output = redact_secrets(&result.output, environment.values());
-            if let Ok(run) = run {
+            let applied = if let Ok(run) = run {
                 let acc = runs::account(old, &result);
-                let _ = ctx
-                    .store
-                    .finish_run(
+                ctx.store
+                    .complete_owned_turn(
                         run.id,
+                        agent.id,
+                        &ctx.worker,
+                        old.id,
                         RunOutcome {
                             status: "completed",
                             output: Some(&output),
@@ -1224,8 +1456,17 @@ async fn write_handoff(ctx: &Ctx, agent: &WorldAgent, old: &AgentSession) -> Res
                             cached_input_tokens: acc.usage.cached_input_tokens as i64,
                             output_tokens: acc.usage.output_tokens as i64,
                         },
+                        None,
+                        Some(&acc.baseline),
+                        None,
                     )
-                    .await;
+                    .await
+                    .unwrap_or(false)
+            } else {
+                ctx.store.owns_agent_inbox_claim(agent.id, &ctx.worker).await.unwrap_or(false)
+            };
+            if !applied {
+                return Err(anyhow!("handoff turn closed before settlement"));
             }
             prompts::split_actions(&output).0
         }
@@ -1290,17 +1531,108 @@ fn spawn_progress(
 ) -> (cli::EventSender, tokio::task::JoinHandle<()>) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<cli::StreamEvent>();
     let task = tokio::spawn(async move {
+        let started = Instant::now();
+        let elapsed_ms = |s: Instant| s.elapsed().as_millis() as u64;
         let mut last = Instant::now() - PROGRESS_THROTTLE;
-        while let Some(event) = rx.recv().await {
-            let cli::StreamEvent::ToolUse { tool, input_summary } = event else {
-                continue;
-            };
-            if last.elapsed() < PROGRESS_THROTTLE {
-                continue;
+        let live_ctx = store
+            .run_live_context(run_id)
+            .await
+            .ok()
+            .flatten()
+            .filter(loka_shared::world::RunLiveContext::owner_allowed);
+        let mut coalescer = live_ctx
+            .is_some()
+            .then(|| loka_shared::live_stream::LiveCoalescer::new("turn", redactor.clone()));
+        let mut ticker = tokio::time::interval(Duration::from_millis(
+            loka_shared::live_stream::COALESCE_WINDOW_MS,
+        ));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                maybe = rx.recv() => {
+                    let Some(event) = maybe else { break; };
+                    match &event {
+                        cli::StreamEvent::Thinking { text, done } => {
+                            if let (Some(c), Some(ctx)) = (coalescer.as_mut(), live_ctx.as_ref()) {
+                                let frames = c.push_thinking(text, *done, elapsed_ms(started));
+                                if !frames.is_empty() {
+                                    loka_shared::live_stream::broadcast(&store, agent_id, None, run_id, ctx, &redactor, frames).await;
+                                }
+                            }
+                            continue;
+                        }
+                        cli::StreamEvent::Submessage { text, done } => {
+                            if let (Some(c), Some(ctx)) = (coalescer.as_mut(), live_ctx.as_ref()) {
+                                let frames = c.push_submessage(text, *done, elapsed_ms(started));
+                                if !frames.is_empty() {
+                                    loka_shared::live_stream::broadcast(&store, agent_id, None, run_id, ctx, &redactor, frames).await;
+                                }
+                            }
+                            continue;
+                        }
+                        cli::StreamEvent::TextDelta { text, done } => {
+                            if let (Some(c), Some(ctx)) = (coalescer.as_mut(), live_ctx.as_ref()) {
+                                let frames = c.push_text(text, *done, elapsed_ms(started));
+                                if !frames.is_empty() {
+                                    loka_shared::live_stream::broadcast(&store, agent_id, None, run_id, ctx, &redactor, frames).await;
+                                }
+                            }
+                            continue;
+                        }
+                        cli::StreamEvent::ToolUse { .. } => {
+                            if let (Some(c), Some(ctx)) = (coalescer.as_mut(), live_ctx.as_ref()) {
+                                let frames = c.on_tool(elapsed_ms(started));
+                                if !frames.is_empty() {
+                                    loka_shared::live_stream::broadcast(&store, agent_id, None, run_id, ctx, &redactor, frames).await;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    let raw_bytes = event.raw_bytes();
+                    let raw_bytes = (raw_bytes > 0).then_some(raw_bytes as i64);
+                    let event = event.redacted_clip(&redactor, loka_shared::run_recording::EVENT_MAX_CHARS);
+                    let _ = match &event {
+                        cli::StreamEvent::ToolUse { tool, input_summary } => {
+                            store.insert_run_event_sized(run_id, "tool", Some(tool), input_summary, raw_bytes).await
+                        }
+                        cli::StreamEvent::ToolResult { tool, output } => {
+                            store.insert_run_event_sized(run_id, "result", Some(tool), output, raw_bytes).await
+                        }
+                        cli::StreamEvent::AssistantText(text) => {
+                            store.insert_run_event_sized(run_id, "text", None, text, raw_bytes).await
+                        }
+                        cli::StreamEvent::Error(err) => {
+                            store.insert_run_event_sized(run_id, "error", None, err, raw_bytes).await
+                        }
+                        _ => continue,
+                    };
+                    let cli::StreamEvent::ToolUse { tool, input_summary } = event else {
+                        continue;
+                    };
+                    if last.elapsed() < PROGRESS_THROTTLE {
+                        continue;
+                    }
+                    last = Instant::now();
+                    let text = loka_shared::progress::phrase(&tool, &redactor.clip(&input_summary, cli::TOOL_INPUT_MAX_CHARS));
+                    let _ = store.emit_progress(agent_id, run_id, "turn", &text).await;
+                }
+                _ = ticker.tick(), if coalescer.as_ref().is_some_and(loka_shared::live_stream::LiveCoalescer::has_pending) => {
+                    if let (Some(c), Some(ctx)) = (coalescer.as_mut(), live_ctx.as_ref()) {
+                        let frames = c.flush_due(elapsed_ms(started));
+                        if !frames.is_empty() {
+                            loka_shared::live_stream::broadcast(&store, agent_id, None, run_id, ctx, &redactor, frames).await;
+                        }
+                    }
+                }
             }
-            last = Instant::now();
-            let text = loka_shared::progress::phrase(&tool, &redactor.clip(&input_summary, cli::TOOL_INPUT_MAX_CHARS));
-            let _ = store.emit_progress(agent_id, run_id, "turn", &text).await;
+        }
+        if let (Some(c), Some(ctx)) = (coalescer.as_mut(), live_ctx.as_ref()) {
+            let frames = c.finish(elapsed_ms(started));
+            if !frames.is_empty() {
+                loka_shared::live_stream::broadcast(&store, agent_id, None, run_id, ctx, &redactor, frames).await;
+            }
         }
     });
     (tx, task)
@@ -1308,10 +1640,46 @@ fn spawn_progress(
 
 #[cfg(test)]
 mod tests {
-    use super::redact_action;
+    use super::{redact_action, settle_turn, spawn_progress, Rewind, TurnSettlement};
+    use crate::cli::{CliResult, Redactor, StreamEvent, Usage};
+    use crate::config::Config;
     use crate::world::prompts::{self, Action};
+    use crate::world::Ctx;
+    use loka_shared::db::Database;
+    use loka_shared::world::{NewRun, WorldStore};
     use std::collections::BTreeMap;
+    use std::time::Instant;
+    use uuid::Uuid;
 
+    async fn test_ctx(worker: &str) -> anyhow::Result<Option<Ctx>> {
+        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+            return Ok(None);
+        };
+        let db = Database::connect(&url).await?;
+        let store = WorldStore::new(db.pool().clone());
+        let config = Config {
+            database_url: url,
+            github_token: String::new(),
+            repos_dir: std::env::temp_dir(),
+            workspaces_dir: std::env::temp_dir(),
+            backends: Default::default(),
+            repos: Vec::new(),
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            signing: None,
+        };
+        Ok(Some(Ctx {
+            config,
+            db,
+            store,
+            worker: worker.into(),
+            owner: "Owner".into(),
+            max_review_rounds: 1,
+            reviews_enabled: false,
+            warm: crate::world::warm::Pool::new(1),
+            bus: Default::default(),
+        }))
+    }
     #[test]
     fn preserves_action_type_when_secret_matches_control_value() {
         let environment = BTreeMap::from([("TOKEN".to_string(), "start_task".to_string())]);
@@ -1324,5 +1692,251 @@ mod tests {
             Action::StartTask { task_id, brief, .. }
                 if task_id == "abc" && brief.as_deref() == Some("[REDACTED]")
         ));
+    }
+
+    #[tokio::test]
+    async fn local_turn_records_clipped_event_raw_bytes_and_triggers_auto_context_cleanup() -> anyhow::Result<()> {
+        let worker = format!("turn-test-{}", Uuid::new_v4().simple());
+        let Some(ctx) = test_ctx(&worker).await? else {
+            return Ok(());
+        };
+        let pool = ctx.db.pool();
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Owner', 'write') RETURNING id")
+            .bind(format!("turn-bytes-{tag}@test.local"))
+            .fetch_one(pool)
+            .await?;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (owner_user_id, slug, name, cli, model, inbox_claimed_by, inbox_claimed_at)
+             VALUES ($1, $2, 'Cursor Turn', 'cursor', 'sonnet', $3, NOW()) RETURNING id",
+        )
+        .bind(owner)
+        .bind(format!("cursor-turn-{tag}"))
+        .bind(&worker)
+        .fetch_one(pool)
+        .await?;
+        let session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, context_tokens)
+             VALUES ($1, 'main', 'cursor', 'sonnet', 'cur-1', 0) RETURNING id",
+        )
+        .bind(agent_id)
+        .fetch_one(pool)
+        .await?;
+        let run = ctx
+            .store
+            .create_run(NewRun {
+                session_id,
+                agent_id,
+                task_id: None,
+                kind: "turn",
+                status: "running",
+                fork_from: None,
+                prompt: "Read the large file",
+                timeout_secs: 600,
+                request: None,
+            })
+            .await?;
+        let (tx, progress) = spawn_progress(ctx.store.clone(), agent_id, run.id, Redactor::default());
+        tx.send(StreamEvent::ToolResult {
+            tool: "Read".into(),
+            output: "x".repeat(700_000),
+        })?;
+        drop(tx);
+        progress.await?;
+
+        let (body_len, raw_bytes): (i32, Option<i64>) = sqlx::query_as(
+            "SELECT octet_length(body), raw_bytes FROM session_run_events WHERE run_id = $1 AND kind = 'result'",
+        )
+        .bind(run.id)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(body_len as usize, loka_shared::run_recording::EVENT_MAX_CHARS);
+        assert_eq!(raw_bytes, Some(700_000));
+
+        let agent = ctx.store.get_agent(agent_id).await?.expect("agent");
+        let main = ctx.store.get_session(session_id).await?.expect("session");
+        let settled = settle_turn(
+            &ctx,
+            &agent,
+            main,
+            run.id,
+            &[],
+            &[],
+            Some("cur-1"),
+            &loka_shared::context::SentContext::default(),
+            &Rewind::None,
+            &BTreeMap::new(),
+            CliResult {
+                output: "Done reading.".into(),
+                session_id: Some("cur-1".into()),
+                cost_usd: 0.0,
+                exit_code: 0,
+                usage: Usage::default(),
+                checkpoint: None,
+            },
+            0,
+            0,
+            Instant::now(),
+            None,
+        )
+        .await?;
+        assert_eq!(settled, TurnSettlement::Applied);
+
+        let reset_queued: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_inbox WHERE agent_id = $1 AND kind = 'context.reset' AND status = 'pending')",
+        )
+        .bind(agent_id)
+        .fetch_one(pool)
+        .await?;
+        assert!(reset_queued, "local main turn with clipped 700 KB tool result must trigger auto_context_cleanup reset");
+
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(pool).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn swept_or_unowned_local_turn_skips_session_update_and_actions() -> anyhow::Result<()> {
+        let worker = format!("turn-guard-{}", Uuid::new_v4().simple());
+        let Some(ctx) = test_ctx(&worker).await? else {
+            return Ok(());
+        };
+        let pool = ctx.db.pool();
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Owner', 'write') RETURNING id")
+            .bind(format!("turn-guard-{tag}@test.local"))
+            .fetch_one(pool)
+            .await?;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (owner_user_id, slug, name, cli, model, inbox_claimed_by, inbox_claimed_at)
+             VALUES ($1, $2, 'Guard Turn', 'claude', 'sonnet', $3, NOW()) RETURNING id",
+        )
+        .bind(owner)
+        .bind(format!("guard-turn-{tag}"))
+        .bind(&worker)
+        .fetch_one(pool)
+        .await?;
+        let session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, context_tokens)
+             VALUES ($1, 'main', 'claude', 'sonnet', NULL, 0) RETURNING id",
+        )
+        .bind(agent_id)
+        .fetch_one(pool)
+        .await?;
+        let swept_run = ctx
+            .store
+            .create_run(NewRun {
+                session_id,
+                agent_id,
+                task_id: None,
+                kind: "turn",
+                status: "running",
+                fork_from: None,
+                prompt: "Hello",
+                timeout_secs: 600,
+                request: None,
+            })
+            .await?;
+        sqlx::query("UPDATE session_runs SET heartbeat_at = NOW() - INTERVAL '10 minutes' WHERE id = $1")
+            .bind(swept_run.id)
+            .execute(pool)
+            .await?;
+        let swept = ctx.store.sweep_stale(300, 300).await?;
+        assert!(swept.iter().any(|r| r.id == swept_run.id));
+        let agent = ctx.store.get_agent(agent_id).await?.expect("agent");
+        let main = ctx.store.get_session(session_id).await?.expect("session");
+        let settled = settle_turn(
+            &ctx,
+            &agent,
+            main.clone(),
+            swept_run.id,
+            &[],
+            &[],
+            None,
+            &loka_shared::context::SentContext::default(),
+            &Rewind::None,
+            &BTreeMap::new(),
+            CliResult {
+                output: "Late reply that must not post".into(),
+                session_id: Some("late-cli".into()),
+                cost_usd: 0.1,
+                exit_code: 0,
+                usage: Usage { input_tokens: 100, cached_input_tokens: 0, output_tokens: 50, context_tokens: 42_000 },
+                checkpoint: None,
+            },
+            0,
+            0,
+            Instant::now(),
+            None,
+        )
+        .await?;
+        assert_eq!(settled, TurnSettlement::Lost);
+        let run_status: String = sqlx::query_scalar("SELECT status FROM session_runs WHERE id = $1").bind(swept_run.id).fetch_one(pool).await?;
+        assert_eq!(run_status, "failed");
+        let (cli_id, ctx_tokens): (Option<String>, i64) =
+            sqlx::query_as("SELECT cli_session_id, context_tokens::bigint FROM agent_sessions WHERE id = $1").bind(session_id).fetch_one(pool).await?;
+        assert_eq!((cli_id, ctx_tokens), (None, 0));
+        let replies: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_messages WHERE agent_id = $1 AND author_kind = 'agent'")
+            .bind(agent_id)
+            .fetch_one(pool)
+            .await?;
+        assert_eq!(replies, 0);
+
+        let unowned_run = ctx
+            .store
+            .create_run(NewRun {
+                session_id,
+                agent_id,
+                task_id: None,
+                kind: "turn",
+                status: "running",
+                fork_from: None,
+                prompt: "Hello again",
+                timeout_secs: 600,
+                request: None,
+            })
+            .await?;
+        sqlx::query("UPDATE agent_profiles SET inbox_claimed_by = 'other-worker' WHERE id = $1")
+            .bind(agent_id)
+            .execute(pool)
+            .await?;
+        let settled = settle_turn(
+            &ctx,
+            &agent,
+            main,
+            unowned_run.id,
+            &[],
+            &[],
+            None,
+            &loka_shared::context::SentContext::default(),
+            &Rewind::None,
+            &BTreeMap::new(),
+            CliResult {
+                output: "Stolen claim reply must not post".into(),
+                session_id: Some("stolen-cli".into()),
+                cost_usd: 0.1,
+                exit_code: 0,
+                usage: Usage { input_tokens: 100, cached_input_tokens: 0, output_tokens: 50, context_tokens: 50_000 },
+                checkpoint: None,
+            },
+            0,
+            0,
+            Instant::now(),
+            None,
+        )
+        .await?;
+        assert_eq!(settled, TurnSettlement::Lost);
+        let unowned_status: String = sqlx::query_scalar("SELECT status FROM session_runs WHERE id = $1").bind(unowned_run.id).fetch_one(pool).await?;
+        assert_eq!(unowned_status, "failed");
+        let (cli_id, ctx_tokens): (Option<String>, i64) =
+            sqlx::query_as("SELECT cli_session_id, context_tokens::bigint FROM agent_sessions WHERE id = $1").bind(session_id).fetch_one(pool).await?;
+        assert_eq!((cli_id, ctx_tokens), (None, 0));
+        let replies: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_messages WHERE agent_id = $1 AND author_kind = 'agent'")
+            .bind(agent_id)
+            .fetch_one(pool)
+            .await?;
+        assert_eq!(replies, 0);
+
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(pool).await?;
+        Ok(())
     }
 }

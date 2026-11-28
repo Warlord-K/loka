@@ -56,6 +56,9 @@ pub struct ChannelMessage {
     pub author_agent_id: Option<Uuid>,
     pub author_name: Option<String>,
     pub author_emoji: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub author_look: Option<Value>,
     pub body: String,
     pub mentions: Value,
     pub created_at: DateTime<Utc>,
@@ -94,7 +97,7 @@ pub enum Author {
 }
 
 const MESSAGE_SELECT: &str = "SELECT m.id, m.channel_id, m.author_kind, m.author_user_id, m.author_agent_id,
-        COALESCE(a.name, u.name, u.email, 'system') AS author_name, a.avatar_emoji AS author_emoji,
+        COALESCE(a.name, u.name, u.email, 'system') AS author_name, a.avatar_emoji AS author_emoji, a.look AS author_look,
         m.body, m.mentions, m.created_at, m.meta, m.edited_at, m.reply_to, m.reply_count, m.last_reply_at,
         CASE WHEN m.reply_count > 0 THEN (
           SELECT jsonb_agg(jsonb_build_object('kind', p.author_kind, 'user_id', p.author_user_id, 'agent_id', p.author_agent_id, 'name', p.name, 'look', p.look, 'emoji', p.emoji) ORDER BY p.at DESC)

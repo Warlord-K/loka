@@ -2,12 +2,12 @@
 
 import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
 import { CARD_LAYOUT, SEGMENT_SPRING } from "./motion";
-import { LayoutGroup, motion } from "framer-motion";
+import { LayoutGroup, motion } from "motion/react";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { RelativeTime } from "./relative-time";
 import { ownsQuest, ScopeToggle, useEveryone } from "./scope";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, BellSimple, ClockCounterClockwise, CaretRight, Check, Flag, GitPullRequest, WarningCircle } from "@phosphor-icons/react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, BellSimple, ChatCircleText, ClockCounterClockwise, CaretRight, Check, Flag, GitPullRequest, WarningCircle } from "@phosphor-icons/react";
 import { parseStatusError } from "./error-ui";
 import { TodoNudgeActions } from "./todos-ui";
 import { EventMark, eventGlyph } from "./event-glyphs";
@@ -43,10 +43,15 @@ import { VoiceField } from "./voice-ui";
 import { useDraft } from "./drafts";
 import { CopyButton, DayDivider, MessageStamp, RichText, useAgentHandles } from "./chat-kit";
 import { Shimmer } from "./work-ui";
+import { LocalPathContext } from "./local-path";
+import { LiveThinkingBlock, TranscriptThinkingBlock, useThinkingPref } from "./live-thinking";
+import { groupTranscriptBlocks, TranscriptNotice, TranscriptToolGroup, useRunTranscript } from "./run-transcript";
+import { quoteProps } from "./quote";
+import { stripControlBlocks, useLiveRun } from "@/lib/live-stream";
 import { openReport } from "@/lib/reports";
 import { OpenWorkshop } from "./workbench/open-workshop";
 import { AssigneeBadge, assigneeName, personName, QUEST_STATUSES, SelectionBar, StatusIcon, statusLabel, useQuestControls, type QuestViewer } from "./quest-ui";
-import { EmptyState, WindowHeader, ListEmpty } from "./settings-shell";
+import { EmptyState, WindowHeader, ListEmpty, SidebarEdgeToggle } from "./settings-shell";
 import { runtimeName } from "@/lib/model-names";
 import { openRoomAsk, roomAsk } from "@/lib/quest-board";
 import { escapeTaken } from "@/lib/escape";
@@ -386,7 +391,7 @@ function Clamp({ long, fade = "from-w-card", children }: { long: boolean; fade?:
     <div>
       <div className={cn("relative transition-[max-height] duration-200 ease-out", open ? "max-h-[200rem]" : "max-h-64 overflow-hidden")}>
         {children}
-        {!open && <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t to-transparent", fade)} />}
+        {!open && <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-linear-to-t to-transparent", fade)} />}
       </div>
       <button type="button" onClick={() => setOpen((o) => !o)} className="mt-1 text-w-xs font-semibold text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">
         {open ? "Show less" : "Show more"}
@@ -503,6 +508,7 @@ export function StatusLine({ text }: { text: string }) {
 export function RunTurn({
   run,
   session,
+  agent,
   agentName,
   events,
   previous,
@@ -513,6 +519,7 @@ export function RunTurn({
 }: {
   run: SessionRun;
   session: SessionBrief;
+  agent?: WorldAgent | null;
   agentName: string;
   events: RunEvent[] | undefined;
   previous?: string;
@@ -527,6 +534,20 @@ export function RunTurn({
   const request = useMemo(() => runRequest(run, session, agentName), [run, session, agentName]);
   const items = useMemo(() => threadItems(run, events), [run, events]);
   const live = run.status === "running" || run.status === "queued";
+  const liveState = useLiveRun(run.id);
+  const transcript = useRunTranscript(run.id, run.status);
+  const [thinkingExpanded, setThinkingExpanded] = useThinkingPref();
+  const hydrated = !live && transcript.state === "ok" && transcript.blocks.length > 0;
+  const groupedTranscript = useMemo(
+    () => (hydrated ? groupTranscriptBlocks(transcript.blocks) : []),
+    [hydrated, transcript.blocks],
+  );
+  const hasThinking = useMemo(() => {
+    if (hydrated) return transcript.blocks.some((b) => b.kind === "thinking" && b.text.trim().length > 0);
+    return !!liveState?.blocks.some((b) => b.kind === "thinking" && b.text.trim().length > 0);
+  }, [hydrated, transcript.blocks, liveState]);
+  const quoteSource = `run:${run.id}`;
+  const deviceName = transcript.device?.name || agent?.runner_name || "your device";
   const statusText = useMemo(() => {
     if (run.status === "queued") return run.waiting_for === "disk" ? WAITING_FOR_DISK : run.kind === "followup" ? "Waiting for the running work to take it" : run.kind === "direct" ? "Handing it to your Mac" : "Waiting for a free slot";
     const list = events ?? [];
@@ -554,6 +575,30 @@ export function RunTurn({
       setRetrying(false);
     }
   };
+  const savedCards = useMemo(
+    () =>
+      items
+        .filter((item): item is Extract<(typeof items)[number], { kind: "text" }> => item.kind === "text")
+        .flatMap((item) => splitBlocks(item.body).cards),
+    [items],
+  );
+  const hydratedHasCards = useMemo(
+    () =>
+      hydrated &&
+      transcript.blocks.some(
+        (b) => b.kind === "submessage" && splitBlocks(b.text).cards.length > 0,
+      ),
+    [hydrated, transcript.blocks],
+  );
+  const lastHydratedFinalIdx = useMemo(() => {
+    for (let idx = groupedTranscript.length - 1; idx >= 0; idx--) {
+      const entry = groupedTranscript[idx];
+      if (entry.kind === "block" && entry.block.kind === "submessage" && entry.block.phase !== "commentary") {
+        return idx;
+      }
+    }
+    return -1;
+  }, [groupedTranscript]);
   return (
     <>
       <DayDivider at={run.created_at} previous={previous} />
@@ -579,66 +624,251 @@ export function RunTurn({
         </div>
       </div>
       {!live && <RunTiming run={run} events={events} />}
-      {items.map((item, i) => {
-        if (item.kind === "tools") return <ToolGroup key={item.id} events={item.events} />;
-        if (item.kind === "error") {
-          const parsed = parseStatusError(item.body);
-          return (
-            <div key={item.id} role="alert" className={cn("w-fit max-w-xl rounded-lg border border-w-danger/35 bg-w-rose/55 px-2.5 py-1.5 text-w-xs text-w-text", ENTER)}>
-              <div className="flex items-start gap-2">
-                <WarningCircle size={14} weight="bold" aria-hidden className="mt-0.5 shrink-0 text-w-danger" />
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  {(parsed.source || parsed.meta) && (
-                    <div className="flex flex-wrap items-baseline gap-x-1.5 leading-snug">
-                      {parsed.source && <span className="font-semibold text-w-danger">{parsed.source} error</span>}
-                      {parsed.meta && <span className="text-w-2xs text-w-muted">{parsed.meta}</span>}
+      {!live && (transcript.state === "offline" || transcript.state === "missing" || transcript.state === "encrypted") && (
+        <TranscriptNotice
+          state={transcript.state}
+          deviceName={deviceName}
+          onRetry={transcript.retry}
+          loading={transcript.loading}
+        />
+      )}
+      {(hasThinking || (hydrated && transcript.hasMore && !!transcript.prevCursor)) && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-w-line/60 pb-1 text-w-2xs text-w-muted">
+          {hydrated && transcript.hasMore && transcript.prevCursor && (
+            <button
+              type="button"
+              onClick={transcript.loadEarlier}
+              disabled={transcript.loadingMore}
+              className="rounded-md border border-w-line px-2 py-0.5 text-w-xs text-w-text2 transition-colors hover:bg-w-sand/60 hover:text-w-strong disabled:opacity-60"
+            >
+              {transcript.loadingMore ? <Shimmer>Loading earlier steps</Shimmer> : "Load earlier steps"}
+            </button>
+          )}
+          {hasThinking && (
+            <button
+              type="button"
+              onClick={() => setThinkingExpanded(!thinkingExpanded)}
+              className="ml-auto text-w-2xs text-w-muted transition-colors hover:text-w-text"
+            >
+              Reasoning: {thinkingExpanded ? "expanded" : "collapsed"}
+            </button>
+          )}
+        </div>
+      )}
+      {hydrated ? (
+        <>
+          {groupedTranscript.map((entry, idx) => {
+            if (entry.kind === "tools") {
+              return <TranscriptToolGroup key={entry.id} tools={entry.tools} />;
+            }
+            const block = entry.block;
+            if (block.kind === "thinking") {
+              return (
+                <TranscriptThinkingBlock
+                  key={entry.id}
+                  block={block}
+                  quoteSource={quoteSource}
+                  quoteLabel={`${agentName}'s reasoning`}
+                />
+              );
+            }
+            if (block.kind === "error") {
+              const parsed = parseStatusError(block.text);
+              return (
+                <div key={entry.id} role="alert" className={cn("w-fit max-w-xl rounded-lg border border-w-danger/35 bg-w-rose/55 px-2.5 py-1.5 text-w-xs text-w-text", ENTER)}>
+                  <div className="flex items-start gap-2">
+                    <WarningCircle size={14} weight="bold" aria-hidden className="mt-0.5 shrink-0 text-w-danger" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      {(parsed.source || parsed.meta) && (
+                        <div className="flex flex-wrap items-baseline gap-x-1.5 leading-snug">
+                          {parsed.source && <span className="font-semibold text-w-danger">{parsed.source} error</span>}
+                          {parsed.meta && <span className="text-w-2xs text-w-muted">{parsed.meta}</span>}
+                        </div>
+                      )}
+                      <div className="select-text whitespace-pre-wrap wrap-break-word leading-snug text-w-text">
+                        <Clamp long={parsed.detail.length > 600}>{parsed.detail}</Clamp>
+                      </div>
                     </div>
-                  )}
-                  <div className="select-text whitespace-pre-wrap break-words leading-snug text-w-text">
-                    <Clamp long={parsed.detail.length > 600}>
-                      {parsed.detail}
-                    </Clamp>
+                  </div>
+                </div>
+              );
+            }
+            const { text: rawText, cards } = splitBlocks(block.text);
+            const clean = stripControlBlocks(rawText).trim();
+            if (!clean && cards.length === 0) return null;
+            if (block.phase === "commentary" && cards.length === 0) {
+              return (
+                <div
+                  key={entry.id}
+                  {...quoteProps(quoteSource, `${agentName}'s run`)}
+                  className="border-l-2 border-w-line pl-3 text-w-sm text-w-text"
+                >
+                  <LocalPathContext.Provider value={agent ?? null}>
+                    <RichText text={clean} handles={handles} onOpenAgent={onOpenAgent} />
+                  </LocalPathContext.Provider>
+                </div>
+              );
+            }
+            const isLastFinal = idx === lastHydratedFinalIdx;
+            return (
+              <div key={entry.id} className={cn(BUBBLE, "group relative bg-w-card", ENTER)}>
+                {clean && <CopyButton text={clean} className="absolute right-1.5 top-1.5 bg-w-card" />}
+                {clean && (
+                  <Clamp long={clean.length > 1600}>
+                    <div {...quoteProps(quoteSource, `${agentName}'s run`)}>
+                      <LocalPathContext.Provider value={agent ?? null}>
+                        <RichText text={clean} handles={handles} onOpenAgent={onOpenAgent} />
+                      </LocalPathContext.Provider>
+                    </div>
+                  </Clamp>
+                )}
+                {cards.map((card, j) => (
+                  <ReportCard key={j} card={card} handles={handles} onOpenAgent={onOpenAgent} />
+                ))}
+                {isLastFinal && (
+                  <div className="mt-1 flex items-center justify-end gap-2">
+                    {usage && <span className="mr-auto font-mono text-w-2xs text-w-muted">{usage}</span>}
+                    <MessageStamp createdAt={run.finished_at ?? run.created_at} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {!hydratedHasCards && savedCards.length > 0 && (
+            <div className={cn(BUBBLE, "group relative bg-w-card", ENTER)}>
+              {savedCards.map((card, j) => (
+                <ReportCard key={j} card={card} handles={handles} onOpenAgent={onOpenAgent} />
+              ))}
+              {lastHydratedFinalIdx === -1 && (
+                <div className="mt-1 flex items-center justify-end gap-2">
+                  {usage && <span className="mr-auto font-mono text-w-2xs text-w-muted">{usage}</span>}
+                  <MessageStamp createdAt={run.finished_at ?? run.created_at} />
+                </div>
+              )}
+            </div>
+          )}
+          {transcript.hasMore && !transcript.prevCursor && transcript.nextCursor && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={transcript.loadMore}
+                disabled={transcript.loadingMore}
+                className="rounded-md border border-w-line px-2 py-0.5 text-w-xs text-w-text2 transition-colors hover:bg-w-sand/60 hover:text-w-strong disabled:opacity-60"
+              >
+                {transcript.loadingMore ? <Shimmer>Loading more steps</Shimmer> : "Load more steps"}
+              </button>
+            </div>
+          )}
+        </>
+      ) : (
+        items.map((item, i) => {
+          if (item.kind === "tools") return <ToolGroup key={item.id} events={item.events} />;
+          if (item.kind === "error") {
+            const parsed = parseStatusError(item.body);
+            return (
+              <div key={item.id} role="alert" className={cn("w-fit max-w-xl rounded-lg border border-w-danger/35 bg-w-rose/55 px-2.5 py-1.5 text-w-xs text-w-text", ENTER)}>
+                <div className="flex items-start gap-2">
+                  <WarningCircle size={14} weight="bold" aria-hidden className="mt-0.5 shrink-0 text-w-danger" />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    {(parsed.source || parsed.meta) && (
+                      <div className="flex flex-wrap items-baseline gap-x-1.5 leading-snug">
+                        {parsed.source && <span className="font-semibold text-w-danger">{parsed.source} error</span>}
+                        {parsed.meta && <span className="text-w-2xs text-w-muted">{parsed.meta}</span>}
+                      </div>
+                    )}
+                    <div className="select-text whitespace-pre-wrap wrap-break-word leading-snug text-w-text">
+                      <Clamp long={parsed.detail.length > 600}>
+                        {parsed.detail}
+                      </Clamp>
+                    </div>
                   </div>
                 </div>
               </div>
+            );
+          }
+          const { text, cards } = splitBlocks(item.body);
+          const lastText = !items.slice(i + 1).some((n) => n.kind === "text");
+          return (
+            <div key={item.id} className={cn(BUBBLE, "group relative bg-w-card", ENTER)}>
+              {text && <CopyButton text={text} className="absolute right-1.5 top-1.5 bg-w-card" />}
+              {text && (
+                <Clamp long={text.length > 1600}>
+                  <div {...quoteProps(quoteSource, `${agentName}'s run`)}>
+                    <LocalPathContext.Provider value={agent ?? null}>
+                      <RichText text={text} handles={handles} onOpenAgent={onOpenAgent} />
+                    </LocalPathContext.Provider>
+                  </div>
+                </Clamp>
+              )}
+              {cards.map((card, j) => (
+                <ReportCard key={j} card={card} handles={handles} onOpenAgent={onOpenAgent} />
+              ))}
+              {lastText && !live && (
+                <div className="mt-1 flex items-center justify-end gap-2">
+                  {usage && <span className="mr-auto font-mono text-w-2xs text-w-muted">{usage}</span>}
+                  <MessageStamp createdAt={run.finished_at ?? run.created_at} />
+                </div>
+              )}
             </div>
           );
-        }
-        const { text, cards } = splitBlocks(item.body);
-        const lastText = !items.slice(i + 1).some((n) => n.kind === "text");
+        })
+      )}
+      {!hydrated && liveState && liveState.blocks.length > 0 && (() => {
+        const normalize = (value: string) => stripControlBlocks(value).replace(/\s+/g, " ").trim();
+        const recordedTexts = items
+          .filter((item) => item.kind === "text")
+          .map((item) => normalize(item.body))
+          .filter(Boolean);
+        const visibleBlocks = liveState.blocks.filter((block) => {
+          if (block.kind === "thinking") return block.text.trim().length > 0;
+          if (!live) return false;
+          const clean = normalize(block.text);
+          if (!clean) return false;
+          return !recordedTexts.some((rec) => rec === clean || rec.includes(clean) || (clean.length >= 24 && clean.includes(rec)));
+        });
+        if (visibleBlocks.length === 0) return null;
         return (
-          <div key={item.id} className={cn(BUBBLE, "group relative bg-w-card", ENTER)}>
-            {text && <CopyButton text={text} className="absolute right-1.5 top-1.5 bg-w-card" />}
-            {text && (
-              <Clamp long={text.length > 1600}>
-                <RichText text={text} handles={handles} onOpenAgent={onOpenAgent} />
-              </Clamp>
-            )}
-            {cards.map((card, j) => (
-              <ReportCard key={j} card={card} handles={handles} onOpenAgent={onOpenAgent} />
-            ))}
-            {lastText && !live && (
-              <div className="mt-1 flex items-center justify-end gap-2">
-                {usage && <span className="mr-auto font-mono text-w-2xs text-w-muted">{usage}</span>}
-                <MessageStamp createdAt={run.finished_at ?? run.created_at} />
-              </div>
-            )}
+          <div className="space-y-1.5">
+            {visibleBlocks.map((block) => {
+              if (block.kind === "thinking") {
+                return (
+                  <LiveThinkingBlock
+                    key={`t:${block.id}`}
+                    block={block}
+                    quoteSource={quoteSource}
+                    quoteLabel={`${agentName}'s reasoning`}
+                  />
+                );
+              }
+              const clean = stripControlBlocks(block.text).trim();
+              return (
+                <div
+                  key={`s:${block.id}`}
+                  {...quoteProps(quoteSource, `${agentName}'s run`)}
+                  className="border-l-2 border-w-line pl-3 text-w-sm text-w-text"
+                >
+                  <LocalPathContext.Provider value={agent ?? null}>
+                    <RichText text={clean} handles={handles} onOpenAgent={onOpenAgent} />
+                  </LocalPathContext.Provider>
+                </div>
+              );
+            })}
           </div>
         );
-      })}
+      })()}
       {run.steered_into && (
         <p className="text-w-xs text-w-text2">
           {run.interrupt ? "Stopped the step it was on and passed this into the running work." : "Passed into the running work."}
         </p>
       )}
       {live && <StatusLine text={statusText} />}
-      {!live && run.status !== "completed" && !items.some((i) => i.kind === "error") && (
+      {!live && run.status !== "completed" && !items.some((i) => i.kind === "error") && !transcript.blocks.some((b) => b.kind === "error") && (
         <p className="text-w-xs text-w-danger">This run ended as {run.status.replace("_", " ")}.</p>
       )}
       {onRetry && run.retry_mode && (
         <div className="flex flex-wrap items-center gap-2 text-w-xs text-w-text2">
           <button type="button" onClick={() => void retry()} disabled={retrying} className={cn(CHUNKY, "bg-w-gold px-2 py-1 text-w-xs hover:bg-w-gold2")}>
-            {retrying ? "Queuing..." : run.kind === "turn" ? "Retry reply" : run.retry_mode === "resume" ? "Resume work" : "Retry with saved files"}
+            {retrying ? <Shimmer>Queuing</Shimmer> : run.kind === "turn" ? "Retry reply" : run.retry_mode === "resume" ? "Resume work" : "Retry with saved files"}
           </button>
           <span>
             {run.retry_mode === "resume"
@@ -657,6 +887,32 @@ export function sessionTitle(session: SessionBrief, agentName?: string): string 
   if (session.task_title) return session.role === "review" ? `Review: ${session.task_title}` : session.task_title;
   if (session.role === "main" && agentName) return `${agentName} main`;
   return ROLE_LABEL[session.role] ?? session.role;
+}
+
+export function SessionTab({ sessionId, agents, onOpenAgent, onTitle }: { sessionId: string; agents: WorldAgent[]; onOpenAgent: (id: string) => void; onTitle?: (title: string) => void }) {
+  const [session, setSession] = useState<SessionBrief | null>(null);
+  const [missing, setMissing] = useState(false);
+  const titleRef = useRef(onTitle);
+  titleRef.current = onTitle;
+  const load = useCallback(() => {
+    worldApi
+      .sessions(undefined, sessionId)
+      .then((list) => {
+        const found = list.find((s) => s.id === sessionId) ?? null;
+        setSession(found);
+        setMissing(!found);
+        if (found) titleRef.current?.(sessionTitle(found, agents.find((a) => a.id === found.agent_id)?.name));
+      })
+      .catch(() => setMissing(true));
+  }, [sessionId, agents]);
+  useEffect(load, [load]);
+  if (missing) return <p className="p-4 text-w-sm text-w-muted">This session is closed or you cannot open it.</p>;
+  if (!session) return <div className="grid h-full place-items-center text-w-sm text-w-muted"><Shimmer>Opening the session</Shimmer></div>;
+  return (
+    <div className="h-full overflow-hidden bg-w-paper">
+      <SessionDetail key={session.id} session={session} agents={agents} onSessionRefresh={load} onOpenAgent={onOpenAgent} workshop={false} />
+    </div>
+  );
 }
 
 export function SessionDetail({
@@ -928,7 +1184,7 @@ export function SessionDetail({
                 title="Stop the current step, keep the quest going"
                 className={BTN_SECONDARY_SM}
               >
-                {stopping === "step" ? "Stopping..." : "Stop step"}
+                {stopping === "step" ? <Shimmer>Stopping</Shimmer> : "Stop step"}
               </button>
             )}
             <button
@@ -938,7 +1194,7 @@ export function SessionDetail({
               title="End this run now"
               className={cn(CHUNKY, "px-2.5 py-1 text-w-xs bg-w-alert text-w-onalert hover:bg-w-coral")}
             >
-              {stopping === "run" ? "Stopping..." : "Stop run"}
+              {stopping === "run" ? <Shimmer>Stopping</Shimmer> : "Stop run"}
             </button>
           </div>
         )}
@@ -958,7 +1214,7 @@ export function SessionDetail({
         }}
         className={cn("min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-3", ready ? "motion-safe:animate-w-fade" : "opacity-0")}
       >
-        {ready && runs.length === 0 && <EmptyState icon={ClockCounterClockwise} title="Nothing has happened in this session yet" />}
+        {ready && runs.length === 0 && <EmptyState icon={ChatCircleText} title="No messages yet" description={workshop ? "Send a message below to start this session." : "Ask for a change below and the agent works on it here."} />}
         {hasEarlier && (
           <button type="button" onClick={loadEarlier} className="mx-auto block rounded-md border-2 border-w-line2 bg-w-field/70 px-3 py-1 text-w-xs text-w-text2 hover:border-w-ink">
             Show earlier
@@ -969,6 +1225,7 @@ export function SessionDetail({
             key={run.id}
             run={run}
             session={session}
+            agent={agent}
             agentName={agentName}
             events={events[run.id]}
             previous={runs[i - 1]?.created_at}
@@ -1063,7 +1320,7 @@ export function SessionDetail({
               </button>
             )}
             <button type="submit" disabled={!text.trim() || sending} className={cn(CHUNKY, "h-10 bg-w-teal px-3 text-w-sm hover:bg-w-teal2 font-semibold text-w-strong")}>
-              {sending ? "Sending..." : "Send"}
+              {sending ? <Shimmer>Sending</Shimmer> : "Send"}
             </button>
           </form>
           {note && <p className="text-w-xs text-w-text2">{note}</p>}
@@ -1082,6 +1339,8 @@ export function HistoryPanel({
   initialAgentId,
   fixedAgentId = null,
   embedded = false,
+  pane = false,
+  sideToggle,
   focus = null,
   onNavigate,
   onClose,
@@ -1091,13 +1350,15 @@ export function HistoryPanel({
   initialAgentId: string | null;
   fixedAgentId?: string | null;
   embedded?: boolean;
+  pane?: boolean;
+  sideToggle?: ReactNode;
   focus?: SessionFocus | null;
   onNavigate: (select: () => void) => void;
   onClose: () => void;
   onOpenAgent?: (id: string) => void;
 }) {
   const noop = useCallback(() => {}, []);
-  useEscape(embedded ? noop : onClose);
+  useEscape(embedded || pane ? noop : onClose);
   const [agentId, setAgentId] = useState<string>(fixedAgentId ?? initialAgentId ?? "");
   const effectiveAgentId = fixedAgentId ?? agentId;
   const [sessions, setSessions] = useState<SessionBrief[]>([]);
@@ -1135,6 +1396,29 @@ export function HistoryPanel({
   const current = sessions.find((s) => s.id === selected) ?? null;
   const [filter, setFilter] = useState("");
   const historyPane = usePaneWidth("history.list", 18, 13, 34);
+  const [historyHidden, setHistoryHidden] = useState(false);
+  const [historyMoving, setHistoryMoving] = useState(false);
+  const historyMoveTimer = useRef<number | null>(null);
+  useEffect(() => {
+    try {
+      setHistoryHidden(window.localStorage.getItem("world.history.list") === "hidden");
+    } catch {}
+    return () => {
+      if (historyMoveTimer.current) window.clearTimeout(historyMoveTimer.current);
+    };
+  }, []);
+  const toggleHistory = () => {
+    setHistoryMoving(true);
+    if (historyMoveTimer.current) window.clearTimeout(historyMoveTimer.current);
+    historyMoveTimer.current = window.setTimeout(() => setHistoryMoving(false), 360);
+    if (historyHidden) historyPane.set(null);
+    setHistoryHidden((hidden) => {
+      try {
+        window.localStorage.setItem("world.history.list", hidden ? "shown" : "hidden");
+      } catch {}
+      return !hidden;
+    });
+  };
   const shown = useMemo(
     () => sessions.filter((s) => matchesQuery(filter, sessionTitle(s, agentNames.get(s.agent_id)), agentNames.get(s.agent_id), ROLE_LABEL[s.role] ?? s.role)),
     [sessions, filter, agentNames],
@@ -1142,19 +1426,22 @@ export function HistoryPanel({
 
   return (
     <div
-      role={embedded ? undefined : "dialog"}
-      aria-modal={embedded ? undefined : "true"}
+      role={embedded || pane ? undefined : "dialog"}
+      aria-modal={embedded || pane ? undefined : "true"}
       aria-label="Session history"
-      className={cn(!embedded && WINDOW, "@container/history pointer-events-auto flex h-full min-h-0 w-full flex-col overflow-hidden")}
+      className={cn(!embedded && WINDOW, pane && "rounded-none border-0 shadow-none ring-0", "@container/history pointer-events-auto flex h-full min-h-0 w-full flex-col overflow-hidden")}
     >
-      {!embedded && <Header title="Session history" subtitle="Every main session, quest, review and aside." onClose={onClose} />}
+      {!embedded && <WindowHeader title="Session history" subtitle="Every main session, quest, review and aside." actions={sideToggle} onClose={onClose} />}
       <div className="flex min-h-0 flex-1 flex-col @2xl/history:flex-row">
         <div
           style={historyPane.style}
           className={cn(
-            "min-h-0 flex-col border-w-line @2xl/history:flex @2xl/history:shrink-0 @2xl/history:border-r-2",
+            "min-h-0 flex-col border-w-line @2xl/history:flex @2xl/history:shrink-0 @2xl/history:overflow-hidden @2xl/history:border-r-2 @2xl/history:*:min-w-52",
             current ? "hidden" : "flex flex-1 @2xl/history:flex-none",
-            historyPane.custom ? "@2xl/history:w-[var(--pane-w)]" : "@2xl/history:w-[30%] @2xl/history:min-w-[15rem] @2xl/history:max-w-[22rem]",
+            historyMoving && "@2xl/history:transition-[width,min-width,opacity,visibility] @2xl/history:duration-300 @2xl/history:ease-w-drawer motion-reduce:transition-none",
+            historyHidden
+              ? "@2xl/history:invisible @2xl/history:w-0! @2xl/history:min-w-0! @2xl/history:border-r-0 @2xl/history:opacity-0"
+              : historyPane.custom ? "@2xl/history:w-(--pane-w)" : "@2xl/history:w-[30%] @2xl/history:min-w-60 @2xl/history:max-w-88",
             SIDEBAR,
           )}
         >
@@ -1203,8 +1490,9 @@ export function HistoryPanel({
             })}
           </ul>
         </div>
-        <PaneResizer pane={historyPane} edge="right" label="Resize the session list" className="hidden @2xl/history:block" />
-        <div className={cn("min-h-0 min-w-0 flex-1 flex-col", current ? "flex" : "hidden @2xl/history:flex")}>
+        {!historyHidden && <PaneResizer pane={historyPane} edge="right" label="Resize the session list" className="hidden @2xl/history:block" onCollapse={toggleHistory} />}
+        <div className={cn("relative min-h-0 min-w-0 flex-1 flex-col", current ? "flex" : "hidden @2xl/history:flex")}>
+          <SidebarEdgeToggle open={!historyHidden} onToggle={toggleHistory} showLabel="Show the session list" hideLabel="Hide the session list" className="left-0! hidden @2xl/history:grid" />
           {current && (
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-w-line bg-w-sand/30 px-3 py-1.5 @2xl/history:hidden">
               <button
@@ -1293,7 +1581,7 @@ function PeopleStrip({ tasks, people, person, onPick }: { tasks: TaskBrief[]; pe
             className={cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border-2 px-2 text-w-xs font-semibold transition-colors duration-150", FOCUS, "focus-visible:ring-offset-0", on ? "border-w-ink bg-w-card text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))]" : "border-w-line bg-w-card/60 text-w-text2 hover:border-w-line2 hover:text-w-strong")}
           >
             {p ? <PersonAvatar id={p.id} name={personName(p)} size={18} soft /> : null}
-            <span className="max-w-[9rem] truncate">{p ? personName(p) : "Everyone"}</span>
+            <span className="max-w-36 truncate">{p ? personName(p) : "Everyone"}</span>
             {p && <span className="tabular-nums text-w-muted">{counts.get(p.id)}</span>}
           </button>
         );
@@ -1445,7 +1733,7 @@ export function QuestBoard({
                       }}
                       className={cn(
                         ITEM_CARD,
-                        "group relative px-3 py-2.5 text-w-sm outline-none [transition-property:border-color,box-shadow,background-color,opacity,transform] hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-w-teal motion-reduce:transform-none",
+                        "group relative px-3 py-2.5 text-w-sm outline-hidden [transition-property:border-color,box-shadow,background-color,opacity,transform,translate,scale,rotate] hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-w-teal motion-reduce:transform-none",
                         picked && "border-w-teal bg-w-aqua/70 hover:border-w-teal",
                         dragging?.includes(t.id) && "opacity-50",
                         canEdit && "cursor-grab active:cursor-grabbing",
@@ -1472,7 +1760,7 @@ export function QuestBoard({
                           type="button"
                           onClick={() => onOpenQuest(t)}
                           title="Open the quest"
-                          className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-w-teal disabled:cursor-default"
+                          className="min-w-0 flex-1 rounded text-left outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal disabled:cursor-default"
                           disabled={!a}
                         >
                           <span className="block text-pretty font-semibold leading-snug text-w-strong">{t.title}</span>
@@ -1501,8 +1789,8 @@ export function QuestBoard({
                             title="Select (X)"
                             className={cn(
                               "absolute right-2 top-2 grid h-5 w-5 place-items-center rounded-[6px] border-2 shadow-[0_0_0_3px_rgb(var(--w-card))] transition-opacity",
-                              picked ? "border-w-teal bg-w-teal text-w-strong opacity-100" : "border-w-line2 bg-w-field opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:hidden",
-                              q.selected.size > 0 && "opacity-100 [@media(pointer:coarse)]:grid",
+                              picked ? "border-w-teal bg-w-teal text-w-strong opacity-100" : "border-w-line2 bg-w-field opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:hidden",
+                              q.selected.size > 0 && "opacity-100 pointer-coarse:grid",
                             )}
                           >
                             {picked && <Check size={10} weight="bold" />}
@@ -1540,7 +1828,7 @@ export function QuestBoard({
                             rel="noopener noreferrer"
                             onClick={(e) => e.stopPropagation()}
                             title="Open the pull request"
-                            className={cn(PILL_OK, "ml-auto shrink-0 py-1 transition-colors hover:border-w-ok")}
+                            className={cn(PILL_OK, "ml-auto shrink-0 transition-colors hover:border-w-ok")}
                           >
                             <GitPullRequest size={11} weight="bold" />
                             PR
@@ -1665,6 +1953,22 @@ function keepNotes(prev: Notifications, next: Notifications): Notifications {
   return { ...next, items: [...items.values()], events: [...events.values()].sort((a, b) => a.seq - b.seq) };
 }
 
+export function openNotification(e: WorldEvent, onOpenAgent: (id: string) => void): boolean {
+  if (e.type === "report.created" && typeof e.payload.report_id === "string") openReport(e.payload.report_id);
+  else if (e.type === "report.shared" && typeof e.payload.report_id === "string")
+    window.dispatchEvent(new CustomEvent(e.payload.report_kind === "doc" ? "world:open-report" : OPEN_WORKSPACE, { detail: { id: e.payload.report_id } }));
+  else if (e.type === "channel.message" && typeof e.payload.channel_id === "string")
+    window.dispatchEvent(new CustomEvent("world:open-channel", { detail: { id: e.payload.channel_id } }));
+  else if (e.type === "todo.nudge" || e.type === "timer.done") window.dispatchEvent(new Event("world:open-lists"));
+  else if (e.type === "runner.disk_low") requestSetup("storage");
+  else if (roomAsk(e)) openRoomAsk(roomAsk(e)!, e.agent_id);
+  else if (e.type.startsWith("action.") && e.task_id)
+    window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: e.task_id, agentId: e.agent_id } }));
+  else if (e.agent_id) onOpenAgent(e.agent_id);
+  else return false;
+  return true;
+}
+
 export function NotificationsPanel({
   notes,
   agents,
@@ -1735,17 +2039,7 @@ export function NotificationsPanel({
   };
   const open = (e: WorldEvent, seqs: number[]) => {
     clear(seqs);
-    if (e.type === "report.created" && typeof e.payload.report_id === "string") openReport(e.payload.report_id);
-    else if (e.type === "report.shared" && typeof e.payload.report_id === "string")
-      window.dispatchEvent(new CustomEvent(e.payload.report_kind === "doc" ? "world:open-report" : OPEN_WORKSPACE, { detail: { id: e.payload.report_id } }));
-    else if (e.type === "channel.message" && typeof e.payload.channel_id === "string")
-      window.dispatchEvent(new CustomEvent("world:open-channel", { detail: { id: e.payload.channel_id } }));
-    else if (e.type === "todo.nudge" || e.type === "timer.done") window.dispatchEvent(new Event("world:open-lists"));
-    else if (e.type === "runner.disk_low") requestSetup("storage");
-    else if (roomAsk(e)) openRoomAsk(roomAsk(e)!, e.agent_id);
-    else if (e.type.startsWith("action.") && e.task_id)
-      window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: e.task_id, agentId: e.agent_id } }));
-    else if (e.agent_id) onOpenAgent(e.agent_id);
+    openNotification(e, onOpenAgent);
   };
   const openCount = list.length && view === "open" ? list.reduce((n, g) => n + g.seqs.length, 0) : 0;
   return (
@@ -1777,7 +2071,7 @@ export function NotificationsPanel({
       </header>
       <ul className="min-h-0 flex-1 divide-y divide-w-line overflow-y-auto">
         {view === "cleared" && history === null ? (
-          <li role="status" className="grid min-h-[10rem] place-items-center p-4 text-w-sm text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_120ms_both]">
+          <li role="status" className="grid min-h-40 place-items-center p-4 text-w-sm text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_120ms_both]">
             <Shimmer>Loading cleared items</Shimmer>
           </li>
         ) : list.length === 0 && (
@@ -1795,7 +2089,7 @@ export function NotificationsPanel({
             <li key={e.seq} style={i < 10 ? { animationDelay: `${i * 30}ms` } : undefined} className="group relative flex flex-wrap items-start gap-x-3 gap-y-2 px-3 py-2.5 transition-colors hover:bg-w-sand/40 motion-safe:animate-w-row-in">
               <NoteIcon type={e.type} error={typeof e.payload.error === "string" && !!e.payload.error} agent={e.agent_id ? byId.get(e.agent_id) : undefined} />
               <button type="button" onClick={() => open(e, seqs)} className={cn("min-w-0 flex-1 rounded-md text-left", FOCUS, "focus-visible:ring-offset-0")}>
-                <span className="line-clamp-3 break-words text-w-sm leading-snug text-w-text transition-colors group-hover:text-w-strong">
+                <span className="line-clamp-3 wrap-break-word text-w-sm leading-snug text-w-text transition-colors group-hover:text-w-strong">
                   {describeNotification(e, names)}
                   {seqs.length > 1 && <span className={cn(TAG_X, "ml-1.5 align-middle")}>x{seqs.length}</span>}
                 </span>

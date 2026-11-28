@@ -123,7 +123,7 @@ export function ConversationPicker({
       <CaretDown size={12} weight="bold" aria-hidden className="text-w-muted transition-transform duration-150 group-data-[state=open]:rotate-180 motion-reduce:transition-none" />
     </button>
   ) : variant === "tab" ? (
-    <button type="button" aria-label={`Switch chat, current: ${selectedTitle}`} title="Switch chat" className={cn("group mr-0.5 grid h-5 w-5 shrink-0 place-items-center rounded text-w-muted transition-colors hover:bg-w-paper hover:text-w-text", FOCUS, "focus-visible:ring-offset-0")}>
+    <button type="button" aria-label={`Switch chat, current: ${selectedTitle}`} className={cn("group grid h-5 w-5 shrink-0 place-items-center rounded text-w-muted transition-colors hover:bg-w-paper hover:text-w-text", FOCUS, "focus-visible:ring-offset-0")}>
       <CaretDown size={10} weight="bold" aria-hidden className="transition-transform duration-150 group-data-[state=open]:rotate-180 motion-reduce:transition-none" />
     </button>
   ) : (

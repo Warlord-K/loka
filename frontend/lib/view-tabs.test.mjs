@@ -5,7 +5,7 @@ import { addViewTab, closeViewTab, isViewTab, MAX_VIEW_TABS, readViewTabs } from
 const agent = "agent:0f8fad5b-d9cb-469f-a165-70867728950e";
 
 test("only known views and agent windows are view tabs", () => {
-  for (const ok of ["chat", "lists", "pages", "workspaces", "browser", "terminal", "academy", "quests", "quick", "workshop", agent]) assert.ok(isViewTab(ok), ok);
+  for (const ok of ["chat", "lists", "pages", "workspaces", "browser", "terminal", "academy", "quests", "quick", "workshop", "schedules", "usage", "feeds", "history", "changelog", agent]) assert.ok(isViewTab(ok), ok);
   for (const bad of ["main", "board", "agent:nope", "", null, 3, "lists "]) assert.equal(isViewTab(bad), false, String(bad));
 });
 

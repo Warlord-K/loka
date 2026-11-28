@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { CaretDown, CaretUp, MagnifyingGlass, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { takeEscape } from "@/lib/escape";
@@ -264,7 +264,7 @@ export function FindBar({ onNoScope }: { onNoScope?: () => void }) {
           role="search"
           aria-label="Find in this window"
           style={{ top: box.top, right: box.right }}
-          className="fixed z-[90] flex items-center gap-1 rounded-xl border-2 border-w-ink bg-w-paper p-1 pl-2.5 text-w-text shadow-[0_3px_0_rgb(var(--w-ink)),0_14px_32px_-14px_rgb(0_0_0/0.5)]"
+          className="fixed z-90 flex items-center gap-1 rounded-xl border-2 border-w-ink bg-w-paper p-1 pl-2.5 text-w-text shadow-[0_3px_0_rgb(var(--w-ink)),0_14px_32px_-14px_rgb(0_0_0/0.5)]"
         >
           <MagnifyingGlass size={14} weight="bold" className="shrink-0 text-w-muted" />
           <input
@@ -284,9 +284,9 @@ export function FindBar({ onNoScope }: { onNoScope?: () => void }) {
             placeholder="Find in this window"
             aria-label="Find in this window"
             spellCheck={false}
-            className="h-7 w-44 bg-transparent text-w-sm outline-none placeholder:text-w-faint sm:w-56"
+            className="h-7 w-44 bg-transparent text-w-sm outline-hidden placeholder:text-w-faint sm:w-56"
           />
-          <span className={cn("min-w-[3.25rem] text-right text-w-2xs tabular-nums", query.trim() && !count ? "text-w-danger" : "text-w-muted")} aria-live="polite">
+          <span className={cn("min-w-13 text-right text-w-2xs tabular-nums", query.trim() && !count ? "text-w-danger" : "text-w-muted")} aria-live="polite">
             {!supported ? "" : query.trim() ? (count ? `${index + 1} of ${count >= MAX ? `${MAX}+` : count}` : "No match") : ""}
           </span>
           <span className="mx-0.5 h-4 w-px bg-w-line2" aria-hidden />

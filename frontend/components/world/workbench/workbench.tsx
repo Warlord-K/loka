@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { GitBranch, Hammer, MagnifyingGlass, Plus, Robot, SidebarSimple, TerminalWindow, X } from "@phosphor-icons/react";
+import { ArrowLeft, FolderSimple, GitBranch, Hammer, MagnifyingGlass, Plus, Robot, SidebarSimple, TerminalWindow, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
+import { PANE_TAB_STRIP } from "../styles";
 import { worldApi, type SessionBrief, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { SessionDetail, sessionTitle, useWorldRefresh } from "../panels";
 import { PIXEL } from "../styles";
@@ -86,16 +87,18 @@ function readLayout(sessionId: string): Layout {
 }
 
 const COMPACT_QUERY = "(max-width: 900px)";
+const COMPACT_WIDTH = 56.25;
 
-function useCompact(): boolean {
+function useCompact(el: HTMLElement | null): boolean {
   const [compact, setCompact] = useState(() => typeof window !== "undefined" && window.matchMedia(COMPACT_QUERY).matches);
   useEffect(() => {
-    const query = window.matchMedia(COMPACT_QUERY);
-    const update = () => setCompact(query.matches);
+    if (!el) return;
+    const update = () => setCompact(el.getBoundingClientRect().width < COMPACT_WIDTH * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16));
     update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el]);
   return compact;
 }
 
@@ -150,7 +153,7 @@ function Resizer({ axis, onDrag }: { axis: "x" | "y"; onDrag: (delta: number) =>
       aria-orientation={axis === "x" ? "vertical" : "horizontal"}
       onPointerDown={start}
       className={cn(
-        "relative z-10 shrink-0 touch-none bg-[#2a1f2f] transition-colors before:absolute before:content-[''] hover:bg-[#e8b64a]/60",
+        "relative z-10 shrink-0 touch-none bg-w-term-raise transition-colors before:absolute before:content-[''] hover:bg-w-term-cursor/60",
         axis === "x" ? "w-1 cursor-col-resize before:-inset-x-2 before:inset-y-0" : "h-1 cursor-row-resize before:-inset-y-2 before:inset-x-0",
       )}
     />
@@ -223,10 +226,10 @@ function QuickOpen({
   };
 
   return (
-    <div className="absolute inset-0 z-30 bg-[#0b070d]/50" onPointerDown={onClose}>
-      <div onPointerDown={(e) => e.stopPropagation()} className="mx-auto mt-[8vh] w-[min(40rem,calc(100%-2rem))] overflow-hidden rounded-lg border-2 border-[#3a2a3d] bg-[#1d1422] shadow-[0_6px_0_#0b070d]">
-        <div className="flex items-center gap-2 border-b border-[#3a2a3d] px-3">
-          <MagnifyingGlass size={15} className="text-[#9c8a9a]" />
+    <div className="absolute inset-0 z-30 bg-w-ink/50" onPointerDown={onClose}>
+      <div onPointerDown={(e) => e.stopPropagation()} className="mx-auto mt-[8vh] w-[min(40rem,calc(100%-2rem))] overflow-hidden rounded-lg border-2 border-w-term-line bg-w-term-bar shadow-[0_6px_0_rgb(var(--w-ink))]">
+        <div className="flex items-center gap-2 border-b border-w-term-line px-3">
+          <MagnifyingGlass size={15} className="text-w-term-dim" />
           <input
             autoFocus
             value={query}
@@ -251,11 +254,11 @@ function QuickOpen({
               }
             }}
             placeholder={mode === "files" ? "Go to file" : "Search text in every file"}
-            className="h-10 min-w-0 flex-1 bg-transparent text-w-base text-[#e9dcc6] outline-none placeholder:text-[#7d6b7b]"
+            className="h-10 min-w-0 flex-1 bg-transparent text-w-base text-w-term-text outline-hidden placeholder:text-w-term-dim"
           />
-          <span className="flex overflow-hidden rounded-md border border-[#3a2a3d] text-w-2xs text-[#9c8a9a]">
+          <span className="flex overflow-hidden rounded-md border border-w-term-line text-w-2xs text-w-term-dim">
             {(["files", "text"] as const).map((m) => (
-              <button key={m} type="button" onClick={() => onMode(m)} className={cn("px-2 py-0.5", mode === m && "bg-[#33243a] text-white")}>
+              <button key={m} type="button" onClick={() => onMode(m)} className={cn("px-2 py-0.5", mode === m && "bg-w-term-line text-w-term-text")}>
                 {m === "files" ? "Files" : "Text"}
               </button>
             ))}
@@ -270,10 +273,10 @@ function QuickOpen({
                     data-index={i}
                     onMouseEnter={() => setIndex(i)}
                     onClick={() => pick(i)}
-                    className={cn("flex w-full items-baseline gap-2 px-3 py-1 text-left", i === index ? "bg-[#33243a] text-white" : "text-[#d8c9b2]")}
+                    className={cn("flex w-full items-baseline gap-2 px-3 py-1 text-left", i === index ? "bg-w-term-line text-w-term-text" : "text-w-term-text")}
                   >
                     <span className="shrink-0">{baseName(item.path)}</span>
-                    <span className="min-w-0 truncate text-w-2xs text-[#7d6b7b]">{item.path}</span>
+                    <span className="min-w-0 truncate text-w-2xs text-w-term-dim">{item.path}</span>
                   </button>
                 </li>
               ))
@@ -284,22 +287,22 @@ function QuickOpen({
                     data-index={i}
                     onMouseEnter={() => setIndex(i)}
                     onClick={() => pick(i)}
-                    className={cn("block w-full px-3 py-1 text-left", i === index ? "bg-[#33243a] text-white" : "text-[#d8c9b2]")}
+                    className={cn("block w-full px-3 py-1 text-left", i === index ? "bg-w-term-line text-w-term-text" : "text-w-term-text")}
                   >
                     <span className="block truncate font-mono text-w-xs">{m.text.trim()}</span>
-                    <span className="block truncate text-w-2xs text-[#7d6b7b]">
+                    <span className="block truncate text-w-2xs text-w-term-dim">
                       {m.path}:{m.line}
                     </span>
                   </button>
                 </li>
               ))}
           {count === 0 && (
-            <li className="px-3 py-4 text-center text-w-xs text-[#7d6b7b]">
-              {mode === "text" ? (searching ? "Searching..." : query.trim().length < 2 ? "Type at least two characters." : "No matches.") : "No files match."}
+            <li className="px-3 py-4 text-center text-w-xs text-w-term-dim">
+              {mode === "text" ? (searching ? <Shimmer>Searching</Shimmer> : query.trim().length < 2 ? "Type at least two characters." : "No matches.") : "No files match."}
             </li>
           )}
         </ul>
-        <p className="border-t border-[#3a2a3d] px-3 py-1.5 text-w-2xs text-[#7d6b7b]">Enter opens, Tab switches between files and text, Esc closes.</p>
+        <p className="border-t border-w-term-line px-3 py-1.5 text-w-2xs text-w-term-dim">Enter opens, Tab switches between files and text, Esc closes.</p>
       </div>
     </div>
   );
@@ -308,20 +311,20 @@ function QuickOpen({
 function Picker({ sessions, agentName, onPick, onClose }: { sessions: SessionBrief[]; agentName: string; onPick: (s: SessionBrief) => void; onClose: () => void }) {
   return (
     <div className="grid h-full place-items-center p-4">
-      <div className="w-[min(30rem,100%)] rounded-lg border-2 border-[#3a2a3d] bg-[#1d1422] p-4 text-[#e9dcc6]">
+      <div className="w-[min(30rem,100%)] rounded-lg border-2 border-w-term-line bg-w-term-bar p-4 text-w-term-text">
         <p className={cn(PIXEL, "text-w-lg")}>Which workshop?</p>
-        <p className="mt-1 text-w-xs text-[#9c8a9a]">{agentName} has more than one quest going. Pick the one to open.</p>
+        <p className="mt-1 text-w-xs text-w-term-dim">{agentName} has more than one quest going. Pick the one to open.</p>
         <ul className="mt-3 space-y-1.5">
           {sessions.map((s) => (
             <li key={s.id}>
-              <button type="button" onClick={() => onPick(s)} className="flex w-full items-center gap-2 rounded-md border border-[#3a2a3d] px-3 py-2 text-left text-w-sm hover:border-[#e8b64a] hover:bg-[#241a29]">
-                {s.running && <span className="h-2 w-2 shrink-0 rounded-full bg-[#7be06b]" />}
+              <button type="button" onClick={() => onPick(s)} className="flex w-full items-center gap-2 rounded-md border border-w-term-line px-3 py-2 text-left text-w-sm hover:border-w-term-cursor hover:bg-w-term-raise">
+                {s.running && <span className="h-2 w-2 shrink-0 rounded-full bg-w-term-green" />}
                 <span className="min-w-0 flex-1 truncate">{sessionTitle(s, agentName)}</span>
               </button>
             </li>
           ))}
         </ul>
-        <button type="button" onClick={onClose} className="mt-3 text-w-xs text-[#9c8a9a] hover:text-white">
+        <button type="button" onClick={onClose} className="mt-3 text-w-xs text-w-term-dim hover:text-w-term-text">
           Never mind
         </button>
       </div>
@@ -338,7 +341,13 @@ export function Workbench({
   closeRequest,
   frame,
   framed = true,
+  inline = false,
+  onSession,
+  sessionShown = false,
 }: {
+  inline?: boolean;
+  sessionShown?: boolean;
+  onSession?: (sessionId: string, agentId: string | null, title: string, show: boolean) => void;
   frame?: CSSProperties;
   framed?: boolean;
   request: OpenWorkshopDetail;
@@ -349,7 +358,7 @@ export function Workbench({
   closeRequest: RefObject<(() => Promise<boolean>) | null>;
 }) {
   const frameStyle: CSSProperties | undefined = frame ? { right: 0, bottom: 0, ...frame } : undefined;
-  const frameClass = frame ? cn("z-[40] overflow-hidden", framed && "rounded-tl-2xl") : "inset-0 z-[70]";
+  const frameClass = inline ? "@container/bench relative h-full w-full overflow-hidden" : cn("@container/bench fixed", frame ? cn("z-40 overflow-hidden", framed && "rounded-tl-2xl") : "inset-0 z-70");
   const [session, setSession] = useState<SessionBrief | null>(null);
   const [sessionFor, setSessionFor] = useState<OpenWorkshopDetail | null>(null);
   const [choices, setChoices] = useState<SessionBrief[] | null>(null);
@@ -367,7 +376,14 @@ export function Workbench({
   const [cursor, setCursor] = useState<{ line: number; column: number; language: string } | null>(null);
   const [quick, setQuick] = useState<"files" | "text" | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const compact = useCompact();
+  const [rootEl, rootRef] = useState<HTMLDivElement | null>(null);
+  const compact = useCompact(rootEl);
+  const sideOwned = Boolean(inline && onSession);
+  const compactRef = useRef(compact);
+  compactRef.current = compact;
+  useEffect(() => {
+    if (compact) setLayout((l) => (l.left > 0 || l.rightOpen ? { ...l, left: 0, rightOpen: false } : l));
+  }, [compact]);
   const editor = useRef<EditorHandle>(null);
   const restored = useRef<string | null>(null);
   const changeLoads = useRef(0);
@@ -492,7 +508,7 @@ export function Workbench({
           restored.current = session.id;
           const stored = readLayout(session.id);
           const initial = requestedDiff === session.id ? { ...stored, terminal: false } : stored;
-          setLayout(window.matchMedia(COMPACT_QUERY).matches ? { ...initial, left: 0, rightOpen: false } : initial);
+          setLayout(compactRef.current ? { ...initial, left: 0, rightOpen: false } : initial);
         }
       })
       .catch((error: Error) => !gone && setProblem(error.message));
@@ -795,41 +811,61 @@ export function Workbench({
   const live = !!session?.running || liveJobs.length > 0;
   const dirtyCount = dirty.length;
 
+  const chromeBtn = "grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-term-dim transition-colors duration-150 hover:bg-w-term-raise hover:text-w-term-text motion-reduce:transition-none pointer-coarse:h-9 pointer-coarse:w-9";
   const header = (
-    <div className="flex h-10 shrink-0 items-center gap-3 border-b border-[#3a2a3d] bg-[#1d1422] px-3 text-[#e9dcc6]">
-      <Hammer size={16} weight="bold" className="text-[#e8b64a]" />
-      <span className={cn(PIXEL, "hidden text-w-md sm:inline")}>Workshop</span>
+    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-w-term-line bg-w-term-bar pl-2 pr-1.5 text-w-term-text">
+      {inline ? (
+        <button type="button" aria-label="Back to folders" onClick={attemptClose} className={chromeBtn}>
+          <ArrowLeft size={15} weight="bold" />
+        </button>
+      ) : (
+        <span className="grid h-7 w-7 shrink-0 place-items-center text-w-term-cursor">
+          <Hammer size={15} weight="bold" />
+        </span>
+      )}
+      {!inline && <span className={cn(PIXEL, "hidden shrink-0 text-w-md sm:inline")}>Workshop</span>}
       {session && (
-        <span className="min-w-0 truncate text-w-sm text-[#9c8a9a]">
-          {agent && <AgentFace agent={agent} size={16} className="mr-1.5 align-middle" />}
-          {agent ? `${agent.name} · ` : ""}
-          {sessionTitle(session, agent?.name)}
+        <span className="flex min-w-0 items-center gap-1.5 text-w-sm">
+          {agent && <AgentFace agent={agent} size={16} />}
+          <span className="min-w-0 truncate font-semibold text-w-term-text">{sessionTitle(session, agent?.name)}</span>
+          {agent && <span className="hidden shrink-0 truncate text-w-term-dim @lg/bench:inline">{agent.name}</span>}
         </span>
       )}
       <span className="flex-1" />
       {wkey && (
-        <button type="button" onClick={() => setQuick("files")} className="hidden items-center gap-1.5 rounded-md border border-[#3a2a3d] px-2 py-0.5 text-w-xs text-[#9c8a9a] hover:text-white md:flex">
-          <MagnifyingGlass size={12} /> Go to file <kbd className="font-mono text-w-3xs">⌘P</kbd>
+        <button type="button" onClick={() => setQuick("files")} className="hidden h-7 min-w-0 items-center gap-2 rounded-md border border-w-term-line bg-w-term-bg/60 px-2.5 text-w-xs text-w-term-dim transition-colors hover:border-w-term-dim hover:text-w-term-text @2xl/bench:flex">
+          <MagnifyingGlass size={12} weight="bold" className="shrink-0" />
+          <span className="truncate">Go to file</span>
+          <kbd className="ml-3 shrink-0 font-mono text-w-3xs">⌘P</kbd>
         </button>
       )}
-      <button type="button" title="Explorer" aria-label="Toggle explorer" onClick={() => patch((l) => ({ left: l.left > 0 ? 0 : 260, ...(compact ? { rightOpen: false } : {}) }))} className="text-[#9c8a9a] hover:text-white [@media(pointer:coarse)]:p-1.5">
-        <SidebarSimple size={16} />
+      <span aria-hidden className="mx-0.5 hidden h-4 w-px bg-w-term-line @2xl/bench:block" />
+      <button type="button" title="Explorer (Cmd B)" aria-label="Toggle explorer" aria-pressed={layout.left > 0} onClick={() => patch((l) => ({ left: l.left > 0 ? 0 : 260, ...(compact ? { rightOpen: false } : {}) }))} className={cn(chromeBtn, layout.left > 0 && "text-w-term-text")}>
+        <SidebarSimple size={15} weight={layout.left > 0 ? "fill" : "bold"} />
       </button>
-      <button type="button" title="Terminal" aria-label="Toggle terminal" aria-pressed={layout.terminal} onClick={() => patch((l) => ({ terminal: !l.terminal }))} className={cn("hover:text-white [@media(pointer:coarse)]:p-1.5", layout.terminal ? "text-[#e9dcc6]" : "text-[#9c8a9a]")}>
-        <TerminalWindow size={16} />
+      <button type="button" aria-label="Toggle terminal" aria-pressed={layout.terminal} onClick={() => patch((l) => ({ terminal: !l.terminal }))} className={cn(chromeBtn, layout.terminal && "text-w-term-text")}>
+        <TerminalWindow size={15} weight={layout.terminal ? "fill" : "bold"} />
       </button>
-      <button type="button" title="Agent panel" aria-label="Toggle agent panel" aria-pressed={layout.rightOpen} onClick={() => patch((l) => ({ rightOpen: !l.rightOpen, ...(compact ? { left: 0 } : {}) }))} className={cn("hover:text-white [@media(pointer:coarse)]:p-1.5", layout.rightOpen ? "text-[#e9dcc6]" : "text-[#9c8a9a]")}>
-        <Robot size={16} />
-      </button>
-      <button type="button" aria-label="Close workshop" onClick={attemptClose} className="grid h-6 w-6 place-items-center [@media(pointer:coarse)]:h-8 [@media(pointer:coarse)]:w-8 rounded-md border border-[#3a2a3d] text-[#9c8a9a] hover:border-[#e07a5f] hover:text-white">
-        <X size={13} weight="bold" />
-      </button>
+      {sideOwned ? (
+        <button type="button" aria-label={sessionShown ? "Hide this session's chat" : "Chat with this session"} aria-pressed={sessionShown} disabled={!session} onClick={() => session && onSession?.(session.id, session.agent_id ?? null, sessionTitle(session, agent?.name), !sessionShown)} className={cn(chromeBtn, sessionShown && "text-w-term-text")}>
+          <Robot size={15} weight={sessionShown ? "fill" : "bold"} />
+        </button>
+      ) : (
+        <button type="button" aria-label="Toggle agent panel" aria-pressed={layout.rightOpen} onClick={() => patch((l) => ({ rightOpen: !l.rightOpen, ...(compact ? { left: 0 } : {}) }))} className={cn(chromeBtn, layout.rightOpen && "text-w-term-text")}>
+          <Robot size={15} weight={layout.rightOpen ? "fill" : "bold"} />
+        </button>
+      )}
+      {!inline && (
+        <button type="button" aria-label="Close workshop" onClick={attemptClose} className={chromeBtn}>
+          <X size={14} weight="bold" />
+        </button>
+      )}
     </div>
   );
 
   if (choices && !session) {
     return (
-      <div role="dialog" aria-modal="true" aria-label="Workshop" style={frameStyle} className={cn("fixed flex flex-col bg-[#140d18]", frameClass)}>
+      <div ref={rootRef} role={inline ? "region" : "dialog"} aria-modal={inline ? undefined : true} aria-label="Workshop" style={inline ? undefined : frameStyle} className={cn("flex flex-col bg-w-term-bg", frameClass)}>
         {header}
         <Picker
           sessions={choices}
@@ -847,12 +883,16 @@ export function Workbench({
 
   if (problem || !info || !wkey || !session) {
     return (
-      <div role="dialog" aria-modal="true" aria-label="Workshop" style={frameStyle} className={cn("fixed flex flex-col bg-[#140d18]", frameClass)}>
+      <div ref={rootRef} role={inline ? "region" : "dialog"} aria-modal={inline ? undefined : true} aria-label="Workshop" style={inline ? undefined : frameStyle} className={cn("flex flex-col bg-w-term-bg", frameClass)}>
         {header}
         <div className="grid flex-1 place-items-center p-6 text-center">
-          <div className="max-w-md text-[#9c8a9a]">
-            <p className={cn(PIXEL, "text-w-lg text-[#e9dcc6]")}>{problem ? "The workshop is closed" : "Opening the workshop..."}</p>
-            {problem && <p className="mt-2 text-w-sm">{problem}</p>}
+          <div className="max-w-md text-w-term-dim">
+            {problem ? (
+              <p className="text-w-lg font-semibold tracking-[-0.01em] text-w-term-text">The workshop could not open</p>
+            ) : (
+              <Shimmer className="text-w-sm">Opening the workshop</Shimmer>
+            )}
+            {problem && <p className="mt-1.5 text-w-sm leading-relaxed">{problem}</p>}
             {problem && /not on this Mac/i.test(problem) && (
               <p className="mt-2 text-w-xs">The workshop opens the files on this Mac. Quests that ran in the cloud or on another device are not here.</p>
             )}
@@ -863,22 +903,22 @@ export function Workbench({
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Workshop" style={frameStyle} className={cn("fixed flex flex-col bg-[#140d18] text-[#e9dcc6]", frameClass)}>
+    <div ref={rootRef} role={inline ? "region" : "dialog"} aria-modal={inline ? undefined : true} aria-label="Workshop" style={inline ? undefined : frameStyle} className={cn("flex flex-col bg-w-term-bg text-w-term-text", frameClass)}>
       {header}
       {live && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-[#4a3a1a] bg-[#2c2312] px-3 py-1 text-w-xs text-[#f2d79a]">
+        <div className="flex shrink-0 items-center gap-2 border-b border-w-term-cursor/40 bg-w-term-cursor/10 px-3 py-1 text-w-xs text-w-term-cursor">
           <span className="min-w-0 flex-1 truncate">
             {agent?.name ?? "The agent"} is working here right now{liveJobs[0]?.activity ? `: ${liveJobs[0].activity}` : ""}. Saves only check the file you opened, so watch for changes on disk.
           </span>
         </div>
       )}
       <div className="relative flex min-h-0 flex-1">
-        {compact && (layout.left > 0 || layout.rightOpen) && (
+        {compact && (layout.left > 0 || (layout.rightOpen && !sideOwned)) && (
           <button type="button" aria-label="Close panel" onClick={() => patch({ left: 0, rightOpen: false })} className="absolute inset-0 z-20 bg-black/40" />
         )}
         {layout.left > 0 && (
           <>
-            <div style={compact ? undefined : { width: layout.left }} className={cn(compact ? "absolute inset-y-0 left-0 z-30 w-[min(20rem,85vw)] shadow-[4px_0_0_#0b070d]" : "min-w-[10rem] shrink-0")}>
+            <div style={compact ? undefined : { width: layout.left }} className={cn(compact ? "absolute inset-y-0 left-0 z-30 w-[min(20rem,85vw)] shadow-[4px_0_0_rgb(var(--w-ink))]" : "min-w-40 shrink-0")}>
               <FileTree
                 key={session.id}
                 sessionKey={wkey}
@@ -957,18 +997,18 @@ export function Workbench({
             </>
           )}
         </div>
-        {layout.rightOpen && (
+        {layout.rightOpen && !sideOwned && (
           <>
             {!compact && <Resizer axis="x" onDrag={(d) => patch((l) => ({ right: Math.max(300, Math.min(maxRight(), l.right - d)) }))} />}
             <div
               style={compact ? undefined : { width: layout.right }}
               className={cn(
-                "flex flex-col border-l border-[#3a2a3d] bg-[#1d1422]",
-                compact ? "absolute inset-y-0 right-0 z-30 w-[min(26rem,92vw)] shadow-[-4px_0_0_#0b070d]" : "min-w-[18rem] shrink-0",
+                "flex flex-col border-l-2 border-w-line bg-w-paper text-w-text",
+                compact ? "absolute inset-y-0 right-0 z-30 w-[min(26rem,92vw)] shadow-[-4px_0_0_rgb(var(--w-ink))]" : "min-w-[18rem] shrink-0",
               )}
             >
-              <div className="relative flex shrink-0 items-center gap-1 border-b border-[#3a2a3d] px-2 pt-1.5">
-                <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+              <div className={cn(PANE_TAB_STRIP, "relative overflow-visible")}>
+                <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 scrollbar-none">
                   {["executor", ...extras.map((s) => s.id), "agent"].map((pane) => {
                     const extra = extras.find((s) => s.id === pane);
                     const label = extra
@@ -985,13 +1025,15 @@ export function Workbench({
                     return (
                       <span
                         key={pane}
-                        className={cn("flex shrink-0 items-center rounded-t text-w-xs", layout.pane === pane ? "bg-w-paper text-w-strong" : "text-[#9c8a9a] hover:text-white")}
+                        className={cn("relative isolate flex h-7 max-w-44 shrink-0 items-center rounded-lg text-w-xs font-semibold transition-colors duration-150", layout.pane === pane ? "text-w-strong" : "text-w-text2 hover:bg-w-card/60")}
                       >
-                        <button type="button" aria-pressed={layout.pane === pane} onClick={() => patch({ pane })} className={cn("py-1", extra ? "pl-3 pr-1" : "px-3")}>
-                          {extra?.running ? <Shimmer>{label}</Shimmer> : label}
+                        {layout.pane === pane && <span aria-hidden className="absolute inset-0 -z-10 rounded-lg border-2 border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]" />}
+                        <button type="button" role="tab" aria-selected={layout.pane === pane} onClick={() => patch({ pane })} className={cn("flex h-full min-w-0 items-center gap-1.5", extra ? "pl-2.5 pr-1" : "px-2.5")}>
+                          {pane === "agent" && agent ? <AgentFace agent={agent} size={14} /> : <FolderSimple size={12} weight={layout.pane === pane ? "fill" : "bold"} className="shrink-0" />}
+                          <span className="truncate">{extra?.running ? <Shimmer>{label}</Shimmer> : label}</span>
                         </button>
                         {extra && (
-                          <button type="button" aria-label={`Close ${label}`} onClick={() => closeTab(extra.id)} className="mr-1 rounded-md p-0.5 opacity-60 hover:opacity-100">
+                          <button type="button" aria-label={`Close ${label}`} onClick={() => closeTab(extra.id)} className="mr-1 grid h-5 w-5 shrink-0 place-items-center rounded text-w-muted hover:bg-w-paper hover:text-w-text">
                             <X size={10} weight="bold" />
                           </button>
                         )}
@@ -1006,16 +1048,16 @@ export function Workbench({
                     title="Add an agent, or another session of one, to this folder"
                     aria-expanded={adding}
                     onClick={() => setAdding((a) => !a)}
-                    className={cn("mb-1 grid h-6 w-6 shrink-0 place-items-center rounded-md border border-[#3a2a3d] hover:text-white", adding ? "text-white" : "text-[#9c8a9a]")}
+                    className={cn("grid h-7 w-7 shrink-0 place-items-center rounded-md transition-colors hover:bg-w-card hover:text-w-strong", adding ? "bg-w-card text-w-strong" : "text-w-text2")}
                   >
                     <Plus size={12} weight="bold" />
                   </button>
                 )}
                 {adding && folderId && (
-                  <div className="absolute right-2 top-full z-40 mt-1 w-64 rounded-md border border-[#3a2a3d] bg-[#1d1422] p-1.5 text-[#e9dcc6] shadow-[0_4px_0_#0b070d]">
-                    <p className="px-2 pb-1 pt-0.5 text-w-2xs text-[#9c8a9a]">Each pick opens a new session in {session.title ?? "this folder"}.</p>
+                  <div className="absolute right-2 top-full z-40 mt-1 w-64 rounded-lg border-2 border-w-ink bg-w-paper p-1.5 text-w-text shadow-[0_3px_0_rgb(var(--w-ink))]">
+                    <p className="px-2 pb-1 pt-0.5 text-w-2xs text-w-muted">Each pick opens a new session in {session.title ?? "this folder"}.</p>
                     {helpers.length === 0 ? (
-                      <p className="px-2 py-1.5 text-w-xs text-[#9c8a9a]">No agents to add yet.</p>
+                      <p className="px-2 py-1.5 text-w-xs text-w-muted">No agents to add yet.</p>
                     ) : (
                       <ul>
                         {helpers.map((a) => (
@@ -1024,11 +1066,11 @@ export function Workbench({
                               type="button"
                               disabled={!!addingFor}
                               onClick={() => void addTab(a)}
-                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-w-xs hover:bg-[#241a29] disabled:opacity-60"
+                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-w-xs hover:bg-w-sand disabled:opacity-60"
                             >
                               <AgentFace agent={a} size={16} />
                               <span className="min-w-0 flex-1 truncate">{a.name}</span>
-                              {addingFor === a.id ? <Shimmer className="text-w-2xs">opening</Shimmer> : <span className="truncate text-w-2xs text-[#7d6b7b]">{a.id === agent?.id || extraAgents.has(a.id) ? "new session" : a.model}</span>}
+                              {addingFor === a.id ? <Shimmer className="text-w-2xs">opening</Shimmer> : <span className="truncate text-w-2xs text-w-muted">{a.id === agent?.id || extraAgents.has(a.id) ? "new session" : a.model}</span>}
                             </button>
                           </li>
                         ))}
@@ -1041,7 +1083,7 @@ export function Workbench({
                 type="button"
                 onClick={() => changes[0] && openChange(changes[0])}
                 disabled={!changes.length}
-                className="flex shrink-0 items-center gap-2 border-b border-[#3a2a3d] px-3 py-1.5 text-left text-w-xs hover:bg-[#241a29] disabled:cursor-default disabled:hover:bg-transparent"
+                className="flex h-9 shrink-0 items-center gap-2 border-b-2 border-w-line px-3 text-left text-w-xs text-w-text transition-colors hover:bg-w-sand disabled:cursor-default disabled:hover:bg-transparent"
               >
                 <span className="font-semibold">
                   {changes.length} {changes.length === 1 ? "file" : "files"} changed
@@ -1050,14 +1092,14 @@ export function Workbench({
                   {(["M", "A", "U", "D", "R"] as const).map((s) => {
                     const n = changes.filter((c) => c.status === s).length;
                     return n ? (
-                      <span key={s} className={cn("font-mono text-w-2xs", STATUS_COLOR[s])}>
+                      <span key={s} className={cn("font-mono text-w-2xs font-semibold", s === "A" || s === "U" ? "text-w-ok" : s === "D" ? "text-w-danger" : "text-w-warn")}>
                         {n}
                         {s}
                       </span>
                     ) : null;
                   })}
                 </span>
-                {changes.length > 0 && <span className="rounded-md bg-[#e8b64a] px-1.5 py-px text-w-2xs font-semibold text-[#261822]">Review</span>}
+                {changes.length > 0 && <span className="rounded-md border-2 border-w-ink bg-w-lemon px-1.5 py-px text-w-2xs font-semibold text-w-strong">Review</span>}
               </button>
               <div className="min-h-0 flex-1 overflow-hidden bg-w-paper text-w-text">
                 {layout.pane === "executor" ? (
@@ -1092,18 +1134,18 @@ export function Workbench({
           </>
         )}
       </div>
-      <div className="flex h-6 shrink-0 items-center gap-4 overflow-hidden whitespace-nowrap border-t border-[#3a2a3d] bg-[#1d1422] px-3 text-w-2xs text-[#9c8a9a]">
+      <div className="flex h-6 shrink-0 items-center gap-4 overflow-hidden whitespace-nowrap border-t border-w-term-line bg-w-term-bar px-3 text-w-2xs text-w-term-dim">
         {info.branch && (
-          <span className="flex items-center gap-1 text-[#e9dcc6]">
+          <span className="flex items-center gap-1 text-w-term-text">
             <GitBranch size={11} weight="bold" />
             {info.branch}
-            {info.base && <span className="text-[#7d6b7b]">→ {info.base}</span>}
+            {info.base && <span className="text-w-term-dim">→ {info.base}</span>}
           </span>
         )}
         <span className="hidden sm:inline">{info.name}</span>
-        {dirtyCount > 0 && <span className="text-[#e8b64a]">{dirtyCount} unsaved</span>}
+        {dirtyCount > 0 && <span className="text-w-term-cursor">{dirtyCount} unsaved</span>}
         <span className="flex-1" />
-        {toast && <span className="text-[#e9dcc6]">{toast}</span>}
+        {toast && <span className="text-w-term-text">{toast}</span>}
         {cursor && (
           <>
             <span>

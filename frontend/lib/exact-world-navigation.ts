@@ -28,7 +28,6 @@ export function mergeReportCandidates<T extends { id: string }>(...groups: (read
 export type NavigationForeground = {
   panel: "agent" | "history" | "reports" | "board" | "lists" | "people" | "chat" | "map" | "academy";
   board?: "teams";
-  keepSideChat?: boolean;
   leaveInterior?: boolean;
   closeTerminal?: boolean;
   overlay?: boolean;
@@ -38,21 +37,21 @@ const foreground = (policy: NavigationForeground): NavigationForeground => polic
 
 const FOREGROUND: Record<NavigationKind, NavigationForeground> = {
   agent: foreground({ panel: "agent" }),
-  quest: foreground({ panel: "history", keepSideChat: true }),
-  report: foreground({ panel: "reports", keepSideChat: true, overlay: true }),
-  canvas: foreground({ panel: "reports", keepSideChat: true, overlay: true }),
+  quest: foreground({ panel: "history" }),
+  report: foreground({ panel: "reports", overlay: true }),
+  canvas: foreground({ panel: "reports", overlay: true }),
   team: foreground({ panel: "board", board: "teams", closeTerminal: true }),
-  list: foreground({ panel: "lists", keepSideChat: true, closeTerminal: true }),
-  todo: foreground({ panel: "lists", keepSideChat: true }),
+  list: foreground({ panel: "lists", closeTerminal: true }),
+  todo: foreground({ panel: "lists" }),
   person: foreground({ panel: "people" }),
   channel: foreground({ panel: "chat" }),
   message: foreground({ panel: "chat" }),
   reply: foreground({ panel: "chat" }),
   region: foreground({ panel: "map", leaveInterior: true, closeTerminal: true }),
   place: foreground({ panel: "map", leaveInterior: true, closeTerminal: true }),
-  practice: foreground({ panel: "academy", keepSideChat: true }),
-  lesson: foreground({ panel: "academy", keepSideChat: true }),
-  academy: foreground({ panel: "academy", keepSideChat: true }),
+  practice: foreground({ panel: "academy" }),
+  lesson: foreground({ panel: "academy" }),
+  academy: foreground({ panel: "academy" }),
 };
 
 export function navigationForeground(kind: NavigationKind): NavigationForeground {
@@ -61,37 +60,28 @@ export function navigationForeground(kind: NavigationKind): NavigationForeground
 
 export type NavigationTransition = NavigationForeground & {
   keepConversations: boolean;
-  showSideChat: boolean;
   closeTerminal: boolean;
 };
 
-export function navigationTransition(
-  kind: NavigationKind,
-  current: { wide: boolean; sideChatSource: boolean },
-  loadedList = false,
-): NavigationTransition {
+export function navigationTransition(kind: NavigationKind, loadedList = false): NavigationTransition {
   const policy = navigationForeground(kind);
   return {
     ...policy,
     keepConversations: policy.panel !== "map",
-    showSideChat: Boolean(policy.keepSideChat && current.wide && current.sideChatSource),
     closeTerminal: Boolean(policy.closeTerminal && !(kind === "list" && loadedList)),
   };
 }
 
 export function applyNavigationTransition(
   kind: NavigationKind,
-  current: { wide: boolean; sideChatSource: boolean },
   actions: {
     closePanels: (keepConversations: boolean) => void;
-    showSideChat: () => void;
     closeTerminal: () => void;
     showBoard: (board: "teams") => void;
   },
   loadedList = false,
 ) {
-  const transition = navigationTransition(kind, current, loadedList);
-  if (transition.showSideChat) actions.showSideChat();
+  const transition = navigationTransition(kind, loadedList);
   if (!transition.overlay) actions.closePanels(transition.keepConversations);
   if (transition.closeTerminal) actions.closeTerminal();
   if (transition.board) actions.showBoard(transition.board);
@@ -103,7 +93,6 @@ export type NavigationApplication = {
 };
 
 export type NavigationApplicationOptions = {
-  keepSideChat?: boolean;
   keepConversations?: boolean;
   preservePanels?: boolean;
   loadedList?: boolean;
@@ -113,7 +102,6 @@ export type NavigationApplicationOptions = {
 
 export type NavigationApplicationActions<T extends NavigationApplication> = {
   closePanels: (keepConversations: boolean) => void;
-  showSideChat: () => void;
   closeTerminal: () => void;
   showBoard: (board: "teams") => void;
   prepare: () => void;
@@ -136,7 +124,6 @@ export type NavigationApplicationActions<T extends NavigationApplication> = {
 
 export function applyNavigationDestination<T extends NavigationApplication>(
   destination: T,
-  current: { wide: boolean; sideChatSource: boolean },
   actions: NavigationApplicationActions<T>,
   options: NavigationApplicationOptions = {},
 ) {
@@ -151,9 +138,8 @@ export function applyNavigationDestination<T extends NavigationApplication>(
       : destination.kind;
   const transition = policyKind === "surface"
     ? null
-    : applyNavigationTransition(policyKind, current, actions, options.loadedList);
+    : applyNavigationTransition(policyKind, actions, options.loadedList);
   if (!transition) {
-    if (options.keepSideChat && current.wide) actions.showSideChat();
     const keep = options.keepConversations ?? true;
     actions.closePanels(keep);
     if (!keep) actions.closeTerminal();

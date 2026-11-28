@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ChatCircleText, CheckCircle, PaperPlaneTilt, Rocket } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
+import { Shimmer } from "./shimmer";
 import { worldApi, type Todo, type TodoProposal, type WorldAgent } from "@/lib/world";
 import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY } from "./styles";
 import { LinkedText } from "./review-draft";
@@ -62,7 +63,7 @@ export function ProposalStrip({ todo, agents, onDecided, onOpen }: { todo: Todo;
         <span className="truncate">{choose ? `${who} suggests ${proposals.length} actions` : `${who} suggests`}</span>
       </span>
       <span className="flex items-end gap-2">
-        <span className="line-clamp-2 min-w-0 flex-1 break-words text-w-sm font-medium leading-snug text-w-strong">{failed ? "That did not go through. Try again." : line}</span>
+        <span className="line-clamp-2 min-w-0 flex-1 wrap-break-word text-w-sm font-medium leading-snug text-w-strong">{failed ? "That did not go through. Try again." : line}</span>
         <button
           type="button"
           disabled={busy}
@@ -70,7 +71,7 @@ export function ProposalStrip({ todo, agents, onDecided, onOpen }: { todo: Todo;
           title={choose ? `Pick which of the ${proposals.length} suggestions to approve` : `Approve and send to ${who}`}
           className={cn(BTN_PRIMARY_SM, "shrink-0")}
         >
-          {busy ? "Sending..." : choose ? "Review" : "Approve"}
+          {busy ? <Shimmer>Sending</Shimmer> : choose ? "Review" : "Approve"}
         </button>
       </span>
     </span>
@@ -83,7 +84,7 @@ function describe(p: TodoProposal): string {
   return p.label || p.title || "Suggested action";
 }
 
-const FIELD = "w-full rounded-md border-2 border-w-line bg-w-field px-2 py-1 text-w-sm outline-none focus:border-w-ink";
+const FIELD = "w-full rounded-md border-2 border-w-line bg-w-field px-2 py-1 text-w-sm outline-hidden focus:border-w-ink";
 
 export function ProposalPanel({ todo, agents, onDecided }: { todo: Todo; agents: WorldAgent[]; onDecided: () => void }) {
   const proposals = todo.proposals ?? [];
@@ -249,7 +250,7 @@ export function ProposalPanel({ todo, agents, onDecided }: { todo: Todo; agents:
           onClick={() => void approve()}
           className={BTN_PRIMARY}
         >
-          {busy ? "Sending..." : many ? (picks.length === 0 ? "Tick an action" : `Approve ${picks.length === proposals.length ? "all " : ""}${picks.length}${anyEdited ? " with edits" : ""}`) : edited ? "Approve with edits" : "Approve"}
+          {busy ? <Shimmer>Sending</Shimmer> : many ? (picks.length === 0 ? "Tick an action" : `Approve ${picks.length === proposals.length ? "all " : ""}${picks.length}${anyEdited ? " with edits" : ""}`) : edited ? "Approve with edits" : "Approve"}
         </button>
         <button type="button" disabled={busy} onClick={() => void dismiss()} className={BTN_SECONDARY}>
           {many ? "Skip all" : "Not now"}

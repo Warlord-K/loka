@@ -461,6 +461,77 @@ pub async fn delete_command_rule(
     }
 }
 
+#[derive(Deserialize)]
+pub struct NewHostPermission {
+    command: Option<String>,
+    folder: Option<String>,
+    #[serde(default)]
+    agent_ids: Vec<Uuid>,
+    #[serde(default)]
+    team_ids: Vec<Uuid>,
+    #[serde(default)]
+    github_repos: Vec<String>,
+}
+
+pub async fn list_host_permissions(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Extension(viewer): Extension<loka_shared::access::Viewer>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let grants = state.world.host_grants(user.0, viewer.org).await.map_err(internal)?;
+    Ok(Json(serde_json::json!({ "permissions": grants })))
+}
+
+pub async fn add_host_permission(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Extension(viewer): Extension<loka_shared::access::Viewer>,
+    Json(body): Json<NewHostPermission>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let refuse = |error: String| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": error }))).into_response();
+    let (kind, words, path) = match (body.command.as_deref().map(str::trim).filter(|c| !c.is_empty()), body.folder.as_deref().map(str::trim).filter(|f| !f.is_empty())) {
+        (Some(command), None) => match loka_shared::host_grants::similar_words(command) {
+            Ok(words) => ("command", words, None),
+            Err(error) => return refuse(error.to_string()),
+        },
+        (None, Some(folder)) => ("path", Vec::new(), Some(folder.to_string())),
+        _ => return refuse("Give a command or a folder.".into()),
+    };
+    let added = state
+        .world
+        .add_host_grant(loka_shared::host_grants::NewHostGrant {
+            owner: user.0,
+            org: viewer.org,
+            kind,
+            words,
+            path,
+            agents: body.agent_ids,
+            teams: body.team_ids,
+            repos: body.github_repos,
+            task: None,
+            once: false,
+            note: "",
+            created_by: "person",
+        })
+        .await;
+    match added {
+        Ok(grant) => Json(grant).into_response(),
+        Err(error) => refuse(error.to_string()),
+    }
+}
+
+pub async fn delete_host_permission(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, StatusCode> {
+    match state.world.remove_host_grant(user.0, id).await.map_err(internal)? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(StatusCode::NOT_FOUND),
+    }
+}
+
 #[cfg(test)]
 mod import_tests {
     use super::*;

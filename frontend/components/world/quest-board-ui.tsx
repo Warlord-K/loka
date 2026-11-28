@@ -72,7 +72,7 @@ export function MembersBar({
                 onClick={open}
                 disabled={!open}
                 title={entry.sessionId ? "Open this helper's history" : entry.agentId ? "Open this agent" : undefined}
-                className={cn("flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left outline-none disabled:cursor-default", FOCUS)}
+                className={cn("flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left outline-hidden disabled:cursor-default", FOCUS)}
               >
                 <MemberFace entry={entry} agent={agent} size={28} />
                 <span className="min-w-0 flex-1">
@@ -83,7 +83,7 @@ export function MembersBar({
                   </span>
                 </span>
                 {runtime && (
-                  <span title={`Runs on ${runtime}`} className="max-w-[7rem] shrink-0 truncate text-w-2xs text-w-faint transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
+                  <span title={`Runs on ${runtime}`} className="max-w-28 shrink-0 truncate text-w-2xs text-w-faint transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
                     {runtime}
                   </span>
                 )}
@@ -334,7 +334,7 @@ export function ChangeThis({ onSend, label = "Change this" }: { onSend: (text: s
         className={cn("min-w-0 flex-1 resize-none rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 py-2 text-w-sm text-w-text", FOCUS)}
       />
       <button type="submit" disabled={!text.trim() || busy} className={BTN_PRIMARY_SM}>
-        {busy ? "Sending..." : "Send"}
+        {busy ? <Shimmer>Sending</Shimmer> : "Send"}
       </button>
       {note && <span className="text-w-xs text-w-danger">{note}</span>}
     </form>

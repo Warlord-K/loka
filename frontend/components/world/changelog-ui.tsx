@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { CHANGELOG, changelogSeen, markChangelogSeen } from "@/lib/changelog";
-import { Header } from "./panels";
+import { WindowHeader } from "./settings-shell";
+import { useTabTitle } from "./tab-title";
 import { PILL_WARN, WINDOW } from "./styles";
 import { escapeTaken } from "@/lib/escape";
 
@@ -21,23 +22,25 @@ function longDate(date: string): string {
   return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 }
 
-export function ChangelogPanel({ onClose }: { onClose: () => void }) {
+export function ChangelogPanel({ onClose, pane = false, sideToggle }: { onClose: () => void; pane?: boolean; sideToggle?: ReactNode }) {
+  useTabTitle(pane ? undefined : "What's new");
   const [seen] = useState(() => changelogSeen());
   useEffect(() => {
     markChangelogSeen();
   }, []);
   useEffect(() => {
+    if (pane) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || escapeTaken(e)) return;
+      if (e.key !== "Escape" || escapeTaken(e) || e.target instanceof Element && e.target.closest("[data-companion]")) return;
       e.preventDefault();
       onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, pane]);
   return (
-    <div role="dialog" aria-modal="true" aria-label="What's new" className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
-      <Header title="What's new" subtitle="Newest first." onClose={onClose} />
+    <div role={pane ? "region" : "dialog"} aria-modal={pane ? undefined : "true"} aria-label="What's new" className={cn(WINDOW, pane && "rounded-none border-0 shadow-none ring-0", "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
+      <WindowHeader title="What's new" subtitle="Newest first." actions={sideToggle} onClose={onClose} />
       <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <ol className="mx-auto flex max-w-[70ch] flex-col gap-6">
           {CHANGELOG.map((entry) => {

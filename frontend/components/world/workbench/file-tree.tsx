@@ -8,13 +8,13 @@ import { wb, type WbChange, type WbEntry } from "./bridge";
 import { confirmAction } from "../confirm-dialog";
 
 export const STATUS_COLOR: Record<string, string> = {
-  M: "text-[#e8b64a]",
-  A: "text-[#7be06b]",
-  U: "text-[#7be06b]",
-  D: "text-[#e07a5f]",
-  R: "text-[#6bc7e8]",
-  C: "text-[#6bc7e8]",
-  T: "text-[#c39bff]",
+  M: "text-w-term-cursor",
+  A: "text-w-term-green",
+  U: "text-w-term-green",
+  D: "text-w-term-red",
+  R: "text-w-term-blue",
+  C: "text-w-term-blue",
+  T: "text-w-term-magenta",
 };
 
 export const STATUS_WORD: Record<string, string> = {
@@ -182,14 +182,14 @@ export function FileTree({
           }}
           onBlur={() => void submitDraft()}
           placeholder={draft.mode === "file" ? "new-file.ts" : "new-folder"}
-          className="w-full rounded-md border border-[#19b8b8] bg-[#140d18] px-1.5 py-0.5 font-mono text-w-xs text-[#e9dcc6] outline-none"
+          className="w-full rounded-md border border-w-term-focus bg-w-term-bg px-1.5 py-0.5 font-mono text-w-xs text-w-term-text outline-hidden"
         />
       </li>
     ) : null;
 
   const renderDir = (dir: string, depth: number): React.ReactNode => {
     const entries = dirs[dir];
-    if (!entries) return depth === 0 ? <li className="px-3 py-2 text-w-xs text-[#9c8a9a]">Loading files...</li> : null;
+    if (!entries) return depth === 0 ? <li className="px-3 py-2 text-w-xs text-w-term-dim">Loading files...</li> : null;
     return (
       <>
         {draftRow(dir, depth)}
@@ -214,7 +214,7 @@ export function FileTree({
                       }
                     }}
                     onBlur={() => void submitDraft()}
-                    className="w-full rounded-md border border-[#19b8b8] bg-[#140d18] px-1.5 py-0.5 font-mono text-w-xs text-[#e9dcc6] outline-none"
+                    className="w-full rounded-md border border-w-term-focus bg-w-term-bg px-1.5 py-0.5 font-mono text-w-xs text-w-term-text outline-hidden"
                   />
                 </div>
               ) : (
@@ -229,24 +229,24 @@ export function FileTree({
                   }}
                   style={{ paddingLeft: 6 + depth * 12 }}
                   className={cn(
-                    "group flex cursor-pointer items-center gap-1 py-[3px] pr-2 text-w-xs outline-none hover:bg-[#2c2032] focus-visible:bg-[#2c2032]",
-                    active === entry.path && "bg-[#33243a] text-white",
+                    "group flex cursor-pointer items-center gap-1 py-[3px] pr-2 text-w-xs outline-hidden hover:bg-w-term-raise focus-visible:bg-w-term-raise",
+                    active === entry.path && "bg-w-term-line text-w-term-text",
                   )}
                 >
-                  <span className="w-3 shrink-0 text-[#9c8a9a]">{entry.is_dir && (isOpen ? <CaretDown size={11} weight="bold" /> : <CaretRight size={11} weight="bold" />)}</span>
-                  <span className={cn("min-w-0 flex-1 truncate", letter ? STATUS_COLOR[letter] : changed ? "text-[#e9c98a]" : "text-[#d8c9b2]", entry.is_symlink && "italic")}>{entry.name}</span>
+                  <span className="w-3 shrink-0 text-w-term-dim">{entry.is_dir && (isOpen ? <CaretDown size={11} weight="bold" /> : <CaretRight size={11} weight="bold" />)}</span>
+                  <span className={cn("min-w-0 flex-1 truncate", letter ? STATUS_COLOR[letter] : changed ? "text-w-term-cursor" : "text-w-term-text", entry.is_symlink && "italic")}>{entry.name}</span>
                   <span className="hidden shrink-0 items-center gap-1 group-hover:flex [@media(hover:none)]:flex">
-                    <button type="button" aria-label={`Rename ${entry.name}`} onClick={(e) => (e.stopPropagation(), setDraft({ mode: "rename", dir: parentOf(entry.path), path: entry.path, value: entry.name }))} className="text-[#9c8a9a] hover:text-white">
+                    <button type="button" aria-label={`Rename ${entry.name}`} onClick={(e) => (e.stopPropagation(), setDraft({ mode: "rename", dir: parentOf(entry.path), path: entry.path, value: entry.name }))} className="text-w-term-dim hover:text-w-term-text">
                       <PencilSimple size={12} />
                     </button>
-                    <button type="button" aria-label={`Delete ${entry.name}`} onClick={(e) => (e.stopPropagation(), void remove(entry))} className="text-[#9c8a9a] hover:text-[#e07a5f]">
+                    <button type="button" aria-label={`Delete ${entry.name}`} onClick={(e) => (e.stopPropagation(), void remove(entry))} className="text-w-term-dim hover:text-w-term-red">
                       <Trash size={12} />
                     </button>
                   </span>
                   {letter ? (
                     <span className={cn("w-3 shrink-0 text-center font-mono text-w-2xs font-bold", STATUS_COLOR[letter])}>{letter}</span>
                   ) : changed ? (
-                    <span className="mr-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[#e8b64a]" />
+                    <span className="mr-1 h-1.5 w-1.5 shrink-0 rounded-full bg-w-term-cursor" />
                   ) : null}
                 </div>
               )}
@@ -258,17 +258,17 @@ export function FileTree({
     );
   };
 
-  const section = "flex w-full items-center gap-1 px-2 py-1.5 text-left text-w-2xs tracking-[0.01em] text-[#9c8a9a] hover:text-[#e9dcc6] font-semibold";
+  const section = "flex w-full items-center gap-1 px-2 py-1.5 text-left text-w-2xs tracking-[0.01em] text-w-term-dim hover:text-w-term-text font-semibold";
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#1d1422]">
-      <div className="flex items-center justify-between border-b border-[#3a2a3d] px-2 py-1.5">
-        <span className={cn(PIXEL, "text-w-xs text-[#e9dcc6]")}>Explorer</span>
-        <span className="flex items-center gap-1.5 text-[#9c8a9a]">
-          <button type="button" aria-label="New file" title="New file" onClick={() => setDraft({ mode: "file", dir: selectedDir, value: "" })} className="hover:text-white">
+    <div className="flex h-full min-h-0 flex-col bg-w-term-bar">
+      <div className="flex items-center justify-between border-b border-w-term-line px-2 py-1.5">
+        <span className={cn(PIXEL, "text-w-xs text-w-term-text")}>Explorer</span>
+        <span className="flex items-center gap-1.5 text-w-term-dim">
+          <button type="button" aria-label="New file" title="New file" onClick={() => setDraft({ mode: "file", dir: selectedDir, value: "" })} className="hover:text-w-term-text">
             <FilePlus size={14} />
           </button>
-          <button type="button" aria-label="New folder" title="New folder" onClick={() => setDraft({ mode: "folder", dir: selectedDir, value: "" })} className="hover:text-white">
+          <button type="button" aria-label="New folder" title="New folder" onClick={() => setDraft({ mode: "folder", dir: selectedDir, value: "" })} className="hover:text-w-term-text">
             <FolderPlus size={14} />
           </button>
           <button
@@ -278,7 +278,7 @@ export function FileTree({
             onClick={() => {
               for (const dir of loaded.current) void load(dir);
             }}
-            className="hover:text-white"
+            className="hover:text-w-term-text"
           >
             <ArrowsClockwise size={14} />
           </button>
@@ -288,21 +288,21 @@ export function FileTree({
         <button type="button" className={section} onClick={() => setShowChanges((v) => !v)}>
           {showChanges ? <CaretDown size={10} weight="bold" /> : <CaretRight size={10} weight="bold" />}
           Changes
-          <span className="ml-auto rounded-md bg-[#33243a] px-1.5 text-w-3xs text-[#e9dcc6]">{changes.length}</span>
+          <span className="ml-auto rounded-md bg-w-term-line px-1.5 text-w-3xs text-w-term-text">{changes.length}</span>
         </button>
         {showChanges && (
           <ul className="mb-1">
-            {changes.length === 0 && <li className="px-4 py-1 text-w-xs text-[#9c8a9a]">No changes against the base branch.</li>}
+            {changes.length === 0 && <li className="px-4 py-1 text-w-xs text-w-term-dim">No changes against the base branch.</li>}
             {changes.map((change) => (
               <li key={change.path}>
                 <button
                   type="button"
                   onClick={() => onOpenChange(change)}
                   title={`${STATUS_WORD[change.status] ?? change.status}${change.old_path ? ` from ${change.old_path}` : ""}`}
-                  className={cn("flex w-full items-center gap-1.5 py-[3px] pl-4 pr-2 text-left text-w-xs hover:bg-[#2c2032]", active === change.path && "bg-[#33243a]")}
+                  className={cn("flex w-full items-center gap-1.5 py-[3px] pl-4 pr-2 text-left text-w-xs hover:bg-w-term-raise", active === change.path && "bg-w-term-line")}
                 >
                   <span className={cn("min-w-0 truncate", STATUS_COLOR[change.status], change.status === "D" && "line-through")}>{baseName(change.path)}</span>
-                  <span className="min-w-0 flex-1 truncate text-w-2xs text-[#7d6b7b]">{parentOf(change.path)}</span>
+                  <span className="min-w-0 flex-1 truncate text-w-2xs text-w-term-dim">{parentOf(change.path)}</span>
                   <span className={cn("w-3 shrink-0 text-center font-mono text-w-2xs font-bold", STATUS_COLOR[change.status])}>{change.status}</span>
                 </button>
               </li>

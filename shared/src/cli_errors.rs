@@ -9,6 +9,7 @@ pub enum FailureKind {
     MissingScope,
     Billing,
     ContextTooLong,
+    StreamStalled,
     Network,
     CliMissing,
     CliOutdated,
@@ -28,6 +29,7 @@ impl FailureKind {
             FailureKind::MissingScope => "missing_scope",
             FailureKind::Billing => "billing",
             FailureKind::ContextTooLong => "context_too_long",
+            FailureKind::StreamStalled => "stream_stalled",
             FailureKind::Network => "network",
             FailureKind::CliMissing => "cli_missing",
             FailureKind::CliOutdated => "cli_outdated",
@@ -97,6 +99,9 @@ impl CliFailure {
             FailureKind::ContextTooLong => {
                 "The conversation got too long for the model. Reset the agent's context or start a fresh quest.".to_string()
             }
+            FailureKind::StreamStalled => {
+                "The model stopped answering partway through a reply, again and again, usually because the conversation has grown very large. Loka stopped retrying the same request. Start from a fresh conversation to continue.".to_string()
+            }
             FailureKind::Network => {
                 "The execution device could not reach the model provider. Check its connection, then retry.".to_string()
             }
@@ -107,7 +112,7 @@ impl CliFailure {
                 "The CLI on the execution device is too old for Loka. Update it there (claude update), then retry.".to_string()
             }
             FailureKind::Permissions => {
-                "The CLI refused the permission mode Loka asked for, so it could not edit files or run commands. Loka never switches to full access on its own: pick a model with auto mode, set the agent's approval to Full, or set it to Read only. If the device's Claude settings turn full access off, allow it there.".to_string()
+                "The CLI refused the permission mode Loka asked for, so it could not edit files or run commands. Loka never switches to full access on its own: pick a model with auto mode, or set the agent's approval to Read only.".to_string()
             }
             FailureKind::DiskFull => {
                 "The disk on the device that ran this work is full, so nothing could be written. Loka clears the build output of quests that are not running and closed quest folders on its own when space runs low, and holds new runs back until 5 GB are free, then starts them by itself, but this one ran out of space while it was working. Retry it once the device has room; if it stays low, the bell says what is left for you to do.".to_string()
@@ -235,6 +240,8 @@ pub fn classify(error: &str) -> Option<CliFailure> {
         "conversation too long",
     ]) {
         FailureKind::ContextTooLong
+    } else if is_stream_stall(raw) {
+        FailureKind::StreamStalled
     } else if has(&["overloaded", "api error: 5", "status: 5", "internal server error", "service unavailable", "bad gateway"]) {
         FailureKind::Overloaded
     } else if has(&[
@@ -268,8 +275,22 @@ fn has_status(lower: &str, code: &str) -> bool {
     })
 }
 
+pub const STREAM_STALL_MARKERS: [&str; 2] = [
+    "stream stalled while waiting for the next event",
+    "stream timed out while waiting for the first event",
+];
+
+pub fn is_stream_stall(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    STREAM_STALL_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
 pub fn is_context_too_long(error: &str) -> bool {
     classify(error).is_some_and(|failure| failure.kind == FailureKind::ContextTooLong)
+}
+
+pub fn is_context_overflow(error: &str) -> bool {
+    classify(error).is_some_and(|failure| matches!(failure.kind, FailureKind::ContextTooLong | FailureKind::StreamStalled))
 }
 
 pub fn is_session_missing(error: &str) -> bool {
@@ -493,6 +514,10 @@ mod tests {
         assert_eq!(kind("Credit balance is too low"), Some(FailureKind::Billing));
         assert_eq!(kind("API Error: 400 prompt is too long: 210000 tokens > 200000 maximum"), Some(FailureKind::ContextTooLong));
         assert_eq!(kind("stream disconnected before completion: error sending request"), Some(FailureKind::Network));
+        assert_eq!(kind("omp model call failed: Provider stream stalled while waiting for the next event"), Some(FailureKind::StreamStalled));
+        assert!(is_context_overflow("omp model call failed: Provider stream timed out while waiting for the first event"));
+        assert!(is_context_overflow("API Error: 400 prompt is too long"));
+        assert!(!is_context_overflow("stream disconnected before completion: error sending request"));
         assert_eq!(kind("exceeded retry limit, last status: 429 Too Many Requests"), Some(FailureKind::RateLimited));
         assert_eq!(kind("cargo test failed: 3 tests"), None);
     }

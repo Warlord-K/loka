@@ -43,6 +43,7 @@ pub enum QuestCard {
     Apps,
     BrowserHelp,
     Question,
+    HostAccess,
 }
 
 pub enum CardAnswer {
@@ -104,7 +105,7 @@ impl WorldStore {
         Ok(HELP_ASKED.into())
     }
 
-    async fn quest_for_ask(&self, agent: &WorldAgent, task_id: Uuid, flag: &str) -> Result<(Uuid, String, bool)> {
+    pub(crate) async fn quest_for_ask(&self, agent: &WorldAgent, task_id: Uuid, flag: &str) -> Result<(Uuid, String, bool)> {
         let Some(owner) = agent.owner_user_id else {
             bail!("only agents that work for someone can ask their owner");
         };
@@ -135,7 +136,7 @@ impl WorldStore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn post_quest_ask(&self, agent: &WorldAgent, task_id: Uuid, session_id: Uuid, text: &str, choices: &[&str], key: &str, card: Value) -> Result<()> {
+    pub(crate) async fn post_quest_ask(&self, agent: &WorldAgent, task_id: Uuid, session_id: Uuid, text: &str, choices: &[&str], key: &str, card: Value) -> Result<()> {
         let main = self.main_session(agent.id).await?;
         let mut meta = json!({ "kind": "ask", "choices": choices, "task_id": task_id });
         meta[key] = card;
@@ -172,22 +173,23 @@ impl WorldStore {
     }
 
     pub async fn quest_card(&self, agent_id: Uuid, card: Uuid) -> Result<Option<QuestCard>> {
-        let keys = sqlx::query_as::<_, (bool, bool, bool)>(
-            "SELECT meta ? 'apps', meta ? 'browser_help', kind = 'needs_you' AND meta ? 'question_card' FROM agent_messages WHERE id = $1 AND agent_id = $2",
+        let keys = sqlx::query_as::<_, (bool, bool, bool, bool)>(
+            "SELECT meta ? 'apps', meta ? 'browser_help', kind = 'needs_you' AND meta ? 'question_card', meta ? 'host_access' FROM agent_messages WHERE id = $1 AND agent_id = $2",
         )
         .bind(card)
         .bind(agent_id)
         .fetch_optional(self.pool())
         .await?;
         Ok(match keys {
-            Some((true, _, _)) => Some(QuestCard::Apps),
-            Some((_, true, _)) => Some(QuestCard::BrowserHelp),
-            Some((_, _, true)) => Some(QuestCard::Question),
+            Some((true, _, _, _)) => Some(QuestCard::Apps),
+            Some((_, true, _, _)) => Some(QuestCard::BrowserHelp),
+            Some((_, _, true, _)) => Some(QuestCard::Question),
+            Some((_, _, _, true)) => Some(QuestCard::HostAccess),
             _ => None,
         })
     }
 
-    async fn quest_card_meta(&self, agent_id: Uuid, card: Uuid, key: &str) -> Result<Option<(Value, Uuid, Uuid)>> {
+    pub(crate) async fn quest_card_meta(&self, agent_id: Uuid, card: Uuid, key: &str) -> Result<Option<(Value, Uuid, Uuid)>> {
         let meta = sqlx::query_scalar::<_, Option<Value>>("SELECT meta->$3 FROM agent_messages WHERE id = $1 AND agent_id = $2")
             .bind(card)
             .bind(agent_id)
@@ -227,7 +229,7 @@ impl WorldStore {
         })
     }
 
-    async fn steer_owner_answer(&self, agent_id: Uuid, session_id: Uuid, note: &str, by: &str) -> Result<bool> {
+    pub(crate) async fn steer_owner_answer(&self, agent_id: Uuid, session_id: Uuid, note: &str, by: &str) -> Result<bool> {
         let Some(session) = self.get_session(session_id).await?.filter(|s| s.agent_id == agent_id && s.status != "archived") else {
             return Ok(false);
         };
@@ -249,6 +251,7 @@ impl WorldStore {
             QuestCard::Apps => self.answer_app_control(agent_id, card, text, by).await,
             QuestCard::BrowserHelp => self.answer_browser_help(agent_id, card, text, by).await,
             QuestCard::Question => self.answer_question_card(agent_id, card, text, by).await,
+            QuestCard::HostAccess => self.answer_host_access(agent_id, card, text, by).await,
         }
     }
 

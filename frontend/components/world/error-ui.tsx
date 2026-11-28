@@ -25,7 +25,7 @@ function RetryButton({ onRetry, label = "Try again", size = "md" }: { onRetry: (
       onClick={() => void run()}
       disabled={busy}
       aria-busy={busy}
-      className={cn(size === "md" ? cn(BTN_SECONDARY_SM, "sm:h-10 sm:px-4 sm:text-w-sm") : BTN_SECONDARY_SM, size === "xs" ? "h-7 gap-1 px-2.5" : "min-w-[6rem]")}
+      className={cn(size === "md" ? cn(BTN_SECONDARY_SM, "sm:h-10 sm:px-4 sm:text-w-sm") : BTN_SECONDARY_SM, size === "xs" ? "h-7 gap-1 px-2.5" : "min-w-24")}
     >
       {busy ? (
         <Shimmer>{size === "xs" ? "Retrying" : "Trying again"}</Shimmer>
@@ -69,10 +69,10 @@ export function ErrorState({
   if (size === "lg")
     return (
       <div role="alert" className={cn("flex flex-col items-center px-4 py-8 text-center motion-safe:animate-w-fade sm:px-6 sm:py-12", className)}>
-        <span aria-hidden className="relative h-[3.75rem] w-[5.5rem] sm:h-[4.5rem] sm:w-[6.5rem]">
-          <span className="absolute bottom-1 left-1.5 h-10 w-12 rounded-lg border-2 border-w-danger/30 bg-w-rose/70 [rotate:-9deg] sm:h-12 sm:w-14" />
-          <span className="absolute bottom-1 right-1.5 h-10 w-12 rounded-lg border-2 border-dashed border-w-line2 bg-w-paper [rotate:8deg] sm:h-12 sm:w-14" />
-          <span className="absolute left-1/2 top-0 grid h-12 w-12 -translate-x-1/2 place-items-center rounded-lg border-2 border-w-ink bg-w-card text-w-danger shadow-[0_3px_0_rgb(var(--w-ink))] [rotate:-2deg] motion-safe:animate-[w-pop_380ms_cubic-bezier(0.3,1.3,0.55,1)_80ms_both] sm:h-14 sm:w-14">
+        <span aria-hidden className="relative h-15 w-22 sm:h-18 sm:w-26">
+          <span className="absolute bottom-1 left-1.5 h-10 w-12 rounded-lg border-2 border-w-danger/30 bg-w-rose/70 rotate-[-9deg] sm:h-12 sm:w-14" />
+          <span className="absolute bottom-1 right-1.5 h-10 w-12 rounded-lg border-2 border-dashed border-w-line2 bg-w-paper rotate-[8deg] sm:h-12 sm:w-14" />
+          <span className="absolute left-1/2 top-0 grid h-12 w-12 -translate-x-1/2 place-items-center rounded-lg border-2 border-w-ink bg-w-card text-w-danger shadow-[0_3px_0_rgb(var(--w-ink))] -rotate-2 motion-safe:animate-[w-pop_380ms_cubic-bezier(0.3,1.3,0.55,1)_80ms_both] sm:h-14 sm:w-14">
             <Glyph size={22} weight="duotone" />
           </span>
         </span>
@@ -92,7 +92,7 @@ export function ErrorState({
       </span>
       <div className="min-w-0 flex-1">
         <p className="text-pretty text-w-sm font-medium text-w-text">{title}</p>
-        {said && <p className="mt-0.5 text-pretty break-words text-w-xs leading-relaxed text-w-muted">{said}</p>}
+        {said && <p className="mt-0.5 text-pretty wrap-break-word text-w-xs leading-relaxed text-w-muted">{said}</p>}
       </div>
       {onRetry && (
         <div className="shrink-0">
@@ -152,7 +152,7 @@ export function StatusNotice({
     >
       <Glyph size={14} weight="bold" aria-hidden className="mt-0.5 shrink-0 text-w-danger" />
       {compact ? (
-        <p className="min-w-0 flex-1 select-text break-words leading-snug">
+        <p className="min-w-0 flex-1 select-text wrap-break-word leading-snug">
           {heading && <span className="mr-1.5 font-semibold text-w-danger">{heading}</span>}
           <span className="text-w-text">{body}</span>
           {meta && <span className="ml-1.5 text-w-2xs text-w-muted">{meta}</span>}
@@ -165,7 +165,7 @@ export function StatusNotice({
             {meta && <span className="text-w-2xs text-w-muted">{meta}</span>}
           </div>
         )}
-        <div className="select-text whitespace-pre-wrap break-words leading-snug text-w-text">{body}</div>
+        <div className="select-text whitespace-pre-wrap wrap-break-word leading-snug text-w-text">{body}</div>
       </div>
       )}
       {action && <div className="shrink-0">{action}</div>}
@@ -198,7 +198,7 @@ export function InlineError({
       )}
     >
       <Glyph size={14} weight="bold" aria-hidden className="shrink-0 text-w-danger" />
-      <p className="min-w-0 flex-1 text-pretty break-words leading-snug text-w-text">{children}</p>
+      <p className="min-w-0 flex-1 text-pretty wrap-break-word leading-snug text-w-text">{children}</p>
       {onRetry && (
         <span className="shrink-0">
           <RetryButton onRetry={onRetry} label={retryLabel} size="xs" />
@@ -224,7 +224,7 @@ export function FailedSend({ reason, onRetry, onEdit, onDiscard, className }: { 
         <span aria-hidden className="flex h-5 shrink-0 items-center">
           <WarningCircle size={14} weight="bold" />
         </span>
-        <span className="min-w-0 text-pretty break-words leading-5">{said}</span>
+        <span className="min-w-0 text-pretty wrap-break-word leading-5">{said}</span>
       </span>
       <span className="flex items-center gap-1.5">
         <button type="button" onClick={onRetry} className={cn(QUIET_ACTION, "text-w-strong hover:border-w-ink hover:bg-w-sand")}>
@@ -268,7 +268,7 @@ export class PanelBoundary extends Component<BoundaryProps, { error: Error | nul
     if (!error) return this.props.children;
     const update = errorKind(error) === "update";
     return (
-      <div className="grid min-h-[20rem] w-full flex-1 place-items-center rounded-xl bg-w-paper p-4">
+      <div className="grid min-h-80 w-full flex-1 place-items-center rounded-xl bg-w-paper p-4">
         <div className="flex max-w-md flex-col items-center">
           <ErrorState
             size="lg"

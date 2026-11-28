@@ -82,7 +82,13 @@ async fn check(ctx: &Ctx, store: &MilestoneStore, due: &DueMerge) -> Result<()> 
                     "CHANGES_REQUESTED" => "Changes requested, waiting for comments",
                     _ => "Waiting for review",
                 };
-                store.note(due.id, "active", detail, json!({ "checked_at": now })).await?;
+                let digest = pr_state_digest(&view);
+                let previous = due.data.get("state_digest").and_then(Value::as_str);
+                if previous == Some(digest.as_str()) {
+                    store.note(due.id, "active", detail, json!({ "checked_at": now, "state_digest": digest })).await?;
+                } else {
+                    store.note(due.id, "active", detail, json!({ "checked_at": now, "state_digest": digest, "state_changed_at": now })).await?;
+                }
                 return Ok(());
             }
             let mut text = loka_shared::outside::defused(&feedback.join("\n\n"));
@@ -160,6 +166,19 @@ fn ci_state(view: &Value) -> CiState {
         }
     }
     state
+}
+
+fn pr_state_digest(view: &Value) -> String {
+    let ci = ci_state(view);
+    let failing: Vec<&str> = ci.failing.iter().map(|f| f.name.as_str()).collect();
+    let snapshot = json!({
+        "state": view.get("state").and_then(Value::as_str).unwrap_or(""),
+        "review": view.get("reviewDecision").and_then(Value::as_str).unwrap_or(""),
+        "head": view.get("headRefOid").and_then(Value::as_str).unwrap_or(""),
+        "ci_pending": ci.pending,
+        "ci_failing": failing,
+    });
+    loka_shared::watches::state_digest("github.pr_state", &snapshot)
 }
 
 fn job_id(url: &str) -> Option<i64> {

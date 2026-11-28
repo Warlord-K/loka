@@ -70,7 +70,7 @@ pub(crate) async fn acp_setup(opts: &CliOptions<'_>) -> Result<crate::acp::Setup
     if sandbox_mode != crate::claude::sandbox::Mode::Off {
         let temp = sandbox::run_temp(opts.working_dir).context("Failed to create the Cursor run temp dir")?;
         crate::cli::set_temp_env(&mut command, &temp.0);
-        if let Some(policy) = sandbox::policy(sandbox_mode, opts.working_dir, &opts.readable_files, Some(&temp.0)) {
+        if let Some(policy) = sandbox::policy(sandbox_mode, opts.working_dir, &opts.readable_files, Some(&temp.0), &crate::cli::extra_writable(&opts.environment)) {
             keep.push(Box::new(install_sandbox_policy(opts.working_dir, &policy).await?));
         }
         keep.push(Box::new(temp));
@@ -467,6 +467,34 @@ fn cursor_tool_call(json: &serde_json::Value) -> Option<(String, &serde_json::Va
     };
     Some((tool, args))
 }
+#[derive(Default)]
+struct CursorStreamState {
+    streamed_text: String,
+}
+
+fn supports_partial_output() -> bool {
+    static SUPPORTED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let Ok(output) = std::process::Command::new("cursor-agent").arg("--help").output() else {
+            return false;
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        stdout.contains("--stream-partial-output") || stderr.contains("--stream-partial-output")
+    });
+    *SUPPORTED
+}
+
+fn close_streamed_text(state: &mut CursorStreamState, tx: Option<&crate::cli::EventSender>) {
+    if !state.streamed_text.is_empty() {
+        state.streamed_text.clear();
+        if let Some(tx) = tx {
+            let _ = tx.send(StreamEvent::TextDelta {
+                text: String::new(),
+                done: true,
+            });
+        }
+    }
+}
 
 fn emit_cursor_events(
     json: &serde_json::Value,
@@ -474,6 +502,7 @@ fn emit_cursor_events(
     tool_use_names: &mut HashMap<String, String>,
     tool_timings: &mut crate::cli::ToolTimings,
     last_assistant_text: &mut String,
+    state: &mut CursorStreamState,
 ) {
     match json.get("type").and_then(|v| v.as_str()) {
         Some("tool_call") => {
@@ -481,6 +510,7 @@ fn emit_cursor_events(
             let subtype = json.get("subtype").and_then(|value| value.as_str());
             if let Some((tool, input)) = cursor_tool_call(json) {
                 if subtype == Some("started") {
+                    close_streamed_text(state, tx);
                     if let Some(call_id) = call_id {
                         tool_use_names.insert(call_id.to_string(), tool.clone());
                         tool_timings.start(call_id, &tool);
@@ -518,10 +548,59 @@ fn emit_cursor_events(
                 }
             }
         }
+        Some("thinking" | "reasoning") => {
+            if let Some(tx) = tx {
+                let text = json
+                    .get("text")
+                    .or_else(|| json.get("thinking"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let subtype = json.get("subtype").and_then(|v| v.as_str());
+                match subtype {
+                    Some("delta") if !text.is_empty() => {
+                        let _ = tx.send(StreamEvent::Thinking {
+                            text: text.to_string(),
+                            done: false,
+                        });
+                    }
+                    Some("completed") => {
+                        let _ = tx.send(StreamEvent::Thinking {
+                            text: text.to_string(),
+                            done: true,
+                        });
+                    }
+                    None if !text.trim().is_empty() => {
+                        let _ = tx.send(StreamEvent::Thinking {
+                            text: text.to_string(),
+                            done: true,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
         Some("assistant") => {
             if let Some(content) = json.pointer("/message/content").and_then(|v| v.as_array()) {
+                let has_tool_use = content
+                    .iter()
+                    .any(|b| b.get("type").and_then(|v| v.as_str()) == Some("tool_use"));
                 for block in content {
                     match block.get("type").and_then(|v| v.as_str()) {
+                        Some("thinking" | "reasoning") => {
+                            let text = block
+                                .get("thinking")
+                                .or_else(|| block.get("text"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if !text.trim().is_empty() {
+                                if let Some(tx) = tx {
+                                    let _ = tx.send(StreamEvent::Thinking {
+                                        text: text.to_string(),
+                                        done: true,
+                                    });
+                                }
+                            }
+                        }
                         Some("tool_use") => {
                             if let Some(tx) = tx {
                                 let tool = block
@@ -548,11 +627,66 @@ fn emit_cursor_events(
                         }
                         Some("text") => {
                             let text = block.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                            if !text.trim().is_empty() {
+                            let is_partial = json.get("timestamp_ms").is_some();
+                            if text.is_empty() {
+                                continue;
+                            }
+                            if has_tool_use {
+                                let trimmed = text.trim();
+                                if !trimmed.is_empty() {
+                                    *last_assistant_text = text.to_string();
+                                    if let Some(tx) = tx {
+                                        let _ = tx.send(StreamEvent::AssistantText(trimmed.to_string()));
+                                        if state.streamed_text != text {
+                                            let _ = tx.send(StreamEvent::Submessage {
+                                                text: trimmed.to_string(),
+                                                done: true,
+                                            });
+                                        }
+                                    }
+                                }
+                                state.streamed_text.clear();
+                            } else if is_partial {
+                                let delta = if !state.streamed_text.is_empty() && text.starts_with(&state.streamed_text) {
+                                    let suffix = &text[state.streamed_text.len()..];
+                                    state.streamed_text = text.to_string();
+                                    suffix.to_string()
+                                } else {
+                                    state.streamed_text.push_str(text);
+                                    text.to_string()
+                                };
+                                *last_assistant_text = state.streamed_text.clone();
+                                if !delta.is_empty() {
+                                    if let Some(tx) = tx {
+                                        let _ = tx.send(StreamEvent::TextDelta {
+                                            text: delta,
+                                            done: false,
+                                        });
+                                    }
+                                }
+                            } else if !text.trim().is_empty() {
                                 *last_assistant_text = text.to_string();
                                 if let Some(tx) = tx {
                                     let _ = tx.send(StreamEvent::AssistantText(text.trim().to_string()));
+                                    if !state.streamed_text.is_empty() && text == state.streamed_text {
+                                        let _ = tx.send(StreamEvent::TextDelta {
+                                            text: String::new(),
+                                            done: true,
+                                        });
+                                    } else if !state.streamed_text.is_empty() && text.starts_with(&state.streamed_text) {
+                                        let tail = &text[state.streamed_text.len()..];
+                                        let _ = tx.send(StreamEvent::TextDelta {
+                                            text: tail.to_string(),
+                                            done: true,
+                                        });
+                                    } else {
+                                        let _ = tx.send(StreamEvent::TextDelta {
+                                            text: text.to_string(),
+                                            done: true,
+                                        });
+                                    }
                                 }
+                                state.streamed_text.clear();
                             }
                         }
                         _ => {}
@@ -626,7 +760,9 @@ async fn run_inner(opts: &CliOptions<'_>, plugin_dir: Option<&Path>) -> Result<C
 
     cmd.arg("-p");
     cmd.arg("--output-format").arg("stream-json");
-
+    if supports_partial_output() {
+        cmd.arg("--stream-partial-output");
+    }
     let mut readable = opts.readable_files.clone();
     readable.extend(opts.image_paths.iter().cloned());
     let sandbox_mode = crate::claude::sandbox::mode();
@@ -635,7 +771,7 @@ async fn run_inner(opts: &CliOptions<'_>, plugin_dir: Option<&Path>) -> Result<C
     if let Some(temp) = &run_temp {
         crate::cli::set_temp_env(&mut cmd, &temp.0);
     }
-    let policy = sandbox::policy(sandbox_mode, opts.working_dir, &readable, run_temp.as_ref().map(|t| t.0.as_path()));
+    let policy = sandbox::policy(sandbox_mode, opts.working_dir, &readable, run_temp.as_ref().map(|t| t.0.as_path()), &crate::cli::extra_writable(&opts.environment));
     let _policy_file = match &policy {
         Some(policy) => Some(install_sandbox_policy(opts.working_dir, policy).await?),
         None => None,
@@ -712,6 +848,7 @@ async fn run_inner(opts: &CliOptions<'_>, plugin_dir: Option<&Path>) -> Result<C
     let mut usage = crate::cli::Usage::default();
     let mut tool_use_names: HashMap<String, String> = HashMap::new();
     let mut tool_timings = crate::cli::ToolTimings::default();
+    let mut stream_state = CursorStreamState::default();
 
     let silent_after = crate::cli::silent_after();
     let mut heard = false;
@@ -749,6 +886,7 @@ async fn run_inner(opts: &CliOptions<'_>, plugin_dir: Option<&Path>) -> Result<C
 
         match json.get("type").and_then(|v| v.as_str()) {
             Some("result") => {
+                close_streamed_text(&mut stream_state, opts.event_tx.as_ref());
                 result_text = json
                     .get("result")
                     .and_then(|v| v.as_str())
@@ -769,9 +907,11 @@ async fn run_inner(opts: &CliOptions<'_>, plugin_dir: Option<&Path>) -> Result<C
                 &mut tool_use_names,
                 &mut tool_timings,
                 &mut last_assistant_text,
+                &mut stream_state,
             ),
         }
     }
+    close_streamed_text(&mut stream_state, opts.event_tx.as_ref());
 
     let status = child.wait().await?;
     let exit_code = status.code().unwrap_or(-1);
@@ -1145,10 +1285,56 @@ mod redaction_tests {
                     &mut names,
                     &mut crate::cli::ToolTimings::default(),
                     &mut last,
+                    &mut super::CursorStreamState::default(),
                 );
             }
             drop(tx);
             assert_whole_then_hidden(drain(rx), 3, "cursor", pad);
         }
+    }
+
+    #[test]
+    fn cursor_parser_emits_reasoning_deltas_and_submessages() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mut names, mut last) = (HashMap::new(), String::new());
+        let mut timings = crate::cli::ToolTimings::default();
+        let mut state = super::CursorStreamState::default();
+        let lines = [
+            json!({"type": "thinking", "subtype": "delta", "text": "Planning "}),
+            json!({"type": "thinking", "subtype": "completed"}),
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "reasoning", "text": "Double checking"},
+                {"type": "text", "text": "Running tests."},
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}
+            ]}}),
+            json!({"type": "assistant", "timestamp_ms": 1, "message": {"content": [{"type": "text", "text": "All "}]}}),
+            json!({"type": "assistant", "timestamp_ms": 2, "message": {"content": [{"type": "text", "text": "done."}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "All done."}]}}),
+        ];
+        for line in &lines {
+            super::emit_cursor_events(line, Some(&tx), &mut names, &mut timings, &mut last, &mut state);
+        }
+        drop(tx);
+        let mut seen = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                crate::cli::StreamEvent::Thinking { text, done } => seen.push(format!("think:{text}:{done}")),
+                crate::cli::StreamEvent::Submessage { text, done } => seen.push(format!("sub:{text}:{done}")),
+                crate::cli::StreamEvent::TextDelta { text, done } => seen.push(format!("delta:{text}:{done}")),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "think:Planning :false",
+                "think::true",
+                "think:Double checking:true",
+                "sub:Running tests.:true",
+                "delta:All :false",
+                "delta:done.:false",
+                "delta::true",
+            ]
+        );
     }
 }

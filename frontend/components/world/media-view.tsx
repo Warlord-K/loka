@@ -2,13 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "framer-motion";
-import { ArrowSquareOut, CaretDown, CaretLeft, CaretRight, DownloadSimple, FilmStrip, X } from "@phosphor-icons/react";
+import { AnimatePresence, motion } from "motion/react";
+import { ArrowSquareOut, ArrowsOut, Check, LinkSimple, Play, CaretDown, CaretLeft, CaretRight, DownloadSimple, FilmStrip, X } from "@phosphor-icons/react";
 import { isDesktopApp } from "@/lib/desktop";
 import { cn } from "@/lib/utils";
+import { useCopy } from "@/lib/copy";
 import type { Attachment } from "@/lib/world";
 import { EASE_SMOOTH, SCRIM_MOTION } from "./motion";
-import { VideoPlayer } from "./video-player";
+import { clock, VideoPlayer } from "./video-player";
 import { ICON_BTN } from "./styles";
 import { ZoomableImage } from "./zoomable-image";
 
@@ -107,7 +108,7 @@ export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; s
   const url = mediaUrl(item);
   const desktop = isDesktopApp();
   return createPortal(
-    <motion.div {...SCRIM_MOTION} className="fixed inset-0 z-[96] grid place-items-center bg-w-scrim/80 p-2 sm:p-4" onClick={onClose} role="dialog" aria-modal="true" aria-label={item.name || "Media"}>
+    <motion.div {...SCRIM_MOTION} className="fixed inset-0 z-96 grid place-items-center bg-w-scrim/80 p-2 sm:p-4" onClick={onClose} role="dialog" aria-modal="true" aria-label={item.name || "Media"}>
       <div className="relative flex h-full w-full flex-col items-center gap-2" onClick={(e) => e.stopPropagation()}>
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: 0.2, delay: 0.08, ease: EASE_SMOOTH } }} exit={{ opacity: 0, transition: { duration: 0.1 } }} className="flex w-full items-center justify-end gap-1">
           <span className="mr-auto min-w-0 truncate text-w-sm text-w-onscrim">
@@ -124,11 +125,10 @@ export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; s
               </button>
             </>
           )}
-          {desktop ? (
-            <a href={url} download={item.name || true} className={ICON_BTN} title="Save to Downloads" aria-label="Save to Downloads">
-              <DownloadSimple size={18} weight="bold" />
-            </a>
-          ) : (
+          <a href={url} download={item.name || true} className={ICON_BTN} aria-label={desktop ? "Save to Downloads" : "Download"}>
+            <DownloadSimple size={18} weight="bold" />
+          </a>
+          {!desktop && (
             <a href={url} target="_blank" rel="noopener noreferrer" className={ICON_BTN} title="Open in a new tab" aria-label="Open in a new tab">
               <ArrowSquareOut size={18} weight="bold" />
             </a>
@@ -139,8 +139,8 @@ export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; s
         </motion.div>
         <motion.div initial={zoom.initial} animate={{ opacity: 1, x: 0, y: 0, scale: 1, transition: ZOOM_IN }} exit={zoom.exit} className="flex min-h-0 w-full flex-1 flex-col items-center">
           {isVideo(item.mime) ? (
-            <div className="grid min-h-0 w-full flex-1 place-items-center" onClick={(e) => e.target === e.currentTarget && onClose()}>
-              <VideoPlayer key={url} src={url} name={item.name || "Video"} keys={zoomKeys} />
+            <div className="grid min-h-0 w-full flex-1 place-items-center @container-size" onClick={(e) => e.target === e.currentTarget && onClose()}>
+              <VideoPlayer key={url} src={url} name={item.name || "Video"} keys={zoomKeys} fit />
             </div>
           ) : (
             <ZoomableImage key={url} src={url} alt={item.name || "Picture"} keys={zoomKeys} onDismiss={onClose} />
@@ -217,7 +217,7 @@ export function ZoomImage({ src, alt, className }: { src: string; alt: string; c
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} title={alt || "Open larger"} className="inline-block cursor-zoom-in align-top">
+      <button type="button" onClick={() => setOpen(true)} aria-label={alt ? `Open ${alt}` : "Open larger"} className="inline-block cursor-zoom-in align-top">
         <img src={src} alt={alt} loading="lazy" className={className} />
       </button>
       <AnimatePresence>{open && <Lightbox key="zoom" items={[{ id: src, mime: "image/png", name: alt, url: src }]} onClose={() => setOpen(false)} />}</AnimatePresence>
@@ -238,31 +238,19 @@ function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; 
     RATIOS.set(url, r);
     setRatio(r);
   };
-  if (isVideo(item.mime)) {
-    return (
-      <div data-media-origin className="group/media relative w-[min(22rem,100%)]">
-        <VideoPlayer src={url} name={item.name || "Video"} autoPlay={false} className="w-full" videoClassName="aspect-video w-full object-contain" />
-        <button
-          type="button"
-          onClick={onOpen}
-          aria-label="Open larger"
-          className="absolute right-2 top-2 z-10 grid size-7 place-items-center rounded-lg bg-[rgb(var(--w-scrim)/0.55)] text-w-onscrim opacity-0 backdrop-blur-xl transition-opacity duration-150 focus-visible:opacity-100 group-hover/media:opacity-100 [@media(pointer:coarse)]:opacity-100"
-        >
-          <ArrowSquareOut size={14} weight="bold" />
-        </button>
-      </div>
-    );
-  }
+  if (isVideo(item.mime)) return <VideoTile item={item} url={url} onOpen={onOpen} />;
   const maxW = single ? 24 : 22;
   const maxH = single ? 18 : 10;
   const tileWidth = ratio ? Math.max(2.5, Math.min(maxW, maxH * ratio)) : undefined;
   return (
+    <div className="group/media relative shrink-0" style={ratio && tileWidth ? { width: `min(100%, ${tileWidth.toFixed(3)}rem)` } : undefined}>
+    <MediaActions url={url} name={item.name || "picture"} onOpen={onOpen} />
     <button
       type="button"
       onClick={onOpen}
-      title={item.name || "Picture"}
+      aria-label={item.name ? `Open ${item.name}` : "Open picture"}
       className={cn(
-        "group relative block shrink-0 cursor-zoom-in overflow-hidden rounded-lg border-2 border-w-ink bg-w-card outline-none transition-transform duration-150 ease-w-press focus-visible:ring-2 focus-visible:ring-w-teal active:scale-[0.98] motion-reduce:transform-none",
+        "group relative block w-full shrink-0 cursor-zoom-in overflow-hidden rounded-lg border-2 border-w-ink bg-w-card outline-hidden transition-transform duration-150 ease-w-press focus-visible:ring-2 focus-visible:ring-w-teal active:scale-[0.98] motion-reduce:transform-none",
         !ratio && (single ? "h-48 w-[min(18rem,100%)] bg-w-sand/60" : "h-32 w-40 bg-w-sand/60"),
       )}
       style={
@@ -289,6 +277,62 @@ function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; 
         )}
       />
     </button>
+    </div>
+  );
+}
+
+const MEDIA_BTN = "grid size-7 place-items-center rounded-md text-w-text2 transition-colors duration-150 hover:bg-w-sand hover:text-w-strong focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal";
+
+function MediaActions({ url, name, onOpen }: { url: string; name: string; onOpen: () => void }) {
+  const [copied, copy] = useCopy();
+  return (
+    <span className="pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-lg border-2 border-w-ink bg-w-paper p-0.5 opacity-0 shadow-[0_2px_0_rgb(var(--w-ink))] transition-[opacity,transform,translate,scale,rotate] duration-150 ease-w-out transform-[translateY(-0.125rem)] group-focus-within/media:pointer-events-auto group-focus-within/media:opacity-100 group-focus-within/media:transform-none group-hover/media:pointer-events-auto group-hover/media:opacity-100 group-hover/media:transform-none motion-reduce:transform-none pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 pointer-coarse:transform-none">
+      <a href={url} download={name} onClick={(e) => e.stopPropagation()} aria-label={`Download ${name}`} className={MEDIA_BTN}>
+        <DownloadSimple size={15} weight="bold" />
+      </a>
+      <button type="button" onClick={(e) => { e.stopPropagation(); copy(new URL(url, window.location.origin).toString()); }} aria-label={copied ? "Link copied" : "Copy link"} className={MEDIA_BTN}>
+        {copied ? <Check size={15} weight="bold" className="text-w-ok" /> : <LinkSimple size={15} weight="bold" />}
+      </button>
+      <button type="button" onClick={(e) => { e.stopPropagation(); onOpen(); }} aria-label="Open larger" className={MEDIA_BTN}>
+        <ArrowsOut size={15} weight="bold" />
+      </button>
+    </span>
+  );
+}
+
+function VideoTile({ item, url, onOpen }: { item: Attachment; url: string; onOpen: () => void }) {
+  const [duration, setDuration] = useState(0);
+  const [ready, setReady] = useState(false);
+  return (
+    <span data-media-origin className="group/media relative inline-block w-[min(22rem,100%)] shrink-0">
+      <MediaActions url={url} name={item.name || "video"} onOpen={onOpen} />
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-label={`Play ${item.name || "video"}`}
+        className="group/play relative block aspect-video w-full overflow-hidden rounded-xl border-2 border-w-ink bg-w-ink text-left shadow-[0_3px_0_rgb(var(--w-ink))] outline-hidden transition-transform duration-150 ease-w-press focus-visible:ring-2 focus-visible:ring-w-teal active:scale-[0.99] motion-reduce:transform-none"
+      >
+        <video
+          src={`${url}#t=0.1`}
+          preload="metadata"
+          muted
+          playsInline
+          tabIndex={-1}
+          aria-hidden
+          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+          onLoadedData={() => setReady(true)}
+          className={cn("pointer-events-none h-full w-full object-cover transition-opacity duration-300 ease-w-out", ready ? "opacity-100" : "opacity-0")}
+        />
+        <span aria-hidden className="absolute inset-0 bg-linear-to-t from-[rgb(var(--w-scrim)/0.85)] via-[rgb(var(--w-scrim)/0.15)] to-transparent" />
+        <span aria-hidden className="absolute left-1/2 top-1/2 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-xl border-2 border-w-onscrim/25 bg-[rgb(var(--w-scrim)/0.55)] text-w-onscrim transition-[background-color,border-color,color,box-shadow,transform,translate,scale,rotate] duration-200 ease-w-out group-hover/play:scale-105 group-hover/play:border-w-ink group-hover/play:bg-w-teal group-hover/play:text-w-strong group-hover/play:shadow-[0_3px_0_rgb(var(--w-ink))] group-focus-visible/play:border-w-ink group-focus-visible/play:bg-w-teal group-focus-visible/play:text-w-strong group-active/play:scale-95 motion-reduce:transform-none">
+          <Play size={18} weight="fill" className="translate-x-px" />
+        </span>
+        <span className="absolute inset-x-3 bottom-2.5 flex items-end justify-between gap-3">
+          <span className="min-w-0 truncate text-w-sm font-semibold text-w-onscrim">{item.name || "Video"}</span>
+          {duration > 0 && <span className="shrink-0 rounded-md bg-[rgb(var(--w-scrim)/0.6)] px-1.5 py-0.5 text-w-2xs font-semibold tabular-nums text-w-onscrim">{clock(duration)}</span>}
+        </span>
+      </button>
+    </span>
   );
 }
 

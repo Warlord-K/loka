@@ -92,6 +92,8 @@ pub struct NewWatch {
     matcher: Value,
     days: Option<i64>,
     note: Option<String>,
+    #[serde(default)]
+    change_only: bool,
 }
 
 fn github_prefix() -> String {
@@ -111,7 +113,7 @@ pub async fn add_watch(
         Ok(matcher) => matcher,
         Err(e) => return refuse(e.to_string()),
     };
-    let watch = match state.world.add_watch(id, &body.event_type, matcher, body.days, body.note.as_deref()).await {
+    let watch = match state.world.add_watch_with_options(id, &body.event_type, matcher, body.days, body.note.as_deref(), body.change_only).await {
         Ok(watch) => watch,
         Err(e) if e.to_string().starts_with("at most") => return refuse(e.to_string()),
         Err(e) => return Err(internal(e)),

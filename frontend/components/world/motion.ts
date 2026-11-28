@@ -1,4 +1,4 @@
-import type { Transition } from "framer-motion";
+import type { Transition } from "motion/react";
 
 export const EASE_SMOOTH = [0.22, 1, 0.36, 1] as const;
 export const EASE_SNAP = [0.23, 1, 0.32, 1] as const;
@@ -92,36 +92,11 @@ export function chipMotion(from: "top" | "bottom") {
 }
 
 const DRAWER: Transition = { type: "spring", bounce: 0, visualDuration: 0.36 };
-const DRAWER_OUT: Transition = { duration: 0.26 };
-
-export const SIDE_PANE_MOTION = {
-  initial: { opacity: 1 },
-  animate: { opacity: 1 },
-  exit: { opacity: 1, transition: DRAWER_OUT },
-};
-
-export const SIDE_DRAWER_MOTION = {
-  initial: { opacity: 0, width: 0 },
-  animate: { opacity: 1, width: "auto", transition: { width: DRAWER, opacity: { duration: 0.16 } } },
-  exit: { opacity: 0, width: 0, transition: { width: { duration: 0.24, ease: EASE_SMOOTH }, opacity: { duration: 0.16, ease: EASE_SMOOTH } } },
-};
 
 export const SIDE_CONTENT_MOTION = {
   initial: { opacity: 0, transform: "translateX(48px)" },
   animate: { opacity: 1, transform: "translateX(0px)", transition: { ...DRAWER, opacity: { duration: 0.18 } } },
   exit: { opacity: 0, transform: "translateX(64px)", transition: { duration: 0.26, ease: EASE_SMOOTH, opacity: { duration: 0.2, ease: EASE_SMOOTH } } },
-};
-
-export const LEFT_CONTENT_MOTION = {
-  initial: { opacity: 0, transform: "translateX(-48px)" },
-  animate: { opacity: 1, transform: "translateX(0px)", transition: { ...DRAWER, opacity: { duration: 0.18 } } },
-  exit: { opacity: 0, transform: "translateX(-64px)", transition: { duration: 0.26, ease: EASE_SMOOTH, opacity: { duration: 0.2, ease: EASE_SMOOTH } } },
-};
-
-export const BOTTOM_CONTENT_MOTION = {
-  initial: { opacity: 0, transform: "translateY(32px)" },
-  animate: { opacity: 1, transform: "translateY(0px)", transition: { ...DRAWER, opacity: { duration: 0.18 } } },
-  exit: { opacity: 0, transform: "translateY(40px)", transition: { duration: 0.24, ease: EASE_SMOOTH, opacity: { duration: 0.18, ease: EASE_SMOOTH } } },
 };
 
 export const DROP_HINT_MOTION = {
@@ -160,9 +135,3 @@ export const POPOVER_LAYOUT_MOTION = {
 export const SEGMENT_SPRING: Transition = { type: "spring", bounce: 0, visualDuration: 0.24 };
 
 export const CARD_LAYOUT: Transition = { layout: { type: "spring", bounce: 0, visualDuration: 0.3 } };
-
-export const SIDE_OVERLAY_MOTION = {
-  initial: { transform: "translateX(100%)" },
-  animate: { transform: "translateX(0%)", transition: { type: "spring", bounce: 0, visualDuration: 0.34 } },
-  exit: { transform: "translateX(100%)", transition: { type: "spring", bounce: 0, visualDuration: 0.26 } },
-} as const;

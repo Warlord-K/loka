@@ -18,6 +18,7 @@ export function scrollWithin(el: Element | null | undefined, opts: { block?: Blo
   if (!el) return;
   const area = scrollArea(el);
   if (!area) return;
+  if (area.scrollWidth <= area.clientWidth + 1 && area.scrollLeft === 0) return;
   const box = area.getBoundingClientRect();
   const rect = el.getBoundingClientRect();
   const delta = rect.top - box.top - area.clientTop;
@@ -53,6 +54,7 @@ export function scrollInlineWithin(el: Element | null | undefined, opts: { smoot
   if (!el) return;
   const area = inlineScrollArea(el);
   if (!area) return;
+  if (area.scrollWidth <= area.clientWidth + 1 && area.scrollLeft === 0) return;
   const box = area.getBoundingClientRect();
   const rect = el.getBoundingClientRect();
   const delta = rect.left - box.left - area.clientLeft;

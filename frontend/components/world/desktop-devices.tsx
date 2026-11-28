@@ -76,7 +76,7 @@ export function DesktopStatusButton({ controlPlane, onOpen }: { controlPlane: "c
   return (
     <button type="button" onClick={onOpen} title={`${label}: ${stateLabel}`} aria-label={`${label}: ${stateLabel}`} className={cn(BAR_CHIP, "hidden h-9 items-center gap-2 px-2.5 text-w-sm font-semibold text-w-text lg:flex")}>
       <Desktop size={18} weight="bold" className="shrink-0" />
-      <span className="hidden max-w-[9rem] truncate min-[1680px]:inline">{label}</span>
+      <span className="hidden max-w-36 truncate min-[1680px]:inline">{label}</span>
       <ConnectionMark state={state} size={16} label={stateLabel} />
     </button>
   );
@@ -165,7 +165,7 @@ export function DevicesPanel({ controlPlane, embedded = false, focusId }: { cont
   const settled = !loadingRunners && (!desktop || native !== null || error !== null);
   return (
     <Loaded ready={settled} label="Loading your devices">
-    <section id="world-devices" tabIndex={-1} className={cn("scroll-mt-5 outline-none", !embedded && "rounded-xl border-2 border-w-line bg-w-field/50 p-4 focus-visible:ring-2 focus-visible:ring-w-teal")}>
+    <section id="world-devices" tabIndex={-1} className={cn("scroll-mt-5 outline-hidden", !embedded && "rounded-xl border-2 border-w-line bg-w-field/50 p-4 focus-visible:ring-2 focus-visible:ring-w-teal")}>
       <div className="flex items-center justify-between gap-3">
         {embedded ? <span className="text-w-sm text-w-text2">This Mac</span> : (
           <div>

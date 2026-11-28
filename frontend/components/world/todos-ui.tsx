@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { Alarm, ArrowsOut, BellRinging, CalendarBlank, CaretRight, CheckSquare, CircleHalf, Clock, Copy, Flag, LinkSimple, Notepad, Plus, Quotes, Square, UserCircle, X, Check, type Icon } from "@phosphor-icons/react";
 import { MAIN_TARGET, sendQuote } from "./quote";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { BOTTOM_TOAST_MOTION, MODAL_MOTION, scrimMotion, CARD_LAYOUT } from "./motion";
 import { cn } from "@/lib/utils";
 import { useNow } from "@/lib/clock";
@@ -251,7 +251,7 @@ function TodoCard({
       }}
       className={cn(
         ITEM_CARD,
-        "group relative flex cursor-pointer items-start gap-3 px-3.5 py-3 text-w-base outline-none focus-visible:ring-2 focus-visible:ring-w-teal",
+        "group relative flex cursor-pointer items-start gap-3 px-3.5 py-3 text-w-base outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal",
         dragging && "opacity-40",
         (pending || closed) && "opacity-65",
         over && "before:absolute before:-top-1.5 before:inset-x-1 before:h-0.5 before:rounded-md before:bg-w-teal",
@@ -273,7 +273,7 @@ function TodoCard({
         </button>
       )}
       <span className="min-w-0 flex-1">
-        <span className={cn("line-clamp-4 break-words font-medium leading-snug text-w-strong", (pending || closed) && "font-normal text-w-muted line-through")}>{todo.text}</span>
+        <span className={cn("line-clamp-4 wrap-break-word font-medium leading-snug text-w-strong", (pending || closed) && "font-normal text-w-muted line-through")}>{todo.text}</span>
         <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-w-xs text-w-muted">
           <button
             type="button"
@@ -360,7 +360,7 @@ function ColumnAdd({ column, onAdd }: { column: Column; onAdd: (text: string, co
         onBlur={() => !draft.trim() && setOpen(false)}
         placeholder="New to-do, add 10m for a timer"
         aria-label="New to-do"
-        className="w-full rounded-lg border-2 border-w-line2 bg-w-field px-3 py-2 text-w-sm outline-none placeholder:text-w-faint focus:border-w-ink focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+        className="w-full rounded-lg border-2 border-w-line2 bg-w-field px-3 py-2 text-w-sm outline-hidden placeholder:text-w-faint focus:border-w-ink focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
       />
     </form>
   );
@@ -458,7 +458,7 @@ function TodoDetail({
         tabIndex={-1}
         role="dialog"
         aria-label="To-do"
-        className={cn(MODAL, "flex max-h-[min(88dvh,42rem)] max-w-[40rem] flex-col overflow-hidden p-0 outline-none @container")}
+        className={cn(MODAL, "flex max-h-[min(88dvh,42rem)] max-w-160 flex-col overflow-hidden p-0 outline-hidden @container")}
       >
         <div className="flex h-14 shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 px-3 sm:px-4">
           <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-2 text-w-sm">
@@ -532,7 +532,7 @@ function TodoDetail({
               }}
               aria-label="To-do text"
               rows={Math.min(8, Math.max(1, Math.ceil(text.length / 64)))}
-              className="-mx-2 w-[calc(100%+1rem)] resize-none rounded-lg bg-transparent px-2 py-1 text-w-lg font-semibold leading-snug text-w-strong outline-none transition-colors hover:bg-w-sand/50 focus:bg-w-sand/60"
+              className="-mx-2 w-[calc(100%+1rem)] resize-none rounded-lg bg-transparent px-2 py-1 text-w-lg font-semibold leading-snug text-w-strong outline-hidden transition-colors hover:bg-w-sand/50 focus:bg-w-sand/60"
             />
             <div className="mt-3 grid gap-x-6 gap-y-0.5 rounded-xl border-2 border-w-line bg-w-card/60 px-3 py-2 @lg:grid-cols-2">
               {field(CircleHalf, "Status", (
@@ -541,7 +541,7 @@ function TodoDetail({
                   ariaLabel="Status"
                   value={column}
                   onChange={(v) => onMove(v as Column)}
-                  className="w-auto min-w-[9rem]"
+                  className="w-auto min-w-36"
                   options={COLUMNS.map((c) => ({ value: c.id, label: c.label, icon: columnMark(c.id) }))}
                 />
               ))}
@@ -558,7 +558,7 @@ function TodoDetail({
                   ariaLabel="Priority"
                   value={String(todo.priority)}
                   onChange={(v) => onPatch({ priority: Number(v) }, { priority: Number(v) })}
-                  className="w-auto min-w-[9rem]"
+                  className="w-auto min-w-36"
                   options={PRIORITY.map((p, i) => ({ value: String(i), label: p.label, icon: <PriorityMark level={i} /> }))}
                 />
               ))}
@@ -602,7 +602,7 @@ function TodoDetail({
                           fromMinutes(minutes);
                         }}
                       >
-                        <input value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="In 45m, 2h, 1h30m" aria-label="Custom timer length" className="h-8 min-w-0 flex-1 rounded-lg border-2 border-w-line bg-w-field px-2.5 text-w-xs outline-none transition-colors focus:border-w-ink" />
+                        <input value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="In 45m, 2h, 1h30m" aria-label="Custom timer length" className="h-8 min-w-0 flex-1 rounded-lg border-2 border-w-line bg-w-field px-2.5 text-w-xs outline-hidden transition-colors focus:border-w-ink" />
                         <button type="submit" className={BTN_SECONDARY_SM}>Set</button>
                       </form>
                       <form
@@ -617,7 +617,7 @@ function TodoDetail({
                           setTimer(when);
                         }}
                       >
-                        <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} aria-label="Timer date and time" className="h-8 min-w-0 flex-1 rounded-lg border-2 border-w-line bg-w-field px-2.5 text-w-xs outline-none transition-colors focus:border-w-ink" />
+                        <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} aria-label="Timer date and time" className="h-8 min-w-0 flex-1 rounded-lg border-2 border-w-line bg-w-field px-2.5 text-w-xs outline-hidden transition-colors focus:border-w-ink" />
                         <button type="submit" className={BTN_SECONDARY_SM}>Set</button>
                       </form>
                       {timerError && <p className="text-w-xs text-w-danger">{timerError}</p>}
@@ -650,7 +650,7 @@ function TodoDetail({
                   text={text}
                   handles={handles}
                   onOpenAgent={(id) => window.dispatchEvent(new CustomEvent("world:open-agent", { detail: { id } }))}
-                  className="select-text break-words text-w-sm leading-relaxed text-w-text"
+                  className="select-text text-w-sm leading-relaxed! text-w-text"
                 />
               </div>
             </div>}

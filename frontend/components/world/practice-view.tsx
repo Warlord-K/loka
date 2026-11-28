@@ -3,7 +3,7 @@
 import { ListEmpty } from "./settings-shell";
 import { openAcademy } from "@/lib/loka";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import {
   ArrowLeft,
   ArrowUUpLeft,
@@ -168,7 +168,7 @@ function CheckBody({
       {parts.map(([key, heading, text]) => (
         <section key={key}>
           <h4 className={cn("text-w-xs font-semibold", key === "fix" ? "text-w-warn" : key === "right" ? "text-w-ok" : "text-w-link")}>{heading}</h4>
-          <RichText text={text} handles={handles} onOpenAgent={onOpenAgent} className="text-w-sm leading-relaxed text-w-text" />
+          <RichText text={text} handles={handles} onOpenAgent={onOpenAgent} className="text-w-sm leading-relaxed! text-w-text" />
         </section>
       ))}
     </div>
@@ -443,7 +443,7 @@ export function PracticeView({
         ariaLabel="Tool"
         value={prefs.tool}
         onChange={(tool) => setPrefs((p) => ({ ...p, tool }))}
-        itemClassName="grid h-8 w-9 place-items-center px-0 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-11"
+        itemClassName="grid h-8 w-9 place-items-center px-0 pointer-coarse:h-10 pointer-coarse:w-11"
         options={TOOLS.map(({ tool, label, icon: ToolIcon }) => ({ value: tool, title: label, ariaLabel: label, label: (on: boolean) => <ToolIcon size={16} weight={on ? "fill" : "bold"} /> }))}
       />
       <Segmented
@@ -451,7 +451,7 @@ export function PracticeView({
         ariaLabel="Size"
         value={prefs.sizes[prefs.tool]}
         onChange={(i) => setPrefs((p) => ({ ...p, sizes: { ...p.sizes, [p.tool]: i } }))}
-        itemClassName="grid h-8 w-8 place-items-center px-0 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10"
+        itemClassName="grid h-8 w-8 place-items-center px-0 pointer-coarse:h-10 pointer-coarse:w-10"
         options={TOOL_SIZES[prefs.tool].map((_, i) => ({
           value: i,
           title: ["Thin", "Medium", "Thick"][i],
@@ -469,7 +469,7 @@ export function PracticeView({
               aria-label={INK_COLOR_LABEL[c]}
               title={INK_COLOR_LABEL[c]}
               onClick={() => setPrefs((p) => ({ ...p, color: c }))}
-              className={cn("grid h-8 w-8 place-items-center rounded-md transition-colors [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10", EASE, FOCUS, "focus-visible:ring-offset-0", prefs.color === c ? "bg-w-sand" : "hover:bg-w-sand/60")}
+              className={cn("grid h-8 w-8 place-items-center rounded-md transition-colors pointer-coarse:h-10 pointer-coarse:w-10", EASE, FOCUS, "focus-visible:ring-offset-0", prefs.color === c ? "bg-w-sand" : "hover:bg-w-sand/60")}
             >
               <span aria-hidden className={cn("block h-4 w-4 rounded-md border-2", SWATCH[c], prefs.color === c ? "border-w-ink" : "border-w-line2")} />
             </button>
@@ -493,7 +493,7 @@ export function PracticeView({
             onClick={() => setPrefs((p) => ({ ...p, guide: !p.guide }))}
             aria-label="Guide grid"
             title={prefs.guide ? "Hide the guide grid" : "Show the four square guide grid"}
-            className={cn(ICON_BTN, prefs.guide && "!bg-w-invert !text-w-oninvert")}
+            className={cn(ICON_BTN, prefs.guide && "bg-w-invert! text-w-oninvert!")}
           >
             <GridFour size={15} weight="bold" />
           </button>
@@ -505,7 +505,7 @@ export function PracticeView({
             onClick={() => setPrefs((p) => ({ ...p, finger: !p.finger }))}
             aria-label="Draw with a finger too"
             title={prefs.finger ? "Fingers draw too" : "Only the pen draws, so your palm can rest on the screen"}
-            className={cn(ICON_BTN, prefs.finger && "!bg-w-invert !text-w-oninvert")}
+            className={cn(ICON_BTN, prefs.finger && "bg-w-invert! text-w-oninvert!")}
           >
             <HandPointing size={15} weight="bold" />
           </button>
@@ -523,7 +523,7 @@ export function PracticeView({
       ariaLabel="Coach"
       size="sm"
       icon={coach ? <AgentFace agent={coach} size={18} /> : <Student size={14} weight="duotone" />}
-      className="max-w-[14rem]"
+      className="max-w-56"
     />
   );
 
@@ -541,7 +541,7 @@ export function PracticeView({
                 aria-pressed={on}
                 aria-label={`Attempt ${a.n}${check ? ", checked" : ", waiting for the coach"}`}
                 title={`Attempt ${a.n}`}
-                className={cn("relative block h-16 w-16 overflow-hidden rounded-lg border-2 bg-w-field transition-[border-color,transform]", EASE, FOCUS, "focus-visible:ring-offset-0", on ? "border-w-ink" : "border-w-line2 hover:border-w-ink")}
+                className={cn("relative block h-16 w-16 overflow-hidden rounded-lg border-2 bg-w-field transition-[border-color,transform,translate,scale,rotate]", EASE, FOCUS, "focus-visible:ring-offset-0", on ? "border-w-ink" : "border-w-line2 hover:border-w-ink")}
               >
                 {a.image_upload_id && <img src={`/api/world/uploads/${a.image_upload_id}`} alt="" loading="lazy" className="h-full w-full object-contain" />}
                 <span className="absolute left-0.5 top-0.5 rounded-[0.3rem] bg-w-invert px-1 text-w-3xs font-semibold tabular-nums text-w-oninvert">{a.n}</span>
@@ -566,7 +566,7 @@ export function PracticeView({
         {...(panelAttempt && checkOf(panelAttempt.check)
           ? quoteProps(panelAttempt.coach_message_id ? `msg:${panelAttempt.coach_message_id}` : `report:${panelAttempt.report_id}`, `Attempt ${panelAttempt.n} of ${report.title}`)
           : {})}
-        className="order-2 select-text rounded-xl border-2 border-w-line bg-w-card p-3 @3xl/practice:order-none"
+        className="order-2 select-text rounded-xl border-2 border-w-line bg-w-card p-3 @3xl/practice:order-0"
       >
         {panelAttempt ? (
           <>
@@ -606,7 +606,7 @@ export function PracticeView({
             e.preventDefault();
             void ready();
           }}
-          className="order-1 flex flex-col gap-2 @3xl/practice:order-none"
+          className="order-1 flex flex-col gap-2 @3xl/practice:order-0"
         >
           <span className="text-w-xs font-semibold text-w-text2" aria-hidden>
             Note for {coach ? coach.name : "your coach"} <span className="font-normal text-w-muted">(optional, or say ready)</span>
@@ -629,7 +629,7 @@ export function PracticeView({
             <button type="submit" disabled={sending || !data || readyBlocked} title={readyBlocked ? "Already sent. Change the page or start a new attempt" : undefined} className={cn(BTN_PRIMARY, "flex-1 disabled:opacity-60")}>
               {sending ? <Shimmer>Sending</Shimmer> : readyBlocked ? "Sent" : "Ready"}
             </button>
-            <span className="hidden items-center gap-0.5 [@media(pointer:fine)]:inline-flex" aria-hidden>
+            <span className="hidden items-center gap-0.5 pointer-fine:inline-flex" aria-hidden>
               {readyKeys().map((k) => (
                 <Keycap key={k}>{k}</Keycap>
               ))}
@@ -638,7 +638,7 @@ export function PracticeView({
         </form>
       )}
       {error && (
-        <p role="alert" className="order-1 text-w-xs text-w-danger @3xl/practice:order-none">
+        <p role="alert" className="order-1 text-w-xs text-w-danger @3xl/practice:order-0">
           {error}
         </p>
       )}
@@ -664,7 +664,7 @@ export function PracticeView({
             }
           }}
           aria-label="Practice title"
-          className="min-w-0 flex-1 basis-40 rounded-md bg-transparent px-1 py-0.5 text-w-md font-semibold text-w-strong outline-none hover:bg-w-sand/60 focus:bg-w-field focus:ring-1 focus:ring-inset focus:ring-w-ink/40"
+          className="min-w-0 flex-1 basis-40 rounded-md bg-transparent px-1 py-0.5 text-w-md font-semibold text-w-strong outline-hidden hover:bg-w-sand/60 focus:bg-w-field focus:ring-1 focus:ring-inset focus:ring-w-ink/40"
         />
         )}
         {subject &&
@@ -703,7 +703,7 @@ export function PracticeView({
           ) : (
             !readOnly && toolbar
           )}
-          <div className={cn("relative w-full shrink-0 @3xl/practice:aspect-auto @3xl/practice:min-h-0 @3xl/practice:flex-1", subject === "japanese" ? "aspect-square" : "aspect-[4/3]")}>
+          <div className={cn("relative w-full shrink-0 @3xl/practice:aspect-auto @3xl/practice:min-h-0 @3xl/practice:flex-1", subject === "japanese" ? "aspect-square" : "aspect-4/3")}>
             {!readOnly && (
             <PracticePad
               ref={padRef}

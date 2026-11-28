@@ -78,14 +78,14 @@ export function PatchViewer({ title, uploadId, summary }: PatchPresentation) {
       {error && <div className="grid flex-1 place-items-center p-6"><p role="alert" className="max-w-md text-center text-w-sm text-w-danger">{error}</p></div>}
       {patch && file && (
         <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] @2xl:grid-cols-[minmax(11rem,15rem)_minmax(0,1fr)] @2xl:grid-rows-1">
-          <nav aria-label="Changed files" className="max-h-40 min-h-0 overflow-y-auto border-b-2 border-w-line bg-w-card p-2 [scrollbar-width:thin] @2xl:max-h-none @2xl:border-b-0 @2xl:border-r-2">
+          <nav aria-label="Changed files" className="max-h-40 min-h-0 overflow-y-auto border-b-2 border-w-line bg-w-card p-2 scrollbar-thin @2xl:max-h-none @2xl:border-b-0 @2xl:border-r-2">
             {patch.files.map((item, index) => (
               <button
                 key={item.id}
                 type="button"
                 aria-current={index === selected ? "true" : undefined}
                 onClick={() => setSelected(index)}
-                className={cn("mb-1 block w-full border-l-2 px-2 py-2 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-w-teal", index === selected ? "border-w-ink bg-w-sand text-w-strong" : "border-transparent text-w-text2 hover:bg-w-paper")}
+                className={cn("mb-1 block w-full border-l-2 px-2 py-2 text-left outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-w-teal", index === selected ? "border-w-ink bg-w-sand text-w-strong" : "border-transparent text-w-text2 hover:bg-w-paper")}
               >
                 <span className="block truncate font-mono text-w-2xs" title={item.path}>{item.path}</span>
                 <span className="mt-0.5 flex items-center justify-between gap-2 text-w-3xs text-w-muted">
@@ -95,7 +95,7 @@ export function PatchViewer({ title, uploadId, summary }: PatchPresentation) {
               </button>
             ))}
           </nav>
-          <div className="min-h-0 overflow-auto p-3 [scrollbar-width:thin]">
+          <div className="min-h-0 overflow-auto p-3 scrollbar-thin">
             {file.patch ? (
               <DiffView path={file.path} patch={file.patch} summary={file.detail} />
             ) : (
@@ -141,7 +141,7 @@ export function PatchCard(props: PatchPresentation) {
         </div>
       </section>
       {fallback && createPortal(
-        <dialog ref={dialogRef} aria-label={props.title} onClose={() => { setFallback(false); triggerRef.current?.focus(); }} className="fixed inset-4 z-[120] m-auto h-[calc(100%-2rem)] w-[calc(100%-2rem)] max-w-[90rem] overflow-hidden rounded-xl border-2 border-w-ink bg-w-paper p-0 shadow-[0_6px_0_rgb(var(--w-ink))] backdrop:bg-w-ink/35 lg:inset-8 lg:h-[calc(100%-4rem)] lg:w-[calc(100%-4rem)]">
+        <dialog ref={dialogRef} aria-label={props.title} onClose={() => { setFallback(false); triggerRef.current?.focus(); }} className="fixed inset-4 z-120 m-auto h-[calc(100%-2rem)] w-[calc(100%-2rem)] max-w-360 overflow-hidden rounded-xl border-2 border-w-ink bg-w-paper p-0 shadow-[0_6px_0_rgb(var(--w-ink))] backdrop:bg-w-ink/35 lg:inset-8 lg:h-[calc(100%-4rem)] lg:w-[calc(100%-4rem)]">
           <div className="relative flex h-full min-h-0 w-full">
             <PatchViewer {...props} />
             <button ref={closeRef} type="button" onClick={close} aria-label="Close patch" title="Close" className={cn(BTN_SECONDARY_SM, "absolute right-3 top-3 z-10 h-8 w-8 p-0")}>

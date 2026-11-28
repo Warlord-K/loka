@@ -266,7 +266,7 @@ export function MessageLink({ reference, label, card = false }: { reference: str
         onClick={open}
         disabled={!link}
         aria-label={link ? `Open ${link.author}'s message` : "Loading message"}
-        className="my-1 flex w-full max-w-lg flex-col gap-1 rounded-lg border-2 border-l-[6px] border-w-ink bg-w-card px-3 py-2 text-left shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,background-color] duration-100 hover:bg-w-field active:translate-y-px"
+        className="my-1 flex w-full max-w-lg flex-col gap-1 rounded-lg border-2 border-l-[6px] border-w-ink bg-w-card px-3 py-2 text-left shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,translate,scale,rotate,background-color] duration-100 hover:bg-w-field active:translate-y-px"
       >
         {link ? (
           <>
@@ -287,7 +287,7 @@ export function MessageLink({ reference, label, card = false }: { reference: str
         {...sourceProps}
         onClick={open}
         disabled={!link}
-        className="inline-flex max-w-[min(22rem,80vw)] items-center gap-1 rounded-md border-2 border-w-ink bg-w-sand px-1.5 py-px align-middle text-w-xs font-semibold text-w-warn shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,background-color] duration-100 hover:bg-w-field active:translate-y-px"
+        className="inline-flex max-w-[min(22rem,80vw)] items-center gap-1 rounded-md border-2 border-w-ink bg-w-sand px-1.5 py-px align-middle text-w-xs font-semibold text-w-warn shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,translate,scale,rotate,background-color] duration-100 hover:bg-w-field active:translate-y-px"
       >
         <ArrowBendUpLeft size={12} weight="bold" className="shrink-0" />
         <span className="truncate">{text}</span>

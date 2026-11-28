@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { FileArrowUp, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { MAX_IMPORT_BYTES, importProblem, parseDotenv, type DotenvEntry } from "@/lib/dotenv-parse";

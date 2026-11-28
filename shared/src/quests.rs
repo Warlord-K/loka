@@ -25,7 +25,32 @@ pub const PACES: [&str; 3] = ["normal", "quick", "urgent"];
 pub const QUICK_ALONE: &str = "a quick quest runs once without a plan; drop plan_first and attempts, or use pace normal";
 pub const PLAN_APPROVE: &str = "Approve";
 pub const PLAN_REDIRECT: &str = "Redirect";
+pub const QUICK_MAX_WAKES: i32 = 3;
+pub const NORMAL_MAX_WAKES: i32 = 8;
+pub const URGENT_MAX_WAKES: i32 = 8;
+pub const MAX_ALLOWED_WAKES: i32 = 100;
+pub const QUICK_MAX_SPEND_USD: f64 = 3.0;
+pub const NORMAL_MAX_SPEND_USD: f64 = 15.0;
+pub const URGENT_MAX_SPEND_USD: f64 = 15.0;
+pub const MAX_ALLOWED_SPEND_USD: f64 = 500.0;
+pub const QUEST_CAP_RAISE: &str = "Raise cap and continue";
+pub const QUEST_CAP_WRAP: &str = "Wrap up as is";
 
+pub fn default_max_wakes_for_pace(pace: &str) -> i32 {
+    match pace {
+        "quick" => QUICK_MAX_WAKES,
+        "urgent" => URGENT_MAX_WAKES,
+        _ => NORMAL_MAX_WAKES,
+    }
+}
+
+pub fn default_max_spend_usd_for_pace(pace: &str) -> f64 {
+    match pace {
+        "quick" => QUICK_MAX_SPEND_USD,
+        "urgent" => URGENT_MAX_SPEND_USD,
+        _ => NORMAL_MAX_SPEND_USD,
+    }
+}
 macro_rules! plan_contracts {
     ($plan:literal) => {
         pub const PLAN_FIRST: &str = concat!(
@@ -315,6 +340,12 @@ pub struct QuestOptions {
     #[serde(default)]
     #[sqlx(default)]
     pub crew_variants: Option<Value>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub max_wakes: Option<i32>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub max_spend_usd: Option<f64>,
 }
 
 impl QuestOptions {
@@ -352,6 +383,57 @@ impl QuestOptions {
     pub fn single_variant(&self) -> Option<ReviewerChoice> {
         (self.attempts <= 1).then(|| self.variant(1)).flatten()
     }
+
+    pub fn effective_max_wakes(&self) -> i32 {
+        self.max_wakes.unwrap_or_else(|| default_max_wakes_for_pace(&self.pace))
+    }
+
+    pub fn effective_max_spend_usd(&self) -> f64 {
+        self.max_spend_usd.unwrap_or_else(|| default_max_spend_usd_for_pace(&self.pace))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestBudgetState {
+    pub pace: String,
+    pub wakes_used: i64,
+    pub max_wakes: i32,
+    pub spend_usd: f64,
+    pub max_spend_usd: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestCapKind {
+    Wakes,
+    Spend,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestCapBreach {
+    pub kind: QuestCapKind,
+    pub budget: QuestBudgetState,
+    pub reason: String,
+}
+
+impl QuestBudgetState {
+    pub fn breach(&self) -> Option<QuestCapBreach> {
+        if self.wakes_used >= i64::from(self.max_wakes) {
+            let reason = format!(
+                "reached the {} pace wake cap ({}/{} wakes; ${:.2}/${:.2} spent)",
+                self.pace, self.wakes_used, self.max_wakes, self.spend_usd, self.max_spend_usd
+            );
+            return Some(QuestCapBreach { kind: QuestCapKind::Wakes, budget: self.clone(), reason });
+        }
+        if self.spend_usd >= self.max_spend_usd {
+            let reason = format!(
+                "reached the {} pace spend cap (${:.2}/${:.2} spent; {}/{} wakes)",
+                self.pace, self.spend_usd, self.max_spend_usd, self.wakes_used, self.max_wakes
+            );
+            return Some(QuestCapBreach { kind: QuestCapKind::Spend, budget: self.clone(), reason });
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -376,6 +458,10 @@ pub struct QuestChoice {
     pub crew_variants: Option<Vec<Value>>,
     #[serde(default)]
     pub executor: Option<Value>,
+    #[serde(default)]
+    pub max_wakes: Option<i64>,
+    #[serde(default)]
+    pub max_spend_usd: Option<f64>,
 }
 
 pub const EXECUTOR_ALONE: &str = "executor runs the quest once on that CLI and model; for several tries use attempts with attempt_variants instead";
@@ -391,6 +477,8 @@ pub struct ValidChoice {
     pub asking: Option<String>,
     pub crew_size: Option<i16>,
     pub crew_variants: Option<Value>,
+    pub max_wakes: Option<i32>,
+    pub max_spend_usd: Option<f64>,
 }
 
 impl ValidChoice {
@@ -404,6 +492,8 @@ impl ValidChoice {
             && self.asking.is_none()
             && self.crew_size.is_none()
             && self.crew_variants.is_none()
+            && self.max_wakes.is_none()
+            && self.max_spend_usd.is_none()
     }
 }
 
@@ -467,9 +557,24 @@ impl QuestChoice {
             Some(_) => return Err(crate::quest_questions::CREW_VARIANTS_ERROR.into()),
         };
         let executor = args.get("executor").filter(|v| !v.is_null()).cloned();
-        Ok(Self { plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants, executor })
+        let max_wakes = match args.get("max_wakes") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                    .ok_or("max_wakes must be a whole number from 1 to 100")?,
+            ),
+        };
+        let max_spend_usd = match args.get("max_spend_usd") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                    .ok_or("max_spend_usd must be a positive number up to 500")?,
+            ),
+        };
+        Ok(Self { plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants, executor, max_wakes, max_spend_usd })
     }
-
     pub fn validate(&self) -> std::result::Result<ValidChoice, String> {
         if self.executor.is_some() && (self.attempt_variants.is_some() || self.attempts.is_some_and(|n| n > 1)) {
             return Err(EXECUTOR_ALONE.into());
@@ -528,7 +633,17 @@ impl QuestChoice {
             .as_deref()
             .map(|items| crate::quest_questions::clean_crew_variants(items, crew_size))
             .transpose()?;
-        Ok(ValidChoice { plan_first: self.plan_first, attempts, variants, ci_feedback: self.ci_feedback, pace, context, asking, crew_size, crew_variants })
+        let max_wakes = match self.max_wakes {
+            None => None,
+            Some(n) if (1..=i64::from(MAX_ALLOWED_WAKES)).contains(&n) => Some(n as i32),
+            Some(_) => return Err(format!("max_wakes must be between 1 and {MAX_ALLOWED_WAKES}")),
+        };
+        let max_spend_usd = match self.max_spend_usd {
+            None => None,
+            Some(v) if v.is_finite() && v > 0.0 && v <= MAX_ALLOWED_SPEND_USD => Some(v),
+            Some(_) => return Err(format!("max_spend_usd must be greater than 0 and at most {MAX_ALLOWED_SPEND_USD}")),
+        };
+        Ok(ValidChoice { plan_first: self.plan_first, attempts, variants, ci_feedback: self.ci_feedback, pace, context, asking, crew_size, crew_variants, max_wakes, max_spend_usd })
     }
 }
 
@@ -946,7 +1061,7 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
         .as_ref()
         .map(|v| Value::Array(v.iter().map(ReviewerChoice::to_value).collect()));
     let current = sqlx::query_as::<_, QuestOptions>(
-        "SELECT plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants
+        "SELECT plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants, max_wakes, max_spend_usd
          FROM agent_tasks WHERE id = $1 FOR UPDATE",
     )
     .bind(task_id)
@@ -968,7 +1083,8 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
              attempt_variants = COALESCE($4, attempt_variants), ci_feedback = COALESCE($5, ci_feedback),
              pace = COALESCE($6, pace), context = COALESCE($7, context),
              asking = COALESCE($8, asking), crew_size = COALESCE($9, crew_size),
-             crew_variants = COALESCE($10, crew_variants), updated_at = NOW()
+             crew_variants = COALESCE($10, crew_variants), max_wakes = COALESCE($11, max_wakes),
+             max_spend_usd = COALESCE($12, max_spend_usd), updated_at = NOW()
          WHERE id = $1",
     )
     .bind(task_id)
@@ -981,6 +1097,8 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
     .bind(choice.asking.as_deref())
     .bind(choice.crew_size)
     .bind(&choice.crew_variants)
+    .bind(choice.max_wakes)
+    .bind(choice.max_spend_usd)
     .execute(&mut **tx)
     .await?;
     if choice.plan_first == Some(false) {
@@ -1016,6 +1134,155 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
         }
     }
     Ok(())
+}
+
+pub(crate) async fn quest_budget_in(tx: &mut Transaction<'_, Postgres>, task_id: Uuid) -> Result<Option<QuestBudgetState>> {
+    let row = sqlx::query_as::<_, (String, Option<i32>, Option<f64>, i64, f64)>(
+        "SELECT
+           t.pace,
+           t.max_wakes,
+           t.max_spend_usd,
+           GREATEST(
+             (SELECT COUNT(*) FROM session_runs r
+              WHERE r.task_id = t.id AND r.kind IN ('task', 'followup', 'review') AND r.status <> 'cancelled'),
+             (SELECT COUNT(*) FROM agent_wake_ledgers l
+              WHERE l.task_id = t.id AND l.outcome <> 'cancelled')
+           ) AS wakes_used,
+           COALESCE((SELECT SUM(r.cost_usd) FROM session_runs r WHERE r.task_id = t.id), 0.0)::float8 AS spend_usd
+         FROM agent_tasks t
+         WHERE t.id = $1",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.map(|(pace, max_wakes, max_spend_usd, wakes_used, spend_usd)| {
+        let max_wakes = max_wakes.unwrap_or_else(|| default_max_wakes_for_pace(&pace));
+        let max_spend_usd = max_spend_usd.unwrap_or_else(|| default_max_spend_usd_for_pace(&pace));
+        QuestBudgetState { pace, wakes_used, max_wakes, spend_usd, max_spend_usd }
+    }))
+}
+
+pub(crate) async fn quest_cap_breached_in(tx: &mut Transaction<'_, Postgres>, task_id: Uuid) -> Result<Option<QuestCapBreach>> {
+    Ok(quest_budget_in(tx, task_id).await?.and_then(|budget| budget.breach()))
+}
+
+pub(crate) async fn record_quest_cap_handoff_in(
+    tx: &mut Transaction<'_, Postgres>,
+    task_id: Uuid,
+    agent_id: Uuid,
+    next_step: &str,
+    breach: &QuestCapBreach,
+) -> Result<bool> {
+    let duplicate = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+           SELECT 1 FROM agent_messages
+           WHERE agent_id = $1
+             AND meta->'quest_cap'->>'task_id' = $2::text
+             AND COALESCE((meta->'quest_cap'->>'max_wakes')::int, 0) = $3
+             AND COALESCE((meta->'quest_cap'->>'max_spend_usd')::float8, 0) = $4
+         )",
+    )
+    .bind(agent_id)
+    .bind(task_id)
+    .bind(breach.budget.max_wakes)
+    .bind(breach.budget.max_spend_usd)
+    .fetch_one(&mut **tx)
+    .await?;
+    if duplicate {
+        return Ok(false);
+    }
+    let title = sqlx::query_scalar::<_, String>("SELECT title FROM agent_tasks WHERE id = $1")
+        .bind(task_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .unwrap_or_else(|| "this quest".to_string());
+    let agent_name = sqlx::query_scalar::<_, String>("SELECT name FROM agent_profiles WHERE id = $1")
+        .bind(agent_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .unwrap_or_else(|| "Agent".to_string());
+    let main_session = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM agent_sessions WHERE agent_id = $1 AND role = 'main' AND status <> 'archived' ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(agent_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let choices = vec![QUEST_CAP_RAISE.to_string(), QUEST_CAP_WRAP.to_string()];
+    let body = format!(
+        "Stopped \"{title}\" before {next_step}: it {}. Raise its cap to continue, or wrap up with what is done so far?",
+        breach.reason
+    );
+    let meta = json!({
+        "kind": "ask",
+        "choices": choices,
+        "task_id": task_id,
+        "quest_cap": {
+            "task_id": task_id,
+            "kind": breach.kind,
+            "pace": breach.budget.pace,
+            "next_step": next_step,
+            "wakes_used": breach.budget.wakes_used,
+            "max_wakes": breach.budget.max_wakes,
+            "spend_usd": breach.budget.spend_usd,
+            "max_spend_usd": breach.budget.max_spend_usd,
+        },
+    });
+    let message_id = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO agent_messages (agent_id, author_kind, author_user_id, author_agent_id, body, session_id, run_id, meta)
+         VALUES ($1, 'agent', NULL, $1, $2, $3, NULL, $4)
+         RETURNING id",
+    )
+    .bind(agent_id)
+    .bind(&body)
+    .bind(main_session)
+    .bind(&meta)
+    .fetch_one(&mut **tx)
+    .await?;
+    let mut created = NewEvent::new("message.created")
+        .agent(agent_id)
+        .task(Some(task_id))
+        .payload(json!({ "message_id": message_id, "author": agent_name, "author_kind": "agent", "body": body, "ask": true }));
+    if let Some(session_id) = main_session {
+        created = created.session(session_id);
+    }
+    crate::world::emit_in(tx, &created, None).await?;
+    crate::world::emit_in(
+        tx,
+        &NewEvent::new("attention.requested")
+            .agent(agent_id)
+            .task(Some(task_id))
+            .payload(json!({
+                "text": body,
+                "agent": agent_name,
+                "message_id": message_id,
+                "choices": choices,
+                "quest_cap": true,
+            })),
+        None,
+    )
+    .await?;
+    crate::world::emit_in(
+        tx,
+        &NewEvent::new("quest.cap_reached")
+            .agent(agent_id)
+            .task(Some(task_id))
+            .payload(json!({
+                "task_id": task_id,
+                "kind": breach.kind,
+                "reason": breach.reason,
+                "next_step": next_step,
+                "pace": breach.budget.pace,
+                "wakes_used": breach.budget.wakes_used,
+                "max_wakes": breach.budget.max_wakes,
+                "spend_usd": breach.budget.spend_usd,
+                "max_spend_usd": breach.budget.max_spend_usd,
+                "message_id": message_id,
+                "quiet": true,
+            })),
+        None,
+    )
+    .await?;
+    Ok(true)
 }
 
 impl WorldStore {
@@ -1401,12 +1668,36 @@ impl WorldStore {
 
     pub async fn quest_options(&self, task_id: Uuid) -> Result<QuestOptions> {
         Ok(sqlx::query_as::<_, QuestOptions>(
-            "SELECT plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants FROM agent_tasks WHERE id = $1",
+            "SELECT plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants, max_wakes, max_spend_usd FROM agent_tasks WHERE id = $1",
         )
         .bind(task_id)
         .fetch_optional(self.pool())
         .await?
-        .unwrap_or(QuestOptions { plan_first: false, attempts: 1, attempt_variants: json!([]), ci_feedback: false, pace: "normal".into(), context: None, asking: None, crew_size: None, crew_variants: None }))
+        .unwrap_or(QuestOptions { plan_first: false, attempts: 1, attempt_variants: json!([]), ci_feedback: false, pace: "normal".into(), context: None, asking: None, crew_size: None, crew_variants: None, max_wakes: None, max_spend_usd: None }))
+    }
+
+    pub async fn quest_budget(&self, task_id: Uuid) -> Result<Option<QuestBudgetState>> {
+        let mut tx = self.pool().begin().await?;
+        let budget = quest_budget_in(&mut tx, task_id).await?;
+        tx.commit().await?;
+        Ok(budget)
+    }
+
+    pub async fn quest_cap_breached(&self, task_id: Uuid) -> Result<Option<QuestCapBreach>> {
+        Ok(self.quest_budget(task_id).await?.and_then(|b| b.breach()))
+    }
+
+    pub async fn record_quest_cap_handoff(
+        &self,
+        task_id: Uuid,
+        agent_id: Uuid,
+        next_step: &str,
+        breach: &QuestCapBreach,
+    ) -> Result<bool> {
+        let mut tx = self.pool().begin().await?;
+        let sent = record_quest_cap_handoff_in(&mut tx, task_id, agent_id, next_step, breach).await?;
+        tx.commit().await?;
+        Ok(sent)
     }
 
     pub async fn set_quest_options(&self, task_id: Uuid, choice: &ValidChoice) -> Result<()> {
@@ -2765,8 +3056,11 @@ impl WorldStore {
         Ok(attempts_outcome(&rows))
     }
 
-    pub async fn settle_attempts(&self, task_id: Uuid, winner: Uuid) -> Result<Vec<AttemptCost>> {
+    pub async fn settle_attempts(&self, task_id: Uuid, winner: Uuid) -> Result<Option<Vec<AttemptCost>>> {
         let mut tx = self.pool().begin().await?;
+        if crate::world::quest_held_in(&mut tx, task_id).await? {
+            return Ok(None);
+        }
         let lost = sqlx::query_as::<_, AttemptCost>(
             "UPDATE agent_sessions s
              SET attempt_state = 'lost', status = 'archived', updated_at = NOW()
@@ -2803,7 +3097,7 @@ impl WorldStore {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(lost)
+        Ok(Some(lost))
     }
 
     pub async fn announce_attempts(&self, agent_id: Uuid, task_id: Uuid, winner: &AgentSession, lost: &[AttemptCost], why: &str) -> Result<()> {
@@ -4134,7 +4428,7 @@ mod tests {
         assert_eq!(store.finish_attempt(one.id, true).await?, AttemptsOutcome::Waiting);
         assert_eq!(store.finish_attempt(one.id, true).await?, AttemptsOutcome::Settled);
         assert_eq!(store.finish_attempt(two.id, true).await?, AttemptsOutcome::Compare(vec![one.id, two.id]));
-        let lost = store.settle_attempts(race, two.id).await?;
+        let lost = store.settle_attempts(race, two.id).await?.expect("settled");
         assert_eq!(lost.len(), 1);
         assert_eq!(lost[0].session_id, one.id);
         assert!((lost[0].cost_usd - 1.5).abs() < 1e-9);
@@ -4144,6 +4438,7 @@ mod tests {
 
         let milestones = MilestoneStore::new(pool.clone());
         let merge = milestones.add(race, &[NewMilestone { title: "merge".into(), kind: "merge".into() }]).await?;
+        sqlx::query("UPDATE task_milestones SET status = 'active' WHERE id = $1").bind(merge[0].id).execute(&pool).await?;
         let first = milestones.reopen_for_ci(race, merge[0].id, "abc123", &json!(["CI / test"]), "fix ci").await?;
         let first = first.expect("ci follow-up queued");
         let reopened = store.get_run(first).await?.unwrap();
@@ -4566,7 +4861,7 @@ mod tests {
 
     #[test]
     fn variants_are_per_attempt() {
-        let options = QuestOptions { plan_first: false, attempts: 3, attempt_variants: json!([{"model": "a"}, {"cli": "codex", "model": "b"}]), ci_feedback: false, pace: "normal".into(), context: None, asking: None, crew_size: None, crew_variants: None };
+        let options = QuestOptions { plan_first: false, attempts: 3, attempt_variants: json!([{"model": "a"}, {"cli": "codex", "model": "b"}]), ci_feedback: false, pace: "normal".into(), context: None, asking: None, crew_size: None, crew_variants: None, max_wakes: None, max_spend_usd: None };
         assert_eq!(options.variant(1).unwrap().model, "a");
         assert_eq!(options.variant(2).unwrap().cli.as_deref(), Some("codex"));
         assert!(options.variant(3).is_none());
@@ -4944,6 +5239,122 @@ mod tests {
         let session = store.get_session(archived).await?.expect("session");
         let refused = store.request_review(&session, None, None, None, agent).await.unwrap_err().to_string();
         assert!(refused.contains("no saved quest folder") && refused.contains("start_task"), "{refused}");
+        Ok(())
+    }
+
+    #[test]
+    fn pace_caps_defaults_overrides_and_breach_detection() {
+        let quick = QuestOptions { pace: "quick".into(), ..Default::default() };
+        let normal = QuestOptions { pace: "normal".into(), ..Default::default() };
+        let urgent = QuestOptions { pace: "urgent".into(), ..Default::default() };
+        assert_eq!((quick.effective_max_wakes(), quick.effective_max_spend_usd()), (QUICK_MAX_WAKES, QUICK_MAX_SPEND_USD));
+        assert_eq!((normal.effective_max_wakes(), normal.effective_max_spend_usd()), (NORMAL_MAX_WAKES, NORMAL_MAX_SPEND_USD));
+        assert_eq!((urgent.effective_max_wakes(), urgent.effective_max_spend_usd()), (URGENT_MAX_WAKES, URGENT_MAX_SPEND_USD));
+
+        let parsed = QuestChoice::from_args(&json!({ "pace": "quick", "max_wakes": 5, "max_spend_usd": 7.5 })).unwrap().validate().unwrap();
+        assert_eq!(parsed.max_wakes, Some(5));
+        assert_eq!(parsed.max_spend_usd, Some(7.5));
+        assert!(QuestChoice::from_args(&json!({ "max_wakes": 0 })).unwrap().validate().is_err());
+        assert!(QuestChoice::from_args(&json!({ "max_wakes": 101 })).unwrap().validate().is_err());
+        assert!(QuestChoice::from_args(&json!({ "max_spend_usd": 0.0 })).unwrap().validate().is_err());
+        assert!(QuestChoice::from_args(&json!({ "max_spend_usd": 501.0 })).unwrap().validate().is_err());
+
+        let ok = QuestBudgetState { pace: "quick".into(), wakes_used: 2, max_wakes: 3, spend_usd: 1.5, max_spend_usd: 3.0 };
+        assert!(ok.breach().is_none());
+        let wake_hit = QuestBudgetState { wakes_used: 3, ..ok.clone() };
+        assert_eq!(wake_hit.breach().unwrap().kind, QuestCapKind::Wakes);
+        let spend_hit = QuestBudgetState { spend_usd: 3.0, ..ok };
+        assert_eq!(spend_hit.breach().unwrap().kind, QuestCapKind::Spend);
+    }
+
+    #[tokio::test]
+    async fn quest_caps_enforce_wake_and_spend_limits_with_idempotent_handoff() -> Result<()> {
+        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let pool = PgPoolOptions::new().max_connections(1).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let user: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("{}@caps.test", Uuid::new_v4()))
+            .fetch_one(&pool)
+            .await?;
+        let slug = format!("c{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'CapAgent', 'claude', 'opus', $2) RETURNING id",
+        )
+        .bind(&slug)
+        .bind(user)
+        .fetch_one(&pool)
+        .await?;
+        let task: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id, pace) VALUES ($1, 'Tight quest', 'in_progress', $2, 'quick') RETURNING id",
+        )
+        .bind(user)
+        .bind(agent)
+        .fetch_one(&pool)
+        .await?;
+        let session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, status, task_id) VALUES ($1, 'task', 'claude', 'opus', 'cli-1', 'active', $2) RETURNING id",
+        )
+        .bind(agent)
+        .bind(task)
+        .fetch_one(&pool)
+        .await?;
+        store
+            .set_quest_options(task, &ValidChoice { max_wakes: Some(2), max_spend_usd: Some(2.5), ..Default::default() })
+            .await?;
+        let opts = store.quest_options(task).await?;
+        assert_eq!((opts.effective_max_wakes(), opts.effective_max_spend_usd()), (2, 2.5));
+
+        let r1: Uuid = sqlx::query_scalar(
+            "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt, cost_usd) VALUES ($1, $2, $3, 'task', 'completed', 'p1', 0.5) RETURNING id",
+        )
+        .bind(session)
+        .bind(agent)
+        .bind(task)
+        .fetch_one(&pool)
+        .await?;
+        assert!(store.quest_cap_breached(task).await?.is_none());
+
+        let r2: Uuid = sqlx::query_scalar(
+            "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt, cost_usd) VALUES ($1, $2, $3, 'followup', 'failed', 'p2', 0.5) RETURNING id",
+        )
+        .bind(session)
+        .bind(agent)
+        .bind(task)
+        .fetch_one(&pool)
+        .await?;
+        let breach = store.quest_cap_breached(task).await?.expect("wake cap reached at 2/2");
+        assert_eq!(breach.kind, QuestCapKind::Wakes);
+
+        let diag = store.record_run_end(r2, "followup", Some("rate limit 429"), "", false).await?;
+        assert!(store.auto_retry(r2, &diag).await?.is_none(), "auto_retry stops when wake cap reached");
+        assert!(matches!(store.nudge_missing(r1, session, crate::run_causes::Required::Report).await?, crate::world::Nudge::Exhausted));
+
+        let cards: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_messages WHERE agent_id = $1 AND meta->'quest_cap'->>'task_id' = $2::text")
+            .bind(agent)
+            .bind(task)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(cards, 1, "idempotent owner ask card emitted once for current cap");
+        let cap_events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM world_events WHERE task_id = $1 AND type = 'quest.cap_reached'")
+            .bind(task)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(cap_events, 1);
+
+        store
+            .set_quest_options(task, &ValidChoice { max_wakes: Some(5), max_spend_usd: Some(0.9), ..Default::default() })
+            .await?;
+        let spend_breach = store.quest_cap_breached(task).await?.expect("spend cap reached at $1.00 / $0.90");
+        assert_eq!(spend_breach.kind, QuestCapKind::Spend);
+        assert!(store.record_quest_cap_handoff(task, agent, "starting another review", &spend_breach).await?);
+        let cards_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_messages WHERE agent_id = $1 AND meta->'quest_cap'->>'task_id' = $2::text")
+            .bind(agent)
+            .bind(task)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(cards_after, 2, "new cap threshold emits one fresh handoff card");
         Ok(())
     }
 }

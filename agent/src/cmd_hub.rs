@@ -12,9 +12,11 @@ use tracing::warn;
 
 pub const HUB_ENV: &str = "LOKA_CMD_HUB";
 pub const REAL_SHELL_ENV: &str = "LOKA_REAL_SHELL";
+pub const HOST_EXEC_ENV: &str = "LOKA_HOST_EXEC";
 pub const SHELL_NAMES: &[&str] = &["bash", "zsh"];
 const MARK: &str = "loka-secret-";
-const MAX_REQUEST: u64 = 64 * 1024;
+const MAX_REQUEST: u64 = 4 * 1024 * 1024;
+const HOST_WAIT: std::time::Duration = std::time::Duration::from_secs(11 * 60);
 
 pub struct CmdHub {
     socket: PathBuf,
@@ -120,7 +122,8 @@ impl CmdHub {
             swapped = true;
         }
         let ruled = granted.get(loka_shared::command_rules::ENV).is_some_and(|rules| !rules.is_empty());
-        if swapped || ruled {
+        let host = granted.get(HOST_EXEC_ENV).is_some_and(|on| on == "1");
+        if swapped || ruled || host {
             let configured = cmd
                 .as_std()
                 .get_envs()
@@ -143,10 +146,27 @@ impl CmdHub {
     }
 
     async fn answer(&self, mut stream: tokio::net::UnixStream) -> Result<()> {
+        let peer = stream.peer_cred().ok().and_then(|cred| cred.pid()).and_then(|pid| u32::try_from(pid).ok());
         let (reader, mut writer) = stream.split();
         let mut line = String::new();
-        tokio::io::BufReader::new(reader.take(MAX_REQUEST)).read_line(&mut line).await?;
+        let mut buffered = tokio::io::BufReader::new(reader.take(MAX_REQUEST));
+        buffered.read_line(&mut line).await?;
         let request: Value = serde_json::from_str(&line).context("bad command hub request")?;
+        if let Some(exec) = request.get("exec") {
+            let reply = match (peer, serde_json::from_value::<crate::host_exec::Request>(exec.clone())) {
+                (Some(pid), Ok(exec)) => {
+                    let mut probe = [0u8; 1];
+                    tokio::select! {
+                        reply = crate::host_exec::serve(pid, exec) => reply,
+                        _ = buffered.read(&mut probe) => return Ok(()),
+                    }
+                }
+                _ => crate::host_exec::Reply::Local,
+            };
+            writer.write_all(format!("{}\n", serde_json::to_string(&reply)?).as_bytes()).await?;
+            writer.shutdown().await?;
+            return Ok(());
+        }
         let wanted: Vec<String> = request
             .get("resolve")
             .and_then(Value::as_array)
@@ -163,6 +183,8 @@ impl CmdHub {
 }
 
 pub const PROMPT_NOTE: &str = "The keys granted to you show up in your environment as placeholders (loka-secret-...). Use the variables normally in your commands: every shell command you run gets the real values filled in, and the real values in its output are shown back as the placeholders. Never try to read, print, decode or copy out the real values, and do not treat the placeholder text as a broken key.";
+
+pub const HOST_NOTE: &str = "When a command you need fails only because your sandbox blocks it (Docker, writing outside your quest folder, a tool that needs the real machine), call ask_to_run with the exact command, why, and optionally a similar pattern such as docker compose. Your owner answers Allow once, Always allow, Allow similar or Deny; once allowed, run the same command again and Loka runs it on their Mac outside the sandbox. Allowed commands run without a shell: plain programs and arguments, several joined with &&, optionally starting with cd into your quest folder, with no pipes, redirections, variables, wildcards or ~. Ask once per command and never try to get around a Deny.";
 
 pub const RULES_NOTE: &str = "Your owner limits which shell commands you may run here. A blocked command fails with a message that starts with Loka blocked this command. When that happens, do not look for another way to run it: say which command you needed and why, and your owner can allow it.";
 
@@ -340,6 +362,53 @@ fn enforce_rules(args: &[String]) {
     }
 }
 
+fn run_on_host(socket: &str, real: &Path, args: &[String], pairs: &[(String, String)]) {
+    let request = crate::host_exec::Request {
+        args: args.iter().map(|arg| fill(arg, pairs)).collect(),
+        cwd: std::env::current_dir().unwrap_or_default(),
+        shell: real.to_path_buf(),
+        env: std::env::vars().map(|(name, value)| (name, fill(&value, pairs))).collect(),
+    };
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) else {
+        return;
+    };
+    let Ok(body) = serde_json::to_string(&json!({ "exec": request })) else {
+        return;
+    };
+    if stream.set_read_timeout(Some(HOST_WAIT)).is_err() || stream.write_all(format!("{body}\n").as_bytes()).is_err() {
+        return;
+    }
+    let mut line = String::new();
+    let reply = match BufReader::new(stream).read_line(&mut line) {
+        Ok(_) => serde_json::from_str::<crate::host_exec::Reply>(&line).ok(),
+        Err(_) => None,
+    };
+    match reply {
+        Some(crate::host_exec::Reply::Local) => {}
+        None => {
+            eprintln!("Loka lost track of this command on your owner's Mac, so it may or may not have run. Check its result before running it again.");
+            std::process::exit(125);
+        }
+        Some(crate::host_exec::Reply::Refused { message }) => {
+            eprintln!("Loka did not run this on your owner's Mac: {message}");
+            std::process::exit(126);
+        }
+        Some(crate::host_exec::Reply::Done { code, stdout, stderr }) => {
+            let mut out = Redactor::new(pairs);
+            let mut err = Redactor::new(pairs);
+            let mut stdout_lock = std::io::stdout().lock();
+            let _ = stdout_lock.write_all(&out.push(stdout.as_bytes()));
+            let _ = stdout_lock.write_all(&out.finish());
+            let _ = stdout_lock.flush();
+            let mut stderr_lock = std::io::stderr().lock();
+            let _ = stderr_lock.write_all(&err.push(stderr.as_bytes()));
+            let _ = stderr_lock.write_all(&err.finish());
+            let _ = stderr_lock.flush();
+            std::process::exit(code);
+        }
+    }
+}
+
 pub fn run_shell() -> ! {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     let me = std::env::current_exe().ok().and_then(|exe| std::fs::canonicalize(exe).ok());
@@ -360,6 +429,11 @@ pub fn run_shell() -> ! {
         Ok(socket) if !wanted.is_empty() => resolve(&socket, &wanted).unwrap_or_default(),
         _ => Vec::new(),
     };
+    if std::env::var(HOST_EXEC_ENV).as_deref() == Ok("1") {
+        if let Ok(socket) = std::env::var(HUB_ENV) {
+            run_on_host(&socket, &real, &args, &pairs);
+        }
+    }
     let mut command = std::process::Command::new(&real);
     command.args(args.iter().map(|arg| fill(arg, &pairs)));
     for (name, value) in std::env::vars() {

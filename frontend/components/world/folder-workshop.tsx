@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, ClockCounterClockwise, Desktop, FolderOpen, FolderPlus, Hammer, Info, Trash, UsersThree, WifiSlash } from "@phosphor-icons/react";
-import { AnimatePresence } from "framer-motion";
+import { AnimatePresence } from "motion/react";
 import { escapeTaken } from "@/lib/escape";
 import { cn } from "@/lib/utils";
 import { desktopApi, isDesktopApp, type SharedFolder } from "@/lib/desktop";
@@ -237,6 +237,7 @@ export function FolderWorkshop({
         title="Workshop"
         subtitle="Quick questions and edits in a folder on your Mac. No quest, branch or review"
         onClose={onClose}
+        className="group-data-tabs/app:@6xl:absolute group-data-tabs/app:@6xl:top-0 group-data-tabs/app:@6xl:right-0 group-data-tabs/app:@6xl:z-10"
         actions={
           <button type="button" onClick={onHistory} title="Session history (H)" className={BTN_SECONDARY}>
             <ClockCounterClockwise size={15} weight="bold" />
@@ -390,7 +391,7 @@ export function FolderWorkshop({
                 }}
                 rows={3}
                 placeholder={`Ask ${agent.name} something about this folder, or say what to change`}
-                className="w-full resize-y rounded-xl border-2 border-w-line2 bg-w-field px-3.5 py-3 text-w-base outline-none transition-colors placeholder:text-w-faint focus:border-w-ink focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+                className="w-full resize-y rounded-xl border-2 border-w-line2 bg-w-field px-3.5 py-3 text-w-base outline-hidden transition-colors placeholder:text-w-faint focus:border-w-ink focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
               />
               <p className="mt-2 flex items-center gap-1.5 text-w-xs text-w-muted">
                 <Info size={13} weight="bold" className="shrink-0" />
@@ -418,7 +419,7 @@ export function FolderWorkshop({
           className={BTN_PRIMARY}
         >
           <Hammer size={16} weight="bold" />
-          {busy ? "Opening..." : "Open workshop"}
+          {busy ? <Shimmer>Opening</Shimmer> : "Open workshop"}
         </button>
       </div>
     </div>

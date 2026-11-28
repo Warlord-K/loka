@@ -8,7 +8,7 @@ export function Shimmer({ children, className, active = true, style }: { childre
     <span
       style={style}
       className={cn(
-        "bg-[linear-gradient(100deg,rgb(var(--w-text2))_38%,rgb(var(--w-shimmer))_50%,rgb(var(--w-text2))_62%)] bg-[length:300%_100%] bg-clip-text text-transparent animate-text-shimmer motion-reduce:animate-none motion-reduce:bg-none motion-reduce:text-w-text2",
+        "bg-[linear-gradient(100deg,rgb(var(--w-text2))_38%,rgb(var(--w-shimmer))_50%,rgb(var(--w-text2))_62%)] bg-size-[300%_100%] bg-clip-text text-transparent animate-text-shimmer motion-reduce:animate-none motion-reduce:bg-none motion-reduce:text-w-text2",
         className,
       )}
     >

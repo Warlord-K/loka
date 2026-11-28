@@ -16,6 +16,7 @@ pub(crate) struct Spec {
     pub read_only: bool,
     pub readable: Vec<PathBuf>,
     pub readable_files: Vec<PathBuf>,
+    pub hide_github_logins: bool,
     pub state: Vec<PathBuf>,
 }
 
@@ -89,6 +90,9 @@ fn paths_with_gates(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: O
             }
         }
     }
+    if spec.hide_github_logins {
+        hidden.extend(crate::github_gate::login_paths(home.as_deref(), std::env::var_os("GH_CONFIG_DIR"), std::env::var_os("XDG_CONFIG_HOME")));
+    }
     hidden.extend(std::env::var_os("WORLD_SLACK_KEY_FILE").filter(|v| !v.is_empty()).map(PathBuf::from));
     hidden.extend(sandbox::app_session_file());
     hidden.extend(spec.readable_files.iter().filter_map(|path| path.parent().map(Path::to_path_buf)));
@@ -110,6 +114,7 @@ fn paths_with_gates(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: O
         writable.push(spec.working_dir.clone());
         writable.extend(git_roots);
         writable.extend(home.as_deref().map(sandbox::writable_in).unwrap_or_default());
+        writable.extend(crate::cli::extra_writable(granted));
         writable.extend(home.iter().flat_map(|home| sandbox::OWNER_WRITABLE_HOME.iter().map(|rel| home.join(rel))));
     }
     let owner_temp = if spec.read_only { Vec::new() } else { sandbox::user_temp_dirs() };
@@ -535,7 +540,7 @@ mod tests {
     #[test]
     fn task_sandbox_hides_local_settings_and_the_app_session() {
         std::env::set_var("LOKA_APP_SESSION_FILE", "/run/loka-session/app-session.key");
-        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), state: Vec::new() };
+        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), hide_github_logins: false, state: Vec::new() };
         let paths = paths(&spec, &BTreeMap::new(), None);
         assert!(paths.hidden.iter().any(|p| p.ends_with("dev.ygpt.loka/local.json")));
         assert!(paths.hidden.iter().any(|p| p.ends_with("dev.ygpt.loka/app-session.key")));
@@ -547,13 +552,23 @@ mod tests {
 
     #[test]
     fn a_launcher_alias_in_the_hidden_temp_folder_stays_runnable() {
-        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), state: Vec::new() };
+        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), hide_github_logins: false, state: Vec::new() };
         let paths = paths(&spec, &BTreeMap::new(), None);
         if let Some(dir) = crate::cli::launcher_alias_dir() {
             let dir = resolve(&dir);
             assert!(paths.readable.contains(&dir), "{} must stay readable: {:?}", dir.display(), paths.readable);
             assert!(seatbelt_profile(&paths).contains(dir.to_str().unwrap()));
         }
+    }
+
+    #[test]
+    fn a_run_that_may_not_use_the_owners_github_login_cannot_read_it() {
+        let hides = |hide_github_logins| {
+            let spec = Spec { working_dir: PathBuf::from("/work"), hide_github_logins, ..Default::default() };
+            paths_with_gates(&spec, &BTreeMap::new(), None, Default::default()).hidden.iter().any(|path| path.ends_with(".config/gh"))
+        };
+        assert!(hides(true));
+        assert!(!hides(false));
     }
 
     #[test]
@@ -617,7 +632,7 @@ mod tests {
 
     #[test]
     fn owner_runs_read_only_signing_keys_in_ssh_and_keep_teleport() {
-        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), state: Vec::new() };
+        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), hide_github_logins: false, state: Vec::new() };
         let owner = paths(&spec, &BTreeMap::new(), None);
         assert!(owner.hidden.iter().any(|p| p.ends_with(".ssh")));
         assert!(owner.readable.iter().any(|p| p.ends_with(".ssh/loka_signing")));
@@ -795,7 +810,7 @@ for line in sys.stdin:
         git(&["-c", "user.email=a@b", "-c", "user.name=a", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"]);
         let tree = work.0.join("tree");
         git(&["worktree", "add", "-q", tree.to_str().unwrap(), "-b", "task"]);
-        let spec = Spec { working_dir: tree.clone(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), state: Vec::new() };
+        let spec = Spec { working_dir: tree.clone(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), hide_github_logins: false, state: Vec::new() };
         let profile = seatbelt_profile(&paths(&spec, &BTreeMap::new(), Some(&run_temp.0)));
         let checks: String = ["id_rsa", "id_ed25519", "id_ecdsa"]
             .iter()

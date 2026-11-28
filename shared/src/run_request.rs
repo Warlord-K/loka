@@ -15,6 +15,10 @@ pub struct RunRequest {
     pub focus: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub retry: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_scaffold: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_tier: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -47,6 +51,12 @@ impl RunRequest {
         self
     }
 
+    pub fn with_scaffold(mut self, scaffold: &str, model_tier: &str) -> Self {
+        self.prompt_scaffold = kept(Some(scaffold));
+        self.model_tier = kept(Some(model_tier));
+        self
+    }
+
     pub fn value(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)
     }
@@ -70,5 +80,8 @@ mod tests {
         let back = RunRequest::from_value(Some(&RunRequest::review(Some("tests")).retried().value()));
         assert_eq!(back, RunRequest { focus: Some("tests".into()), retry: 1, ..Default::default() });
         assert_eq!(RunRequest::from_value(Some(&json!("junk"))), RunRequest::default());
+        let scaffolded = RunRequest::task(Some("Ship it"), None).with_scaffold("frontier", "frontier");
+        assert_eq!(scaffolded.value(), json!({ "text": "Ship it", "prompt_scaffold": "frontier", "model_tier": "frontier" }));
+        assert_eq!(RunRequest::from_value(Some(&scaffolded.value())), scaffolded);
     }
 }

@@ -4,7 +4,7 @@ import { ListEmpty } from "./settings-shell";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { useStoreApi } from "@xyflow/react";
+import { useReactFlowStoreApi } from "@xyflow/react";
 import { ArrowSquareOut, ArrowsInLineVertical, ArrowsOutLineVertical, Browser, Flag, Monitor, Pause, TerminalWindow, Trash, X, type Icon as PhosphorIcon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type QuestRoomPage, type RunnerView, type TaskBrief, type WorldAgent, type WorldEvent } from "@/lib/world";
@@ -279,7 +279,7 @@ function BrowserGuest({ item, embed, host }: ViewProps) {
   const quest = target?.quest ? item.caption?.trim() || "One of its quests" : null;
   return (
     <div className="grid h-full w-full place-items-center bg-w-card p-4 text-center">
-      <div className="flex max-w-[22rem] flex-col items-center gap-1.5">
+      <div className="flex max-w-88 flex-col items-center gap-1.5">
         <Browser size={28} weight="duotone" className="text-w-muted" aria-hidden />
         <p className="text-w-sm font-semibold text-w-strong">{`${name}'s browser`}</p>
         {quest && <p className="line-clamp-2 text-w-sm text-w-text2">{quest}</p>}
@@ -375,7 +375,7 @@ type Stage = { start: (key: string) => void; refocus: (key: string) => void; slo
 const StageCtx = createContext<Stage | null>(null);
 
 function useSettledScale(ms: number): number {
-  const store = useStoreApi();
+  const { viewportStore: store } = useReactFlowStoreApi();
   const [scale, setScale] = useState(() => screenScale(store.getState().transform[2]));
   useEffect(() => {
     let zoom = store.getState().transform[2];
@@ -693,7 +693,7 @@ export function EmbedPicker({ meId, agents = [], ownsBoard = true, onPick, onClo
             }}
             aria-label="Find a quest"
             placeholder="Find a quest by name"
-            className="h-9 w-full rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-none placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+            className="h-9 w-full rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-hidden placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
           />
         </div>
       )}

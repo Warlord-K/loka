@@ -27,7 +27,7 @@ export const BoardColumn = forwardRef<HTMLDivElement, ColumnProps>(function Boar
       {...rest}
       className={cn(
         "flex max-h-full min-h-0 snap-start flex-col self-start rounded-xl border-2 transition-colors",
-        fill ? "w-[min(17rem,80vw)] shrink-0 sm:w-auto sm:min-w-[17rem] sm:flex-1 sm:basis-0" : "w-[min(17rem,80vw)] shrink-0",
+        fill ? "w-[min(17rem,80vw)] shrink-0 sm:w-auto sm:min-w-68 sm:flex-1 sm:basis-0" : "w-[min(17rem,80vw)] shrink-0",
         EASE,
         over ? "border-w-teal bg-w-aqua/70" : "border-transparent bg-w-sand/45",
         className,

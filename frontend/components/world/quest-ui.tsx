@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Command } from "cmdk";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { MagnifyingGlass, User, UserCircleDashed, WarningCircle, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type Person, type QuestPatch, type QuestTiming, type TaskBrief, type WorldAgent } from "@/lib/world";
@@ -158,7 +158,7 @@ function Popover({ anchor, onClose, children }: { anchor: DOMRect; onClose: () =
     <div
       ref={ref}
       style={{ top: pos?.top ?? anchor.bottom + 6, left: pos?.left ?? anchor.left, opacity: pos ? undefined : 0 }}
-      className="pointer-events-auto fixed z-[95] w-64 overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_5px_0_rgb(var(--w-ink))] animate-[pop-in_120ms_ease-out_both] motion-reduce:animate-none"
+      className="pointer-events-auto fixed z-95 w-64 overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_5px_0_rgb(var(--w-ink))] animate-[pop-in_120ms_ease-out_both] motion-reduce:animate-none"
     >
       {children}
     </div>,
@@ -201,7 +201,7 @@ function Picker({ title, options, current, anchor, onPick, onClose }: { title: s
               e.preventDefault();
               onPick(hit);
             }}
-            className="h-9 min-w-0 flex-1 bg-transparent text-w-sm outline-none placeholder:text-w-faint"
+            className="h-9 min-w-0 flex-1 bg-transparent text-w-sm outline-hidden placeholder:text-w-faint"
           />
         </div>
         <Command.List className="max-h-72 overflow-y-auto p-1.5">
@@ -210,14 +210,14 @@ function Picker({ title, options, current, anchor, onPick, onClose }: { title: s
             <Command.Group
               key={g.name || "main"}
               heading={g.name || undefined}
-              className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-0.5 [&_[cmdk-group-heading]]:pt-1.5 [&_[cmdk-group-heading]]:text-w-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-w-muted"
+              className="**:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pb-0.5 **:[[cmdk-group-heading]]:pt-1.5 **:[[cmdk-group-heading]]:text-w-xs **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-w-muted"
             >
               {g.items.map((o) => (
                 <Command.Item
                   key={o.id}
                   value={`${o.id} ${o.label} ${o.keywords}`}
                   onSelect={() => onPick(o)}
-                  className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-w-sm outline-none data-[selected=true]:bg-w-sand"
+                  className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-w-sm outline-hidden data-[selected=true]:bg-w-sand"
                 >
                   <span className="flex w-5 justify-center">{o.icon}</span>
                   <span className="min-w-0 flex-1 truncate">{o.label}</span>
@@ -472,7 +472,7 @@ export function useQuestControls({
               key="selection-notice"
               role="status"
               {...BOTTOM_TOAST_MOTION}
-              className="pointer-events-none fixed inset-x-0 bottom-[max(5.5rem,calc(5rem+env(safe-area-inset-bottom)))] z-[94] flex justify-center px-3 sm:bottom-24"
+              className="pointer-events-none fixed inset-x-0 bottom-[max(5.5rem,calc(5rem+env(safe-area-inset-bottom)))] z-94 flex justify-center px-3 sm:bottom-24"
             >
               <div className={cn(TOAST_CARD, "max-w-[min(25rem,calc(100vw-1.5rem))] sm:w-auto")}>
                 <div className={TOAST_INNER}>

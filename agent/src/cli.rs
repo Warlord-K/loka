@@ -30,6 +30,18 @@ pub enum StreamEvent {
         duration_ms: u64,
     },
     AssistantText(String),
+    Thinking {
+        text: String,
+        done: bool,
+    },
+    Submessage {
+        text: String,
+        done: bool,
+    },
+    TextDelta {
+        text: String,
+        done: bool,
+    },
     Error(String),
     Usage(Usage),
 }
@@ -39,6 +51,15 @@ pub type EventSender = mpsc::UnboundedSender<StreamEvent>;
 pub use loka_shared::redaction::Redactor;
 
 impl StreamEvent {
+    pub fn raw_bytes(&self) -> usize {
+        match self {
+            StreamEvent::ToolUse { input_summary, .. } => input_summary.len(),
+            StreamEvent::ToolResult { output, .. } => output.len(),
+            StreamEvent::AssistantText(text) | StreamEvent::Error(text) => text.len(),
+            _ => 0,
+        }
+    }
+
     pub fn redacted_clip(self, redactor: &Redactor, text_max: usize) -> Self {
         match self {
             StreamEvent::ToolUse { tool, input_summary } => StreamEvent::ToolUse {
@@ -77,6 +98,18 @@ impl StreamEvent {
                 duration_ms,
             },
             StreamEvent::AssistantText(text) => StreamEvent::AssistantText(redactor.clip(&text, text_max)),
+            StreamEvent::Thinking { text, done } => StreamEvent::Thinking {
+                text: redactor.clip(&text, text_max),
+                done,
+            },
+            StreamEvent::Submessage { text, done } => StreamEvent::Submessage {
+                text: redactor.clip(&text, text_max),
+                done,
+            },
+            StreamEvent::TextDelta { text, done } => StreamEvent::TextDelta {
+                text: redactor.clip(&text, text_max),
+                done,
+            },
             StreamEvent::Error(text) => StreamEvent::Error(redactor.clip(&text, text_max)),
             other => other,
         }
@@ -866,6 +899,10 @@ pub fn tool_hang_after() -> Option<Duration> {
     }
 }
 
+pub fn stream_stall_limit() -> usize {
+    env_secs("WORLD_STREAM_STALL_LIMIT", 3) as usize
+}
+
 pub const INTERRUPTED_NOTE: &str = "[The step you were running was stopped so you could read this. Do not run it again the same way; add a timeout or run it in the background and check on it.]";
 
 pub fn hang_notice(stuck: Duration) -> String {
@@ -1597,7 +1634,54 @@ pub(crate) fn passed_on(name: &str) -> bool {
     inherits(name, &loka_shared::providers::env_names().collect::<Vec<_>>(), true)
 }
 
-const RUNTIME_ENV: [&str; 10] = [crate::browser::LAUNCHER_ENV, crate::browser::ROOT_ENV, crate::browser::SOCKET_ENV, crate::screen::LAUNCHER_ENV, crate::apps::LAUNCHER_ENV, crate::apps::LEASE_ENV, loka_shared::command_rules::ENV, loka_shared::approvals::ENV, crate::github_gate::SOCKET_ENV, crate::github_gate::SHIMS_ENV];
+const RUNTIME_ENV: [&str; 13] = [
+    crate::browser::LAUNCHER_ENV,
+    crate::browser::ROOT_ENV,
+    crate::browser::SOCKET_ENV,
+    crate::screen::LAUNCHER_ENV,
+    crate::apps::LAUNCHER_ENV,
+    crate::apps::LEASE_ENV,
+    loka_shared::command_rules::ENV,
+    loka_shared::approvals::ENV,
+    crate::github_gate::SOCKET_ENV,
+    crate::github_gate::SHIMS_ENV,
+    WRITABLE_ENV,
+    OUTPUTS_ENV,
+    crate::cmd_hub::HOST_EXEC_ENV,
+];
+
+pub const WRITABLE_ENV: &str = "LOKA_WRITABLE_PATHS";
+pub const OUTPUTS_ENV: &str = "LOKA_OUTPUTS_DIR";
+
+pub(crate) fn extra_writable(environment: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    let Some(raw) = environment.get(WRITABLE_ENV) else {
+        return Vec::new();
+    };
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).and_then(|h| std::fs::canonicalize(h).ok());
+    let mut private: Vec<PathBuf> = runner_private_paths();
+    private.extend(std::env::var_os("WORLD_RUNNER_ROOT").filter(|root| !root.is_empty()).map(PathBuf::from));
+    private.extend(std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default());
+    let private: Vec<PathBuf> = private.iter().filter(|p| p.is_absolute()).map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())).collect();
+    serde_json::from_str::<Vec<String>>(raw)
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .filter(|real| real.is_dir() && writable_folder_ok(real, home.as_deref(), &private))
+        .collect()
+}
+
+fn writable_folder_ok(path: &Path, home: Option<&Path>, private: &[PathBuf]) -> bool {
+    if path.parent().is_none() || private.iter().any(|p| p.starts_with(path) || path.starts_with(p)) {
+        return false;
+    }
+    match home.map(|home| (home, path.strip_prefix(home))) {
+        Some((home, _)) if home.starts_with(path) => false,
+        Some((_, Ok(rest))) => rest.components().next().and_then(|c| c.as_os_str().to_str()).is_some_and(|first| !first.starts_with('.') && !matches!(first, "Library" | "Applications" | "bin")),
+        _ => path.starts_with("/Volumes/"),
+    }
+}
 
 fn runtime_name(name: &str) -> bool {
     RUNTIME_ENV.contains(&name)
@@ -1670,10 +1754,7 @@ pub fn host_redactor() -> Redactor {
 }
 
 fn secret_like(name: &str, value: &str) -> bool {
-    const WORDS: &[&str] = &[
-        "KEY", "APIKEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "PASS", "CREDENTIAL", "CREDENTIALS", "DSN",
-    ];
-    let named = name.to_ascii_uppercase().split('_').any(|word| WORDS.contains(&word));
+    let named = loka_shared::redaction::secret_name(name);
     let url_with_login = value
         .split_once("://")
         .and_then(|(_, rest)| rest.split('/').next())
@@ -1790,6 +1871,23 @@ mod environment_tests {
             .chain(["CARGO_TARGET_DIR", "CLAUDE_CODE_TMPDIR", "GIT_CONFIG_COUNT", "GIT_TEMPLATE_DIR", crate::cmd_hub::HUB_ENV, crate::cmd_hub::REAL_SHELL_ENV])
             .chain([crate::cmd_hub::Hook::ClaudeShell, crate::cmd_hub::Hook::Shell].map(crate::cmd_hub::Hook::variable).into_iter().filter(|name| *name != "SHELL"))
             .collect()
+    }
+
+    #[test]
+    fn extra_writable_folders_never_reach_home_settings_or_the_runner() {
+        let home = std::path::Path::new("/Users/sam");
+        let private = vec![std::path::PathBuf::from("/Users/sam/Loka/runner")];
+        let ok = |path: &str| super::writable_folder_ok(std::path::Path::new(path), Some(home), &private);
+        assert!(ok("/Users/sam/Research/out"));
+        assert!(ok("/Volumes/Data/runs"));
+        for bad in ["/", "/Users", "/Users/sam", "/Users/sam/.ssh", "/Users/sam/.config/gh", "/Users/sam/Library/Keychains", "/Users/sam/Loka", "/Users/sam/Loka/runner/leases", "/Users/sam/bin/tools", "/Users/sam/Applications/x", "/Users/other/x", "/etc", "/tmp/x"] {
+            assert!(!ok(bad), "{bad} must stay read-only");
+        }
+        let dir = std::env::temp_dir().join(format!("loka-extra-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = std::collections::BTreeMap::from([(super::WRITABLE_ENV.to_string(), serde_json::to_string(&[dir.display().to_string(), "relative/x".into(), "/nope/missing".into()]).unwrap())]);
+        assert!(super::extra_writable(&env).is_empty(), "a temp folder is neither in home nor on an external drive");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1974,7 +2072,7 @@ mod environment_tests {
         assert_eq!(listed(&claude["sandbox"]["filesystem"]["allowWrite"]), granted, "claude writes");
         assert_eq!(listed(&claude["sandbox"]["network"]["allowUnixSockets"]), granted, "claude sockets");
 
-        let policy = crate::cursor::sandbox::policy(crate::claude::sandbox::Mode::Auto, &cwd, &[], Some(&dir)).unwrap();
+        let policy = crate::cursor::sandbox::policy(crate::claude::sandbox::Mode::Auto, &cwd, &[], Some(&dir), &[]).unwrap();
         let cursor = listed(&policy["additionalReadwritePaths"]);
         assert!(granted.iter().all(|grant| cursor.contains(grant)), "cursor writes (its policy has no separate socket switch): {cursor:?}");
 
@@ -1989,7 +2087,7 @@ mod environment_tests {
         assert!(binds.windows(2).any(|pair| pair[0] == "--bind" && pair[1] == real.as_os_str()), "{binds:?}");
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let roots = runtime.block_on(crate::codex::writable_roots(&cwd));
+        let roots = runtime.block_on(crate::codex::writable_roots(&cwd, &[]));
         assert!(grants.iter().all(|grant| roots.contains(grant)), "codex writes: {roots:?}");
         let (include, _) = super::shell_environment_patterns(&BTreeMap::new());
         for name in ["TMPDIR", "TMP", "TEMP", "CARGO_TARGET_DIR"] {

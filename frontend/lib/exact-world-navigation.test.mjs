@@ -312,8 +312,6 @@ test("controlled detail readers use the guarded API facade", () => {
   assert.deepEqual(detailBoundaryViolations(thread, null, registrations), []);
   assert.deepEqual(detailBoundaryViolations(world, null, collections, ["loadChatUnread"]), []);
   assert.match(world, /const questRoomOpen = [^;]+;[\s\S]+sideHostRef\.current = [^;]+questRoomOpen;/);
-  assert.match(world, /if \(reports \|\| listsOpen \|\| terminalWindowed \|\| academyHost \|\| questRoomOpen \|\| browserOpen \|\| !side\.auto\) return;/);
-  assert.match(world, /\[reports, listsOpen, terminalWindowed, academyHost, questRoomOpen, browserOpen, side\.auto, side\.id\]/);
 });
 
 test("room message links and search hits share the guarded quest opener", () => {
@@ -383,7 +381,7 @@ test("foreground boundary rejects escaped handlers and delayed completions", () 
     commitForeground(() => setOpen(true));
     commitForeground(() => raise());
     navigateSurface(() => setOpen(true));
-    applyNavigationDestination(target, current, { open: () => setOpen(true) });
+    applyNavigationDestination(target, { open: () => setOpen(true) });
     navigate({ kind: "surface", show: () => setOpen(true) });
     navigateRef.current({ kind: "surface", show: () => setOpen(true) });
     useCallback(() => {}, [raise]);
@@ -557,12 +555,12 @@ for (const [link, read] of [
 
 const foregroundDestinations = [
   { name: "agent", application: { kind: "agent" }, panel: "agent" },
-  { name: "quest", application: { kind: "quest" }, panel: "history", keepSideChat: true },
-  { name: "report", application: { kind: "report" }, panel: "reports", keepSideChat: true },
-  { name: "canvas", application: { kind: "canvas" }, panel: "reports", keepSideChat: true },
+  { name: "quest", application: { kind: "quest" }, panel: "history" },
+  { name: "report", application: { kind: "report" }, panel: "reports" },
+  { name: "canvas", application: { kind: "canvas" }, panel: "reports" },
   { name: "team", application: { kind: "team" }, panel: "board", board: "teams", closeTerminal: true },
-  { name: "list", application: { kind: "list" }, panel: "lists", keepSideChat: true, closeTerminal: true },
-  { name: "to-do", application: { kind: "todo" }, panel: "lists", keepSideChat: true },
+  { name: "list", application: { kind: "list" }, panel: "lists", closeTerminal: true },
+  { name: "to-do", application: { kind: "todo" }, panel: "lists" },
   { name: "person", application: { kind: "person" }, panel: "people" },
   { name: "channel", application: { kind: "channel" }, panel: "chat" },
   { name: "channel message", application: { kind: "message" }, options: { messageTarget: "channel" }, panel: "chat" },
@@ -570,22 +568,21 @@ const foregroundDestinations = [
   { name: "reply", application: { kind: "message" }, options: { messageTarget: "channel", threadedMessage: true }, panel: "chat" },
   { name: "region", application: { kind: "region" }, panel: "map", leaveInterior: true, closeTerminal: true },
   { name: "place", application: { kind: "place" }, panel: "map", leaveInterior: true, closeTerminal: true },
-  { name: "practice", application: { kind: "practice" }, panel: "academy", keepSideChat: true },
-  { name: "lesson", application: { kind: "lesson" }, panel: "academy", keepSideChat: true },
-  { name: "academy", application: { kind: "academy" }, panel: "academy", keepSideChat: true },
+  { name: "practice", application: { kind: "practice" }, panel: "academy" },
+  { name: "lesson", application: { kind: "lesson" }, panel: "academy" },
+  { name: "academy", application: { kind: "academy" }, panel: "academy" },
 ];
 
 const foregroundStarts = [
   { name: "world map", panel: "map" },
   { name: "building interior", panel: "map", interior: "library" },
   { name: "Quick Chat", panel: "quick" },
-  { name: "side panel", panel: "reports", sideChat: true },
   { name: "Reports", panel: "reports" },
   { name: "wrong board tab", panel: "board", board: "quests" },
   { name: "organization switcher", panel: "map", overlay: "org" },
   { name: "Settings", panel: "settings", overlay: "settings" },
   { name: "another region", panel: "map", region: away },
-  { name: "mobile width", panel: "chat", viewport: 390, sideChat: true },
+  { name: "mobile width", panel: "chat", viewport: 390 },
   { name: "Folder Workshop", panel: "workshop", overlay: "workshop" },
   { name: "Changelog", panel: "changelog", overlay: "changelog" },
   { name: "mounted terminal", panel: "terminal", terminal: true },
@@ -600,7 +597,6 @@ function foregroundActions(state, mapKind) {
       state.overlay = null;
       state.board = null;
     },
-    showSideChat: () => { state.sideChat = true; },
     closeTerminal: () => { state.terminal = false; },
     showBoard: (board) => { state.board = board; },
     prepare: () => { state.prepared += 1; },
@@ -647,7 +643,6 @@ for (const destination of foregroundDestinations) {
         interior: start.interior ?? null,
         region: start.region ?? home,
         board: start.board ?? null,
-        sideChat: Boolean(start.sideChat),
         terminal: Boolean(start.terminal),
         closed: 0,
         prepared: 0,
@@ -657,10 +652,7 @@ for (const destination of foregroundDestinations) {
       const request = requests.begin();
       let transition;
       await runNavigation(request.current, () => destination.application, () => true, (application) => {
-        transition = applyNavigationDestination(application, {
-          wide: start.viewport !== 390,
-          sideChatSource: Boolean(start.sideChat),
-        }, foregroundActions(state, destination.application.kind), {
+        transition = applyNavigationDestination(application, foregroundActions(state, destination.application.kind), {
           ...destination.options,
         });
       }, () => assert.fail("available destination"));
@@ -668,7 +660,6 @@ for (const destination of foregroundDestinations) {
       assert.equal(transition.board, destination.board);
       assert.equal(transition.keepConversations, transition.panel !== "map");
       assert.equal(transition.leaveInterior, destination.leaveInterior);
-      assert.equal(transition.showSideChat, Boolean(destination.keepSideChat && start.sideChat && start.viewport !== 390));
       assert.equal(transition.closeTerminal, Boolean(destination.closeTerminal));
       assert.equal(transition.overlay, destination.application.kind === "report" || destination.application.kind === "canvas" ? true : undefined);
       assert.equal(state.panel, destination.panel);
@@ -676,7 +667,6 @@ for (const destination of foregroundDestinations) {
       assert.equal(state.interior, transition.leaveInterior ? null : start.interior ?? null);
       assert.equal(state.region, transition.leaveInterior ? home : start.region ?? home);
       assert.equal(state.board, transition.overlay ? start.board ?? null : destination.board ?? null);
-      assert.equal(state.sideChat, Boolean(start.sideChat));
       assert.equal(state.terminal, transition.closeTerminal ? false : Boolean(start.terminal));
       assert.equal(state.closed, transition.overlay ? 0 : 1);
       assert.equal(state.prepared, transition.overlay ? 0 : 1);
@@ -691,16 +681,11 @@ for (const underlying of [
   { name: "selected quest", panel: "history", quest: "quest-1" },
 ]) {
   test(`Reports overlays ${underlying.name} without replacing its state`, () => {
-    const state = { ...underlying, sideChat: true, visible: underlying.panel };
-    let sideChatPrepared = 0;
+    const state = { ...underlying, visible: underlying.panel };
     const transition = applyNavigationDestination({ kind: "report" }, {
-      wide: true,
-      sideChatSource: true,
-    }, {
       ...foregroundActions(state, "report"),
       closePanels: () => assert.fail("replaced the underlying panel"),
       prepare: () => assert.fail("ran destructive foreground preparation"),
-      showSideChat: () => { sideChatPrepared += 1; },
       reports: () => { state.visible = "reports"; },
     });
     assert.equal(transition.overlay, true);
@@ -709,20 +694,16 @@ for (const underlying of [
     assert.equal(state.list, underlying.list);
     assert.equal(state.board, underlying.board);
     assert.equal(state.quest, underlying.quest);
-    assert.equal(sideChatPrepared, 1);
   });
 }
 
 test("a loaded list keeps the mounted terminal", async () => {
-  const state = { panel: "terminal", overlay: null, interior: null, region: home, board: null, sideChat: false, terminal: true, prepared: 0, messageApplied: 0 };
+  const state = { panel: "terminal", overlay: null, interior: null, region: home, board: null, terminal: true, prepared: 0, messageApplied: 0 };
   const requests = navigationRequests();
   const request = requests.begin();
   let transition;
   await runNavigation(request.current, () => ({ kind: "list" }), () => true, (destination) => {
-    transition = applyNavigationDestination(destination, {
-    wide: true,
-    sideChatSource: false,
-    }, foregroundActions(state, "list"), { loadedList: true });
+    transition = applyNavigationDestination(destination, foregroundActions(state, "list"), { loadedList: true });
   }, () => assert.fail("loaded list"));
   assert.equal(transition.closeTerminal, false);
   assert.equal(state.terminal, true);
@@ -797,11 +778,11 @@ test("a declined or superseded leave guard keeps the original view and URL", asy
     const requests = navigationRequests();
     const request = requests.begin();
     const guard = Promise.withResolvers();
-    const state = { panel: "editing report", overlay: null, interior: null, region: home, board: null, sideChat: false, terminal: false, prepared: 0, messageApplied: 0 };
+    const state = { panel: "editing report", overlay: null, interior: null, region: home, board: null, terminal: false, prepared: 0, messageApplied: 0 };
     let url = "?report=draft";
     const pending = runNavigation(request.current, () => ({ kind: "list", id: "checklist" }),
       () => guard.promise, (target) => {
-        applyNavigationDestination(target, { wide: true, sideChatSource: false }, {
+        applyNavigationDestination(target, {
           ...foregroundActions(state, "list"),
           list: (destination) => {
             state.panel = destination.id;

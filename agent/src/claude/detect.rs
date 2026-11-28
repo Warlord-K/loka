@@ -38,13 +38,11 @@ impl Launch {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UserSettings {
-    ReadByCli,
     AppliedByLoka,
 }
 
 pub(crate) struct SignIn {
     env: ClaudeEnv,
-    plan: bool,
 }
 
 impl SignIn {
@@ -61,32 +59,16 @@ impl SignIn {
                 cmd.env_remove(name);
             }
         }
-        Self { env, plan }
-    }
-
-    pub(crate) fn reads_user_settings(&self) -> bool {
-        self.env.source == UserSettings::ReadByCli
+        Self { env }
     }
 
     pub(crate) fn settings(&self, settings: Option<serde_json::Value>) -> Option<serde_json::Value> {
-        let blanked: Vec<&str> = if self.plan && self.reads_user_settings() {
-            API_KEY_ENV.iter().copied().filter(|name| self.env.settings.contains_key(*name)).collect()
-        } else {
-            Vec::new()
-        };
-        let extra = (self.env.source == UserSettings::AppliedByLoka).then_some(&self.env.extra).filter(|extra| !extra.is_empty());
-        if blanked.is_empty() && extra.is_none() {
+        let Some(extra) = (self.env.source == UserSettings::AppliedByLoka).then_some(&self.env.extra).filter(|extra| !extra.is_empty()) else {
             return settings;
-        }
+        };
         let mut settings = settings.unwrap_or_else(|| serde_json::json!({}));
-        for (key, value) in extra.into_iter().flatten() {
+        for (key, value) in extra {
             settings[key] = value.clone();
-        }
-        for name in blanked {
-            if !settings["env"].is_object() {
-                settings["env"] = serde_json::json!({});
-            }
-            settings["env"][name] = serde_json::json!("");
         }
         Some(settings)
     }
@@ -139,7 +121,6 @@ impl ClaudeEnv {
         let process = crate::key_proxy::env_of(cmd);
         let file = super::config_dir_from(&|name| process.get(name).cloned()).map(|dir| dir.join("settings.json"));
         let (settings, extra) = match (source, file) {
-            (UserSettings::ReadByCli, Some(path)) => (string_values(super::settings_at(&path).and_then(|mut settings| settings.remove("env"))), serde_json::Map::new()),
             (UserSettings::AppliedByLoka, Some(path)) => {
                 let mut auth = super::auth_settings_at(&path).unwrap_or_default();
                 (string_values(auth.remove("env")), auth)
@@ -152,7 +133,7 @@ impl ClaudeEnv {
     #[cfg(test)]
     fn from_pairs(process: &[(&str, &str)], settings: &[(&str, &str)]) -> Self {
         let map = |pairs: &[(&str, &str)]| pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
-        Self { process: map(process), settings: map(settings), extra: Default::default(), source: UserSettings::ReadByCli }
+        Self { process: map(process), settings: map(settings), extra: Default::default(), source: UserSettings::AppliedByLoka }
     }
 
     fn merged(&self) -> HashMap<String, String> {
@@ -498,7 +479,7 @@ pub(crate) async fn prepare(opts: &crate::cli::CliOptions<'_>) -> Result<Launch>
     let mut launch = detected().await?;
     launch.auto_refused = wants_auto(opts) && (!launch.caps.mode("auto") || auto_refused(opts));
     let cmd = super::run_command(opts, &launch)?;
-    let env = ClaudeEnv::of(&cmd, super::user_settings(opts, &cmd));
+    let env = ClaudeEnv::of(&cmd, super::user_settings(opts));
     launch.plan_signed_in = needs_sign_in_check(&env) && stored_plan_login(&launch, &env).await;
     launch.uses_plan = plan_wins(&env, launch.plan_signed_in);
     Ok(launch)
@@ -658,8 +639,8 @@ mod tests {
         let run = |plan_signed_in: bool| {
             let mut cmd = tokio::process::Command::new("claude");
             cmd.env("CLAUDE_CONFIG_DIR", &config).env("ANTHROPIC_AUTH_TOKEN", "gateway-token");
-            let env = ClaudeEnv::of(&cmd, UserSettings::ReadByCli);
-            SignIn::settle(&mut cmd, UserSettings::ReadByCli, &Launch { plan_signed_in, ..Launch::assume("claude") });
+            let env = ClaudeEnv::of(&cmd, UserSettings::AppliedByLoka);
+            SignIn::settle(&mut cmd, UserSettings::AppliedByLoka, &Launch { plan_signed_in, ..Launch::assume("claude") });
             let kept = cmd.as_std().get_envs().any(|(name, value)| name == "ANTHROPIC_AUTH_TOKEN" && value.is_some());
             (needs_sign_in_check(&env), kept)
         };

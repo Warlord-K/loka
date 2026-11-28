@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from slack_session import SlackSessionError, _opener, discover_sessions, verify_connection_key
+from slack_session import MAX_RETRY_AFTER_SECS, SlackSessionError, _opener, discover_sessions, parse_retry_after, verify_connection_key
 
 
 LOGGER = logging.getLogger("slack-watch")
@@ -129,7 +129,8 @@ class Workspace:
                 result = json.load(response)
         except urllib.error.HTTPError as error:
             if error.code == 429:
-                raise RateLimited(int(error.headers.get("Retry-After") or 30)) from None
+                header = error.headers.get("Retry-After") if error.headers else None
+                raise RateLimited(parse_retry_after(header)) from None
             raise SlackWatchError("slack_http_failed") from None
         except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError):
             raise SlackWatchError("slack_network_failed") from None
@@ -424,7 +425,7 @@ class Watcher:
                 backoff = self.interval
                 time.sleep(self.interval)
             except RateLimited as limited:
-                time.sleep(max(limited.retry_after, self.interval))
+                time.sleep(max(self.interval, min(limited.retry_after, MAX_RETRY_AFTER_SECS)))
             except SlackSessionError as error:
                 emit(_status(str(error), []))
                 time.sleep(60)

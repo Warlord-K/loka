@@ -71,6 +71,7 @@ struct TurnState {
     tool_timings: crate::cli::ToolTimings,
     first_output_ms: Option<u64>,
     last_output_ms: Option<u64>,
+    in_thought: bool,
 }
 
 impl TurnState {
@@ -298,11 +299,19 @@ impl AcpProc {
         let session = self.session.clone();
         let events = opts.event_tx.as_ref().map(|tx| (tx, started));
         let result = self.request("session/prompt", json!({ "sessionId": session, "prompt": prompt }), &mut turn, events).await?;
+        if let Some(tx) = &opts.event_tx {
+            if turn.in_thought {
+                let _ = tx.send(StreamEvent::Thinking { text: String::new(), done: true });
+            }
+            if !turn.texts.is_empty() {
+                let _ = tx.send(StreamEvent::TextDelta { text: String::new(), done: true });
+            }
+        }
         let stop = result.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn");
-        let output = turn.output();
-        if stop == "refusal" && output.is_empty() {
+        if stop == "refusal" {
             anyhow::bail!("the model refused to answer");
         }
+        let output = turn.output();
         let n = |key: &str| result.pointer(&format!("/usage/{key}")).and_then(Value::as_u64).unwrap_or(0);
         let mut usage = Usage {
             input_tokens: n("inputTokens") + n("cachedWriteTokens"),
@@ -359,6 +368,21 @@ fn observe(update: &Value, turn: &mut TurnState, events: Option<(&crate::cli::Ev
             .find_map(|path| update.pointer(path).and_then(Value::as_str).filter(|value| !value.trim().is_empty()))
     };
     match update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default() {
+        "agent_thought_chunk" => {
+            let chunk = text("/content/text");
+            if chunk.is_empty() {
+                return;
+            }
+            if let Some((_, started)) = events {
+                let at = started.elapsed().as_millis() as u64;
+                turn.first_output_ms.get_or_insert(at);
+                turn.last_output_ms = Some(at);
+            }
+            turn.in_thought = true;
+            if let Some((tx, _)) = events {
+                let _ = tx.send(StreamEvent::Thinking { text: chunk, done: false });
+            }
+        }
         "agent_message_chunk" => {
             let chunk = text("/content/text");
             if chunk.is_empty() {
@@ -373,16 +397,29 @@ fn observe(update: &Value, turn: &mut TurnState, events: Option<(&crate::cli::Ev
                 turn.first_output_ms.get_or_insert(at);
                 turn.last_output_ms = Some(at);
             }
+            if turn.in_thought {
+                turn.in_thought = false;
+                if let Some((tx, _)) = events {
+                    let _ = tx.send(StreamEvent::Thinking { text: String::new(), done: true });
+                }
+            }
             match turn.texts.last_mut() {
                 Some((id, body)) if *id == message => body.push_str(&chunk),
-                _ => turn.texts.push((message, chunk)),
+                _ => turn.texts.push((message, chunk.clone())),
             }
             if let Some((tx, _)) = events {
+                let _ = tx.send(StreamEvent::TextDelta { text: chunk, done: false });
                 let _ = tx.send(StreamEvent::AssistantText(turn.output().trim().to_string()));
             }
         }
         "tool_call" => {
             turn.tools += 1;
+            if turn.in_thought {
+                turn.in_thought = false;
+                if let Some((tx, _)) = events {
+                    let _ = tx.send(StreamEvent::Thinking { text: String::new(), done: true });
+                }
+            }
             if let Some((tx, _)) = events {
                 let tool = text("/title");
                 if let (Some(id), Some(timing_tool)) = (
@@ -567,6 +604,26 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn acp_emits_thought_chunks_and_closes_thinking_before_text() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut turn = TurnState::default();
+        let events = Some((&tx, Instant::now()));
+        observe(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"text": "Thinking "}}), &mut turn, events);
+        observe(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"text": "hard"}}), &mut turn, events);
+        observe(&json!({"sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": {"text": "Answer"}}), &mut turn, events);
+        drop(tx);
+        let mut seen = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                StreamEvent::Thinking { text, done } => seen.push(format!("think:{text}:{done}")),
+                StreamEvent::TextDelta { text, done } => seen.push(format!("delta:{text}:{done}")),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, ["think:Thinking :false", "think:hard:false", "think::true", "delta:Answer:false"]);
     }
 }
 

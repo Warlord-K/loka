@@ -1,6 +1,6 @@
 "use client";
 
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { X } from "@phosphor-icons/react";
 import { type WorldAgent } from "@/lib/world";
 import { cn } from "@/lib/utils";
@@ -38,7 +38,7 @@ export function AgentGrants({
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border-2 border-w-line bg-w-card pl-1 pr-0.5 text-w-xs font-medium text-w-text"
           >
             <AgentFace agent={agent} size={20} />
-            <span className="max-w-[10rem] truncate">{agent.name}</span>
+            <span className="max-w-40 truncate">{agent.name}</span>
             {!SOLO && agent.visibility !== "private" && <span className={PILL_WARN}>Public</span>}
             <button
               type="button"

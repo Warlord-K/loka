@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { ArrowClockwise, WifiHigh, WifiSlash } from "@phosphor-icons/react";
 import { isDesktopApp } from "@/lib/desktop";
 import { useOnline } from "@/lib/use-online";
@@ -158,7 +158,7 @@ export function OfflineBanner({
                     {back ? (
                       <span className="flex min-w-0 flex-1 flex-col py-0.5 pr-1 leading-tight">
                         <span className="truncate text-w-sm font-semibold leading-snug text-w-strong">Back online</span>
-                        <span className="truncate text-w-xs leading-snug text-w-muted">Everything up to date</span>
+                        <span className="truncate text-w-xs leading-snug text-w-muted">All caught up</span>
                       </span>
                     ) : (
                       <>
@@ -167,7 +167,11 @@ export function OfflineBanner({
                             <span className="truncate text-w-sm font-semibold leading-snug text-w-strong">{title}</span>
                             {network && !recovering && <Shimmer className="shrink-0 text-w-xs font-medium">{trying ? "Retrying" : "Reconnecting"}</Shimmer>}
                           </span>
-                          <span className="truncate text-w-xs leading-snug text-w-muted">{detail}</span>
+                          {recovering ? (
+                            <Shimmer className="truncate text-w-xs font-medium leading-snug">{detail}</Shimmer>
+                          ) : (
+                            <span className="truncate text-w-xs leading-snug text-w-muted">{detail}</span>
+                          )}
                         </span>
                         {network && !recovering && (
                           <button type="button" onClick={tryNow} disabled={trying} className={cn(BTN_SECONDARY_SM, "shrink-0 whitespace-nowrap px-2.5")}>

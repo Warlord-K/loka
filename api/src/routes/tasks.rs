@@ -274,7 +274,7 @@ pub async fn update(
     } else {
         None
     };
-    let options = ["plan_first", "attempts", "attempt_variants", "ci_feedback", "pace", "context"];
+    let options = ["plan_first", "attempts", "attempt_variants", "ci_feedback", "pace", "context", "max_wakes", "max_spend_usd"];
     let quest = if options.iter().any(|k| body.contains_key(*k)) {
         let args = Value::Object(options.iter().filter_map(|k| body.remove(*k).map(|v| (k.to_string(), v))).collect());
         Some(loka_shared::quests::QuestChoice::from_args(&args)

@@ -548,6 +548,12 @@ impl MilestoneStore {
         if busy {
             return Ok(None);
         }
+        if let Some(breach) = crate::quests::quest_cap_breached_in(&mut tx, task_id).await? {
+            let next = if ci.is_some() { "fixing failing CI" } else { "addressing pull request feedback" };
+            crate::quests::record_quest_cap_handoff_in(&mut tx, task_id, agent_id, next, &breach).await?;
+            tx.commit().await?;
+            return Ok(None);
+        }
         if let Some((head_sha, jobs)) = ci {
             let fresh = sqlx::query(
                 "INSERT INTO quest_ci_feedback (task_id, head_sha, jobs) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",

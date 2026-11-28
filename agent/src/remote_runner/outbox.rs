@@ -523,7 +523,7 @@ mod tests {
     }
 
     fn event(kind: &str, text: &str) -> RunnerEvent {
-        RunnerEvent { kind: kind.into(), tool: None, text: text.into() }
+        RunnerEvent { kind: kind.into(), tool: None, text: text.into(), raw_bytes: None }
     }
 
     fn completion(output: &str) -> RunnerCompletion {
@@ -546,6 +546,7 @@ mod tests {
             work_summary: None,
             context_sent: None,
             published_head: None,
+            transcript_span: None,
         }
     }
 
