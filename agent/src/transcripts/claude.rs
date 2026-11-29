@@ -8,9 +8,21 @@ use super::{
     MAX_TOOL_OUTPUT_CHARS,
 };
 
+const REDACTED_THINKING_LABEL: &str = "[Redacted thinking]";
+
+struct PendingThinking {
+    id: String,
+    ts: Option<String>,
+    text: String,
+    offset: u64,
+}
+
 pub struct ClaudeParser {
     pending_tools: HashMap<String, (usize, u64)>,
     seeded_tools: HashMap<String, SeededTool>,
+    pending_thinking: Option<PendingThinking>,
+    last_streamed_thinking: Option<String>,
+    last_streamed_redacted: bool,
 }
 
 impl ClaudeParser {
@@ -18,9 +30,47 @@ impl ClaudeParser {
         Self {
             pending_tools: HashMap::new(),
             seeded_tools: HashMap::new(),
+            pending_thinking: None,
+            last_streamed_thinking: None,
+            last_streamed_redacted: false,
         }
     }
 
+    pub fn finish(
+        &mut self,
+        include_thinking: bool,
+        seq: &mut u64,
+        out: &mut Vec<TranscriptBlock>,
+    ) -> Option<u64> {
+        self.flush_pending_thinking(include_thinking, seq, out, false)
+    }
+
+    fn flush_pending_thinking(
+        &mut self,
+        include_thinking: bool,
+        seq: &mut u64,
+        out: &mut Vec<TranscriptBlock>,
+        remember: bool,
+    ) -> Option<u64> {
+        let pending = self.pending_thinking.take()?;
+        if !include_thinking || pending.text.trim().is_empty() {
+            return None;
+        }
+        let (text, truncated) = clip_text(&pending.text, MAX_THINKING_CHARS);
+        if remember {
+            self.last_streamed_thinking = Some(text.clone());
+        }
+        *seq += 1;
+        out.push(TranscriptBlock::Thinking {
+            id: pending.id,
+            seq: *seq,
+            ts: pending.ts,
+            text,
+            duration_ms: None,
+            truncated: truncated.then_some(true),
+        });
+        Some(pending.offset)
+    }
     pub fn earliest_pending_offset(&self) -> Option<u64> {
         self.pending_tools.values().map(|(_, offset)| *offset).min()
     }
@@ -147,15 +197,130 @@ impl ClaudeParser {
         }
 
         match entry_type {
-            "assistant" => {
-                let Some(blocks) = entry.pointer("/message/content").and_then(Value::as_array) else {
+            "stream_event" if include_thinking => {
+                if entry.get("parent_tool_use_id").and_then(Value::as_str).is_some() {
                     return;
+                }
+                let Some(event) = entry.get("event") else {
+                    return;
+                };
+                match event.get("type").and_then(Value::as_str) {
+                    Some("content_block_start") => {
+                        let _ = self.flush_pending_thinking(include_thinking, seq, out, true);
+                        match event.pointer("/content_block/type").and_then(Value::as_str) {
+                            Some("thinking") => {
+                                let initial = event
+                                    .pointer("/content_block/thinking")
+                                    .or_else(|| event.pointer("/content_block/text"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string();
+                                let idx = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+                                self.pending_thinking = Some(PendingThinking {
+                                    id: format!("{entry_id}-sth-{idx}"),
+                                    ts,
+                                    text: initial,
+                                    offset: line_offset,
+                                });
+                            }
+                            Some("redacted_thinking") => {
+                                let idx = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+                                *seq += 1;
+                                out.push(TranscriptBlock::Thinking {
+                                    id: format!("{entry_id}-srth-{idx}"),
+                                    seq: *seq,
+                                    ts,
+                                    text: REDACTED_THINKING_LABEL.to_string(),
+                                    duration_ms: None,
+                                    truncated: None,
+                                });
+                                self.last_streamed_redacted = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some("content_block_delta") => {
+                        if matches!(
+                            event.pointer("/delta/type").and_then(Value::as_str),
+                            Some("thinking_delta" | "thinking")
+                        ) {
+                            if let Some(delta) = event
+                                .pointer("/delta/thinking")
+                                .or_else(|| event.pointer("/delta/text"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                let pending = self.pending_thinking.get_or_insert_with(|| {
+                                    let idx = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+                                    PendingThinking {
+                                        id: format!("{entry_id}-sth-{idx}"),
+                                        ts: ts.clone(),
+                                        text: String::new(),
+                                        offset: line_offset,
+                                    }
+                                });
+                                pending.text.push_str(delta);
+                            }
+                        }
+                    }
+                    Some("content_block_stop") | Some("message_stop") => {
+                        let _ = self.flush_pending_thinking(include_thinking, seq, out, true);
+                    }
+                    _ => {}
+                }
+            }
+            "thinking" if include_thinking => {
+                let _ = self.flush_pending_thinking(include_thinking, seq, out, true);
+                let raw = entry
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .or_else(|| entry.get("text").and_then(Value::as_str))
+                    .unwrap_or_default();
+                if raw.trim().is_empty() {
+                    return;
+                }
+                let (text, truncated) = clip_text(raw, MAX_THINKING_CHARS);
+                let duration_ms = entry
+                    .get("thinkingDurationMs")
+                    .or_else(|| entry.get("thinking_duration_ms"))
+                    .or_else(|| entry.get("durationMs"))
+                    .or_else(|| entry.get("duration_ms"))
+                    .and_then(Value::as_u64);
+                *seq += 1;
+                out.push(TranscriptBlock::Thinking {
+                    id: format!("{entry_id}-th-0"),
+                    seq: *seq,
+                    ts,
+                    text,
+                    duration_ms,
+                    truncated: truncated.then_some(true),
+                });
+            }
+            "assistant" => {
+                let content_value = entry
+                    .pointer("/message/content")
+                    .or_else(|| entry.get("content"));
+                let blocks: Vec<&Value> = match content_value {
+                    Some(Value::Array(items)) => items.iter().collect(),
+                    Some(obj @ Value::Object(_)) => vec![obj],
+                    _ => return,
                 };
                 let thinking_duration_ms = entry
                     .get("thinkingDurationMs")
+                    .or_else(|| entry.get("thinking_duration_ms"))
                     .and_then(Value::as_u64)
-                    .or_else(|| entry.pointer("/message/thinkingDurationMs").and_then(Value::as_u64))
-                    .or_else(|| entry.pointer("/thinkingMetadata/durationMs").and_then(Value::as_u64));
+                    .or_else(|| {
+                        entry
+                            .pointer("/message/thinkingDurationMs")
+                            .or_else(|| entry.pointer("/message/thinking_duration_ms"))
+                            .and_then(Value::as_u64)
+                    })
+                    .or_else(|| {
+                        entry
+                            .pointer("/thinkingMetadata/durationMs")
+                            .or_else(|| entry.pointer("/thinkingMetadata/duration_ms"))
+                            .and_then(Value::as_u64)
+                    });
                 let has_tool_use = blocks
                     .iter()
                     .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"));
@@ -171,18 +336,51 @@ impl ClaudeParser {
                             if raw.trim().is_empty() {
                                 continue;
                             }
+                            self.pending_thinking = None;
                             let (text, truncated) = clip_text(raw, MAX_THINKING_CHARS);
+                            if self.last_streamed_thinking.as_deref() == Some(text.as_str()) {
+                                self.last_streamed_thinking = None;
+                                continue;
+                            }
+                            self.last_streamed_thinking = None;
+                            let duration_ms = block
+                                .get("durationMs")
+                                .or_else(|| block.get("duration_ms"))
+                                .and_then(Value::as_u64)
+                                .or(thinking_duration_ms);
                             *seq += 1;
                             out.push(TranscriptBlock::Thinking {
                                 id: format!("{entry_id}-th-{idx}"),
                                 seq: *seq,
                                 ts: ts.clone(),
                                 text,
-                                duration_ms: thinking_duration_ms,
+                                duration_ms,
                                 truncated: truncated.then_some(true),
                             });
                         }
+                        Some("redacted_thinking") if include_thinking => {
+                            self.pending_thinking = None;
+                            if self.last_streamed_redacted {
+                                self.last_streamed_redacted = false;
+                                continue;
+                            }
+                            let duration_ms = block
+                                .get("durationMs")
+                                .or_else(|| block.get("duration_ms"))
+                                .and_then(Value::as_u64)
+                                .or(thinking_duration_ms);
+                            *seq += 1;
+                            out.push(TranscriptBlock::Thinking {
+                                id: format!("{entry_id}-rth-{idx}"),
+                                seq: *seq,
+                                ts: ts.clone(),
+                                text: REDACTED_THINKING_LABEL.to_string(),
+                                duration_ms,
+                                truncated: None,
+                            });
+                        }
                         Some("text") => {
+                            let _ = self.flush_pending_thinking(include_thinking, seq, out, true);
                             let raw = block.get("text").and_then(Value::as_str).unwrap_or_default();
                             if raw.trim().is_empty() {
                                 continue;
@@ -202,6 +400,7 @@ impl ClaudeParser {
                             });
                         }
                         Some("tool_use") => {
+                            let _ = self.flush_pending_thinking(include_thinking, seq, out, true);
                             let tool_id = block
                                 .get("id")
                                 .and_then(Value::as_str)

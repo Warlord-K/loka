@@ -864,17 +864,22 @@ impl WorldStore {
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
+        self.notify_owner_runners(Some(owner), None).await;
         Ok(Ok(saved))
     }
 
     pub async fn remove_command_rule(&self, owner: Uuid, id: Uuid) -> Result<bool> {
-        Ok(sqlx::query("DELETE FROM world_command_rules WHERE owner_user_id = $1 AND id = $2")
+        let deleted = sqlx::query("DELETE FROM world_command_rules WHERE owner_user_id = $1 AND id = $2")
             .bind(owner)
             .bind(id)
             .execute(self.pool())
             .await?
             .rows_affected()
-            > 0)
+            > 0;
+        if deleted {
+            self.notify_owner_runners(Some(owner), None).await;
+        }
+        Ok(deleted)
     }
 
     pub async fn command_policy_for_agent(&self, agent_id: Uuid) -> Result<Policy> {

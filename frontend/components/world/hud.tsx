@@ -10,7 +10,7 @@ import { PlayerAvatar, usePortrait, type Portrait } from "./channel-ui";
 import { PLAYER_LOOK } from "./engine";
 import { BADGE, BAR_ICON, FOCUS, PIXEL } from "./styles";
 import { GlyphTile, eventGlyph } from "./event-glyphs";
-import { TOAST_CARD, TOAST_INNER, TOAST_WIDTH, ToastDismissButton, ToastTimedBar, useToastHold } from "./toast-kit";
+import { TOAST_CARD, TOAST_INNER, TOAST_SLEEK, TOAST_SLEEK_CARD, TOAST_SLEEK_INNER, TOAST_WIDTH, ToastDismissButton, ToastTimedBar, useToastHold } from "./toast-kit";
 import { MENU } from "./controls";
 import Glide from "./glide";
 import { Keycap } from "./keycap";
@@ -49,7 +49,7 @@ const PROFILE_ITEM = cn(
   "relative z-1 flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm font-medium text-w-text2 outline-hidden transition-colors duration-100 hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
 );
 
-export function ProfileMenu({ me, progress, onAction }: { me: Me | null; progress: Progress | null; onAction: (action: ProfileAction) => void }) {
+export function ProfileMenu({ me, progress, onAction, popAvatar = false }: { me: Me | null; progress: Progress | null; onAction: (action: ProfileAction) => void; popAvatar?: boolean }) {
   const [open, setOpen] = useState(false);
   const portrait = usePortrait(PLAYER_LOOK, 4);
   const name = me?.name || me?.email?.split("@")[0] || "You";
@@ -66,7 +66,7 @@ export function ProfileMenu({ me, progress, onAction }: { me: Me | null; progres
   return (
     <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
       <PopoverPrimitive.Trigger asChild>
-        <button type="button" aria-label={`${name}, your profile`} className={cn(BAR_ICON, "pointer-events-auto relative overflow-hidden p-0")}>
+        <button type="button" aria-label={`${name}, your profile`} className={cn(BAR_ICON, "pointer-events-auto relative overflow-hidden p-0", popAvatar && "motion-safe:animate-w-pop")}>
           <PlayerAvatar userId={me?.id} name={name} portrait={portrait} size="1.75rem" tall />
           {me?.status_emoji && <span aria-hidden className="absolute -bottom-0.5 -right-0.5 grid h-4 w-4 place-items-center rounded-[0.3rem] border-[1.5px] border-w-ink bg-w-paper text-[0.6rem] leading-none">{me.status_emoji}</span>}
         </button>
@@ -183,6 +183,7 @@ export interface Toast {
   text: string;
   detail?: string;
   action?: string;
+  compact?: boolean;
   kind?: string;
   onClick?: () => void;
   target?: string;
@@ -240,19 +241,20 @@ function ToastCard({
   }, [toast.id, toast.text, toast.detail, onMeasure]);
 
   const clickable = !!toast.onClick;
+  const sleek = Boolean(toast.compact) || toast.kind === "split.combined";
   return (
     <div
       ref={rootRef}
       {...bind}
       className={cn(
-        TOAST_CARD,
+        sleek ? cn(TOAST_SLEEK_CARD, TOAST_SLEEK, "mx-auto") : TOAST_CARD,
         behind && "select-none",
       )}
     >
       <ToastDismissButton onClick={() => dismiss(toast.id)} behind={behind} />
 
-      <div className={TOAST_INNER}>
-        <div className={cn("flex items-center gap-2 p-2 transition-opacity duration-150", behind && "opacity-0")}>
+      <div className={sleek ? TOAST_SLEEK_INNER : TOAST_INNER}>
+        <div className={cn("flex items-center gap-2 transition-opacity duration-150", sleek ? "px-2 py-1.5" : "p-2", behind && "opacity-0")}>
           <button
             type="button"
             tabIndex={behind ? -1 : 0}
@@ -262,20 +264,21 @@ function ToastCard({
               dismiss(toast.id);
             }}
             className={cn(
-              "flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1 py-0.5 text-left",
+              "flex min-w-0 flex-1 items-center text-left",
+              sleek ? "gap-2 rounded-lg px-0.5" : "gap-2.5 rounded-xl px-1 py-0.5",
               clickable ? "cursor-pointer" : "cursor-default",
               FOCUS,
             )}
           >
-            <GlyphTile glyph={eventGlyph(toast.kind ?? "")} size={32} className="rounded-xl" />
+            <GlyphTile glyph={eventGlyph(toast.kind ?? "")} size={sleek ? 24 : 32} className={sleek ? "rounded-lg" : "rounded-xl"} />
             <span className="min-w-0 flex-1">
               {toast.detail ? (
                 <>
-                  <span className="block truncate text-w-sm font-semibold leading-snug text-w-strong">{toast.text}</span>
-                  <span className="block truncate text-w-xs leading-snug text-w-muted">{toast.detail}</span>
+                  <span className={cn("block truncate font-semibold leading-snug text-w-strong", sleek ? "text-w-xs" : "text-w-sm")}>{toast.text}</span>
+                  <span className={cn("block truncate leading-snug text-w-muted", sleek ? "text-w-2xs" : "text-w-xs")}>{toast.detail}</span>
                 </>
               ) : (
-                <span className="block truncate text-w-sm font-medium leading-snug text-w-strong">{toast.text}</span>
+                <span className={cn("block truncate font-medium leading-snug text-w-strong", sleek ? "text-w-xs" : "text-w-sm")}>{toast.text}</span>
               )}
             </span>
             {clickable && (
@@ -368,6 +371,7 @@ export function Toasts({
   const collapsedH = totalDeck > 0 ? frontH + (totalDeck - 1) * DECK_PEEK : 0;
   const targetH = count === 0 ? 0 : openDeck || totalDeck === 1 ? expandedH : collapsedH;
 
+  const frontSleek = count > 0 && (Boolean(ordered[0].compact) || ordered[0].kind === "split.combined") && totalDeck === 1;
   return (
     <MotionConfig reducedMotion="user">
       <div
@@ -375,7 +379,11 @@ export function Toasts({
         aria-live="polite"
         className={cn(
           "pointer-events-none inset-x-0 z-40 flex justify-center px-3 sm:absolute sm:px-4",
-          overlay ? "absolute top-17" : "fixed top-[max(4.5rem,calc(env(safe-area-inset-top)+4rem))] sm:top-20",
+          frontSleek
+            ? "fixed bottom-[max(1rem,calc(env(safe-area-inset-bottom)+0.75rem))] sm:bottom-5"
+            : overlay
+              ? "absolute top-17"
+              : "fixed top-[max(4.5rem,calc(env(safe-area-inset-top)+4rem))] sm:top-20",
         )}
       >
         <motion.div
@@ -422,7 +430,7 @@ export function Toasts({
                   transition={DECK_SPRING}
                   style={{ transformOrigin: openDeck ? "top center" : "bottom center" }}
                   onClick={behind ? () => setPinned(true) : undefined}
-                  className="absolute inset-x-0 top-0"
+                  className="pointer-events-none absolute inset-x-0 top-0 flex justify-center"
                 >
                   <ToastCard
                     toast={t}

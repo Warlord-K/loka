@@ -41,6 +41,10 @@ pub struct CreateTask {
     time_limit_minutes: Option<i64>,
     #[serde(default)]
     team_id: Option<Uuid>,
+    #[serde(default)]
+    continue_from: Option<String>,
+    #[serde(default)]
+    continue_from_task_id: Option<Uuid>,
     #[serde(default, flatten)]
     quest: loka_shared::quests::QuestChoice,
 }
@@ -69,6 +73,20 @@ pub async fn create(
         return Err(StatusCode::BAD_REQUEST);
     }
     let quest = body.quest.validate().map_err(|_| StatusCode::BAD_REQUEST)?;
+    let continue_from_key = body
+        .continue_from_task_id
+        .map(|id| id.to_string())
+        .or_else(|| body.continue_from.clone());
+    let continue_from = match continue_from_key.as_deref() {
+        Some(key) => Some(
+            state
+                .world
+                .resolve_continue_from(user.0, viewer.org, key)
+                .await
+                .map_err(|_| StatusCode::FORBIDDEN)?,
+        ),
+        None => None,
+    };
     let team = match body.team_id {
         Some(id) => Some(
             super::teams::owned_team(&state, user.0, viewer.role, id)
@@ -120,13 +138,24 @@ pub async fn create(
         .parse::<TaskOutputTarget>()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
 
+    let resolved_repo = match body.repo.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        Some(explicit) => Some(explicit.to_string()),
+        None if kind == TaskKind::Doc => None,
+        None => {
+            let accessible = state.world.accessible_repos(user.0, viewer.org).await.unwrap_or_default();
+            loka_shared::git_names::infer_accessible_repo(
+                &[title, body.description.as_deref().unwrap_or("")],
+                &accessible,
+            )
+        }
+    };
     let task = state
         .db
         .create_task_full(
             user.0,
             title,
             body.description.as_deref(),
-            body.repo.as_deref(),
+            resolved_repo.as_deref(),
             body.priority.as_deref().unwrap_or("medium"),
             body.cli.as_deref(),
             body.model.as_deref(),
@@ -164,6 +193,14 @@ pub async fn create(
             .map_err(|_| StatusCode::BAD_REQUEST)?;
     }
     state.world.set_quest_options(task.id, &quest).await.map_err(|_| StatusCode::BAD_REQUEST)?;
+    if let Some(prior) = &continue_from {
+        state
+            .world
+            .set_continue_from(task.id, prior.id)
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        task.continue_from_task_id = Some(prior.id);
+    }
     if let Some(team) = &team {
         state
             .world
@@ -274,7 +311,7 @@ pub async fn update(
     } else {
         None
     };
-    let options = ["plan_first", "attempts", "attempt_variants", "ci_feedback", "pace", "context", "max_wakes", "max_spend_usd"];
+    let options = ["plan_first", "attempts", "attempt_variants", "ci_feedback", "pace", "context", "max_wakes", "max_spend_usd", "handoff_max_turns", "handoff_spend_usd", "capability_grant"];
     let quest = if options.iter().any(|k| body.contains_key(*k)) {
         let args = Value::Object(options.iter().filter_map(|k| body.remove(*k).map(|v| (k.to_string(), v))).collect());
         Some(loka_shared::quests::QuestChoice::from_args(&args)

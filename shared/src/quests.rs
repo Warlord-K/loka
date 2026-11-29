@@ -110,6 +110,9 @@ pub fn single_prework_retry(asked_by: Option<&Value>, run_id: Uuid) -> bool {
             == Some(run_id)
 }
 
+pub fn is_report_retry_run(nudge: Option<&str>, prompt: &str) -> bool {
+    nudge == Some("report") && prompt.trim_start().starts_with(crate::world::REPORT_NUDGE_MARK)
+}
 pub(crate) async fn finish_single_prework_in(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, session_id: Uuid) -> Result<()> {
     sqlx::query(
         "UPDATE agent_sessions
@@ -179,6 +182,65 @@ impl std::fmt::Display for InvalidQuestOptions {
 }
 
 impl std::error::Error for InvalidQuestOptions {}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriorQuestSource {
+    pub id: Uuid,
+    pub title: String,
+    pub pr_url: Option<String>,
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriorQuestWorkspace {
+    pub task_id: Uuid,
+    pub title: String,
+    pub pr_url: Option<String>,
+    pub branch: Option<String>,
+    pub working_dir: Option<String>,
+}
+
+pub fn prior_quest_authorized(
+    owner: Uuid,
+    org: Option<Uuid>,
+    current_task_id: Option<Uuid>,
+    prior_id: Uuid,
+    prior_owner: Uuid,
+    prior_org: Option<Uuid>,
+    prior_agent_owner: Option<Uuid>,
+) -> bool {
+    if current_task_id == Some(prior_id) {
+        return false;
+    }
+    if prior_owner != owner || prior_org != org {
+        return false;
+    }
+    prior_agent_owner.is_none_or(|agent_owner| agent_owner == owner)
+}
+pub const PRIOR_QUEST_DIR_ENV: &str = "LOKA_PRIOR_QUEST_DIR";
+
+pub fn prior_quest_prompt_note(
+    prior_task_id: Uuid,
+    title: &str,
+    pr_url: Option<&str>,
+    branch: Option<&str>,
+    mounted: Option<&std::path::Path>,
+) -> String {
+    let mut parts = vec![format!("Prior quest: {prior_task_id} (\"{title}\").")];
+    if let Some(pr) = pr_url.filter(|s| !s.trim().is_empty()) {
+        parts.push(format!("Pull request: {pr}."));
+    }
+    if let Some(br) = branch.filter(|s| !s.trim().is_empty()) {
+        parts.push(format!("Branch: {br}."));
+    }
+    match mounted {
+        Some(dir) => parts.push(format!(
+            "Its workspace is mounted read-only at {} (env {PRIOR_QUEST_DIR_ENV}). Never write to that folder; read or copy what you need into your own quest workspace.",
+            dir.display()
+        )),
+        None => parts.push("Its workspace folder is no longer on this device, so use its pull request, branch or reports instead.".to_string()),
+    }
+    parts.join(" ")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClarificationAnswer {
@@ -346,6 +408,18 @@ pub struct QuestOptions {
     #[serde(default)]
     #[sqlx(default)]
     pub max_spend_usd: Option<f64>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub handoff_max_turns: Option<i32>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub handoff_spend_usd: Option<f64>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub capability_grant: Option<Value>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub continue_from_task_id: Option<Uuid>,
 }
 
 impl QuestOptions {
@@ -462,6 +536,12 @@ pub struct QuestChoice {
     pub max_wakes: Option<i64>,
     #[serde(default)]
     pub max_spend_usd: Option<f64>,
+    #[serde(default)]
+    pub handoff_max_turns: Option<i64>,
+    #[serde(default)]
+    pub handoff_spend_usd: Option<f64>,
+    #[serde(default)]
+    pub capability_grant: Option<Value>,
 }
 
 pub const EXECUTOR_ALONE: &str = "executor runs the quest once on that CLI and model; for several tries use attempts with attempt_variants instead";
@@ -479,6 +559,9 @@ pub struct ValidChoice {
     pub crew_variants: Option<Value>,
     pub max_wakes: Option<i32>,
     pub max_spend_usd: Option<f64>,
+    pub handoff_max_turns: Option<i32>,
+    pub handoff_spend_usd: Option<f64>,
+    pub capability_grant: Option<crate::parts::CapabilityGrant>,
 }
 
 impl ValidChoice {
@@ -494,6 +577,9 @@ impl ValidChoice {
             && self.crew_variants.is_none()
             && self.max_wakes.is_none()
             && self.max_spend_usd.is_none()
+            && self.handoff_max_turns.is_none()
+            && self.handoff_spend_usd.is_none()
+            && self.capability_grant.is_none()
     }
 }
 
@@ -573,7 +659,40 @@ impl QuestChoice {
                     .ok_or("max_spend_usd must be a positive number up to 500")?,
             ),
         };
-        Ok(Self { plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants, executor, max_wakes, max_spend_usd })
+        let handoff_max_turns = match args.get("handoff_max_turns") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                    .ok_or("handoff_max_turns must be a whole number from 1 to 100")?,
+            ),
+        };
+        let handoff_spend_usd = match args.get("handoff_spend_usd") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                    .ok_or("handoff_spend_usd must be a positive number up to 500")?,
+            ),
+        };
+        let capability_grant = args.get("capability_grant").filter(|v| !v.is_null()).cloned();
+        Ok(Self {
+            plan_first,
+            attempts,
+            attempt_variants,
+            ci_feedback,
+            pace,
+            context,
+            asking,
+            crew_size,
+            crew_variants,
+            executor,
+            max_wakes,
+            max_spend_usd,
+            handoff_max_turns,
+            handoff_spend_usd,
+            capability_grant,
+        })
     }
     pub fn validate(&self) -> std::result::Result<ValidChoice, String> {
         if self.executor.is_some() && (self.attempt_variants.is_some() || self.attempts.is_some_and(|n| n > 1)) {
@@ -643,7 +762,37 @@ impl QuestChoice {
             Some(v) if v.is_finite() && v > 0.0 && v <= MAX_ALLOWED_SPEND_USD => Some(v),
             Some(_) => return Err(format!("max_spend_usd must be greater than 0 and at most {MAX_ALLOWED_SPEND_USD}")),
         };
-        Ok(ValidChoice { plan_first: self.plan_first, attempts, variants, ci_feedback: self.ci_feedback, pace, context, asking, crew_size, crew_variants, max_wakes, max_spend_usd })
+        let handoff_max_turns = match self.handoff_max_turns {
+            None => None,
+            Some(n) if (1..=i64::from(MAX_ALLOWED_WAKES)).contains(&n) => Some(n as i32),
+            Some(_) => return Err(format!("handoff_max_turns must be between 1 and {MAX_ALLOWED_WAKES}")),
+        };
+        let handoff_spend_usd = match self.handoff_spend_usd {
+            None => None,
+            Some(v) if v.is_finite() && v > 0.0 && v <= MAX_ALLOWED_SPEND_USD => Some(v),
+            Some(_) => return Err(format!("handoff_spend_usd must be greater than 0 and at most {MAX_ALLOWED_SPEND_USD}")),
+        };
+        let capability_grant = self
+            .capability_grant
+            .as_ref()
+            .map(crate::parts::CapabilityGrant::from_value)
+            .transpose()?;
+        Ok(ValidChoice {
+            plan_first: self.plan_first,
+            attempts,
+            variants,
+            ci_feedback: self.ci_feedback,
+            pace,
+            context,
+            asking,
+            crew_size,
+            crew_variants,
+            max_wakes,
+            max_spend_usd,
+            handoff_max_turns,
+            handoff_spend_usd,
+            capability_grant,
+        })
     }
 }
 
@@ -1061,7 +1210,8 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
         .as_ref()
         .map(|v| Value::Array(v.iter().map(ReviewerChoice::to_value).collect()));
     let current = sqlx::query_as::<_, QuestOptions>(
-        "SELECT plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants, max_wakes, max_spend_usd
+        "SELECT plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants,
+                max_wakes, max_spend_usd, handoff_max_turns, handoff_spend_usd, capability_grant, continue_from_task_id
          FROM agent_tasks WHERE id = $1 FOR UPDATE",
     )
     .bind(task_id)
@@ -1077,6 +1227,11 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
     if pace == "quick" && (plan_first || attempts > 1) {
         return Err(InvalidQuestOptions(QUICK_ALONE).into());
     }
+    let grant_json = choice
+        .capability_grant
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()?;
     sqlx::query(
         "UPDATE agent_tasks
          SET plan_first = COALESCE($2, plan_first), attempts = COALESCE($3, attempts),
@@ -1084,7 +1239,9 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
              pace = COALESCE($6, pace), context = COALESCE($7, context),
              asking = COALESCE($8, asking), crew_size = COALESCE($9, crew_size),
              crew_variants = COALESCE($10, crew_variants), max_wakes = COALESCE($11, max_wakes),
-             max_spend_usd = COALESCE($12, max_spend_usd), updated_at = NOW()
+             max_spend_usd = COALESCE($12, max_spend_usd), handoff_max_turns = COALESCE($13, handoff_max_turns),
+             handoff_spend_usd = COALESCE($14, handoff_spend_usd), capability_grant = COALESCE($15, capability_grant),
+             updated_at = NOW()
          WHERE id = $1",
     )
     .bind(task_id)
@@ -1099,6 +1256,9 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
     .bind(&choice.crew_variants)
     .bind(choice.max_wakes)
     .bind(choice.max_spend_usd)
+    .bind(choice.handoff_max_turns)
+    .bind(choice.handoff_spend_usd)
+    .bind(grant_json)
     .execute(&mut **tx)
     .await?;
     if choice.plan_first == Some(false) {
@@ -1315,8 +1475,8 @@ impl WorldStore {
         let Some((asked_by, plan_state, quick)) = session else {
             return Ok(None);
         };
-        let current = sqlx::query_as::<_, (DateTime<Utc>, Option<DateTime<Utc>>, Uuid)>(
-            "SELECT created_at, started_at, agent_id FROM session_runs
+        let current = sqlx::query_as::<_, (DateTime<Utc>, Option<DateTime<Utc>>, Uuid, Option<String>, String)>(
+            "SELECT created_at, started_at, agent_id, nudge, prompt FROM session_runs
              WHERE id = $2 AND session_id = $1 AND task_id IS NOT DISTINCT FROM $3
                AND kind IN ('task', 'followup') AND status = 'running'
                AND steered_into IS NULL FOR UPDATE",
@@ -1326,9 +1486,12 @@ impl WorldStore {
         .bind(task_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((created_at, started_at, agent_id)) = current else {
+        let Some((created_at, started_at, agent_id, nudge, prompt)) = current else {
             return Ok(None);
         };
+        if is_report_retry_run(nudge.as_deref(), &prompt) {
+            return Ok(None);
+        }
         if single_prework_phase(asked_by.as_ref()).is_none() {
             return Ok(None);
         }
@@ -1668,12 +1831,109 @@ impl WorldStore {
 
     pub async fn quest_options(&self, task_id: Uuid) -> Result<QuestOptions> {
         Ok(sqlx::query_as::<_, QuestOptions>(
-            "SELECT plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants, max_wakes, max_spend_usd FROM agent_tasks WHERE id = $1",
+            "SELECT plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants,
+                    max_wakes, max_spend_usd, handoff_max_turns, handoff_spend_usd, capability_grant, continue_from_task_id
+             FROM agent_tasks WHERE id = $1",
         )
         .bind(task_id)
         .fetch_optional(self.pool())
         .await?
-        .unwrap_or(QuestOptions { plan_first: false, attempts: 1, attempt_variants: json!([]), ci_feedback: false, pace: "normal".into(), context: None, asking: None, crew_size: None, crew_variants: None, max_wakes: None, max_spend_usd: None }))
+        .unwrap_or(QuestOptions {
+            attempts: 1,
+            attempt_variants: json!([]),
+            pace: "normal".into(),
+            ..Default::default()
+        }))
+    }
+
+    pub async fn resolve_continue_from(
+        &self,
+        owner: Uuid,
+        org: Option<Uuid>,
+        key: &str,
+    ) -> Result<PriorQuestSource> {
+        let key = key.trim().trim_start_matches("quest:");
+        if key.is_empty() {
+            anyhow::bail!("continue_from must name a prior quest id");
+        }
+        let row = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>, String, Option<String>, Option<String>, Option<Uuid>)>(
+            "SELECT t.id, t.user_id, t.org_id, t.title, t.pr_url, t.branch, a.owner_user_id
+             FROM agent_tasks t
+             LEFT JOIN agent_profiles a ON a.id = t.assigned_agent_id
+             WHERE (t.id::text = $1 OR (length($1) >= 6 AND t.id::text LIKE $1 || '%'))
+               AND t.user_id = $2
+               AND t.org_id IS NOT DISTINCT FROM $3
+             ORDER BY t.created_at DESC
+             LIMIT 1",
+        )
+        .bind(key)
+        .bind(owner)
+        .bind(org)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some((id, prior_owner, prior_org, title, pr_url, branch, agent_owner)) = row else {
+            anyhow::bail!("no quest {key} owned by you in this organization to continue from");
+        };
+        if !prior_quest_authorized(owner, org, None, id, prior_owner, prior_org, agent_owner) {
+            anyhow::bail!("quest {key} is not authorized to mount");
+        }
+        Ok(PriorQuestSource { id, title, pr_url, branch })
+    }
+
+    pub async fn set_continue_from(&self, task_id: Uuid, prior_task_id: Uuid) -> Result<()> {
+        if task_id == prior_task_id {
+            anyhow::bail!("a quest cannot continue from itself");
+        }
+        sqlx::query("UPDATE agent_tasks SET continue_from_task_id = $2, updated_at = NOW() WHERE id = $1")
+            .bind(task_id)
+            .bind(prior_task_id)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    pub async fn prior_quest_workspace(
+        &self,
+        owner: Uuid,
+        org: Option<Uuid>,
+        current_task_id: Uuid,
+        prior_task_id: Uuid,
+        runner_id: Option<Uuid>,
+    ) -> Result<Option<PriorQuestWorkspace>> {
+        let row = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>, String, Option<String>, Option<String>, Option<Uuid>)>(
+            "SELECT t.id, t.user_id, t.org_id, t.title, t.pr_url, t.branch, a.owner_user_id
+             FROM agent_tasks t
+             LEFT JOIN agent_profiles a ON a.id = t.assigned_agent_id
+             WHERE t.id = $1",
+        )
+        .bind(prior_task_id)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some((id, prior_owner, prior_org, title, pr_url, branch, agent_owner)) = row else {
+            return Ok(None);
+        };
+        if !prior_quest_authorized(owner, org, Some(current_task_id), id, prior_owner, prior_org, agent_owner) {
+            return Ok(None);
+        }
+        let working_dir = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT working_dir FROM agent_sessions
+             WHERE task_id = $1 AND role = 'task' AND working_dir IS NOT NULL
+               AND runner_id IS NOT DISTINCT FROM $2
+             ORDER BY updated_at DESC, created_at DESC
+             LIMIT 1",
+        )
+        .bind(id)
+        .bind(runner_id)
+        .fetch_optional(self.pool())
+        .await?
+        .flatten();
+        Ok(Some(PriorQuestWorkspace {
+            task_id: id,
+            title,
+            pr_url,
+            branch,
+            working_dir,
+        }))
     }
 
     pub async fn quest_budget(&self, task_id: Uuid) -> Result<Option<QuestBudgetState>> {
@@ -4861,7 +5121,7 @@ mod tests {
 
     #[test]
     fn variants_are_per_attempt() {
-        let options = QuestOptions { plan_first: false, attempts: 3, attempt_variants: json!([{"model": "a"}, {"cli": "codex", "model": "b"}]), ci_feedback: false, pace: "normal".into(), context: None, asking: None, crew_size: None, crew_variants: None, max_wakes: None, max_spend_usd: None };
+        let options = QuestOptions { plan_first: false, attempts: 3, attempt_variants: json!([{"model": "a"}, {"cli": "codex", "model": "b"}]), ci_feedback: false, pace: "normal".into(), ..Default::default() };
         assert_eq!(options.variant(1).unwrap().model, "a");
         assert_eq!(options.variant(2).unwrap().cli.as_deref(), Some("codex"));
         assert!(options.variant(3).is_none());
@@ -5356,5 +5616,248 @@ mod tests {
             .await?;
         assert_eq!(cards_after, 2, "new cap threshold emits one fresh handoff card");
         Ok(())
+    }
+    #[test]
+    fn prior_quest_authorization_requires_same_owner_and_org_and_rejects_self() {
+        let owner_a = Uuid::new_v4();
+        let owner_b = Uuid::new_v4();
+        let org_a = Some(Uuid::new_v4());
+        let org_b = Some(Uuid::new_v4());
+        let prior = Uuid::new_v4();
+        let current = Uuid::new_v4();
+
+        assert!(prior_quest_authorized(owner_a, org_a, Some(current), prior, owner_a, org_a, Some(owner_a)));
+        assert!(prior_quest_authorized(owner_a, org_a, Some(current), prior, owner_a, org_a, None));
+        assert!(prior_quest_authorized(owner_a, None, Some(current), prior, owner_a, None, Some(owner_a)));
+        assert!(!prior_quest_authorized(owner_a, org_a, Some(prior), prior, owner_a, org_a, Some(owner_a)));
+        assert!(!prior_quest_authorized(owner_a, org_a, Some(current), prior, owner_b, org_a, Some(owner_b)));
+        assert!(!prior_quest_authorized(owner_a, org_a, Some(current), prior, owner_a, org_b, Some(owner_a)));
+        assert!(!prior_quest_authorized(owner_a, None, Some(current), prior, owner_a, org_a, Some(owner_a)));
+        assert!(!prior_quest_authorized(owner_a, org_a, Some(current), prior, owner_a, org_a, Some(owner_b)));
+    }
+
+    #[tokio::test]
+    async fn slice4_db_continue_from_capability_narrowing_and_budget_handoff() -> Result<()> {
+        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let options = url.parse::<PgConnectOptions>()?.statement_cache_capacity(0);
+        let pool = PgPoolOptions::new().max_connections(1).connect_with(options).await?;
+        let store = WorldStore::new(pool.clone());
+
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("{}@slice4.test", Uuid::new_v4()))
+            .fetch_one(&pool)
+            .await?;
+        let other_owner: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("{}@slice4.test", Uuid::new_v4()))
+            .fetch_one(&pool)
+            .await?;
+
+        let parent_slug = format!("p{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let child_slug = format!("c{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let parent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, approval_mode) VALUES ($1, 'Parent', 'claude', 'opus', $2, 'auto') RETURNING id",
+        )
+        .bind(&parent_slug)
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+        let child_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, approval_mode) VALUES ($1, 'Child', 'claude', 'opus', $2, 'full') RETURNING id",
+        )
+        .bind(&child_slug)
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+
+        let tag = &Uuid::new_v4().simple().to_string()[..8];
+        let mcp_shared: Uuid = sqlx::query_scalar("INSERT INTO world_mcp_servers (name, definition) VALUES ($1, $2) RETURNING id")
+            .bind(format!("shared-{tag}"))
+            .bind(serde_json::json!({ "command": "shared" }))
+            .fetch_one(&pool)
+            .await?;
+        let mcp_child_only: Uuid = sqlx::query_scalar("INSERT INTO world_mcp_servers (name, definition) VALUES ($1, $2) RETURNING id")
+            .bind(format!("secret-{tag}"))
+            .bind(serde_json::json!({ "command": "secret" }))
+            .fetch_one(&pool)
+            .await?;
+        sqlx::query("INSERT INTO agent_mcp_servers (agent_id, server_id) VALUES ($1, $2)")
+            .bind(parent_id)
+            .bind(mcp_shared)
+            .execute(&pool)
+            .await?;
+        for sid in [mcp_shared, mcp_child_only] {
+            sqlx::query("INSERT INTO agent_mcp_servers (agent_id, server_id) VALUES ($1, $2)")
+                .bind(child_id)
+                .bind(sid)
+                .execute(&pool)
+                .await?;
+        }
+        for key in ["SAFE_KEY", "PROD_KEY"] {
+            sqlx::query("INSERT INTO world_environment (owner_user_id, name, ciphertext, nonce) VALUES ($1, $2, '\\x00', '\\x000000000000000000000000')")
+                .bind(owner)
+                .bind(key)
+                .execute(&pool)
+                .await?;
+        }
+        sqlx::query("INSERT INTO world_environment_agents (owner_user_id, name, agent_id) VALUES ($1, 'SAFE_KEY', $2)")
+            .bind(owner)
+            .bind(parent_id)
+            .execute(&pool)
+            .await?;
+        for key in ["SAFE_KEY", "PROD_KEY"] {
+            sqlx::query("INSERT INTO world_environment_agents (owner_user_id, name, agent_id) VALUES ($1, $2, $3)")
+                .bind(owner)
+                .bind(key)
+                .bind(child_id)
+                .execute(&pool)
+                .await?;
+        }
+
+        let parent_task: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id) VALUES ($1, 'Parent quest', 'in_progress', $2) RETURNING id",
+        )
+        .bind(owner)
+        .bind(parent_id)
+        .fetch_one(&pool)
+        .await?;
+        let prior_task: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id, pr_url, branch) VALUES ($1, 'Prior quest', 'done', $2, 'https://github.com/acme/repo/pull/9', 'feat/prior') RETURNING id",
+        )
+        .bind(owner)
+        .bind(parent_id)
+        .fetch_one(&pool)
+        .await?;
+        let _prior_session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, status, task_id, working_dir) VALUES ($1, 'task', 'claude', 'opus', 'prior-cli', 'completed', $2, $3) RETURNING id",
+        )
+        .bind(parent_id)
+        .bind(prior_task)
+        .bind(format!("/tmp/workspaces/tasks/{prior_task}/repo"))
+        .fetch_one(&pool)
+        .await?;
+        let child_task: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id, parent_task_id) VALUES ($1, 'Child part', 'in_progress', $2, $3) RETURNING id",
+        )
+        .bind(owner)
+        .bind(child_id)
+        .bind(parent_task)
+        .fetch_one(&pool)
+        .await?;
+
+        let grant = crate::parts::CapabilityGrant {
+            env_keys: Some(vec!["SAFE_KEY".to_string(), "PROD_KEY".to_string()]),
+            mcp_servers: Some(vec![format!("shared-{tag}"), format!("secret-{tag}")]),
+            max_approval: Some("read_only".to_string()),
+        };
+        store
+            .set_quest_options(
+                child_task,
+                &ValidChoice {
+                    handoff_max_turns: Some(2),
+                    handoff_spend_usd: Some(1.25),
+                    capability_grant: Some(grant.clone()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let org_id: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM agent_tasks WHERE id = $1")
+            .bind(prior_task)
+            .fetch_one(&pool)
+            .await?;
+        assert!(org_id.is_some());
+        let resolved = store.resolve_continue_from(owner, org_id, &prior_task.to_string()).await?;
+        assert_eq!(resolved.id, prior_task);
+        assert!(store.resolve_continue_from(owner, None, &prior_task.to_string()).await.is_err());
+        assert!(store.resolve_continue_from(other_owner, org_id, &prior_task.to_string()).await.is_err());
+        store.set_continue_from(child_task, prior_task).await?;
+        let opts = store.quest_options(child_task).await?;
+        assert_eq!(opts.handoff_max_turns, Some(2));
+        assert_eq!(opts.handoff_spend_usd, Some(1.25));
+        assert_eq!(opts.capability_grant, Some(serde_json::to_value(&grant)?));
+        assert_eq!(opts.continue_from_task_id, Some(prior_task));
+
+        let prior_ws = store
+            .prior_quest_workspace(owner, org_id, child_task, prior_task, None)
+            .await?
+            .expect("authorized prior workspace");
+        assert_eq!(prior_ws.task_id, prior_task);
+        assert_eq!(prior_ws.pr_url.as_deref(), Some("https://github.com/acme/repo/pull/9"));
+        assert!(store.prior_quest_workspace(other_owner, org_id, child_task, prior_task, None).await?.is_none());
+        assert!(store.prior_quest_workspace(owner, org_id, prior_task, prior_task, None).await?.is_none());
+        let child_agent = store.get_agent(child_id).await?.expect("child agent");
+        let child_keys = crate::environment::AgentKeys {
+            values: std::collections::BTreeMap::from([
+                ("SAFE_KEY".to_string(), "ok".to_string()),
+                ("PROD_KEY".to_string(), "nope".to_string()),
+            ]),
+            vault_refs: Default::default(),
+            owner_values: Default::default(),
+        };
+        let child_mcps = std::collections::BTreeSet::from([format!("shared-{tag}"), format!("secret-{tag}")]);
+        let narrowed = store.narrow_task_capabilities(child_task, &child_agent, &child_keys, &child_mcps).await?;
+        assert!(narrowed.narrowed);
+        assert_eq!(narrowed.approval_mode, "read_only");
+        assert_eq!(narrowed.allowed_env_keys, Some(std::collections::BTreeSet::from(["SAFE_KEY".to_string()])));
+        assert_eq!(narrowed.allowed_mcp_servers, Some(std::collections::BTreeSet::from([format!("shared-{tag}")])));
+        let filtered_keys = narrowed.filter_agent_keys(child_keys);
+        assert!(filtered_keys.values.contains_key("SAFE_KEY"));
+        assert!(!filtered_keys.values.contains_key("PROD_KEY"));
+
+        let child_session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, status, task_id) VALUES ($1, 'task', 'claude', 'opus', 'old-cli-1', 'active', $2) RETURNING id",
+        )
+        .bind(child_id)
+        .bind(child_task)
+        .fetch_one(&pool)
+        .await?;
+        for (idx, cost) in [(1, 0.7), (2, 0.7)] {
+            sqlx::query(
+                "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt, output, cost_usd) VALUES ($1, $2, $3, 'followup', 'completed', $4, '<!-- report\nCheckpoint summary of work so far.\n-->', $5)",
+            )
+            .bind(child_session_id)
+            .bind(child_id)
+            .bind(child_task)
+            .bind(format!("turn {idx}"))
+            .bind(cost)
+            .execute(&pool)
+            .await?;
+        }
+        let next_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt) VALUES ($1, $2, $3, 'followup', 'running', 'Continue the work.') RETURNING id",
+        )
+        .bind(child_session_id)
+        .bind(child_id)
+        .bind(child_task)
+        .fetch_one(&pool)
+        .await?;
+        let prepared = store.prepare_request(next_run).await?;
+        let prompt = match prepared {
+            crate::context_budget::Prepared::Checkpoint { prompt } => prompt,
+            other => panic!("expected budget handoff checkpoint, got {other:?}"),
+        };
+        assert!(prompt.contains("[budget handoff]"), "prompt carries budget handoff framing: {prompt}");
+        assert!(prompt.contains("Checkpoint summary of work so far."), "prompt carries prior report: {prompt}");
+        let (cli_session_id, handoff_count, has_handoff_at): (Option<String>, i32, bool) = sqlx::query_as(
+            "SELECT cli_session_id, handoff_count, last_handoff_at IS NOT NULL FROM agent_sessions WHERE id = $1",
+        )
+        .bind(child_session_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(cli_session_id.is_none());
+        assert_eq!(handoff_count, 1);
+        assert!(has_handoff_at);
+        Ok(())
+    }
+
+    #[test]
+    fn report_retry_runs_are_distinguished_from_prework_nudges() {
+        assert!(is_report_retry_run(Some("report"), crate::world::REPORT_NUDGE));
+        assert!(is_report_retry_run(Some("report"), crate::world::REPORT_NUDGE_LAST));
+        assert!(!is_report_retry_run(Some("report"), "[plan first]\nWrite the plan."));
+        assert!(!is_report_retry_run(Some("report"), "[before big work: ask when unclear]\nAsk if unclear."));
+        assert!(!is_report_retry_run(None, crate::world::REPORT_NUDGE));
+        assert!(!is_report_retry_run(Some("verdict"), crate::world::REPORT_NUDGE));
     }
 }

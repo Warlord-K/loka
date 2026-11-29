@@ -242,11 +242,7 @@ fn ssh_readable(signing_key: Option<&str>, home: Option<&str>) -> Vec<String> {
 
 fn agent_sockets(socket: Option<&Path>) -> Vec<String> {
     let Some(socket) = socket.filter(|s| !s.as_os_str().is_empty()) else { return Vec::new() };
-    let mut sockets = vec![socket.display().to_string()];
-    if let Some(real) = std::fs::canonicalize(socket).ok().map(|p| p.display().to_string()).filter(|p| *p != sockets[0]) {
-        sockets.push(real);
-    }
-    sockets
+    crate::cli::both_spellings(socket).into_iter().map(|p| p.display().to_string()).collect()
 }
 
 pub fn settings(
@@ -259,12 +255,23 @@ pub fn settings(
     if mode == Mode::Off {
         return if fast { Some(json!({ "fastMode": true })) } else { None };
     }
-    let writable: Vec<String> = writable.iter().cloned().chain(crate::cli::extra_writable(granted).iter().map(|p| p.display().to_string())).collect();
+    let readonly_dirs: Vec<String> = crate::cli::extra_readonly(granted)
+        .into_iter()
+        .flat_map(|p| crate::cli::both_spellings(&p))
+        .map(|p| p.display().to_string())
+        .collect();
+    let writable: Vec<String> = writable
+        .iter()
+        .cloned()
+        .chain(crate::cli::extra_writable(granted).iter().map(|p| p.display().to_string()))
+        .filter(|w| !readonly_dirs.iter().any(|ro| w == ro || w.starts_with(&format!("{}/", ro.trim_end_matches('/')))))
+        .collect();
     let writable = writable.as_slice();
     let mut deny_read: Vec<String> = HIDDEN_PATHS.iter().map(|p| p.to_string()).collect();
     deny_read.push("~/.ssh".into());
     let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
-    let allow_read = ssh_readable(signing_key(), home.as_deref());
+    let mut allow_read = ssh_readable(signing_key(), home.as_deref());
+    allow_read.extend(readonly_dirs.iter().cloned());
     let mut sockets = agent_sockets(std::env::var_os("SSH_AUTH_SOCK").as_deref().map(Path::new));
     if let Some(hub) = crate::cmd_hub::get() {
         sockets.extend(agent_sockets(Some(hub.socket())));
@@ -272,6 +279,30 @@ pub fn settings(
     if let Some(gate) = granted.get(crate::github_gate::SOCKET_ENV) {
         sockets.extend(agent_sockets(Some(Path::new(gate))));
         deny_read.extend(crate::github_gate::HIDDEN_LOGINS.iter().map(|path| path.to_string()));
+    }
+    let mut has_gate_socket = false;
+    for key in [crate::browser::SOCKET_ENV, crate::screen::SOCKET_ENV] {
+        if let Some(sock) = granted.get(key).filter(|s| !s.is_empty()) {
+            has_gate_socket = true;
+            for candidate in agent_sockets(Some(Path::new(sock))) {
+                if !sockets.contains(&candidate) {
+                    sockets.push(candidate.clone());
+                }
+                if !allow_read.contains(&candidate) {
+                    allow_read.push(candidate);
+                }
+            }
+        }
+    }
+    if has_gate_socket {
+        if let Some(alias) = crate::cli::launcher_alias_dir() {
+            for spelling in crate::cli::both_spellings(&alias) {
+                let value = spelling.display().to_string();
+                if !allow_read.contains(&value) {
+                    allow_read.push(value);
+                }
+            }
+        }
     }
     deny_read.extend(crate::cli::runner_private_paths().iter().map(|path| path.display().to_string()));
     for name in crate::cli::CREDENTIAL_FILE_ENV {
@@ -299,8 +330,12 @@ pub fn settings(
         .map(|name| json!({ "name": name, "mode": "deny" }))
         .collect();
     let allow_write: Vec<String> = WRITABLE_CACHES.iter().map(|p| p.to_string()).chain(writable.iter().cloned()).collect();
-    let deny_write: Vec<String> =
+    let mut deny_write: Vec<String> =
         writable.iter().flat_map(|root| GIT_CONFIG_FILES.map(|name| format!("{}/{name}", root.trim_end_matches('/')))).collect();
+    for ro in &readonly_dirs {
+        deny_write.push(ro.clone());
+        deny_write.push(format!("{}/**", ro.trim_end_matches('/')));
+    }
     let mut sandbox = json!({
         "enabled": true,
         "failIfUnavailable": mode == Mode::Strict,
@@ -424,7 +459,6 @@ pub fn open_for_owner(settings: &mut Value) {
         write.extend(owner_temp_patterns(&user_temp_dirs()).into_iter().map(Value::String));
     }
 }
-
 pub(crate) fn exclude_commands(settings: &mut Value, commands: Vec<String>) {
     let sandbox = &mut settings["sandbox"];
     if !sandbox.is_object() {
@@ -632,6 +666,28 @@ mod tests {
         assert!(env.contains(&"CODEX_API_KEY"));
     }
 
+    #[test]
+    fn browser_and_screen_sockets_are_reachable_inside_claude_sandbox_only_when_granted() {
+        let dir = std::env::temp_dir().join(format!("loka-claude-sock-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("browser.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let granted = BTreeMap::from([
+            (crate::browser::SOCKET_ENV.to_string(), sock.display().to_string()),
+        ]);
+        let with_browser = settings(Mode::Auto, &granted, None, &[], false).unwrap();
+        let sockets: Vec<&str> = with_browser["sandbox"]["network"]["allowUnixSockets"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        let reads: Vec<&str> = with_browser["sandbox"]["filesystem"]["allowRead"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        for spelling in crate::cli::both_spellings(&sock) {
+            let text = spelling.display().to_string();
+            assert!(sockets.contains(&text.as_str()), "allowUnixSockets missing {text}: {sockets:?}");
+            assert!(reads.contains(&text.as_str()), "allowRead missing {text}: {reads:?}");
+        }
+        let without = settings(Mode::Auto, &BTreeMap::new(), None, &[], false).unwrap();
+        let none_sockets: Vec<&str> = without["sandbox"]["network"]["allowUnixSockets"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        assert!(!none_sockets.iter().any(|s| s.ends_with("browser.sock")), "ungranted run must not get browser.sock: {none_sockets:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     fn denies(s: &Value, path: &str) -> bool {
         let read = s["sandbox"]["filesystem"]["denyRead"]
             .as_array()
@@ -703,7 +759,7 @@ mod tests {
         std::fs::write(dir.join("real/agent.sock"), "").unwrap();
         std::os::unix::fs::symlink(dir.join("real"), &link).unwrap();
         let sockets = agent_sockets(Some(&link.join("agent.sock")));
-        assert_eq!(sockets.len(), 2);
+        assert!(sockets.len() >= 2, "expected symlink and canonical spellings: {sockets:?}");
         assert_eq!(sockets[0], link.join("agent.sock").display().to_string());
         assert_eq!(Path::new(&sockets[1]), std::fs::canonicalize(dir.join("real/agent.sock")).unwrap());
         assert!(agent_sockets(None).is_empty());

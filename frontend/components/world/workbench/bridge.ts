@@ -20,6 +20,7 @@ export interface WbEntry {
 
 export interface WbFile {
   text: string | null;
+  data?: string | null;
   sha: string;
   size: number;
   binary: boolean;
@@ -64,6 +65,7 @@ export interface WbTerm {
   key: string;
   title: string;
   exited: boolean;
+  shell?: string;
 }
 
 export type TermEvent = { type: "data"; data: string } | { type: "exit"; code: number | null };

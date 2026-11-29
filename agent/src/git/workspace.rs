@@ -424,6 +424,213 @@ pub async fn create_worktree(
     Ok(())
 }
 
+pub struct DetachedReviewWorktree {
+    pub path: PathBuf,
+    pub head_sha: String,
+    repo_path: PathBuf,
+    active: bool,
+}
+
+impl DetachedReviewWorktree {
+    pub async fn cleanup(mut self) {
+        self.active = false;
+        let _ = run_git(
+            &self.repo_path,
+            &["worktree", "remove", "--force", &self.path.to_string_lossy()],
+        )
+        .await;
+        let _ = tokio::fs::remove_dir_all(&self.path).await;
+        let _ = run_git(&self.repo_path, &["worktree", "prune"]).await;
+    }
+}
+
+impl Drop for DetachedReviewWorktree {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let _ = crate::cli::job_std_command("git")
+            .current_dir(&self.repo_path)
+            .args(["worktree", "remove", "--force", &self.path.to_string_lossy()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let _ = std::fs::remove_dir_all(&self.path);
+        let _ = crate::cli::job_std_command("git")
+            .current_dir(&self.repo_path)
+            .args(["worktree", "prune"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+pub fn detached_review_path(
+    checkouts_root: &Path,
+    author_worktree: &Path,
+    task_id: Option<uuid::Uuid>,
+    session_id: uuid::Uuid,
+) -> PathBuf {
+    let quest_id = crate::cli::quest_id(author_worktree)
+        .or_else(|| {
+            author_worktree
+                .strip_prefix(checkouts_root)
+                .ok()?
+                .components()
+                .next()?
+                .as_os_str()
+                .to_str()?
+                .parse()
+                .ok()
+        })
+        .or(task_id);
+    if let Some(id) = quest_id {
+        checkouts_root.join(id.to_string()).join("reviews").join(session_id.to_string())
+    } else {
+        checkouts_root.join("reviews").join(session_id.to_string())
+    }
+}
+
+async fn run_git_with_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<String> {
+    let mut cmd = host_git(&GitHost::INHERITED, dir).await;
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    let output = cmd
+        .args(args)
+        .output()
+        .await
+        .with_context(|| format!("Failed to run git {}", args.join(" ")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!("git {} failed: {}", args.join(" "), stderr.trim());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+async fn snapshot_author_commit(author_worktree: &Path, base_head: &str) -> Result<String> {
+    let status = run_git_checked_output(author_worktree, &["status", "--porcelain=v1", "-uall"]).await?;
+    if status.trim().is_empty() {
+        return Ok(base_head.to_string());
+    }
+    let temp_index = std::env::temp_dir().join(format!("loka-review-idx-{}", uuid::Uuid::new_v4().simple()));
+    let index_value = temp_index.to_string_lossy().to_string();
+    let index_env = [("GIT_INDEX_FILE", index_value.as_str())];
+    let snapshot_tree = async {
+        run_git_with_env(author_worktree, &["read-tree", "HEAD"], &index_env).await?;
+        let mut add_args = vec!["add", "-A", "--", "."];
+        add_args.extend(NEVER_COMMITTED);
+        run_git_with_env(author_worktree, &add_args, &index_env).await?;
+        let tree = run_git_with_env(author_worktree, &["write-tree"], &index_env).await?;
+        Ok::<String, anyhow::Error>(tree.trim().to_string())
+    }
+    .await;
+    let _ = tokio::fs::remove_file(&temp_index).await;
+    let tree_oid = snapshot_tree.context("Failed to snapshot author working tree for review")?;
+    let head_tree = run_git_checked_output(author_worktree, &["rev-parse", "HEAD^{tree}"])
+        .await?
+        .trim()
+        .to_string();
+    if tree_oid == head_tree {
+        return Ok(base_head.to_string());
+    }
+    let commit_env = [
+        ("GIT_AUTHOR_NAME", "Loka Review"),
+        ("GIT_AUTHOR_EMAIL", "review@loka.local"),
+        ("GIT_COMMITTER_NAME", "Loka Review"),
+        ("GIT_COMMITTER_EMAIL", "review@loka.local"),
+    ];
+    let commit_sha = run_git_with_env(
+        author_worktree,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit-tree",
+            &tree_oid,
+            "-p",
+            base_head,
+            "-m",
+            "Loka review snapshot",
+        ],
+        &commit_env,
+    )
+    .await
+    .context("Failed to create review snapshot commit")?;
+    Ok(commit_sha.trim().to_string())
+}
+
+pub async fn prepare_detached_review_worktree(
+    author_worktree: &Path,
+    review_path: &Path,
+) -> Result<Option<DetachedReviewWorktree>> {
+    let Ok(base_head) = run_git_checked_output(author_worktree, &["rev-parse", "--verify", "--quiet", "HEAD"]).await else {
+        return Ok(None);
+    };
+    let base_head = base_head.trim().to_string();
+    if base_head.is_empty() {
+        return Ok(None);
+    }
+    let common = run_git_checked_output(author_worktree, &["rev-parse", "--git-common-dir"]).await?;
+    let common_path = {
+        let parsed = PathBuf::from(common.trim());
+        if parsed.is_absolute() {
+            parsed
+        } else {
+            author_worktree.join(parsed)
+        }
+    };
+    let common_real = tokio::fs::canonicalize(&common_path).await.unwrap_or(common_path);
+    let repo_path = common_real
+        .parent()
+        .filter(|parent| parent.join(".git").exists())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| author_worktree.to_path_buf());
+    if review_path.exists() {
+        let _ = run_git(
+            &repo_path,
+            &["worktree", "remove", "--force", &review_path.to_string_lossy()],
+        )
+        .await;
+        let _ = tokio::fs::remove_dir_all(review_path).await;
+        let _ = run_git(&repo_path, &["worktree", "prune"]).await;
+    }
+    if let Some(parent) = review_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let head_sha = snapshot_author_commit(author_worktree, &base_head).await?;
+    let review_arg = review_path.to_string_lossy().to_string();
+    run_git(
+        &repo_path,
+        &["worktree", "add", "--detach", "--no-checkout", &review_arg, &head_sha],
+    )
+    .await
+    .context("Failed to create detached review worktree")?;
+    if let Err(error) = run_git(review_path, &["reset", "--hard", "--quiet", &head_sha]).await {
+        let _ = run_git(&repo_path, &["worktree", "remove", "--force", &review_arg]).await;
+        let _ = tokio::fs::remove_dir_all(review_path).await;
+        let _ = run_git(&repo_path, &["worktree", "prune"]).await;
+        return Err(error).context("Failed to check out detached review worktree");
+    }
+    let canonical = tokio::fs::canonicalize(review_path)
+        .await
+        .unwrap_or_else(|_| review_path.to_path_buf());
+    info!(
+        review_worktree = %canonical.display(),
+        head = %head_sha,
+        base_head = %base_head,
+        "Prepared detached review worktree"
+    );
+    Ok(Some(DetachedReviewWorktree {
+        path: canonical,
+        head_sha,
+        repo_path,
+        active: true,
+    }))
+}
+
 const NEVER_COMMITTED: [&str; 2] = [":(exclude,glob)**/.mcp-auth/**", ":(exclude,glob)**/\\*\\*\\*/**"];
 
 async fn stage_all(worktree_path: &Path) -> Result<()> {
@@ -3350,6 +3557,99 @@ mod tests {
         let files: Vec<&str> = files.lines().collect();
         assert_eq!(files, ["base", "nested/kept.txt", "real.txt"]);
         assert!(repo.0.join(".mcp-auth/owner/server/tokens.json").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn detached_review_worktree_checks_out_exact_commit_isolates_author_and_cleans_up() -> Result<()> {
+        let repo = test_repo().await?;
+        let runner_root = repo.0.parent().unwrap().join("runner-root");
+        let runner_layout = crate::quest_storage::Layout::runner(&runner_root);
+        let quest_id = uuid::Uuid::new_v4();
+        let session_id = uuid::Uuid::new_v4();
+        let author = runner_layout.checkouts.join(quest_id.to_string()).join("repo");
+        tokio::fs::create_dir_all(author.parent().unwrap()).await?;
+        run_git(&repo.0, &["worktree", "add", "-b", "quest-branch", &author.to_string_lossy(), "main"]).await?;
+        tokio::fs::write(author.join("committed.txt"), "committed-v1\n").await?;
+        tokio::fs::write(author.join("removed.txt"), "will-delete\n").await?;
+        run_git(&author, &["add", "committed.txt", "removed.txt"]).await?;
+        run_git(&author, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--no-gpg-sign", "-m", "feat: committed"]).await?;
+        let base_head = run_git_checked_output(&author, &["rev-parse", "HEAD"]).await?.trim().to_string();
+
+        let review = detached_review_path(&runner_layout.checkouts, &author, Some(quest_id), session_id);
+        assert_eq!(crate::cli::quest_id(&review), Some(quest_id));
+        assert_eq!(crate::cli::quest_temp_dir(&review), crate::cli::quest_temp_dir(&author));
+        assert_eq!(crate::cli::quest_target_dir(&review), crate::cli::quest_target_dir(&author));
+        assert_eq!(runner_layout.quest_of(&review), Some(quest_id));
+        let local_ws = repo.0.parent().unwrap().join("local-workspaces");
+        let local_layout = crate::quest_storage::Layout::local(&local_ws);
+        let local_author = local_ws.join(quest_id.to_string()).join("repo");
+        let local_review = detached_review_path(&local_layout.checkouts, &local_author, Some(quest_id), session_id);
+        assert_eq!(local_layout.quest_of(&local_review), Some(quest_id));
+
+        let clean_detached = prepare_detached_review_worktree(&author, &review)
+            .await?
+            .expect("clean git quest gets detached review worktree at HEAD");
+        assert_eq!(clean_detached.head_sha, base_head);
+        clean_detached.cleanup().await;
+
+        tokio::fs::write(author.join("committed.txt"), "uncommitted-v2\n").await?;
+        tokio::fs::remove_file(author.join("removed.txt")).await?;
+        tokio::fs::write(author.join("new_feature.rs"), "pub fn new_feature() {}\n").await?;
+        plant_logins(&author).await?;
+
+        let detached = prepare_detached_review_worktree(&author, &review)
+            .await?
+            .expect("dirty git quest gets detached review snapshot worktree");
+        assert_ne!(detached.head_sha, base_head);
+        assert_eq!(
+            run_git_checked_output(&detached.path, &["rev-parse", "HEAD^"]).await?.trim(),
+            base_head
+        );
+        assert_eq!(
+            run_git_checked_output(&detached.path, &["rev-parse", "--abbrev-ref", "HEAD"]).await?.trim(),
+            "HEAD"
+        );
+        assert_eq!(tokio::fs::read_to_string(detached.path.join("committed.txt")).await?, "uncommitted-v2\n");
+        assert_eq!(tokio::fs::read_to_string(detached.path.join("new_feature.rs")).await?, "pub fn new_feature() {}\n");
+        assert!(!detached.path.join("removed.txt").exists());
+        assert!(!detached.path.join(".mcp-auth").exists());
+        assert!(run_git_checked_output(&detached.path, &["status", "--porcelain"]).await?.trim().is_empty());
+
+        let diff = run_git_checked_output(&detached.path, &["diff", "main...HEAD"]).await?;
+        assert!(diff.contains("uncommitted-v2"), "{diff}");
+        assert!(diff.contains("pub fn new_feature"), "{diff}");
+        assert!(!diff.contains("tokens.json"), "{diff}");
+
+        assert_eq!(run_git_checked_output(&author, &["rev-parse", "HEAD"]).await?.trim(), base_head);
+        let author_status = run_git_checked_output(&author, &["status", "--porcelain"]).await?;
+        assert!(author_status.contains("committed.txt"), "{author_status}");
+        assert!(author_status.contains("new_feature.rs"), "{author_status}");
+
+        tokio::fs::write(author.join("committed.txt"), "later-author-edit\n").await?;
+        assert_eq!(tokio::fs::read_to_string(detached.path.join("committed.txt")).await?, "uncommitted-v2\n");
+        tokio::fs::write(detached.path.join("committed.txt"), "reviewer-mutation\n").await?;
+        assert_eq!(tokio::fs::read_to_string(author.join("committed.txt")).await?, "later-author-edit\n");
+
+        let review_path = detached.path.clone();
+        detached.cleanup().await;
+        assert!(!review_path.exists());
+        let listed = run_git_checked_output(&repo.0, &["worktree", "list", "--porcelain"]).await?;
+        assert!(!listed.contains(&review_path.to_string_lossy().to_string()), "{listed}");
+        assert_eq!(tokio::fs::read_to_string(author.join("committed.txt")).await?, "later-author-edit\n");
+
+        let dropped_review = detached_review_path(&runner_layout.checkouts, &author, Some(quest_id), uuid::Uuid::new_v4());
+        let dropped_path = {
+            let guard = prepare_detached_review_worktree(&author, &dropped_review).await?.unwrap();
+            assert!(guard.path.exists());
+            guard.path.clone()
+        };
+        assert!(!dropped_path.exists());
+
+        let non_repo = repo.0.parent().unwrap().join("non-repo-quest");
+        tokio::fs::create_dir_all(&non_repo).await?;
+        assert!(prepare_detached_review_worktree(&non_repo, &review).await?.is_none());
+        let _ = tokio::fs::remove_dir_all(&runner_root).await;
         Ok(())
     }
 }

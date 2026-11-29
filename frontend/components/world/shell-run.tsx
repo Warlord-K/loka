@@ -94,6 +94,7 @@ export function ShellRunCard({ meta, body, agentName, canRun }: { meta: MessageM
     <div className="max-w-[min(92%,46rem)] rounded-lg border-2 border-w-ink bg-w-card p-3 shadow-[0_3px_0_rgb(var(--w-ink))]">
       <div className="group/code flex items-center gap-2">
         <Terminal size={13} weight="bold" className="shrink-0 text-w-muted" />
+        {meta.shell && <span className="shrink-0 font-mono text-w-xs text-w-muted">{meta.shell}</span>}
         <p className="min-w-0 flex-1 truncate font-mono text-w-sm" title={meta.command ?? ""}>
           $ {meta.command ?? ""}
         </p>

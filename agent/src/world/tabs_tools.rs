@@ -8,7 +8,7 @@ use uuid::Uuid;
 pub const TABS_TOOLS: &[&str] = &["manage_tabs"];
 const ACTIONS: &[&str] = &["open", "focus", "close", "move", "list"];
 const KINDS: &[&str] = &["report", "quest", "agent", "channel", "patch", "agentbrowser", "terminal", "browser", "web", "tab"];
-pub(super) const PLACEMENTS: &[&str] = &["here", "center", "split_left", "split_right", "split_down"];
+pub(crate) const PLACEMENTS: &[&str] = &["here", "center", "split_left", "split_right", "split_down"];
 const OLDER_PLACEMENTS: &[(&str, &str)] = &[("left", "split_left"), ("right", "split_right"), ("bottom", "split_down")];
 const TARGET_FIELDS: &[&str] = &["kind", "id", "title", "url", "summary"];
 

@@ -8,10 +8,17 @@ import { FOCUS } from "./styles";
 
 export const TOAST_WIDTH = "w-full max-w-[min(25rem,calc(100vw-1.5rem))] sm:w-100";
 
+export const TOAST_SLEEK = "w-fit min-w-[min(13rem,calc(100vw-1.5rem))] max-w-[min(22rem,calc(100vw-1.5rem))]";
+
 export const TOAST_CARD =
   "group/toast pointer-events-auto relative w-full rounded-2xl border-2 border-w-ink bg-w-paper text-w-text shadow-[0_3px_0_rgb(var(--w-ink)),0_16px_32px_-12px_rgb(0_0_0/0.24)]";
 
+export const TOAST_SLEEK_CARD =
+  "group/toast pointer-events-auto relative rounded-xl border-2 border-w-ink bg-w-paper text-w-text shadow-[0_2px_0_rgb(var(--w-ink)),0_10px_24px_-10px_rgb(0_0_0/0.22)]";
+
 export const TOAST_INNER = "overflow-hidden rounded-[calc(1rem-2px)]";
+
+export const TOAST_SLEEK_INNER = "overflow-hidden rounded-[calc(0.75rem-2px)]";
 
 export const TOAST_TILE =
   "grid size-8 shrink-0 place-items-center rounded-xl border-2 border-w-ink shadow-[0_2px_0_rgb(var(--w-ink))]";

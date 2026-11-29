@@ -82,7 +82,7 @@ impl Workbench {
             let _ = term.master.resize(PtySize { rows: rows.max(2), cols: cols.max(10), pixel_width: 0, pixel_height: 0 });
             let id = id.unwrap_or_default();
             let term = &terms[&id];
-            return Ok(TermInfo { id, key: term.key.clone(), title: term.title.clone(), exited: !term.alive.load(Ordering::SeqCst) });
+            return Ok(TermInfo { id, key: term.key.clone(), title: term.title.clone(), exited: !term.alive.load(Ordering::SeqCst), shell: term.shell.clone() });
         }
         let count = terms.values().filter(|term| term.key == key).count();
         if count >= TERMS_PER_KEY {
@@ -90,7 +90,7 @@ impl Workbench {
         }
         let term = spawn_term(key, root, cols, rows, count, sink)?;
         let id = uuid::Uuid::new_v4().to_string();
-        let info = TermInfo { id: id.clone(), key: term.key.clone(), title: term.title.clone(), exited: false };
+        let info = TermInfo { id: id.clone(), key: term.key.clone(), title: term.title.clone(), exited: false, shell: term.shell.clone() };
         terms.insert(id, term);
         Ok(info)
     }
@@ -100,7 +100,7 @@ impl Workbench {
         let mut out = terms
             .iter()
             .filter(|(_, term)| term.key == key)
-            .map(|(id, term)| TermInfo { id: id.clone(), key: term.key.clone(), title: term.title.clone(), exited: !term.alive.load(Ordering::SeqCst) })
+            .map(|(id, term)| TermInfo { id: id.clone(), key: term.key.clone(), title: term.title.clone(), exited: !term.alive.load(Ordering::SeqCst), shell: term.shell.clone() })
             .collect::<Vec<_>>();
         out.sort_by(|a, b| a.title.cmp(&b.title));
         Ok(out)
@@ -158,6 +158,8 @@ pub struct Entry {
 #[derive(Debug, Serialize)]
 pub struct FileText {
     text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<String>,
     sha: String,
     size: u64,
     binary: bool,
@@ -218,6 +220,8 @@ pub struct TermInfo {
     key: String,
     title: String,
     exited: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shell: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -459,6 +463,54 @@ fn looks_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8000).any(|b| *b == 0) || std::str::from_utf8(bytes).is_err()
 }
 
+fn is_previewable_binary(path: &str) -> bool {
+    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "avif"
+            | "bmp"
+            | "ico"
+            | "tiff"
+            | "tif"
+            | "svg"
+            | "glb"
+            | "gltf"
+            | "mp3"
+            | "wav"
+            | "ogg"
+            | "m4a"
+            | "flac"
+            | "aac"
+            | "mp4"
+            | "webm"
+            | "mov"
+            | "m4v"
+            | "pdf"
+    )
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+        out.push(TABLE[b0 >> 2] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        out.push(if chunk.len() > 1 { TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[b2 & 0x3f] as char } else { '=' });
+    }
+    out
+}
+
 pub fn read_file(root: &Path, path: &str) -> Result<FileText, String> {
     let target = resolve_in(root, path, false)?;
     let meta = fs::metadata(&target).map_err(|_| "That file is gone.".to_string())?;
@@ -466,18 +518,20 @@ pub fn read_file(root: &Path, path: &str) -> Result<FileText, String> {
         return Err("Not a file.".into());
     }
     if meta.len() > READ_CAP {
-        return Ok(FileText { text: None, sha: String::new(), size: meta.len(), binary: false, too_large: true });
+        return Ok(FileText { text: None, data: None, sha: String::new(), size: meta.len(), binary: false, too_large: true });
     }
     let bytes = fs::read(&target).map_err(err)?;
     let size = bytes.len() as u64;
     let sha = sha_hex(&bytes);
     let has_nul = bytes.iter().take(8000).any(|byte| *byte == 0);
-    let text = if has_nul { None } else { String::from_utf8(bytes).ok() };
+    let text = if has_nul { None } else { String::from_utf8(bytes.clone()).ok() };
     let binary = text.is_none();
+    let data = if binary && is_previewable_binary(path) { Some(encode_base64(&bytes)) } else { None };
     Ok(FileText {
         sha,
         size,
         text,
+        data,
         binary,
         too_large: false,
     })
@@ -779,6 +833,7 @@ struct TermShared {
 struct Term {
     key: String,
     title: String,
+    shell: Option<String>,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
@@ -1027,9 +1082,11 @@ fn spawn_term(key: &str, root: &Path, cols: u16, rows: u16, index: usize, channe
         });
     }
     let shell_name = Path::new(&shell).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "shell".into());
+    let shell_kind = Some(shell_name.to_ascii_lowercase());
     Ok(Term {
         key: key.to_string(),
         title: if index == 0 { shell_name } else { format!("{shell_name} {}", index + 1) },
+        shell: shell_kind,
         master: pair.master,
         writer,
         killer,
@@ -1306,7 +1363,17 @@ mod tests {
 
         fs::write(repo.join("invalid.bin"), [0xff, 0xfe]).unwrap();
         let invalid = read_file(&repo, "invalid.bin").unwrap();
-        assert!(invalid.binary && invalid.text.is_none());
+        assert!(invalid.binary && invalid.text.is_none() && invalid.data.is_none());
+
+        fs::write(repo.join("sprite.png"), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+        let png = read_file(&repo, "sprite.png").unwrap();
+        assert!(png.binary && png.text.is_none());
+        assert_eq!(png.data.as_deref(), Some("iVBORw0KGgo="));
+
+        fs::write(repo.join("scene.glb"), [0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00]).unwrap();
+        let glb = read_file(&repo, "scene.glb").unwrap();
+        assert!(glb.binary && glb.text.is_none());
+        assert_eq!(glb.data.as_deref(), Some("Z2xURgIAAAA="));
     }
 
     #[test]

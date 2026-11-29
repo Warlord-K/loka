@@ -507,7 +507,7 @@ impl WorldStore {
     pub async fn set_rule_repos(&self, id: Uuid, user_id: Uuid, global_org: Option<Uuid>, repos: &[String]) -> Result<Option<crate::world::WorldRule>> {
         let repos = clean_rule_repos(repos)?;
         self.materialize_default(id, user_id).await?;
-        Ok(sqlx::query_as::<_, crate::world::WorldRule>(
+        let updated = sqlx::query_as::<_, crate::world::WorldRule>(
             "UPDATE world_rules SET github_repos = $4, updated_at = NOW()
              WHERE id = $1 AND (user_id = $2 OR (user_id IS NULL AND org_id = $3))
              RETURNING *",
@@ -517,7 +517,11 @@ impl WorldStore {
         .bind(global_org)
         .bind(repos)
         .fetch_optional(self.pool())
-        .await?)
+        .await?;
+        if let Some(rule) = &updated {
+            self.notify_owner_runners(rule.user_id, global_org).await;
+        }
+        Ok(updated)
     }
 
     pub async fn quest_for_pr(&self, org: Option<Uuid>, repo: &str, number: i64) -> Result<Option<Uuid>> {

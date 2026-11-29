@@ -309,6 +309,7 @@ pub(crate) struct Caps {
     flags: HashSet<String>,
     modes: Vec<String>,
     efforts: Vec<String>,
+    thinking_display_summarized: bool,
 }
 
 fn quoted(text: &str) -> Vec<String> {
@@ -352,7 +353,8 @@ impl Caps {
                     .collect()
             })
             .unwrap_or_default();
-        Self { version, known: true, flags, modes, efforts }
+        let thinking_display_summarized = flags.contains("--thinking-display");
+        Self { version, known: true, flags, modes, efforts, thinking_display_summarized }
     }
 
     pub(crate) fn has(&self, flag: &str) -> bool {
@@ -363,6 +365,15 @@ impl Caps {
         self.known && self.flags.contains(flag)
     }
 
+    pub(crate) fn supports_thinking_display(&self) -> bool {
+        self.thinking_display_summarized
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_thinking_display(mut self, supported: bool) -> Self {
+        self.thinking_display_summarized = supported;
+        self
+    }
     pub(crate) fn mode(&self, mode: &str) -> bool {
         !self.known || self.modes.is_empty() || self.modes.iter().any(|m| m == mode)
     }
@@ -406,6 +417,32 @@ async fn capture(launch: &Launch, arg: &str) -> Option<String> {
     let out = tokio::time::timeout(HELP_TIMEOUT, cmd.output()).await.ok()?.ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).to_string())
 }
+pub(crate) fn supports_thinking_display_probe(stderr: &str, stdout: &str) -> bool {
+    let combined = format!("{stderr}\n{stdout}").to_ascii_lowercase();
+    !combined.contains("unknown option")
+        && combined.contains("--thinking-display")
+        && combined.contains("summarized")
+}
+
+async fn probe_thinking_display(launch: &Launch) -> bool {
+    let mut cmd = crate::cli::job_command(&launch.program);
+    if crate::cli::configure_child_environment(&mut cmd, &BTreeMap::new()).is_err() {
+        return false;
+    }
+    launch.configure(&mut cmd);
+    cmd.arg("--thinking-display")
+        .arg("__loka_probe__")
+        .arg("-p")
+        .arg("")
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null());
+    let Ok(Ok(out)) = tokio::time::timeout(HELP_TIMEOUT, cmd.output()).await else {
+        return false;
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    supports_thinking_display_probe(&stderr, &stdout)
+}
 
 async fn caps_for(launch: &Launch) -> Arc<Caps> {
     let key = (launch.program.clone(), std::fs::metadata(&launch.program).and_then(|m| m.modified()).ok());
@@ -414,13 +451,32 @@ async fn caps_for(launch: &Launch) -> Arc<Caps> {
             return caps.clone();
         }
     }
-    let (version, help) = tokio::join!(capture(launch, "--version"), capture(launch, "--help"));
+    let (version, help, probed_thinking_display) = tokio::join!(
+        capture(launch, "--version"),
+        capture(launch, "--help"),
+        probe_thinking_display(launch),
+    );
     let version = version.and_then(|v| v.split_whitespace().next().map(str::to_string));
     let caps = Arc::new(match help {
-        Some(help) => Caps::parse(version, &help),
-        None => Caps { version, ..Caps::unknown() },
+        Some(help) => {
+            let mut parsed = Caps::parse(version, &help);
+            if probed_thinking_display {
+                parsed.thinking_display_summarized = true;
+            }
+            parsed
+        }
+        None => Caps {
+            version,
+            thinking_display_summarized: probed_thinking_display,
+            ..Caps::unknown()
+        },
     });
-    info!(version = caps.version.as_deref().unwrap_or("unknown"), known = caps.known, "Detected Claude Code");
+    info!(
+        version = caps.version.as_deref().unwrap_or("unknown"),
+        known = caps.known,
+        thinking_display = caps.thinking_display_summarized,
+        "Detected Claude Code"
+    );
     *caps_cache().lock().unwrap() = Some((key, caps.clone()));
     caps
 }
@@ -545,6 +601,15 @@ mod tests {
         assert_eq!(caps.effort("xhigh"), Some("xhigh"));
         assert!(caps.has("--mcp-config"));
         assert!(!caps.has("--no-session-persistence"));
+        assert!(!caps.supports_thinking_display());
+        let with_flag = Caps::parse(Some("2.1.311".into()), &format!("{HELP}\n  --thinking-display <display>  Thinking display"));
+        assert!(with_flag.supports_thinking_display());
+        assert!(supports_thinking_display_probe(
+            "error: option '--thinking-display <display>' argument '__loka_probe__' is invalid. Allowed choices are summarized, omitted, highlights.",
+            ""
+        ));
+        assert!(!supports_thinking_display_probe("error: unknown option '--thinking-display'", ""));
+        assert!(!supports_thinking_display_probe("", ""));
     }
 
     #[test]

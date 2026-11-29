@@ -15,6 +15,18 @@ use crate::AppState;
 pub struct Started {
     pending: bool,
     agent_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<Step>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<ob::ToolView>>,
+}
+
+async fn started(state: &AppState, user: Uuid, agent: &WorldAgent, step: Step) -> Result<Json<Started>, StatusCode> {
+    let tools = match step {
+        Step::Tools => mac_tools(state, user, agent).await?.map(|tools| ob::tools_view(&tools)),
+        _ => None,
+    };
+    Ok(Json(Started { pending: true, agent_id: Some(agent.id), step: Some(step), tools }))
 }
 
 pub async fn start(
@@ -22,14 +34,15 @@ pub async fn start(
     Extension(user): Extension<UserId>,
     Extension(role): Extension<Role>,
 ) -> Result<Json<Started>, StatusCode> {
-    let done = Json(Started { pending: false, agent_id: None });
+    let done = Json(Started { pending: false, agent_id: None, step: None, tools: None });
     if role < Role::Write || !state.world.onboarding_pending(user.0).await.map_err(internal)? {
         return Ok(done);
     }
     let main = state.world.main_agent_for(user.0).await.map_err(internal)?.map(|a| a.id);
     if let Some(existing) = state.world.onboarding(user.0).await.map_err(internal)? {
         if Some(existing.agent_id) == main {
-            return Ok(Json(Started { pending: true, agent_id: main }));
+            let agent = load(&state, existing.agent_id).await?;
+            return started(&state, user.0, &agent, existing.step).await;
         }
         state.world.finish_onboarding(user.0).await.map_err(internal)?;
         return Ok(done);
@@ -58,7 +71,10 @@ pub async fn start(
             }
         }
     }
-    Ok(Json(Started { pending: true, agent_id: Some(agent.id) }))
+    match state.world.onboarding(user.0).await.map_err(internal)? {
+        Some(current) => started(&state, user.0, &agent, current.step).await,
+        None => Ok(Json(Started { pending: true, agent_id: Some(agent.id), step: Some(step), tools: None })),
+    }
 }
 
 pub async fn answer(state: &AppState, user: &UserId, agent_id: Uuid, text: &str) -> Result<bool, StatusCode> {
@@ -351,7 +367,7 @@ async fn finish(state: &AppState, user: &UserId, before: &WorldAgent, progress: 
     let device = if has_device {
         String::new()
     } else {
-        " One thing before I can think: I need an execution device. Open Settings from your name at the top left and pair this computer under Devices.".to_string()
+        " One thing before I can think: I need an execution device. Open Settings with the gear at the top right and connect this computer under Devices.".to_string()
     };
     let goal = progress.goal.as_deref().filter(|g| !g.trim().is_empty());
     let body = if skipped {

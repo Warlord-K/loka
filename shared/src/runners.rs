@@ -90,7 +90,7 @@ pub struct VertexFileRun<'a> {
     pub backend: &'a str,
     pub kind: &'a str,
     pub model: &'a str,
-    pub runner: Uuid,
+    pub runner: Option<Uuid>,
     pub owner_values: &'a std::collections::BTreeSet<String>,
     pub models_yml: Option<&'a str>,
     pub environment: &'a BTreeMap<String, String>,
@@ -112,12 +112,12 @@ impl VertexFileRun<'_> {
             return Err("the run is not a private agent's own run");
         }
         if self.backend != "omp" || !crate::environment::gets_credential_file(self.kind) {
-            return Err("only omp work runs get the file");
+            return Err("only omp work, review and aside runs get the file");
         }
         if self.agent_cli != self.backend || self.agent_model != self.model {
             return Err("the run's cli or model is not the agent's own");
         }
-        if self.agent_runner != Some(self.runner) {
+        if self.agent_runner != self.runner {
             return Err("the agent does not live on this device");
         }
         if VERTEX_FILE_ENV.iter().any(|name| !self.owner_values.contains(*name)) {
@@ -127,6 +127,14 @@ impl VertexFileRun<'_> {
             return Err(problem);
         }
         self.environment.get("GOOGLE_APPLICATION_CREDENTIALS").cloned().ok_or("GOOGLE_APPLICATION_CREDENTIALS is not granted to the agent")
+    }
+
+    pub fn resolve(&self) -> (Option<String>, Option<String>) {
+        match self.grant() {
+            Ok(path) => (Some(path), None),
+            Err(reason) if self.wants_file() => (None, Some(reason.to_string())),
+            Err(_) => (None, None),
+        }
     }
 }
 
@@ -442,6 +450,18 @@ pub struct RunnerWorkspace {
     pub branch: Option<String>,
     pub base_branch: Option<String>,
     pub create: bool,
+    #[serde(default)]
+    pub detached_review: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunnerPriorWorkspace {
+    pub task_id: Uuid,
+    pub key: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -654,6 +674,8 @@ pub struct RunnerJob {
     pub compact_first: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tool_timing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_workspace: Option<RunnerPriorWorkspace>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -711,6 +733,12 @@ pub struct LeaseSteers {
     pub apps: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_grants: Option<Vec<crate::host_grants::JobGrant>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_rules: Option<crate::command_rules::Policy>,
 }
 
 pub const USAGE_EVENT: &str = "usage";
@@ -2992,7 +3020,7 @@ mod tests {
                 backend: "omp",
                 kind: "task",
                 model: "google-vertex/gemini-4-neon",
-                runner: self.runner,
+                runner: Some(self.runner),
                 owner_values: &self.owner_values,
                 models_yml: self.models.as_deref(),
                 environment: &self.environment,
@@ -3009,8 +3037,19 @@ mod tests {
     #[test]
     fn any_agent_whose_own_environment_names_the_login_file_gets_it_and_nobody_else_does() {
         let agent = VertexAgent::granted();
-        assert_eq!(agent.run(|_| {}), Ok(VERTEX_FILE.to_string()));
-        assert_eq!(agent.run(|run| run.kind = "followup"), Ok(VERTEX_FILE.to_string()));
+        for kind in ["task", "followup", "review", "aside", "quick", "direct"] {
+            assert_eq!(agent.run(|run| run.kind = kind), Ok(VERTEX_FILE.to_string()), "{kind}");
+            assert!(agent.run(|run| { run.kind = kind; run.private_agent = false; }).is_err(), "public {kind}");
+            assert!(agent.run(|run| { run.kind = kind; run.room_answer = true; }).is_err(), "room {kind}");
+        }
+        assert_eq!(
+            agent.run(|run| {
+                run.agent_runner = None;
+                run.runner = None;
+                run.kind = "review";
+            }),
+            Ok(VERTEX_FILE.to_string()),
+        );
         let mut unrelated = VertexAgent::granted();
         unrelated.environment.clear();
         unrelated.owner_values.clear();
@@ -3026,9 +3065,8 @@ mod tests {
         let reason = |edit: fn(&mut VertexFileRun<'_>)| agent.run(edit).unwrap_err();
         assert_eq!(reason(|run| run.on_mac = false), "the run is not on a Mac");
         assert_eq!(reason(|run| run.private_agent = false), "the run is not a private agent's own run");
-        assert_eq!(reason(|run| run.kind = "turn"), "only omp work runs get the file");
-        assert_eq!(reason(|run| run.kind = "aside"), "only omp work runs get the file");
-        assert_eq!(reason(|run| run.backend = "claude"), "only omp work runs get the file");
+        assert_eq!(reason(|run| run.kind = "turn"), "only omp work, review and aside runs get the file");
+        assert_eq!(reason(|run| run.backend = "claude"), "only omp work, review and aside runs get the file");
         assert_eq!(reason(|run| run.agent_model = "google-vertex/gemini-4-carbon"), "the run's cli or model is not the agent's own");
         assert_eq!(reason(|run| run.agent_runner = Some(Uuid::new_v4())), "the agent does not live on this device");
         assert_eq!(reason(|run| run.agent_runner = None), "the agent does not live on this device");
@@ -3049,19 +3087,18 @@ mod tests {
     #[test]
     fn only_runs_that_would_read_the_file_ask_for_it() {
         let agent = VertexAgent::granted();
-        let wants = |edit: fn(&mut VertexFileRun<'_>)| {
+        let wants = |edit: &dyn Fn(&mut VertexFileRun<'_>)| {
             let mut run = agent.request();
             edit(&mut run);
             run.wants_file()
         };
-        assert!(wants(|_| {}));
-        assert!(wants(|run| run.kind = "followup"));
-        assert!(wants(|run| run.kind = "direct"));
-        assert!(wants(|run| run.kind = "quick"));
-        assert!(!wants(|run| run.backend = "claude"));
-        assert!(!wants(|run| run.kind = "turn"));
-        assert!(!wants(|run| run.kind = "aside"));
-        assert!(!wants(|run| run.model = "opus"));
+        for kind in ["task", "followup", "review", "aside", "direct", "quick"] {
+            assert!(wants(&|run| run.kind = kind), "{kind}");
+        }
+        assert!(!wants(&|run| run.backend = "claude"));
+        assert!(!wants(&|run| run.kind = "turn"));
+        assert!(!wants(&|run| run.kind = "publish"));
+        assert!(!wants(&|run| run.model = "opus"));
     }
 
     #[test]

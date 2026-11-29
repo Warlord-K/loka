@@ -26,7 +26,7 @@ import { headingSlug } from "@/lib/reports";
 import { isMedia, MediaGrid, mediaUrl, UploadMedia, ZoomImage } from "./media-view";
 import { modelName } from "@/lib/model-names";
 import { RunCommandContext, TerminalTargetContext, openInTerminal, terminalShown, useAppRunner, useOwnDevices } from "./run-command";
-import { defaultDevice, devicePickerShown, devicesLoading } from "@/lib/run-device";
+import { defaultDevice, devicePickerShown, devicesLoading, runnableFence, type RunnableCommand } from "@/lib/run-device";
 import { Shimmer } from "./shimmer";
 import { useLiveQuests } from "./live-quests";
 import { summaryText } from "@/lib/quest-board";
@@ -117,24 +117,14 @@ function uiIndex(markdown: string, node: unknown): number {
   return offset === undefined ? 0 : [...markdown.slice(0, offset).matchAll(UI_FENCE)].length;
 }
 
-const SHELL_LANGS = new Set(["bash", "sh", "shell", "zsh", "fish", "console", "shellsession"]);
-const RUN_MAX = 2000;
-
 export { RunCommandContext, type RunCommand } from "./run-command";
 
-export function runnableCommand(node: unknown): string | null {
+export function runnableCommand(node: unknown): RunnableCommand | null {
   const code = (node as HastNode | undefined)?.children?.find((c) => c.type === "element");
   const cls = code?.tagName === "code" ? code.properties?.className : undefined;
   if (!code || !Array.isArray(cls)) return null;
   const lang = cls.map(String).find((c) => c.startsWith("language-"))?.slice(9).toLowerCase();
-  if (!lang || !SHELL_LANGS.has(lang)) return null;
-  const command = hastText(code)
-    .split("\n")
-    .map((line) => line.replace(/^\s*[$%]\s+/, "").trimEnd())
-    .join("\n")
-    .trim();
-  if (!command || command.length > RUN_MAX || /<[A-Za-z][\w -]*>|\bYOUR_[A-Z_]+\b/.test(command)) return null;
-  return command;
+  return runnableFence(lang, hastText(code));
 }
 
 const PR = /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/;
@@ -514,7 +504,7 @@ export function RichText({
       },
       pre: ({ children, node }) => {
         const source = uiRef.current ? uiSource(node) : null;
-        return source !== null && uiRef.current ? uiRef.current(source, uiIndex(markdownRef.current, node)) : <CodeBlock command={runnableCommand(node)}>{children}</CodeBlock>;
+        return source !== null && uiRef.current ? uiRef.current(source, uiIndex(markdownRef.current, node)) : <CodeBlock runnable={runnableCommand(node)}>{children}</CodeBlock>;
       },
       table: ({ children }) => <ResizableTable prose={prose}>{children}</ResizableTable>,
       th: ({ children }) => <th className="min-w-18 border-b-2 border-r border-w-line bg-w-sand/60 px-3 py-2 text-left text-w-sm font-semibold text-w-text2 wrap-break-word">{children}</th>,
@@ -572,13 +562,15 @@ function hostOf(src: string) {
 
 type RunState = "idle" | "run" | "open" | "sending" | "sent" | "opened";
 
-function CodeBlock({ children, command = null }: { children: React.ReactNode; command?: string | null }) {
+function CodeBlock({ children, runnable: spec = null }: { children: React.ReactNode; runnable?: RunnableCommand | null }) {
   const ref = useRef<HTMLPreElement>(null);
   const runner = useContext(RunCommandContext);
   const workshop = useContext(TerminalTargetContext);
   const [state, setState] = useState<RunState>("idle");
   const [problem, setProblem] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
+  const command = spec?.command ?? null;
+  const shell = spec?.shell ?? null;
   const runnable = !!runner && !!command;
   const openable = !!command && (!!workshop || !!runner);
   const armed = state === "run" || state === "open";
@@ -598,13 +590,13 @@ function CodeBlock({ children, command = null }: { children: React.ReactNode; co
     e.stopPropagation();
     setProblem(null);
     if (next === "open" && workshop && command) {
-      workshop.type(command);
+      workshop.type(command, shell);
       setState("opened");
       return;
     }
     if (next === "open" && command && terminalShown()) {
       const source = ref.current?.closest("[data-quote]")?.getAttribute("data-quote") ?? undefined;
-      openInTerminal({ command, runnerId: null, agentId: runner?.agentId, quote: runner ? { text: command, label: `Command from ${runner.who}`, source } : undefined });
+      openInTerminal({ command, shell, runnerId: null, agentId: runner?.agentId, quote: runner ? { text: command, label: `Command from ${runner.who}`, source } : undefined });
       setState("opened");
       return;
     }
@@ -616,7 +608,7 @@ function CodeBlock({ children, command = null }: { children: React.ReactNode; co
     setState("sending");
     setProblem(null);
     try {
-      await runner.run(command, chosen ?? undefined);
+      await runner.run(command, chosen ?? undefined, shell);
       setState("sent");
     } catch (err) {
       setProblem(err instanceof Error && err.message ? err.message : "That did not start. Try again.");
@@ -629,6 +621,7 @@ function CodeBlock({ children, command = null }: { children: React.ReactNode; co
     const source = ref.current?.closest("[data-quote]")?.getAttribute("data-quote") ?? undefined;
     openInTerminal({
       command,
+      shell,
       runnerId: chosen,
       agentId: runner?.agentId,
       quote: runner
@@ -683,8 +676,8 @@ function CodeBlock({ children, command = null }: { children: React.ReactNode; co
               <Shimmer>Finding your devices</Shimmer>
             ) : state === "run"
               ? picker
-                ? `Run this on ${nameOf(chosen)}? The output shows here and goes back to ${runner?.who ?? "the agent"}.`
-                : `Run this ${runner?.where ?? ""}? The output shows here and goes back to ${runner?.who ?? "the agent"}.`
+                ? `Run this${shell ? ` in ${shell}` : ""} on ${nameOf(chosen)}? The output shows here and goes back to ${runner?.who ?? "the agent"}.`
+                : `Run this${shell ? ` in ${shell}` : ""} ${runner?.where ?? ""}? The output shows here and goes back to ${runner?.who ?? "the agent"}.`
               : `Type this at the prompt in the terminal on ${nameOf(chosen)}. Nothing runs until you press Enter.`}
           </span>
           {picker && (

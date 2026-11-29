@@ -2,11 +2,12 @@
 
 import { createContext, useEffect, useMemo, useState } from "react";
 import { worldApi, type RunnerView, type WorldAgent } from "@/lib/world";
+import type { RunShell } from "@/lib/run-device";
 import { desktopApi, isDesktopApp } from "@/lib/desktop";
 import type { MessageQuote } from "./quote";
 
 export type RunCommand = {
-  run: (command: string, runOn?: string) => Promise<void>;
+  run: (command: string, runOn?: string, shell?: RunShell | null) => Promise<void>;
   where: string;
   who: string;
   agentId: string;
@@ -16,12 +17,11 @@ export type RunCommand = {
 
 export const RunCommandContext = createContext<RunCommand | null>(null);
 
-export const TerminalTargetContext = createContext<{ type: (command: string) => void; where: string } | null>(null);
+export const TerminalTargetContext = createContext<{ type: (command: string, shell?: RunShell | null) => void; where: string } | null>(null);
 
 export const OPEN_TERMINAL_EVENT = "world:open-terminal";
 
-export type OpenTerminal = { command: string; runnerId: string | null; agentId?: string; quote?: MessageQuote };
-
+export type OpenTerminal = { command: string; shell?: RunShell | null; runnerId: string | null; agentId?: string; quote?: MessageQuote };
 let terminalUp = false;
 
 export function setTerminalShown(open: boolean) {
@@ -44,9 +44,9 @@ export function runCommandFor(agent: WorldAgent, meId: string | null, opts: { wh
     agentId: agent.id,
     ownerId: meId,
     home: agent.runner_id,
-    run: async (command: string, runOn?: string) => {
+    run: async (command: string, runOn?: string, shell?: RunShell | null) => {
       try {
-        await worldApi.runCommand(agent.id, command, runOn && runOn !== agent.runner_id ? runOn : undefined);
+        await worldApi.runCommand(agent.id, command, runOn && runOn !== agent.runner_id ? runOn : undefined, shell);
       } catch (err) {
         const status = err instanceof Error ? parseInt(err.message, 10) : NaN;
         if (status === 409) throw new Error(`${runOn && runOn !== agent.runner_id ? "That device" : `${agent.name}'s device`} is offline or not set, so the command could not run. Check Devices, then try again.`);

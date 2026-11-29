@@ -17,6 +17,8 @@ pub const SHIMS_ENV: &str = "WORLD_GITHUB_SHIMS";
 pub const HIDDEN_LOGINS: &[&str] = &["~/.config/gh", "~/.git-credentials", "~/.config/git/credentials"];
 pub const PROMPT_NOTE: &str = "GitHub in this run goes through Loka: `gh` and `git` work only for this quest's repository. Use `gh` for pull requests, issues, checks, workflow runs, `gh api repos/{owner}/{repo}/...` and `gh api graphql` on this repository, which also make commits, move or delete branches, change files and resolve review threads through GitHub (createCommitOnBranch and contents commits are signed by GitHub, REST git/commits ones are not). `git fetch`, `git ls-remote` and `git push` of your own branches work; `git pull` does not (fetch, then merge or rebase), and pushing the default branch or tags is refused. When a command is refused, the message says what is allowed: do not look for another way around it.";
 
+pub const PROMPT_NOTE_NO_REPO: &str = "GitHub in this run goes through Loka, and no repository is attached to this quest yet, so `gh` has no repo-scoped token yet. If this work needs a connected GitHub repository, call `attach_repo` with `owner/repo` to attach it and unlock `gh` and `git` right away without restarting.";
+
 const TOOLS: [&str; 2] = ["gh", "git"];
 const NETWORK: [&str; 4] = ["fetch", "push", "ls-remote", "pull"];
 const REQUEST_LIMIT: u64 = 2 * 1024 * 1024;
@@ -25,7 +27,7 @@ const REPLY_LIMIT: u64 = 64 * 1024 * 1024;
 const COMMAND_WAIT: Duration = Duration::from_secs(30 * 60);
 const SILENT: &str = "Loka's GitHub service on this Mac is not answering, so GitHub cannot be reached in this run. Say so in your report; it comes back when Loka restarts.";
 const OUTSIDE_A_RUN: &str = "GitHub here only works inside a Loka run that was given it.";
-const NO_REPO: &str = "This run has no GitHub repository, so gh cannot be used here.";
+const NO_REPO: &str = "This run has no GitHub repository attached yet, so gh has no repo-scoped token. Call `attach_repo` with a connected `owner/repo` and retry.";
 const ALLOWED: &str = "gh here works only on this quest's repository: pr (not checkout), issue (not delete, transfer or develop), run view/list/watch/rerun/download/cancel, workflow view/list/run, release view/list/download, repo view, label list/create/edit, api under repos/{owner}/{repo} and api graphql on this repository.";
 const NO_BROWSER: &str = "Opening a browser on this Mac is not available from a run.";
 const OUTSIDE_FILES: &str = "Files given to gh must be inside the quest folder or your temp folder.";
@@ -35,11 +37,13 @@ const STOPPED: &str = "Loka stopped this run or handed its work to another attem
 type Pids = Arc<Mutex<Vec<(u32, Option<u64>)>>>;
 
 pub type LeaseCheck = Arc<dyn Fn(Uuid) -> BoxFuture<'static, Option<bool>> + Send + Sync>;
+pub type RepoCheck = Arc<dyn Fn(Uuid) -> BoxFuture<'static, Option<(String, Option<String>)>> + Send + Sync>;
 
 #[derive(Clone)]
 struct Fence {
     lease: Uuid,
     check: Option<LeaseCheck>,
+    repo_check: Option<RepoCheck>,
 }
 
 impl Fence {
@@ -48,6 +52,12 @@ impl Fence {
             Some(check) => check(self.lease).await == Some(false),
             None => false,
         }
+    }
+
+    async fn refresh_repo(&self) -> Option<(String, Vec<String>)> {
+        let check = self.repo_check.as_ref()?;
+        let (repo, base_branch) = check(self.lease).await?;
+        set_repo(self.lease, &repo, base_branch.as_deref())
     }
 }
 
@@ -63,6 +73,7 @@ struct Run {
     grant: Grant,
     pids: Pids,
     check: Option<LeaseCheck>,
+    repo_check: Option<RepoCheck>,
 }
 
 static RUNS: Mutex<BTreeMap<Uuid, Run>> = Mutex::new(BTreeMap::new());
@@ -71,8 +82,41 @@ pub struct OpenRun(Uuid);
 
 impl OpenRun {
     pub fn new(lease_id: Uuid, grant: Grant, pids: Pids, check: Option<LeaseCheck>) -> Self {
-        RUNS.lock().unwrap().insert(lease_id, Run { grant, pids, check });
+        RUNS.lock().unwrap().insert(lease_id, Run { grant, pids, check, repo_check: None });
         Self(lease_id)
+    }
+
+    pub fn with_repo_check(self, repo_check: RepoCheck) -> Self {
+        if let Some(run) = RUNS.lock().unwrap().get_mut(&self.0) {
+            run.repo_check = Some(repo_check);
+        }
+        self
+    }
+}
+
+pub fn set_repo(lease_id: Uuid, repo: &str, base_branch: Option<&str>) -> Option<(String, Vec<String>)> {
+    let clean = repo_name(repo)?;
+    let mut runs = RUNS.lock().unwrap();
+    let run = runs.get_mut(&lease_id)?;
+    let add_protected = |protected: &mut Vec<String>| {
+        if let Some(branch) = base_branch.map(str::trim).filter(|b| !b.is_empty()) {
+            protected.push(branch.to_string());
+            protected.sort();
+            protected.dedup();
+        }
+    };
+    match &run.grant.repo {
+        Some(existing) if existing.eq_ignore_ascii_case(&clean) => {
+            let existing = existing.clone();
+            add_protected(&mut run.grant.protected);
+            Some((existing, run.grant.protected.clone()))
+        }
+        Some(_) => None,
+        None => {
+            run.grant.repo = Some(clean.clone());
+            add_protected(&mut run.grant.protected);
+            Some((clean, run.grant.protected.clone()))
+        }
     }
 }
 
@@ -81,7 +125,6 @@ impl Drop for OpenRun {
         RUNS.lock().unwrap().remove(&self.0);
     }
 }
-
 pub(crate) fn spawned_by(pids: &Mutex<Vec<(u32, Option<u64>)>>, pid: u32) -> bool {
     pids.lock().unwrap().iter().any(|(spawned, started)| *spawned == pid && started.is_some() && crate::cli::process_start(pid) == *started)
 }
@@ -91,7 +134,7 @@ fn run_for_process(pid: u32) -> Option<(Grant, Fence)> {
     let mut current = pid;
     for _ in 0..64 {
         if let Some((lease, run)) = runs.iter().find(|(_, run)| spawned_by(&run.pids, current)) {
-            return Some((run.grant.clone(), Fence { lease: *lease, check: run.check.clone() }));
+            return Some((run.grant.clone(), Fence { lease: *lease, check: run.check.clone(), repo_check: run.repo_check.clone() }));
         }
         current = crate::cli::parent_pid(current).filter(|parent| *parent > 1)?;
     }
@@ -276,9 +319,14 @@ fn file_allowed(cwd: &Path, roots: &[PathBuf], value: &str, write: bool) -> bool
 }
 
 async fn serve_gh(grant: &Grant, fence: &Fence, cwd: &Path, args: &[String], stdin: Option<String>) -> Reply {
-    let Some(repo) = grant.repo.as_deref() else {
-        return refused(NO_REPO);
+    let resolved_repo = match grant.repo.as_deref() {
+        Some(repo) => repo.to_string(),
+        None => match fence.refresh_repo().await {
+            Some((repo, _)) => repo,
+            None => return refused(NO_REPO),
+        },
     };
+    let repo = resolved_repo.as_str();
     if !inside(cwd, &grant.files) {
         return refused("Run gh from inside the quest folder.");
     }
@@ -318,9 +366,14 @@ async fn gh_command(cwd: &Path, repo: &str) -> tokio::process::Command {
 }
 
 async fn serve_git(grant: &Grant, fence: &Fence, cwd: &Path, args: &[String]) -> Reply {
-    let Some(repo) = grant.repo.as_deref() else {
-        return Reply::Local;
+    let (resolved_repo, base_protected) = match grant.repo.as_deref() {
+        Some(repo) => (repo.to_string(), grant.protected.clone()),
+        None => match fence.refresh_repo().await {
+            Some(found) => found,
+            None => return Reply::Local,
+        },
     };
+    let repo = resolved_repo.as_str();
     let (dirs, rest) = match git_globals(args) {
         Ok(parsed) => parsed,
         Err(message) => return refused(message),
@@ -362,7 +415,7 @@ async fn serve_git(grant: &Grant, fence: &Fence, cwd: &Path, args: &[String]) ->
         return refused(NO_PULL);
     }
     if sub == "push" {
-        let mut protected = grant.protected.clone();
+        let mut protected = base_protected;
         if let Some(head) = git_line(&top, &["symbolic-ref", "--short", "-q", &format!("refs/remotes/{remote}/HEAD")]).await {
             protected.push(head.strip_prefix(&format!("{remote}/")).unwrap_or(&head).to_string());
         }
@@ -2134,7 +2187,7 @@ mod tests {
     }
 
     fn fence(verdict: Option<bool>) -> Fence {
-        Fence { lease: Uuid::new_v4(), check: Some(Arc::new(move |_| Box::pin(async move { verdict }))) }
+        Fence { lease: Uuid::new_v4(), check: Some(Arc::new(move |_| Box::pin(async move { verdict }))), repo_check: None }
     }
 
     #[tokio::test]
@@ -2142,7 +2195,7 @@ mod tests {
         assert!(fence(Some(false)).stopped().await);
         assert!(!fence(Some(true)).stopped().await);
         assert!(!fence(None).stopped().await, "an unreachable server does not stop a run, the outage grace does");
-        assert!(!Fence { lease: Uuid::new_v4(), check: None }.stopped().await);
+        assert!(!Fence { lease: Uuid::new_v4(), check: None, repo_check: None }.stopped().await);
     }
 
     #[tokio::test]
@@ -2160,6 +2213,31 @@ mod tests {
         assert_eq!(serve_git(&grant, &fence(Some(false)), &dir, &words("push origin main")).await, Reply::Refused {
             message: "pushing main, the default branch, is not allowed from a run: push your own branch and let Loka open the pull request".into()
         });
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn set_repo_fills_missing_repo_once_and_repo_check_refreshes_on_demand() {
+        let lease = Uuid::new_v4();
+        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        let pid = child.id();
+        let base = std::env::temp_dir().join(format!("github-gate-attach-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.canonicalize().unwrap();
+        let grant = Grant { repo: None, workdir: dir.clone(), files: vec![dir.clone()], protected: words("main") };
+        let pids = Arc::new(Mutex::new(vec![(pid, crate::cli::process_start(pid))]));
+        let _run = OpenRun::new(lease, grant.clone(), pids, Some(Arc::new(|_| Box::pin(async { Some(false) }))))
+            .with_repo_check(Arc::new(|_| Box::pin(async { Some((REPO.to_string(), Some("develop".to_string()))) })));
+        let (initial, fence) = run_for_process(pid).unwrap();
+        assert_eq!(initial.repo, None);
+        assert_eq!(serve_gh(&initial, &fence, &dir, &words("pr view 12"), None).await, Reply::Refused { message: STOPPED.into() });
+        let updated = grant_for_process(pid).unwrap();
+        assert_eq!(updated.repo, Some(REPO.to_string()));
+        assert!(updated.protected.contains(&"develop".to_string()), "attached repo default branch is protected");
+        assert_eq!(set_repo(lease, "other/repo", None), None, "an already attached repo cannot be switched");
+        assert_eq!(set_repo(lease, REPO, Some("release")).map(|(r, p)| (r, p.contains(&"release".to_string()))), Some((REPO.to_string(), true)));
+        let _ = child.kill();
+        let _ = child.wait();
         let _ = std::fs::remove_dir_all(&base);
     }
 }

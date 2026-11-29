@@ -208,6 +208,10 @@ fn fallback_models(cli: &str) -> &'static [&'static str] {
     }
 }
 
+pub fn is_free_model(model: &str) -> bool {
+    model.trim().to_ascii_lowercase().ends_with(":free")
+}
+
 fn runner_models(caps: &Value, cli: &str) -> Vec<String> {
     caps.get("models")
         .and_then(|m| m.get(cli))
@@ -215,6 +219,7 @@ fn runner_models(caps: &Value, cli: &str) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(|pair| pair.get(0).and_then(Value::as_str).or_else(|| pair.as_str()))
+        .filter(|model| !is_free_model(model))
         .map(str::to_string)
         .collect()
 }
@@ -308,11 +313,19 @@ fn by_strength(a: &str, b: &str) -> Ordering {
 }
 
 pub fn strongest(models: &[String]) -> Option<&String> {
-    models.iter().rev().max_by(|a, b| by_strength(a, b))
+    models
+        .iter()
+        .rev()
+        .filter(|model| !is_free_model(model))
+        .max_by(|a, b| by_strength(a, b))
 }
 
 pub fn cheapest(models: &[String]) -> Option<&String> {
-    models.iter().rev().min_by(|a, b| tier(a).cmp(&tier(b)).then_with(|| version(b).cmp(&version(a))))
+    models
+        .iter()
+        .rev()
+        .filter(|model| !is_free_model(model))
+        .min_by(|a, b| tier(a).cmp(&tier(b)).then_with(|| version(b).cmp(&version(a))))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

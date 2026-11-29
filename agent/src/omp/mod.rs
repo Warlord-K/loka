@@ -152,6 +152,91 @@ pub(crate) fn local_auth_models(
     local_auth_models_for(auth, job, own_device, room_answer)
 }
 
+pub(crate) fn validated_vertex_adc_path(value: &str) -> Result<PathBuf> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+
+    let configured = PathBuf::from(value);
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .context("HOME is required for a Vertex credential file grant")?;
+    let canonical_home = std::fs::canonicalize(home).context("failed to validate the Vertex credential file grant")?;
+    let canonical = std::fs::canonicalize(&configured).context("failed to validate the Vertex credential file grant")?;
+    let parent = canonical.parent().context("invalid Vertex credential file grant")?;
+    let config = canonical_home.join(".config");
+    if !configured.is_absolute()
+        || configured.as_os_str() != canonical.as_os_str()
+        || canonical.file_name().and_then(|name| name.to_str()) != Some("application_default_credentials.json")
+        || parent.parent() != Some(config.as_path())
+        || parent.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("gcloud"))
+    {
+        bail!("invalid Vertex credential file grant");
+    }
+    let metadata = std::fs::symlink_metadata(&canonical).context("failed to validate the Vertex credential file grant")?;
+    #[cfg(unix)]
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.uid() != crate::cli::runner_uid() || metadata.mode() & 0o777 != 0o600 {
+        bail!("Vertex credential file grant must name a private owner file");
+    }
+    Ok(canonical)
+}
+
+fn is_vertex_gemini_provider(name: &str, provider: &serde_yaml::Mapping) -> bool {
+    name == "google-vertex"
+        || matches!(
+            provider.get("api").and_then(serde_yaml::Value::as_str),
+            Some("google-vertex" | "google-generative-ai")
+        )
+}
+
+fn ensure_vertex_gemini_image_input(config: &mut serde_yaml::Value) -> bool {
+    let Some(providers) = config.get_mut("providers").and_then(serde_yaml::Value::as_mapping_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    for (name, provider) in providers.iter_mut() {
+        let Some(provider_map) = provider.as_mapping_mut() else {
+            continue;
+        };
+        if !is_vertex_gemini_provider(name.as_str().unwrap_or_default(), provider_map) {
+            continue;
+        }
+        let Some(models) = provider_map.get_mut("models").and_then(serde_yaml::Value::as_sequence_mut) else {
+            continue;
+        };
+        for model in models.iter_mut() {
+            let Some(model_map) = model.as_mapping_mut() else {
+                continue;
+            };
+            let is_gemini = model_map
+                .get("id")
+                .and_then(serde_yaml::Value::as_str)
+                .is_some_and(|id| id.to_ascii_lowercase().starts_with("gemini-"));
+            if is_gemini && !model_map.contains_key("input") {
+                model_map.insert(
+                    serde_yaml::Value::from("input"),
+                    serde_yaml::Value::Sequence(vec![
+                        serde_yaml::Value::from("text"),
+                        serde_yaml::Value::from("image"),
+                    ]),
+                );
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn normalize_models_yml(text: &str) -> String {
+    let Ok(mut config) = serde_yaml::from_str::<serde_yaml::Value>(text) else {
+        return text.to_string();
+    };
+    if !ensure_vertex_gemini_image_input(&mut config) {
+        return text.to_string();
+    }
+    serde_yaml::to_string(&config).unwrap_or_else(|_| text.to_string())
+}
+
 fn local_auth_models_for(
     auth: &LocalVertexAuth,
     job: &loka_shared::runners::RunnerJob,
@@ -164,7 +249,7 @@ fn local_auth_models_for(
         || job.cli != "omp"
         || job.agent_id != auth.agent_id
         || job.model != auth.model
-        || !matches!(job.kind.as_str(), "turn" | "task" | "followup")
+        || !loka_shared::environment::gets_environment(&job.cli, &job.kind, None)
     {
         return Ok(None);
     }
@@ -175,6 +260,7 @@ fn local_auth_models_for(
     }
     let text = job.omp_models.as_deref().context("local omp authentication needs the agent's omp model configuration")?;
     let mut config: serde_yaml::Value = serde_yaml::from_str(text).context("Failed to read the agent's omp model configuration")?;
+    ensure_vertex_gemini_image_input(&mut config);
     let provider = config
         .get_mut("providers")
         .and_then(serde_yaml::Value::as_mapping_mut)
@@ -215,7 +301,6 @@ fn local_auth_models_for(
         gateway: scoped,
     }))
 }
-
 fn announce_omp_spawn(events: Option<&crate::cli::EventSender>, child: &tokio::process::Child) -> Result<()> {
     crate::key_proxy::admit_scoped(child.id().context("omp process did not start")?)?;
     announce_spawn(events, child);
@@ -313,7 +398,12 @@ pub(crate) async fn config_dir(custom: Option<&str>) -> Result<RunDir> {
             continue;
         }
         if let Ok(contents) = read_config(&source.join(name)).await {
-            write_private(&dir.0.join(name), &contents).await?;
+            if MODEL_CONFIG.contains(name) {
+                let normalized = normalize_models_yml(&String::from_utf8_lossy(&contents));
+                write_private(&dir.0.join(name), normalized.as_bytes()).await?;
+            } else {
+                write_private(&dir.0.join(name), &contents).await?;
+            }
         }
     }
     if let Some(custom) = custom {
@@ -326,7 +416,8 @@ pub(crate) async fn config_dir(custom: Option<&str>) -> Result<RunDir> {
         }
         let merged = loka_shared::omp_config::merge(base.as_deref(), custom)
             .context("Failed to merge the agent's omp model config")?;
-        write_private(&dir.0.join("models.yml"), merged.as_bytes()).await?;
+        let normalized = normalize_models_yml(&merged);
+        write_private(&dir.0.join("models.yml"), normalized.as_bytes()).await?;
     }
     Ok(dir)
 }
@@ -661,10 +752,8 @@ pub async fn run(opts: CliOptions<'_>) -> Result<CliResult> {
         let sid = opts.session_id.unwrap_or_default();
         return compact(&opts, sid).await;
     }
-    if !opts.lean && opts.rewind_to.is_none() && opts.image_paths.is_empty() {
-        if let Some(steer) = opts.steer.take() {
-            return run_steerable(&opts, steer).await;
-        }
+    if !opts.lean && opts.rewind_to.is_none() {
+        return run_steerable(&opts, opts.steer.take()).await;
     }
     let (Some(head), Some(sid), true) = (opts.rewind_to, opts.session_id, opts.resume) else {
         return run_print(opts).await;
@@ -1191,6 +1280,78 @@ fn prompt_frame(id: &str, message: &str, images: Vec<Value>) -> String {
     format!("{value}\n")
 }
 
+fn prompt_steer_frame(id: &str, message: &str) -> String {
+    let value = serde_json::json!({
+        "type": "prompt",
+        "id": id,
+        "message": message,
+        "streamingBehavior": "steer",
+    });
+    format!("{value}\n")
+}
+
+fn rpc_error_text(json: &Value) -> String {
+    match json.get("error") {
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    }
+}
+
+fn is_already_processing(error: &str) -> bool {
+    error.contains("Agent is already processing")
+}
+
+fn stop_waiting_note(waited: std::time::Duration) -> String {
+    format!(
+        "Background command(s) have been running for {} minutes. Stop waiting on them, summarize what finished and what is still running, and finish your reply now.",
+        waited.as_secs() / 60
+    )
+}
+
+fn track_async_details(details: Option<&Value>, active: &mut std::collections::BTreeSet<String>) -> bool {
+    let Some(async_info) = details.and_then(|d| d.get("async")) else {
+        return false;
+    };
+    let Some(job_id) = async_info.get("jobId").and_then(Value::as_str) else {
+        return false;
+    };
+    match async_info.get("state").and_then(Value::as_str) {
+        Some("running") => active.insert(job_id.to_string()),
+        Some("completed" | "failed" | "aborted" | "cancelled") => {
+            active.remove(job_id);
+            false
+        }
+        _ => false,
+    }
+}
+
+fn track_bg_jobs(json: &Value, active: &mut std::collections::BTreeSet<String>) -> bool {
+    match json.get("type").and_then(Value::as_str).unwrap_or("") {
+        "tool_execution_end" => track_async_details(json.pointer("/result/details"), active),
+        "message_end" => {
+            let Some(message) = json.get("message") else {
+                return false;
+            };
+            match message.get("role").and_then(Value::as_str) {
+                Some("toolResult") => track_async_details(message.get("details"), active),
+                Some("custom") if message.get("customType").and_then(Value::as_str) == Some("async-result") => {
+                    if let Some(jobs) = message.pointer("/details/jobs").and_then(Value::as_array) {
+                        for job in jobs {
+                            if let Some(job_id) = job.get("jobId").and_then(Value::as_str) {
+                                active.remove(job_id);
+                            }
+                        }
+                    }
+                    false
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 struct Turn {
     reader: Reader,
     failure: Option<String>,
@@ -1214,6 +1375,7 @@ where
     let stall_limit = crate::cli::stream_stall_limit();
     let interrupt_after = crate::cli::steer_interrupt_after();
     let hang_after = crate::cli::tool_hang_after();
+    let background_cap = crate::cli::background_wait_cap();
     let mut watchdog = tokio::time::interval(std::time::Duration::from_secs(15));
     watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut reader = Reader { tools: Some(crate::cli::OpenTools::new()), unsaved, ..Default::default() };
@@ -1221,6 +1383,15 @@ where
     let mut ended = false;
     let mut first_output_ms: Option<u64> = None;
     let mut open = 1usize;
+    let mut streaming = false;
+    let mut waiting_for_settle = false;
+    let mut saw_session_settled_field = false;
+    let mut active_bg_jobs = std::collections::BTreeSet::new();
+    let mut bg_wait_since: Option<std::time::Instant> = None;
+    let mut bg_wait_stopped = false;
+    let mut pending_abort_id: Option<String> = None;
+    let mut pending_interrupts: Vec<String> = Vec::new();
+    let mut last_prompt: Option<String> = Some(opts.prompt.to_string());
 
     loop {
         tokio::select! {
@@ -1238,23 +1409,153 @@ where
                             reader.named(sid);
                         }
                     }
+                    "response"
+                        if pending_abort_id.is_some()
+                            && json.get("id").and_then(Value::as_str) == pending_abort_id.as_deref() =>
+                    {
+                        pending_abort_id = None;
+                        streaming = false;
+                        if !pending_interrupts.is_empty() {
+                            let combined = std::mem::take(&mut pending_interrupts).join("\n\n");
+                            let id = format!("prompt-{sent}");
+                            *sent += 1;
+                            stdin.write_all(prompt_steer_frame(&id, &combined).as_bytes()).await?;
+                            stdin.flush().await?;
+                            open += 1;
+                            last_prompt = Some(combined);
+                        } else {
+                            let bg_pending = background_cap.is_some()
+                                && !bg_wait_stopped
+                                && (waiting_for_settle || !active_bg_jobs.is_empty());
+                            if open == 0 && !bg_pending {
+                                break;
+                            }
+                        }
+                    }
                     "response" if json.get("success").and_then(Value::as_bool) == Some(false) => {
-                        let error = json.get("error").map(Value::to_string).unwrap_or_default();
+                        let error = rpc_error_text(&json);
                         warn!(%error, "omp rejected a command");
                         if json.get("command").and_then(Value::as_str) == Some("prompt") {
+                            if is_already_processing(&error) {
+                                open = open.saturating_sub(1);
+                                if let Some(msg) = last_prompt.take() {
+                                    let id = format!("steer-{sent}");
+                                    *sent += 1;
+                                    stdin.write_all(frame("steer", &id, Some(&msg)).as_bytes()).await?;
+                                    stdin.flush().await?;
+                                    streaming = true;
+                                    continue;
+                                }
+                            }
                             failure = Some(error);
                             break;
+                        }
+                    }
+                    "agent_start" => {
+                        streaming = true;
+                        bg_wait_since = None;
+                    }
+                    "agent_end" => {
+                        if json.get("yielded").and_then(Value::as_bool) != Some(false)
+                            && json.get("isTerminal").and_then(Value::as_bool) != Some(false)
+                        {
+                            streaming = false;
+                            if waiting_for_settle
+                                && !saw_session_settled_field
+                                && active_bg_jobs.is_empty()
+                                && open == 0
+                                && pending_abort_id.is_none()
+                                && pending_interrupts.is_empty()
+                            {
+                                waiting_for_settle = false;
+                                bg_wait_since = None;
+                                reader.settle();
+                                let mut next: Vec<String> = Vec::new();
+                                if let Some(rx) = steer.as_mut() {
+                                    while let Ok(steer) = rx.try_recv() {
+                                        next.push(steer.text);
+                                        let _ = steer.ack.send(true);
+                                    }
+                                }
+                                if next.is_empty() {
+                                    break;
+                                }
+                                let joined = next.join("\n\n");
+                                let id = format!("prompt-{sent}");
+                                *sent += 1;
+                                stdin.write_all(prompt_steer_frame(&id, &joined).as_bytes()).await?;
+                                stdin.flush().await?;
+                                open += 1;
+                                last_prompt = Some(joined);
+                            }
+                        }
+                    }
+                    "session_settled" => {
+                        waiting_for_settle = false;
+                        active_bg_jobs.clear();
+                        bg_wait_since = None;
+                        streaming = false;
+                        reader.settle();
+                        if open == 0 && pending_abort_id.is_none() && pending_interrupts.is_empty() {
+                            let mut next: Vec<String> = Vec::new();
+                            if let Some(rx) = steer.as_mut() {
+                                while let Ok(steer) = rx.try_recv() {
+                                    next.push(steer.text);
+                                    let _ = steer.ack.send(true);
+                                }
+                            }
+                            if next.is_empty() {
+                                break;
+                            }
+                            let joined = next.join("\n\n");
+                            let id = format!("prompt-{sent}");
+                            *sent += 1;
+                            stdin.write_all(prompt_steer_frame(&id, &joined).as_bytes()).await?;
+                            stdin.flush().await?;
+                            open += 1;
+                            last_prompt = Some(joined);
                         }
                     }
                     "prompt_result" => {
                         if json.get("status").and_then(Value::as_str) == Some("error") {
                             if let Some(message) = json.pointer("/error/message").and_then(Value::as_str) {
-                                failure = Some(message.to_string());
+                                if is_already_processing(message)
+                                    && (open > 1 || streaming || pending_abort_id.is_some())
+                                {
+                                    if let Some(msg) = last_prompt.take() {
+                                        let id = format!("steer-{sent}");
+                                        *sent += 1;
+                                        stdin.write_all(frame("steer", &id, Some(&msg)).as_bytes()).await?;
+                                        stdin.flush().await?;
+                                    }
+                                } else {
+                                    failure = Some(message.to_string());
+                                }
                             }
                         }
                         open = open.saturating_sub(1);
+                        if open == 0 {
+                            streaming = false;
+                        }
                         reader.settle();
-                        if open > 0 {
+                        if let Some(settled) = json.get("sessionSettled").and_then(Value::as_bool) {
+                            saw_session_settled_field = true;
+                            if settled {
+                                waiting_for_settle = false;
+                                active_bg_jobs.clear();
+                                bg_wait_since = None;
+                            } else if background_cap.is_some() && !bg_wait_stopped {
+                                waiting_for_settle = true;
+                                bg_wait_since.get_or_insert_with(std::time::Instant::now);
+                            }
+                        } else if !active_bg_jobs.is_empty() && background_cap.is_some() && !bg_wait_stopped {
+                            waiting_for_settle = true;
+                            bg_wait_since.get_or_insert_with(std::time::Instant::now);
+                        }
+                        let bg_pending = background_cap.is_some()
+                            && !bg_wait_stopped
+                            && (waiting_for_settle || !active_bg_jobs.is_empty());
+                        if open > 0 || pending_abort_id.is_some() || !pending_interrupts.is_empty() || bg_pending {
                             continue;
                         }
                         let mut next: Vec<String> = Vec::new();
@@ -1267,12 +1568,18 @@ where
                         if next.is_empty() {
                             break;
                         }
-                        stdin.write_all(frame("prompt", &format!("prompt-{sent}"), Some(&next.join("\n\n"))).as_bytes()).await?;
-                        stdin.flush().await?;
+                        let joined = next.join("\n\n");
+                        let id = format!("prompt-{sent}");
                         *sent += 1;
+                        stdin.write_all(prompt_steer_frame(&id, &joined).as_bytes()).await?;
+                        stdin.flush().await?;
                         open += 1;
+                        last_prompt = Some(joined);
                     }
                     _ => {
+                        if track_bg_jobs(&json, &mut active_bg_jobs) && background_cap.is_some() && !bg_wait_stopped {
+                            waiting_for_settle = true;
+                        }
                         reader.feed(&json, opts.event_tx.as_ref());
                         if first_output_ms.is_none() && !reader.output.is_empty() {
                             first_output_ms = Some(started.elapsed().as_millis() as u64);
@@ -1294,18 +1601,38 @@ where
             } => {
                 let stuck = reader.tools.as_ref().is_some_and(|t| t.stuck_longer_than(interrupt_after));
                 let interrupt = next.interrupt || stuck;
-                let id = format!("prompt-{sent}");
-                let written = if open == 0 {
-                    open += 1;
-                    stdin.write_all(frame("prompt", &id, Some(&next.text)).as_bytes()).await
-                } else if interrupt {
-                    open += 1;
+                let written = if interrupt {
                     let text = format!("{}\n\n{}", crate::cli::INTERRUPTED_NOTE, next.text);
-                    stdin.write_all(frame("abort_and_prompt", &id, Some(&text)).as_bytes()).await
-                } else {
+                    if open == 0 && !streaming && pending_abort_id.is_none() && !waiting_for_settle && active_bg_jobs.is_empty() {
+                        let id = format!("prompt-{sent}");
+                        *sent += 1;
+                        open += 1;
+                        last_prompt = Some(text.clone());
+                        stdin.write_all(prompt_steer_frame(&id, &text).as_bytes()).await
+                    } else if pending_abort_id.is_some() {
+                        pending_interrupts.push(text);
+                        Ok(())
+                    } else {
+                        let abort_id = format!("abort-{sent}");
+                        *sent += 1;
+                        pending_abort_id = Some(abort_id.clone());
+                        pending_interrupts.push(text);
+                        stdin.write_all(frame("abort", &abort_id, None).as_bytes()).await
+                    }
+                } else if pending_abort_id.is_some() {
+                    pending_interrupts.push(next.text);
+                    Ok(())
+                } else if open > 0 || streaming {
+                    let id = format!("steer-{sent}");
+                    *sent += 1;
                     stdin.write_all(frame("steer", &id, Some(&next.text)).as_bytes()).await
+                } else {
+                    let id = format!("prompt-{sent}");
+                    *sent += 1;
+                    open += 1;
+                    last_prompt = Some(next.text.clone());
+                    stdin.write_all(prompt_steer_frame(&id, &next.text).as_bytes()).await
                 };
-                *sent += 1;
                 let _ = stdin.flush().await;
                 let _ = next.ack.send(written.is_ok());
                 written?;
@@ -1314,15 +1641,33 @@ where
             _ = watchdog.tick() => {
                 let age = reader.tools.as_ref().and_then(|t| t.oldest());
                 if let (Some(limit), Some(age)) = (hang_after, age) {
-                    if age >= limit && open > 0 {
+                    if age >= limit && (open > 0 || streaming) && pending_abort_id.is_none() {
                         warn!(secs = age.as_secs(), "omp tool call looks stuck, interrupting");
                         if let Some(tools) = reader.tools.as_mut() {
                             tools.clear();
                         }
-                        open += 1;
-                        stdin.write_all(frame("abort_and_prompt", &format!("prompt-{sent}"), Some(&crate::cli::hang_notice(age))).as_bytes()).await?;
-                        stdin.flush().await?;
+                        let abort_id = format!("abort-{sent}");
                         *sent += 1;
+                        pending_abort_id = Some(abort_id.clone());
+                        pending_interrupts.push(crate::cli::hang_notice(age));
+                        stdin.write_all(frame("abort", &abort_id, None).as_bytes()).await?;
+                        stdin.flush().await?;
+                    }
+                }
+                if let (Some(cap), Some(since)) = (background_cap, bg_wait_since) {
+                    if since.elapsed() >= cap && open == 0 && !streaming && pending_abort_id.is_none() && !bg_wait_stopped {
+                        warn!(secs = since.elapsed().as_secs(), "omp background job exceeded wait cap, stopping wait");
+                        bg_wait_stopped = true;
+                        waiting_for_settle = false;
+                        active_bg_jobs.clear();
+                        bg_wait_since = None;
+                        let id = format!("prompt-{sent}");
+                        *sent += 1;
+                        let note = stop_waiting_note(since.elapsed());
+                        open += 1;
+                        last_prompt = Some(note.clone());
+                        stdin.write_all(prompt_steer_frame(&id, &note).as_bytes()).await?;
+                        stdin.flush().await?;
                     }
                 }
             }
@@ -1356,7 +1701,7 @@ fn turn_result(turn: Turn, session_id: Option<String>, stderr: &str) -> Result<C
     })
 }
 
-async fn run_steerable(opts: &CliOptions<'_>, steer: crate::cli::SteerReceiver) -> Result<CliResult> {
+async fn run_steerable(opts: &CliOptions<'_>, mut steer: Option<crate::cli::SteerReceiver>) -> Result<CliResult> {
     let (mut cmd, _run_dir, model) = build_command(opts, true).await?;
     info!(dir = %opts.working_dir.display(), model = %model, fork = opts.fork, "Invoking omp with steering");
     let mut child = cmd
@@ -1366,11 +1711,11 @@ async fn run_steerable(opts: &CliOptions<'_>, steer: crate::cli::SteerReceiver) 
     let stderr = stderr_tail(child.stderr.take(), opts.redactor());
     let mut stdin = child.stdin.take().context("omp stdin missing")?;
     let mut lines = BufReader::new(child.stdout.take().context("omp stdout missing")?).lines();
+    let images = image_contents(&opts.image_paths).await?;
     stdin.write_all(frame("get_state", "state", None).as_bytes()).await?;
-    stdin.write_all(frame("prompt", "prompt-0", Some(opts.prompt)).as_bytes()).await?;
+    stdin.write_all(prompt_frame("prompt-0", opts.prompt, images).as_bytes()).await?;
     stdin.flush().await?;
     let mut sent = 1usize;
-    let mut steer = Some(steer);
     let turn = drive(&mut stdin, &mut lines, opts, &mut steer, &mut sent, std::time::Instant::now(), None).await?;
     drop(stdin);
     if tokio::time::timeout(std::time::Duration::from_secs(10), child.wait()).await.is_err() {
@@ -1870,11 +2215,21 @@ pub(crate) mod tests {
         assert!(projected.contains("other.example") && projected.contains("api: google-vertex") && projected.contains("transport: pi-native"), "{projected}");
         assert!(projected.contains("Bearer loka-") && projected.contains("baseUrl: http://127.0.0.1:"), "{projected}");
         let mut projected_value: serde_yaml::Value = serde_yaml::from_str(projected).unwrap();
+        assert_eq!(
+            projected_value["providers"]["google-vertex"]["models"][0]["input"],
+            serde_yaml::Value::Sequence(vec![serde_yaml::Value::from("text"), serde_yaml::Value::from("image")]),
+        );
         let base = projected_value["providers"]["google-vertex"]["baseUrl"].as_str().unwrap().to_string();
         let mut cmd = tokio::process::Command::new("true");
         assert!(super::shield_provider(proxy, &mut cmd, &mut projected_value, "google-vertex"));
         assert_eq!(projected_value["providers"]["google-vertex"]["baseUrl"].as_str(), Some(base.as_str()));
 
+        for kind in ["task", "followup", "review", "aside", "quick", "direct"] {
+            job.kind = kind.into();
+            assert!(local_auth_models_for(&auth, &job, true, false).unwrap().is_some(), "{kind}");
+        }
+        job.kind = "publish".into();
+        assert!(local_auth_models_for(&auth, &job, true, false).unwrap().is_none());
         job.kind = "task".into();
         assert!(local_auth_models_for(&auth, &job, true, false).unwrap().is_some());
         assert!(local_auth_models_for(&auth, &job, true, true).unwrap().is_none());
@@ -2107,9 +2462,16 @@ mod unsaved_session_tests {
     }
 
     fn answer(text: &str) -> String {
-        format!(r#"{{"type":"message_end","message":{{"role":"assistant","content":[{{"type":"text","text":"{text}"}}],"stopReason":"stop"}}}}"#)
+        serde_json::json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": text}],
+                "stopReason": "stop"
+            }
+        })
+        .to_string()
     }
-
     async fn rpc_turn(lines: &[String]) -> super::Turn {
         let mut child = fake_omp(lines);
         let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -2197,5 +2559,227 @@ mod unsaved_session_tests {
                 "sub:Running check.:true",
             ]
         );
+    }
+
+    #[test]
+    fn vertex_gemini_models_default_to_text_and_image_input() {
+        let raw = r#"
+providers:
+  google-vertex:
+    api: google-vertex
+    models:
+      - id: gemini-4-neon
+        contextWindow: 1000000
+      - id: gemini-text-only
+        input:
+          - text
+      - id: claude-opus-4-6
+        contextWindow: 200000
+  openai:
+    api: openai-responses
+    models:
+      - id: gemini-lookalike
+"#;
+        let normalized = super::normalize_models_yml(raw);
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&normalized).unwrap();
+        let vertex_models = parsed["providers"]["google-vertex"]["models"].as_sequence().unwrap();
+        assert_eq!(
+            vertex_models[0]["input"],
+            serde_yaml::Value::Sequence(vec![serde_yaml::Value::from("text"), serde_yaml::Value::from("image")]),
+        );
+        assert_eq!(
+            vertex_models[1]["input"],
+            serde_yaml::Value::Sequence(vec![serde_yaml::Value::from("text")]),
+        );
+        assert!(vertex_models[2].get("input").is_none());
+        assert!(parsed["providers"]["openai"]["models"][0].get("input").is_none());
+    }
+
+    #[tokio::test]
+    async fn omp_interrupt_aborts_before_prompting_with_steer_and_recovers_from_already_processing() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        let (mut stdin_writer, stdin_reader) = tokio::io::duplex(8192);
+        let (mut stdout_writer, stdout_reader) = tokio::io::duplex(8192);
+        let (steer_tx, steer_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let fake_omp = tokio::spawn(async move {
+            let mut frames = tokio::io::BufReader::new(stdin_reader).lines();
+            stdout_writer
+                .write_all(b"{\"type\":\"agent_start\"}\n")
+                .await
+                .unwrap();
+            stdout_writer.flush().await.unwrap();
+
+            let first: serde_json::Value = serde_json::from_str(&frames.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(first["type"], "steer");
+            assert_eq!(first["message"], "check tests too");
+
+            let second: serde_json::Value = serde_json::from_str(&frames.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(second["type"], "abort");
+            let abort_id = second["id"].as_str().unwrap().to_string();
+
+            stdout_writer
+                .write_all(b"{\"type\":\"prompt_result\",\"id\":\"prompt-0\",\"status\":\"aborted\",\"sessionSettled\":true}\n")
+                .await
+                .unwrap();
+            stdout_writer
+                .write_all(
+                    format!(
+                        "{{\"type\":\"response\",\"id\":\"{abort_id}\",\"command\":\"abort\",\"success\":true}}\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            stdout_writer.flush().await.unwrap();
+
+            let third: serde_json::Value = serde_json::from_str(&frames.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(third["type"], "prompt");
+            assert_eq!(third["streamingBehavior"], "steer");
+            assert!(third["message"].as_str().unwrap().contains("switch plan now"));
+            let prompt_id = third["id"].as_str().unwrap().to_string();
+
+            stdout_writer
+                .write_all(
+                    format!(
+                        "{{\"type\":\"response\",\"id\":\"{prompt_id}\",\"command\":\"prompt\",\"success\":false,\"error\":\"Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.\"}}\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            stdout_writer.flush().await.unwrap();
+
+            let fourth: serde_json::Value = serde_json::from_str(&frames.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(fourth["type"], "steer");
+            assert!(fourth["message"].as_str().unwrap().contains("switch plan now"));
+
+            stdout_writer
+                .write_all(
+                    b"{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Switched cleanly.\"}],\"stopReason\":\"stop\"}}\n",
+                )
+                .await
+                .unwrap();
+            stdout_writer
+                .write_all(b"{\"type\":\"agent_end\",\"yielded\":true}\n")
+                .await
+                .unwrap();
+            stdout_writer
+                .write_all(b"{\"type\":\"prompt_result\",\"id\":\"prompt-recovered\",\"status\":\"completed\",\"sessionSettled\":true}\n")
+                .await
+                .unwrap();
+            stdout_writer.flush().await.unwrap();
+        });
+
+        let (ack1_tx, ack1_rx) = tokio::sync::oneshot::channel();
+        let (ack2_tx, ack2_rx) = tokio::sync::oneshot::channel();
+        let sender = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            steer_tx
+                .send(crate::cli::Steer { text: "check tests too".into(), interrupt: false, ack: ack1_tx })
+                .unwrap();
+            assert!(ack1_rx.await.unwrap());
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            steer_tx
+                .send(crate::cli::Steer { text: "switch plan now".into(), interrupt: true, ack: ack2_tx })
+                .unwrap();
+            assert!(ack2_rx.await.unwrap());
+        });
+
+        let dir = std::env::temp_dir();
+        let opts = crate::cli::CliOptions {
+            working_dir: &dir,
+            prompt: "initial task",
+            system_prompt: None,
+            allowed_tools: None,
+            max_turns: 0,
+            model: "google-vertex/gemini-4-neon",
+            mcp_config_json: None,
+            session_id: None,
+            resume: false,
+            event_tx: None,
+            image_paths: Vec::new(),
+            fork: false,
+            lean: false,
+            effort: None,
+            fast: false,
+            environment: Default::default(),
+            mcp_has_secrets: false,
+            sensitive: false,
+            rewind_to: None,
+            approval: crate::cli::Approval::Full,
+            steer: Default::default(),
+            omp_models: None,
+            provider_keys: Default::default(),
+            readable_files: Vec::new(),
+        };
+        let mut lines = tokio::io::BufReader::new(stdout_reader).lines();
+        let mut steer = Some(steer_rx);
+        let mut sent = 1usize;
+        let turn = super::drive(&mut stdin_writer, &mut lines, &opts, &mut steer, &mut sent, std::time::Instant::now(), None)
+            .await
+            .unwrap();
+        sender.await.unwrap();
+        fake_omp.await.unwrap();
+        let result = super::turn_result(turn, None, "").unwrap();
+        assert_eq!(result.output, "Switched cleanly.");
+    }
+
+    #[tokio::test]
+    async fn omp_keeps_turn_open_for_background_bash_jobs_until_session_settled() {
+        let bg_tool_end = serde_json::json!({
+            "type": "tool_execution_end",
+            "toolCallId": "call_1",
+            "toolName": "bash",
+            "result": {
+                "content": [{"type": "text", "text": "Backgrounded as job bg_1"}],
+                "details": {"async": {"state": "running", "jobId": "bg_1", "type": "bash"}}
+            }
+        })
+        .to_string();
+        let waiting_msg = answer("Waiting for bg_1 to finish.");
+        let unsettled = r#"{"type":"prompt_result","id":"prompt-0","status":"completed","sessionSettled":false}"#.to_string();
+        let async_done = serde_json::json!({
+            "type": "message_end",
+            "message": {
+                "role": "custom",
+                "customType": "async-result",
+                "details": {"jobs": [{"jobId": "bg_1", "status": "completed"}]}
+            }
+        })
+        .to_string();
+        let woke = r#"{"type":"agent_start"}"#.to_string();
+        let final_report = answer("All green.\n<!-- report {\"status\":\"done\",\"summary\":\"tests passed\"} report -->");
+        let ended = r#"{"type":"agent_end","yielded":true}"#.to_string();
+        let settled = r#"{"type":"session_settled"}"#.to_string();
+
+        let turn = rpc_turn(&[
+            bg_tool_end.clone(),
+            waiting_msg.clone(),
+            unsettled,
+            async_done.clone(),
+            woke.clone(),
+            final_report.clone(),
+            ended.clone(),
+            settled,
+        ])
+        .await;
+        let result = super::turn_result(turn, None, "").unwrap();
+        assert!(result.output.contains("tests passed"), "{}", result.output);
+
+        let legacy_prompt_result = r#"{"type":"prompt_result","id":"prompt-0","status":"completed"}"#.to_string();
+        let legacy_turn = rpc_turn(&[
+            bg_tool_end,
+            waiting_msg,
+            legacy_prompt_result,
+            async_done,
+            woke,
+            final_report,
+            ended,
+        ])
+        .await;
+        let legacy_result = super::turn_result(legacy_turn, None, "").unwrap();
+        assert!(legacy_result.output.contains("tests passed"), "{}", legacy_result.output);
     }
 }

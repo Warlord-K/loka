@@ -590,6 +590,8 @@ pub struct PostMessage {
     #[serde(default)]
     run_on: Option<Uuid>,
     #[serde(default)]
+    shell: Option<String>,
+    #[serde(default)]
     quote: Option<Value>,
     #[serde(default)]
     changes: Option<Uuid>,
@@ -1162,8 +1164,12 @@ pub async fn post_message(
         if command.is_empty() {
             return Err(StatusCode::BAD_REQUEST);
         }
+        let shell = match body.shell.as_deref() {
+            Some(raw) => loka_shared::shell::validate_shell(raw).map_err(|_| StatusCode::BAD_REQUEST)?,
+            None => None,
+        };
         let agent = load(&state, id).await?;
-        let msg = crate::routes::shell::start_shell(&state, user.0, &agent, command, body.share_output, body.run_on)
+        let msg = crate::routes::shell::start_shell(&state, user.0, &agent, command, body.share_output, body.run_on, shell)
             .await
             .map_err(|(status, _)| status)?;
         return Ok((StatusCode::CREATED, Json(msg)));
@@ -5301,6 +5307,7 @@ mod message_task_tests {
                 reply_to: None,
                 share_output: false,
                 run_on: None,
+                shell: None,
                 quote: Some(json!({ "text": "original quoted context" })),
                 changes: None,
             }),
@@ -5389,6 +5396,7 @@ mod message_task_tests {
                 reply_to: None,
                 share_output: false,
                 run_on: None,
+                shell: None,
                 quote: None,
                 changes: None,
             }),
@@ -5512,6 +5520,7 @@ mod message_task_tests {
                 reply_to: None,
                 share_output: false,
                 run_on: None,
+                shell: None,
                 quote: Some(json!({ "text": "unbound original quote" })),
                 changes: None,
             }),
@@ -5568,6 +5577,7 @@ mod message_task_tests {
                 reply_to: None,
                 share_output: false,
                 run_on: None,
+                shell: None,
                 quote: Some(json!({ "text": "unbound answer quote" })),
                 changes: None,
             }),
@@ -5660,6 +5670,7 @@ mod message_task_tests {
                 reply_to: None,
                 share_output: false,
                 run_on: None,
+                shell: None,
                 quote: None,
                 changes: None,
             }),
@@ -5729,6 +5740,7 @@ mod message_task_tests {
                 reply_to: None,
                 share_output: false,
                 run_on: None,
+                shell: None,
                 quote: None,
                 changes: None,
             }),
@@ -5817,6 +5829,7 @@ mod message_task_tests {
                     reply_to: None,
                     share_output: false,
                     run_on: None,
+                    shell: None,
                     quote: None,
                     changes: None,
                 }),
@@ -5873,6 +5886,7 @@ mod message_task_tests {
             reply_to: None,
             share_output: false,
             run_on: None,
+            shell: None,
             quote: Some(json!({ "text": "second answer quote" })),
             changes: None,
         };
@@ -5983,6 +5997,7 @@ mod message_task_tests {
                 reply_to: None,
                 share_output: false,
                 run_on: None,
+                shell: None,
                 quote: None,
                 changes: None,
             }),
@@ -6053,6 +6068,7 @@ mod message_task_tests {
                 reply_to: Some(root.id),
                 share_output: false,
                 run_on: None,
+                shell: None,
                 quote: None,
                 changes: None,
             }),
@@ -6129,6 +6145,7 @@ mod message_task_tests {
                 reply_to: None,
                 share_output: false,
                 run_on: None,
+                shell: None,
                 quote: None,
                 changes: None,
             }),

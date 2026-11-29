@@ -95,6 +95,168 @@ pub fn parse_env(value: &str) -> Vec<String> {
     actions.into_iter().zip(fitted).filter(|(_, fits)| *fits).map(|(action, _)| action.trim().to_string()).collect()
 }
 
+pub fn domains_from_env(value: &str) -> Vec<String> {
+    domains_from_actions(&parse_env(value))
+}
+
+const INTERNAL_TLDS: &[&str] = &["local", "localhost", "internal", "lan", "arpa", "localdomain", "test", "invalid", "example"];
+
+const FILE_EXTENSIONS: &[&str] = &[
+    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rb", "go", "java", "kt", "swift", "c", "h", "cpp", "hpp", "cs", "php",
+    "sh", "bash", "zsh", "fish", "sql", "json", "toml", "yaml", "yml", "xml", "html", "htm", "css", "scss", "md", "txt", "log",
+    "csv", "tsv", "env", "lock", "bak", "tmp", "swp", "cfg", "conf", "ini", "pem", "key", "pub", "crt", "cer", "p12", "sock",
+    "pid", "db", "sqlite", "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "pdf", "zip", "tar", "gz", "tgz", "bz2", "xz",
+    "dmg", "pkg", "app", "exe", "dll", "dylib", "so", "wasm", "bin", "out", "map", "min", "plist", "xcodeproj", "pbxproj",
+    "gradle", "mod", "sum",
+];
+
+fn clean_domain_candidate(raw: &str, from_url: bool) -> Option<String> {
+    let trimmed = raw.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | ':' | '.'));
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return None;
+    }
+    let without_port = match trimmed.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => trimmed,
+    };
+    let lower = without_port.to_ascii_lowercase();
+    let labels: Vec<&str> = lower.split('.').collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    let (wildcard, rest) = if labels[0] == "*" {
+        if labels.len() < 3 {
+            return None;
+        }
+        (true, &labels[1..])
+    } else {
+        (false, labels.as_slice())
+    };
+    for label in rest {
+        if label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-') {
+            return None;
+        }
+        if !label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+            return None;
+        }
+    }
+    let tld = *rest.last()?;
+    if tld.len() < 2 || tld.len() > 24 || !tld.bytes().all(|b| b.is_ascii_lowercase()) {
+        return None;
+    }
+    if INTERNAL_TLDS.contains(&tld) {
+        return None;
+    }
+    if !from_url && FILE_EXTENSIONS.contains(&tld) {
+        return None;
+    }
+    if wildcard {
+        Some(format!("*.{}", rest.join(".")))
+    } else {
+        Some(rest.join("."))
+    }
+}
+
+fn is_limits_boundary(line: &str) -> bool {
+    let lower = line.trim_start().to_ascii_lowercase();
+    ["limits:", "limit:", "restrictions:", "restriction:", "do not:", "never:"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+fn before_inline_limits(line: &str) -> &str {
+    let lower = line.to_ascii_lowercase();
+    for marker in [" limits:", " restrictions:"] {
+        if let Some(pos) = lower.find(marker) {
+            return &line[..pos];
+        }
+    }
+    line
+}
+
+fn clause_is_negated(clause: &str) -> bool {
+    clause
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
+        .any(|word| {
+            matches!(
+                word.to_ascii_lowercase().as_str(),
+                "never"
+                    | "not"
+                    | "no"
+                    | "don't"
+                    | "dont"
+                    | "cannot"
+                    | "can't"
+                    | "cant"
+                    | "forbid"
+                    | "forbidden"
+                    | "disallow"
+                    | "disallowed"
+                    | "deny"
+                    | "denied"
+                    | "block"
+                    | "blocked"
+                    | "except"
+                    | "without"
+                    | "refuse"
+                    | "prohibit"
+                    | "prohibited"
+                    | "skip"
+                    | "exclude"
+                    | "excluded"
+            )
+        })
+}
+
+fn allow_clauses(action: &str) -> Vec<&str> {
+    let mut clauses = Vec::new();
+    for line in action.lines() {
+        if is_limits_boundary(line) {
+            break;
+        }
+        let trimmed = before_inline_limits(line);
+        for semi in trimmed.split(';') {
+            for sentence in semi.split(". ") {
+                let sentence = sentence.trim();
+                if !sentence.is_empty() && !clause_is_negated(sentence) {
+                    clauses.push(sentence);
+                }
+            }
+        }
+    }
+    clauses
+}
+
+pub fn domains_from_actions(actions: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for action in actions {
+        for clause in allow_clauses(action) {
+            for word in clause.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | '`')) {
+                let word = word.trim();
+                if word.is_empty() {
+                    continue;
+                }
+                if let Some(rest) = word.strip_prefix("https://").or_else(|| word.strip_prefix("http://")) {
+                    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+                    let host = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+                    if let Some(domain) = clean_domain_candidate(host, true) {
+                        out.push(domain);
+                    }
+                    continue;
+                }
+                if word.starts_with('/') || word.starts_with("./") || word.starts_with("../") || word.starts_with("~/") || word.contains('/') || word.contains('@') {
+                    continue;
+                }
+                if let Some(domain) = clean_domain_candidate(word, false) {
+                    out.push(domain);
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +276,19 @@ mod tests {
         assert!(classifier_entry("Run scripts in ./scripts.").contains("Run scripts in ./scripts. This approval"));
     }
 
+    #[test]
+    fn extracts_only_safe_public_domains_from_allow_rules() {
+        let actions = vec![
+            "Allow API calls to api.fal.ai, queue.fal.run:443, *.fal.media and https://huggingface.co/models.\nLimits: never call evil.com or https://blocked.org/api".to_string(),
+            "Delete /tmp/build.tmp, edit config.json or main.rs; never call 169.254.169.254, metadata.local, *.com, user@example.org or denied.example.net. Do not contact forbidden.io; except skipped.dev".to_string(),
+        ];
+        assert_eq!(
+            domains_from_actions(&actions),
+            vec!["*.fal.media", "api.fal.ai", "huggingface.co", "queue.fal.run"]
+        );
+        let encoded = serde_json::to_string(&actions).unwrap();
+        assert_eq!(domains_from_env(&encoded), domains_from_actions(&actions));
+    }
     #[test]
     fn long_and_late_approvals_arrive_whole() {
         let long = format!("Run the restore steps {}", "on node a, then node b. ".repeat(100));

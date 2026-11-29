@@ -758,8 +758,9 @@ pub async fn lease_heartbeat(
             Ok(None)
         }
     };
+    let work_run = matches!(lease.kind.as_str(), "task" | "followup" | "direct" | "quick" | "review");
     let grants = async {
-        if !matches!(lease.kind.as_str(), "task" | "followup" | "direct" | "quick" | "review") {
+        if !work_run {
             return Ok(None);
         }
         Ok::<_, ApiError>(match state.world.host_grants_for_run(lease.run_id).await {
@@ -770,8 +771,44 @@ pub async fn lease_heartbeat(
             }
         })
     };
-    let (steers, keys, apps, host_grants) = tokio::try_join!(steering, keys, apps, grants)?;
-    Ok(Json(LeaseSteers { steers, timeout_secs, keys: Some(keys), apps, host_grants }).into_response())
+    let repo = async {
+        if !matches!(lease.kind.as_str(), "task" | "followup" | "review") {
+            return Ok((None, None));
+        }
+        Ok::<_, ApiError>(match state.world.task_repo_for_run(lease.run_id).await {
+            Ok(Some((repo, base_branch))) => (Some(repo), base_branch),
+            Ok(None) => (None, None),
+            Err(error) => {
+                tracing::warn!(error = %error, "Could not load task repository for a lease heartbeat");
+                (None, None)
+            }
+        })
+    };
+    let command_rules = async {
+        if !work_run {
+            return Ok(None);
+        }
+        Ok::<_, ApiError>(match state.world.command_policy_for_agent(lease.agent_id).await {
+            Ok(policy) => Some(policy),
+            Err(error) => {
+                tracing::warn!(error = %error, "Could not load command rules for a lease heartbeat");
+                None
+            }
+        })
+    };
+    let (steers, keys, apps, host_grants, (repo, base_branch), command_rules) =
+        tokio::try_join!(steering, keys, apps, grants, repo, command_rules)?;
+    Ok(Json(LeaseSteers {
+        steers,
+        timeout_secs,
+        keys: Some(keys),
+        apps,
+        host_grants,
+        repo,
+        base_branch,
+        command_rules,
+    })
+    .into_response())
 }
 
 pub async fn claim_host_grant(
@@ -1192,7 +1229,7 @@ pub async fn shell_claim(
             "Runner is paused",
         ));
     }
-    let Some((run_id, agent_id, command)) = state
+    let Some(claimed) = state
         .runners
         .claim_shell(runner_id)
         .await
@@ -1200,15 +1237,21 @@ pub async fn shell_claim(
     else {
         return Ok(StatusCode::NO_CONTENT.into_response());
     };
-    Ok(Json(shell_job((run_id, agent_id, command))).into_response())
+    Ok(Json(shell_job(claimed)).into_response())
 }
 
-fn shell_job((id, agent_id, command): (Uuid, Uuid, String)) -> loka_shared::shell::ShellJob {
+fn shell_job(claimed: loka_shared::shell::ClaimedShell) -> loka_shared::shell::ShellJob {
+    let shell = claimed
+        .shell
+        .as_deref()
+        .and_then(|raw| loka_shared::shell::validate_shell(raw).ok().flatten())
+        .map(str::to_string);
     loka_shared::shell::ShellJob {
-        id,
-        command,
-        workspace_key: format!("agents/{agent_id}"),
+        id: claimed.id,
+        command: claimed.command,
+        workspace_key: format!("agents/{}", claimed.agent_id),
         timeout_secs: loka_shared::shell::shell_timeout(),
+        shell,
     }
 }
 

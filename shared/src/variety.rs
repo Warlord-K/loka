@@ -242,6 +242,43 @@ mod tests {
         let claude_quest = Pick::new("claude", "opus");
         assert_eq!(pick(Role::Reviewer, 0, &Pins::default(), &claude_quest, &available()), Pick::new("codex", "gpt-5.5"));
     }
+    #[test]
+    fn free_openrouter_slugs_are_excluded_from_auto_selection() {
+        let base = Pick::new("claude", "opus");
+        let with_free_only_alt = vec![
+            CliModels { cli: "claude".into(), models: vec!["opus".into(), "sonnet".into(), "openrouter/model-pro:free".into()] },
+            CliModels { cli: "omp".into(), models: vec!["openrouter/deepseek-pro:free".into(), "openrouter/qwen-max:FREE".into()] },
+        ];
+        assert_eq!(
+            pick(Role::Reviewer, 0, &Pins::default(), &base, &with_free_only_alt),
+            Pick::new("claude", "sonnet")
+        );
+        assert_eq!(
+            pick(Role::Helper, 1, &Pins::default(), &base, &with_free_only_alt),
+            base
+        );
+
+        let with_paid_alt = vec![
+            CliModels { cli: "claude".into(), models: vec!["opus".into()] },
+            CliModels { cli: "omp".into(), models: vec!["openrouter/deepseek-pro:free".into(), "fal/kimi-k3".into()] },
+        ];
+        assert_eq!(
+            pick(Role::Reviewer, 0, &Pins::default(), &base, &with_paid_alt),
+            Pick::new("omp", "fal/kimi-k3")
+        );
+
+        assert!(crate::starter_team::is_free_model("openrouter/qwen:free"));
+        assert!(crate::starter_team::is_free_model(" openrouter/qwen:FREE "));
+        assert!(!crate::starter_team::is_free_model("fal/kimi-k3"));
+        assert_eq!(
+            crate::starter_team::strongest(&["openrouter/model-opus:free".into(), "sonnet".into()]).map(String::as_str),
+            Some("sonnet")
+        );
+        assert_eq!(
+            crate::starter_team::cheapest(&["openrouter/model-mini:free".into(), "sonnet".into()]).map(String::as_str),
+            Some("sonnet")
+        );
+    }
 }
 
 #[cfg(test)]

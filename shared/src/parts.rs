@@ -1,14 +1,239 @@
+use std::collections::BTreeSet;
+
 use anyhow::{bail, Result};
-use serde::Serialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::{
+    environment::AgentKeys,
     rooms::room_reach,
-    world::{emit_in, NewEvent, ReviewerChoice, WorldStore},
+    world::{emit_in, NewEvent, ReviewerChoice, WorldAgent, WorldStore},
 };
 
 pub const MAX_PARTS: i64 = 12;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalLevel {
+    ReadOnly = 0,
+    Ask = 1,
+    Auto = 2,
+    Full = 3,
+}
+
+impl ApprovalLevel {
+    pub fn parse_strict(value: &str) -> std::result::Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "read_only" => Ok(Self::ReadOnly),
+            "ask" => Ok(Self::Ask),
+            "auto" => Ok(Self::Auto),
+            "full" => Ok(Self::Full),
+            _ => Err("max_approval must be read_only, ask, auto or full".into()),
+        }
+    }
+
+    pub fn parse_fail_closed(value: &str) -> Self {
+        Self::parse_strict(value).unwrap_or(Self::ReadOnly)
+    }
+
+    pub fn parse_agent(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "read_only" => Self::ReadOnly,
+            "ask" => Self::Ask,
+            "full" => Self::Full,
+            "auto" => Self::Auto,
+            _ => Self::ReadOnly,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn to_cli_mode(self) -> &'static str {
+        match self {
+            Self::ReadOnly | Self::Ask => "read_only",
+            Self::Auto => "auto",
+            Self::Full => "full",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilityGrant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_keys: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_approval: Option<String>,
+}
+
+impl CapabilityGrant {
+    pub fn restricted() -> Self {
+        Self {
+            env_keys: Some(Vec::new()),
+            mcp_servers: Some(Vec::new()),
+            max_approval: Some(ApprovalLevel::ReadOnly.as_str().to_string()),
+        }
+    }
+
+    pub fn from_value(value: &Value) -> std::result::Result<Self, String> {
+        let Some(map) = value.as_object() else {
+            return Err("capability_grant must be an object with optional env_keys, mcp_servers and max_approval".into());
+        };
+        for key in map.keys() {
+            if !matches!(key.as_str(), "env_keys" | "mcp_servers" | "max_approval") {
+                return Err(format!("unknown capability_grant field: {key}"));
+            }
+        }
+        let string_list = |field: &str| -> std::result::Result<Option<Vec<String>>, String> {
+            match map.get(field) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::Array(items)) => {
+                    let mut out = BTreeSet::new();
+                    for item in items {
+                        let Some(name) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                            return Err(format!("capability_grant.{field} must contain non-empty strings"));
+                        };
+                        out.insert(name.to_string());
+                    }
+                    Ok(Some(out.into_iter().collect()))
+                }
+                Some(_) => Err(format!("capability_grant.{field} must be a list of strings")),
+            }
+        };
+        let env_keys = string_list("env_keys")?;
+        let mcp_servers = string_list("mcp_servers")?;
+        let max_approval = match map.get("max_approval") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(raw)) => Some(ApprovalLevel::parse_strict(raw)?.as_str().to_string()),
+            Some(_) => return Err("capability_grant.max_approval must be read_only, ask, auto or full".into()),
+        };
+        Ok(Self { env_keys, mcp_servers, max_approval })
+    }
+
+    pub fn from_stored_fail_closed(value: &Value) -> Self {
+        Self::from_value(value).unwrap_or_else(|_| Self::restricted())
+    }
+
+    pub fn intersect(&self, other: &Self) -> Self {
+        let intersect_lists = |a: &Option<Vec<String>>, b: &Option<Vec<String>>| -> Option<Vec<String>> {
+            match (a, b) {
+                (None, None) => None,
+                (Some(list), None) | (None, Some(list)) => {
+                    let dedup: BTreeSet<String> = list.iter().cloned().collect();
+                    Some(dedup.into_iter().collect())
+                }
+                (Some(left), Some(right)) => {
+                    let right_set: BTreeSet<&str> = right.iter().map(String::as_str).collect();
+                    let both: BTreeSet<String> = left
+                        .iter()
+                        .filter(|name| right_set.contains(name.as_str()))
+                        .cloned()
+                        .collect();
+                    Some(both.into_iter().collect())
+                }
+            }
+        };
+        let max_approval = match (&self.max_approval, &other.max_approval) {
+            (None, None) => None,
+            (Some(a), None) => Some(ApprovalLevel::parse_fail_closed(a).as_str().to_string()),
+            (None, Some(b)) => Some(ApprovalLevel::parse_fail_closed(b).as_str().to_string()),
+            (Some(a), Some(b)) => {
+                let narrowed = ApprovalLevel::parse_fail_closed(a).min(ApprovalLevel::parse_fail_closed(b));
+                Some(narrowed.as_str().to_string())
+            }
+        };
+        Self {
+            env_keys: intersect_lists(&self.env_keys, &other.env_keys),
+            mcp_servers: intersect_lists(&self.mcp_servers, &other.mcp_servers),
+            max_approval,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityScope {
+    pub env_keys: BTreeSet<String>,
+    pub mcp_servers: BTreeSet<String>,
+    pub approval: ApprovalLevel,
+}
+
+impl CapabilityScope {
+    pub fn restricted() -> Self {
+        Self {
+            env_keys: BTreeSet::new(),
+            mcp_servers: BTreeSet::new(),
+            approval: ApprovalLevel::ReadOnly,
+        }
+    }
+}
+
+pub fn narrow_capabilities(
+    parent: Option<&CapabilityScope>,
+    child: &CapabilityScope,
+    quest_grant: Option<&CapabilityGrant>,
+) -> CapabilityScope {
+    let mut env_keys = child.env_keys.clone();
+    let mut mcp_servers = child.mcp_servers.clone();
+    let mut approval = child.approval;
+
+    if let Some(parent) = parent {
+        env_keys.retain(|key| parent.env_keys.contains(key));
+        mcp_servers.retain(|server| parent.mcp_servers.contains(server));
+        approval = approval.min(parent.approval);
+    }
+
+    if let Some(grant) = quest_grant {
+        if let Some(allowed_keys) = &grant.env_keys {
+            let allowed: BTreeSet<&str> = allowed_keys.iter().map(String::as_str).collect();
+            env_keys.retain(|key| allowed.contains(key.as_str()));
+        }
+        if let Some(allowed_mcps) = &grant.mcp_servers {
+            let allowed: BTreeSet<&str> = allowed_mcps.iter().map(String::as_str).collect();
+            mcp_servers.retain(|server| allowed.contains(server.as_str()));
+        }
+        if let Some(max) = grant.max_approval.as_deref() {
+            approval = approval.min(ApprovalLevel::parse_fail_closed(max));
+        }
+    }
+
+    CapabilityScope {
+        env_keys,
+        mcp_servers,
+        approval,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NarrowedRunCapabilities {
+    pub allowed_env_keys: Option<BTreeSet<String>>,
+    pub allowed_mcp_servers: Option<BTreeSet<String>>,
+    pub approval_mode: String,
+    pub narrowed: bool,
+}
+
+impl NarrowedRunCapabilities {
+    pub fn filter_agent_keys(&self, mut keys: AgentKeys) -> AgentKeys {
+        if let Some(allowed) = &self.allowed_env_keys {
+            keys.values.retain(|name, _| allowed.contains(name));
+            keys.vault_refs.retain(|name, _| allowed.contains(name));
+        }
+        keys
+    }
+
+    pub fn allows_mcp_server(&self, name: &str) -> bool {
+        self.allowed_mcp_servers
+            .as_ref()
+            .is_none_or(|allowed| allowed.contains(name))
+    }
+}
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct PartBrief {
@@ -197,6 +422,109 @@ impl WorldStore {
         .bind(task_id)
         .fetch_optional(self.pool())
         .await?)
+    }
+    pub async fn narrow_task_capabilities(
+        &self,
+        task_id: Uuid,
+        agent: &WorldAgent,
+        child_keys: &AgentKeys,
+        child_mcp_names: &BTreeSet<String>,
+    ) -> Result<NarrowedRunCapabilities> {
+        let task_row = sqlx::query_as::<_, (Option<Uuid>, Option<Value>)>(
+            "SELECT parent_task_id, capability_grant FROM agent_tasks WHERE id = $1",
+        )
+        .bind(task_id)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some((parent_task_id, child_grant_raw)) = task_row else {
+            return Ok(NarrowedRunCapabilities {
+                allowed_env_keys: None,
+                allowed_mcp_servers: None,
+                approval_mode: agent.approval_mode.clone(),
+                narrowed: false,
+            });
+        };
+        if parent_task_id.is_none() && child_grant_raw.is_none() {
+            return Ok(NarrowedRunCapabilities {
+                allowed_env_keys: None,
+                allowed_mcp_servers: None,
+                approval_mode: agent.approval_mode.clone(),
+                narrowed: false,
+            });
+        }
+        let child_scope = CapabilityScope {
+            env_keys: child_keys
+                .values
+                .keys()
+                .chain(child_keys.vault_refs.keys())
+                .cloned()
+                .collect(),
+            mcp_servers: child_mcp_names.clone(),
+            approval: ApprovalLevel::parse_agent(&agent.approval_mode),
+        };
+        let mut effective_grant = child_grant_raw.as_ref().map(CapabilityGrant::from_stored_fail_closed);
+        let mut parent_scope: Option<CapabilityScope> = None;
+        let mut cursor = parent_task_id;
+        let mut depth = 0usize;
+        while let Some(pid) = cursor {
+            if depth >= 4 {
+                parent_scope = Some(CapabilityScope::restricted());
+                break;
+            }
+            depth += 1;
+            let parent_row = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Value>)>(
+                "SELECT t.parent_task_id, COALESCE(t.assigned_agent_id, tm.lead_agent_id), t.team_id, t.capability_grant
+                 FROM agent_tasks t
+                 LEFT JOIN agent_teams tm ON tm.id = t.team_id
+                 WHERE t.id = $1",
+            )
+            .bind(pid)
+            .fetch_optional(self.pool())
+            .await?;
+            let Some((next_parent, parent_agent_id, _team_id, parent_grant_raw)) = parent_row else {
+                parent_scope = Some(CapabilityScope::restricted());
+                break;
+            };
+            if let Some(raw) = parent_grant_raw.as_ref() {
+                let parsed = CapabilityGrant::from_stored_fail_closed(raw);
+                effective_grant = Some(match effective_grant {
+                    Some(existing) => existing.intersect(&parsed),
+                    None => parsed,
+                });
+            }
+            let scope = match parent_agent_id {
+                Some(agent_id) => match self.get_agent(agent_id).await? {
+                    Some(parent_agent) => {
+                        let p_keys = self.key_names_for_agent(parent_agent.id).await?;
+                        let p_mcps: BTreeSet<String> = self
+                            .mcp_servers_for(parent_agent.id)
+                            .await?
+                            .into_iter()
+                            .map(|entry| entry.name)
+                            .collect();
+                        CapabilityScope {
+                            env_keys: p_keys,
+                            mcp_servers: p_mcps,
+                            approval: ApprovalLevel::parse_agent(&parent_agent.approval_mode),
+                        }
+                    }
+                    None => CapabilityScope::restricted(),
+                },
+                None => CapabilityScope::restricted(),
+            };
+            parent_scope = Some(match parent_scope {
+                Some(existing) => narrow_capabilities(Some(&existing), &scope, None),
+                None => scope,
+            });
+            cursor = next_parent;
+        }
+        let narrowed = narrow_capabilities(parent_scope.as_ref(), &child_scope, effective_grant.as_ref());
+        Ok(NarrowedRunCapabilities {
+            allowed_env_keys: Some(narrowed.env_keys),
+            allowed_mcp_servers: Some(narrowed.mcp_servers),
+            approval_mode: narrowed.approval.to_cli_mode().to_string(),
+            narrowed: true,
+        })
     }
 }
 
@@ -396,5 +724,96 @@ mod tests {
             .await?;
         assert!(store.part_parent(stranger, None, &stuck_id.to_string()).await.is_err());
         Ok(())
+    }
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn narrow_capabilities_never_escalates_beyond_parent_intersect_grant() {
+        let parent = CapabilityScope {
+            env_keys: set(&["API_A", "API_B"]),
+            mcp_servers: set(&["linear", "slack"]),
+            approval: ApprovalLevel::Auto,
+        };
+        let child = CapabilityScope {
+            env_keys: set(&["API_B", "API_C", "ROOT_SECRET"]),
+            mcp_servers: set(&["slack", "github", "vault"]),
+            approval: ApprovalLevel::Full,
+        };
+
+        let top_level = narrow_capabilities(None, &child, None);
+        assert_eq!(top_level, child);
+
+        let child_under_parent = narrow_capabilities(Some(&parent), &child, None);
+        assert_eq!(child_under_parent.env_keys, set(&["API_B"]));
+        assert_eq!(child_under_parent.mcp_servers, set(&["slack"]));
+        assert_eq!(child_under_parent.approval, ApprovalLevel::Auto);
+
+        let widening_grant = CapabilityGrant {
+            env_keys: Some(vec!["API_A".into(), "API_B".into(), "ROOT_SECRET".into(), "UNHELD".into()]),
+            mcp_servers: Some(vec!["linear".into(), "slack".into(), "vault".into()]),
+            max_approval: Some("full".into()),
+        };
+        let with_widening_grant = narrow_capabilities(Some(&parent), &child, Some(&widening_grant));
+        assert_eq!(with_widening_grant.env_keys, set(&["API_B"]));
+        assert_eq!(with_widening_grant.mcp_servers, set(&["slack"]));
+        assert_eq!(with_widening_grant.approval, ApprovalLevel::Auto);
+
+        let narrowing_grant = CapabilityGrant {
+            env_keys: Some(vec!["API_B".into()]),
+            mcp_servers: Some(vec![]),
+            max_approval: Some("ask".into()),
+        };
+        let narrowed = narrow_capabilities(Some(&parent), &child, Some(&narrowing_grant));
+        assert_eq!(narrowed.env_keys, set(&["API_B"]));
+        assert!(narrowed.mcp_servers.is_empty());
+        assert_eq!(narrowed.approval, ApprovalLevel::Ask);
+        assert_eq!(narrowed.approval.to_cli_mode(), "read_only");
+
+        let malformed_grant = CapabilityGrant::from_stored_fail_closed(&json!({
+            "env_keys": "not-an-array",
+            "max_approval": "superadmin"
+        }));
+        let fail_closed = narrow_capabilities(Some(&parent), &child, Some(&malformed_grant));
+        assert!(fail_closed.env_keys.is_empty());
+        assert!(fail_closed.mcp_servers.is_empty());
+        assert_eq!(fail_closed.approval, ApprovalLevel::ReadOnly);
+
+        let unknown_approval = CapabilityGrant {
+            env_keys: None,
+            mcp_servers: None,
+            max_approval: Some("bogus".into()),
+        };
+        let fail_closed_approval = narrow_capabilities(None, &child, Some(&unknown_approval));
+        assert_eq!(fail_closed_approval.approval, ApprovalLevel::ReadOnly);
+
+        let g1 = CapabilityGrant {
+            env_keys: Some(vec!["API_A".into(), "API_B".into()]),
+            mcp_servers: Some(vec!["slack".into(), "linear".into()]),
+            max_approval: Some("auto".into()),
+        };
+        let g2 = CapabilityGrant {
+            env_keys: Some(vec!["API_B".into(), "API_C".into()]),
+            mcp_servers: Some(vec!["linear".into()]),
+            max_approval: Some("read_only".into()),
+        };
+        let combined = g1.intersect(&g2);
+        assert_eq!(combined.env_keys, Some(vec!["API_B".into()]));
+        assert_eq!(combined.mcp_servers, Some(vec!["linear".into()]));
+        assert_eq!(combined.max_approval.as_deref(), Some("read_only"));
+
+        for p_lvl in [ApprovalLevel::ReadOnly, ApprovalLevel::Ask, ApprovalLevel::Auto, ApprovalLevel::Full] {
+            for c_lvl in [ApprovalLevel::ReadOnly, ApprovalLevel::Ask, ApprovalLevel::Auto, ApprovalLevel::Full] {
+                for g_lvl in [ApprovalLevel::ReadOnly, ApprovalLevel::Ask, ApprovalLevel::Auto, ApprovalLevel::Full] {
+                    let p = CapabilityScope { env_keys: set(&[]), mcp_servers: set(&[]), approval: p_lvl };
+                    let c = CapabilityScope { env_keys: set(&[]), mcp_servers: set(&[]), approval: c_lvl };
+                    let g = CapabilityGrant { env_keys: None, mcp_servers: None, max_approval: Some(g_lvl.as_str().into()) };
+                    let res = narrow_capabilities(Some(&p), &c, Some(&g));
+                    assert!(res.approval <= p_lvl && res.approval <= c_lvl && res.approval <= g_lvl);
+                    assert_eq!(res.approval, p_lvl.min(c_lvl).min(g_lvl));
+                }
+            }
+        }
     }
 }

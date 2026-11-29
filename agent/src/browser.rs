@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -111,31 +113,38 @@ fn quest_kind(kind: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grant {
     pub agent_id: Uuid,
+    pub session_id: Uuid,
     pub run_id: Uuid,
+    pub previous_run_id: Option<Uuid>,
     pub reach: Reach,
     pub quest: Option<Uuid>,
 }
 
 impl Grant {
-    pub fn for_run(agent_id: Uuid, run_id: Uuid, kind: &str, quest: Option<Uuid>) -> Grant {
-        Grant { agent_id, run_id, reach: Reach::for_job(kind, local_allowed()), quest }
+    pub fn for_run(agent_id: Uuid, session_id: Uuid, run_id: Uuid, previous_run_id: Option<Uuid>, kind: &str, quest: Option<Uuid>) -> Grant {
+        Grant { agent_id, session_id, run_id, previous_run_id, reach: Reach::for_job(kind, local_allowed()), quest }
     }
 }
 
-const OUTSIDE_A_RUN: &str = "the browser only runs inside a Loka job that was given it";
+pub(crate) const OUTSIDE_A_RUN: &str = "the browser only runs inside a Loka job that was given it";
 pub(crate) const RUNNER_SILENT: &str = "Loka's browser service on this Mac is not answering, so the browser cannot be used in this run. Say so in your report; it comes back when Loka restarts";
 const NOT_THE_RUNNER: &str = "the browser answer did not come from the Loka runner that started this run";
 const OTHER_LAUNCHER: &str = "use the exact launcher from your browser skill, this one belongs to another";
 
-pub fn launcher(agent_id: Uuid, run_id: Uuid) -> Option<String> {
-    launcher_for(&crate::cli::launcher_exe()?, agent_id, run_id)
+pub fn launcher(agent_id: Uuid, session_id: Uuid) -> Option<String> {
+    launcher_for(&crate::cli::launcher_exe()?, agent_id, session_id)
 }
 
-fn launcher_for(exe: &str, agent_id: Uuid, run_id: Uuid) -> Option<String> {
-    Some(format!("{exe} browser {agent_id} {run_id}"))
+fn launcher_for(exe: &str, agent_id: Uuid, session_id: Uuid) -> Option<String> {
+    Some(format!("{exe} browser {agent_id} {session_id}"))
 }
 
+#[cfg(test)]
 pub(crate) fn admit(args: &[String], grant: Grant) -> Result<&[String], Refusal> {
+    admit_with_history(args, grant, &[])
+}
+
+fn admit_with_history<'a>(args: &'a [String], grant: Grant, prior_runs: &[Uuid]) -> Result<&'a [String], Refusal> {
     let [agent, rest @ ..] = args else {
         return Err(Refusal::Usage("missing agent".into()));
     };
@@ -147,7 +156,7 @@ pub(crate) fn admit(args: &[String], grant: Grant) -> Result<&[String], Refusal>
         _ => rest,
     };
     match rest.split_first().and_then(|(first, tail)| Some((first.parse::<Uuid>().ok()?, tail))) {
-        Some((run, tail)) if run == grant.run_id => Ok(tail),
+        Some((id, tail)) if id == grant.session_id || id == grant.run_id || grant.previous_run_id == Some(id) || prior_runs.contains(&id) => Ok(tail),
         Some(_) => Err(Refusal::Usage(format!("{OTHER_LAUNCHER} run"))),
         None => Ok(rest),
     }
@@ -189,16 +198,31 @@ impl From<Reply> for Result<Answer, Refusal> {
 
 pub const REQUEST_LIMIT: u64 = 256 * 1024;
 const REPLY_LIMIT: u64 = 64 * 1024 * 1024;
-const COMMAND_WAIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-
+const COMMAND_WAIT: Duration = Duration::from_secs(330);
+const DRIVE_TIMEOUT: Duration = Duration::from_secs(15);
+const EXEC_TIMEOUT: Duration = Duration::from_secs(120);
+const LONG_EXEC_TIMEOUT: Duration = Duration::from_secs(180);
+const MAX_EXEC_TIMEOUT: Duration = Duration::from_secs(300);
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(8);
+const DEFAULT_BROWSER_TIMEOUT_MS: &str = "25000";
 fn ask_runner(args: &[String]) -> Result<Answer, Refusal> {
-    ask_at(std::env::var_os(SOCKET_ENV), args)
+    ask_socket(std::env::var_os(SOCKET_ENV), args)
+}
+
+pub(crate) fn ask_socket(socket: Option<OsString>, args: &[String]) -> Result<Answer, Refusal> {
+    ask_at(socket, args)
 }
 
 fn ask_at(socket: Option<OsString>, args: &[String]) -> Result<Answer, Refusal> {
     let socket = socket.filter(|socket| !socket.is_empty()).ok_or_else(|| Refusal::Usage(OUTSIDE_A_RUN.into()))?;
-    let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|_| Refusal::Usage(silent_note(inside_sandbox())))?;
-    request(&mut stream, args, started_me)
+    let socket_path = PathBuf::from(&socket);
+    let mut stream = std::os::unix::net::UnixStream::connect(&socket_path).map_err(|err| {
+        let blocked = err.kind() == std::io::ErrorKind::PermissionDenied || inside_sandbox();
+        Refusal::Usage(silent_note(blocked))
+    })?;
+    let uid = peer_uid(&stream);
+    request(&mut stream, args, |pid| started_me_for(pid, Some(&socket_path), uid))
 }
 
 fn silent_note(inside: bool) -> String {
@@ -229,24 +253,140 @@ pub fn read_request(text: &[u8]) -> Option<Vec<String>> {
     serde_json::from_slice::<Vec<String>>(text).ok()
 }
 
-fn started_me(pid: u32) -> bool {
-    let Some(mine) = std::env::current_exe().ok().and_then(|exe| exe.canonicalize().ok()) else {
-        return false;
-    };
-    let runs_runner = |candidate: u32| crate::cli::process_exe(candidate).and_then(|exe| exe.canonicalize().ok()).is_some_and(|exe| exe == mine);
-    runner_above(std::process::id(), pid, crate::cli::parent_pid, runs_runner)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AncestryCheck {
+    Verified,
+    Untrusted,
+    SandboxDenied,
 }
 
-fn runner_above(start: u32, peer: u32, parent: impl Fn(u32) -> Option<u32>, runs_runner: impl Fn(u32) -> bool) -> bool {
-    let mut current = start;
-    for _ in 0..64 {
-        match parent(current).filter(|parent| *parent > 1) {
-            Some(parent) if parent == peer => return runs_runner(peer),
-            Some(parent) => current = parent,
-            None => return false,
+#[cfg(test)]
+fn started_me(pid: u32) -> bool {
+    started_me_for(pid, None, None)
+}
+
+fn started_me_for(pid: u32, socket: Option<&Path>, peer_euid: Option<u32>) -> bool {
+    let mine = std::env::current_exe().ok().and_then(|exe| exe.canonicalize().ok());
+    let runs_runner = |candidate: u32| match crate::cli::process_exe_checked(candidate) {
+        crate::cli::ProcessLookup::Found(exe) => match (exe.canonicalize().ok(), mine.as_ref()) {
+            (Some(real), Some(mine)) => {
+                if real == *mine {
+                    AncestryCheck::Verified
+                } else {
+                    AncestryCheck::Untrusted
+                }
+            }
+            _ => AncestryCheck::SandboxDenied,
+        },
+        crate::cli::ProcessLookup::Denied => AncestryCheck::SandboxDenied,
+        crate::cli::ProcessLookup::Missing => AncestryCheck::Untrusted,
+    };
+    match runner_above_checked(std::process::id(), pid, crate::cli::parent_pid_checked, runs_runner) {
+        AncestryCheck::Verified => true,
+        AncestryCheck::Untrusted => false,
+        AncestryCheck::SandboxDenied => {
+            let me = std::process::id();
+            pid > 1
+                && pid != me
+                && peer_euid == Some(unsafe { libc::geteuid() })
+                && socket.is_some_and(trusted_socket_path)
         }
     }
-    false
+}
+
+fn runner_above_checked(
+    start: u32,
+    peer: u32,
+    parent: impl Fn(u32) -> crate::cli::ProcessLookup<u32>,
+    runs_runner: impl Fn(u32) -> AncestryCheck,
+) -> AncestryCheck {
+    let mut current = start;
+    for _ in 0..64 {
+        match parent(current) {
+            crate::cli::ProcessLookup::Found(ppid) if ppid > 1 => {
+                if ppid == peer {
+                    return runs_runner(peer);
+                }
+                current = ppid;
+            }
+            crate::cli::ProcessLookup::Found(_) | crate::cli::ProcessLookup::Missing => return AncestryCheck::Untrusted,
+            crate::cli::ProcessLookup::Denied => return AncestryCheck::SandboxDenied,
+        }
+    }
+    AncestryCheck::Untrusted
+}
+
+fn trusted_socket_path(socket: &Path) -> bool {
+    let cwd = std::env::current_dir().ok();
+    let expected = runner_root().and_then(|root| socket_for(&root).ok());
+    trusted_socket_path_for(socket, cwd.as_deref(), expected.as_deref(), true)
+}
+
+fn trusted_socket_path_for(socket: &Path, cwd: Option<&Path>, expected: Option<&Path>, reject_quest_temp: bool) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    if socket.file_name().and_then(|name| name.to_str()) != Some("browser.sock") {
+        return false;
+    }
+    let uid = unsafe { libc::geteuid() };
+    let Ok(meta) = std::fs::symlink_metadata(socket) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_socket() || meta.uid() != uid {
+        return false;
+    }
+    let Some(parent) = socket.parent() else {
+        return false;
+    };
+    let Ok(parent_meta) = std::fs::symlink_metadata(parent) else {
+        return false;
+    };
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() || parent_meta.uid() != uid || (parent_meta.mode() & 0o022) != 0 {
+        return false;
+    }
+    let real_socket = parent.canonicalize().ok().map(|p| p.join("browser.sock")).unwrap_or_else(|| socket.to_path_buf());
+    if let Some(expected) = expected {
+        let real_expected = expected
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .map(|p| p.join("browser.sock"))
+            .unwrap_or_else(|| expected.to_path_buf());
+        if real_socket != real_expected {
+            return false;
+        }
+    } else {
+        let Some(parent_name) = parent.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        if parent_name != "leases" && !parent_name.starts_with("loka-") {
+            return false;
+        }
+    }
+    if let Some(cwd) = cwd {
+        let real_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        if socket.starts_with(cwd) || real_socket.starts_with(&real_cwd) {
+            return false;
+        }
+    }
+    if reject_quest_temp {
+        for component in socket.components() {
+            if let Some(name) = component.as_os_str().to_str() {
+                if name.starts_with("loka-q-") || name.starts_with("loka-s-") {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+fn runner_above(start: u32, peer: u32, parent: impl Fn(u32) -> Option<u32>, runs_runner: impl Fn(u32) -> bool) -> bool {
+    let checked_parent = |pid| match parent(pid) {
+        Some(ppid) => crate::cli::ProcessLookup::Found(ppid),
+        None => crate::cli::ProcessLookup::Missing,
+    };
+    let checked_exe = |pid| if runs_runner(pid) { AncestryCheck::Verified } else { AncestryCheck::Untrusted };
+    runner_above_checked(start, peer, checked_parent, checked_exe) == AncestryCheck::Verified
 }
 
 #[cfg(target_os = "macos")]
@@ -269,6 +409,29 @@ fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn peer_pid(_stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::os::unix::io::AsRawFd;
+    let mut euid: libc::uid_t = 0;
+    let mut egid: libc::gid_t = 0;
+    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) };
+    (rc == 0).then_some(euid)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::os::unix::io::AsRawFd;
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len) };
+    (rc == 0).then_some(cred.uid)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn peer_uid(_stream: &std::os::unix::net::UnixStream) -> Option<u32> {
     None
 }
 
@@ -372,6 +535,10 @@ impl Place {
         self.file(LAUNCH_EXT)
     }
 
+    fn runs_file(&self) -> PathBuf {
+        self.file("runs")
+    }
+
     fn active_file(&self) -> PathBuf {
         self.file("active")
     }
@@ -422,7 +589,7 @@ fn parse_engine(value: Option<&str>) -> Engine {
 }
 
 pub fn environment(root: &Path, grant: Grant, socket: &Path) -> BTreeMap<String, String> {
-    launcher(grant.agent_id, grant.run_id)
+    launcher(grant.agent_id, grant.session_id)
         .map(|l| {
             BTreeMap::from([
                 (LAUNCHER_ENV.to_string(), l),
@@ -462,6 +629,7 @@ fn browser_environment(place: &Place, session: Session, engine: Engine, launch: 
         return env;
     }
     env.insert(IDLE_TIMEOUT_ENV.into(), IDLE_BACKSTOP.as_millis().to_string());
+    env.insert("AGENT_BROWSER_DEFAULT_TIMEOUT".into(), DEFAULT_BROWSER_TIMEOUT_MS.into());
     let headed = shows_window(std::env::var("WORLD_BROWSER_HEADED").ok().as_deref());
     match session {
         Session::Host => {
@@ -562,8 +730,8 @@ Core loop:
 4. Snapshot again after anything that changes the page; refs are only valid for the snapshot they came from.
 
 Also useful: `{COMMAND} get text @e2`, `{COMMAND} get url`, `{COMMAND} wait --load networkidle`, `{COMMAND} tab new <url>`, `{COMMAND} tab list`,
+`{COMMAND} dialog status`, `{COMMAND} dialog accept` (or `{COMMAND} dialog accept \"text\"` for a prompt), `{COMMAND} dialog dismiss`,
 `{COMMAND} screenshot` (only when you must see layout or an image; it prints where it saved the file).
-
 Showing your owner: `{COMMAND} screenshot` (add `--full` for the whole page) or `{COMMAND} record start`, then the steps, then
 `{COMMAND} record stop` for a short video. Both print where the file was saved. Pass that path to the `show_media` tool
 when the look matters (a page you checked, a change you made, a bug you found): collapsed for in-between steps, open for
@@ -595,8 +763,8 @@ const READ_ONLY: &[&str] = &["skills", "close", "--help", "-h", "--version", "he
 const SUBCOMMANDS: &[&str] = &[
     "open", "goto", "navigate", "read", "click", "dblclick", "type", "fill", "press", "key", "keyboard", "hover", "focus", "check",
     "uncheck", "select", "drag", "scroll", "scrollintoview", "wait", "screenshot", "snapshot", "eval", "close", "back", "forward",
-    "reload", "get", "is", "find", "mouse", "set", "tab", "console", "errors", "highlight", "diff", "vitals", "a11y", "pushstate",
-    "cookies", "storage", "skills", "network", "record", "help", "--help", "-h", "--version",
+    "reload", "get", "is", "find", "mouse", "set", "tab", "dialog", "console", "errors", "highlight", "diff", "vitals", "a11y",
+    "pushstate", "cookies", "storage", "skills", "network", "record", "help", "--help", "-h", "--version",
 ];
 
 const FLAGS: &[&str] = &[
@@ -782,6 +950,8 @@ pub fn vet_into(args: &[String], reach: Reach, out_dir: &Path) -> Result<(Vec<St
             return refused("this setting")
         }
         ["skills", action, ..] if !matches!(*action, "get" | "list") => return refused("this skills command"),
+        ["dialog", "accept"] | ["dialog", "accept", _] | ["dialog", "dismiss"] | ["dialog", "status"] => {}
+        ["dialog", ..] => return refused("this dialog command (use dialog accept, dialog dismiss or dialog status)"),
         ["screenshot", ..] => {
             let keep: Vec<String> = out.iter().filter(|a| a.starts_with('-')).cloned().collect();
             let file = capture_path(out_dir, "shot", "png");
@@ -1213,25 +1383,300 @@ fn carry_running_pins(place: &Place, running: Option<&str>, fresh: &[Pin]) -> Re
     Ok(())
 }
 
+enum BoundedError {
+    TimedOut,
+    Io(std::io::Error),
+}
+
+fn run_command_bounded(mut cmd: Command, timeout: Duration) -> Result<Output, BoundedError> {
+    use std::io::Read;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(BoundedError::Io)?;
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout.take() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr.take() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err(BoundedError::TimedOut);
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return Err(BoundedError::Io(err));
+            }
+        }
+    };
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok(Output { status, stdout, stderr })
+}
+
+fn exec_timeout_for(args: &[String]) -> Duration {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let raw = if arg == "--timeout" {
+            iter.next().map(String::as_str)
+        } else {
+            arg.strip_prefix("--timeout=")
+        };
+        if let Some(ms) = raw.and_then(|value| value.parse::<u64>().ok()) {
+            let clamped = ms.clamp(5_000, 290_000);
+            return Duration::from_millis(clamped + 10_000).min(MAX_EXEC_TIMEOUT);
+        }
+    }
+    if matches!(args.first().map(String::as_str), Some("record" | "screenshot" | "open" | "pdf" | "wait")) {
+        LONG_EXEC_TIMEOUT
+    } else {
+        EXEC_TIMEOUT
+    }
+}
+
+const COMMAND_TIMED_OUT: &str = "the browser command timed out waiting for the page to respond";
+const TAB_STALLED: &str = "the browser command timed out because this tab stopped responding (for example on a stalled sign-in, passkey prompt, or long script). Try `dialog status`, `tab close` to drop the stalled tab, or `close` to reset your browser session";
+const BROWSER_WEDGED_RESET: &str = "the agent browser stopped responding (for example on a stalled sign-in or passkey prompt) and was reset. Run your command again or open a fresh page";
+
+static UNHEALTHY_REASONS: Mutex<BTreeMap<Uuid, String>> = Mutex::new(BTreeMap::new());
+static KEEPALIVE_FAILURES: Mutex<BTreeMap<Uuid, u8>> = Mutex::new(BTreeMap::new());
+const KEEPALIVE_RESET_THRESHOLD: u8 = 2;
+const SESSION_RUNS_LIMIT: usize = 128;
+
+pub fn unhealthy_reason() -> Option<String> {
+    UNHEALTHY_REASONS.lock().unwrap().values().next().cloned()
+}
+
+fn mark_healthy(agent_id: Uuid) {
+    UNHEALTHY_REASONS.lock().unwrap().remove(&agent_id);
+    KEEPALIVE_FAILURES.lock().unwrap().remove(&agent_id);
+}
+
+fn mark_unhealthy(agent_id: Uuid, reason: impl Into<String>) {
+    UNHEALTHY_REASONS.lock().unwrap().insert(agent_id, reason.into());
+}
+
+pub fn remember_session_run(root: &Path, grant: Grant) {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let place = Place::of(&root, grant.agent_id);
+    let _ = std::fs::create_dir_all(place.dir());
+    let mut entries = read_session_runs(&place);
+    for run_id in grant.previous_run_id.into_iter().chain(std::iter::once(grant.run_id)) {
+        let entry = (grant.session_id, run_id);
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    if entries.len() > SESSION_RUNS_LIMIT {
+        let drop = entries.len() - SESSION_RUNS_LIMIT;
+        entries.drain(..drop);
+    }
+    let rendered: String = entries.iter().map(|(s, r)| format!("{s} {r}\n")).collect();
+    let _ = write_atomic(&place.runs_file(), &rendered);
+}
+
+fn read_session_runs(place: &Place) -> Vec<(Uuid, Uuid)> {
+    let Ok(text) = std::fs::read_to_string(place.runs_file()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        if let (Some(s), Some(r), None) = (parts.next(), parts.next(), parts.next()) {
+            if let (Ok(session), Ok(run)) = (s.parse::<Uuid>(), r.parse::<Uuid>()) {
+                out.push((session, run));
+            }
+        }
+    }
+    out
+}
+
+fn session_runs_for(place: &Place, grant: Grant) -> Vec<Uuid> {
+    let mut runs: Vec<Uuid> = read_session_runs(place)
+        .into_iter()
+        .filter_map(|(session, run)| (session == grant.session_id).then_some(run))
+        .collect();
+    if let Some(quest) = grant.quest {
+        for owned in read_ledger(place).owned {
+            if owned.quest == Some(quest) && !runs.contains(&owned.run) {
+                runs.push(owned.run);
+            }
+        }
+    }
+    runs
+}
+
+fn has_other_active_runs(ledger: &Ledger, current: Uuid) -> bool {
+    ledger.sessions.iter().any(|(run, _)| *run != current)
+        || ledger.owned.iter().any(|owned| owned.run != current)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DialogInfo {
+    kind: String,
+    message: String,
+}
+
+static OPEN_DIALOGS: Mutex<BTreeMap<Uuid, DialogInfo>> = Mutex::new(BTreeMap::new());
+
+fn remember_dialog(run: Uuid, info: DialogInfo) {
+    OPEN_DIALOGS.lock().unwrap().insert(run, info);
+}
+
+fn forget_dialog(run: Uuid) {
+    OPEN_DIALOGS.lock().unwrap().remove(&run);
+}
+
+fn has_open_dialog(run: Uuid) -> bool {
+    OPEN_DIALOGS.lock().unwrap().contains_key(&run)
+}
+
+fn parse_dialog_status(text: &str) -> Option<DialogInfo> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        let data = value.get("data").unwrap_or(&value);
+        let nested = data.get("dialog");
+        let open_flag = data
+            .get("open")
+            .or_else(|| data.get("pending"))
+            .or_else(|| data.get("hasDialog"))
+            .and_then(|v| v.as_bool());
+        if open_flag == Some(false) {
+            return None;
+        }
+        let source = match nested {
+            Some(serde_json::Value::Object(_)) => nested.unwrap(),
+            Some(serde_json::Value::Null) if open_flag.is_none() => return None,
+            _ if open_flag == Some(true) => data,
+            _ => return None,
+        };
+        let kind = source
+            .get("type")
+            .or_else(|| source.get("dialogType"))
+            .or_else(|| source.get("kind"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("dialog")
+            .to_string();
+        let message = source
+            .get("message")
+            .or_else(|| source.get("text"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        return Some(DialogInfo { kind, message });
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("no dialog") || lower.contains("no open dialog") || lower == "none" || lower == "closed" {
+        return None;
+    }
+    for kind in ["confirm", "prompt", "beforeunload", "alert"] {
+        if lower.contains(kind) {
+            let message = trimmed.split_once(':').map(|(_, rest)| rest.trim().to_string()).unwrap_or_default();
+            return Some(DialogInfo { kind: kind.to_string(), message });
+        }
+    }
+    None
+}
+
+fn dialog_opened_in_output(stdout: &str, stderr: &str) -> bool {
+    for text in [stdout, stderr] {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let data = value.get("data").unwrap_or(&value);
+            if data.get("dialogOpened").and_then(|v| v.as_bool()) == Some(true)
+                || data.get("dialogBlocked").and_then(|v| v.as_bool()) == Some(true)
+            {
+                return true;
+            }
+        }
+        if trimmed.contains("\"dialogOpened\":true")
+            || trimmed.contains("\"dialogOpened\": true")
+            || trimmed.contains("\"dialogBlocked\":true")
+            || trimmed.contains("\"dialogBlocked\": true")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn probe_dialog(b: &dyn Browser, run: Uuid) -> Option<DialogInfo> {
+    b.drive(Session::Run(run), &["dialog", "status", "--json"]).and_then(|text| parse_dialog_status(&text))
+}
+
+fn dialog_prompt(info: &DialogInfo) -> String {
+    if info.message.is_empty() {
+        format!("a JavaScript {} dialog is open on this page. Handle it first with `dialog accept` (or `dialog accept \"text\"` for a prompt) or `dialog dismiss`", info.kind)
+    } else {
+        format!("a JavaScript {} dialog is open on this page ({}). Handle it first with `dialog accept` (or `dialog accept \"text\"` for a prompt) or `dialog dismiss`", info.kind, info.message)
+    }
+}
+
+fn is_timeout_refusal(refusal: &Refusal) -> bool {
+    matches!(refusal, Refusal::Usage(msg) if msg == COMMAND_TIMED_OUT)
+}
+
 fn launch_host(place: &Place, binary: &Path, home: &Path) -> Result<Launched, Refusal> {
     let rules = resolver_rules(&parse_pins(&std::fs::read_to_string(place.pins()).unwrap_or_default(), chrome_reach()));
     let launch = Launch { cdp: None, rules: rules.clone() };
     let host = |args: &[&str]| {
-        browser_command(binary, home, place, Session::Host, &launch).args(args).output().map_err(|e| Refusal::Usage(format!("could not start {COMMAND}: {e}")))
+        let mut cmd = browser_command(binary, home, place, Session::Host, &launch);
+        cmd.args(args);
+        match run_command_bounded(cmd, LAUNCH_TIMEOUT) {
+            Ok(out) => Ok(out),
+            Err(BoundedError::TimedOut) => {
+                mark_unhealthy(place.agent_id, "the agent browser timed out while starting");
+                Err(Refusal::Usage(format!("{NOT_STARTED}: timed out waiting for Chrome to respond")))
+            }
+            Err(BoundedError::Io(e)) => Err(Refusal::Usage(format!("could not start {COMMAND}: {e}"))),
+        }
     };
-    let found = |out: &std::process::Output| out.status.success().then(|| find_cdp_url(&String::from_utf8_lossy(&out.stdout))).flatten();
+    let found = |out: &Output| out.status.success().then(|| find_cdp_url(&String::from_utf8_lossy(&out.stdout))).flatten();
     let mut out = host(&["get", "cdp-url", "--json"])?;
     if found(&out).is_none() && host(&["open", "about:blank"])?.status.success() {
         out = host(&["get", "cdp-url", "--json"])?;
     }
     let cdp = found(&out).ok_or_else(|| {
         let why = String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").trim().to_string();
+        mark_unhealthy(place.agent_id, if why.is_empty() { NOT_STARTED.to_string() } else { why.clone() });
         Refusal::Usage(if why.is_empty() { NOT_STARTED.to_string() } else { format!("{NOT_STARTED}: {why}") })
     })?;
     let pid = chrome_holder(&place.profile()).flatten();
     let started = pid.and_then(|pid| u32::try_from(pid).ok()).and_then(crate::cli::process_start);
     let launched = Launched { pid, started, cdp, rules };
     let _ = write_atomic(&place.launch_file(), &render_launched(&launched));
+    mark_healthy(place.agent_id);
     Ok(launched)
 }
 
@@ -1342,13 +1787,20 @@ impl RealBrowser {
 
 impl Browser for RealBrowser {
     fn drive(&self, session: Session, args: &[&str]) -> Option<String> {
-        let out = self.command(session)?.args(args).output().ok()?;
+        let mut cmd = self.command(session)?;
+        cmd.args(args);
+        let out = run_command_bounded(cmd, DRIVE_TIMEOUT).ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     fn exec(&self, run: Uuid, args: &[String]) -> Result<Answer, Refusal> {
         let mut cmd = self.command(Session::Run(run)).ok_or_else(|| Refusal::Usage(NOT_STARTED.into()))?;
-        let out = cmd.args(args).output().map_err(|e| Refusal::Usage(format!("could not start {COMMAND}: {e}")))?;
+        cmd.args(args);
+        let out = match run_command_bounded(cmd, exec_timeout_for(args)) {
+            Ok(out) => out,
+            Err(BoundedError::TimedOut) => return Err(Refusal::Usage(COMMAND_TIMED_OUT.into())),
+            Err(BoundedError::Io(e)) => return Err(Refusal::Usage(format!("could not start {COMMAND}: {e}"))),
+        };
         Ok(Answer {
             code: out.status.code().unwrap_or(1),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -1359,7 +1811,9 @@ impl Browser for RealBrowser {
     fn close_host(&self) {
         let recorded = || std::fs::read_to_string(self.place.launch_file()).ok().map(|text| parse_launched(&text).map(|launched| launched.launch()).unwrap_or_default());
         if let Some(launch) = self.launch.clone().or_else(recorded) {
-            let _ = browser_command(&self.binary, &self.home, &self.place, Session::Host, &launch).arg("close").output();
+            let mut cmd = browser_command(&self.binary, &self.home, &self.place, Session::Host, &launch);
+            cmd.arg("close");
+            let _ = run_command_bounded(cmd, CLOSE_TIMEOUT);
         }
     }
 }
@@ -1440,6 +1894,7 @@ fn positional(args: &[String]) -> Vec<&str> {
 
 fn opens_tabs(args: &[String]) -> bool {
     match positional(args).as_slice() {
+        ["dialog", "status", ..] => false,
         ["tab", rest @ ..] => rest.first() == Some(&"new"),
         [sub, ..] => !TABLESS.contains(sub),
         [] => false,
@@ -1497,7 +1952,7 @@ const ENDED_WORD: &str = "ended";
 const SESSION_WORD: &str = "session";
 const LOST_WORD: &str = "lost";
 const LOST_LIMIT: usize = 20;
-const ENDED_KEEP_SECS: i64 = 4 * COMMAND_WAIT.as_secs() as i64;
+const ENDED_KEEP_SECS: i64 = 3600;
 const RUN_ENDED: &str = "this run has ended, so its browser tabs are closed";
 
 impl Ledger {
@@ -1632,8 +2087,16 @@ fn save_ledger(place: &Place, ledger: &Ledger) -> std::io::Result<()> {
     write_atomic(&place.ledger(), &render_ledger(&ledger))
 }
 
-struct Lock(#[allow(dead_code)] std::fs::File);
+struct Lock(std::fs::File);
 
+impl Drop for Lock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
 const LOCK_FAILED: &str = "could not take the browser lock on this Mac";
 
 fn lock(place: &Place) -> Result<Lock, Refusal> {
@@ -1707,10 +2170,28 @@ fn run_vetted(b: &dyn Browser, place: &Place, grant: Grant, vetted: &[String], h
     let sub = vetted.first().map(String::as_str).unwrap_or("");
     if sub == "close" {
         drop(held);
+        if has_open_dialog(run) {
+            let _ = b.drive(Session::Run(run), &["dialog", "dismiss"]);
+            forget_dialog(run);
+        }
         release_runs(place, b, &|owner| owner == run);
         return Ok(Answer { code: 0, stdout: format!("{YOUR_TABS_CLOSED}\n"), stderr: String::new() });
     }
     let ask = tab_ask(vetted);
+    let is_dialog_cmd = sub == "dialog";
+    let is_dialog_status = is_dialog_cmd && matches!(vetted.get(1).map(String::as_str), Some("status"));
+    let is_dialog_resolve = is_dialog_cmd && matches!(vetted.get(1).map(String::as_str), Some("accept" | "dismiss"));
+    if matches!(ask, TabAsk::Close(_)) && has_open_dialog(run) {
+        let _ = b.drive(Session::Run(run), &["dialog", "dismiss"]);
+        forget_dialog(run);
+    }
+    if !is_dialog_cmd && !matches!(ask, TabAsk::List | TabAsk::Close(_)) && !READ_ONLY.contains(&sub) && has_open_dialog(run) {
+        if let Some(info) = probe_dialog(b, run) {
+            remember_dialog(run, info.clone());
+            return Err(Refusal::Usage(dialog_prompt(&info)));
+        }
+        forget_dialog(run);
+    }
     let ledger = read_ledger(place);
     let tracked = ledger.of(run).is_empty() || opens_tabs(vetted) || ask != TabAsk::Other || ledger.lost.iter().any(|page| page.run == run);
     let guard = match (tracked, held) {
@@ -1750,10 +2231,48 @@ fn run_vetted(b: &dyn Browser, place: &Place, grant: Grant, vetted: &[String], h
     let json = vetted.iter().any(|arg| arg == "--json");
     let sent: Vec<String> = if ask == TabAsk::List && !json { vetted.iter().cloned().chain(["--json".to_string()]).collect() } else { vetted.to_vec() };
     let flight = guard.is_none().then(|| in_flight(place));
-    let mut answer = b.exec(run, &sent)?;
+    let mut answer = match b.exec(run, &sent) {
+        Ok(answer) => answer,
+        Err(err) if is_timeout_refusal(&err) => {
+            drop(flight);
+            if let Some(info) = probe_dialog(b, run) {
+                remember_dialog(run, info.clone());
+                return Err(Refusal::Usage(format!("that command timed out because {}", dialog_prompt(&info))));
+            }
+            if list_tabs(b, Session::Host).is_none() && list_tabs(b, Session::Host).is_none() {
+                let _reset_lock = match guard {
+                    Some(guard) => Some(guard),
+                    None => lock(place).ok(),
+                };
+                forget_dialog(run);
+                if !has_other_active_runs(&read_ledger(place), run) {
+                    shut_host(place, b);
+                    mark_unhealthy(place.agent_id, "the agent browser stopped responding and was reset");
+                    return Err(Refusal::Usage(BROWSER_WEDGED_RESET.into()));
+                }
+                mark_unhealthy(place.agent_id, "the agent browser stopped responding");
+            }
+            return Err(Refusal::Usage(TAB_STALLED.into()));
+        }
+        Err(err) => {
+            drop(flight);
+            return Err(err);
+        }
+    };
     drop(flight);
     if !lost.is_empty() {
         answer.stderr = format!("{}{}", lost_pages_note(&lost), answer.stderr);
+    }
+    let mut dialog_open = false;
+    if is_dialog_resolve && answer.code == 0 {
+        forget_dialog(run);
+    }
+    if dialog_opened_in_output(&answer.stdout, &answer.stderr) {
+        dialog_open = true;
+        if let Some(info) = probe_dialog(b, run) {
+            remember_dialog(run, info.clone());
+            answer.stderr = format!("{}browser: {}\n", answer.stderr, dialog_prompt(&info));
+        }
     }
     if let Some(before) = &before {
         let after = list_tabs(b, Session::Host).ok_or_else(|| Refusal::Usage(CLAIMS_UNREADABLE.into()))?;
@@ -1781,7 +2300,7 @@ fn run_vetted(b: &dyn Browser, place: &Place, grant: Grant, vetted: &[String], h
     if !left.is_empty() {
         let _ = write_atomic(&place.active_file(), &format!("{run}\n"));
     }
-    let navigates = !READ_ONLY.contains(&sub) && !matches!(ask, TabAsk::List | TabAsk::Close(_));
+    let navigates = !READ_ONLY.contains(&sub) && !is_dialog_status && !dialog_open && !matches!(ask, TabAsk::List | TabAsk::Close(_));
     if navigates {
         let _checking = match guard {
             Some(guard) => guard,
@@ -1791,6 +2310,11 @@ fn run_vetted(b: &dyn Browser, place: &Place, grant: Grant, vetted: &[String], h
             return Ok(answer);
         }
         let Some(url) = b.drive(Session::Run(run), &["get", "url"]) else {
+            if let Some(info) = probe_dialog(b, run) {
+                remember_dialog(run, info.clone());
+                answer.stderr = format!("{}browser: {}\n", answer.stderr, dialog_prompt(&info));
+                return Ok(answer);
+            }
             let why = answer.stderr.lines().find(|line| !line.trim().is_empty() && !line.starts_with("browser: Loka restarted")).map(str::trim).unwrap_or("");
             return Err(Refusal::Usage(if why.is_empty() { PAGE_UNREADABLE.to_string() } else { format!("{PAGE_UNREADABLE} ({why})") }));
         };
@@ -1822,15 +2346,23 @@ fn release_runs(place: &Place, b: &dyn Browser, mine: &dyn Fn(Uuid) -> bool) {
 }
 
 fn close_runs(b: &dyn Browser, ledger: &Ledger, runs: &[Uuid], mine: &dyn Fn(Uuid) -> bool) {
+    for run in runs {
+        if has_open_dialog(*run) {
+            let _ = b.drive(Session::Run(*run), &["dialog", "dismiss"]);
+            forget_dialog(*run);
+        }
+    }
     if let Some(live) = list_tabs(b, Session::Host) {
         for owned in ledger.owned.iter().filter(|owned| mine(owned.run) && live.iter().any(|tab| tab.id == owned.tab)) {
             let close = ["tab", "close", owned.tab.as_str()];
             if b.drive(Session::Host, &close).is_none() {
+                let _ = b.drive(Session::Run(owned.run), &["dialog", "dismiss"]);
                 b.drive(Session::Run(owned.run), &close);
             }
         }
     }
     for run in runs {
+        forget_dialog(*run);
         b.drive(Session::Run(*run), &["close"]);
     }
 }
@@ -2055,7 +2587,8 @@ pub fn sweep(root: &Path) {
     adopt_legacy(&root, &|agent| {
         let mut cmd = Command::new(&binary);
         cmd.env_clear().env("HOME", &home).env("AGENT_BROWSER_SESSION", legacy_session(agent)).env("AGENT_BROWSER_PROFILE", Place::of(&root, agent).profile());
-        let _ = cmd.current_dir(&home).stdin(Stdio::null()).arg("close").output();
+        cmd.current_dir(&home).stdin(Stdio::null()).arg("close");
+        let _ = run_command_bounded(cmd, CLOSE_TIMEOUT);
     });
     if engine() == Engine::Chrome {
         settle_window_mode(&root, window_mode(), &|place| {
@@ -2090,7 +2623,21 @@ fn keep_place_alive(place: &Place, b: &dyn Browser) {
         }
         return;
     }
-    b.drive(Session::Host, &["tab", "list", "--json"]);
+    if b.drive(Session::Host, &["tab", "list", "--json"]).is_none() {
+        let misses = {
+            let mut map = KEEPALIVE_FAILURES.lock().unwrap();
+            let entry = map.entry(place.agent_id).or_insert(0);
+            *entry = entry.saturating_add(1);
+            *entry
+        };
+        if misses >= KEEPALIVE_RESET_THRESHOLD && place.launch_file().exists() {
+            KEEPALIVE_FAILURES.lock().unwrap().remove(&place.agent_id);
+            shut_host(place, b);
+            mark_unhealthy(place.agent_id, "the agent browser stopped responding on this Mac");
+        }
+        return;
+    }
+    mark_healthy(place.agent_id);
     for (run, _) in &ledger.sessions {
         b.drive(Session::Run(*run), &["stream", "status", "--json"]);
     }
@@ -2111,14 +2658,15 @@ fn leftover_places(root: &Path) -> Vec<Place> {
 }
 
 pub fn serve(root: &Path, grant: Grant, args: &[String]) -> Result<Answer, Refusal> {
-    let rest = admit(args, grant)?;
     let root = root.canonicalize().map_err(|_| Refusal::Usage(OUTSIDE_A_RUN.into()))?;
+    let place = Place::of(&root, grant.agent_id);
+    let prior_runs = session_runs_for(&place, grant);
+    let rest = admit_with_history(args, grant, &prior_runs)?;
     let shots = media_dir(&root, grant.agent_id);
     let (vetted, fresh) = vet_into(rest, grant.reach, &shots)?;
     let binary = real_binary().ok_or_else(|| Refusal::Usage(format!("{COMMAND} is not installed on this Mac")))?;
     let home = real_home().ok_or_else(|| Refusal::Usage("no home folder".into()))?;
     std::fs::create_dir_all(&shots).map_err(|e| Refusal::Usage(format!("could not prepare the media folder: {e}")))?;
-    let place = Place::of(&root, grant.agent_id);
     if engine() == Engine::Lightpanda {
         let browser = RealBrowser { binary, home, place, launch: None };
         return browser.exec(grant.run_id, &vetted);
@@ -2130,8 +2678,42 @@ pub fn serve(root: &Path, grant: Grant, args: &[String]) -> Result<Answer, Refus
     }
     settle_pins(&place, &fresh)?;
     let launch = ensure_host(&place, &binary, &home, &fresh, grant.reach)?;
-    let browser = RealBrowser { binary, home, place: place.clone(), launch: Some(launch) };
-    run_vetted(&browser, &place, grant, &vetted, Some(guard))
+    let browser = RealBrowser { binary: binary.clone(), home: home.clone(), place: place.clone(), launch: Some(launch) };
+    match run_vetted(&browser, &place, grant, &vetted, Some(guard)) {
+        Ok(answer) => {
+            mark_healthy(place.agent_id);
+            Ok(answer)
+        }
+        Err(Refusal::Usage(msg)) if msg == TABS_UNREADABLE => {
+            let retry_guard = lock(&place)?;
+            if list_tabs(&browser, Session::Host).is_some() {
+                let result = run_vetted(&browser, &place, grant, &vetted, Some(retry_guard));
+                if result.is_ok() {
+                    mark_healthy(place.agent_id);
+                }
+                return result;
+            }
+            if has_other_active_runs(&read_ledger(&place), grant.run_id) {
+                mark_unhealthy(place.agent_id, "the agent browser tabs could not be read");
+                return Err(Refusal::Usage(TABS_UNREADABLE.into()));
+            }
+            shut_host(&place, &browser);
+            let fresh_launch = match ensure_host(&place, &binary, &home, &fresh, grant.reach) {
+                Ok(launch) => launch,
+                Err(err) => {
+                    mark_unhealthy(place.agent_id, "the agent browser stopped responding and could not restart");
+                    return Err(err);
+                }
+            };
+            let fresh_browser = RealBrowser { binary, home, place: place.clone(), launch: Some(fresh_launch) };
+            let result = run_vetted(&fresh_browser, &place, grant, &vetted, Some(retry_guard));
+            if result.is_ok() {
+                mark_healthy(place.agent_id);
+            }
+            result
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub fn gate(args: &[String]) -> i32 {
@@ -2158,7 +2740,7 @@ mod tests {
     }
 
     fn test_grant(place: &Place, run: Uuid, quest: Option<Uuid>) -> Grant {
-        Grant { agent_id: place.agent_id, run_id: run, reach: Reach::Loopback, quest }
+        Grant { agent_id: place.agent_id, session_id: run, run_id: run, previous_run_id: None, reach: Reach::Loopback, quest }
     }
 
     #[test]
@@ -2568,18 +3150,44 @@ mod tests {
 
     #[test]
     fn the_reach_comes_from_the_runner_and_spoofed_words_are_ignored() {
-        let (agent, run) = (Uuid::new_v4(), Uuid::new_v4());
+        let (agent, session, run, prev) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         for reach in [Reach::Public, Reach::Loopback, Reach::Local] {
-            let grant = Grant { agent_id: agent, run_id: run, reach, quest: None };
+            let grant = Grant { agent_id: agent, session_id: session, run_id: run, previous_run_id: Some(prev), reach, quest: None };
             for spoof in ["", "web ", "quest ", "local "] {
-                let args = words(&format!("{agent} {spoof}{run} open http://localhost:3000"));
+                let args = words(&format!("{agent} {spoof}{session} open http://localhost:3000"));
                 assert_eq!(admit(&args, grant).unwrap(), words("open http://localhost:3000").as_slice(), "{spoof}");
+                let legacy = words(&format!("{agent} {spoof}{run} open http://localhost:3000"));
+                assert_eq!(admit(&legacy, grant).unwrap(), words("open http://localhost:3000").as_slice(), "{spoof}");
+                let previous = words(&format!("{agent} {spoof}{prev} open http://localhost:3000"));
+                assert_eq!(admit(&previous, grant).unwrap(), words("open http://localhost:3000").as_slice(), "{spoof}");
                 let without_run = words(&format!("{agent} {spoof}open http://localhost:3000"));
                 assert_eq!(admit(&without_run, grant).unwrap(), words("open http://localhost:3000").as_slice(), "{spoof}");
             }
         }
-        let public = Grant { agent_id: agent, run_id: run, reach: Reach::Public, quest: None };
-        assert!(admit(&words(&format!("{} {run} open x", Uuid::new_v4())), public).is_err(), "another agent's profile is refused");
+        let (root, place) = place_scratch();
+        let run1 = Uuid::new_v4();
+        let run2 = Uuid::new_v4();
+        let run3 = Uuid::new_v4();
+        let g1 = Grant { agent_id: place.agent_id, session_id: session, run_id: run1, previous_run_id: None, reach: Reach::Loopback, quest: None };
+        let g2 = Grant { agent_id: place.agent_id, session_id: session, run_id: run2, previous_run_id: Some(run1), reach: Reach::Loopback, quest: None };
+        let g3 = Grant { agent_id: place.agent_id, session_id: session, run_id: run3, previous_run_id: Some(run2), reach: Reach::Loopback, quest: None };
+        remember_session_run(&root, g1);
+        remember_session_run(&root, g2);
+        remember_session_run(&root, g3);
+        let history = session_runs_for(&place, g3);
+        assert_eq!(
+            admit_with_history(&words(&format!("{} {run1} snapshot -i", place.agent_id)), g3, &history).unwrap(),
+            words("snapshot -i").as_slice(),
+            "resumed transcript carrying run 1 launcher stays admitted across multiple resumes"
+        );
+        assert!(
+            admit_with_history(&words(&format!("{} {} snapshot -i", place.agent_id, Uuid::new_v4())), g3, &history).is_err(),
+            "unrelated run launcher stays refused"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        let public = Grant { agent_id: agent, session_id: session, run_id: run, previous_run_id: None, reach: Reach::Public, quest: None };
+        assert!(admit(&words(&format!("{} {session} open x", Uuid::new_v4())), public).is_err(), "another agent's profile is refused");
         assert!(admit(&words(&format!("{agent} {} open x", Uuid::new_v4())), public).is_err(), "another run's launcher is refused");
         assert!(admit(&words(&format!("{agent} quest {} open x", Uuid::new_v4())), public).is_err());
         assert!(admit(&[], public).is_err());
@@ -2648,6 +3256,55 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_eperm_process_lookup_falls_back_only_to_trusted_runner_socket() {
+        use std::os::unix::fs::PermissionsExt;
+        let denied_parent = |_pid: u32| crate::cli::ProcessLookup::Denied;
+        assert_eq!(runner_above_checked(50, 10, denied_parent, |_| AncestryCheck::Verified), AncestryCheck::SandboxDenied);
+        let parent_ok = |pid: u32| match pid {
+            50 => crate::cli::ProcessLookup::Found(10),
+            _ => crate::cli::ProcessLookup::Missing,
+        };
+        assert_eq!(runner_above_checked(50, 10, parent_ok, |_| AncestryCheck::SandboxDenied), AncestryCheck::SandboxDenied);
+        assert_eq!(runner_above_checked(50, 99, parent_ok, |_| AncestryCheck::Verified), AncestryCheck::Untrusted);
+        let cwd = std::env::current_dir().ok();
+        let dir = std::env::temp_dir().join(format!("loka-trusted-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o711)).unwrap();
+        let sock = dir.join("browser.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert!(trusted_socket_path_for(&sock, cwd.as_deref(), Some(&sock), false), "owner-only 0711 expected runner socket outside cwd is trusted");
+        assert!(trusted_socket_path_for(&sock, cwd.as_deref(), None, false), "loka-* runner socket dir outside cwd is trusted");
+        assert!(!trusted_socket_path_for(&sock, Some(&dir), Some(&sock), false), "a socket inside cwd is never trusted");
+        let rogue_dir = std::env::temp_dir().join(format!("rogue-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&rogue_dir).unwrap();
+        std::fs::set_permissions(&rogue_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let rogue_sock = rogue_dir.join("browser.sock");
+        let _rogue = std::os::unix::net::UnixListener::bind(&rogue_sock).unwrap();
+        assert!(!trusted_socket_path_for(&rogue_sock, cwd.as_deref(), Some(&sock), false), "a socket at a different path than the runner's socket is never trusted");
+        assert!(!trusted_socket_path_for(&rogue_sock, cwd.as_deref(), None, false), "a socket outside leases/loka-* is never trusted");
+        let wrong_name = dir.join("fake.sock");
+        let _other = std::os::unix::net::UnixListener::bind(&wrong_name).unwrap();
+        assert!(!trusted_socket_path(&wrong_name), "only browser.sock is trusted");
+
+        let quest_dir = std::env::temp_dir().join(format!("loka-q-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&quest_dir).unwrap();
+        std::fs::set_permissions(&quest_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let quest_sock = quest_dir.join("browser.sock");
+        let _quest_listener = std::os::unix::net::UnixListener::bind(&quest_sock).unwrap();
+        assert!(!trusted_socket_path(&quest_sock), "a socket inside a quest temp dir is never trusted");
+
+        let world_dir = std::env::temp_dir().join(format!("loka-world-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&world_dir).unwrap();
+        std::fs::set_permissions(&world_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let world_sock = world_dir.join("browser.sock");
+        let _world_listener = std::os::unix::net::UnixListener::bind(&world_sock).unwrap();
+        assert!(!trusted_socket_path(&world_sock), "a socket in a world-writable dir is never trusted");
+        let _ = std::fs::remove_dir_all(&rogue_dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&quest_dir);
+        let _ = std::fs::remove_dir_all(&world_dir);
+    }
+    #[test]
     fn outside_a_runner_job_the_gate_refuses_every_mode() {
         let args = words("open https://example.com");
         assert_eq!(ask_runner(&args), Err(Refusal::Usage(OUTSIDE_A_RUN.into())));
@@ -2692,12 +3349,12 @@ mod tests {
         };
         assert_eq!(root_in(spoofed_first, &home), None);
         std::fs::remove_dir_all(&base).unwrap();
-        let grant = Grant::for_run(Uuid::new_v4(), Uuid::new_v4(), "task", None);
+        let grant = Grant::for_run(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), None, "task", None);
         let env = environment(Path::new("/runner/root"), grant, Path::new("/runner/root/leases/browser.sock"));
         if let Some(launcher) = env.get(LAUNCHER_ENV) {
             assert_eq!(env[ROOT_ENV], "/runner/root");
             assert_eq!(env[SOCKET_ENV], "/runner/root/leases/browser.sock");
-            assert!(launcher.ends_with(&format!("browser {} {}", grant.agent_id, grant.run_id)), "{launcher}");
+            assert!(launcher.ends_with(&format!("browser {} {}", grant.agent_id, grant.session_id)), "{launcher}");
         }
     }
 
@@ -2834,8 +3491,8 @@ mod tests {
         host_idle_limit: std::cell::Cell<Option<std::time::Duration>>,
         idled_out: std::cell::Cell<bool>,
         run_used: std::cell::RefCell<BTreeMap<Uuid, std::time::Duration>>,
+        dialogs: std::cell::RefCell<BTreeMap<Uuid, (String, String)>>,
     }
-
     const AGENT_BROWSER_DEFAULT_IDLE: std::time::Duration = std::time::Duration::from_secs(3600);
 
     fn agent_browser_idle_limit(env: &BTreeMap<String, String>) -> Option<std::time::Duration> {
@@ -2947,6 +3604,16 @@ mod tests {
             if args == ["stream", "status", "--json"] {
                 return Some(r#"{"data":{"enabled":true,"port":9555}}"#.into());
             }
+            if args == ["dialog", "status", "--json"] {
+                return Some(match self.dialogs.borrow().get(&run) {
+                    Some((kind, message)) => format!(r#"{{"success":true,"data":{{"open":true,"type":"{kind}","message":"{message}"}}}}"#),
+                    None => r#"{"success":true,"data":{"open":false}}"#.into(),
+                });
+            }
+            if matches!(args, ["dialog", "accept"] | ["dialog", "accept", _] | ["dialog", "dismiss"]) {
+                self.dialogs.borrow_mut().remove(&run);
+                return Some(r#"{"success":true}"#.into());
+            }
             let current = self.attach(run);
             match args {
                 ["tab", "list", "--json"] => Some(self.list(current.as_deref())),
@@ -2973,8 +3640,28 @@ mod tests {
                     self.new_tab("https://popup.example/");
                     Some(String::new())
                 }
-                ["get", "url"] => self.url_of(run).filter(|_| current.is_some() && !self.url_unreadable.get()).map(|url| format!("{url}\n")),
-                ["snapshot", ..] => self.url_of(run).filter(|_| current.is_some()).map(|url| format!("snapshot of {url}\n")),
+                ["click", "@confirm"] => {
+                    current?;
+                    self.dialogs.borrow_mut().insert(run, ("confirm".into(), "Delete item?".into()));
+                    Some(r#"{"success":true,"data":{"dialogOpened":true}}"#.into())
+                }
+                ["click", "@prompt_silent"] => {
+                    current?;
+                    self.dialogs.borrow_mut().insert(run, ("prompt".into(), "Enter code".into()));
+                    Some(String::new())
+                }
+                ["get", "url"] => {
+                    if self.dialogs.borrow().contains_key(&run) {
+                        return None;
+                    }
+                    self.url_of(run).filter(|_| current.is_some() && !self.url_unreadable.get()).map(|url| format!("{url}\n"))
+                }
+                ["snapshot", ..] => {
+                    if self.dialogs.borrow().contains_key(&run) {
+                        return None;
+                    }
+                    self.url_of(run).filter(|_| current.is_some()).map(|url| format!("snapshot of {url}\n"))
+                }
                 _ => None,
             }
         }
@@ -3054,6 +3741,9 @@ mod tests {
                 hook();
             }
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            if args == ["click", "@stall"] || args == ["wait", "--load", "stall"] {
+                return Err(Refusal::Usage(COMMAND_TIMED_OUT.into()));
+            }
             let answer = match self.drive(Session::Run(run), &args) {
                 Some(stdout) => Answer { code: 0, stdout, stderr: String::new() },
                 None => Answer { code: 1, stdout: String::new(), stderr: "failed\n".into() },
@@ -3453,8 +4143,8 @@ mod tests {
         let (root, place) = place_scratch();
         let old = FakeBrowser::with_host_tab();
         let (a, b, c, quest) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        let a_grant = Grant { agent_id: place.agent_id, run_id: a, reach: Reach::Loopback, quest: Some(quest) };
-        let b_grant = Grant { agent_id: place.agent_id, run_id: b, reach: Reach::Public, quest: None };
+        let a_grant = Grant { agent_id: place.agent_id, session_id: a, run_id: a, previous_run_id: None, reach: Reach::Loopback, quest: Some(quest) };
+        let b_grant = Grant { agent_id: place.agent_id, session_id: b, run_id: b, previous_run_id: None, reach: Reach::Public, quest: None };
         run_vetted(&old, &place, a_grant, &words("open http://localhost:3000/list"), None).unwrap();
         run_vetted(&old, &place, a_grant, &words("tab new http://localhost:3000/item"), None).unwrap();
         run_vetted(&old, &place, b_grant, &words("open http://93.184.215.14/"), None).unwrap();
@@ -3522,7 +4212,7 @@ mod tests {
         let (root, place) = place_scratch();
         let fake = FakeBrowser::with_host_tab();
         let run = Uuid::new_v4();
-        let public = Grant { agent_id: place.agent_id, run_id: run, reach: Reach::Public, quest: None };
+        let public = Grant { agent_id: place.agent_id, session_id: run, run_id: run, previous_run_id: None, reach: Reach::Public, quest: None };
         run_vetted(&fake, &place, public, &words("open http://93.184.215.14/"), None).unwrap();
         let mut ledger = read_ledger(&place);
         ledger.owned.clear();
@@ -3709,8 +4399,8 @@ mod tests {
         let (root, place) = place_scratch();
         let fake = FakeBrowser::with_host_tab();
         let (task, review) = (Uuid::new_v4(), Uuid::new_v4());
-        let quest_grant = Grant { agent_id: place.agent_id, run_id: task, reach: Reach::Loopback, quest: Some(Uuid::new_v4()) };
-        let review_grant = Grant { agent_id: place.agent_id, run_id: review, reach: Reach::Public, quest: None };
+        let quest_grant = Grant { agent_id: place.agent_id, session_id: task, run_id: task, previous_run_id: None, reach: Reach::Loopback, quest: Some(Uuid::new_v4()) };
+        let review_grant = Grant { agent_id: place.agent_id, session_id: review, run_id: review, previous_run_id: None, reach: Reach::Public, quest: None };
         run_vetted(&fake, &place, quest_grant, &words("open http://localhost:3000/"), None).unwrap();
         run_vetted(&fake, &place, review_grant, &words("open http://93.184.215.14/"), None).unwrap();
         assert_ne!(fake.bound_of(task), fake.bound_of(review), "one Chrome, so one set of logins, but each run its own tab");
@@ -3754,7 +4444,7 @@ mod tests {
             assert_eq!(Reach::for_job(kind, true), Reach::Local, "{kind} with local addresses allowed");
             assert_eq!(wanted(kind), browses, "{kind}");
             let run = Uuid::new_v4();
-            assert_eq!(Place::of(&root, Grant::for_run(agent, run, kind, None).agent_id), place, "{kind} browses in the agent's one profile");
+            assert_eq!(Place::of(&root, Grant::for_run(agent, run, run, None, kind, None).agent_id), place, "{kind} browses in the agent's one profile");
             sessions.push(run_session(run));
         }
         prepare_profile(&place).expect("the profile is ready on the first try");
@@ -3852,5 +4542,121 @@ mod tests {
     fn refuses_bad_launches() {
         assert_eq!(gate(&words("not-a-uuid web open https://example.com")), 2);
         assert_eq!(gate(&[Uuid::new_v4().to_string(), "everything".into(), "open".into()]), 2);
+    }
+
+    #[test]
+    fn vets_dialog_commands_and_parses_dialog_status() {
+        assert!(vet(&words("dialog status"), Reach::Public).is_ok());
+        assert!(vet(&words("dialog accept"), Reach::Public).is_ok());
+        assert!(vet(&words("dialog accept yes"), Reach::Public).is_ok());
+        assert!(vet(&words("dialog dismiss"), Reach::Public).is_ok());
+        assert!(vet(&words("dialog"), Reach::Public).is_err());
+        assert!(vet(&words("dialog explode"), Reach::Public).is_err());
+        assert!(!opens_tabs(&words("dialog status")));
+
+        assert_eq!(
+            parse_dialog_status(r#"{"success":true,"data":{"open":true,"type":"confirm","message":"Delete?"}}"#),
+            Some(DialogInfo { kind: "confirm".into(), message: "Delete?".into() })
+        );
+        assert_eq!(
+            parse_dialog_status(r#"{"data":{"dialog":{"dialogType":"prompt","message":"Name"}}}"#),
+            Some(DialogInfo { kind: "prompt".into(), message: "Name".into() })
+        );
+        assert_eq!(parse_dialog_status(r#"{"success":true,"data":{"open":false}}"#), None);
+        assert_eq!(parse_dialog_status("No open dialog"), None);
+        assert!(dialog_opened_in_output(r#"{"data":{"dialogOpened":true}}"#, ""));
+        assert!(!dialog_opened_in_output(r#"{"data":{"dialogOpened":false}}"#, ""));
+    }
+
+    #[test]
+    fn native_dialogs_do_not_hang_snapshot_or_close_and_can_be_accepted_or_dismissed() {
+        let (root, place) = place_scratch();
+        let fake = FakeBrowser::with_host_tab();
+        let run = Uuid::new_v4();
+        step(&fake, &place, run, "open http://localhost:3000/app").unwrap();
+
+        let clicked = step(&fake, &place, run, "click @confirm").unwrap();
+        assert!(clicked.stderr.contains("confirm") && clicked.stderr.contains("Delete item?"), "{}", clicked.stderr);
+        assert!(has_open_dialog(run));
+
+        let blocked = step(&fake, &place, run, "snapshot -i").unwrap_err();
+        assert!(blocked.to_string().contains("dialog accept") && blocked.to_string().contains("Delete item?"), "{blocked}");
+
+        let status = step(&fake, &place, run, "dialog status --json").unwrap();
+        assert!(status.stdout.contains("\"confirm\""), "{}", status.stdout);
+
+        step(&fake, &place, run, "dialog accept").unwrap();
+        assert!(!has_open_dialog(run));
+        let snap = step(&fake, &place, run, "snapshot -i").unwrap();
+        assert!(snap.stdout.contains("http://localhost:3000/app"), "{}", snap.stdout);
+
+        let silent_prompt = step(&fake, &place, run, "click @prompt_silent").unwrap();
+        assert!(silent_prompt.stderr.contains("prompt") && silent_prompt.stderr.contains("Enter code"), "{}", silent_prompt.stderr);
+        assert!(has_open_dialog(run));
+
+        let closed = step(&fake, &place, run, "close").unwrap();
+        assert!(closed.stdout.contains(YOUR_TABS_CLOSED));
+        assert!(!has_open_dialog(run));
+        assert!(!fake.dialogs.borrow().contains_key(&run), "close must dismiss open dialog before releasing tabs");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn stalled_commands_and_wedged_hosts_timeout_and_recover_cleanly() {
+        let (root, place) = place_scratch();
+        let fake = FakeBrowser::with_host_tab();
+        let run = Uuid::new_v4();
+        step(&fake, &place, run, "open http://localhost:3000/login").unwrap();
+
+        let stalled = step(&fake, &place, run, "click @stall").unwrap_err();
+        assert!(stalled.to_string().contains("passkey") || stalled.to_string().contains("stopped responding"), "{stalled}");
+        assert!(!fake.shut.get(), "when the host still answers, only this tab stalled");
+
+        fake.host_unreadable.set(true);
+        assert_eq!(step(&fake, &place, run, "click @stall").unwrap_err(), Refusal::Usage(TABS_UNREADABLE.into()));
+        let wedged = step(&fake, &place, run, "wait --load stall").unwrap_err();
+        assert_eq!(wedged, Refusal::Usage(BROWSER_WEDGED_RESET.into()));
+        assert!(fake.shut.get(), "a wedged host must be shut down when no other run is active");
+        assert!(unhealthy_reason().is_some());
+        let other_agent = Uuid::new_v4();
+        mark_healthy(other_agent);
+        assert!(unhealthy_reason().is_some(), "another agent succeeding must not clear this agent's unhealthy state");
+        mark_healthy(place.agent_id);
+
+        let mut sleep = Command::new("sleep");
+        sleep.arg("10");
+        let started = Instant::now();
+        let timed = run_command_bounded(sleep, Duration::from_millis(120));
+        assert!(matches!(timed, Err(BoundedError::TimedOut)));
+        assert!(started.elapsed() < Duration::from_secs(3), "bounded runner must kill hung children promptly");
+
+        assert_eq!(exec_timeout_for(&words("wait --timeout 1000")), Duration::from_secs(15));
+        assert_eq!(exec_timeout_for(&words("wait --timeout=999999")), MAX_EXEC_TIMEOUT);
+        assert_eq!(exec_timeout_for(&words("record stop")), LONG_EXEC_TIMEOUT);
+        assert_eq!(exec_timeout_for(&words("screenshot --full")), LONG_EXEC_TIMEOUT);
+        assert_eq!(exec_timeout_for(&words("snapshot -i")), EXEC_TIMEOUT);
+
+        let (root2, place2) = place_scratch();
+        let dead = FakeBrowser::with_host_tab();
+        let run2 = Uuid::new_v4();
+        let run3 = Uuid::new_v4();
+        step(&dead, &place2, run2, "open http://localhost:3000/").unwrap();
+        step(&dead, &place2, run3, "open http://localhost:3000/other").unwrap();
+        std::fs::write(place2.launch_file(), "http://127.0.0.1:9222\n").unwrap();
+        dead.host_unreadable.set(true);
+        let busy_stall = step(&dead, &place2, run2, "wait --load stall").unwrap_err();
+        assert_eq!(busy_stall, Refusal::Usage(TAB_STALLED.into()));
+        assert!(!dead.shut.get(), "must not kill Chrome while another run has active tabs");
+        mark_healthy(place2.agent_id);
+
+        keep_place_alive(&place2, &dead);
+        assert!(!dead.shut.get(), "a single failed keepalive probe must not shut down active runs' Chrome host");
+        keep_place_alive(&place2, &dead);
+        assert!(dead.shut.get(), "two consecutive failed keepalive probes shut down a wedged host");
+        assert!(unhealthy_reason().is_some());
+        mark_healthy(place2.agent_id);
+
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&root2).unwrap();
     }
 }

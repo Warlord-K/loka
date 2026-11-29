@@ -1087,11 +1087,11 @@ pub fn quick_task(task: &AgentTask, working_dir: &str) -> String {
     task_from(QUICK_TASK, task, working_dir)
 }
 
-const NO_REPO_LINE: &str = "No repository is set on this quest, so this quest folder is an empty folder, not a git checkout: nothing in it is committed, pushed or opened as a pull request for you. If the work changes a GitHub repository, clone it into this folder (`git clone https://github.com/owner/name`), work on a new branch there, push it with `git push --no-track origin HEAD`, open the pull request with `gh pr create` and put its link in the report's \"pr_url\", and list \"set the repo on the quest\" in followups. If the work is not code, carry on in this folder.";
+const NO_REPO_LINE: &str = "No repository is set on this quest, so this quest folder is an empty folder, not a git checkout, and `gh` has no repo-scoped token yet: nothing in it is committed, pushed or opened as a pull request for you. If this work needs a connected GitHub repository, call `attach_repo` with `owner/name` to attach it and unlock `gh` and `git` right away; if you also need a local checkout, clone it into this folder (`git clone https://github.com/owner/name`), work on a new branch there, push it with `git push --no-track origin HEAD`, open the pull request with `gh pr create` and put its link in the report's \"pr_url\". If the work is not code, carry on in this folder.";
 
 const REPO_GIT_SECTION: &str = "Leave your changes on the quest branch and report done: Loka signs and pushes your commits on publish; it never opens a pull request. Never change git signing settings or pick another key from ~/.ssh. Report done as soon as the work is finished: a missing pull request is never a reason to report blocked, and a blocked report pushes nothing. If the work needs a pull request, push (`git push origin HEAD`), open it with `gh pr create` and put its URL in \"pr_url\"; to update an existing one, move your commits onto its branch.\nTo merge a pull request yourself, run `gh pr merge <number> --squash --match-head-commit <reviewed sha>` from this worktree and never add `--delete-branch` (gh would check out the base branch, which another worktree holds), then delete the branch with `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>`; 404 or 422 means it is already gone.\n";
 
-pub(super) const REVIEW_COMMENTS_SECTION: &str = "When reviewing a pull request whose comments would be posted on your person's behalf, do not post them: add \"review_comments\": [{\"pr\": \"owner/repo#123\", \"path\": \"...\", \"line\": 42, \"start_line\": 40, \"side\": \"RIGHT\", \"diff\": \"up to 15 unified diff lines from the PR ending at the commented line\", \"body\": \"the comment\"}] to your report for approval, and post only the approved text a follow-up gives you.\n";
+pub(crate) const REVIEW_COMMENTS_SECTION: &str = "When reviewing a pull request whose comments would be posted on your person's behalf, do not post them: add \"review_comments\": [{\"pr\": \"owner/repo#123\", \"path\": \"...\", \"line\": 42, \"start_line\": 40, \"side\": \"RIGHT\", \"diff\": \"up to 15 unified diff lines from the PR ending at the commented line\", \"body\": \"the comment\"}] to your report for approval, and post only the approved text a follow-up gives you.\n";
 
 fn has_word(text: &str, word: &str) -> bool {
     let bytes = text.as_bytes();
@@ -1150,7 +1150,7 @@ fn task_from(template: &str, task: &AgentTask, working_dir: &str) -> String {
 pub fn review(task: &AgentTask, base_branch: &str) -> String {
     let inspect = match task.repo {
         Some(_) => format!(
-            "Review the change with: git status, git diff origin/{base_branch}...HEAD, git diff (uncommitted), and by reading the surrounding code."
+            "This folder is a detached cold checkout snapshotting the author's committed and uncommitted work at HEAD. Review the full change with git diff origin/{base_branch}...HEAD and by reading the surrounding code."
         ),
         None => "There is no repository. Review the files the task produced in this quest folder: list them, read them, and run them if that is cheap.".to_string(),
     };
@@ -2965,6 +2965,8 @@ report -->"#;
             time_limit_secs: None,
             org_id: None,
             past_prs: None,
+            continue_from_task_id: None,
+            capability_grant: None,
         };
         let subscribed = inbox(1, "task.assigned", json!({ "task_id": task_id, "subscribed": true }));
         assert!(clarification_origin(&[subscribed], std::slice::from_ref(&task), None).is_none());
@@ -3119,6 +3121,8 @@ report -->"#;
             time_limit_secs: None,
             org_id: None,
             past_prs: None,
+            continue_from_task_id: None,
+            capability_grant: None,
         };
         let with_repo = sample("Ship fix", Some("acme/app"));
         let no_repo = sample("Write analysis", None);
@@ -4278,6 +4282,8 @@ report -->"#;
             time_limit_secs: None,
             org_id: None,
             past_prs: None,
+            continue_from_task_id: None,
+            capability_grant: None,
         };
         let standard = task_for(&task, "/work/q", loka_shared::ledgers::PromptScaffold::Standard);
         let frontier = task_for(&task, "/work/q", loka_shared::ledgers::PromptScaffold::Frontier);

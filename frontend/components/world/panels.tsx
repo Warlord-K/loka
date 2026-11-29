@@ -9,7 +9,7 @@ import { ownsQuest, ScopeToggle, useEveryone } from "./scope";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, BellSimple, ChatCircleText, ClockCounterClockwise, CaretRight, Check, Flag, GitPullRequest, WarningCircle } from "@phosphor-icons/react";
 import { parseStatusError } from "./error-ui";
-import { TodoNudgeActions } from "./todos-ui";
+import { TodoNudgeActions, focusTodo } from "./todos-ui";
 import { EventMark, eventGlyph } from "./event-glyphs";
 import { cn } from "@/lib/utils";
 import {
@@ -1706,7 +1706,7 @@ export function QuestBoard({
                           e.dataTransfer.setData(EMBED_DRAG, embedDragData({ kind: "quest", target: t.id }, t.title));
                           startCompanionDrag(e, { kind: "quest", id: t.id, title: t.title });
                         }
-                        setDragging(ids);
+                        window.requestAnimationFrame(() => setDragging(ids));
                       }}
                       onDragEnd={(e) => {
                         endCompanionDrag(e);
@@ -1733,7 +1733,7 @@ export function QuestBoard({
                       }}
                       className={cn(
                         ITEM_CARD,
-                        "group relative px-3 py-2.5 text-w-sm outline-hidden [transition-property:border-color,box-shadow,background-color,opacity,transform,translate,scale,rotate] hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-w-teal motion-reduce:transform-none",
+                        "group relative px-3 py-2.5 text-w-sm outline-hidden [-webkit-user-drag:element] [transition-property:border-color,box-shadow,background-color,opacity,transform,translate,scale,rotate] hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-w-teal motion-reduce:transform-none",
                         picked && "border-w-teal bg-w-aqua/70 hover:border-w-teal",
                         dragging?.includes(t.id) && "opacity-50",
                         canEdit && "cursor-grab active:cursor-grabbing",
@@ -1959,7 +1959,10 @@ export function openNotification(e: WorldEvent, onOpenAgent: (id: string) => voi
     window.dispatchEvent(new CustomEvent(e.payload.report_kind === "doc" ? "world:open-report" : OPEN_WORKSPACE, { detail: { id: e.payload.report_id } }));
   else if (e.type === "channel.message" && typeof e.payload.channel_id === "string")
     window.dispatchEvent(new CustomEvent("world:open-channel", { detail: { id: e.payload.channel_id } }));
-  else if (e.type === "todo.nudge" || e.type === "timer.done") window.dispatchEvent(new Event("world:open-lists"));
+  else if (e.type === "todo.nudge" || e.type === "timer.done") {
+    if (typeof e.payload.todo_id === "string") focusTodo(e.payload.todo_id);
+    else window.dispatchEvent(new Event("world:open-lists"));
+  }
   else if (e.type === "runner.disk_low") requestSetup("storage");
   else if (roomAsk(e)) openRoomAsk(roomAsk(e)!, e.agent_id);
   else if (e.type.startsWith("action.") && e.task_id)
@@ -2109,7 +2112,7 @@ export function NotificationsPanel({
               </div>
               {view === "open" && e.type === "todo.nudge" && typeof e.payload.todo_id === "string" && (
                 <div className="basis-full pl-12">
-                  <TodoNudgeActions todoId={e.payload.todo_id} onOpen={() => window.dispatchEvent(new Event("world:open-lists"))} />
+                  <TodoNudgeActions todoId={e.payload.todo_id} onOpen={() => focusTodo(e.payload.todo_id as string)} />
                 </div>
               )}
             </li>

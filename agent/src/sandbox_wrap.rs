@@ -35,6 +35,7 @@ pub(crate) struct Paths {
     pub hidden: Vec<PathBuf>,
     pub readable: Vec<PathBuf>,
     pub readable_files: Vec<PathBuf>,
+    pub readonly_dirs: Vec<PathBuf>,
     pub writable: Vec<PathBuf>,
     pub owner_temp: Vec<PathBuf>,
     pub sockets: Vec<PathBuf>,
@@ -101,7 +102,9 @@ fn paths_with_gates(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: O
         hidden.push(temp);
     }
     let mut readable: Vec<PathBuf> = sandbox::owner_ssh_readable(home.as_deref());
+    let extra_ro = crate::cli::extra_readonly(granted);
     readable.extend(spec.readable.iter().cloned());
+    readable.extend(extra_ro.iter().cloned());
     readable.push(spec.working_dir.clone());
     let git_roots: Vec<PathBuf> = sandbox::git_write_roots(&spec.working_dir).into_iter().map(PathBuf::from).collect();
     readable.extend(git_roots.iter().cloned());
@@ -119,13 +122,16 @@ fn paths_with_gates(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: O
     }
     let owner_temp = if spec.read_only { Vec::new() } else { sandbox::user_temp_dirs() };
     let hidden = dedup(hidden.iter().map(|p| resolve(p)).collect());
-    let writable = dedup(writable.iter().map(|p| resolve(p)).collect());
+    let readonly_dirs = dedup(extra_ro.iter().map(|p| resolve(p)).collect());
+    let mut writable = dedup(writable.iter().map(|p| resolve(p)).collect());
+    writable.retain(|w| !readonly_dirs.iter().any(|ro| w.starts_with(ro)));
     let sockets = dedup(temp_grants.iter().chain(&gates.sockets).map(|p| resolve(p)).collect());
     let readable_files = dedup(spec.readable_files.clone());
     Paths {
         hidden,
         readable: dedup(readable.iter().map(|p| resolve(p)).collect()),
         readable_files,
+        readonly_dirs,
         writable,
         owner_temp: dedup(owner_temp),
         sockets,
@@ -225,6 +231,10 @@ pub(crate) fn seatbelt_profile(paths: &Paths) -> String {
         rules.push(format!("(allow file-read-data file-read-metadata (literal {}))", quote(path)));
         rules.push(format!("(deny file-write* file-link (literal {}))", quote(path)));
     }
+    for path in &paths.readonly_dirs {
+        rules.push(format!("(allow file-read* {})", subpaths(path)));
+        rules.push(format!("(deny file-write* file-link {})", subpaths(path)));
+    }
     rules.join("\n")
 }
 
@@ -259,6 +269,11 @@ pub(crate) fn bwrap_args(paths: &Paths, exists: impl Fn(&Path) -> Option<bool>) 
     for path in paths.writable.iter().filter(|p| under_hidden(p)) {
         if exists(path).is_some() {
             push("--bind", path, path);
+        }
+    }
+    for path in &paths.readonly_dirs {
+        if exists(path).is_some() {
+            push("--ro-bind", path, path);
         }
     }
     args
@@ -418,6 +433,7 @@ mod tests {
             hidden: vec![PathBuf::from("/home/a/.aws"), PathBuf::from("/home/a/.ssh"), PathBuf::from("/tmp")],
             readable: vec![PathBuf::from("/home/a/.ssh/known_hosts"), PathBuf::from("/tmp/run/config.json")],
             readable_files: Vec::new(),
+            readonly_dirs: Vec::new(),
             writable: vec![PathBuf::from("/work/repo"), PathBuf::from("/tmp/run")],
             owner_temp: Vec::new(),
             sockets: vec![PathBuf::from("/tmp/run")],

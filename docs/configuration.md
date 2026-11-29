@@ -85,6 +85,8 @@ Everything has a working default.
 | `WORLD_INBOX_CONCURRENCY`, `WORLD_RUN_CONCURRENCY` | sized from CPU and memory | Agents answering at once, and tasks running at once |
 | `WORLD_STEER_INTERRUPT_SECS`, `WORLD_TOOL_HANG_SECS` | 180, 900 | When a steer interrupts a running tool, and when a hung tool is stopped |
 | `WORLD_STREAM_STALL_LIMIT` | 3 | Stalls in a row (omp retries the same request) before Loka stops it and fails the run as `stream_stalled`; 0 turns it off |
+| `WORLD_HANDOFF_MAX_TURNS` | 6 | Turns a quest may take before it hands off to a fresh session; 0 turns it off, and a quest's own limit wins |
+| `WORLD_HANDOFF_SPEND_USD` | half the quest's spend cap | Spend in USD before a quest hands off to a fresh session; 0 turns it off, and a quest's own limit wins |
 | `WORLD_MERGE_CHECK_SECS` | 1800 | How often open pull requests are checked for merges and feedback |
 | `WORLD_CI_FEEDBACK` | off | `on` sends failing CI back to every quest, not only those that ask |
 | `WORLD_SILENT_SECS` | 600 | A Cursor run that prints nothing for this long is retried once (0 turns it off) |

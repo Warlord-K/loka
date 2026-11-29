@@ -63,7 +63,13 @@ pub enum TermFrame {
     In { data: String },
     Resize { cols: u16, rows: u16 },
     Close { reason: Option<String> },
-    Hello { cols: u16, rows: u16, cwd: String },
+    Hello {
+        cols: u16,
+        rows: u16,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shell: Option<String>,
+    },
     Out { data: String },
     Error { message: String },
     Bye { reason: String },
@@ -329,8 +335,16 @@ fn usable_shell(shell: &str) -> bool {
         && !matches!(path.file_name().and_then(|name| name.to_str()), Some("nologin" | "false" | "true" | "sh"))
 }
 
+pub fn shell_name(shell: &str) -> Option<String> {
+    std::path::Path::new(shell)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+}
+
 #[cfg(unix)]
-fn account_shell() -> Option<String> {
+pub fn account_shell() -> Option<String> {
     let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
     let mut found: *mut libc::passwd = std::ptr::null_mut();
     let mut buffer = vec![0 as libc::c_char; 16 * 1024];
@@ -342,7 +356,7 @@ fn account_shell() -> Option<String> {
 }
 
 #[cfg(not(unix))]
-fn account_shell() -> Option<String> {
+pub fn account_shell() -> Option<String> {
     None
 }
 

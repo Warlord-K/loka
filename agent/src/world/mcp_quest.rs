@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use super::Server;
 
-pub(super) const QUEST_TOOLS: &[&str] = &["features", "my_quest"];
+pub(super) const QUEST_TOOLS: &[&str] = &["features", "my_quest", "attach_repo"];
 
 const MAX_STEPS: usize = 12;
 const MAX_ADDED: usize = 8;
@@ -71,6 +71,14 @@ impl Server {
                 }),
                 &[],
             ));
+            if !self.on_shared_device && self.caller.owner_user_id.is_some() {
+                tools.push(tool(
+                    "attach_repo",
+                    "Attach a connected GitHub repository (owner/repo) to this repo-less quest so gh and git immediately receive a repo-scoped token without restarting. Refuses unconnected repositories and refuses switching an already attached repository.",
+                    json!({ "repo": s("Connected GitHub repository in owner/repo form") }),
+                    &["repo"],
+                ));
+            }
         }
         tools
     }
@@ -136,6 +144,46 @@ impl Server {
             out.push_str(&format!(" Not changed: {}.", notes.join("; ")));
         }
         Ok(out)
+    }
+
+    pub(super) async fn attach_repo(&self, args: &Value) -> Result<String> {
+        let Some(task_id) = self.quest else {
+            bail!("attach_repo only works inside a quest");
+        };
+        if self.on_shared_device {
+            bail!("attach_repo is not available on a shared device");
+        }
+        let owner = self.owner()?;
+        let repo = args
+            .get("repo")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("missing repo (expected owner/repo)"))?;
+        let task = self
+            .db
+            .get_task(task_id)
+            .await?
+            .ok_or_else(|| anyhow!("quest not found"))?;
+        if task.assigned_agent_id.is_some() && task.assigned_agent_id != Some(self.caller.id) {
+            bail!("this quest is assigned to another agent");
+        }
+        let attached = self
+            .store
+            .attach_quest_repo(task_id, owner, self.caller.org_id, repo)
+            .await?;
+        self.store
+            .emit(
+                NewEvent::new("task.repo_attached")
+                    .agent(self.caller.id)
+                    .task(Some(task_id))
+                    .payload(json!({ "task_id": task_id, "repo": attached, "by": self.caller.name, "quiet": true })),
+                None,
+            )
+            .await?;
+        Ok(format!(
+            "Attached repository {attached} to this quest. GitHub commands (`gh` and `git`) are now scoped to {attached} immediately without restarting."
+        ))
     }
 }
 
@@ -205,10 +253,13 @@ mod tests {
     fn names_that_are_not_tools() -> Vec<String> {
         let quest_options = super::super::with_quest_options(json!({}));
         let readiness = loka_shared::readiness::evaluate(&Default::default());
-        let fields = TOOL_SOURCES.iter().chain([&TASK_TEMPLATE]).flat_map(|text| json_keys(text)).chain(quest_options.as_object().into_iter().flat_map(|o| o.keys().map(String::as_str)));
+        let fields = TOOL_SOURCES
+            .iter()
+            .chain([&TASK_TEMPLATE, &super::super::super::prompts::REVIEW_COMMENTS_SECTION])
+            .flat_map(|text| json_keys(text))
+            .chain(quest_options.as_object().into_iter().flat_map(|o| o.keys().map(String::as_str)));
         fields
             .chain(super::super::super::prompts::REPORT_KEYS.iter().copied())
-            .chain(json_keys(super::super::super::prompts::REVIEW_COMMENTS_SECTION))
             .chain(super::super::super::tabs_tools::PLACEMENTS.iter().copied())
             .chain([super::super::super::tool_catalog::FIND_TOOLS, super::super::super::tool_catalog::USE_TOOL, "tool_search"])
             .chain(loka_shared::powers::ALL.iter().map(|(power, _)| *power))

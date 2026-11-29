@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use loka_shared::host_grants::JobGrant;
@@ -13,7 +13,8 @@ use crate::github_gate::LeaseCheck;
 
 pub type Pids = Arc<Mutex<Vec<(u32, Option<u64>)>>>;
 pub type Claim = Arc<dyn Fn(Uuid) -> BoxFuture<'static, Option<bool>> + Send + Sync>;
-
+pub type Refresh = Arc<dyn Fn(Uuid) -> BoxFuture<'static, Option<Vec<JobGrant>>> + Send + Sync>;
+const REFRESH_STALE: Duration = Duration::from_secs(5);
 const RUN_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OUTPUT_CAP: usize = 2 * 1024 * 1024;
 const STOPPED: &str = "Loka stopped this run, so it can no longer run commands on your owner's Mac. Stop working and end your turn.";
@@ -53,6 +54,8 @@ struct Run {
     temp: Option<PathBuf>,
     check: Option<LeaseCheck>,
     claim: Option<Claim>,
+    refresh: Option<Refresh>,
+    refreshed_at: Instant,
     groups: Arc<Mutex<BTreeSet<i32>>>,
 }
 
@@ -75,9 +78,27 @@ impl OpenRun {
         let roots = setup.roots.iter().map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.clone())).collect();
         RUNS.lock().unwrap().insert(
             lease_id,
-            Run { pids: setup.pids, grants: setup.grants, roots, keys: setup.keys, temp: setup.temp, check: setup.check, claim: setup.claim, groups: Arc::default() },
+            Run {
+                pids: setup.pids,
+                grants: setup.grants,
+                roots,
+                keys: setup.keys,
+                temp: setup.temp,
+                check: setup.check,
+                claim: setup.claim,
+                refresh: None,
+                refreshed_at: Instant::now(),
+                groups: Arc::default(),
+            },
         );
         Self(lease_id)
+    }
+
+    pub fn with_refresh(self, refresh: Refresh) -> Self {
+        if let Some(run) = RUNS.lock().unwrap().get_mut(&self.0) {
+            run.refresh = Some(refresh);
+        }
+        self
     }
 }
 
@@ -94,6 +115,7 @@ impl Drop for OpenRun {
 pub fn set_grants(lease_id: Uuid, grants: Vec<JobGrant>) {
     if let Some(run) = RUNS.lock().unwrap().get_mut(&lease_id) {
         run.grants = grants;
+        run.refreshed_at = Instant::now();
     }
 }
 
@@ -105,6 +127,8 @@ struct Found {
     temp: Option<PathBuf>,
     check: Option<LeaseCheck>,
     claim: Option<Claim>,
+    refresh: Option<Refresh>,
+    refreshed_at: Instant,
     groups: Arc<Mutex<BTreeSet<i32>>>,
 }
 
@@ -121,6 +145,8 @@ fn run_for_process(pid: u32) -> Option<Found> {
                 temp: run.temp.clone(),
                 check: run.check.clone(),
                 claim: run.claim.clone(),
+                refresh: run.refresh.clone(),
+                refreshed_at: run.refreshed_at,
                 groups: run.groups.clone(),
             });
         }
@@ -275,28 +301,65 @@ fn pick<'a>(grants: &'a [JobGrant], step: &[String]) -> Option<&'a JobGrant> {
     lasting.or_else(|| grants.iter().find(|grant| grant.once && grant.words == step))
 }
 
+fn match_plan(grants: &[JobGrant], script: &str, plan: Option<&Plan>) -> std::result::Result<Vec<JobGrant>, Reply> {
+    let rules: Vec<Vec<String>> = grants.iter().map(|grant| grant.words.clone()).collect();
+    let touched = loka_shared::command_rules::granted_commands(&rules, script).is_some()
+        || loka_shared::command_rules::every_command(script)
+            .is_ok_and(|all| all.iter().any(|seen| rules.iter().any(|rule| loka_shared::command_rules::rule_matches(rule, &seen.words))));
+    let Some(plan) = plan else {
+        return Err(if touched { Reply::Refused { message: PLAIN_ONLY.into() } } else { Reply::Local });
+    };
+    let mut chosen = Vec::new();
+    for step in &plan.steps {
+        match pick(grants, step) {
+            Some(grant) => chosen.push(grant.clone()),
+            None if touched => {
+                return Err(Reply::Refused {
+                    message: format!("Your owner has not allowed `{}` outside the sandbox. Ask with ask_to_run, or run it separately inside the sandbox.", step.join(" ")),
+                })
+            }
+            None => return Err(Reply::Local),
+        }
+    }
+    Ok(chosen)
+}
+
 pub async fn serve(pid: u32, request: Request) -> Reply {
-    let Some(found) = run_for_process(pid) else {
+    let Some(mut found) = run_for_process(pid) else {
         return Reply::Local;
     };
     let Some(script) = loka_shared::command_rules::shell_script(&request.args) else {
         return Reply::Local;
     };
-    let rules: Vec<Vec<String>> = found.grants.iter().map(|grant| grant.words.clone()).collect();
-    let touched = loka_shared::command_rules::granted_commands(&rules, script).is_some()
-        || loka_shared::command_rules::every_command(script).is_ok_and(|all| all.iter().any(|seen| rules.iter().any(|rule| loka_shared::command_rules::rule_matches(rule, &seen.words))));
     let plan = claude_payload(script).and_then(|payload| plain_chain(&payload));
-    let Some(plan) = plan else {
-        return if touched { Reply::Refused { message: PLAIN_ONLY.into() } } else { Reply::Local };
-    };
-    let mut chosen = Vec::new();
-    for step in &plan.steps {
-        match pick(&found.grants, step) {
-            Some(grant) => chosen.push(grant.clone()),
-            None if touched => return Reply::Refused { message: format!("Your owner has not allowed `{}` outside the sandbox. Ask with ask_to_run, or run it separately inside the sandbox.", step.join(" ")) },
-            None => return Reply::Local,
+    let chosen = match match_plan(&found.grants, script, plan.as_ref()) {
+        Ok(chosen) => chosen,
+        Err(first) => {
+            let should_refresh = matches!(first, Reply::Refused { .. })
+                || (plan.is_some() && found.refreshed_at.elapsed() >= REFRESH_STALE);
+            if should_refresh {
+                if let Some(refresh) = &found.refresh {
+                    if let Some(fresh) = refresh(found.lease).await {
+                        set_grants(found.lease, fresh.clone());
+                        found.grants = fresh;
+                        match match_plan(&found.grants, script, plan.as_ref()) {
+                            Ok(chosen) => chosen,
+                            Err(second) => return second,
+                        }
+                    } else {
+                        return first;
+                    }
+                } else {
+                    return first;
+                }
+            } else {
+                return first;
+            }
         }
-    }
+    };
+    let Some(plan) = plan else {
+        return Reply::Local;
+    };
     if !inside(&request.cwd, &found.roots) {
         return Reply::Refused { message: "Allowed commands run on your owner's Mac only from inside your quest folders.".into() };
     }
@@ -742,6 +805,38 @@ mod tests {
         assert!(matches!(serve(std::process::id(), request("expr 1 + 1")).await, Reply::Refused { .. }), "a once grant never runs twice");
         assert!(matches!(serve(std::process::id(), request("expr 1 + 1 + 1")).await, Reply::Refused { .. }), "a once grant covers exactly the words it was given");
         assert_eq!(claimed.lock().unwrap().len(), 2);
+        std::fs::remove_dir_all(&quest).ok();
+    }
+
+    #[tokio::test]
+    async fn host_exec_refreshes_widened_grants_on_refusal() {
+        let quest = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("loka-host-live-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&quest).unwrap();
+        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        let pid = child.id();
+        let request = |script: &str| Request {
+            args: vec!["-c".into(), script.into()],
+            cwd: quest.clone(),
+            shell: "/bin/sh".into(),
+            env: BTreeMap::new(),
+        };
+        let pids: Pids = Arc::new(Mutex::new(vec![(pid, crate::cli::process_start(pid))]));
+        let lease = Uuid::new_v4();
+        let initial = JobGrant { id: Uuid::new_v4(), words: words("expr 1 + 1"), once: false };
+        let widened = JobGrant { id: Uuid::new_v4(), words: words("expr 2 + 2"), once: false };
+        let refreshed = vec![initial.clone(), widened];
+        let _run = OpenRun::new(
+            lease,
+            Setup { grants: vec![initial], roots: vec![quest.clone()], keys: BTreeMap::new(), temp: None, pids, check: None, claim: None },
+        )
+        .with_refresh(Arc::new(move |_| {
+            let refreshed = refreshed.clone();
+            Box::pin(async move { Some(refreshed) })
+        }));
+        let ran = serve(pid, request("expr 1 + 1 && expr 2 + 2")).await;
+        assert!(matches!(&ran, Reply::Done { code: 0, stdout, .. } if stdout == "2\n4\n"), "{ran:?}");
+        let _ = child.kill();
+        let _ = child.wait();
         std::fs::remove_dir_all(&quest).ok();
     }
 }

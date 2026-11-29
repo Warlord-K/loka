@@ -13,6 +13,22 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
 pub const MAX_TIMEOUT_SECS: u64 = 600;
 pub const STALE_SECS: f64 = 90.0;
 pub const TRUNCATED_MARKER: &str = "[earlier output truncated, kept the tail]\n";
+pub const ALLOWED_SHELLS: &[&str] = &["fish", "zsh", "bash", "sh"];
+
+pub fn validate_shell(raw: &str) -> std::result::Result<Option<&'static str>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "fish" => Ok(Some("fish")),
+        "zsh" => Ok(Some("zsh")),
+        "bash" => Ok(Some("bash")),
+        "sh" => Ok(Some("sh")),
+        "shell" | "console" | "shellsession" => Ok(None),
+        _ => Err("shell must be fish, zsh, bash or sh"),
+    }
+}
 
 #[derive(Debug, Clone, FromRow, Serialize)]
 pub struct ShellRun {
@@ -41,6 +57,16 @@ pub struct ShellJob {
     pub command: String,
     pub workspace_key: String,
     pub timeout_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ClaimedShell {
+    pub id: Uuid,
+    pub agent_id: Uuid,
+    pub command: String,
+    pub shell: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,18 +111,22 @@ pub fn shell_timeout() -> u64 {
 impl WorldStore {
     pub async fn start_shell_run(
         &self,
+        id: Uuid,
         agent_id: Uuid,
         owner: Uuid,
         runner_id: Option<Uuid>,
+        message_id: Option<Uuid>,
         command: &str,
     ) -> Result<ShellRun> {
         Ok(sqlx::query_as::<_, ShellRun>(
-            "INSERT INTO shell_runs (agent_id, owner_user_id, runner_id, command)
-             VALUES ($1, $2, $3, $4) RETURNING *",
+            "INSERT INTO shell_runs (id, agent_id, owner_user_id, runner_id, message_id, command)
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING *",
         )
+        .bind(id)
         .bind(agent_id)
         .bind(owner)
         .bind(runner_id)
+        .bind(message_id)
         .bind(command)
         .fetch_one(self.pool())
         .await?)
@@ -176,8 +206,8 @@ impl WorldStore {
 }
 
 impl RunnerStore {
-    pub async fn claim_shell(&self, runner_id: Uuid) -> Result<Option<(Uuid, Uuid, String)>> {
-        Ok(sqlx::query_as::<_, (Uuid, Uuid, String)>(
+    pub async fn claim_shell(&self, runner_id: Uuid) -> Result<Option<ClaimedShell>> {
+        Ok(sqlx::query_as::<_, ClaimedShell>(
             "WITH next AS (
                SELECT s.id FROM shell_runs s
                JOIN agent_profiles a ON a.id = s.agent_id
@@ -187,10 +217,15 @@ impl RunnerStore {
                  AND a.owner_user_id = w.owner_user_id AND s.owner_user_id = w.owner_user_id
                  AND w.status IN ('online', 'offline') AND u.world_role IN ('write', 'admin')
                ORDER BY s.created_at LIMIT 1 FOR UPDATE OF s SKIP LOCKED
+             ),
+             claimed AS (
+               UPDATE shell_runs s SET status = 'running', started_at = NOW(), heartbeat_at = NOW()
+               FROM next WHERE s.id = next.id
+               RETURNING s.id, s.agent_id, s.command, s.message_id
              )
-             UPDATE shell_runs s SET status = 'running', started_at = NOW(), heartbeat_at = NOW()
-             FROM next WHERE s.id = next.id
-             RETURNING s.id, s.agent_id, s.command",
+             SELECT c.id, c.agent_id, c.command, m.meta->>'shell' AS shell
+             FROM claimed c
+             LEFT JOIN agent_messages m ON m.id = c.message_id",
         )
         .bind(runner_id)
         .fetch_optional(self.pool())
@@ -319,5 +354,43 @@ mod tests {
         assert!(!hidden_from(&shared, &mine));
         assert!(!hidden_from(&chat, &theirs));
         assert!(hidden_from(&event("shell.started", agent, serde_json::json!({})), &theirs));
+    }
+
+    #[test]
+    fn shell_allowlist_accepts_explicit_shells_maps_aliases_and_rejects_paths_and_flags() {
+        for name in ["fish", "zsh", "bash", "sh"] {
+            assert_eq!(validate_shell(name), Ok(Some(name)));
+            assert_eq!(validate_shell(&format!("  {}  ", name.to_ascii_uppercase())), Ok(Some(name)));
+        }
+        for alias in ["", "   ", "shell", "console", "shellsession", "Console"] {
+            assert_eq!(validate_shell(alias), Ok(None), "{alias}");
+        }
+        for rejected in [
+            "/bin/zsh",
+            "/opt/homebrew/bin/fish",
+            "../bash",
+            "bash -x",
+            "fish -c",
+            "sh --login",
+            "python3",
+            "fish;id",
+            "cmd.exe",
+        ] {
+            assert!(validate_shell(rejected).is_err(), "{rejected}");
+        }
+    }
+
+    #[test]
+    fn shell_job_round_trips_with_and_without_shell() {
+        let old: ShellJob = serde_json::from_str(
+            r#"{"id":"6f1c2c1e-6c55-4d53-9a3f-2f4b3e3b8a11","command":"echo hi","workspace_key":"agents/1","timeout_secs":120}"#,
+        )
+        .unwrap();
+        assert_eq!(old.shell, None);
+        let with_shell = ShellJob { shell: Some("fish".into()), ..old };
+        let value = serde_json::to_value(&with_shell).unwrap();
+        assert_eq!(value["shell"], "fish");
+        let parsed: ShellJob = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.shell.as_deref(), Some("fish"));
     }
 }

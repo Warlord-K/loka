@@ -348,6 +348,18 @@ impl Parser {
             Self::Omp(parser) => parser.feed(entry, line_offset, include_thinking, seq, out),
         }
     }
+
+    fn finish(
+        &mut self,
+        include_thinking: bool,
+        seq: &mut u64,
+        out: &mut Vec<TranscriptBlock>,
+    ) -> Option<u64> {
+        match self {
+            Self::Claude(parser) => parser.finish(include_thinking, seq, out),
+            Self::Codex(_) | Self::Omp(_) => None,
+        }
+    }
 }
 
 pub async fn read_transcript_async(
@@ -571,7 +583,9 @@ pub fn read_transcript_in(
             break;
         }
     }
-
+    if items.len() < limit {
+        let _ = parser.finish(request.include_thinking, &mut seq, &mut items);
+    }
     if !hit_window_end && pos < range_end && parser.earliest_pending_offset().is_some() {
         let mut lookahead_lines = 0usize;
         while pos < range_end
@@ -729,6 +743,9 @@ fn read_jsonl_backward(
             for _ in before..chunk_items.len() {
                 block_offsets.push(line_start);
             }
+        }
+        if let Some(offset) = parser.finish(include_thinking, &mut seq, &mut chunk_items) {
+            block_offsets.push(offset);
         }
         for (offset, block) in block_offsets.into_iter().zip(chunk_items) {
             if let Some((last_offset, group)) = all_lines.last_mut() {
@@ -1782,5 +1799,104 @@ mod tests {
         assert_eq!(cursor::select_cursor_blob_window(&hashes, true, 4), &hashes[6..10]);
         assert_eq!(cursor::select_cursor_blob_window(&hashes, false, 4), &hashes[0..4]);
         assert_eq!(cursor::select_cursor_blob_window(&hashes, true, 20), &hashes[..]);
+    }
+
+    #[test]
+    fn parses_claude_split_thinking_redacted_streaming_and_redacts_secrets() {
+        let dir = temp_dir("claude-thinking-variants");
+        let projects = dir.join("projects");
+        let proj = projects.join("-Users-test-repo");
+        fs::create_dir_all(&proj).unwrap();
+        let sid = "550e8400-e29b-41d4-a716-446655440099";
+        let file = proj.join(format!("{sid}.jsonl"));
+        let lines = [
+            json!({
+                "type": "assistant",
+                "uuid": "u-redacted",
+                "timestamp": "2026-12-09T10:00:00Z",
+                "apiBlockIndex": 0,
+                "message": {
+                    "id": "msg_1",
+                    "content": [
+                        {"type": "redacted_thinking", "data": "EoMBSecretEncryptedBlob999=="}
+                    ]
+                }
+            }),
+            json!({
+                "type": "stream_event",
+                "uuid": "u-se-start",
+                "timestamp": "2026-12-09T10:00:01Z",
+                "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "thinking", "thinking": "Inspecting "}}
+            }),
+            json!({
+                "type": "stream_event",
+                "uuid": "u-se-delta",
+                "timestamp": "2026-12-09T10:00:01Z",
+                "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "thinking_delta", "thinking": "token sk-ant-secret1234567890123456."}}
+            }),
+            json!({
+                "type": "assistant",
+                "uuid": "u-think",
+                "timestamp": "2026-12-09T10:00:02Z",
+                "thinking_duration_ms": 1350,
+                "apiBlockIndex": 1,
+                "message": {
+                    "id": "msg_1",
+                    "content": [
+                        {"type": "thinking", "thinking": "Inspecting token sk-ant-secret1234567890123456.", "signature": "sig-must-not-leak"}
+                    ]
+                }
+            }),
+            json!({
+                "type": "stream_event",
+                "uuid": "u-se-stop",
+                "timestamp": "2026-12-09T10:00:02Z",
+                "event": {"type": "content_block_stop", "index": 1}
+            }),
+            json!({
+                "type": "stream_event",
+                "uuid": "u-se-partial-1",
+                "timestamp": "2026-12-09T10:00:03Z",
+                "event": {"type": "content_block_start", "index": 2, "content_block": {"type": "thinking", "thinking": ""}}
+            }),
+            json!({
+                "type": "stream_event",
+                "uuid": "u-se-partial-2",
+                "timestamp": "2026-12-09T10:00:03Z",
+                "event": {"type": "content_block_delta", "index": 2, "delta": {"type": "thinking_delta", "thinking": "Trailing partial thought"}}
+            }),
+        ];
+        let content = lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n";
+        fs::write(&file, &content).unwrap();
+
+        let roots = TranscriptRoots {
+            claude_projects: Some(projects),
+            ..Default::default()
+        };
+        let redactor = Layer1Redactor::new_with_values(["sk-ant-secret1234567890123456"]);
+        let resp = read_transcript_in(&roots, &base_req("claude", sid), &redactor);
+        assert_eq!(resp.state, TranscriptState::Ok);
+        let serialized = serde_json::to_string(&resp).unwrap();
+        assert!(!serialized.contains("EoMBSecretEncryptedBlob999"));
+        assert!(!serialized.contains("sig-must-not-leak"));
+        assert!(!serialized.contains("sk-ant-secret1234567890123456"));
+        assert_eq!(resp.items.len(), 3);
+        assert!(matches!(&resp.items[0], TranscriptBlock::Thinking { text, .. } if text == "[Redacted thinking]"));
+        assert!(matches!(&resp.items[1], TranscriptBlock::Thinking { text, duration_ms: Some(1350), .. } if text == "Inspecting token [REDACTED]."));
+        assert!(matches!(&resp.items[2], TranscriptBlock::Thinking { text, .. } if text == "Trailing partial thought"));
+
+        let mut tail_req = base_req("claude", sid);
+        tail_req.cursor = Some("tail".into());
+        let tail_resp = read_transcript_in(&roots, &tail_req, &redactor);
+        assert_eq!(tail_resp.state, TranscriptState::Ok);
+        assert_eq!(tail_resp.items.len(), 3);
+        assert!(matches!(&tail_resp.items[2], TranscriptBlock::Thinking { text, .. } if text == "Trailing partial thought"));
+
+        let mut no_think = base_req("claude", sid);
+        no_think.include_thinking = false;
+        let no_think_resp = read_transcript_in(&roots, &no_think, &redactor);
+        assert_eq!(no_think_resp.items.len(), 0);
+
+        let _ = fs::remove_dir_all(dir);
     }
 }

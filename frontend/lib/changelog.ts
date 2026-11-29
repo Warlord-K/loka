@@ -6,6 +6,20 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-11-29",
+    title: "A guided start, quests that find their repo, and rules that apply right away",
+    items: [
+      "**A quicker start**: a short guided setup where you pick your name and a look or photo, check your coding tools, then hand over your first quest.",
+      "**Quests pick up the right GitHub repository**: when a task mentions a connected repository, Loka attaches it on its own, and a quest started without one can attach one mid-run.",
+      "**New permissions apply without starting over**: allowing a command or widening a rule takes effect right away on running quests and follow-ups.",
+      "**More reliable agent browsing**: agents keep reaching their browser after a quest resumes, handle page pop-ups without freezing and recover when a sign-in page stalls, and Cursor quests follow your allow rules and website permissions.",
+      "**Preview anything in Workshop**: pictures, vector art, 3D models, audio, video and documents open cleanly in Workshop tabs.",
+      "Chats show thinking on your agent's latest reply, with a switch in Settings > Appearance to keep it on every reply.",
+      "Pressing Run on a command block runs it in the shell named on the block (fish, bash, zsh or sh), or your login shell when none is named.",
+      "To-dos open over your current view instead of switching to Lists. Minor fixes for reviews, omp quests and dragging cards on boards.",
+    ],
+  },
+  {
     date: "2026-11-28",
     title: "A new Home, live thinking and rules for the right agents",
     items: [

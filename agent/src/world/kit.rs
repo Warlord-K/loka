@@ -99,14 +99,29 @@ pub async fn wire(mut servers: Map<String, Value>, owner: Option<Uuid>, agent: U
 }
 
 pub async fn for_agent(ctx: &Ctx, agent_id: Uuid) -> Result<Kit> {
+    for_agent_scoped(ctx, agent_id, None, None).await
+}
+
+pub async fn for_agent_scoped(
+    ctx: &Ctx,
+    agent_id: Uuid,
+    allowed_mcps: Option<&std::collections::BTreeSet<String>>,
+    scoped_environment: Option<&BTreeMap<String, String>>,
+) -> Result<Kit> {
     let mut servers = ctx
         .config
         .mcp_config_json()
         .and_then(|v| v.get("mcpServers").and_then(Value::as_object).cloned())
         .unwrap_or_default();
+    if let Some(allowed) = allowed_mcps {
+        servers.retain(|name, _| allowed.contains(name));
+    }
     let mut has_secret_refs = false;
-    let mut environment = None;
+    let mut environment = scoped_environment.cloned();
     for row in ctx.store.mcp_servers_for(agent_id).await? {
+        if allowed_mcps.is_some_and(|allowed| !allowed.contains(&row.name)) {
+            continue;
+        }
         let mut definition = loka_shared::environment::runnable_definition(row.definition);
         let secret_names = match loka_shared::environment::secret_reference_names(&definition) {
             Ok(names) => names,
@@ -141,13 +156,24 @@ pub async fn for_agent(ctx: &Ctx, agent_id: Uuid) -> Result<Kit> {
     })
 }
 
-pub async fn for_review(ctx: &Ctx, agent_id: Uuid) -> Result<Kit> {
+
+pub async fn for_review_scoped(
+    ctx: &Ctx,
+    agent_id: Uuid,
+    allowed_mcps: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Kit> {
     let mut servers = ctx
         .config
         .mcp_config_json()
         .and_then(|value| value.get("mcpServers").and_then(Value::as_object).cloned())
         .unwrap_or_default();
+    if let Some(allowed) = allowed_mcps {
+        servers.retain(|name, _| allowed.contains(name));
+    }
     for row in ctx.store.mcp_servers_for(agent_id).await? {
+        if allowed_mcps.is_some_and(|allowed| !allowed.contains(&row.name)) {
+            continue;
+        }
         let definition = loka_shared::environment::runnable_definition(row.definition);
         if loka_shared::environment::secret_reference_names(&definition).is_ok_and(|names| names.is_empty()) {
             servers.insert(row.name, definition);

@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 pub const LAUNCHER_ENV: &str = "WORLD_SCREEN_LAUNCHER";
+pub const SOCKET_ENV: &str = "WORLD_SCREEN_SOCKET";
+pub(crate) const REQUEST_PREFIX: &str = "__screen__";
 const SCREENCAPTURE: &str = "/usr/sbin/screencapture";
 const SWITCH_FILE: &str = "screen.on";
 const MAX_RECORD_SECS: u32 = 60;
@@ -118,6 +120,22 @@ fn capture_args(capture: &Capture, file: &Path) -> Vec<String> {
 }
 
 pub fn gate(args: &[String]) -> i32 {
+    if let Some(socket) = std::env::var_os(SOCKET_ENV).filter(|s| !s.is_empty()) {
+        let mut forwarded = Vec::with_capacity(args.len() + 1);
+        forwarded.push(REQUEST_PREFIX.to_string());
+        forwarded.extend(args.iter().cloned());
+        return match crate::browser::ask_socket(Some(socket), &forwarded) {
+            Ok(answer) => {
+                print!("{}", answer.stdout);
+                eprint!("{}", answer.stderr);
+                answer.code
+            }
+            Err(refusal) => {
+                eprintln!("screen: {refusal}");
+                2
+            }
+        };
+    }
     match run(args) {
         Ok(path) => {
             println!("Saved to {}", path.display());
@@ -130,20 +148,38 @@ pub fn gate(args: &[String]) -> i32 {
     }
 }
 
+pub(crate) fn serve(root: &Path, granted_agent: Uuid, args: &[String]) -> Result<crate::browser::Answer, crate::browser::Refusal> {
+    let [agent, rest @ ..] = args else {
+        return Err(crate::browser::Refusal::Usage("missing agent".into()));
+    };
+    let agent_id: Uuid = agent.parse().map_err(|_| crate::browser::Refusal::Usage("bad agent id".into()))?;
+    if agent_id != granted_agent {
+        return Err(crate::browser::Refusal::Usage("use the exact launcher from your screen skill, this one belongs to another agent".into()));
+    }
+    match capture_to_file(root, agent_id, rest) {
+        Ok(path) => Ok(crate::browser::Answer { code: 0, stdout: format!("Saved to {}\n", path.display()), stderr: String::new() }),
+        Err(message) => Err(crate::browser::Refusal::Usage(message)),
+    }
+}
+
 fn run(args: &[String]) -> Result<PathBuf, String> {
     let [agent, rest @ ..] = args else {
         return Err("missing agent".into());
     };
     let agent_id: Uuid = agent.parse().map_err(|_| "bad agent id".to_string())?;
+    let root = crate::browser::runner_root().ok_or("screen capture only runs inside a Loka job")?;
+    capture_to_file(&root, agent_id, rest)
+}
+
+fn capture_to_file(root: &Path, agent_id: Uuid, rest: &[String]) -> Result<PathBuf, String> {
     if !installed() {
         return Err("screen capture only works on a Mac".into());
     }
-    let root = crate::browser::runner_root().ok_or("screen capture only runs inside a Loka job")?;
-    if !switch_file(&root).is_file() {
+    if !switch_file(root).is_file() {
         return Err("your owner has not allowed screen capture on this Mac (Devices > Let agents see this screen)".into());
     }
     let capture = parse(rest)?;
-    let dir = crate::browser::media_dir(&root, agent_id);
+    let dir = crate::browser::media_dir(root, agent_id);
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not prepare the media folder: {e}"))?;
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
     let ext = if matches!(capture, Capture::Record(_)) { "mov" } else { "png" };

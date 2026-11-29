@@ -3092,8 +3092,131 @@ impl WorldStore {
         Ok(crate::default_rules::with_defaults(rules, Some(user_id)))
     }
 
+    pub async fn notify_owner_runners(&self, owner: Option<Uuid>, org: Option<Uuid>) {
+        let runners = sqlx::query_scalar::<_, Uuid>(
+            "SELECT DISTINCT l.runner_id
+             FROM runner_leases l
+             JOIN session_runs r ON r.id = l.run_id
+             JOIN agent_profiles a ON a.id = r.agent_id
+             WHERE l.status = 'active'
+               AND (($1::uuid IS NOT NULL AND a.owner_user_id = $1)
+                 OR ($1::uuid IS NULL AND $2::uuid IS NOT NULL AND a.org_id = $2))",
+        )
+        .bind(owner)
+        .bind(org)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        for runner_id in runners {
+            let _ = sqlx::query("SELECT pg_notify('runner_jobs', $1)")
+                .bind(runner_id.to_string())
+                .execute(&self.pool)
+                .await;
+        }
+    }
+
+    pub async fn accessible_repos(&self, owner: Uuid, org: Option<Uuid>) -> Result<Vec<String>> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT repo FROM (
+               SELECT repo FROM repo_profiles WHERE user_id = $1
+               UNION ALL
+               SELECT repo FROM agent_tasks
+               WHERE repo IS NOT NULL
+                 AND ((user_id = $1 AND (org_id IS NULL OR org_id IS NOT DISTINCT FROM $2))
+                   OR ($2::uuid IS NOT NULL AND org_id = $2))
+               UNION ALL
+               SELECT unnest(github_repos) AS repo FROM world_rules
+               WHERE enabled AND cardinality(github_repos) > 0
+                 AND ((user_id IS NULL AND org_id = $2)
+                   OR (user_id = $1 AND (org_id IS NULL OR org_id IS NOT DISTINCT FROM $2)))
+               UNION ALL
+               SELECT unnest(github_repos) AS repo FROM world_host_grants
+               WHERE owner_user_id = $1 AND cardinality(github_repos) > 0
+                 AND (org_id IS NULL OR org_id IS NOT DISTINCT FROM $2)
+             ) repos",
+        )
+        .bind(owner)
+        .bind(org)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut concrete: Vec<String> = Vec::new();
+        let mut wildcards: Vec<String> = Vec::new();
+        for raw in rows {
+            let trimmed = raw.trim();
+            if trimmed.ends_with("/*") {
+                if let Ok(clean) = crate::pr_actions::clean_rule_repos(&[trimmed.to_string()]) {
+                    for entry in clean {
+                        if !wildcards.iter().any(|known| known.eq_ignore_ascii_case(&entry)) {
+                            wildcards.push(entry);
+                        }
+                    }
+                }
+            } else if let Ok(repo) = crate::git_names::github_repo(trimmed) {
+                if !concrete.iter().any(|known| known.eq_ignore_ascii_case(&repo)) {
+                    concrete.push(repo);
+                }
+            }
+        }
+        concrete.extend(wildcards);
+        Ok(concrete)
+    }
+
+    pub async fn attach_quest_repo(&self, task_id: Uuid, owner: Uuid, org: Option<Uuid>, repo: &str) -> Result<String> {
+        let accessible = self.accessible_repos(owner, org).await?;
+        let Some(canonical) = crate::git_names::accessible_repo_match(repo, &accessible) else {
+            anyhow::bail!("{repo} is not a connected repository for this workspace. Connect it first or ask the owner to attach it.");
+        };
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query_as::<_, (Option<String>, String, Option<Uuid>, Option<Uuid>)>(
+            "SELECT repo, status, user_id, org_id FROM agent_tasks WHERE id = $1 FOR UPDATE",
+        )
+        .bind(task_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((existing_repo, status, task_user, task_org)) = row else {
+            anyhow::bail!("quest not found");
+        };
+        let allowed = task_user == Some(owner) || (org.is_some() && task_org == org);
+        if !allowed {
+            anyhow::bail!("quest is not accessible for this owner");
+        }
+        if matches!(status.as_str(), "done" | "cancelled") {
+            anyhow::bail!("cannot attach a repository to a closed quest");
+        }
+        if let Some(existing) = existing_repo {
+            if existing.eq_ignore_ascii_case(&canonical) {
+                tx.commit().await?;
+                self.notify_owner_runners(Some(owner), org).await;
+                return Ok(existing);
+            }
+            anyhow::bail!("this quest already has repository {existing} attached; cannot switch to {canonical}");
+        }
+        sqlx::query("UPDATE agent_tasks SET repo = $2 WHERE id = $1")
+            .bind(task_id)
+            .bind(&canonical)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        self.notify_owner_runners(Some(owner), org).await;
+        Ok(canonical)
+    }
+
+    pub async fn task_repo_for_run(&self, run_id: Uuid) -> Result<Option<(String, Option<String>)>> {
+        let row = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "SELECT t.repo, COALESCE(NULLIF(t.target_branch, ''), rp.branch)
+             FROM session_runs r
+             JOIN agent_tasks t ON t.id = r.task_id
+             LEFT JOIN repo_profiles rp ON lower(rp.repo) = lower(t.repo)
+             WHERE r.id = $1",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(|(repo, target_branch)| repo.map(|repo| (repo, target_branch))))
+    }
+
     pub async fn create_rule(&self, user_id: Option<Uuid>, org: Option<Uuid>, scope: &str, body: &str) -> Result<WorldRule> {
-        Ok(sqlx::query_as::<_, WorldRule>(
+        let rule = sqlx::query_as::<_, WorldRule>(
             "INSERT INTO world_rules (user_id, scope, body, position, org_id)
              VALUES ($1, $2, $3, COALESCE((SELECT MAX(position) FROM world_rules), 0) + 10, CASE WHEN $1::uuid IS NULL THEN $4::uuid END)
              RETURNING *",
@@ -3103,7 +3226,9 @@ impl WorldStore {
         .bind(body)
         .bind(org)
         .fetch_one(&self.pool)
-        .await?)
+        .await?;
+        self.notify_owner_runners(user_id, org).await;
+        Ok(rule)
     }
 
     pub async fn update_rule(
@@ -3116,7 +3241,7 @@ impl WorldStore {
         enabled: Option<bool>,
     ) -> Result<Option<WorldRule>> {
         self.materialize_default(id, user_id).await?;
-        Ok(sqlx::query_as::<_, WorldRule>(
+        let updated = sqlx::query_as::<_, WorldRule>(
             "UPDATE world_rules
              SET scope = COALESCE($3, scope), body = COALESCE($4, body),
                  enabled = COALESCE($5, enabled), updated_at = NOW()
@@ -3130,7 +3255,11 @@ impl WorldStore {
         .bind(enabled)
         .bind(global_org)
         .fetch_optional(&self.pool)
-        .await?)
+        .await?;
+        if let Some(rule) = &updated {
+            self.notify_owner_runners(rule.user_id, global_org).await;
+        }
+        Ok(updated)
     }
 
     pub async fn set_rule_task_kinds(
@@ -3142,7 +3271,7 @@ impl WorldStore {
     ) -> Result<Option<WorldRule>> {
         let kinds = clean_task_kinds(kinds)?;
         self.materialize_default(id, user_id).await?;
-        Ok(sqlx::query_as::<_, WorldRule>(
+        let updated = sqlx::query_as::<_, WorldRule>(
             "UPDATE world_rules SET task_kinds = $4, updated_at = NOW()
              WHERE id = $1 AND (user_id = $2 OR (user_id IS NULL AND org_id = $3))
              RETURNING *",
@@ -3152,7 +3281,11 @@ impl WorldStore {
         .bind(global_org)
         .bind(kinds)
         .fetch_optional(&self.pool)
-        .await?)
+        .await?;
+        if let Some(rule) = &updated {
+            self.notify_owner_runners(rule.user_id, global_org).await;
+        }
+        Ok(updated)
     }
     pub async fn set_rule_targets(
         &self,
@@ -3231,17 +3364,24 @@ impl WorldStore {
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
+        self.notify_owner_runners(updated.user_id, global_org).await;
         Ok(RuleTargets::Saved(Box::new(updated)))
     }
 
     pub async fn delete_rule(&self, id: Uuid, user_id: Uuid, global_org: Option<Uuid>) -> Result<u64> {
-        Ok(sqlx::query("DELETE FROM world_rules WHERE id = $1 AND (user_id = $2 OR (user_id IS NULL AND org_id = $3))")
-            .bind(id)
-            .bind(user_id)
-            .bind(global_org)
-            .execute(&self.pool)
-            .await?
-            .rows_affected())
+        let deleted = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>)>(
+            "DELETE FROM world_rules WHERE id = $1 AND (user_id = $2 OR (user_id IS NULL AND org_id = $3)) RETURNING user_id, org_id",
+        )
+        .bind(id)
+        .bind(user_id)
+        .bind(global_org)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some((owner, org)) = deleted {
+            self.notify_owner_runners(owner, org.or(global_org)).await;
+            return Ok(1);
+        }
+        Ok(0)
     }
 
     pub async fn set_sent_context(&self, id: Uuid, sent: &crate::context::SentContext) -> Result<()> {
@@ -5408,26 +5548,83 @@ impl WorldStore {
             .collect())
     }
 
+    pub async fn run_allows_elevated_approvals(
+        &self,
+        agent: &WorldAgent,
+        task_id: Option<Uuid>,
+        session_asked_by: Option<&Value>,
+    ) -> bool {
+        let prework = session_asked_by
+            .and_then(|asked| asked.get("best_of_prework"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        if prework || agent.approval_mode == "read_only" {
+            return false;
+        }
+        if let Some(task_id) = task_id {
+            let empty_keys = crate::environment::AgentKeys::default();
+            let empty_mcps = std::collections::BTreeSet::new();
+            match self.narrow_task_capabilities(task_id, agent, &empty_keys, &empty_mcps).await {
+                Ok(caps) => caps.approval_mode != "read_only",
+                Err(_) => false,
+            }
+        } else {
+            true
+        }
+    }
+
+    pub async fn live_approved_actions_for_run(&self, run_id: Uuid) -> Result<Option<Vec<String>>> {
+        let row = sqlx::query_as::<_, (Uuid, String, Option<Uuid>, String, Option<Value>, Option<String>, Option<String>)>(
+            "SELECT r.agent_id, r.kind, r.task_id, r.prompt, s.asked_by, t.repo, t.description
+             FROM session_runs r
+             JOIN agent_sessions s ON s.id = r.session_id
+             LEFT JOIN agent_tasks t ON t.id = r.task_id
+             WHERE r.id = $1",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((agent_id, kind, task_id, prompt, asked_by, repo, description)) = row else {
+            return Ok(None);
+        };
+        let Some(agent) = self.get_agent(agent_id).await? else {
+            return Ok(None);
+        };
+        if !self.run_allows_elevated_approvals(&agent, task_id, asked_by.as_ref()).await {
+            return Ok(Some(Vec::new()));
+        }
+        let teams: Vec<Uuid> = self.teams_of_agent(agent_id).await?.iter().map(|context| context.team.id).collect();
+        let rkind = match kind.as_str() {
+            "review" | "quick" | "direct" => kind.as_str(),
+            _ => "task",
+        };
+        let place = RulePlace { agent: agent_id, teams: &teams, repo: repo.as_deref(), kind: Some(rkind) };
+        let rules = rules_reaching(self.rules_for(agent.owner_user_id, agent.org_id).await?, &place);
+        let combined_brief = match description.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(desc) if !prompt.trim().is_empty() => format!("{desc}\n{prompt}"),
+            Some(desc) => desc.to_string(),
+            None => prompt,
+        };
+        let brief = (!combined_brief.trim().is_empty()).then_some(combined_brief.as_str());
+        Ok(Some(crate::approvals::from_rules_with_brief(&rules, brief).actions))
+    }
+
     async fn approvals_unchanged(&self, session_id: Uuid) -> Result<bool> {
-        let launched = sqlx::query_as::<_, (Value, Uuid, String, Option<String>, Option<Uuid>, Option<Uuid>)>(
-            "SELECT r.approved_actions, r.agent_id, r.kind, t.repo, a.owner_user_id, a.org_id
-             FROM session_runs r JOIN agent_profiles a ON a.id = r.agent_id LEFT JOIN agent_tasks t ON t.id = r.task_id
+        let launched = sqlx::query_as::<_, (Uuid, Value)>(
+            "SELECT r.id, r.approved_actions
+             FROM session_runs r
              WHERE r.session_id = $1 AND r.status = 'running' AND r.approved_actions IS NOT NULL
              ORDER BY r.started_at DESC NULLS LAST LIMIT 1",
         )
         .bind(session_id)
         .fetch_optional(&self.pool)
         .await?;
-        let Some((launched, agent, kind, repo, owner, org)) = launched else {
+        let Some((run_id, launched)) = launched else {
             return Ok(true);
         };
-        let teams: Vec<Uuid> = self.teams_of_agent(agent).await?.iter().map(|context| context.team.id).collect();
-        let kind = match kind.as_str() {
-            "review" | "quick" | "direct" => kind.as_str(),
-            _ => "task",
+        let Some(current) = self.live_approved_actions_for_run(run_id).await? else {
+            return Ok(true);
         };
-        let place = RulePlace { agent, teams: &teams, repo: repo.as_deref(), kind: Some(kind) };
-        let current = crate::approvals::from_rules(&rules_reaching(self.rules_for(owner, org).await?, &place)).actions;
         Ok(serde_json::from_value::<Vec<String>>(launched).ok() == Some(current))
     }
 

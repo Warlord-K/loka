@@ -387,6 +387,9 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     if launch.caps.confirmed("--include-partial-messages") {
         cmd.arg("--include-partial-messages");
     }
+    if launch.caps.supports_thinking_display() {
+        cmd.arg("--thinking-display").arg("summarized");
+    }
     cmd.arg("--max-turns").arg(opts.max_turns.to_string());
     cmd.arg("--model").arg(opts.model);
     if let Some(level) = launch.caps.effort(effort) {
@@ -496,10 +499,13 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     Ok(cmd)
 }
 
+const REDACTED_THINKING_LABEL: &str = "[Redacted thinking]";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StreamBlock {
-    Thinking,
-    Text,
+    Thinking { streamed: bool, closed: bool },
+    RedactedThinking { closed: bool },
+    Text { streamed: bool, closed: bool },
     Other,
 }
 
@@ -518,9 +524,11 @@ pub(crate) struct TurnReader {
     tool_timings: crate::cli::ToolTimings,
     last_context_tokens: u64,
     live_calls: HashMap<String, crate::cli::Usage>,
-    active_block: Option<StreamBlock>,
-    streamed_thinking: bool,
-    streamed_text: bool,
+    active_blocks: HashMap<u64, StreamBlock>,
+    last_block_index: Option<u64>,
+    closed_streamed_thinking: usize,
+    closed_streamed_redacted: usize,
+    closed_streamed_text: usize,
 }
 
 impl TurnReader {
@@ -540,9 +548,11 @@ impl TurnReader {
             tool_timings: crate::cli::ToolTimings::default(),
             last_context_tokens: 0,
             live_calls: HashMap::new(),
-            active_block: None,
-            streamed_thinking: false,
-            streamed_text: false,
+            active_blocks: HashMap::new(),
+            last_block_index: None,
+            closed_streamed_thinking: 0,
+            closed_streamed_redacted: 0,
+            closed_streamed_text: 0,
         }
     }
     pub(crate) fn expecting(mut self, mode: Option<&'static str>) -> Self {
@@ -552,6 +562,107 @@ impl TurnReader {
 
     fn elapsed_ms(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
+    }
+
+    fn is_subagent_event(json: &serde_json::Value) -> bool {
+        json.get("parent_tool_use_id").and_then(|v| v.as_str()).is_some()
+    }
+
+    fn flush_open_stream_blocks(&mut self, event_tx: Option<&crate::cli::EventSender>) {
+        let mut entries: Vec<(u64, StreamBlock)> = self.active_blocks.drain().collect();
+        entries.sort_by_key(|(idx, _)| *idx);
+        for (_, block) in entries {
+            match block {
+                StreamBlock::Thinking { streamed: true, closed: false } => {
+                    self.closed_streamed_thinking += 1;
+                    if let Some(tx) = event_tx {
+                        let _ = tx.send(StreamEvent::Thinking {
+                            text: String::new(),
+                            done: true,
+                        });
+                    }
+                }
+                StreamBlock::Text { streamed: true, closed: false } => {
+                    self.closed_streamed_text += 1;
+                    if let Some(tx) = event_tx {
+                        let _ = tx.send(StreamEvent::TextDelta {
+                            text: String::new(),
+                            done: true,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.last_block_index = None;
+    }
+
+    fn close_matching_open_thinking(&mut self, event_tx: Option<&crate::cli::EventSender>) -> bool {
+        let open_idx = self
+            .active_blocks
+            .iter()
+            .filter_map(|(&idx, block)| {
+                matches!(block, StreamBlock::Thinking { streamed: true, closed: false }).then_some(idx)
+            })
+            .min();
+        let Some(idx) = open_idx else {
+            return false;
+        };
+        self.active_blocks.insert(idx, StreamBlock::Thinking { streamed: true, closed: true });
+        if let Some(tx) = event_tx {
+            let _ = tx.send(StreamEvent::Thinking {
+                text: String::new(),
+                done: true,
+            });
+        }
+        true
+    }
+
+    fn mark_unstreamed_thinking_closed(&mut self) {
+        let open_idx = self
+            .active_blocks
+            .iter()
+            .filter_map(|(&idx, block)| {
+                matches!(block, StreamBlock::Thinking { streamed: false, closed: false }).then_some(idx)
+            })
+            .min();
+        if let Some(idx) = open_idx {
+            self.active_blocks.insert(idx, StreamBlock::Thinking { streamed: false, closed: true });
+        }
+    }
+
+    fn close_matching_open_text(&mut self, event_tx: Option<&crate::cli::EventSender>) -> bool {
+        let open_idx = self
+            .active_blocks
+            .iter()
+            .filter_map(|(&idx, block)| {
+                matches!(block, StreamBlock::Text { streamed: true, closed: false }).then_some(idx)
+            })
+            .min();
+        let Some(idx) = open_idx else {
+            return false;
+        };
+        self.active_blocks.insert(idx, StreamBlock::Text { streamed: true, closed: true });
+        if let Some(tx) = event_tx {
+            let _ = tx.send(StreamEvent::TextDelta {
+                text: String::new(),
+                done: true,
+            });
+        }
+        true
+    }
+
+    fn mark_unstreamed_text_closed(&mut self) {
+        let open_idx = self
+            .active_blocks
+            .iter()
+            .filter_map(|(&idx, block)| {
+                matches!(block, StreamBlock::Text { streamed: false, closed: false }).then_some(idx)
+            })
+            .min();
+        if let Some(idx) = open_idx {
+            self.active_blocks.insert(idx, StreamBlock::Text { streamed: false, closed: true });
+        }
     }
 
     pub(crate) fn feed(&mut self, json: &serde_json::Value, event_tx: Option<&crate::cli::EventSender>) -> bool {
@@ -585,67 +696,161 @@ impl TurnReader {
         }
         match kind {
             Some("stream_event") => {
+                if Self::is_subagent_event(json) {
+                    return false;
+                }
                 let Some(event) = json.get("event") else {
                     return false;
                 };
+                let idx = event.get("index").and_then(|v| v.as_u64());
                 match event.get("type").and_then(|v| v.as_str()) {
-                    Some("content_block_start") => {
-                        self.active_block = match event.pointer("/content_block/type").and_then(|v| v.as_str()) {
-                            Some("thinking") => Some(StreamBlock::Thinking),
-                            Some("text") => Some(StreamBlock::Text),
-                            _ => Some(StreamBlock::Other),
-                        };
+                    Some("message_start") => {
+                        self.flush_open_stream_blocks(event_tx);
+                        self.closed_streamed_thinking = 0;
+                        self.closed_streamed_redacted = 0;
+                        self.closed_streamed_text = 0;
                     }
-                    Some("content_block_delta") => match event.pointer("/delta/type").and_then(|v| v.as_str()) {
-                        Some("thinking_delta") => {
-                            if let Some(text) = event.pointer("/delta/thinking").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    Some("content_block_start") => {
+                        let block_idx = idx.unwrap_or(0);
+                        self.last_block_index = Some(block_idx);
+                        let block = match event.pointer("/content_block/type").and_then(|v| v.as_str()) {
+                            Some("thinking") => {
+                                let initial = event
+                                    .pointer("/content_block/thinking")
+                                    .or_else(|| event.pointer("/content_block/text"))
+                                    .and_then(|v| v.as_str())
+                                    .filter(|s| !s.is_empty());
+                                if let Some(text) = initial {
+                                    let now = self.elapsed_ms();
+                                    self.timing.first_output_ms.get_or_insert(now);
+                                    self.timing.last_output_ms = Some(now);
+                                    if let Some(tx) = event_tx {
+                                        let _ = tx.send(StreamEvent::Thinking {
+                                            text: text.to_string(),
+                                            done: false,
+                                        });
+                                    }
+                                    StreamBlock::Thinking { streamed: true, closed: false }
+                                } else {
+                                    StreamBlock::Thinking { streamed: false, closed: false }
+                                }
+                            }
+                            Some("redacted_thinking") => {
                                 let now = self.elapsed_ms();
                                 self.timing.first_output_ms.get_or_insert(now);
                                 self.timing.last_output_ms = Some(now);
-                                self.streamed_thinking = true;
+                                self.closed_streamed_redacted += 1;
                                 if let Some(tx) = event_tx {
                                     let _ = tx.send(StreamEvent::Thinking {
-                                        text: text.to_string(),
-                                        done: false,
+                                        text: REDACTED_THINKING_LABEL.to_string(),
+                                        done: true,
+                                    });
+                                }
+                                StreamBlock::RedactedThinking { closed: true }
+                            }
+                            Some("text") => {
+                                let initial = event
+                                    .pointer("/content_block/text")
+                                    .and_then(|v| v.as_str())
+                                    .filter(|s| !s.is_empty());
+                                if let Some(text) = initial {
+                                    let now = self.elapsed_ms();
+                                    self.timing.first_output_ms.get_or_insert(now);
+                                    self.timing.last_output_ms = Some(now);
+                                    if let Some(tx) = event_tx {
+                                        let _ = tx.send(StreamEvent::TextDelta {
+                                            text: text.to_string(),
+                                            done: false,
+                                        });
+                                    }
+                                    StreamBlock::Text { streamed: true, closed: false }
+                                } else {
+                                    StreamBlock::Text { streamed: false, closed: false }
+                                }
+                            }
+                            _ => StreamBlock::Other,
+                        };
+                        self.active_blocks.insert(block_idx, block);
+                    }
+                    Some("content_block_delta") => {
+                        let block_idx = idx.or(self.last_block_index).unwrap_or(0);
+                        self.last_block_index = Some(block_idx);
+                        match event.pointer("/delta/type").and_then(|v| v.as_str()) {
+                            Some("thinking_delta") | Some("thinking") => {
+                                if let Some(text) = event
+                                    .pointer("/delta/thinking")
+                                    .or_else(|| event.pointer("/delta/text"))
+                                    .and_then(|v| v.as_str())
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    let now = self.elapsed_ms();
+                                    self.timing.first_output_ms.get_or_insert(now);
+                                    self.timing.last_output_ms = Some(now);
+                                    self.active_blocks.insert(block_idx, StreamBlock::Thinking { streamed: true, closed: false });
+                                    if let Some(tx) = event_tx {
+                                        let _ = tx.send(StreamEvent::Thinking {
+                                            text: text.to_string(),
+                                            done: false,
+                                        });
+                                    }
+                                }
+                            }
+                            Some("text_delta") => {
+                                if let Some(text) = event.pointer("/delta/text").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                                    let now = self.elapsed_ms();
+                                    self.timing.first_output_ms.get_or_insert(now);
+                                    self.timing.last_output_ms = Some(now);
+                                    self.active_blocks.insert(block_idx, StreamBlock::Text { streamed: true, closed: false });
+                                    if let Some(tx) = event_tx {
+                                        let _ = tx.send(StreamEvent::TextDelta {
+                                            text: text.to_string(),
+                                            done: false,
+                                        });
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some("content_block_stop") => {
+                        let block_idx = idx.or(self.last_block_index).unwrap_or(0);
+                        if self.last_block_index == Some(block_idx) {
+                            self.last_block_index = None;
+                        }
+                        match self.active_blocks.remove(&block_idx) {
+                            Some(StreamBlock::Thinking { streamed: true, closed: false }) => {
+                                self.closed_streamed_thinking += 1;
+                                if let Some(tx) = event_tx {
+                                    let _ = tx.send(StreamEvent::Thinking {
+                                        text: String::new(),
+                                        done: true,
                                     });
                                 }
                             }
-                        }
-                        Some("text_delta") => {
-                            if let Some(text) = event.pointer("/delta/text").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                                let now = self.elapsed_ms();
-                                self.timing.first_output_ms.get_or_insert(now);
-                                self.timing.last_output_ms = Some(now);
-                                self.streamed_text = true;
+                            Some(StreamBlock::Text { streamed: true, closed: false }) => {
+                                self.closed_streamed_text += 1;
                                 if let Some(tx) = event_tx {
                                     let _ = tx.send(StreamEvent::TextDelta {
-                                        text: text.to_string(),
-                                        done: false,
+                                        text: String::new(),
+                                        done: true,
                                     });
                                 }
                             }
-                        }
-                        _ => {}
-                    },
-                    Some("content_block_stop") => match self.active_block.take() {
-                        Some(StreamBlock::Thinking) if self.streamed_thinking => {
-                            if let Some(tx) = event_tx {
-                                let _ = tx.send(StreamEvent::Thinking {
-                                    text: String::new(),
-                                    done: true,
-                                });
+                            Some(StreamBlock::RedactedThinking { closed: false }) => {
+                                self.closed_streamed_redacted += 1;
+                                if let Some(tx) = event_tx {
+                                    let _ = tx.send(StreamEvent::Thinking {
+                                        text: REDACTED_THINKING_LABEL.to_string(),
+                                        done: true,
+                                    });
+                                }
                             }
+                            _ => {}
                         }
-                        Some(StreamBlock::Text) if self.streamed_text => {
-                            if let Some(tx) = event_tx {
-                                let _ = tx.send(StreamEvent::TextDelta {
-                                    text: String::new(),
-                                    done: true,
-                                });
-                            }
-                        }
-                        _ => {}
-                    },
+                    }
+                    Some("message_stop") => {
+                        self.flush_open_stream_blocks(event_tx);
+                    }
                     _ => {}
                 }
             }
@@ -672,16 +877,22 @@ impl TurnReader {
                     }
                 }
                 let Some(content) = json.pointer("/message/content").and_then(|v| v.as_array()) else {
-                    self.streamed_thinking = false;
-                    self.streamed_text = false;
                     return false;
                 };
+                let subagent = Self::is_subagent_event(json);
                 let has_tool_use = content.iter().any(|b| b.get("type").and_then(|v| v.as_str()) == Some("tool_use"));
                 for block in content {
                     match block.get("type").and_then(|v| v.as_str()) {
-                        Some("thinking") => {
-                            if !self.streamed_thinking {
-                                let text = block.get("thinking").and_then(|v| v.as_str()).unwrap_or("");
+                        Some("thinking") if !subagent => {
+                            if self.closed_streamed_thinking > 0 {
+                                self.closed_streamed_thinking -= 1;
+                            } else if !self.close_matching_open_thinking(event_tx) {
+                                self.mark_unstreamed_thinking_closed();
+                                let text = block
+                                    .get("thinking")
+                                    .or_else(|| block.get("text"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
                                 if !text.trim().is_empty() {
                                     if let Some(tx) = event_tx {
                                         let _ = tx.send(StreamEvent::Thinking {
@@ -692,8 +903,21 @@ impl TurnReader {
                                 }
                             }
                         }
-                        Some("text") => {
-                            if !self.streamed_text {
+                        Some("redacted_thinking") if !subagent => {
+                            if self.closed_streamed_redacted > 0 {
+                                self.closed_streamed_redacted -= 1;
+                            } else if let Some(tx) = event_tx {
+                                let _ = tx.send(StreamEvent::Thinking {
+                                    text: REDACTED_THINKING_LABEL.to_string(),
+                                    done: true,
+                                });
+                            }
+                        }
+                        Some("text") if !subagent => {
+                            if self.closed_streamed_text > 0 {
+                                self.closed_streamed_text -= 1;
+                            } else if !self.close_matching_open_text(event_tx) {
+                                self.mark_unstreamed_text_closed();
                                 let text = block.get("text").and_then(|v| v.as_str()).unwrap_or("");
                                 if !text.trim().is_empty() {
                                     if let Some(tx) = event_tx {
@@ -730,8 +954,6 @@ impl TurnReader {
                         _ => {}
                     }
                 }
-                self.streamed_thinking = false;
-                self.streamed_text = false;
             }
             Some("user") => {
                 let Some(tx) = event_tx else {
@@ -766,6 +988,7 @@ impl TurnReader {
                 }
             }
             Some("result") => {
+                self.flush_open_stream_blocks(event_tx);
                 self.timing.result_ms = Some(self.elapsed_ms());
                 self.timing.api_ms = json.get("duration_api_ms").and_then(|v| v.as_u64());
                 self.timing.model_turns = json.get("num_turns").and_then(|v| v.as_u64());
@@ -2243,5 +2466,74 @@ exit 0"#
                 "tool:Bash",
             ]
         );
+    }
+
+    #[test]
+    fn turn_reader_handles_assistant_before_block_stop_redacted_thinking_and_subagent_isolation() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut reader = TurnReader::new(Instant::now());
+        let events = [
+            serde_json::json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_start", "message": {"id": "m1"}}}),
+            serde_json::json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "redacted_thinking", "data": "ENCRYPTED_SECRET_DATA"}}}),
+            serde_json::json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1", "content": [{"type": "redacted_thinking", "data": "ENCRYPTED_SECRET_DATA"}]}}),
+            serde_json::json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_stop", "index": 0}}),
+            serde_json::json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "thinking", "thinking": "Start "}}}),
+            serde_json::json!({"type": "stream_event", "parent_tool_use_id": "toolu_sub", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Subagent noise"}}}),
+            serde_json::json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "thinking_delta", "thinking": "more."}}}),
+            serde_json::json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "signature_delta", "signature": "sig_secret"}}}),
+            serde_json::json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1", "content": [{"type": "thinking", "thinking": "Start more.", "signature": "sig_secret"}]}}),
+            serde_json::json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_stop", "index": 1}}),
+            serde_json::json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_start", "index": 2, "content_block": {"type": "text", "text": ""}}}),
+            serde_json::json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_delta", "index": 2, "delta": {"type": "text_delta", "text": "Answer."}}}),
+            serde_json::json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1", "content": [{"type": "text", "text": "Answer."}]}}),
+            serde_json::json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_stop", "index": 2}}),
+            serde_json::json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_stop"}}),
+            serde_json::json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m2", "content": [{"type": "redacted_thinking", "data": "ENCRYPTED_FALLBACK"}]}}),
+        ];
+        for line in &events {
+            reader.feed(line, Some(&tx));
+        }
+        drop(tx);
+        let mut seen = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                crate::cli::StreamEvent::Thinking { text, done } => seen.push(format!("think:{text}:{done}")),
+                crate::cli::StreamEvent::TextDelta { text, done } => seen.push(format!("delta:{text}:{done}")),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "think:[Redacted thinking]:true",
+                "think:Start :false",
+                "think:more.:false",
+                "think::true",
+                "delta:Answer.:false",
+                "delta::true",
+                "think:[Redacted thinking]:true",
+            ]
+        );
+        assert!(!seen.iter().any(|s| s.contains("ENCRYPTED") || s.contains("sig_secret") || s.contains("Subagent")));
+    }
+
+    #[test]
+    fn command_adds_thinking_display_summarized_only_when_supported() {
+        let opts = options(true, Vec::new(), false, Approval::Full, "opus");
+        let supported = Launch {
+            caps: Arc::new(Caps::unknown().with_thinking_display(true)),
+            ..Launch::assume("claude")
+        };
+        let cmd = command(&opts, None, &supported).unwrap();
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|w| w == ["--thinking-display", "summarized"]), "{args:?}");
+
+        let unsupported = Launch {
+            caps: Arc::new(Caps::unknown()),
+            ..Launch::assume("claude")
+        };
+        let cmd2 = command(&opts, None, &unsupported).unwrap();
+        let args2: Vec<String> = cmd2.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(!args2.iter().any(|a| a == "--thinking-display"), "{args2:?}");
     }
 }

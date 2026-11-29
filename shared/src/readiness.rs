@@ -224,8 +224,27 @@ fn browser(s: &Signals) -> Feature {
     const KEY: &str = "browser";
     const LABEL: &str = "Browser for agents";
     let with: Vec<&RunnerView> = s.own.iter().filter(|r| flag(r, "browser") == Some(true)).collect();
-    if with.iter().any(|r| online(r)) {
-        return ready(KEY, LABEL, format!("Agents on {} can browse the web.", names(with.into_iter().filter(|r| online(r)))));
+    let online_with: Vec<&RunnerView> = with.iter().copied().filter(|r| online(r)).collect();
+    fn unhealthy_reason(r: &RunnerView) -> Option<&str> {
+        r.capabilities
+            .get("browser_unhealthy")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+    }
+    let healthy: Vec<&RunnerView> = online_with.iter().copied().filter(|r| unhealthy_reason(r).is_none()).collect();
+    if !healthy.is_empty() {
+        return ready(KEY, LABEL, format!("Agents on {} can browse the web.", names(healthy.into_iter())));
+    }
+    if !online_with.is_empty() {
+        let reason = online_with.iter().find_map(|r| unhealthy_reason(r)).unwrap_or("the browser stopped responding");
+        return setup(
+            KEY,
+            LABEL,
+            format!("The agent browser on {} is not responding ({reason}).", names(online_with.into_iter())),
+            "Close any stuck sign-in page in Watch browser or restart the Loka desktop app on that Mac.",
+            Some(Action::Devices),
+        );
     }
     if !with.is_empty() {
         return setup(
@@ -830,6 +849,23 @@ mod tests {
         assert_eq!(r.clis, vec!["claude".to_string()]);
     }
 
+    #[test]
+    fn unhealthy_browser_is_not_reported_ready() {
+        let sick = runner(
+            "Studio",
+            "macos",
+            "online",
+            json!({"browser": true, "browser_unhealthy": "the agent browser stopped responding on this Mac"}),
+        );
+        let r = evaluate(&Signals { own: vec![sick.clone()], ..Signals::default() });
+        assert_eq!(state(&r, "browser"), State::NeedsSetup);
+        let reason = &find(&r, "browser").unwrap().reason;
+        assert!(reason.contains("Studio") && reason.contains("stopped responding"), "{reason}");
+        let healthy = runner("Laptop", "macos", "online", json!({"browser": true}));
+        let mixed = evaluate(&Signals { own: vec![sick, healthy], ..Signals::default() });
+        assert_eq!(state(&mixed, "browser"), State::Ready);
+        assert!(find(&mixed, "browser").unwrap().reason.contains("Laptop"));
+    }
     #[test]
     fn slack_readiness_follows_the_capture_on_the_mac() {
         let slack = |capture: Value| {

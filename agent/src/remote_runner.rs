@@ -110,6 +110,28 @@ impl Drop for OpenBrowserRun {
     }
 }
 
+struct ScreenRun {
+    agent_id: Uuid,
+    pids: SpawnedPids,
+}
+
+static SCREEN_RUNS: Mutex<BTreeMap<Uuid, ScreenRun>> = Mutex::new(BTreeMap::new());
+
+struct OpenScreenRun(Uuid);
+
+impl OpenScreenRun {
+    fn new(lease_id: Uuid, agent_id: Uuid, pids: SpawnedPids) -> Self {
+        SCREEN_RUNS.lock().unwrap().insert(lease_id, ScreenRun { agent_id, pids });
+        Self(lease_id)
+    }
+}
+
+impl Drop for OpenScreenRun {
+    fn drop(&mut self) {
+        SCREEN_RUNS.lock().unwrap().remove(&self.0);
+    }
+}
+
 const HOST_KINDS: &[&str] = &["task", "followup", "direct", "quick", "review"];
 
 fn outputs_dir(job: &RunnerJob) -> Option<PathBuf> {
@@ -129,6 +151,7 @@ struct HostWiring {
     pids: crate::host_exec::Pids,
     check: crate::github_gate::LeaseCheck,
     claim: crate::host_exec::Claim,
+    refresh: crate::host_exec::Refresh,
     keys: BTreeMap<String, String>,
 }
 
@@ -139,7 +162,7 @@ async fn host_access(
     environment: &mut BTreeMap<String, String>,
     wiring: HostWiring,
 ) -> (Option<crate::host_exec::OpenRun>, Vec<String>) {
-    let HostWiring { pids, check, claim, keys } = wiring;
+    let HostWiring { pids, check, claim, refresh, keys } = wiring;
     if !own_device || job.lean || cli::JobUid::current().is_some() || !HOST_KINDS.contains(&job.kind.as_str()) {
         return (None, Vec::new());
     }
@@ -189,7 +212,7 @@ async fn host_access(
         check: Some(check),
         claim: Some(claim),
     };
-    (Some(crate::host_exec::OpenRun::new(job.lease_id, setup)), notes)
+    (Some(crate::host_exec::OpenRun::new(job.lease_id, setup).with_refresh(refresh)), notes)
 }
 
 const OUTPUTS_NOTE: &str = "Quest folders are deleted some days after a quest closes. Save anything your owner should keep (results, exports, generated files, logs worth reading later) in your outputs folder, one subfolder per quest, and list those paths in your report outputs.";
@@ -210,7 +233,7 @@ fn brokers_github(job: &RunnerJob, room_answer: bool, own_device: bool, environm
 }
 
 fn browser_grant(job: &RunnerJob, offered: bool) -> Option<crate::browser::Grant> {
-    (offered && crate::browser::wanted(&job.kind)).then(|| crate::browser::Grant::for_run(job.agent_id, job.run_id, &job.kind, job.task_id))
+    (offered && crate::browser::wanted(&job.kind)).then(|| crate::browser::Grant::for_run(job.agent_id, job.session_id, job.run_id, job.previous_run_id, &job.kind, job.task_id))
 }
 
 fn spawned_by(pids: &Mutex<Vec<(u32, Option<u64>)>>, pid: u32) -> bool {
@@ -231,6 +254,11 @@ fn by_ancestry<T>(pid: u32, mut find: impl FnMut(u32) -> Option<T>) -> Option<T>
 fn browser_grant_for_process(pid: u32) -> Option<crate::browser::Grant> {
     let runs = BROWSER_RUNS.lock().unwrap();
     by_ancestry(pid, |current| runs.values().find(|run| spawned_by(&run.pids, current)).map(|run| run.grant))
+}
+
+fn screen_grant_for_process(pid: u32) -> Option<Uuid> {
+    let runs = SCREEN_RUNS.lock().unwrap();
+    by_ancestry(pid, |current| runs.values().find(|run| spawned_by(&run.pids, current)).map(|run| run.agent_id))
 }
 
 #[derive(Clone)]
@@ -1366,10 +1394,11 @@ async fn execute_shell(api: &RunnerApi, root: &Path, job: ShellJob) -> Result<()
             branch: None,
             base_branch: None,
             create: true,
+            detached_review: false,
         },
     )
     .await?;
-    let mut process = match crate::shell::spawn(&workspace, &job.command) {
+    let mut process = match crate::shell::spawn(&workspace, &job.command, job.shell.as_deref()) {
         Ok(process) => process,
         Err(error) => {
             api.shell_finish(job.id, &failed_shell(loka_shared::cli_errors::chain(&error))).await?;
@@ -1606,7 +1635,10 @@ async fn execute_job(
         events,
         live: Some(LiveSink::new(api.clone(), job.lease_id)),
         lease_check: gate_lease_check(api),
+        repo_check: gate_repo_check(api),
         grant_claim: grant_claim(api, job.lease_id),
+        grant_refresh: grant_refresh(api),
+        rules_refresh: rules_refresh(api),
     };
     let mut execution = Box::pin(async move {
         if WORK_KINDS.contains(&job_ref.kind.as_str()) {
@@ -1614,7 +1646,7 @@ async fn execute_job(
         }
         let _active = workspaces::activate(root, job_ref.lease_id, &job_ref.workspace.key);
         let outcome = execute_job_inner(root, job_ref, storage, warm, job_state).await;
-        if let ("task" | "followup" | "review", Some(repo)) = (job_ref.kind.as_str(), job_ref.workspace.repo.clone()) {
+        if let ("task" | "followup", Some(repo)) = (job_ref.kind.as_str(), job_ref.workspace.repo.clone()) {
             let (root, tree) = (root.to_path_buf(), root.join("workspaces").join(&job_ref.workspace.key));
             tokio::spawn(async move { build_cache::keep_seed(&root, &repo, &tree).await });
         }
@@ -1637,9 +1669,14 @@ async fn execute_job(
         tokio::select! {
             result = &mut execution => break result,
             _ = async {
+                let watch_nudge = steer_sender.is_some() || WORK_KINDS.contains(&job.kind.as_str());
                 tokio::select! {
                     _ = heartbeat.tick() => {}
-                    _ = nudge.notified(), if steer_sender.is_some() => {}
+                    _ = nudge.notified(), if watch_nudge => {
+                        if renewed_at.elapsed() < Duration::from_millis(250) {
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                    }
                 }
             } => {
                 let beat = LeaseBeat {
@@ -1650,10 +1687,16 @@ async fn execute_job(
                     .await
                     .unwrap_or_else(|_| Err(anyhow!("lease heartbeat timed out")));
                 match renewal {
-                    Ok(Some(LeaseSteers { steers, timeout_secs, keys, apps, host_grants })) => {
+                    Ok(Some(LeaseSteers { steers, timeout_secs, keys, apps, host_grants, repo, base_branch, command_rules })) => {
                         acked.extend(beat.delivered.iter().copied());
                         if let Some(grants) = host_grants {
                             crate::host_exec::set_grants(job.lease_id, grants);
+                        }
+                        if let Some(repo) = repo {
+                            crate::github_gate::set_repo(job.lease_id, &repo, base_branch.as_deref());
+                        }
+                        if let Some(policy) = command_rules {
+                            crate::cmd_hub::set_command_rules(job.lease_id, policy);
                         }
                         if let Some(on) = apps {
                             crate::apps::set_granted(root, job.lease_id, on);
@@ -1959,7 +2002,10 @@ struct JobState {
     events: EventSink,
     live: Option<LiveSink>,
     lease_check: crate::github_gate::LeaseCheck,
+    repo_check: crate::github_gate::RepoCheck,
     grant_claim: crate::host_exec::Claim,
+    grant_refresh: crate::host_exec::Refresh,
+    rules_refresh: crate::cmd_hub::RulesRefresh,
 }
 
 fn grant_claim(api: &RunnerApi, lease_id: Uuid) -> crate::host_exec::Claim {
@@ -1984,6 +2030,53 @@ fn gate_lease_check(api: &RunnerApi) -> crate::github_gate::LeaseCheck {
     })
 }
 
+fn gate_repo_check(api: &RunnerApi) -> crate::github_gate::RepoCheck {
+    let api = api.clone();
+    Arc::new(move |lease_id| {
+        let api = api.clone();
+        Box::pin(async move {
+            let beat = LeaseBeat::default();
+            tokio::time::timeout(GATE_LEASE_WAIT, api.heartbeat_lease(lease_id, Some(&beat)))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|steers| steers.repo.map(|repo| (repo, steers.base_branch)))
+        })
+    })
+}
+
+fn grant_refresh(api: &RunnerApi) -> crate::host_exec::Refresh {
+    let api = api.clone();
+    Arc::new(move |lease_id| {
+        let api = api.clone();
+        Box::pin(async move {
+            let beat = LeaseBeat::default();
+            tokio::time::timeout(GATE_LEASE_WAIT, api.heartbeat_lease(lease_id, Some(&beat)))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|steers| steers.host_grants)
+        })
+    })
+}
+
+fn rules_refresh(api: &RunnerApi) -> crate::cmd_hub::RulesRefresh {
+    let api = api.clone();
+    Arc::new(move |lease_id| {
+        let api = api.clone();
+        Box::pin(async move {
+            let beat = LeaseBeat::default();
+            tokio::time::timeout(GATE_LEASE_WAIT, api.heartbeat_lease(lease_id, Some(&beat)))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|steers| steers.command_rules)
+        })
+    })
+}
 async fn execute_job_inner(
     root: &Path,
     job: &RunnerJob,
@@ -1991,7 +2084,7 @@ async fn execute_job_inner(
     warm: &Pool,
     state: JobState,
 ) -> Result<ExecutionOutcome> {
-    let JobState { state_may_change, checkpointed, started_session_id, transcript_span, pids, steer, stages, keys_changed, events, live, lease_check, grant_claim } = state;
+    let JobState { state_may_change, checkpointed, started_session_id, transcript_span, pids, steer, stages, keys_changed, events, live, lease_check, repo_check, grant_claim, grant_refresh, rules_refresh } = state;
     let claimed_at = SystemTime::now();
     let prepare_started = Instant::now();
     if CHAT_KINDS.contains(&job.kind.as_str()) {
@@ -2015,12 +2108,30 @@ async fn execute_job_inner(
     let local_auth = crate::omp::local_auth_models(job, own_device, room_answer)?;
     let omp_models = local_auth.as_ref().map(|auth| auth.models().to_string()).or_else(|| job.omp_models.clone());
     let work_root = root.to_path_buf();
-    let workspace = if job.kind == "direct" {
+    let base_workspace = if job.kind == "direct" {
         shared_folder(root, &job.workspace.key)?
     } else {
         prepare_workspace(&work_root, &job.workspace).await?
     };
-    if let ("task" | "followup" | "review", Some(repo)) = (job.kind.as_str(), job.workspace.repo.as_deref()) {
+    let mut detached_review = None;
+    let workspace = if job.kind == "review" && job.workspace.detached_review {
+        let workspaces_root = work_root.join("workspaces");
+        let checkouts_root = crate::quest_storage::Layout::runner(&work_root).checkouts;
+        let review_dir = crate::git::workspace::detached_review_path(&checkouts_root, &base_workspace, job.task_id, job.session_id);
+        ensure_contained(&workspaces_root, &review_dir).await?;
+        match crate::git::workspace::prepare_detached_review_worktree(&base_workspace, &review_dir).await? {
+            Some(detached) => {
+                info!(session = %job.session_id, head_sha = %detached.head_sha, path = %detached.path.display(), "Prepared detached review worktree");
+                let path = detached.path.clone();
+                detached_review = Some(detached);
+                path
+            }
+            None => base_workspace,
+        }
+    } else {
+        base_workspace
+    };
+    if let ("task" | "followup", Some(repo)) = (job.kind.as_str(), job.workspace.repo.as_deref()) {
         build_cache::seed_quest(&work_root, repo, &workspace).await;
     }
     if !loka_shared::backends::is_agent_cli(&job.cli) {
@@ -2106,6 +2217,10 @@ async fn execute_job_inner(
         None => prompt,
     };
     let mut environment = filtered_environment(&granted, storage.is_some())?;
+    let live_rules_enabled = !job.lean
+        && matches!(job.kind.as_str(), "task" | "followup" | "direct" | "review" | "quick")
+        && loka_shared::command_rules::enforced_for(&job.cli)
+        && crate::cmd_hub::get().is_some();
     if let Some(policy) = job
         .command_rules
         .as_ref()
@@ -2113,6 +2228,17 @@ async fn execute_job_inner(
     {
         environment.insert(loka_shared::command_rules::ENV.to_string(), serde_json::to_string(policy)?);
     }
+    if live_rules_enabled {
+        environment.insert(crate::cmd_hub::LIVE_RULES_ENV.to_string(), "1".to_string());
+    }
+    let _rules_run = live_rules_enabled.then(|| {
+        crate::cmd_hub::OpenRulesRun::new(
+            job.lease_id,
+            job.command_rules.clone().unwrap_or_default(),
+            pids.clone(),
+            Some(rules_refresh),
+        )
+    });
     if !job.lean && !job.approved_actions.is_empty() {
         environment.insert(loka_shared::approvals::ENV.to_string(), serde_json::to_string(&job.approved_actions)?);
     }
@@ -2123,19 +2249,61 @@ async fn execute_job_inner(
     if room_answer {
         environment.insert(cli::ROOM_ANSWER_ENV.into(), "1".into());
     }
+    let has_screen = screen_launcher.is_some();
     add_gate_environment(&mut environment, root, job, browser, screen_launcher, apps_launcher);
     let browser_run = browser.map(|grant| OpenBrowserRun::new(job.lease_id, grant, pids.clone()));
+    let mut github_has_repo = job.workspace.repo.is_some();
+    let screen_run = has_screen.then(|| OpenScreenRun::new(job.lease_id, job.agent_id, pids.clone()));
     let github_run = match github_brokered(job, room_answer, storage.is_none(), &environment) {
         Some(gate) => {
             environment.extend(gate);
             let grant = crate::github_gate::grant_for(&workspace, job.workspace.repo.as_deref(), job.workspace.base_branch.as_deref()).await;
-            Some(crate::github_gate::OpenRun::new(job.lease_id, grant, pids.clone(), Some(lease_check.clone())))
+            github_has_repo = grant.repo.is_some();
+            Some(
+                crate::github_gate::OpenRun::new(job.lease_id, grant, pids.clone(), Some(lease_check.clone()))
+                    .with_repo_check(repo_check),
+            )
         }
         None => None,
     };
-    let prompt = if github_run.is_some() { format!("{prompt}\n\n{}", crate::github_gate::PROMPT_NOTE) } else { prompt };
-    let (host_run, host_notes) = host_access(job, &workspace, own_device && !room_answer, &mut environment, HostWiring { pids: pids.clone(), check: lease_check.clone(), claim: grant_claim, keys: granted.clone() }).await;
-    let prompt = host_notes.into_iter().fold(prompt, |prompt, note| format!("{prompt}\n\n{note}"));
+    let prompt = if github_run.is_some() {
+        let note = if github_has_repo {
+            crate::github_gate::PROMPT_NOTE
+        } else {
+            crate::github_gate::PROMPT_NOTE_NO_REPO
+        };
+        format!("{prompt}\n\n{note}")
+    } else {
+        prompt
+    };
+    let (host_run, host_notes) = host_access(
+        job,
+        &workspace,
+        own_device && !room_answer,
+        &mut environment,
+        HostWiring { pids: pids.clone(), check: lease_check.clone(), claim: grant_claim, refresh: grant_refresh, keys: granted.clone() },
+    )
+    .await;
+    let mut prompt = host_notes.into_iter().fold(prompt, |prompt, note| format!("{prompt}\n\n{note}"));
+    if matches!(job.kind.as_str(), "task" | "followup") {
+        if let Some(prior) = &job.prior_workspace {
+            let relative = validated_relative_path(&prior.key)?;
+            let workspaces = work_root.join("workspaces");
+            let candidate = workspaces.join(relative);
+            let mounted = cli::confine_prior_quest_dir(&workspaces, prior.task_id, &candidate, &workspace)?;
+            if let Some(dir) = &mounted {
+                environment.insert(cli::PRIOR_QUEST_DIR_ENV.to_string(), dir.display().to_string());
+            }
+            let note = cli::prior_quest_prompt_note(
+                prior.task_id,
+                &prior.title,
+                prior.pr_url.as_deref(),
+                prior.branch.as_deref(),
+                mounted.as_deref(),
+            );
+            prompt = format!("{prompt}\n\n{note}");
+        }
+    }
     if std::env::var_os("COMPOSE_PROJECT_NAME").is_none() {
         environment
             .entry("COMPOSE_PROJECT_NAME".into())
@@ -2246,11 +2414,7 @@ async fn execute_job_inner(
         steer: steer.map(cli::SteerSlot::new).unwrap_or_default(),
         omp_models,
         provider_keys: job.provider_keys.clone(),
-        readable_files: if job.lean && job.kind == "turn" {
-            skills.clone()
-        } else {
-            vertex_adc.into_iter().collect()
-        },
+        readable_files: readable_files_for_job(job, &skills, vertex_adc),
     };
     state_may_change.store(true, Ordering::Release);
     stages.lock().unwrap().prepare_ms = Some(prepare_started.elapsed().as_millis());
@@ -2321,6 +2485,7 @@ async fn execute_job_inner(
     drop(cli);
     drop(mcp_lease);
     drop(browser_run);
+    drop(screen_run);
     drop(github_run);
     drop(host_run);
     if let Some(watch) = keys_watch {
@@ -2360,6 +2525,9 @@ async fn execute_job_inner(
         stages.lock().unwrap().checkpoint_ms = Some(checkpoint_started.elapsed().as_millis());
     }
     checkpointed.store(true, Ordering::Release);
+    if let Some(detached) = detached_review.take() {
+        detached.cleanup().await;
+    }
     let mut result = outcome.map_err(|error| anyhow!(secrets.redact(&with_vertex_denial(loka_shared::cli_errors::chain(&error), vertex_denied.as_ref()))))?;
     result.output = secrets.redact(&result.output);
     let has_report = crate::world::prompts::parse_report(&result.output).is_some();
@@ -2472,6 +2640,26 @@ async fn publish_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
         bail!("publish repository does not match the workspace");
     }
     let workspace = prepare_workspace(root, &job.workspace).await?;
+    if !workspace.join(".git").exists() {
+        return Ok(ExecutionOutcome {
+            result: crate::cli::CliResult {
+                output: "No git checkout in this quest folder, nothing to publish".into(),
+                session_id: job.cli_session_id.clone(),
+                cost_usd: 0.0,
+                exit_code: 0,
+                usage: crate::cli::Usage::default(),
+                checkpoint: None,
+            },
+            pr_url: None,
+            pr_number: None,
+            publish_pr_state: None,
+            checked_pr_url: None,
+            publish_pr_checked_at: None,
+            work_summary: None,
+            context_sent: None,
+            published_head: None,
+        });
+    }
     let mut recorded_pr_open_at = None;
     let tracked_pr = tracked_publish_pr(publish)?;
     let tracked_pr_matches_workspace = tracked_pr.is_some_and(|tracked| tracked.repo().eq_ignore_ascii_case(repo));
@@ -3177,13 +3365,31 @@ fn listen_for_browser(root: &Path) -> Result<()> {
 }
 
 async fn answer_browser(mut stream: tokio::net::UnixStream, root: PathBuf) -> Result<()> {
-    let pid = stream.peer_cred()?.pid().context("runner browser peer has no pid")?;
-    let grant = browser_grant_for_process(pid as u32).context("runner browser peer is not part of a run that was given the browser")?;
+    let pid = stream.peer_cred()?.pid().context("runner browser peer has no pid")? as u32;
     let mut asked = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), (&mut stream).take(crate::browser::REQUEST_LIMIT).read_to_end(&mut asked))
         .await
         .context("runner browser peer asked nothing")??;
     let args = crate::browser::read_request(&asked).context("runner browser peer sent an unknown request")?;
+    if args.first().map(String::as_str) == Some(crate::screen::REQUEST_PREFIX) {
+        let Some(agent_id) = screen_grant_for_process(pid) else {
+            let reply = crate::browser::Reply::Refused { message: "screen capture only runs inside a Loka job that was given it".into(), blocked: false };
+            let _ = stream.write_all(&serde_json::to_vec(&reply)?).await;
+            let _ = stream.shutdown().await;
+            bail!("runner screen peer is not part of a run that was given screen capture");
+        };
+        let rest = args[1..].to_vec();
+        let reply: crate::browser::Reply = tokio::task::spawn_blocking(move || crate::screen::serve(&root, agent_id, &rest).into()).await?;
+        stream.write_all(&serde_json::to_vec(&reply)?).await?;
+        stream.shutdown().await?;
+        return Ok(());
+    }
+    let Some(grant) = browser_grant_for_process(pid) else {
+        let reply = crate::browser::Reply::Refused { message: crate::browser::OUTSIDE_A_RUN.into(), blocked: false };
+        let _ = stream.write_all(&serde_json::to_vec(&reply)?).await;
+        let _ = stream.shutdown().await;
+        bail!("runner browser peer is not part of a run that was given the browser");
+    };
     let reply: crate::browser::Reply = tokio::task::spawn_blocking(move || crate::browser::serve(&root, grant, &args).into()).await?;
     stream.write_all(&serde_json::to_vec(&reply)?).await?;
     stream.shutdown().await?;
@@ -3374,6 +3580,9 @@ async fn prepare_workspace(root: &Path, workspace: &RunnerWorkspace) -> Result<P
         return secure_create_dir(&workspaces, target.strip_prefix(&workspaces)?, true).await;
     };
     let repo = validate_repo(repo)?;
+    if target.exists() && !target.join(".git").exists() {
+        return Ok(target);
+    }
     let repo_path = repository_path(root, repo).await?;
     if !target.exists() {
         let branch = workspace
@@ -3528,9 +3737,10 @@ async fn materialize_skills(root: &Path, job: &RunnerJob) -> Result<Vec<PathBuf>
 async fn materialize_browser(root: &Path, job: &RunnerJob, grant: crate::browser::Grant) -> Result<PathBuf> {
     let profiles = secure_create_dir(root, Path::new("browser"), false).await?;
     secure_create_dir(&profiles, Path::new(&crate::browser::Place::of(root, grant.agent_id).profile_name()), false).await?;
+    crate::browser::remember_session_run(root, grant);
     let dir = secure_create_dir(&root.join("skills"), Path::new(&job.session_id.to_string()), false).await?;
     let path = dir.join("browser.md");
-    let launcher = crate::browser::launcher(grant.agent_id, grant.run_id).ok_or_else(|| anyhow::anyhow!("the browser launcher path is not usable"))?;
+    let launcher = crate::browser::launcher(grant.agent_id, grant.session_id).ok_or_else(|| anyhow::anyhow!("the browser launcher path is not usable"))?;
     tokio::fs::write(&path, crate::browser::skill(&launcher, grant.reach)).await?;
     Ok(path)
 }
@@ -3635,6 +3845,9 @@ fn add_gate_environment(
     }
     if let Some(launcher) = screen_launcher {
         environment.entry(crate::screen::LAUNCHER_ENV.to_string()).or_insert(launcher);
+        if let Ok(socket) = crate::browser::socket_for(root) {
+            environment.insert(crate::screen::SOCKET_ENV.to_string(), socket.display().to_string());
+        }
     }
     if let Some(launcher) = apps_launcher {
         environment.entry(crate::apps::LAUNCHER_ENV.to_string()).or_insert(launcher);
@@ -3642,6 +3855,13 @@ fn add_gate_environment(
     }
 }
 
+fn readable_files_for_job(job: &RunnerJob, skills: &[PathBuf], vertex_adc: Option<PathBuf>) -> Vec<PathBuf> {
+    if (job.lean && job.kind == "turn") || job.cli == "cursor" {
+        skills.iter().cloned().chain(vertex_adc).collect()
+    } else {
+        vertex_adc.into_iter().collect()
+    }
+}
 fn filtered_environment(
     environment: &BTreeMap<String, String>,
     persistent: bool,
@@ -3692,36 +3912,7 @@ fn vertex_adc_file(
     if !valid_job {
         bail!("runner job contains an invalid Vertex credential file grant");
     }
-    validated_vertex_adc_path(granted).map(Some)
-}
-
-fn validated_vertex_adc_path(value: &str) -> Result<PathBuf> {
-    #[cfg(unix)]
-    use std::os::unix::fs::MetadataExt;
-
-    let configured = PathBuf::from(value);
-    let home = std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .context("HOME is required for a Vertex credential file grant")?;
-    let canonical_home = std::fs::canonicalize(home).context("failed to validate the Vertex credential file grant")?;
-    let canonical = std::fs::canonicalize(&configured).context("failed to validate the Vertex credential file grant")?;
-    let parent = canonical.parent().context("invalid Vertex credential file grant")?;
-    let config = canonical_home.join(".config");
-    if !configured.is_absolute()
-        || configured.as_os_str() != canonical.as_os_str()
-        || canonical.file_name().and_then(|name| name.to_str()) != Some("application_default_credentials.json")
-        || parent.parent() != Some(config.as_path())
-        || parent.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("gcloud"))
-    {
-        bail!("invalid Vertex credential file grant");
-    }
-    let metadata = std::fs::symlink_metadata(&canonical).context("failed to validate the Vertex credential file grant")?;
-    #[cfg(unix)]
-    if !metadata.is_file() || metadata.nlink() != 1 || metadata.uid() != cli::runner_uid() || metadata.mode() & 0o777 != 0o600 {
-        bail!("Vertex credential file grant must name a private owner file");
-    }
-    Ok(canonical)
+    crate::omp::validated_vertex_adc_path(granted).map(Some)
 }
 
 fn validated_relative_path(value: &str) -> Result<PathBuf> {
@@ -3848,6 +4039,7 @@ fn capabilities() -> Value {
             "omp": crate::model_catalog::command_exists("omp")
         },
         "browser": browser_ready(),
+        "browser_unhealthy": crate::browser::unhealthy_reason(),
         "browser_view": crate::browser::shows_live_view(),
         "screen": crate::screen::installed(),
         "apps": crate::apps::installed(),
@@ -4475,9 +4667,21 @@ mod tests {
         Err(crate::browser::check_url("http://192.168.1.9/", reach).unwrap_err())
     }
 
+    struct ResetBrowserSocket;
+
+    impl Drop for ResetBrowserSocket {
+        fn drop(&mut self) {
+            let mut state = BROWSER_SOCKET_STATE.lock().unwrap();
+            state.listener = None;
+            state.path = None;
+            state.failing = false;
+        }
+    }
+
     #[tokio::test]
     async fn the_browser_socket_the_runner_listens_on_is_the_one_jobs_are_given() {
         let _browser_fixture = BROWSER_FIXTURES.lock().await;
+        let _reset_socket = ResetBrowserSocket;
         let base = std::env::temp_dir().join(format!("loka-browser-sock-{}", Uuid::new_v4().simple()));
         let root = base.join("Library").join("Application Support").join("dev.ygpt.loka").join("runner");
         std::fs::create_dir_all(root.join("leases")).unwrap();
@@ -4485,7 +4689,7 @@ mod tests {
         let clean_up = || {
             let _ = std::fs::remove_file(&moved);
             let _ = std::fs::remove_dir(moved.parent().unwrap());
-            std::fs::remove_dir_all(&base).unwrap();
+            let _ = std::fs::remove_dir_all(&base);
         };
         if let Err(error) = listen_for_browser(&root) {
             let denied = error.chain().filter_map(|cause| cause.downcast_ref::<std::io::Error>()).any(|io| io.kind() == std::io::ErrorKind::PermissionDenied);
@@ -4526,10 +4730,46 @@ mod tests {
         std::fs::remove_file(&moved).unwrap();
         assert!(!BROWSER_SOCKET_STATE.lock().unwrap().listener.as_ref().unwrap().listening(), "a removed socket is a dead listener");
         assert!(browser_socket_ready(), "the readiness check opens it again before anything is offered");
-        assert_eq!(ask(socket, |pid, me| pid == me, &job).await.unwrap(), refused_for(grant.reach), "and jobs reach the reopened socket");
-        drop(other_run);
+        assert_eq!(ask(socket.clone(), |pid, me| pid == me, &job).await.unwrap(), refused_for(grant.reach), "and jobs reach the reopened socket");
+
         drop(run);
-        BROWSER_SOCKET_STATE.lock().unwrap().listener = None;
+        crate::browser::remember_session_run(&root, grant);
+        let mut resumed = job.clone();
+        resumed.previous_run_id = Some(job.run_id);
+        resumed.run_id = Uuid::new_v4();
+        resumed.lease_id = Uuid::new_v4();
+        let resumed_grant = browser_grant(&resumed, true).unwrap();
+        crate::browser::remember_session_run(&root, resumed_grant);
+        let mut resumed_env = BTreeMap::new();
+        add_gate_environment(&mut resumed_env, &root, &resumed, Some(resumed_grant), None, None);
+        assert_eq!(resumed_env.get(crate::browser::LAUNCHER_ENV), environment.get(crate::browser::LAUNCHER_ENV), "resumed runs keep the exact same launcher string");
+        let resumed_run = OpenBrowserRun::new(resumed.lease_id, resumed_grant, Arc::new(Mutex::new(vec![(me, cli::process_start(me))])));
+        let session_args = vec![job.agent_id.to_string(), job.session_id.to_string(), "open".into(), "http://192.168.1.9/".into()];
+        let resumed_received = tokio::task::spawn_blocking({
+            let socket = socket.clone();
+            move || {
+                let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+                crate::browser::request(&mut stream, &session_args, |pid| pid == me)
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(resumed_received, refused_for(resumed_grant.reach), "a resumed run accepts the session launcher over the real socket");
+        let legacy_args = vec![job.agent_id.to_string(), job.run_id.to_string(), "open".into(), "http://192.168.1.9/".into()];
+        let legacy_received = tokio::task::spawn_blocking({
+            let socket = socket.clone();
+            move || {
+                let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+                crate::browser::request(&mut stream, &legacy_args, |pid| pid == me)
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(legacy_received, refused_for(resumed_grant.reach), "a resumed transcript using an older run-id launcher stays admitted over the real socket");
+        assert!(ask(socket, |pid, me| pid == me, &other_job).await.unwrap().is_err_and(|refusal| refusal.to_string().contains("use the exact launcher")), "other quests stay refused after resume");
+        drop(resumed_run);
+        drop(other_run);
+        drop(_reset_socket);
         clean_up();
     }
 
@@ -4556,7 +4796,7 @@ mod tests {
             let mut environment = BTreeMap::from([(crate::browser::SOCKET_ENV.to_string(), "/spoofed.sock".to_string())]);
             add_gate_environment(&mut environment, Path::new("/runner"), &job, grant, None, None);
             if let Some(launcher) = environment.get(crate::browser::LAUNCHER_ENV) {
-                assert!(launcher.ends_with(&format!(" browser {} {}", job.agent_id, job.run_id)), "no mode word in {launcher}");
+                assert!(launcher.ends_with(&format!(" browser {} {}", job.agent_id, job.session_id)), "no mode word in {launcher}");
             }
             let Some(grant) = grant else {
                 assert_eq!(environment[crate::browser::SOCKET_ENV], "/spoofed.sock", "{kind} gets no runner socket");
@@ -4580,9 +4820,13 @@ mod tests {
             }
             drop(run);
             assert_eq!(browser_grant_for_process(gate_pid), None, "{kind}: the grant ends with the run");
-            let (runner_end, _gate_end) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (runner_end, mut gate_end) = std::os::unix::net::UnixStream::pair().unwrap();
             runner_end.set_nonblocking(true).unwrap();
-            assert!(answer_browser(tokio::net::UnixStream::from_std(runner_end).unwrap(), std::env::temp_dir()).await.is_err());
+            let answered = tokio::spawn(answer_browser(tokio::net::UnixStream::from_std(runner_end).unwrap(), std::env::temp_dir()));
+            let args = private_page(&job, "");
+            let refused = tokio::task::spawn_blocking(move || crate::browser::request(&mut gate_end, &args, |pid| pid == me)).await.unwrap();
+            assert!(answered.await.unwrap().is_err());
+            assert_eq!(refused, Err(crate::browser::Refusal::Usage(crate::browser::OUTSIDE_A_RUN.into())));
         }
     }
 
@@ -4600,5 +4844,55 @@ mod tests {
         assert_eq!(mapped.kind, "result");
         assert_eq!(mapped.text.chars().count(), loka_shared::run_recording::EVENT_MAX_CHARS);
         assert_eq!(mapped.raw_bytes, Some(700_000));
+    }
+
+    #[tokio::test]
+    async fn publish_job_skips_non_git_scratch_folder_after_mid_run_repo_attach() {
+        let root = std::env::temp_dir().join(format!("loka-publish-scratch-{}", Uuid::new_v4().simple()));
+        let scratch = root.join("workspaces").join("tasks").join("q1").join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(scratch.join("notes.txt"), "findings").unwrap();
+        let mut job = quest_job("publish");
+        job.workspace.key = "tasks/q1/scratch".into();
+        job.workspace.repo = Some("acme/widgets".into());
+        job.workspace.base_branch = Some("main".into());
+        job.publish = Some(loka_shared::runners::RunnerPublish {
+            repo: "acme/widgets".into(),
+            branch: "fix-q1".into(),
+            recovery_branch: None,
+            base_branch: "main".into(),
+            commit_message: "feat: scratch attach".into(),
+            pr_title: "Scratch attach".into(),
+            pr_body: "Body".into(),
+            pr_url: None,
+            pr_number: None,
+            reported_pr_number: None,
+            stack_onto_pr: None,
+            other_writer: None,
+        });
+        let outcome = publish_job(&root, &job).await.expect("publish on scratch folder skips cleanly");
+        assert_eq!(outcome.result.exit_code, 0);
+        assert_eq!(outcome.pr_url, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cursor_quests_receive_injected_skills_while_other_non_lean_runs_keep_only_adc() {
+        let skills = vec![PathBuf::from("/runner/skills/s/browser.md"), PathBuf::from("/runner/skills/s/notes.md")];
+        let adc = Some(PathBuf::from("/Users/me/.config/gcloud/adc.json"));
+        let mut cursor_task = quest_job("task");
+        cursor_task.cli = "cursor".into();
+        let cursor_files = readable_files_for_job(&cursor_task, &skills, adc.clone());
+        assert_eq!(cursor_files.len(), 3);
+        assert!(cursor_files.contains(&skills[0]) && cursor_files.contains(&skills[1]) && cursor_files.contains(adc.as_ref().unwrap()));
+
+        let mut omp_task = quest_job("task");
+        omp_task.cli = "omp".into();
+        assert_eq!(readable_files_for_job(&omp_task, &skills, adc.clone()), vec![adc.clone().unwrap()]);
+
+        let mut lean_turn = quest_job("turn");
+        lean_turn.cli = "claude".into();
+        lean_turn.lean = true;
+        assert_eq!(readable_files_for_job(&lean_turn, &skills, None), skills);
     }
 }

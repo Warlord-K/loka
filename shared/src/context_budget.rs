@@ -12,6 +12,8 @@ use crate::world::{clone_run, AgentSession, NewEvent, RunClone, WorldAgent, Worl
 pub const RESERVE_PERCENT: i64 = 15;
 pub const RESERVE_MIN_TOKENS: i64 = 16_384;
 pub const RECOVERY_CAUSE: &str = "context_recovery";
+pub const DEFAULT_HANDOFF_TURNS: i64 = 6;
+pub const DEFAULT_HANDOFF_SPEND_SHARE: f64 = 0.5;
 pub const RECOVERY_CAUSES: [&str; 2] = [RECOVERY_CAUSE, FRESH_RETRY_CAUSE];
 pub const RESUMED_KINDS: [&str; 4] = ["followup", "review", "quick", "direct"];
 pub const RECOVERED_KINDS: [&str; 6] = ["task", "followup", "review", "quick", "direct", "aside"];
@@ -75,6 +77,79 @@ pub enum RequestPlan {
     Checkpoint,
 }
 
+pub fn handoff_turn_limit_env() -> Option<i64> {
+    std::env::var("WORLD_HANDOFF_MAX_TURNS").ok().and_then(|raw| raw.trim().parse::<i64>().ok())
+}
+
+pub fn handoff_spend_limit_env() -> Option<f64> {
+    std::env::var("WORLD_HANDOFF_SPEND_USD").ok().and_then(|raw| raw.trim().parse::<f64>().ok())
+}
+
+pub fn effective_handoff_turns(task_override: Option<i32>, env_override: Option<i64>) -> Option<i64> {
+    if let Some(turns) = task_override {
+        return (turns > 0).then_some(i64::from(turns));
+    }
+    match env_override {
+        Some(v) if v <= 0 => None,
+        Some(v) => Some(v),
+        None => Some(DEFAULT_HANDOFF_TURNS),
+    }
+}
+
+pub fn effective_handoff_spend_usd(
+    task_override: Option<f64>,
+    quest_max_spend_usd: Option<f64>,
+    env_override: Option<f64>,
+) -> Option<f64> {
+    if let Some(usd) = task_override {
+        return (usd.is_finite() && usd > 0.0).then_some(usd);
+    }
+    match env_override {
+        Some(v) if !v.is_finite() || v <= 0.0 => None,
+        Some(v) => Some(v),
+        None => quest_max_spend_usd
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|max| max * DEFAULT_HANDOFF_SPEND_SHARE),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BudgetHandoffTrigger {
+    pub turns_since_handoff: i64,
+    pub turn_limit: Option<i64>,
+    pub spend_since_handoff_usd: f64,
+    pub spend_limit_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HandoffReason {
+    Context,
+    Turns { turns: i64, limit: i64 },
+    Spend { spend_usd: f64, limit_usd: f64 },
+}
+
+impl BudgetHandoffTrigger {
+    pub fn reason(&self) -> Option<HandoffReason> {
+        if let Some(limit) = self.turn_limit.filter(|limit| *limit > 0) {
+            if self.turns_since_handoff >= limit {
+                return Some(HandoffReason::Turns {
+                    turns: self.turns_since_handoff,
+                    limit,
+                });
+            }
+        }
+        if let Some(limit_usd) = self.spend_limit_usd.filter(|limit| limit.is_finite() && *limit > 0.0) {
+            if self.spend_since_handoff_usd >= limit_usd {
+                return Some(HandoffReason::Spend {
+                    spend_usd: self.spend_since_handoff_usd,
+                    limit_usd,
+                });
+            }
+        }
+        None
+    }
+}
+
 pub fn request_plan(need: i64, budget: i64, native: bool, compacted_last: bool) -> RequestPlan {
     if need < budget {
         RequestPlan::Send
@@ -83,6 +158,21 @@ pub fn request_plan(need: i64, budget: i64, native: bool, compacted_last: bool) 
     } else {
         RequestPlan::Checkpoint
     }
+}
+
+pub fn request_plan_with_budget(
+    need: i64,
+    budget: i64,
+    native: bool,
+    compacted_last: bool,
+    handoff: Option<&BudgetHandoffTrigger>,
+) -> (RequestPlan, Option<HandoffReason>) {
+    if let Some(reason) = handoff.and_then(BudgetHandoffTrigger::reason) {
+        return (RequestPlan::Checkpoint, Some(reason));
+    }
+    let plan = request_plan(need, budget, native, compacted_last);
+    let reason = (plan == RequestPlan::Checkpoint).then_some(HandoffReason::Context);
+    (plan, reason)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,7 +349,19 @@ pub fn context_line(path: &str, note: &Value) -> Option<String> {
     let short = |key: &str| note.get(key).and_then(Value::as_str).map(|id| id.chars().take(8).collect::<String>());
     match path {
         "native" => Some(format!("Context: compacted the session before this request{sizes}.")),
-        "checkpoint" => Some(format!("Context: continued in a fresh session from a checkpoint before this request{sizes}.")),
+        "checkpoint" => match note.get("handoff_reason").and_then(Value::as_str) {
+            Some("turns") => {
+                let turns = note.get("turns_since_handoff").and_then(Value::as_i64).unwrap_or(0);
+                let limit = note.get("turn_limit").and_then(Value::as_i64).unwrap_or(0);
+                Some(format!("Context: handed off to a fresh session after {turns} runs (threshold {limit})."))
+            }
+            Some("spend") => {
+                let spend = note.get("spend_since_handoff_usd").and_then(Value::as_f64).unwrap_or(0.0);
+                let limit = note.get("spend_limit_usd").and_then(Value::as_f64).unwrap_or(0.0);
+                Some(format!("Context: handed off to a fresh session at ${spend:.2} spent since last handoff (threshold ${limit:.2})."))
+            }
+            _ => Some(format!("Context: continued in a fresh session from a checkpoint before this request{sizes}.")),
+        },
         "recovery" => Some(match (short("recovers"), note.get("action").and_then(Value::as_str)) {
             (Some(failed), _) => format!("Context: continues run {failed} once in a fresh session after it ran out of context."),
             (None, Some(action)) => format!("Context: this turn ran out of context, so the main session was queued to {action}."),
@@ -281,19 +383,30 @@ pub fn checkpoint_intro(name: &str, backend: &str, used: i64, budget: i64) -> St
     )
 }
 
+pub fn budget_handoff_intro(name: &str, backend: &str, reason: HandoffReason) -> String {
+    match reason {
+        HandoffReason::Turns { turns, limit } => format!(
+            "[budget handoff] You are {name}. This quest session ran {turns} turns since its last handoff (threshold {limit}), so Loka rotated it into a fresh {backend} session to keep context sharp. What follows is a bounded summary of verified artifacts and where things stand; check the worktree before changing anything."
+        ),
+        HandoffReason::Spend { spend_usd, limit_usd } => format!(
+            "[budget handoff] You are {name}. This quest session spent ${spend_usd:.2} since its last handoff (threshold ${limit_usd:.2}), so Loka rotated it into a fresh {backend} session to avoid compounding prompt cost. What follows is a bounded summary of verified artifacts and where things stand; check the worktree before changing anything."
+        ),
+        HandoffReason::Context => checkpoint_intro(name, backend, 0, 0),
+    }
+}
+
 pub fn recovery_intro(name: &str, backend: &str) -> String {
     format!(
         "[context recovered] You are {name}. Your last run hit the model's context limit, so Loka continued it once in a fresh {backend} session. What follows is a bounded summary of where things stand; trust it, then check the worktree or files before changing anything."
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Why {
-    Checkpoint { used: i64, budget: i64 },
+    Checkpoint { used: i64, budget: i64, reason: HandoffReason },
     Recovery,
     Lost,
 }
-
 enum Restart {
     Overflow,
     Lost(Box<Lost>),
@@ -385,6 +498,55 @@ impl WorldStore {
         Ok(Measured { used, reported: session.context_tokens > 0, compacted_last })
     }
 
+    async fn budget_handoff_trigger(
+        &self,
+        session: &AgentSession,
+        run: &RunFacts,
+    ) -> Result<Option<BudgetHandoffTrigger>> {
+        if run.kind != "followup" {
+            return Ok(None);
+        }
+        let Some(task_id) = run.task_id.or(session.task_id) else {
+            return Ok(None);
+        };
+        let task_row = sqlx::query_as::<_, (String, Option<f64>, Option<i32>, Option<f64>)>(
+            "SELECT pace, max_spend_usd, handoff_max_turns, handoff_spend_usd FROM agent_tasks WHERE id = $1",
+        )
+        .bind(task_id)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some((pace, max_spend_usd, handoff_max_turns, handoff_spend_usd)) = task_row else {
+            return Ok(None);
+        };
+        let quest_max_spend = max_spend_usd.unwrap_or_else(|| crate::quests::default_max_spend_usd_for_pace(&pace));
+        let turn_limit = effective_handoff_turns(handoff_max_turns, handoff_turn_limit_env());
+        let spend_limit_usd = effective_handoff_spend_usd(
+            handoff_spend_usd,
+            Some(quest_max_spend),
+            handoff_spend_limit_env(),
+        );
+        let (turns_since_handoff, spend_since_handoff_usd): (i64, f64) = sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(SUM(r.cost_usd), 0.0)::float8
+             FROM session_runs r
+             JOIN agent_sessions s ON s.id = r.session_id
+             WHERE r.session_id = $1
+               AND r.id <> $2
+               AND r.kind IN ('task', 'followup')
+               AND r.status IN ('completed', 'failed', 'timed_out')
+               AND (s.last_handoff_at IS NULL OR r.created_at > s.last_handoff_at)",
+        )
+        .bind(session.id)
+        .bind(run.id)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(Some(BudgetHandoffTrigger {
+            turns_since_handoff,
+            turn_limit,
+            spend_since_handoff_usd,
+            spend_limit_usd,
+        }))
+    }
+
     pub async fn prepare_request(&self, run_id: Uuid) -> Result<Prepared> {
         let Some(run) = self.run_facts(run_id).await? else {
             return Ok(Prepared::Send);
@@ -399,8 +561,15 @@ impl WorldStore {
         let need = need(measured.used, run.prompt.len() as i64);
         let budget = request_budget_with(&run.kind, window(&session.backend, &session.model), fixed_limit());
         let native = compact_unsupported(&session.backend).is_none();
-        let plan = request_plan(need, budget, native, measured.compacted_last);
-        let note = json!({
+        let trigger = self.budget_handoff_trigger(&session, &run).await?;
+        let (plan, handoff_reason) = request_plan_with_budget(
+            need,
+            budget,
+            native,
+            measured.compacted_last,
+            trigger.as_ref(),
+        );
+        let mut note = json!({
             "need": need,
             "budget": budget,
             "window": window(&session.backend, &session.model),
@@ -408,6 +577,23 @@ impl WorldStore {
             "reported": measured.reported,
             "compacted_last": measured.compacted_last,
         });
+        if let Some(reason) = handoff_reason {
+            match reason {
+                HandoffReason::Turns { turns, limit } => {
+                    note["handoff_reason"] = json!("turns");
+                    note["turns_since_handoff"] = json!(turns);
+                    note["turn_limit"] = json!(limit);
+                }
+                HandoffReason::Spend { spend_usd, limit_usd } => {
+                    note["handoff_reason"] = json!("spend");
+                    note["spend_since_handoff_usd"] = json!(spend_usd);
+                    note["spend_limit_usd"] = json!(limit_usd);
+                }
+                HandoffReason::Context => {
+                    note["handoff_reason"] = json!("context");
+                }
+            }
+        }
         match plan {
             RequestPlan::Send => Ok(Prepared::Send),
             RequestPlan::Compact => {
@@ -420,12 +606,15 @@ impl WorldStore {
                 let Some(agent) = self.get_agent(run.agent_id).await? else {
                     return Ok(Prepared::Send);
                 };
-                let prompt = self.continuation(&agent, &session, &run, Why::Checkpoint { used: need, budget }).await?;
+                let reason = handoff_reason.unwrap_or(HandoffReason::Context);
+                let prompt = self
+                    .continuation(&agent, &session, &run, Why::Checkpoint { used: need, budget, reason })
+                    .await?;
                 let checkpointed = self.restart_cli_session(&session, &run, &prompt, ContextPath::Checkpoint, note).await?;
                 if !checkpointed {
                     return Ok(Prepared::Send);
                 }
-                tracing::info!(run = %run.id, session = %session.id, need, budget, "Session over its context budget, continuing in a fresh session from a checkpoint");
+                tracing::info!(run = %run.id, session = %session.id, need, budget, ?reason, "Continuing quest in a fresh session from a checkpoint handoff");
                 Ok(Prepared::Checkpoint { prompt })
             }
         }
@@ -490,7 +679,8 @@ impl WorldStore {
     async fn continuation(&self, agent: &WorldAgent, session: &AgentSession, run: &RunFacts, why: Why) -> Result<String> {
         let lost = why == Why::Lost;
         let intro = match why {
-            Why::Checkpoint { used, budget } => checkpoint_intro(&agent.name, &session.backend, used, budget),
+            Why::Checkpoint { used, budget, reason: HandoffReason::Context } => checkpoint_intro(&agent.name, &session.backend, used, budget),
+            Why::Checkpoint { reason, .. } => budget_handoff_intro(&agent.name, &session.backend, reason),
             Why::Recovery => recovery_intro(&agent.name, &session.backend),
             Why::Lost => self.fresh_start_memory(agent, &lost_intro(&agent.name, &session.backend, false)).await?,
         };
@@ -975,6 +1165,7 @@ async fn fresh_cli_session(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, sessi
     Ok(sqlx::query(
         "UPDATE agent_sessions SET cli_session_id = NULL, usage_baseline = '{}'::jsonb, context_tokens = 0, context_sent = '{}'::jsonb,
            rules_hash = NULL, compact_floor = NULL, auto_compact_floor = NULL, rewind = NULL, summary = COALESCE($3, summary),
+           last_handoff_at = NOW(), handoff_count = handoff_count + 1,
            asked_by = CASE WHEN role = 'quick' THEN COALESCE(asked_by, '{}'::jsonb) || jsonb_build_object('switched', true) ELSE asked_by END,
            status = CASE WHEN status = 'archived' THEN status ELSE 'active' END, updated_at = NOW()
          WHERE id = $1 AND ($2::text IS NULL OR (cli_session_id = $2 AND status <> 'archived'))",
@@ -1548,5 +1739,57 @@ mod tests {
         assert_eq!(after_complete, 120_000, "once a newer run completes and persists context_tokens, older failed runs are not double-counted");
 
         f.cleanup().await
+    }
+
+    #[test]
+    fn spend_and_turn_thresholds_trigger_checkpoint_handoff_before_context_overflow() {
+        let below = BudgetHandoffTrigger {
+            turns_since_handoff: 5,
+            turn_limit: Some(6),
+            spend_since_handoff_usd: 3.5,
+            spend_limit_usd: Some(7.5),
+        };
+        assert_eq!(
+            request_plan_with_budget(40_000, 140_000, true, false, Some(&below)),
+            (RequestPlan::Send, None)
+        );
+        assert_eq!(
+            request_plan_with_budget(150_000, 140_000, true, false, Some(&below)),
+            (RequestPlan::Compact, None)
+        );
+
+        let by_turns = BudgetHandoffTrigger {
+            turns_since_handoff: 6,
+            turn_limit: Some(6),
+            spend_since_handoff_usd: 1.0,
+            spend_limit_usd: Some(7.5),
+        };
+        assert_eq!(
+            request_plan_with_budget(40_000, 140_000, true, false, Some(&by_turns)),
+            (RequestPlan::Checkpoint, Some(HandoffReason::Turns { turns: 6, limit: 6 }))
+        );
+
+        let by_spend = BudgetHandoffTrigger {
+            turns_since_handoff: 2,
+            turn_limit: Some(6),
+            spend_since_handoff_usd: 7.5,
+            spend_limit_usd: Some(7.5),
+        };
+        assert_eq!(
+            request_plan_with_budget(40_000, 140_000, true, false, Some(&by_spend)),
+            (RequestPlan::Checkpoint, Some(HandoffReason::Spend { spend_usd: 7.5, limit_usd: 7.5 }))
+        );
+
+        assert_eq!(effective_handoff_turns(None, None), Some(DEFAULT_HANDOFF_TURNS));
+        assert_eq!(effective_handoff_turns(Some(4), Some(10)), Some(4));
+        assert_eq!(effective_handoff_turns(None, Some(0)), None);
+        assert_eq!(effective_handoff_spend_usd(None, Some(15.0), None), Some(7.5));
+        assert_eq!(effective_handoff_spend_usd(Some(2.0), Some(15.0), Some(5.0)), Some(2.0));
+        assert_eq!(effective_handoff_spend_usd(None, Some(15.0), Some(0.0)), None);
+
+        let turns_note = json!({ "handoff_reason": "turns", "turns_since_handoff": 6, "turn_limit": 6 });
+        assert!(context_line("checkpoint", &turns_note).unwrap().contains("after 6 runs (threshold 6)"));
+        let spend_note = json!({ "handoff_reason": "spend", "spend_since_handoff_usd": 7.5, "spend_limit_usd": 7.5 });
+        assert!(context_line("checkpoint", &spend_note).unwrap().contains("$7.50 spent"));
     }
 }

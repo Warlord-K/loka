@@ -11,6 +11,8 @@ import { Shimmer } from "./work-ui";
 
 const PREF_KEY = "world.transcript.thinking";
 const prefListeners = new Set<() => void>();
+export const CHAT_THINKING_KEY = "world.chat.thinking";
+const chatPrefListeners = new Set<() => void>();
 function readPref(): boolean {
   if (typeof window === "undefined") return false;
   try {
@@ -43,6 +45,40 @@ function subscribePref(listener: () => void): () => void {
 export function useThinkingPref(): [boolean, (open: boolean) => void] {
   const expanded = useSyncExternalStore(subscribePref, readPref, () => false);
   return [expanded, setThinkingPref];
+}
+
+export function readChatThinkingPref(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(CHAT_THINKING_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+export function setChatThinkingPref(show: boolean) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(CHAT_THINKING_KEY, show ? "on" : "off");
+  } catch {}
+  for (const listener of chatPrefListeners) listener();
+}
+
+function subscribeChatPref(listener: () => void): () => void {
+  chatPrefListeners.add(listener);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === CHAT_THINKING_KEY) listener();
+  };
+  if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
+  return () => {
+    chatPrefListeners.delete(listener);
+    if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
+  };
+}
+
+export function useChatThinkingPref(): [boolean, (show: boolean) => void] {
+  const show = useSyncExternalStore(subscribeChatPref, readChatThinkingPref, () => false);
+  return [show, setChatThinkingPref];
 }
 
 export function formatThoughtLabel(durationMs?: number | null): string {

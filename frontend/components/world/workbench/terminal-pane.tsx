@@ -17,12 +17,12 @@ export function TerminalPane({
   onHide: () => void;
   onError: (message: string) => void;
   readerRef?: MutableRefObject<TerminalReader | null>;
-  request?: { id: number; command: string } | null;
+  request?: { id: number; command: string; shell?: string | null } | null;
   onRequestTaken?: (id: number) => void;
   onQuote?: (quote: MessageQuote) => void;
 }) {
   const source = useMemo<TerminalSource>(() => ({ kind: "workshop", sessionKey }), [sessionKey]);
-  const asked = useMemo(() => (request ? { id: request.id, command: request.command, runnerId: null } : null), [request]);
+  const asked = useMemo(() => (request ? { id: request.id, command: request.command, shell: request.shell ?? null, runnerId: null } : null), [request]);
   return (
     <TerminalPanel
       meId={null}

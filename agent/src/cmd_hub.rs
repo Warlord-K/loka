@@ -1,23 +1,91 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result};
+use futures_util::future::BoxFuture;
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tracing::warn;
+use uuid::Uuid;
 
 pub const HUB_ENV: &str = "LOKA_CMD_HUB";
 pub const REAL_SHELL_ENV: &str = "LOKA_REAL_SHELL";
 pub const HOST_EXEC_ENV: &str = "LOKA_HOST_EXEC";
+pub const LIVE_RULES_ENV: &str = "LOKA_CMD_RULES_LIVE";
 pub const SHELL_NAMES: &[&str] = &["bash", "zsh"];
 const MARK: &str = "loka-secret-";
 const MAX_REQUEST: u64 = 4 * 1024 * 1024;
 const HOST_WAIT: std::time::Duration = std::time::Duration::from_secs(11 * 60);
+const RULES_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
+pub type RulesPids = Arc<Mutex<Vec<(u32, Option<u64>)>>>;
+pub type RulesRefresh = Arc<dyn Fn(Uuid) -> BoxFuture<'static, Option<loka_shared::command_rules::Policy>> + Send + Sync>;
+
+struct RulesRun {
+    pids: RulesPids,
+    policy: loka_shared::command_rules::Policy,
+    refresh: Option<RulesRefresh>,
+}
+
+static RULES_RUNS: Mutex<BTreeMap<Uuid, RulesRun>> = Mutex::new(BTreeMap::new());
+
+pub struct OpenRulesRun(Uuid);
+
+impl OpenRulesRun {
+    pub fn new(
+        lease_id: Uuid,
+        policy: loka_shared::command_rules::Policy,
+        pids: RulesPids,
+        refresh: Option<RulesRefresh>,
+    ) -> Self {
+        RULES_RUNS.lock().unwrap().insert(lease_id, RulesRun { pids, policy, refresh });
+        Self(lease_id)
+    }
+}
+
+impl Drop for OpenRulesRun {
+    fn drop(&mut self) {
+        RULES_RUNS.lock().unwrap().remove(&self.0);
+    }
+}
+
+pub fn set_command_rules(lease_id: Uuid, policy: loka_shared::command_rules::Policy) {
+    if let Some(run) = RULES_RUNS.lock().unwrap().get_mut(&lease_id) {
+        run.policy = policy;
+    }
+}
+
+fn rules_run_for_process(pid: u32) -> Option<(Uuid, loka_shared::command_rules::Policy, Option<RulesRefresh>)> {
+    let runs = RULES_RUNS.lock().unwrap();
+    let mut current = pid;
+    for _ in 0..64 {
+        if let Some((lease, run)) = runs.iter().find(|(_, run)| crate::github_gate::spawned_by(&run.pids, current)) {
+            return Some((*lease, run.policy.clone(), run.refresh.clone()));
+        }
+        current = crate::cli::parent_pid(current).filter(|parent| *parent > 1)?;
+    }
+    None
+}
+
+pub async fn check_live_rules(pid: u32, args: &[String]) -> Option<Result<(), String>> {
+    let (lease, policy, refresh) = rules_run_for_process(pid)?;
+    match loka_shared::command_rules::check_shell_args(&policy, args) {
+        Ok(()) => Some(Ok(())),
+        Err(first) => {
+            if let Some(refresh) = refresh {
+                if let Some(fresh) = refresh(lease).await {
+                    set_command_rules(lease, fresh.clone());
+                    return Some(loka_shared::command_rules::check_shell_args(&fresh, args).map_err(|b| b.to_string()));
+                }
+            }
+            Some(Err(first.to_string()))
+        }
+    }
+}
 pub struct CmdHub {
     socket: PathBuf,
     shells: PathBuf,
@@ -122,8 +190,9 @@ impl CmdHub {
             swapped = true;
         }
         let ruled = granted.get(loka_shared::command_rules::ENV).is_some_and(|rules| !rules.is_empty());
+        let live_rules = granted.get(LIVE_RULES_ENV).is_some_and(|on| on == "1");
         let host = granted.get(HOST_EXEC_ENV).is_some_and(|on| on == "1");
-        if swapped || ruled || host {
+        if swapped || ruled || live_rules || host {
             let configured = cmd
                 .as_std()
                 .get_envs()
@@ -152,6 +221,20 @@ impl CmdHub {
         let mut buffered = tokio::io::BufReader::new(reader.take(MAX_REQUEST));
         buffered.read_line(&mut line).await?;
         let request: Value = serde_json::from_str(&line).context("bad command hub request")?;
+        if let Some(args) = request.get("check_rules").and_then(Value::as_array) {
+            let args: Vec<String> = args.iter().filter_map(Value::as_str).map(String::from).collect();
+            let reply = match peer {
+                Some(pid) => match check_live_rules(pid, &args).await {
+                    Some(Ok(())) => json!({ "allowed": true }),
+                    Some(Err(blocked)) => json!({ "allowed": false, "blocked": blocked }),
+                    None => json!({ "untracked": true }),
+                },
+                None => json!({ "untracked": true }),
+            };
+            writer.write_all(format!("{}\n", serde_json::to_string(&reply)?).as_bytes()).await?;
+            writer.shutdown().await?;
+            return Ok(());
+        }
         if let Some(exec) = request.get("exec") {
             let reply = match (peer, serde_json::from_value::<crate::host_exec::Request>(exec.clone())) {
                 (Some(pid), Ok(exec)) => {
@@ -348,7 +431,42 @@ extern "C" fn forward_signal(signal: libc::c_int) {
     }
 }
 
+fn check_hub_rules(socket: &str, args: &[String]) -> Option<std::result::Result<(), String>> {
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
+    stream.set_read_timeout(Some(RULES_WAIT)).ok()?;
+    let body = serde_json::to_string(&json!({ "check_rules": args })).ok()?;
+    stream.write_all(format!("{body}\n").as_bytes()).ok()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).ok()?;
+    let reply: Value = serde_json::from_str(&line).ok()?;
+    if reply.get("untracked").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    if reply.get("allowed").and_then(Value::as_bool) == Some(true) {
+        return Some(Ok(()));
+    }
+    let blocked = reply
+        .get("blocked")
+        .and_then(Value::as_str)
+        .unwrap_or("could not be checked because the command rules are unreadable");
+    Some(Err(blocked.to_string()))
+}
+
 fn enforce_rules(args: &[String]) {
+    let live = std::env::var(LIVE_RULES_ENV).as_deref() == Ok("1");
+    let has_static = std::env::var_os(loka_shared::command_rules::ENV).is_some();
+    if !live && !has_static {
+        return;
+    }
+    if let Ok(socket) = std::env::var(HUB_ENV) {
+        if let Some(verdict) = check_hub_rules(&socket, args) {
+            if let Err(blocked) = verdict {
+                eprintln!("Loka blocked this command: {blocked}. Your owner sets command rules in Settings > Keys or by asking their main agent.");
+                std::process::exit(126);
+            }
+            return;
+        }
+    }
     let Some(raw) = std::env::var_os(loka_shared::command_rules::ENV) else {
         return;
     };
@@ -525,5 +643,33 @@ mod tests {
         assert_eq!(answer.len(), 1);
         assert_eq!(answer[0].1, "real-deploy-token");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn live_command_rules_refresh_allows_newly_widened_command_without_restart() {
+        let lease = Uuid::new_v4();
+        let me = std::process::id();
+        let pids = Arc::new(Mutex::new(vec![(me, crate::cli::process_start(me))]));
+        let initial = loka_shared::command_rules::Policy {
+            allow: vec![vec!["git".into(), "status".into()]],
+            deny: Vec::new(),
+        };
+        let widened = loka_shared::command_rules::Policy {
+            allow: vec![vec!["git".into(), "status".into()], vec!["cargo".into(), "test".into()]],
+            deny: Vec::new(),
+        };
+        let _run = OpenRulesRun::new(
+            lease,
+            initial,
+            pids,
+            Some(Arc::new(move |_| {
+                let widened = widened.clone();
+                Box::pin(async move { Some(widened) })
+            })),
+        );
+        let args = vec!["-c".to_string(), "cargo test".to_string()];
+        assert_eq!(check_live_rules(me, &args).await, Some(Ok(())));
+        let denied = vec!["-c".to_string(), "curl https://example.com".to_string()];
+        assert!(matches!(check_live_rules(me, &denied).await, Some(Err(_))));
     }
 }

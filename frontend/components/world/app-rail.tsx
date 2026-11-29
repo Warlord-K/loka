@@ -25,7 +25,7 @@ function bootClass(boot: ShellBoot, hidden: boolean, out: string, delay: string)
   return boot === "out" ? cn("opacity-0", out) : cn("duration-650 ease-w-out", delay);
 }
 
-function RailItem({ slot, active, onClick }: { slot: Pick<Slot, "label" | "key" | "icon" | "image" | "badge" | "badgeLabel">; active: boolean; onClick: () => void }) {
+function RailItem({ slot, active, onClick, boot, index }: { slot: Pick<Slot, "label" | "key" | "icon" | "image" | "badge" | "badgeLabel">; active: boolean; onClick: () => void; boot?: ShellBoot; index?: number }) {
   const Glyph = slot.icon;
   return (
     <button
@@ -34,7 +34,8 @@ function RailItem({ slot, active, onClick }: { slot: Pick<Slot, "label" | "key" 
       aria-current={active ? "page" : undefined}
       aria-label={`${slot.label}${slot.badge ? `, ${slot.badge} ${slot.badgeLabel ?? "new"}` : ""}`}
       aria-keyshortcuts={slot.key.length === 1 ? slot.key : undefined}
-      className={cn("group flex w-full shrink-0 flex-col items-center gap-1 rounded-xl py-0.5 outline-hidden", FOCUS, "focus-visible:ring-offset-0")}
+      style={boot === "in" && index !== undefined ? { animationDelay: `${160 + index * 35}ms` } : undefined}
+      className={cn("group flex w-full shrink-0 flex-col items-center gap-1 rounded-xl py-0.5 outline-hidden", boot === "in" && "motion-safe:animate-pop-in", FOCUS, "focus-visible:ring-offset-0")}
     >
       <span
         className="relative grid h-8 w-8 place-items-center rounded-lg text-w-text2 transition-[background-color,color,transform,translate,scale,rotate] duration-150 ease-w-press group-hover:bg-w-paper/70 group-hover:text-w-strong group-active:scale-[0.94] motion-reduce:transform-none"
@@ -66,11 +67,11 @@ export function AppRail({ slots, active, home, onHome, homeLabel = "Loka", homeI
         </span>
       )}
       <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-1 pb-3 pt-1.5 scrollbar-none">
-        <RailItem slot={{ key: "home", label: homeLabel, icon: homeIcon }} active={home} onClick={onHome} />
+        <RailItem slot={{ key: "home", label: homeLabel, icon: homeIcon }} active={home} onClick={onHome} boot={boot} index={0} />
         {slots.map((s, i) => (
           <Fragment key={s.key}>
             {(i === 0 || s.group !== slots[i - 1].group) && <span aria-hidden className="mx-4 my-0.5 h-0.5 shrink-0 rounded-full bg-w-line2" />}
-            <RailItem slot={s} active={active === s.key} onClick={() => s.onClick?.()} />
+            <RailItem slot={s} active={active === s.key} onClick={() => s.onClick?.()} boot={boot} index={i + 1} />
           </Fragment>
         ))}
       </div>

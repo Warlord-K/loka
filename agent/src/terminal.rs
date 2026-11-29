@@ -117,7 +117,7 @@ pub async fn run_session(api: &RunnerApi, root: &Path, job: TerminalJob) -> Resu
         let code = child.wait().ok().map(|status| status.exit_code() as i32);
         let _ = exit_tx.send(code);
     });
-    if let Err(error) = send_frame(&mut ws_write, &TermFrame::Hello { cols: job.cols as u16, rows: job.rows as u16, cwd: cwd.display().to_string() }).await {
+    if let Err(error) = send_frame(&mut ws_write, &TermFrame::Hello { cols: job.cols as u16, rows: job.rows as u16, cwd: cwd.display().to_string(), shell: loka_shared::terminal::shell_name(&shell) }).await {
         let _ = killer.kill();
         return Err(error);
     }

@@ -430,7 +430,7 @@ fn build_window(app: &mut tauri::App) -> tauri::Result<()> {
         .center()
         .disable_drag_drop_handler()
         .initialization_script(
-            "document.addEventListener('keydown', function (event) { if (event.key === 'Escape') event.preventDefault(); });",
+            "document.documentElement.dataset.lokaDesktop = '1'; document.addEventListener('keydown', function (event) { if (event.key === 'Escape') event.preventDefault(); });",
         )
         .on_navigation(|url| match frame_navigation(url) {
             FrameNavigation::Allow => true,

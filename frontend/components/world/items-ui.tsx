@@ -1,7 +1,8 @@
 "use client";
 
 import { TabUnderline } from "./glide";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { DndContext, DragOverlay, PointerSensor, closestCenter, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { AnimatePresence, motion } from "motion/react";
 import { Alarm, ArrowLeft, ArrowsOutLineHorizontal, CaretDown, Check, CheckSquareOffset, Copy, DotsSixVertical, LinkSimple, Notepad, PaintBucket, Plus, Robot, Trash } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
@@ -214,9 +215,7 @@ function StickyNote({
   meId,
   canWrite,
   dragging,
-  onDragStart,
-  onDragEnd,
-  onDrop,
+  overlay = false,
   onToggle,
   onRestyle,
   onArchive,
@@ -228,14 +227,11 @@ function StickyNote({
   meId: string | null;
   canWrite: boolean;
   dragging: string | null;
-  onDragStart: () => void;
-  onDragEnd: () => void;
-  onDrop: () => void;
+  overlay?: boolean;
   onToggle: (i: number) => void;
   onRestyle: (change: Partial<NoteStyle>) => void;
   onArchive: () => void;
 }) {
-  const [over, setOver] = useState(false);
   const [copied, copy] = useCopy();
   const canReference = meId !== null && list.owner_user_id === meId;
   const note = noteOf(list);
@@ -244,45 +240,39 @@ function StickyNote({
   const entries = (list.data.items as Entry[] | undefined) ?? [];
   const done = entries.filter((e) => e.done).length;
   const next = <T,>(all: readonly T[], current: T) => all[(all.indexOf(current) + 1) % all.length];
-  const acceptDrop = (e: React.DragEvent) => {
-    if (!dragging || dragging === list.id) return;
-    e.preventDefault();
-    setOver(true);
-  };
+  const { attributes, listeners, setNodeRef: setDragRef, setActivatorNodeRef } = useDraggable({ id: list.id, disabled: !board || !canWrite || overlay });
+  const { setNodeRef: setDropRef, isOver } = useDroppable({ id: list.id, disabled: !board || overlay });
+  const setRefs = useCallback(
+    (node: HTMLDivElement | null) => {
+      setDragRef(node);
+      setDropRef(node);
+    },
+    [setDragRef, setDropRef],
+  );
+  const over = isOver && dragging !== null && dragging !== list.id;
   return (
     <div
-      {...(canReference ? quoteProps(`list:${list.id}`, `List "${list.name}"`) : {})}
-      onDragEnter={acceptDrop}
-      onDragOver={acceptDrop}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setOver(false);
-        onDrop();
-      }}
-      style={board ? ({ "--tilt": `${tiltOf(list.id)}deg`, animationDelay: `${Math.min(index, 10) * 45}ms` } as React.CSSProperties) : undefined}
+      ref={overlay ? undefined : setRefs}
+      {...(canReference && !overlay ? quoteProps(`list:${list.id}`, `List "${list.name}"`) : {})}
+      style={board && !overlay ? ({ "--tilt": `${tiltOf(list.id)}deg`, animationDelay: `${Math.min(index, 10) * 45}ms` } as React.CSSProperties) : undefined}
       className={cn(
         "group relative flex select-text flex-col rounded-md border-2 border-w-ink px-4 pb-4 pt-5 shadow-[0_3px_0_rgb(var(--w-ink))]",
         NOTE_COLORS[color],
         size === "large" && "sm:col-span-2",
-        board && "origin-top rotate-(--tilt) transition-[rotate,transform,translate,scale,box-shadow,opacity] duration-300 ease-w-out motion-safe:animate-w-pin hover:rotate-0 hover:-translate-y-1 hover:shadow-[0_8px_0_-2px_rgb(var(--w-ink)),0_14px_24px_-12px_rgb(var(--w-ink)/0.5)] focus-within:rotate-0 motion-reduce:transition-none",
-        dragging === list.id && "scale-[0.98] opacity-50",
+        board && !overlay && "origin-top rotate-(--tilt) transition-[rotate,transform,translate,scale,box-shadow,opacity] duration-300 ease-w-out motion-safe:animate-w-pin hover:rotate-0 hover:-translate-y-1 hover:shadow-[0_8px_0_-2px_rgb(var(--w-ink)),0_14px_24px_-12px_rgb(var(--w-ink)/0.5)] focus-within:rotate-0 motion-reduce:transition-none",
+        overlay && "shadow-[0_12px_24px_-8px_rgb(var(--w-ink)/0.5)] ring-2 ring-w-teal",
+        dragging === list.id && !overlay && "scale-[0.98] opacity-50",
         over && "ring-4 ring-w-teal ring-offset-2 ring-offset-w-sand",
       )}
     >
       {board && <span aria-hidden className={cn("absolute -top-2 left-1/2 h-4 w-4 -translate-x-1/2 rounded-full border-2 border-w-ink shadow-[0_2px_0_rgb(var(--w-ink)/0.6)]", PIN_COLORS[index % PIN_COLORS.length])} />}
       <div className="mb-2.5 flex items-start gap-1.5 pl-1.5">
-        {canWrite && (
+        {canWrite && board && (
           <span
-            draggable
-            onDragStart={(e) => {
-              e.dataTransfer.effectAllowed = "move";
-              e.dataTransfer.setData("text/plain", list.id);
-              onDragStart();
-            }}
-            onDragEnd={onDragEnd}
-            className="absolute left-0.5 top-5.5 cursor-grab text-w-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
-            aria-hidden
+            ref={overlay ? undefined : setActivatorNodeRef}
+            {...(overlay ? {} : { ...attributes, ...listeners })}
+            className="absolute left-0.5 top-5.5 cursor-grab touch-none text-w-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 active:cursor-grabbing [@media(hover:none)]:opacity-100"
+            aria-label={`Reorder ${list.name}`}
           >
             <DotsSixVertical size={16} weight="bold" />
           </span>
@@ -592,6 +582,9 @@ export function ListsPanel({
     setCreating(false);
   }, [todoFocus]);
   const shown = creating || focusId ? "lists" : view;
+  const noteSensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const draggedList = dragging ? lists.find((l) => l.id === dragging) : undefined;
+  const draggedListIndex = draggedList ? lists.indexOf(draggedList) : 0;
 
   const toggle = async (list: WorldItem, index: number) => {
     const entries = ((list.data.items as Entry[] | undefined) ?? []).map((e, i) => (i === index ? { ...e, done: !e.done } : e));
@@ -759,9 +752,6 @@ export function ListsPanel({
                 meId={meId}
                 canWrite={canWrite}
                 dragging={dragging}
-                onDragStart={() => setDragging(focused.id)}
-                onDragEnd={() => setDragging(null)}
-                onDrop={() => setDragging(null)}
                 onToggle={(index) => void toggle(focused, index)}
                 onRestyle={(change) => void restyle(focused, change)}
                 onArchive={() => void archive(focused.id)}
@@ -788,6 +778,18 @@ export function ListsPanel({
         ) : (
           <div className="min-h-0 flex-1 @4xl:overflow-y-auto">
             <div className="min-h-full rounded-xl border-2 border-w-line bg-w-sand/60 bg-[radial-gradient(rgb(var(--w-line2))_1px,transparent_1.2px)] p-5 shadow-[inset_0_2px_10px_-4px_rgb(var(--w-ink)/0.25)] bg-size-[1.25rem_1.25rem] @xl:p-7">
+            <DndContext
+              sensors={noteSensors}
+              collisionDetection={closestCenter}
+              onDragStart={(e) => setDragging(String(e.active.id))}
+              onDragEnd={(e: DragEndEvent) => {
+                const draggedId = String(e.active.id);
+                const targetId = e.over ? String(e.over.id) : null;
+                setDragging(null);
+                if (targetId && targetId !== draggedId) void moveBefore(draggedId, targetId);
+              }}
+              onDragCancel={() => setDragging(null)}
+            >
             <div className="grid grid-flow-row-dense grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),18rem))] items-start justify-center gap-x-6 gap-y-8 @3xl:justify-start">
               {lists.map((l, n) => (
                 <StickyNote
@@ -799,12 +801,6 @@ export function ListsPanel({
                   meId={meId}
                   canWrite={canWrite}
                   dragging={dragging}
-                  onDragStart={() => setDragging(l.id)}
-                  onDragEnd={() => setDragging(null)}
-                  onDrop={() => {
-                    if (dragging) void moveBefore(dragging, l.id);
-                    setDragging(null);
-                  }}
                   onToggle={(i) => void toggle(l, i)}
                   onRestyle={(change) => void restyle(l, change)}
                   onArchive={() => void archive(l.id)}
@@ -823,6 +819,26 @@ export function ListsPanel({
                 <EmptyState icon={Notepad} title="Your checklists will live here" description="Ask any agent to make one, or start one with New list." />
               ))}
             </div>
+            <DragOverlay dropAnimation={null}>
+              {draggedList && (
+                <div className="w-[min(18rem,90vw)] rotate-[1.5deg]">
+                  <StickyNote
+                    list={draggedList}
+                    index={draggedListIndex}
+                    board
+                    maker={by(draggedList.created_by_agent)?.name}
+                    meId={meId}
+                    canWrite={false}
+                    dragging={null}
+                    overlay
+                    onToggle={() => {}}
+                    onRestyle={() => {}}
+                    onArchive={() => {}}
+                  />
+                </div>
+              )}
+            </DragOverlay>
+            </DndContext>
             </div>
           </div>
         )}

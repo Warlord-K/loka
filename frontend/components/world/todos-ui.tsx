@@ -3,6 +3,7 @@
 import { ErrorState, InlineError } from "./error-ui";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent, type DragOverEvent, type DragStartEvent } from "@dnd-kit/core";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { Alarm, ArrowsOut, BellRinging, CalendarBlank, CaretRight, CheckSquare, CircleHalf, Clock, Copy, Flag, LinkSimple, Notepad, Plus, Quotes, Square, UserCircle, X, Check, type Icon } from "@phosphor-icons/react";
 import { MAIN_TARGET, sendQuote } from "./quote";
@@ -178,16 +179,14 @@ function TimerChip({ todo, now, onClick }: { todo: Todo; now: number; onClick?: 
 
 function TodoCard({
   todo,
+  column,
   pending,
   agent,
   now,
   dragging,
   over,
+  overlay = false,
   onOpen,
-  onDragStart,
-  onDragEnd,
-  onDragOverCard,
-  onDropCard,
   onMoveKey,
   onStrike,
   onPriority,
@@ -197,16 +196,14 @@ function TodoCard({
   agents: WorldAgent[];
   onDecided: () => void;
   todo: Todo;
+  column: Column;
   pending: boolean;
   agent: WorldAgent | undefined;
   now: number;
   dragging: boolean;
   over: boolean;
+  overlay?: boolean;
   onOpen: () => void;
-  onDragStart: () => void;
-  onDragEnd: () => void;
-  onDragOverCard: () => void;
-  onDropCard: () => void;
   onMoveKey: (step: MoveStep) => void;
   onStrike: () => void;
   onPriority: () => void;
@@ -215,44 +212,36 @@ function TodoCard({
   const overdue = todo.status === "open" && todo.due_at ? new Date(todo.due_at).getTime() <= now : false;
   const p = PRIORITY[Math.min(3, Math.max(0, todo.priority))];
   const closed = todo.status !== "open";
-  const acceptDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    onDragOverCard();
-  };
-  return (
-    <motion.li layout="position" layoutId={`todo-card-${todo.id}`} transition={CARD_LAYOUT} className="list-none">
+  const { attributes, listeners, setNodeRef: setDragRef } = useDraggable({ id: todo.id, disabled: overlay, data: { todoId: todo.id, column } });
+  const { setNodeRef: setDropRef } = useDroppable({ id: `card:${todo.id}`, disabled: overlay, data: { kind: "card", todoId: todo.id, column, closed } });
+  const setRefs = useCallback(
+    (node: HTMLDivElement | null) => {
+      setDragRef(node);
+      setDropRef(node);
+    },
+    [setDragRef, setDropRef],
+  );
+  const card = (
     <div
-      draggable
-      tabIndex={0}
+      ref={overlay ? undefined : setRefs}
+      {...(overlay ? {} : { ...attributes, ...listeners })}
+      tabIndex={overlay ? -1 : 0}
       data-todo-id={todo.id}
       aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight"
-      onClick={onOpen}
+      onClick={overlay ? undefined : onOpen}
       onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
+        if (overlay || e.target !== e.currentTarget) return;
         const step = e.altKey && !e.metaKey && !e.ctrlKey ? MOVE_KEYS[e.key] : undefined;
         if (step) {
           e.preventDefault();
           onMoveKey(step);
         } else if (e.key === "Enter") onOpen();
       }}
-      onDragStart={(e) => {
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", todo.id);
-        onDragStart();
-      }}
-      onDragEnd={onDragEnd}
-      onDragEnter={acceptDrop}
-      onDragOver={acceptDrop}
-      onDrop={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        onDropCard();
-      }}
       className={cn(
         ITEM_CARD,
-        "group relative flex cursor-pointer items-start gap-3 px-3.5 py-3 text-w-base outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal",
-        dragging && "opacity-40",
+        "group relative flex cursor-pointer select-none items-start gap-3 px-3.5 py-3 text-w-base outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal",
+        dragging && !overlay && "opacity-40",
+        overlay && "cursor-grabbing border-w-ink shadow-[0_8px_20px_-6px_rgb(var(--w-ink)/0.38)] ring-2 ring-w-teal/60",
         (pending || closed) && "opacity-65",
         over && "before:absolute before:-top-1.5 before:inset-x-1 before:h-0.5 before:rounded-md before:bg-w-teal",
       )}
@@ -320,8 +309,18 @@ function TodoCard({
         <ProposalStrip todo={todo} agents={agents} onDecided={onDecided} onOpen={onOpen} />
       </span>
     </div>
+  );
+  if (overlay) return card;
+  return (
+    <motion.li layout="position" layoutId={`todo-card-${todo.id}`} transition={CARD_LAYOUT} className="list-none">
+      {card}
     </motion.li>
   );
+}
+
+function DroppableTodoColumn({ column, ...props }: { column: Column } & React.ComponentProps<typeof BoardColumn>) {
+  const { setNodeRef } = useDroppable({ id: `col:${column}`, data: { kind: "column", column } });
+  return <BoardColumn ref={setNodeRef} {...props} />;
 }
 
 function ColumnAdd({ column, onAdd }: { column: Column; onAdd: (text: string, column: Column) => Promise<void> }) {
@@ -687,8 +686,8 @@ export function TodoPeek({ id, agents, onClose, onExpand }: { id: string; agents
   }, [id]);
   useEffect(load, [load]);
   useEffect(() => {
-    if (missing && !todo) onExpand();
-  }, [missing, todo, onExpand]);
+    if (missing && !todo) onClose();
+  }, [missing, todo, onClose]);
   const patch = (change: Partial<Todo>, send: Parameters<typeof worldApi.updateTodo>[1]) => {
     setTodo((current) => (current ? { ...current, ...change } : current));
     void worldApi
@@ -935,26 +934,37 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
     setRefocus(null);
   }, [refocus, todos]);
 
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const struck = Object.keys(pending).length;
   const detail = opened ? todos.find((t) => t.id === opened) ?? (outsideBoard?.id === opened ? outsideBoard : undefined) : undefined;
-  const dragProps = (column: Column) => {
-    const accept = (e: React.DragEvent) => {
-      if (!dragging) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      if (over?.column !== column || over.before !== null) setOver({ column, before: null });
-    };
-    return {
-      onDragEnter: accept,
-      onDragOver: accept,
-      onDragLeave: (e: React.DragEvent) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver((o) => (o?.column === column ? null : o));
-      },
-      onDrop: (e: React.DragEvent) => {
-        e.preventDefault();
-        drop(column, null);
-      },
-    };
+  const draggedTodo = dragging ? todos.find((t) => t.id === dragging) : undefined;
+
+  const targetFromOver = (overTarget: DragOverEvent["over"] | DragEndEvent["over"]): { column: Column; before: string | null } | null => {
+    const data = overTarget?.data.current as { kind?: string; column?: Column; todoId?: string; closed?: boolean } | undefined;
+    if (!data?.column) return null;
+    if (data.kind === "card" && data.todoId) return { column: data.column, before: data.closed ? null : data.todoId };
+    return { column: data.column, before: null };
+  };
+
+  const handleDragStart = (event: DragStartEvent) => {
+    setDragging(String(event.active.id));
+  };
+
+  const handleDragOver = (event: DragOverEvent) => {
+    const next = targetFromOver(event.over);
+    if (!next) {
+      if (over !== null) setOver(null);
+      return;
+    }
+    if (over?.column !== next.column || over.before !== next.before) setOver(next);
+  };
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    const id = String(event.active.id);
+    const target = targetFromOver(event.over) ?? over;
+    setDragging(null);
+    setOver(null);
+    if (target) move(id, target.column, target.before);
   };
 
   if (loadFailed && !todos.length)
@@ -966,15 +976,26 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
 
   return (
     <section ref={boardRef} className="relative flex min-h-0 flex-1 flex-col">
+      <DndContext
+        sensors={sensors}
+        collisionDetection={pointerWithin}
+        onDragStart={handleDragStart}
+        onDragOver={handleDragOver}
+        onDragEnd={handleDragEnd}
+        onDragCancel={() => {
+          setDragging(null);
+          setOver(null);
+        }}
+      >
       <div className="flex min-h-0 flex-1 snap-x snap-mandatory items-start gap-3 overflow-x-auto pb-1 sm:snap-none">
         {COLUMNS.map((col) => {
           const items = filter ? byColumn[col.id].filter((t) => matchesQuery(filter, t.text, t.source?.label, by(t.added_by_agent)?.name)) : byColumn[col.id];
           const closed = col.id === "done" || col.id === "cancelled";
           return (
-            <BoardColumn
+            <DroppableTodoColumn
               key={col.id}
+              column={col.id}
               fill
-              {...dragProps(col.id)}
               label={col.label}
               count={items.length}
               icon={columnMark(col.id)}
@@ -985,21 +1006,13 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
                   <TodoCard
                     key={t.id}
                     todo={t}
+                    column={col.id}
                     pending={Boolean(pending[t.id])}
                     agent={by(t.added_by_agent)}
                     now={now}
                     dragging={dragging === t.id}
                     over={over?.before === t.id}
                     onOpen={() => openCard(t.id)}
-                    onDragStart={() => setDragging(t.id)}
-                    onDragEnd={() => {
-                      setDragging(null);
-                      setOver(null);
-                    }}
-                    onDragOverCard={() => {
-                      if (dragging && over?.before !== t.id) setOver({ column: col.id, before: closed ? null : t.id });
-                    }}
-                    onDropCard={() => drop(col.id, closed ? null : t.id)}
                     onMoveKey={(step) => moveByKey(t.id, col.id, items, step)}
                     onStrike={() => strike(t.id)}
                     agents={agents}
@@ -1015,10 +1028,33 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
                     <ColumnAdd column={col.id} onAdd={add} />
                   </li>
                 )}
-            </BoardColumn>
+            </DroppableTodoColumn>
           );
         })}
       </div>
+      <DragOverlay dropAnimation={null}>
+        {draggedTodo && (
+          <div className="w-[min(17rem,80vw)] rotate-[1.5deg]">
+            <TodoCard
+              todo={draggedTodo}
+              column={columnOf(draggedTodo)}
+              pending={Boolean(pending[draggedTodo.id])}
+              agent={by(draggedTodo.added_by_agent)}
+              now={now}
+              dragging={false}
+              over={false}
+              overlay
+              onOpen={() => {}}
+              onMoveKey={() => {}}
+              onStrike={() => {}}
+              agents={agents}
+              onDecided={() => {}}
+              onPriority={() => {}}
+            />
+          </div>
+        )}
+      </DragOverlay>
+      </DndContext>
       {failed && (
         <InlineError className="mt-2">{failed}</InlineError>
       )}

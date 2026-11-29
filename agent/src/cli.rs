@@ -397,7 +397,20 @@ pub(crate) fn private_temp_homes() -> Vec<PathBuf> {
 pub(crate) fn both_spellings(path: &Path) -> Vec<PathBuf> {
     let mut spellings = vec![path.to_path_buf()];
     let canonical = std::fs::canonicalize(path).ok().or_else(|| Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?)));
-    spellings.extend(canonical.filter(|real| real != path));
+    if let Some(real) = canonical.as_ref().filter(|real| *real != path) {
+        spellings.push(real.clone());
+    }
+    if cfg!(target_os = "macos") {
+        let base = canonical.as_deref().unwrap_or(path);
+        for root in ["/private/var", "/private/tmp", "/private/etc"] {
+            if let Ok(rest) = base.strip_prefix(root) {
+                let alias = Path::new(&root["/private".len()..]).join(rest);
+                if !spellings.contains(&alias) {
+                    spellings.push(alias);
+                }
+            }
+        }
+    }
     spellings
 }
 
@@ -814,7 +827,14 @@ pub(crate) struct GatePaths {
 
 pub(crate) fn gate_paths() -> GatePaths {
     let root = std::env::var_os("WORLD_RUNNER_ROOT").filter(|root| !root.is_empty()).map(PathBuf::from);
-    gate_paths_for(root.as_deref(), launcher_alias_dir())
+    let alias = launcher_alias_dir();
+    let mut gates = gate_paths_for(root.as_deref(), alias.clone());
+    if alias.is_some() {
+        if let Ok(exe) = std::env::current_exe() {
+            gates.readable.extend(both_spellings(&exe));
+        }
+    }
+    gates
 }
 
 pub(crate) fn gate_paths_for(runner_root: Option<&Path>, launcher_alias: Option<PathBuf>) -> GatePaths {
@@ -1091,46 +1111,90 @@ pub async fn kill_process_trees(roots: Vec<u32>) {
     let _ = kill.status().await;
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProcessLookup<T> {
+    Found(T),
+    Denied,
+    Missing,
+}
+
 #[cfg(target_os = "macos")]
-pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
+pub(crate) fn parent_pid_checked(pid: u32) -> ProcessLookup<u32> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     let read = unsafe {
         libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size)
     };
-    (read == size).then_some(info.pbi_ppid)
+    if read == size {
+        return ProcessLookup::Found(info.pbi_ppid);
+    }
+    if std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) {
+        ProcessLookup::Denied
+    } else {
+        ProcessLookup::Missing
+    }
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.get(stat.rfind(')')? + 1..)?.split_whitespace().nth(1)?.parse().ok()
+pub(crate) fn parent_pid_checked(pid: u32) -> ProcessLookup<u32> {
+    let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return ProcessLookup::Denied,
+        Err(_) => return ProcessLookup::Missing,
+    };
+    match stat.rfind(')').and_then(|end| stat.get(end + 1..)).and_then(|rest| rest.split_whitespace().nth(1)).and_then(|s| s.parse().ok()) {
+        Some(ppid) => ProcessLookup::Found(ppid),
+        None => ProcessLookup::Missing,
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn parent_pid(_pid: u32) -> Option<u32> {
-    None
+pub(crate) fn parent_pid_checked(_pid: u32) -> ProcessLookup<u32> {
+    ProcessLookup::Missing
+}
+
+pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
+    match parent_pid_checked(pid) {
+        ProcessLookup::Found(ppid) => Some(ppid),
+        ProcessLookup::Denied | ProcessLookup::Missing => None,
+    }
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
+pub(crate) fn process_exe_checked(pid: u32) -> ProcessLookup<PathBuf> {
     let mut buf = vec![0u8; 4096];
     let len = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
-    if len <= 0 {
-        return None;
+    if len > 0 {
+        buf.truncate(len as usize);
+        return ProcessLookup::Found(PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(buf)));
     }
-    buf.truncate(len as usize);
-    Some(PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(buf)))
+    if std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) {
+        ProcessLookup::Denied
+    } else {
+        ProcessLookup::Missing
+    }
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
-    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+pub(crate) fn process_exe_checked(pid: u32) -> ProcessLookup<PathBuf> {
+    match std::fs::read_link(format!("/proc/{pid}/exe")) {
+        Ok(path) => ProcessLookup::Found(path),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => ProcessLookup::Denied,
+        Err(_) => ProcessLookup::Missing,
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn process_exe(_pid: u32) -> Option<PathBuf> {
-    None
+pub(crate) fn process_exe_checked(_pid: u32) -> ProcessLookup<PathBuf> {
+    ProcessLookup::Missing
+}
+
+#[cfg(test)]
+pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
+    match process_exe_checked(pid) {
+        ProcessLookup::Found(path) => Some(path),
+        ProcessLookup::Denied | ProcessLookup::Missing => None,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1634,24 +1698,85 @@ pub(crate) fn passed_on(name: &str) -> bool {
     inherits(name, &loka_shared::providers::env_names().collect::<Vec<_>>(), true)
 }
 
-const RUNTIME_ENV: [&str; 13] = [
+const RUNTIME_ENV: [&str; 16] = [
     crate::browser::LAUNCHER_ENV,
     crate::browser::ROOT_ENV,
     crate::browser::SOCKET_ENV,
     crate::screen::LAUNCHER_ENV,
+    crate::screen::SOCKET_ENV,
     crate::apps::LAUNCHER_ENV,
     crate::apps::LEASE_ENV,
     loka_shared::command_rules::ENV,
+    crate::cmd_hub::LIVE_RULES_ENV,
     loka_shared::approvals::ENV,
     crate::github_gate::SOCKET_ENV,
     crate::github_gate::SHIMS_ENV,
     WRITABLE_ENV,
     OUTPUTS_ENV,
+    PRIOR_QUEST_DIR_ENV,
     crate::cmd_hub::HOST_EXEC_ENV,
 ];
-
 pub const WRITABLE_ENV: &str = "LOKA_WRITABLE_PATHS";
 pub const OUTPUTS_ENV: &str = "LOKA_OUTPUTS_DIR";
+pub use loka_shared::quests::{prior_quest_prompt_note, PRIOR_QUEST_DIR_ENV};
+
+pub(crate) fn extra_readonly(environment: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    let Some(raw) = environment.get(PRIOR_QUEST_DIR_ENV).map(String::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() {
+        return Vec::new();
+    }
+    match std::fs::canonicalize(&path) {
+        Ok(real) if real.is_dir() => vec![real],
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn confine_prior_quest_dir(
+    workspaces_root: &Path,
+    prior_task_id: uuid::Uuid,
+    candidate: &Path,
+    current_working_dir: &Path,
+) -> Result<Option<PathBuf>> {
+    let task_root = workspaces_root.join("tasks").join(prior_task_id.to_string());
+    if let Ok(meta) = std::fs::symlink_metadata(candidate) {
+        if meta.file_type().is_symlink() {
+            let resolved = std::fs::canonicalize(candidate)
+                .map_err(|_| anyhow::anyhow!("prior quest mount symlink could not be resolved safely"))?;
+            let expected_root = std::fs::canonicalize(&task_root)
+                .map_err(|_| anyhow::anyhow!("prior quest root missing for symlink target"))?;
+            if !resolved.starts_with(&expected_root) {
+                anyhow::bail!("prior quest path escapes its quest folder via symlink");
+            }
+        }
+    }
+    if !task_root.exists() || !candidate.exists() {
+        return Ok(None);
+    }
+    let expected_root = anyhow::Context::with_context(std::fs::canonicalize(&task_root), || {
+        format!("failed to resolve prior quest root {}", task_root.display())
+    })?;
+    let real_candidate = anyhow::Context::with_context(std::fs::canonicalize(candidate), || {
+        format!("failed to resolve prior quest path {}", candidate.display())
+    })?;
+    if !expected_root.is_dir() || !real_candidate.is_dir() {
+        anyhow::bail!("prior quest mount must be a directory");
+    }
+    if !real_candidate.starts_with(&expected_root) {
+        anyhow::bail!("prior quest path escapes its confined quest folder");
+    }
+    let real_current = std::fs::canonicalize(current_working_dir)
+        .unwrap_or_else(|_| current_working_dir.to_path_buf());
+    if real_candidate == real_current
+        || real_current.starts_with(&real_candidate)
+        || real_candidate.starts_with(&real_current)
+    {
+        anyhow::bail!("prior quest mount overlaps the active quest workspace");
+    }
+    Ok(Some(real_candidate))
+}
 
 pub(crate) fn extra_writable(environment: &BTreeMap<String, String>) -> Vec<PathBuf> {
     let Some(raw) = environment.get(WRITABLE_ENV) else {
@@ -1891,6 +2016,80 @@ mod environment_tests {
     }
 
     #[test]
+    fn confine_prior_quest_dir_enforces_symlink_safety_and_read_only_sandbox_rules() {
+        let root = std::env::temp_dir().join(format!("loka-prior-{}", uuid::Uuid::new_v4().simple()));
+        let workspaces = root.join("workspaces");
+        let prior_id = uuid::Uuid::new_v4();
+        let current_id = uuid::Uuid::new_v4();
+        let prior_dir = workspaces.join("tasks").join(prior_id.to_string()).join("repo");
+        let current_dir = workspaces.join("tasks").join(current_id.to_string()).join("repo");
+        let outside = root.join("outside-secret");
+        std::fs::create_dir_all(&prior_dir).unwrap();
+        std::fs::create_dir_all(&current_dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let mounted = super::confine_prior_quest_dir(&workspaces, prior_id, &prior_dir, &current_dir)
+            .unwrap()
+            .expect("valid prior dir mounts");
+        assert_eq!(mounted, std::fs::canonicalize(&prior_dir).unwrap());
+
+        let traversal = workspaces
+            .join("tasks")
+            .join(prior_id.to_string())
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("outside-secret");
+        assert!(super::confine_prior_quest_dir(&workspaces, prior_id, &traversal, &current_dir).is_err());
+
+        #[cfg(unix)]
+        {
+            let escape_link = workspaces.join("tasks").join(prior_id.to_string()).join("escape");
+            std::os::unix::fs::symlink(&outside, &escape_link).unwrap();
+            assert!(super::confine_prior_quest_dir(&workspaces, prior_id, &escape_link, &current_dir).is_err());
+
+            let broken_link = workspaces.join("tasks").join(prior_id.to_string()).join("broken");
+            std::os::unix::fs::symlink(root.join("does-not-exist"), &broken_link).unwrap();
+            assert!(super::confine_prior_quest_dir(&workspaces, prior_id, &broken_link, &current_dir).is_err());
+        }
+
+        assert!(super::confine_prior_quest_dir(&workspaces, prior_id, &prior_dir, &prior_dir).is_err());
+
+        let missing_id = uuid::Uuid::new_v4();
+        let missing_dir = workspaces.join("tasks").join(missing_id.to_string()).join("repo");
+        assert_eq!(
+            super::confine_prior_quest_dir(&workspaces, missing_id, &missing_dir, &current_dir).unwrap(),
+            None
+        );
+
+        let env = std::collections::BTreeMap::from([(
+            super::PRIOR_QUEST_DIR_ENV.to_string(),
+            mounted.display().to_string(),
+        )]);
+        assert_eq!(super::extra_readonly(&env), vec![mounted.clone()]);
+        assert!(crate::test_env::from_quest_run(super::PRIOR_QUEST_DIR_ENV));
+
+        let claude = crate::claude::sandbox::settings(crate::claude::sandbox::Mode::Auto, &env, None, &[], false).unwrap();
+        let allow_read: Vec<&str> = claude["sandbox"]["filesystem"]["allowRead"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
+        let deny_write: Vec<&str> = claude["sandbox"]["filesystem"]["denyWrite"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
+        let allow_write: Vec<&str> = claude["sandbox"]["filesystem"]["allowWrite"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
+        let mounted_str = mounted.display().to_string();
+        assert!(allow_read.iter().any(|p| *p == mounted_str), "{allow_read:?}");
+        assert!(deny_write.iter().any(|p| *p == mounted_str), "{deny_write:?}");
+        assert!(!allow_write.iter().any(|p| p.contains(&mounted_str)), "{allow_write:?}");
+
+        let spec = crate::sandbox_wrap::Spec { working_dir: current_dir.clone(), ..Default::default() };
+        let wrapped = crate::sandbox_wrap::paths(&spec, &env, None);
+        assert!(wrapped.readable.contains(&mounted));
+        assert!(wrapped.readonly_dirs.contains(&mounted));
+        assert!(!wrapped.writable.contains(&mounted));
+        let profile = crate::sandbox_wrap::seatbelt_profile(&wrapped);
+        assert!(profile.contains(&format!("(allow file-read* (subpath \"{}\")", mounted.display())), "{profile}");
+        assert!(profile.contains(&format!("(deny file-write* file-link (subpath \"{}\")", mounted.display())), "{profile}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn every_variable_a_quest_run_sets_is_one_tests_start_without() {
         for name in set_by_runs() {
             assert!(crate::test_env::from_quest_run(name), "{name}");
@@ -2072,7 +2271,12 @@ mod environment_tests {
         assert_eq!(listed(&claude["sandbox"]["filesystem"]["allowWrite"]), granted, "claude writes");
         assert_eq!(listed(&claude["sandbox"]["network"]["allowUnixSockets"]), granted, "claude sockets");
 
-        let policy = crate::cursor::sandbox::policy(crate::claude::sandbox::Mode::Auto, &cwd, &[], Some(&dir), &[]).unwrap();
+        let policy = crate::cursor::sandbox::policy(
+            crate::claude::sandbox::Mode::Auto,
+            &cwd,
+            crate::cursor::sandbox::PolicyInputs { readable: &[], temp: Some(&dir), extra_writable: &[], extra_readonly: &[], approved_domains: &[] },
+        )
+        .unwrap();
         let cursor = listed(&policy["additionalReadwritePaths"]);
         assert!(granted.iter().all(|grant| cursor.contains(grant)), "cursor writes (its policy has no separate socket switch): {cursor:?}");
 
@@ -2477,8 +2681,9 @@ mod tests {
         let dir = std::env::temp_dir();
         let missing = dir.join(format!("loka-missing-{}.sock", uuid::Uuid::new_v4().simple()));
         let spellings = super::both_spellings(&missing);
+        let canonical = std::fs::canonicalize(&dir).unwrap().join(missing.file_name().unwrap());
         assert_eq!(spellings[0], missing);
-        assert_eq!(spellings.last().unwrap(), &std::fs::canonicalize(&dir).unwrap().join(missing.file_name().unwrap()));
+        assert!(spellings.contains(&canonical), "missing canonical spelling {}: {spellings:?}", canonical.display());
     }
 
     #[test]

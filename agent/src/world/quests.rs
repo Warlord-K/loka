@@ -936,6 +936,19 @@ pub async fn prework_step(store: &WorldStore, agent: &WorldAgent, session: &Agen
     if posted {
         return Ok(PreworkStep::Handled);
     }
+    if run.prompt.trim_start().starts_with(loka_shared::world::REPORT_NUDGE_MARK) {
+        let nudge: Option<String> = sqlx::query_scalar("SELECT nudge FROM session_runs WHERE id = $1")
+            .bind(run.id)
+            .fetch_optional(store.pool())
+            .await?
+            .flatten();
+        if loka_shared::quests::is_report_retry_run(nudge.as_deref(), &run.prompt) {
+            if single_prework && !session.planning() && !store.finish_single_prework(session.id, run.id).await? {
+                return Ok(PreworkStep::Handled);
+            }
+            return Ok(PreworkStep::Continue);
+        }
+    }
     let answer_followup = run.kind == "followup" && run.prompt.starts_with("[questions answered by ");
     let retry_prework = run.kind == "followup" && loka_shared::quests::single_prework_retry(session.asked_by.as_ref(), run.id);
     if run.kind == "followup" && !answer_followup && !session.planning() && !best_of && !retry_prework && !single_prework {
@@ -1012,18 +1025,10 @@ pub async fn prework_step(store: &WorldStore, agent: &WorldAgent, session: &Agen
         return Ok(PreworkStep::Handled);
     }
     if single_prework {
-        let mode = session
-            .asked_by
-            .as_ref()
-            .and_then(|value| value.get("before_big_work"))
-            .and_then(Value::as_str)
-            .and_then(BeforeBigWork::parse)
-            .unwrap_or_default();
-        let quick = match session.task_id {
-            Some(task_id) => store.quest_options(task_id).await?.quick(),
-            None => false,
-        };
-        return missing_single_prework(store, &session, run, before_big_work_policy(mode, quick)).await;
+        if !store.finish_single_prework(session.id, run.id).await? {
+            return Ok(PreworkStep::Handled);
+        }
+        return Ok(PreworkStep::Continue);
     }
     Ok(PreworkStep::Continue)
 }
@@ -1465,6 +1470,122 @@ mod tests {
                 assert_eq!(loka_shared::quests::single_prework_phase(clarifying.asked_by.as_ref()), Some("pending"));
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_report_on_ask_when_unclear_uses_report_nudge_not_preparation_stage() -> Result<()> {
+        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let db = loka_shared::db::Database::connect(&url).await?;
+        let store = WorldStore::new(db.pool().clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("report-retry-{tag}@example.test"))
+            .fetch_one(store.pool())
+            .await?;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Bunny', 'omp', 'google-vertex/gemini-4-neon', $2) RETURNING id",
+        )
+        .bind(format!("report-retry-{tag}"))
+        .bind(owner)
+        .fetch_one(store.pool())
+        .await?;
+        let agent = store.get_agent(agent_id).await?.expect("agent");
+        let main = store
+            .create_session(NewSession {
+                agent_id,
+                role: "main",
+                backend: "omp",
+                model: "google-vertex/gemini-4-neon",
+                parent_session_id: None,
+                task_id: None,
+                working_dir: None,
+                usage_baseline: json!({}),
+            })
+            .await?;
+        let task: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id) VALUES ($1, 'report retry quest', 'in_progress', $2) RETURNING id",
+        )
+        .bind(owner)
+        .bind(agent_id)
+        .fetch_one(store.pool())
+        .await?;
+        let session = store
+            .create_session(NewSession {
+                agent_id,
+                role: "task",
+                backend: "omp",
+                model: "google-vertex/gemini-4-neon",
+                parent_session_id: Some(main.id),
+                task_id: Some(task),
+                working_dir: Some("tasks/report-retry/repo"),
+                usage_baseline: json!({}),
+            })
+            .await?;
+        sqlx::query("UPDATE agent_sessions SET cli_session_id = $2 WHERE id = $1")
+            .bind(session.id)
+            .bind(format!("cli-retry-{tag}"))
+            .execute(store.pool())
+            .await?;
+        store
+            .set_session_asked_by(
+                session.id,
+                json!({
+                    "before_big_work": "ask_when_unclear",
+                    "before_big_work_phase": "pending",
+                    "before_big_work_automatic": false,
+                }),
+            )
+            .await?;
+        let run1 = store
+            .create_run(NewRun {
+                session_id: session.id,
+                agent_id,
+                task_id: Some(task),
+                kind: "task",
+                status: "completed",
+                fork_from: None,
+                prompt: "do the work",
+                timeout_secs: 60,
+                request: None,
+            })
+            .await?;
+        assert_eq!(prework_step(&store, &agent, &session, &run1, "Finished the changes.").await?, PreworkStep::Continue);
+        let after_run1 = store.get_session(session.id).await?.expect("session");
+        assert_eq!(loka_shared::quests::single_prework_phase(after_run1.asked_by.as_ref()), None);
+
+        let loka_shared::world::Nudge::Queued(nudge_id) =
+            store.nudge_missing(run1.id, session.id, loka_shared::run_causes::Required::Report).await?
+        else {
+            panic!("expected report nudge followup");
+        };
+        sqlx::query("UPDATE session_runs SET status = 'running' WHERE id = $1")
+            .bind(nudge_id)
+            .execute(store.pool())
+            .await?;
+        store
+            .set_session_asked_by(
+                session.id,
+                json!({
+                    "before_big_work": "always_show_plan",
+                    "before_big_work_phase": "pending",
+                    "before_big_work_automatic": true,
+                }),
+            )
+            .await?;
+        assert!(store.prepare_single_prework_run(session.id, nudge_id).await?.is_none());
+        sqlx::query("UPDATE session_runs SET status = 'completed' WHERE id = $1")
+            .bind(nudge_id)
+            .execute(store.pool())
+            .await?;
+        let nudge_run = store.get_run(nudge_id).await?.expect("nudge run");
+        assert!(nudge_run.prompt.starts_with(loka_shared::world::REPORT_NUDGE_MARK));
+        let valid_report = "Done.\n<!-- report {\"status\":\"done\",\"summary\":\"all good\"} report -->";
+        assert_eq!(prework_step(&store, &agent, &session, &nudge_run, valid_report).await?, PreworkStep::Continue);
+        let after_nudge = store.get_session(session.id).await?.expect("session");
+        assert_eq!(loka_shared::quests::single_prework_phase(after_nudge.asked_by.as_ref()), None);
         Ok(())
     }
 

@@ -38,8 +38,9 @@ import { isMac, Keys } from "../keycap";
 import { wb, type WbChange } from "./bridge";
 import { baseName, STATUS_COLOR, STATUS_WORD } from "./file-tree";
 import { confirmAction } from "../confirm-dialog";
+import { fileMediaKind, formatBytes, WorkbenchMediaViewer } from "./media-viewer";
 
-export type TabMode = "code" | "diff";
+export type TabMode = "code" | "diff" | "preview";
 export interface Tab {
   path: string;
   mode: TabMode;
@@ -50,6 +51,8 @@ interface Doc {
   state: EditorState | null;
   saved: Text | null;
   sha: string | null;
+  data: string | null;
+  size: number;
   dirty: boolean;
   diskChanged: boolean;
   conflict: boolean;
@@ -177,6 +180,8 @@ function fresh(path: string): Doc {
     state: null,
     saved: null,
     sha: null,
+    data: null,
+    size: 0,
     dirty: false,
     diskChanged: false,
     conflict: false,
@@ -319,15 +324,18 @@ export const EditorPane = forwardRef<
         doc.loading = false;
         doc.binary = file.binary;
         doc.tooLarge = file.too_large;
+        doc.size = file.size;
         doc.missing = false;
         doc.error = null;
+        if (quiet && doc.sha === file.sha) return;
+        doc.sha = file.sha;
+        doc.data = file.data ?? null;
         if (file.text === null) {
           doc.state = null;
+          doc.rev += 1;
           bump();
           return;
         }
-        if (quiet && doc.sha === file.sha) return;
-        doc.sha = file.sha;
         if (doc.state && quiet) {
           const tr = doc.state.update({ changes: { from: 0, to: doc.state.doc.length, insert: file.text } });
           if (view.current && shown.current === doc.path && view.current.state === doc.state) view.current.dispatch(tr);
@@ -436,7 +444,11 @@ export const EditorPane = forwardRef<
 
   const activeTab = tabs.find((tab) => tab.path === active) ?? null;
   const activeDoc = active ? docs.current.get(active) ?? null : null;
-  const mode = activeTab?.mode ?? "code";
+  const mediaKind = active ? fileMediaKind(active) : null;
+  const rawMode = activeTab?.mode ?? (mediaKind ? "preview" : "code");
+  const mode: TabMode = activeDoc?.binary && mediaKind ? "preview" : rawMode === "preview" && !mediaKind ? "code" : rawMode;
+  const modes: readonly TabMode[] = mediaKind ? (activeDoc?.binary ? (["preview"] as const) : (["preview", "code", "diff"] as const)) : (["code", "diff"] as const);
+  const canPreviewMedia = !!mediaKind && (!activeDoc || !activeDoc.binary || !!activeDoc.data);
   const change = changes.find((c) => c.path === active) ?? null;
 
   useEffect(() => {
@@ -629,13 +641,15 @@ export const EditorPane = forwardRef<
               </button>
             </span>
           )}
-          <span className="flex overflow-hidden rounded-md border border-w-term-line">
-            {(["code", "diff"] as const).map((m) => (
-              <button key={m} type="button" aria-pressed={mode === m} onClick={() => onModeChange(active, m)} className={cn("px-2 py-0.5 capitalize", mode === m ? "bg-w-term-line text-w-term-text" : "hover:bg-w-term-raise")}>
-                {m === "code" ? "Code" : "Diff"}
-              </button>
-            ))}
-          </span>
+          {modes.length > 1 && (
+            <span className="flex overflow-hidden rounded-md border border-w-term-line">
+              {modes.map((m) => (
+                <button key={m} type="button" aria-pressed={mode === m} onClick={() => onModeChange(active, m)} className={cn("px-2 py-0.5 capitalize", mode === m ? "bg-w-term-line text-w-term-text" : "hover:bg-w-term-raise")}>
+                  {m === "code" ? "Code" : m === "diff" ? "Diff" : "Preview"}
+                </button>
+              ))}
+            </span>
+          )}
         </div>
       )}
       {activeDoc?.conflict && (
@@ -660,6 +674,11 @@ export const EditorPane = forwardRef<
       <div className="relative min-h-0 flex-1">
         <div ref={codeBox} className={cn("absolute inset-0", (mode !== "code" || !activeDoc?.state) && "invisible")} />
         <div ref={diffBox} className={cn("absolute inset-0 overflow-auto", mode !== "diff" && "hidden")} />
+        {active && activeDoc && mode === "preview" && canPreviewMedia && !activeDoc.loading && !activeDoc.tooLarge && !activeDoc.error && (
+          <div className="absolute inset-0">
+            <WorkbenchMediaViewer path={active} size={activeDoc.size} data={activeDoc.data} text={activeDoc.state?.doc.toString() ?? null} />
+          </div>
+        )}
         {!active && (
           <div className="absolute inset-0 grid place-items-center p-6 text-center">
             <div className="flex max-w-sm flex-col items-center">
@@ -676,9 +695,9 @@ export const EditorPane = forwardRef<
             </div>
           </div>
         )}
-        {activeDoc && (activeDoc.loading || activeDoc.binary || activeDoc.tooLarge || activeDoc.error || (mode === "diff" && activeDoc.base === undefined)) && (
+        {activeDoc && (activeDoc.loading || activeDoc.tooLarge || activeDoc.error || (activeDoc.binary && !canPreviewMedia) || (mode === "diff" && activeDoc.base === undefined)) && (
           <div className="absolute inset-0 grid place-items-center bg-w-term-bg text-w-sm text-w-term-dim">
-            {activeDoc.error ?? (activeDoc.loading || activeDoc.base === undefined ? <Shimmer>Opening</Shimmer> : activeDoc.binary ? "This is a binary file." : "This file is over 5 MB, too big to open here.")}
+            {activeDoc.error ?? (activeDoc.loading || activeDoc.base === undefined ? <Shimmer>Opening</Shimmer> : activeDoc.binary ? `Binary file (${formatBytes(activeDoc.size)}) cannot be displayed here.` : "This file is over 5 MB, too big to open here.")}
           </div>
         )}
         {activeDoc?.missing && mode === "code" && (

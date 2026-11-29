@@ -3,6 +3,7 @@ import { gearAccessories, hash, lookFor, pick, text } from "./looks";
 import type { AwaySummary } from "./away";
 import type { Asking, DecisionStatus, DecisionSummary, MixSlot, Party, QuestionMeta, RoomAsking, RoomMember, RoomMessageKind } from "./quest-board";
 import { collectRunEventPages } from "./run-event-pages";
+import { runCommandPayload, type RunShell } from "./run-device";
 import { rememberAvatars } from "./avatars";
 
 function withAvatars<T extends { id: string; avatar?: string | null }>(people: T[]): T[] {
@@ -62,6 +63,24 @@ export function runnerHasOpencode(runner: Pick<RunnerView, "capabilities"> | nul
 export function reviewerLabel(choice: ReviewerChoice | null | undefined, agent: Pick<WorldAgent, "cli" | "model">) {
   if (!choice?.model) return `${agent.cli} ${agent.model}`;
   return `${choice.cli ?? agent.cli} ${choice.model}`;
+}
+
+export type OnboardingStep = "tools" | "cli" | "model" | "name" | "persona" | "scan" | "starter" | "goal";
+
+export interface OnboardingTool {
+  key: string;
+  name: string;
+  state: "ready" | "signed_out" | "missing";
+  install: string;
+  sign_in: string;
+  coding: boolean;
+}
+
+export interface OnboardingState {
+  pending: boolean;
+  agent_id: string | null;
+  step?: OnboardingStep;
+  tools?: OnboardingTool[];
 }
 
 export interface WorldAgent {
@@ -322,6 +341,7 @@ export interface MessageMeta {
   early_answer?: { text: string; by: Party | null } | null;
   shell_run_id?: string;
   command?: string;
+  shell?: string;
   device?: string;
   exit_code?: number | null;
   duration_ms?: number | null;
@@ -1461,11 +1481,11 @@ export const worldApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(agent),
     }).then((r) => json<WorldAgent>(r)),
-  runCommand: (id: string, command: string, runOn?: string) =>
+  runCommand: (id: string, command: string, runOn?: string, shell?: RunShell | null) =>
     fetch(`/api/world/agents/${id}/messages`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ body: `!${command}`, share_output: true, run_on: runOn }),
+      body: JSON.stringify(runCommandPayload(command, runOn, shell)),
     }).then((r) => json<AgentMessage>(r)),
   messages: (id: string, after?: string) => {
     const query = new URLSearchParams({ limit: "200" });
@@ -1593,7 +1613,7 @@ export const worldApi = {
     return res.json() as Promise<{ session_id: string; run_id: string | null; runner: string }>;
   },
   startOnboarding: () =>
-    fetch("/api/world/onboarding", { method: "POST" }).then((r) => json<{ pending: boolean; agent_id: string | null }>(r)),
+    fetch("/api/world/onboarding", { method: "POST" }).then((r) => json<OnboardingState>(r)),
   ensureAssistant: () =>
     fetch("/api/world/assistant", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).then((r) =>
       json<WorldAgent>(r),

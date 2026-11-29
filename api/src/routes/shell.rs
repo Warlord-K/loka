@@ -46,6 +46,7 @@ pub async fn start_shell(
     command: &str,
     share_output: bool,
     run_on: Option<Uuid>,
+    shell: Option<&str>,
 ) -> Result<loka_shared::world::AgentMessage, ApiError> {
     if agent.owner_user_id != Some(user) {
         return Err(problem(
@@ -87,11 +88,18 @@ pub async fn start_shell(
         })
         .await
         .map_err(internal)?;
-    let run = state
-        .world
-        .start_shell_run(agent.id, user, Some(runner.id), command)
-        .await
-        .map_err(internal)?;
+    let run_id = Uuid::new_v4();
+    let mut card_meta = json!({
+        "kind": "shell",
+        "shell_run_id": run_id,
+        "status": "queued",
+        "command": command,
+        "device": runner.name,
+        "auto_share": share_output,
+    });
+    if let Some(shell) = shell {
+        card_meta["shell"] = json!(shell);
+    }
     let card = state
         .world
         .insert_message(NewMessage {
@@ -102,36 +110,33 @@ pub async fn start_shell(
             body: &format!("$ {command}\n\nRunning on {}...", runner.name),
             session_id: None,
             run_id: None,
-            meta: json!({
-                "kind": "shell",
-                "shell_run_id": run.id,
-                "status": "queued",
-                "command": command,
-                "device": runner.name,
-                "auto_share": share_output,
-            }),
+            meta: card_meta,
         })
         .await
         .map_err(internal)?;
-    state
+    let run = state
         .world
-        .link_shell_message(run.id, card.id)
+        .start_shell_run(run_id, agent.id, user, Some(runner.id), Some(card.id), command)
         .await
         .map_err(internal)?;
+    let mut started_payload = json!({
+        "run_id": run.id,
+        "message_id": card.id,
+        "user_message_id": user_msg.id,
+        "command": command,
+        "device": runner.name,
+        "quiet": true,
+    });
+    if let Some(shell) = shell {
+        started_payload["shell"] = json!(shell);
+    }
     state
         .world
         .emit(
             NewEvent::new("shell.started")
                 .agent(agent.id)
                 .actor(Some(user))
-                .payload(json!({
-                    "run_id": run.id,
-                    "message_id": card.id,
-                    "user_message_id": user_msg.id,
-                    "command": command,
-                    "device": runner.name,
-                    "quiet": true,
-                })),
+                .payload(started_payload),
             None,
         )
         .await

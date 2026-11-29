@@ -229,6 +229,12 @@ pub struct AgentTask {
     #[sqlx(default)]
     #[serde(default)]
     pub past_prs: Option<serde_json::Value>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub continue_from_task_id: Option<Uuid>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub capability_grant: Option<serde_json::Value>,
 }
 
 impl AgentTask {

@@ -202,6 +202,35 @@ pub fn tools_choices(tools: &Value) -> Vec<String> {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolView {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub state: &'static str,
+    pub install: &'static str,
+    pub sign_in: &'static str,
+    pub coding: bool,
+}
+
+pub fn tools_view(tools: &Value) -> Vec<ToolView> {
+    TOOLS
+        .iter()
+        .filter(|tool| matches!(tool.key, "claude" | "codex" | "cursor" | "gh") || tools.get(tool.key).is_some())
+        .map(|tool| ToolView {
+            key: tool.key,
+            name: tool.name,
+            state: match tool_state(tools, tool.key).unwrap_or(ToolState::Missing) {
+                ToolState::Ready => "ready",
+                ToolState::SignedOut => "signed_out",
+                ToolState::Missing => "missing",
+            },
+            install: tool.install,
+            sign_in: tool.sign_in,
+            coding: CODING_CLIS.contains(&tool.key),
+        })
+        .collect()
+}
+
 pub fn wants_check_again(answer: &str) -> bool {
     let a = answer.trim().trim_end_matches(['.', '!']).to_lowercase();
     a == CHECK_AGAIN.to_lowercase() || a == "check" || a == "again" || a == "done" || a == "recheck"
@@ -376,6 +405,22 @@ mod tests {
         assert!(handles_for("ñ").is_empty() || handles_for("ñ")[0].chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
         assert!(handles_for("🙂").is_empty());
         assert_eq!(handles_for("Nova").len(), 9);
+    }
+
+    #[test]
+    fn tools_view_gives_each_tool_a_state_and_marks_coding_tools() {
+        let tools = serde_json::json!({
+            "claude": { "installed": true, "signed_in": true },
+            "cursor": { "installed": true, "signed_in": false },
+            "gh": { "installed": false },
+        });
+        let view = tools_view(&tools);
+        let state = |key: &str| view.iter().find(|t| t.key == key).map(|t| (t.state, t.coding));
+        assert_eq!(state("claude"), Some(("ready", true)));
+        assert_eq!(state("codex"), Some(("missing", true)));
+        assert_eq!(state("cursor"), Some(("signed_out", true)));
+        assert_eq!(state("gh"), Some(("missing", false)));
+        assert_eq!(state("omp"), None, "tools the Mac never reported stay out unless they are the usual four");
     }
 
     #[test]

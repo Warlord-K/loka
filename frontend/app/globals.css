@@ -201,6 +201,7 @@
   --animate-w-md-block: w-md-block 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
   --animate-w-md-mark: w-md-mark 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
   --animate-w-md-pill: w-md-pill 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-w-caret: w-caret 1s steps(1) infinite;
 
   @keyframes w-bar-grow {
     from {
@@ -618,6 +619,11 @@
     100% {
       opacity: 1;
       box-shadow: 0 0 0 0 rgb(var(--w-teal) / 0);
+    }
+  }
+  @keyframes w-caret {
+    50% {
+      opacity: 0;
     }
   }
 }

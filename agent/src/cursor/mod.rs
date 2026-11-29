@@ -70,7 +70,7 @@ pub(crate) async fn acp_setup(opts: &CliOptions<'_>) -> Result<crate::acp::Setup
     if sandbox_mode != crate::claude::sandbox::Mode::Off {
         let temp = sandbox::run_temp(opts.working_dir).context("Failed to create the Cursor run temp dir")?;
         crate::cli::set_temp_env(&mut command, &temp.0);
-        if let Some(policy) = sandbox::policy(sandbox_mode, opts.working_dir, &opts.readable_files, Some(&temp.0), &crate::cli::extra_writable(&opts.environment)) {
+        if let Some(policy) = sandbox_policy(opts, sandbox_mode, Some(&temp.0)) {
             keep.push(Box::new(install_sandbox_policy(opts.working_dir, &policy).await?));
         }
         keep.push(Box::new(temp));
@@ -744,6 +744,29 @@ fn cursor_tool_summary(tool: &str, input: &serde_json::Value) -> String {
     String::new()
 }
 
+fn sandbox_policy(opts: &CliOptions<'_>, sandbox_mode: crate::claude::sandbox::Mode, temp: Option<&Path>) -> Option<serde_json::Value> {
+    let mut readable = opts.readable_files.clone();
+    readable.extend(opts.image_paths.iter().cloned());
+    let extra_readonly = crate::cli::extra_readonly(&opts.environment);
+    let extra_writable = crate::cli::extra_writable(&opts.environment);
+    let approved_domains = opts
+        .environment
+        .get(loka_shared::approvals::ENV)
+        .map(|raw| loka_shared::approvals::domains_from_env(raw))
+        .unwrap_or_default();
+    sandbox::policy(
+        sandbox_mode,
+        opts.working_dir,
+        sandbox::PolicyInputs {
+            readable: &readable,
+            temp,
+            extra_writable: &extra_writable,
+            extra_readonly: &extra_readonly,
+            approved_domains: &approved_domains,
+        },
+    )
+}
+
 fn shield_commands(cmd: &mut tokio::process::Command, opts: &CliOptions<'_>) {
     if !opts.lean && crate::claude::sandbox::mode() == crate::claude::sandbox::Mode::Off {
         crate::cmd_hub::shield(cmd, &opts.environment, crate::cmd_hub::Hook::Shell);
@@ -763,15 +786,13 @@ async fn run_inner(opts: &CliOptions<'_>, plugin_dir: Option<&Path>) -> Result<C
     if supports_partial_output() {
         cmd.arg("--stream-partial-output");
     }
-    let mut readable = opts.readable_files.clone();
-    readable.extend(opts.image_paths.iter().cloned());
     let sandbox_mode = crate::claude::sandbox::mode();
     let sandboxed = sandbox_mode != crate::claude::sandbox::Mode::Off;
     let run_temp = if sandboxed { Some(sandbox::run_temp(opts.working_dir).context("Failed to create the Cursor run temp dir")?) } else { None };
     if let Some(temp) = &run_temp {
         crate::cli::set_temp_env(&mut cmd, &temp.0);
     }
-    let policy = sandbox::policy(sandbox_mode, opts.working_dir, &readable, run_temp.as_ref().map(|t| t.0.as_path()), &crate::cli::extra_writable(&opts.environment));
+    let policy = sandbox_policy(opts, sandbox_mode, run_temp.as_ref().map(|t| t.0.as_path()));
     let _policy_file = match &policy {
         Some(policy) => Some(install_sandbox_policy(opts.working_dir, policy).await?),
         None => None,

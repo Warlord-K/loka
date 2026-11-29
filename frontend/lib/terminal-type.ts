@@ -49,8 +49,22 @@ export function planRequest(at: { phase: ShellPhase; current: string | null; tar
 
 export type TypedReport = { result: Typed; device: string; note: string; context: string; ran?: Promise<string | null> };
 
-export function typedReport(result: Typed, device: string): TypedReport | null {
-  if (result === "typed") return { result, device, note: `Typed at the prompt on ${device}. Nothing runs until you press Enter.`, context: `Typed at the prompt in the terminal on ${device}, not run yet.` };
+export function typedReport(
+  result: Typed,
+  device: string,
+  shells?: { requested?: string | null; running?: string | null },
+): TypedReport | null {
+  if (result === "typed") {
+    const mismatch = shells?.requested && shells?.running && shells.requested !== shells.running
+      ? ` (written for ${shells.requested}; this terminal runs ${shells.running})`
+      : "";
+    return {
+      result,
+      device,
+      note: `Typed at the prompt on ${device}${mismatch}. Nothing runs until you press Enter.`,
+      context: `Typed at the prompt in the terminal on ${device}${mismatch}, not run yet.`,
+    };
+  }
   if (result === "copied")
     return {
       result,

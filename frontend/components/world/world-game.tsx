@@ -103,7 +103,9 @@ import { newerSeq, resyncHead, streamUrl } from "@/lib/stream-resume";
 import { sharedWithMe } from "@/lib/report-sharing";
 import { REPORTS_STALE, ReportError, reportCollection, reportsApi, type ReportBrief, type ReportCollection, type ReportDetail } from "@/lib/reports";
 import { ATTEMPT_ID, ATTEMPT_ITEM, openPractice, practiceApi, PRACTICE_VOICE } from "@/lib/practice";
-import { OPEN_CHANGELOG, primeChangelog, takeChangelogToast } from "@/lib/changelog";
+import { OPEN_CHANGELOG, markChangelogSeen, primeChangelog, takeChangelogToast } from "@/lib/changelog";
+import { useDesktopApp } from "@/lib/use-desktop";
+import { OnboardingFlow } from "./onboarding-flow";
 import { everyoneNow, ownsAgent, ScopeToggle, useEveryone } from "./scope";
 import { playSound, unlockSounds, type SoundKind } from "./sounds";
 import { SETUP_EVENT, useFeature } from "./setup-hint";
@@ -172,7 +174,7 @@ import { RUN_END_EVENTS } from "@/lib/thread-wait";
 import { MSG_IN, MSG_OUT, MSG_SEND, MessageAuthor, MessageRow, MessageToolbar, useFreshMessages, type MessageActions } from "./message-row";
 import { AgentStatus, JobList, LiveJobLine, Shimmer, STATUS_LABEL, StatusMark } from "./work-ui";
 import { applyLiveEvent, clearLiveRun, markRunCompleted, settleCompletedRuns, stableMessageKey, useLiveChatDraft, wasRunStreamed } from "@/lib/live-stream";
-import { LiveThinkingBlock, SettledThinkingDisclosure } from "./live-thinking";
+import { LiveThinkingBlock, SettledThinkingDisclosure, useChatThinkingPref } from "./live-thinking";
 import { TYPING_EVENT } from "./typing";
 import { SEEN_EVENT } from "./seen";
 import { ShellRunCard } from "./shell-run";
@@ -1054,6 +1056,7 @@ function AgentDialog({
     [messages],
   );
   const ownsAgentEarly = !!meId && agent.owner_user_id === meId;
+  const [showChatThinking] = useChatThinkingPref();
   const rawLiveDraft = useLiveChatDraft(ownsAgentEarly && (tab === "talk" || tab === "aside") ? agent.id : "", {
     surface: tab === "aside" ? "aside" : "main",
     persistedRunIds,
@@ -1735,17 +1738,21 @@ function AgentDialog({
             {(() => {
               const seenRuns = new Set<string>();
               const seenThoughtRuns = new Set<string>();
-              const rows = visible.map((m, i) => {
-              const stableKey = stableMessageKey(m, seenRuns);
-              const showSettledThought =
+              const hasSettledThought = (m: (typeof visible)[number]) =>
                 tab === "talk" &&
                 ownsAgent &&
                 m.author_kind === "agent" &&
                 !!m.run_id &&
                 !m.meta?.partial &&
                 liveDraft?.runId !== m.run_id &&
-                !["quest", "shell", "reset", "voice", "phone", "equip"].includes(m.meta?.kind ?? "") &&
-                !seenThoughtRuns.has(m.run_id);
+                !["quest", "shell", "reset", "voice", "phone", "equip"].includes(m.meta?.kind ?? "");
+              const latestThoughtRunId = liveDraft ? null : visible.findLast(hasSettledThought)?.run_id;
+              const rows = visible.map((m, i) => {
+              const stableKey = stableMessageKey(m, seenRuns);
+              const showSettledThought =
+                hasSettledThought(m) &&
+                (showChatThinking || m.run_id === latestThoughtRunId) &&
+                !seenThoughtRuns.has(m.run_id!);
               if (showSettledThought && m.run_id) seenThoughtRuns.add(m.run_id);
               const sender = m.author_agent_id && m.author_agent_id !== agent.id ? agents.find((a) => a.id === m.author_agent_id) : null;
               const divider = <DayDivider at={m.created_at} previous={visible[i - 1]?.created_at} />;
@@ -4190,8 +4197,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     const onOpenChangelog = () => void navigateRef.current({ kind: "surface", show: () => setChangelogOpen(true) });
     window.addEventListener(OPEN_CHANGELOG, onOpenChangelog);
     primeChangelog();
-    const headline = takeChangelogToast()?.title;
-    if (headline) pushToast({ id: Date.now(), text: "What's new", detail: headline, kind: "changelog", target: "changelog", onClick: onOpenChangelog });
     return () => {
       window.removeEventListener("world:open-lists", openLists);
       window.removeEventListener(OPEN_BROWSER, onOpenBrowser);
@@ -4538,13 +4543,19 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   const [engineGen, setEngineGen] = useState(0);
   const openActionRef = useRef<(action: OpenAction) => void>(() => {});
   const engineReady = engineGen > 0;
+  const [onboardingDone, setOnboardingDone] = useState(false);
+  const [onboardingRevealing, setOnboardingRevealing] = useState(false);
+  const onboardingFinishing = useRef(false);
+  const onboardingSyncRef = useRef<Promise<[WorldAgent[] | null | undefined, unknown]> | null>(null);
+  const onboardingActive = !started && Boolean(me?.onboarding) && atLeast(me, "write") && !onboardingDone;
+  const onboardingFull = onboardingActive && !onboardingRevealing;
   const [shellBoot, setShellBoot] = useState<ShellBoot>("out");
   useEffect(() => {
-    if (!engineReady) return;
+    if (!engineReady || onboardingFull) return;
     setShellBoot((phase) => (phase === "out" ? "in" : phase));
     const id = window.setTimeout(() => setShellBoot("done"), 1100);
     return () => window.clearTimeout(id);
-  }, [engineReady]);
+  }, [engineReady, onboardingFull]);
   const roomActions = useRef<Record<string, PlaceAction>>({});
   const sceneRoomRef = useRef<PlaceRoom | null>(null);
   const interactRef = useRef<(t: Target) => void>(() => {});
@@ -4907,14 +4918,16 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       }
       if (ev.type === "todo.nudge" && ev.payload.owner_user_id === meRef.current?.id) {
         playSound("timer");
-        pushToast({ id: ev.seq, kind: ev.payload.timer ? "timer.done" : "todo.nudge", target: "lists", bell: true, text: `${ev.payload.timer ? "Time's up" : "Still open"}: ${String(ev.payload.text ?? "")}`, onClick: () => void navigateRef.current({ kind: "surface", show: () => setListsOpen(true) }) });
+        const todoId = typeof ev.payload.todo_id === "string" ? ev.payload.todo_id : null;
+        pushToast({ id: ev.seq, kind: ev.payload.timer ? "timer.done" : "todo.nudge", target: "lists", bell: true, text: `${ev.payload.timer ? "Time's up" : "Still open"}: ${String(ev.payload.text ?? "")}`, onClick: () => (todoId ? focusTodo(todoId) : void navigateRef.current({ kind: "surface", show: () => setListsOpen(true) })) });
       }
       if (ev.type === "timer.done") {
         scheduleItems();
         const mine = meRef.current?.id;
         if (!ev.payload.then && (!ev.payload.owner_user_id || ev.payload.owner_user_id === mine)) {
           playSound("timer");
-          pushToast({ id: ev.seq, kind: "timer.done", target: "lists", bell: true, text: `Timer done: ${String(ev.payload.label ?? "")}`, onClick: () => void navigateRef.current({ kind: "surface", show: () => setListsOpen(true) }) });
+          const todoId = typeof ev.payload.todo_id === "string" ? ev.payload.todo_id : null;
+          pushToast({ id: ev.seq, kind: "timer.done", target: "lists", bell: true, text: `Timer done: ${String(ev.payload.label ?? "")}`, onClick: () => (todoId ? focusTodo(todoId) : void navigateRef.current({ kind: "surface", show: () => setListsOpen(true) })) });
         }
       }
       if (bellWorthy(ev, meRef.current?.id)) {
@@ -5681,7 +5694,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
           const id = Date.now();
           terminalQuote.current = writer && asked.quote ? { id, writer, quote: asked.quote } : null;
           setTerminalTalk(null);
-          setTerminalRequest({ id, command: asked.command, runnerId: asked.runnerId });
+          setTerminalRequest({ id, command: asked.command, shell: asked.shell ?? null, runnerId: asked.runnerId });
         })) return;
       const request = cancelPendingNavigation();
       if (!asked?.command) {
@@ -5694,7 +5707,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         terminalQuote.current = writer && asked.quote ? { id, writer, quote: asked.quote } : null;
         setTerminalTalk(null);
         showTerminal();
-        setTerminalRequest({ id, command: asked.command, runnerId: asked.runnerId });
+        setTerminalRequest({ id, command: asked.command, shell: asked.shell ?? null, runnerId: asked.runnerId });
       } }, request);
     };
     window.addEventListener(SETUP_EVENT, onSetup);
@@ -5737,7 +5750,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       const detail = (event as CustomEvent<{ id?: string; full?: boolean }>).detail;
       const id = detail?.id;
       if (!id) return;
-      if (!detail?.full && !listsOpenRef.current) {
+      if (!detail?.full) {
         setTodoPeek(id);
         return;
       }
@@ -6330,6 +6343,20 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     void navigate({ kind: "surface", show: () => setCreatingAgent(true) });
   }, [navigate]);
   const onboardingStarted = useRef(false);
+  const desktopApp = useDesktopApp();
+  const changelogChecked = useRef(false);
+  useEffect(() => {
+    if (!me || changelogChecked.current) return;
+    if (me.onboarding) {
+      changelogChecked.current = true;
+      markChangelogSeen();
+      return;
+    }
+    if (!inside) return;
+    changelogChecked.current = true;
+    const headline = takeChangelogToast()?.title;
+    if (headline) pushToast({ id: Date.now(), text: "What's new", detail: headline, kind: "changelog", target: "changelog", onClick: () => window.dispatchEvent(new CustomEvent(OPEN_CHANGELOG)) });
+  }, [me, inside, pushToast]);
   useEffect(() => {
     if (!inside || !me?.onboarding || !canWrite || onboardingStarted.current) return;
     onboardingStarted.current = true;
@@ -6486,7 +6513,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
 
   useEffect(() => {
     if (!me || me.onboarding || !atLeast(me, "write") || !mainId || !me.name?.trim()) return;
-    if (started || immersive || windowOpen || resumeMain.current) return;
+    if (started || immersive || windowOpen || resumeMain.current || onboardingFinishing.current) return;
     commitForeground(() => setHomeOpen(true));
   }, [me, mainId, started, immersive, windowOpen]);
 
@@ -7977,9 +8004,11 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
           const event = e as unknown as React.DragEvent;
           event.dataTransfer?.setData(TAB_DRAG, tab.key);
           if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
-          setDraggingTab(tab.key);
-          setDropHint(null);
-          setReorderHint(null);
+          window.requestAnimationFrame(() => {
+            setDraggingTab(tab.key);
+            setDropHint(null);
+            setReorderHint(null);
+          });
         }}
         onDragEnd={() => {
           setDraggingTab(null);
@@ -8021,7 +8050,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
           e.preventDefault();
           shutTab(e.currentTarget, tab.key);
         }}
-        className={cn("group/tab relative isolate flex h-7 cursor-grab items-center rounded-lg transition-[background-color,box-shadow] duration-150 active:cursor-grabbing", widthCap, !on && "hover:bg-w-card/60", groupHint === tab.key && "bg-w-card/80 ring-2 ring-inset ring-w-teal")}
+        className={cn("group/tab relative isolate flex h-7 cursor-grab items-center rounded-lg [-webkit-user-drag:element] transition-[background-color,box-shadow] duration-150 active:cursor-grabbing", widthCap, !on && "hover:bg-w-card/60", groupHint === tab.key && "bg-w-card/80 ring-2 ring-inset ring-w-teal")}
       >
         {tabGroup && <span aria-hidden className={cn("pointer-events-none absolute -inset-x-0.5 -bottom-0.5 z-10 h-0.5", GROUP_BAR[tabGroup.color])} />}
         {showBefore && <motion.span initial={{ opacity: 0, scaleY: 0.5 }} animate={{ opacity: 1, scaleY: 1 }} transition={{ duration: 0.12 }} aria-hidden className="pointer-events-none absolute -left-0.5 inset-y-1 z-20 w-0.75 rounded-full bg-w-teal shadow-[0_0_8px_rgb(var(--w-teal)/0.65)]" />}
@@ -8878,6 +8907,8 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     : windowKey === "home" ? "H"
     : null;
   const bare = immersive && started && !windowOpen;
+  const chromeHidden = (bare && !pinned) || onboardingFull;
+  const stageFull = bare || onboardingFull;
   const viewMotion = menu ? VIEW_MOTION : MODAL_MOTION;
   const clearStage = () => {
     lastWindowSync.current = "";
@@ -8931,7 +8962,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       Exit
     </button>
   );
-  const profileMenu = <ProfileMenu me={me} progress={record} onAction={profileAction} />;
+  const profileMenu = <ProfileMenu me={me} progress={record} onAction={profileAction} popAvatar={onboardingRevealing} />;
   const dockSlots: Slot[] = [
     { key: "C", label: "Chat", group: 0, icon: SLOT_ICONS.Chat, badge: chatUnread, onClick: () => navigateSurface(() => { raiseLayer("chat"); setChatOpen(true); }, undefined, false) },
     ...(canWrite ? [{ key: "P", label: assistant ? assistant.name : "Main agent", hint: assistant ? `${assistant.name}, your main agent` : "Summon your main agent", group: 0, icon: SLOT_ICONS.Main, image: assistant ? assistantPortrait : undefined, tone: "gold" as const, onClick: () => void summonAssistant(undefined, false) }] : []),
@@ -9031,7 +9062,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     </div>
     <div className="pointer-events-none fixed inset-0 z-20 text-w-text *:pointer-events-auto">
       <AppHeader
-        hidden={bare && !pinned}
+        hidden={chromeHidden}
         floating={bare}
         boot={shellBoot}
         org={orgPill} search={<TopSearch onSearch={openPalette} />}>
@@ -9072,7 +9103,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       {canRead && (
         <AppRail
           slots={railSlots}
-          hidden={bare && !pinned}
+          hidden={chromeHidden}
           floating={bare}
           boot={shellBoot}
           active={windowOpen || benchOver ? railActive : null}
@@ -9090,20 +9121,20 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
           homeLabel={canWrite ? "Home" : "Loka"}
           homeIcon={canWrite ? House : undefined}
           onHome={canWrite ? openHome : () => shellHome(false)}
-          hidden={bare && !pinned}
+          hidden={chromeHidden}
           extra={[{ key: "settings", label: "Settings", icon: GearSix, active: windowKey === "you", onClick: () => profileAction("settings") }]}
         />
       )}
     </div>
     <div
       ref={rootRef}
-      style={stageInset(bare, canRead)}
+      style={stageInset(stageFull, canRead)}
       className={cn(
         "fixed inset-0 overflow-clip bg-[#17361f] text-w-text select-none",
-        bare ? "z-10 rounded-none" : canRead ? "z-30 rounded-tl-2xl [clip-path:inset(0_round_1rem_0_0_0)] max-md:rounded-none max-md:[clip-path:none] [html[data-pane-resizing]_&]:[clip-path:none]" : "z-30 border-t-2 border-w-line",
+        stageFull ? "z-10 rounded-none" : canRead ? "z-30 rounded-tl-2xl [clip-path:inset(0_round_1rem_0_0_0)] max-md:rounded-none max-md:[clip-path:none] [html[data-pane-resizing]_&]:[clip-path:none]" : "z-30 border-t-2 border-w-line",
       )}
     >
-      {!bare && canRead && <div aria-hidden className="pointer-events-none absolute inset-0 z-90 rounded-tl-2xl border-l-2 border-t-2 border-w-line max-md:rounded-none max-md:border-l-0" />}
+      {!stageFull && canRead && <div aria-hidden className="pointer-events-none absolute inset-0 z-90 rounded-tl-2xl border-l-2 border-t-2 border-w-line max-md:rounded-none max-md:border-l-0" />}
       {started && !windowOpen && (
         <div
           style={{ transform: bare && pinned ? `translate(${SHELL_LEFT}, ${SHELL_TOP})` : "translate(0px, 0px)" }}
@@ -9218,7 +9249,45 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       <BrowserViews agents={allAgents} />
 
       <AnimatePresence>
-        {!started && (
+        {onboardingActive ? (
+          <OnboardingFlow
+            key="onboarding"
+            me={me!}
+            assistantLook={assistantLook}
+            desktop={desktopApp}
+            agentName={(id) => (id ? allAgents.find((a) => a.id === id)?.name ?? null : null)}
+            onRename={rename}
+            onStarted={() => {
+              onboardingStarted.current = true;
+              void refreshSnapshot();
+            }}
+            onReveal={() => {
+              setOnboardingRevealing(true);
+              onboardingSyncRef.current = Promise.all([refreshSnapshot(), reloadMe()]);
+            }}
+            onGetLandingSpot={(agentId) => engineRef.current?.npcScreenPoint(agentId) ?? null}
+            onHideNpc={(agentId) => engineRef.current?.setNpcHidden(agentId)}
+            onLandNpc={(agentId) => {
+              engineRef.current?.setNpcHidden(null);
+              engineRef.current?.popNpc(agentId);
+            }}
+            onFinish={(agentId) => {
+              onboardingFinishing.current = true;
+              const pending = onboardingSyncRef.current ?? Promise.all([refreshSnapshot(), reloadMe()]);
+              onboardingSyncRef.current = null;
+              void pending.then(async ([list]) => {
+                const agent = agentId ? list?.find((item) => item.id === agentId) : undefined;
+                if (agent) await navigate({ kind: "agent", id: agent.id, agent });
+                setOnboardingDone(true);
+                setOnboardingRevealing(false);
+                enterLoka();
+                window.setTimeout(() => {
+                  onboardingFinishing.current = false;
+                }, 100);
+              });
+            }}
+          />
+        ) : !started && (
           <motion.div
             key="welcome"
             initial={false}

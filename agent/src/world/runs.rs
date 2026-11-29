@@ -134,11 +134,24 @@ pub async fn start_task(
     let brief = resolved_brief.as_deref();
     let continuation = start_brief.continuation();
     let public_brief = if continuation.is_some() { None } else { brief };
-    let task = ctx
+    let mut task = ctx
         .db
         .get_task(task_id)
         .await?
         .ok_or_else(|| anyhow!("task {task_id} not found"))?;
+    if task.repo.is_none() && task.kind != "doc" {
+        if let Some(owner) = agent.owner_user_id {
+            let accessible = ctx.store.accessible_repos(owner, agent.org_id).await.unwrap_or_default();
+            if let Some(inferred) = loka_shared::git_names::infer_accessible_repo(
+                &[&task.title, task.description.as_deref().unwrap_or(""), brief.unwrap_or("")],
+                &accessible,
+            ) {
+                if let Ok(attached) = ctx.store.attach_quest_repo(task.id, owner, agent.org_id, &inferred).await {
+                    task.repo = Some(attached);
+                }
+            }
+        }
+    }
     let resume = match continuation {
         Some(item) => ctx
             .store
@@ -261,7 +274,7 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
         .await?
         .ok_or_else(|| anyhow!("agent {} missing", run.agent_id))?;
     let room_answer = loka_shared::world::room_answer_aside(session.asked_by.as_ref());
-    let working_dir = if room_answer {
+    let author_dir = if room_answer {
         crate::cli::room_answer_dir(session.id)?
     } else {
         PathBuf::from(
@@ -271,11 +284,27 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
                 .unwrap_or_else(|| super::agent_home(ctx, &agent.slug).to_string_lossy().to_string()),
         )
     };
-    if !tokio::fs::metadata(&working_dir).await.is_ok_and(|metadata| metadata.is_dir()) {
-        let error = format!("the saved quest folder is missing: {}", working_dir.display());
+    if !tokio::fs::metadata(&author_dir).await.is_ok_and(|metadata| metadata.is_dir()) {
+        let error = format!("the saved quest folder is missing: {}", author_dir.display());
         return fail(ctx, &run, &session, "failed", "run.failed", &error).await;
     }
     let layout = Layout::local(&ctx.config.workspaces_dir);
+    let mut detached_review = None;
+    let working_dir = if run.kind == "review" && loka_shared::quests::compare_candidates(&session).is_none() {
+        let review_dir = crate::git::workspace::detached_review_path(&layout.checkouts, &author_dir, session.task_id, session.id);
+        match crate::git::workspace::prepare_detached_review_worktree(&author_dir, &review_dir).await {
+            Ok(Some(detached)) => {
+                info!(session = %session.id, head_sha = %detached.head_sha, path = %detached.path.display(), "Prepared detached review worktree");
+                let path = detached.path.clone();
+                detached_review = Some(detached);
+                path
+            }
+            Ok(None) => author_dir,
+            Err(error) => return fail(ctx, &run, &session, "failed", "run.failed", &loka_shared::cli_errors::chain(&error)).await,
+        }
+    } else {
+        author_dir
+    };
     if loka_shared::runners::WORK_RUN_KINDS.contains(&run.kind.as_str()) {
         if let Err(short) = quest_storage::make_room(&layout, &working_dir).await {
             let error = format!("{}{}", loka_shared::run_recording::no_room_message(short.free), loka_shared::run_recording::cleared_note(short.freed));
@@ -290,12 +319,19 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
     if matches!(run.kind.as_str(), "task" | "followup") {
         super::quests::append_single_prework_policy(&ctx.store, session.id, run.id, &mut run.prompt).await?;
     }
-    if run.kind == "followup" && session.role == "task" {
-        let repo = match session.task_id {
-            Some(task_id) => ctx.db.get_task(task_id).await?.and_then(|task| task.repo),
-            None => None,
-        };
-        let rules = work_rules(ctx, agent.id, repo.as_deref(), Some("task"), Some(&run.prompt)).await;
+    let task_meta = match session.task_id {
+        Some(task_id) => ctx.db.get_task(task_id).await.ok().flatten(),
+        None => None,
+    };
+    let combined_brief = match task_meta.as_ref().and_then(|t| t.description.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+        Some(desc) if !run.prompt.trim().is_empty() => format!("{desc}\n{}", run.prompt),
+        Some(desc) => desc.to_string(),
+        None => run.prompt.clone(),
+    };
+    if run.kind == "followup" && matches!(session.role.as_str(), "task" | "review") {
+        let rkind = if session.role == "review" { "review" } else { "task" };
+        let repo = task_meta.as_ref().and_then(|task| task.repo.as_deref());
+        let rules = work_rules(ctx, agent.id, repo, Some(rkind), Some(&combined_brief)).await;
         run.prompt = prompts::with_current_rules(std::mem::take(&mut run.prompt), &rules);
     }
 
@@ -331,28 +367,55 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
     let aside = run.kind == "aside";
     let quick = run.kind == "quick";
     let has_environment = loka_shared::environment::gets_environment(&session.backend, &run.kind, session.asked_by.as_ref());
-    let granted_environment = match ctx.store.keys_for_agent(agent.id).await {
-        Ok(keys) => match keys.vault_refs.keys().next().filter(|_| has_environment && !loka_shared::environment::reads_stored_values_only(&run.kind)) {
-            Some(name) => {
-                let error = format!("Vault reference for {name} could not be read: vault references are read only on their owner's own Mac, and this agent runs in the cloud. Move the agent to your Mac or store the value itself.");
-                return fail(ctx, &run, &session, "failed", "run.failed", &error).await;
-            }
-            None => keys.values,
-        },
+    let raw_keys = match ctx.store.keys_for_agent(agent.id).await {
+        Ok(keys) => keys,
         Err(error) => {
             return fail(ctx, &run, &session, "failed", "run.failed", &loka_shared::cli_errors::chain(&error)).await
         }
     };
-    let environment = if has_environment {
-        match ctx.store.without_mcp_secrets(agent.id, granted_environment.clone()).await {
-            Ok(environment) => environment,
-            Err(error) => {
-                return fail(ctx, &run, &session, "failed", "run.failed", &loka_shared::cli_errors::chain(&error)).await
+    let narrowed_caps = match session.task_id.filter(|_| matches!(run.kind.as_str(), "task" | "followup" | "review")) {
+        Some(task_id) => {
+            let child_mcps: std::collections::BTreeSet<String> = match ctx.store.mcp_servers_for(agent.id).await {
+                Ok(rows) => rows.into_iter().map(|row| row.name).collect(),
+                Err(error) => {
+                    return fail(ctx, &run, &session, "failed", "run.failed", &loka_shared::cli_errors::chain(&error)).await
+                }
+            };
+            match ctx.store.narrow_task_capabilities(task_id, &agent, &raw_keys, &child_mcps).await {
+                Ok(caps) => Some(caps),
+                Err(error) => {
+                    return fail(ctx, &run, &session, "failed", "run.failed", &loka_shared::cli_errors::chain(&error)).await
+                }
             }
         }
-    } else {
-        Default::default()
+        None => None,
     };
+    let effective_keys = match &narrowed_caps {
+        Some(caps) => caps.filter_agent_keys(raw_keys),
+        None => raw_keys,
+    };
+    if let Some(name) = effective_keys
+        .vault_refs
+        .keys()
+        .next()
+        .filter(|_| has_environment && !loka_shared::environment::reads_stored_values_only(&run.kind))
+    {
+        let error = format!("Vault reference for {name} could not be read: vault references are read only on their owner's own Mac, and this agent runs in the cloud. Move the agent to your Mac or store the value itself.");
+        return fail(ctx, &run, &session, "failed", "run.failed", &error).await;
+    }
+    let granted_environment = effective_keys.values.clone();
+    let job_keys = match ctx
+        .store
+        .job_keys(agent.id, &session.backend, &run.kind, session.asked_by.as_ref(), false, effective_keys)
+        .await
+    {
+        Ok(keys) => keys,
+        Err(error) => {
+            return fail(ctx, &run, &session, "failed", "run.failed", &loka_shared::cli_errors::chain(&error)).await
+        }
+    };
+    let environment = job_keys.values;
+    let owner_values = job_keys.owner_values;
     let provider_keys = match ctx.store.provider_keys_for_agent(agent.id).await {
         Ok(keys) => keys,
         Err(error) => {
@@ -360,10 +423,12 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
         }
     };
     let redactor = cli::host_redactor().extended(granted_environment.values().chain(provider_keys.values()));
+    let allowed_mcps = narrowed_caps.as_ref().and_then(|caps| caps.allowed_mcp_servers.as_ref());
+    let scoped_env = narrowed_caps.as_ref().filter(|caps| caps.narrowed).map(|_| &granted_environment);
     let kit = match run.kind.as_str() {
         "aside" => Ok(None),
-        "review" => super::kit::for_review(ctx, agent.id).await.map(Some),
-        _ => super::kit::for_agent(ctx, agent.id).await.map(Some),
+        "review" => super::kit::for_review_scoped(ctx, agent.id, allowed_mcps).await.map(Some),
+        _ => super::kit::for_agent_scoped(ctx, agent.id, allowed_mcps, scoped_env).await.map(Some),
     };
     let kit = match kit {
         Ok(kit) => kit,
@@ -375,6 +440,7 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
     };
     let mut sent = SentContext::carried(session.context_sent.as_ref(), loka_shared::context::resumes_same_session(resume, fork, false));
     let index = kit.as_ref().map(|k| k.skills_index.as_str()).unwrap_or_default();
+    let skill_files = kit.as_ref().map(|k| k.skill_files.clone()).unwrap_or_default();
     let mut prompt = sent.append(&run.prompt, loka_shared::context::SKILLS_BLOCK, index);
     if !environment.is_empty() {
         prompt.push_str("\n\nEnvironment keys granted to you for this task: ");
@@ -396,39 +462,98 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
         }
     }
     let mut environment = environment;
+    if matches!(run.kind.as_str(), "task" | "followup") {
+        if let Some(task_id) = session.task_id {
+            if let Ok(Some(task)) = ctx.db.get_task(task_id).await {
+                if let Some(prior_id) = task.continue_from_task_id {
+                    match ctx.store.prior_quest_workspace(task.user_id, task.org_id, task.id, prior_id, None).await {
+                        Ok(Some(prior)) => {
+                            let mounted = match prior.working_dir.as_deref() {
+                                Some(dir) => match crate::cli::confine_prior_quest_dir(
+                                    &ctx.config.workspaces_dir,
+                                    prior.task_id,
+                                    Path::new(dir),
+                                    &working_dir,
+                                ) {
+                                    Ok(path) => path,
+                                    Err(error) => {
+                                        return fail_with(ctx, &run, &session, &error, &redactor).await;
+                                    }
+                                },
+                                None => None,
+                            };
+                            if let Some(dir) = &mounted {
+                                environment.insert(crate::cli::PRIOR_QUEST_DIR_ENV.to_string(), dir.display().to_string());
+                            }
+                            let note = crate::cli::prior_quest_prompt_note(
+                                prior.task_id,
+                                &prior.title,
+                                prior.pr_url.as_deref(),
+                                prior.branch.as_deref(),
+                                mounted.as_deref(),
+                            );
+                            prompt.push_str("\n\n");
+                            prompt.push_str(&note);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            return fail_with(ctx, &run, &session, &error, &redactor).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
     let mut ledger_rules_bytes = 0usize;
     let mut ledger_approvals_bytes = 0usize;
     let mut ledger_notes_skills_bytes = index.len();
+    let approval_mode = if loka_shared::quests::is_best_of_prework(session.asked_by.as_ref()) {
+        "read_only"
+    } else if aside {
+        "full"
+    } else {
+        narrowed_caps
+            .as_ref()
+            .map(|caps| caps.approval_mode.as_str())
+            .unwrap_or(agent.approval_mode.as_str())
+    };
     if matches!(run.kind.as_str(), "task" | "followup" | "review" | "direct" | "quick") {
-        let repo = match session.task_id {
-            Some(task_id) => ctx.db.get_task(task_id).await.ok().flatten().and_then(|task| task.repo),
-            None => None,
-        };
+        let repo = task_meta.as_ref().and_then(|task| task.repo.as_deref());
         let rkind = rule_kind_for_run(&run.kind);
-        if let Ok((rules, other_approvals, teams)) = rules_in_place(ctx, agent.id, repo.as_deref(), Some(rkind)).await {
-            let approved = loka_shared::approvals::from_rules_with_brief(&rules, Some(&prompt)).actions;
+        if let Ok((rules, other_approvals, teams)) = rules_in_place(ctx, agent.id, repo, Some(rkind)).await {
+            let approved = if approval_mode == "read_only" {
+                Vec::new()
+            } else {
+                loka_shared::approvals::from_rules_with_brief(&rules, Some(&combined_brief)).actions
+            };
             if let Err(error) = ctx.store.record_approved_actions(run.id, &approved).await {
                 return fail_with(ctx, &run, &session, &error, &redactor).await;
             }
             if !approved.is_empty() {
                 environment.insert(loka_shared::approvals::ENV.to_string(), serde_json::to_string(&approved).unwrap_or_default());
             }
-            let bd = prompts::rules_for_work(&rules, &other_approvals, &ctx.owner, Some(&prompt));
+            let bd = prompts::rules_for_work(&rules, &other_approvals, &ctx.owner, Some(&combined_brief));
             ledger_rules_bytes = bd.rules_bytes;
             ledger_approvals_bytes = bd.approvals_bytes;
             ledger_notes_skills_bytes += prompts::teams(&teams, agent.id, "work").len();
         }
     }
-    if matches!(run.kind.as_str(), "task" | "followup" | "review") && loka_shared::command_rules::enforced_for(&session.backend) {
+    let mut initial_command_policy = None;
+    if matches!(run.kind.as_str(), "task" | "followup" | "review" | "direct" | "quick") && loka_shared::command_rules::enforced_for(&session.backend) {
         match ctx.store.command_policy_for_agent(agent.id).await {
-            Ok(policy) if !policy.is_empty() => {
-                if let Some(note) = crate::cmd_hub::rules_note(&session.backend) {
-                    prompt.push_str("\n\n");
-                    prompt.push_str(note);
+            Ok(policy) => {
+                if !policy.is_empty() {
+                    if let Some(note) = crate::cmd_hub::rules_note(&session.backend) {
+                        prompt.push_str("\n\n");
+                        prompt.push_str(note);
+                    }
+                    environment.insert(loka_shared::command_rules::ENV.to_string(), serde_json::to_string(&policy).unwrap_or_default());
                 }
-                environment.insert(loka_shared::command_rules::ENV.to_string(), serde_json::to_string(&policy).unwrap_or_default());
+                if crate::cmd_hub::get().is_some() {
+                    environment.insert(crate::cmd_hub::LIVE_RULES_ENV.to_string(), "1".to_string());
+                    initial_command_policy = Some(policy);
+                }
             }
-            Ok(_) => {}
             Err(error) => return fail(ctx, &run, &session, "failed", "run.failed", &loka_shared::cli_errors::chain(&error)).await,
         }
     }
@@ -536,6 +661,15 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
         Err(error) => return fail_with(ctx, &run, &session, &error, &redactor).await,
     };
     let mcp_config_json = wired.mcp_json.clone();
+    let _live_rules_run = initial_command_policy.map(|policy| {
+        let store = ctx.store.clone();
+        let agent_id = agent.id;
+        let refresh: crate::cmd_hub::RulesRefresh = std::sync::Arc::new(move |_| {
+            let store = store.clone();
+            Box::pin(async move { store.command_policy_for_agent(agent_id).await.ok() })
+        });
+        crate::cmd_hub::OpenRulesRun::new(run.id, policy, wired.pids.clone(), Some(refresh))
+    });
     let quest = match run.task_id {
         Some(id) if matches!(run.kind.as_str(), "task" | "followup" | "review") => ctx.store.quest_options(id).await.ok(),
         _ => None,
@@ -552,6 +686,36 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
     let (image_paths, files_note) = super::turn::materialize_attached_uploads(ctx, &upload_home, attached).await;
     if let Some(note) = files_note {
         prompt = format!("{prompt}\n\n{note}");
+    }
+    let omp_models = omp.map(|omp| omp.models_yml);
+    let vertex_file = loka_shared::runners::VertexFileRun {
+        on_mac: cfg!(target_os = "macos"),
+        private_agent: agent.visibility == "private",
+        room_answer: loka_shared::world::room_answer_aside(session.asked_by.as_ref()),
+        agent_cli: &agent.cli,
+        agent_model: &agent.model,
+        agent_runner: agent.runner_id,
+        backend: &session.backend,
+        kind: &run.kind,
+        model: &session.model,
+        runner: None,
+        owner_values: &owner_values,
+        models_yml: omp_models.as_deref(),
+        environment: &environment,
+    };
+    let (vertex_adc_path, vertex_adc_denied) = vertex_file.resolve();
+    if let Some(reason) = vertex_adc_denied.as_deref() {
+        tracing::warn!(agent = %agent.id, run = %run.id, reason, "Vertex login file not shared with this run");
+    }
+    let mut readable_files = match vertex_adc_path.as_deref() {
+        Some(path) => match crate::omp::validated_vertex_adc_path(path) {
+            Ok(valid) => vec![valid],
+            Err(error) => return fail_with(ctx, &run, &session, &error, &redactor).await,
+        },
+        None => Vec::new(),
+    };
+    if session.backend == "cursor" {
+        readable_files.extend(skill_files);
     }
     let mut opts = CliOptions {
         working_dir: &working_dir,
@@ -578,12 +742,16 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
         } else if aside {
             cli::Approval::Full
         } else {
-            cli::Approval::parse(Some(&agent.approval_mode))
+            let mode = narrowed_caps
+                .as_ref()
+                .map(|caps| caps.approval_mode.as_str())
+                .unwrap_or(agent.approval_mode.as_str());
+            cli::Approval::parse(Some(mode))
         },
         steer: Default::default(),
-        omp_models: omp.map(|omp| omp.models_yml),
+        omp_models,
         provider_keys: provider_keys.clone(),
-        readable_files: Vec::new(),
+        readable_files,
     };
     let steering = (matches!(run.kind.as_str(), "task" | "followup")
         && session.role == "task"
@@ -682,6 +850,9 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
             fail(ctx, &run, &session, "timed_out", "run.timed_out", &msg).await
         }
     };
+    if let Some(detached) = detached_review.take() {
+        detached.cleanup().await;
+    }
     release_hold(hold, &run).await;
     ended
 }
@@ -1939,6 +2110,9 @@ async fn publish_pr(
     report: &prompts::Report,
     other_writer: Option<&str>,
 ) -> Result<PublishOutcome> {
+    if !wd.join(".git").exists() {
+        return Ok(PublishOutcome::Open(None, false, None));
+    }
     let base = base_branch(ctx, task);
     let task_branch = task.branch.clone().unwrap_or_else(|| task.agent_branch_name());
     let target = workspace::PublishTarget { repo, base: &base, onto: &base, quest_branch: &task_branch };

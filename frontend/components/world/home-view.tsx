@@ -18,7 +18,7 @@ import { KeyHints } from "./keycap";
 import { describeNotification } from "./panels";
 import { RelativeTime } from "./relative-time";
 import { SLOT_ICONS } from "./hud";
-import { TodoNudgeActions } from "./todos-ui";
+import { TodoNudgeActions, focusTodo } from "./todos-ui";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, PIXEL } from "./styles";
 import { EASE_SMOOTH } from "./motion";
 import { AWAY_DECIDED, type AwayState } from "./away-card";
@@ -700,7 +700,7 @@ function NoteRow({ event, lead, title, ask, className, onOpen, onClear }: { even
       )}
       {todo && (
         <div className="basis-full pl-8.5">
-          <TodoNudgeActions todoId={todo} onOpen={() => window.dispatchEvent(new Event("world:open-lists"))} />
+          <TodoNudgeActions todoId={todo} onOpen={() => focusTodo(todo)} />
         </div>
       )}
     </motion.li>

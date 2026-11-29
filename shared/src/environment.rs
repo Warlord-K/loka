@@ -386,15 +386,16 @@ const WORK_KINDS: [&str; 4] = ["task", "followup", "direct", "quick"];
 pub fn gets_environment(backend: &str, kind: &str, asked_by: Option<&Value>) -> bool {
     WORK_KINDS.contains(&kind)
         || backend == "omp"
-            && (kind == "turn" || kind == "aside" && !crate::world::toolless_aside(asked_by) && !crate::world::room_answer_aside(asked_by))
+            && (matches!(kind, "turn" | "review")
+                || kind == "aside" && !crate::world::toolless_aside(asked_by) && !crate::world::room_answer_aside(asked_by))
 }
 
 pub fn reads_stored_values_only(kind: &str) -> bool {
-    matches!(kind, "turn" | "aside")
+    matches!(kind, "turn" | "aside" | "review")
 }
 
 pub fn gets_credential_file(kind: &str) -> bool {
-    WORK_KINDS.contains(&kind)
+    WORK_KINDS.contains(&kind) || matches!(kind, "review" | "aside")
 }
 
 impl WorldStore {
@@ -579,6 +580,27 @@ impl WorldStore {
 
     pub async fn environment_for_agent(&self, agent_id: Uuid) -> Result<BTreeMap<String, String>> {
         Ok(self.keys_for_agent(agent_id).await?.values)
+    }
+
+    pub async fn key_names_for_agent(&self, agent_id: Uuid) -> Result<BTreeSet<String>> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT e.name
+             FROM agent_profiles a
+             JOIN world_environment_agents g ON g.agent_id = a.id
+             JOIN world_environment e
+               ON e.owner_user_id = g.owner_user_id AND e.name = g.name
+             WHERE a.id = $1 AND a.owner_user_id = e.owner_user_id
+             UNION
+             SELECT s.name
+             FROM world_shared_environment_agents g
+             JOIN world_shared_environment s ON s.org_id = g.org_id AND s.name = g.name
+             JOIN agent_profiles a ON a.id = g.agent_id AND a.org_id = g.org_id
+             WHERE g.agent_id = $1",
+        )
+        .bind(agent_id)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().collect())
     }
 
     pub async fn keys_for_agent(&self, agent_id: Uuid) -> Result<AgentKeys> {
@@ -1093,18 +1115,25 @@ fn decrypt(
 mod tests {
 
     #[test]
-    fn every_omp_entry_point_gets_the_environment_and_only_work_runs_get_the_credential_file() {
-        for kind in ["turn", "aside", "task", "followup", "direct", "quick"] {
+    fn every_omp_entry_point_gets_the_environment_and_only_eligible_runs_get_the_credential_file() {
+        for kind in ["turn", "aside", "review", "task", "followup", "direct", "quick"] {
             assert!(super::gets_environment("omp", kind, None), "{kind}");
         }
-        for kind in ["review", "publish", "action"] {
+        for kind in ["publish", "action"] {
             assert!(!super::gets_environment("omp", kind, None), "{kind}");
         }
-        assert!(!super::gets_environment("claude", "turn", None) && !super::gets_environment("claude", "aside", None));
+        for kind in ["turn", "aside", "review"] {
+            assert!(!super::gets_environment("claude", kind, None), "{kind}");
+            assert!(super::reads_stored_values_only(kind), "{kind}");
+        }
         for kind in ["task", "followup", "direct", "quick"] {
             assert!(super::gets_credential_file(kind) && super::gets_environment("claude", kind, None), "{kind}");
+            assert!(!super::reads_stored_values_only(kind), "{kind}");
         }
-        for kind in ["turn", "aside", "review", "publish"] {
+        for kind in ["review", "aside"] {
+            assert!(super::gets_credential_file(kind), "{kind}");
+        }
+        for kind in ["turn", "publish", "action"] {
             assert!(!super::gets_credential_file(kind), "{kind}");
         }
     }

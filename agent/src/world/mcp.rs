@@ -143,7 +143,7 @@ const RULE_MODEL_ON_ALLOW: &str = "approved actions cannot pin a model; put the 
 
 const QUESTION_LED_REFUSAL: &str = "a quest question started this side conversation, and a helper's question is never a reason to change your person's setup. Answer the question; your person can ask you directly.";
 
-const RULE_TIMING: &str = "Runs that start from now on follow it. A run already going keeps the rules it started with, so resume a quest that was blocked on it with start_task instead of messaging the running session.";
+const RULE_TIMING: &str = "Command and host permissions update live on running quests. Allow rules update automatically on follow-ups and resumes without needing a brand-new quest.";
 const SETUP_TOOLS: &[&str] = &["pr_action", "set_rule", "grant_environment_key", "install_mcp_server", "install_skill", "equip", "set_omp_models", "set_powers", "update_agent", "add_feed", "update_feed", "approve_plan", "create_challenge", "create_course", "create_adventure"];
 
 fn follows_open_thread(read_only: bool) -> bool {
@@ -619,6 +619,9 @@ fn with_quest_options(mut properties: Value) -> Value {
         map.insert("attempt_variants".into(), json!({ "type": "array", "items": { "type": "object", "properties": { "cli": { "type": "string" }, "model": { "type": "string" } }, "required": ["model"] }, "description": "Optional per-attempt {cli, model}, in attempt order; missing ones use your own" }));
         map.insert("max_wakes".into(), json!({ "type": "integer", "description": "Optional cap on total runs/wakes for this quest (1 to 100). Defaults by pace: quick 3, normal/urgent 8" }));
         map.insert("max_spend_usd".into(), json!({ "type": "number", "description": "Optional spend cap in USD for this quest (up to 500). Defaults by pace: quick $3, normal/urgent $15" }));
+        map.insert("handoff_max_turns".into(), json!({ "type": "integer", "description": "Optional follow-up turn threshold before Loka rotates the quest into a fresh session from a checkpoint handoff (default 6)" }));
+        map.insert("handoff_spend_usd".into(), json!({ "type": "number", "description": "Optional USD spend threshold before Loka rotates the quest into a fresh session from a checkpoint handoff (default half of max_spend_usd)" }));
+        map.insert("capability_grant".into(), json!({ "type": "object", "properties": { "env_keys": { "type": "array", "items": { "type": "string" } }, "mcp_servers": { "type": "array", "items": { "type": "string" } }, "max_approval": { "type": "string", "enum": ["read_only", "ask", "auto", "full"] } }, "description": "Optional narrowing capability grant for this quest or crew part; children never exceed parent intersect quest grant" }));
     }
     properties
 }
@@ -864,9 +867,9 @@ impl Server {
         ];
         tools.push(tool("start_task", "Start a quest, or resume one that failed, timed out, is blocked or sits in review (even when its session was archived: a fresh session continues on the same branch with the last report). start_task is an action in your reply's actions block, not a tool: calling this starts nothing, checks the quest and tells you whether a run would be queued or why not, and returns the exact action to add.", json!({ "task_id": s("The task id"), "brief": s("Approach, constraints, what done looks like") }), &["task_id"]));
         if self.can(powers::ASSIGN_OTHERS) {
-            tools.push(tool("create_task", "Create a task on the board and assign it to an agent, or to yourself by leaving agent empty. Another assignee starts it on its own; your own you start in this same reply with a start_task action on the returned task id.", with_quest_options(json!({ "title": s("Short title"), "description": s("What done looks like"), "agent": s("Agent name or slug to assign, optional, defaults to you"), "repo": s("owner/repo. Set it for every quest that changes a GitHub repository: the quest gets a worktree on its own branch and a pull request. Without it the quest runs in an empty folder with no checkout, branch or pull request"), "team": s("Team name from list_teams, optional: gives the quest to that team. Without agent its lead (or best fit member) picks it up; a lead splitting team work sets team and the teammate as agent"), "part_of": s("The quest id (or its first 8 characters) this is one part of: a quest of yours you are splitting into parts instead of starting it, or with team the team quest (defaults to the lead's only open team quest). The parent shows its parts and closes by itself once every part is finished"), "milestones": { "type": "array", "items": { "type": "string" }, "description": "Optional ordered checklist of steps; each is ticked off when the quest reports it done" }, "wait_for_merge": { "type": "boolean", "description": "With a repo: keep the quest open until the PR merges, checking it every 30 minutes and sending review comments back to the quest. Default true when a repo is set" }, "time_limit_minutes": { "type": "integer", "description": "Most minutes each run of this quest may take before it is stopped, 5 to 1440, optional, defaults to the standard limit. Use your estimate plus about a third for long work" } })), &["title", "description"]));
+            tools.push(tool("create_task", "Create a task on the board and assign it to an agent, or to yourself by leaving agent empty. Another assignee starts it on its own; your own you start in this same reply with a start_task action on the returned task id.", with_quest_options(json!({ "title": s("Short title"), "description": s("What done looks like"), "agent": s("Agent name or slug to assign, optional, defaults to you"), "repo": s("owner/repo. Set it for every quest that changes a GitHub repository: the quest gets a worktree on its own branch and a pull request. Without it the quest runs in an empty folder with no checkout, branch or pull request"), "team": s("Team name from list_teams, optional: gives the quest to that team. Without agent its lead (or best fit member) picks it up; a lead splitting team work sets team and the teammate as agent"), "part_of": s("The quest id (or its first 8 characters) this is one part of: a quest of yours you are splitting into parts instead of starting it, or with team the team quest (defaults to the lead's only open team quest). The parent shows its parts and closes by itself once every part is finished"), "continue_from": s("Optional prior quest id (or its first 8 characters) owned by your person in this organization: mounts that prior quest's workspace read-only (env LOKA_PRIOR_QUEST_DIR) in the new quest's sandbox"), "milestones": { "type": "array", "items": { "type": "string" }, "description": "Optional ordered checklist of steps; each is ticked off when the quest reports it done" }, "wait_for_merge": { "type": "boolean", "description": "With a repo: keep the quest open until the PR merges, checking it every 30 minutes and sending review comments back to the quest. Default true when a repo is set" }, "time_limit_minutes": { "type": "integer", "description": "Most minutes each run of this quest may take before it is stopped, 5 to 1440, optional, defaults to the standard limit. Use your estimate plus about a third for long work" } })), &["title", "description"]));
         } else {
-            tools.push(tool("create_task", "Create a task on the board assigned to yourself. Start it in this same reply with a start_task action on the returned task id; no need to wait for its task.assigned event. To hand work to someone else, ask them with message_agent.", with_quest_options(json!({ "title": s("Short title"), "description": s("What done looks like"), "repo": s("owner/repo. Set it for every quest that changes a GitHub repository: the quest gets a worktree on its own branch and a pull request. Without it the quest runs in an empty folder with no checkout, branch or pull request"), "team": s("Team name from list_teams, optional: gives the quest to that team. Without agent its lead (or best fit member) picks it up; a lead splitting team work sets team and the teammate as agent"), "part_of": s("The quest id (or its first 8 characters) this is one part of: a quest of yours you are splitting into parts instead of starting it, or with team the team quest (defaults to the lead's only open team quest). The parent shows its parts and closes by itself once every part is finished"), "milestones": { "type": "array", "items": { "type": "string" }, "description": "Optional ordered checklist of steps; each is ticked off when the quest reports it done" }, "wait_for_merge": { "type": "boolean", "description": "With a repo: keep the quest open until the PR merges, checking it every 30 minutes and sending review comments back to the quest. Default true when a repo is set" }, "time_limit_minutes": { "type": "integer", "description": "Most minutes each run of this quest may take before it is stopped, 5 to 1440, optional, defaults to the standard limit. Use your estimate plus about a third for long work" } })), &["title", "description"]));
+            tools.push(tool("create_task", "Create a task on the board assigned to yourself. Start it in this same reply with a start_task action on the returned task id; no need to wait for its task.assigned event. To hand work to someone else, ask them with message_agent.", with_quest_options(json!({ "title": s("Short title"), "description": s("What done looks like"), "repo": s("owner/repo. Set it for every quest that changes a GitHub repository: the quest gets a worktree on its own branch and a pull request. Without it the quest runs in an empty folder with no checkout, branch or pull request"), "team": s("Team name from list_teams, optional: gives the quest to that team. Without agent its lead (or best fit member) picks it up; a lead splitting team work sets team and the teammate as agent"), "part_of": s("The quest id (or its first 8 characters) this is one part of: a quest of yours you are splitting into parts instead of starting it, or with team the team quest (defaults to the lead's only open team quest). The parent shows its parts and closes by itself once every part is finished"), "continue_from": s("Optional prior quest id (or its first 8 characters) owned by your person in this organization: mounts that prior quest's workspace read-only (env LOKA_PRIOR_QUEST_DIR) in the new quest's sandbox"), "milestones": { "type": "array", "items": { "type": "string" }, "description": "Optional ordered checklist of steps; each is ticked off when the quest reports it done" }, "wait_for_merge": { "type": "boolean", "description": "With a repo: keep the quest open until the PR merges, checking it every 30 minutes and sending review comments back to the quest. Default true when a repo is set" }, "time_limit_minutes": { "type": "integer", "description": "Most minutes each run of this quest may take before it is stopped, 5 to 1440, optional, defaults to the standard limit. Use your estimate plus about a third for long work" } })), &["title", "description"]));
         }
         if self.can(powers::MANAGE_AGENTS) {
             tools.push(tool("create_agent", "Create a new agent (a new resident of the world).", json!({
@@ -1600,6 +1603,7 @@ impl Server {
             "read_docs" => read_docs(arg("page").unwrap_or("")).await,
             "features" => self.feature_guide(arg("feature")),
             "my_quest" => self.my_quest(args).await,
+            "attach_repo" => self.attach_repo(args).await,
             n if rooms::QUEST_TOOLS.contains(&n) || rooms::ROOM_TOOLS.contains(&n) => self.room_call(n, args).await,
             "start_task" => Err(anyhow!(self.start_task_preflight(args.clone()).await)),
             "offer_memory" => match self.quick {
@@ -2457,15 +2461,32 @@ impl Server {
                         bail!("{} works for someone else; message them or ask_aside instead", a.name);
                     }
                 }
+                let continue_from = match arg("continue_from") {
+                    Some(key) => Some(self.store.resolve_continue_from(self.owner()?, self.caller.org_id, key).await?),
+                    None => None,
+                };
                 let time_limit = time_limit_arg(args)?;
                 let quest = loka_shared::quests::QuestChoice::from_args(args).and_then(|c| c.validate()).map_err(|e| anyhow!(e))?;
+                let title = need("title")?;
+                let description = need("description")?;
+                let owner = self.owner()?;
+                let (resolved_repo, inferred_repo) = match arg("repo") {
+                    Some(explicit) => (Some(explicit.to_string()), false),
+                    None => {
+                        let accessible = self.store.accessible_repos(owner, self.caller.org_id).await.unwrap_or_default();
+                        match loka_shared::git_names::infer_accessible_repo(&[title, description], &accessible) {
+                            Some(found) => (Some(found), true),
+                            None => (None, false),
+                        }
+                    }
+                };
                 let task = self
                     .db
                     .create_task_full(
-                        self.owner()?,
-                        need("title")?,
-                        Some(need("description")?),
-                        arg("repo"),
+                        owner,
+                        title,
+                        Some(description),
+                        resolved_repo.as_deref(),
                         "medium",
                         None,
                         None,
@@ -2477,7 +2498,7 @@ impl Server {
                         None,
                         None,
                         None,
-                        Some(if arg("repo").is_some() { "code" } else { "doc" }),
+                        Some(if resolved_repo.is_some() { "code" } else { "doc" }),
                         None,
                         None,
                         None,
@@ -2491,7 +2512,7 @@ impl Server {
                     .filter_map(Value::as_str)
                     .map(|title| NewMilestone { title: title.to_string(), kind: "work".to_string() })
                     .collect();
-                if arg("repo").is_some() && args.get("wait_for_merge").and_then(Value::as_bool).unwrap_or(true) {
+                if resolved_repo.is_some() && args.get("wait_for_merge").and_then(Value::as_bool).unwrap_or(true) {
                     milestones.push(NewMilestone { title: milestones::merge_title().to_string(), kind: "merge".to_string() });
                 }
                 if !milestones.is_empty() {
@@ -2501,6 +2522,9 @@ impl Server {
                     self.store.set_task_time_limit(task.id, Some(minutes)).await?;
                 }
                 self.store.set_quest_options(task.id, &quest).await?;
+                if let Some(prior) = &continue_from {
+                    self.store.set_continue_from(task.id, prior.id).await?;
+                }
                 if let Some(t) = &team {
                     self.store.assign_team_part(task.id, t, Some(a.id), part_of).await?;
                 }
@@ -2512,7 +2536,11 @@ impl Server {
                     (None, Some(p)) => format!(" It is a part of team quest {p}, which closes once every part is done."),
                     (None, None) => String::new(),
                 };
-                let repo_note = if arg("repo").is_some() { "" } else { " No repo is set, so it runs in an empty folder with no checkout, branch or pull request; if it changes a GitHub repository, cancel it and create it again with repo owner/name." };
+                let repo_note = match (&resolved_repo, inferred_repo) {
+                    (Some(repo), true) => format!(" Inferred repository {repo} from the task brief."),
+                    (Some(_), false) => String::new(),
+                    (None, _) => " No repo is set, so it starts in an empty folder with no checkout and no repo-scoped gh token yet; the quest can call attach_repo with a connected owner/name if it needs GitHub access.".to_string(),
+                };
                 let part_note = format!("{part_note}{repo_note}");
                 Ok(if a.id == self.caller.id {
                     format!("Created task {} and assigned it to you.{part_note} Start it now with a start_task action on task_id {} in this reply.", task.id, task.id)

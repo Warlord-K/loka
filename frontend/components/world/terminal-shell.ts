@@ -103,6 +103,7 @@ export class Shell {
   detail = "";
   device: string | null = null;
   title = "";
+  shell: string | null = null;
   liveSince = 0;
 
   constructor(id: string, events: ShellEvents, profile: KeyProfile) {
@@ -321,6 +322,7 @@ export class Shell {
     this.remoteSessionId = null;
     this.nativeId = null;
     this.pendingNativeId = null;
+    this.shell = null;
   }
 
   async openLocal(open: LocalOpener, reattach: string | null, device: string | null) {
@@ -373,6 +375,7 @@ export class Shell {
       }
       this.pendingNativeId = null;
       this.nativeId = info.id;
+      this.shell = info.shell ?? null;
       const before = nativeShells.confirm(info.id, this, info.id === reattach ? lease ?? undefined : undefined);
       if (before instanceof Shell && before !== this) before.handOver();
       this.events.native(this.id, info.id);
@@ -430,6 +433,9 @@ export class Shell {
               return;
             }
             switch (frame.type) {
+              case "hello":
+                this.shell = frame.shell ?? null;
+                break;
               case "status":
                 this.set(frame.state === "live" ? "live" : "connecting");
                 break;

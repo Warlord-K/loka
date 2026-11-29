@@ -55,7 +55,8 @@ impl HostGrant {
         let who = (self.agent_ids.is_empty() && self.team_ids.is_empty())
             || self.agent_ids.contains(&place.agent)
             || self.team_ids.iter().any(|team| place.teams.contains(team));
-        let repo = self.github_repos.is_empty() || place.repo.is_some_and(|repo| self.github_repos.iter().any(|named| named.eq_ignore_ascii_case(repo.trim())));
+        let repo = self.github_repos.is_empty()
+            || place.repo.is_some_and(|repo| self.github_repos.iter().any(|named| crate::world::repo_matches(named, repo)));
         let quest = self.task_id.is_none() || self.task_id == task;
         who && repo && quest
     }
@@ -232,13 +233,24 @@ impl WorldStore {
     }
 
     pub async fn host_grants_for_run(&self, run_id: Uuid) -> Result<Option<JobGrants>> {
-        let row = sqlx::query_as::<_, (Uuid, Option<Uuid>)>("SELECT agent_id, task_id FROM session_runs WHERE id = $1").bind(run_id).fetch_optional(self.pool()).await?;
-        let Some((agent_id, task)) = row else {
+        let row = sqlx::query_as::<_, (Uuid, Option<Uuid>, Option<serde_json::Value>)>(
+            "SELECT r.agent_id, r.task_id, s.asked_by
+             FROM session_runs r
+             JOIN agent_sessions s ON s.id = r.session_id
+             WHERE r.id = $1",
+        )
+        .bind(run_id)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some((agent_id, task, asked_by)) = row else {
             return Ok(None);
         };
         let Some(agent) = self.get_agent(agent_id).await? else {
             return Ok(None);
         };
+        if !self.run_allows_elevated_approvals(&agent, task, asked_by.as_ref()).await {
+            return Ok(Some(JobGrants::default()));
+        }
         Ok(Some(self.host_grants_for(&agent, task).await?))
     }
 
@@ -248,7 +260,7 @@ impl WorldStore {
             "path" => (Vec::new(), Some(clean_path(new.path.as_deref().unwrap_or_default())?)),
             _ => bail!("a permission is a command or a folder"),
         };
-        let repos = crate::pr_actions::clean_repos(&new.repos)?;
+        let repos = crate::pr_actions::clean_rule_repos(&new.repos)?;
         let mut tx = self.pool().begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('world_host_grants'), hashtext($1::text))").bind(new.owner).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM world_host_grants WHERE owner_user_id = $1 AND (uses_left = 0 OR expires_at < NOW()) AND COALESCE(last_used_at, created_at) < NOW() - INTERVAL '30 days'")
@@ -299,11 +311,22 @@ impl WorldStore {
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
+        self.notify_owner_runners(Some(new.owner), new.org).await;
         Ok(grant)
     }
 
     pub async fn remove_host_grant(&self, owner: Uuid, id: Uuid) -> Result<bool> {
-        Ok(sqlx::query("DELETE FROM world_host_grants WHERE id = $1 AND owner_user_id = $2").bind(id).bind(owner).execute(self.pool()).await?.rows_affected() > 0)
+        let deleted = sqlx::query("DELETE FROM world_host_grants WHERE id = $1 AND owner_user_id = $2")
+            .bind(id)
+            .bind(owner)
+            .execute(self.pool())
+            .await?
+            .rows_affected()
+            > 0;
+        if deleted {
+            self.notify_owner_runners(Some(owner), None).await;
+        }
+        Ok(deleted)
     }
 
     pub async fn claim_host_grant(&self, run_id: Uuid, grant: Uuid) -> Result<bool> {
@@ -539,8 +562,11 @@ mod tests {
         let mut old = grant();
         old.expires_at = Some(Utc::now() - Duration::minutes(1));
         assert!(!old.live(Utc::now()));
+        let mut org_wide = grant();
+        org_wide.github_repos = vec!["fal-ai/*".into()];
+        assert!(org_wide.reaches(&RulePlace { agent: Uuid::new_v4(), teams: &[], repo: Some("fal-ai/infra"), kind: Some("task") }, None));
+        assert!(!org_wide.reaches(&RulePlace { agent: Uuid::new_v4(), teams: &[], repo: Some("other/infra"), kind: Some("task") }, None));
     }
-
     #[test]
     fn folders_stay_out_of_settings_and_sign_ins() {
         assert_eq!(clean_path("~/Research/out/").unwrap(), "~/Research/out");

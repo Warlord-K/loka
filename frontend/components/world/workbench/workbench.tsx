@@ -11,6 +11,7 @@ import { AgentFace } from "../channel-ui";
 import { Shimmer } from "../work-ui";
 import { sessionKeyFor, setOpenWorkshop, wb, type OpenWorkshopDetail, type WbChange, type WbMatch, type WbOpen } from "./bridge";
 import { EditorPane, type EditorHandle, type Tab, type TabMode } from "./editor-pane";
+import { fileMediaKind } from "./media-viewer";
 import { baseName, FileTree, STATUS_COLOR } from "./file-tree";
 import { TerminalPane } from "./terminal-pane";
 import { TerminalTargetContext } from "../run-command";
@@ -600,13 +601,13 @@ export function Workbench({
   }, []);
 
   const terminalReader = useRef<TerminalReader | null>(null);
-  const [typeRequest, setTypeRequest] = useState<{ id: number; command: string } | null>(null);
+  const [typeRequest, setTypeRequest] = useState<{ id: number; command: string; shell?: string | null } | null>(null);
   const terminalTarget = useMemo(
     () => ({
       where: "the Workshop terminal",
-      type: (command: string) => {
+      type: (command: string, shell?: string | null) => {
         patch({ terminal: true });
-        setTypeRequest({ id: Date.now(), command });
+        setTypeRequest({ id: Date.now(), command, shell: shell ?? null });
       },
     }),
     [patch],
@@ -681,10 +682,11 @@ export function Workbench({
   };
 
   const openFile = useCallback(
-    (path: string, mode: TabMode = "code") => {
+    (path: string, mode?: TabMode) => {
+      const targetMode = mode ?? (fileMediaKind(path) ? "preview" : "code");
       patch((l) => {
         const exists = l.tabs.find((t) => t.path === path);
-        const tabs = exists ? l.tabs.map((t) => (t.path === path ? { ...t, mode } : t)) : [...l.tabs, { path, mode }];
+        const tabs = exists ? l.tabs.map((t) => (t.path === path ? { ...t, mode: mode ?? t.mode } : t)) : [...l.tabs, { path, mode: targetMode }];
         return { tabs, active: path, ...(compact ? { left: 0, rightOpen: false } : {}) };
       });
     },

@@ -33,6 +33,7 @@ import { StorageSection } from "./storage-ui";
 import { useThemeMode, type ThemeMode } from "./theme";
 import { previewSound, SOUND_KINDS, useSoundPrefs } from "./sounds";
 import { newArtStatus, onNewArtStatus } from "./sprites";
+import { useChatThinkingPref } from "./live-thinking";
 import { UpdatesPage, useUpdates } from "./updates-ui";
 import { COUNT_PILL, Disclose, InfoNote, GHOST_ICON_BTN, SEARCH_ROW_FOCUS, SEARCH_ROW_RING, SettingsCard, SettingsGroup, SettingsRow, SettingsShell, Switch, Loaded, type SettingsNavItem, EmptyState } from "./settings-shell";
 import { runtimeName } from "@/lib/model-names";
@@ -153,6 +154,7 @@ const THEMES: { value: ThemeMode; label: string }[] = [
 
 function AppearancePage({ newArt, onNewArt }: { newArt: boolean; onNewArt: (on: boolean) => Promise<boolean> }) {
   const [mode, setMode] = useThemeMode();
+  const [showChatThinking, setShowChatThinking] = useChatThinkingPref();
   const [art, setArt] = useState(newArt);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
@@ -181,6 +183,15 @@ function AppearancePage({ newArt, onNewArt }: { newArt: boolean; onNewArt: (on: 
             control={
               <Segmented ariaLabel="Theme" value={mode} onChange={setMode} options={THEMES} />
             }
+          />
+        </SettingsCard>
+      </SettingsGroup>
+      <SettingsGroup title="Chat">
+        <SettingsCard rows>
+          <SettingsRow
+            title="Show thinking in chat"
+            description="Off shows thinking only for the latest reply, like quick chat. On shows it on every reply in main agent chats. Quest rooms and run traces always show thinking. Saved on this device."
+            control={<Switch label="Show thinking in chat" checked={showChatThinking} onChange={setShowChatThinking} />}
           />
         </SettingsCard>
       </SettingsGroup>
@@ -527,7 +538,7 @@ export function YouPanel({
         { id: "tokens", label: SOLO ? "Connect other tools" : "API tokens", group: "Connections", icon: Code, keywords: "mcp claude cursor api tokens" },
         { id: "pro", label: "Loka Pro", group: "Account", icon: Crown, keywords: "pro team organizations iphone ipad watch share waitlist" },
         canWrite && { id: "storage", label: "Storage", group: "Account", icon: Broom, keywords: "space size cleanup clean delete old disk usage tidy" },
-        { id: "appearance", label: "Appearance", group: "Preferences", icon: Palette, keywords: "theme dark light art new art preview style" },
+        { id: "appearance", label: "Appearance", group: "Preferences", icon: Palette, keywords: "theme dark light art new art preview style chat thinking reasoning thoughts" },
         { id: "sounds", label: "Sounds", group: "Preferences", icon: SpeakerHigh, keywords: "volume audio" },
         canWrite && { id: "terminal", label: "Terminal", group: "Preferences", icon: TerminalWindow, keywords: "terminal shell close minimize minimise ask running close all" },
         canWrite && { id: "voice", label: "Voice", group: "Preferences", icon: Microphone, keywords: "speech dictate speak" },

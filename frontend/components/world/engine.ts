@@ -318,6 +318,7 @@ export class LokaEngine {
   private teammates = new Map<string, Set<string>>();
   private cleanup: (() => void)[] = [];
   private npcById = new Map<string, Npc>();
+  private hiddenNpcId: string | null = null;
   private portalLatch: string | null = null;
   private exitLatch = false;
   private idx = (x: number, y: number) => y * this.world.w + x;
@@ -376,6 +377,31 @@ export class LokaEngine {
 
   setPlayerLook(look: LokaLook): void {
     this.playerSheet = buildSheet(look);
+  }
+
+  setNpcHidden(id: string | null): void {
+    this.hiddenNpcId = id;
+    if (!this.hidden) this.render();
+  }
+
+  popNpc(id: string): void {
+    const npc = this.npcById.get(id);
+    if (npc) this.pop(npc.x, npc.y - 8, ["#f2c14e", "#ffffff", "#16a39a"], 7);
+  }
+
+  npcScreenPoint(id: string | null): { x: number; y: number; height: number } | null {
+    const box = this.canvas.getBoundingClientRect();
+    if (!box.width || !box.height) return null;
+    const dpr = this.w / box.width;
+    const npc = id ? this.npcById.get(id) : undefined;
+    const p = npc ?? { x: this.world.plaza.x, y: this.world.plaza.y + 2 * T };
+    const offX = Math.round(this.w / 2 - this.cam.x * this.P);
+    const offY = Math.round(this.h / 2 - this.cam.y * this.P);
+    return {
+      x: (offX + p.x * this.P) / dpr,
+      y: (offY + p.y * this.P) / dpr,
+      height: (22 * this.P) / dpr,
+    };
   }
 
   travelOut(done: () => void): void {
@@ -1893,6 +1919,7 @@ export class LokaEngine {
       }
     }
     for (const npc of this.world.npcs) {
+      if (npc.resident.id === this.hiddenNpcId) continue;
       if (npc.x < vx0 || npc.x > vx1 || npc.y < vy0 || npc.y > vy1) continue;
       const trade = npc.resident.trade;
       const atWork = npc.mode === "working" && npc.activity === "work";

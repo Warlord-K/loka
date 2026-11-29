@@ -90,7 +90,7 @@ export type TerminalReader = () => TerminalQuote | null;
 
 export type TerminalCloser = (source: CloseSource) => void;
 
-export type TerminalRequest = { id: number; command: string; runnerId: string | null };
+export type TerminalRequest = { id: number; command: string; shell?: string | null; runnerId: string | null };
 
 export type TerminalCommand = { id: number; action: CommandAction; tab?: string; device?: string };
 
@@ -908,9 +908,10 @@ export function TerminalPanel({
         return;
       }
       void pane.type(request.command).then((result) => {
-        const report = result ? typedReport(result, deviceNameRef.current(pane.device)) : null;
+        const mismatch = !!(request.shell && pane.shell && request.shell !== pane.shell);
+        const report = result ? typedReport(result, deviceNameRef.current(pane.device), { requested: request.shell, running: pane.shell }) : null;
         if (report && report.result !== "typed") setTypedNote(report.note);
-        else if (!workshop) setTypedNote(report?.note ?? null);
+        else if (!workshop || mismatch) setTypedNote(report?.note ?? null);
         onTypedRef.current?.(request.id, report && report.result === "typed" ? { ...report, ran: pane.ranOutput() } : report);
       });
     };

@@ -595,8 +595,14 @@ impl RunnerCoordinator {
         if agent.owner_user_id != Some(claimed.owner_user_id) {
             bail!("runner owner no longer owns this agent");
         }
-        if claimed.kind == "followup" && session.role == "task" {
-            let rules = self.work_rules(&agent, task.as_ref().and_then(|task| task.repo.as_deref()), Some("task"), Some(&claimed.prompt)).await?;
+        let combined_brief = match task.as_ref().and_then(|t| t.description.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+            Some(desc) if !claimed.prompt.trim().is_empty() => format!("{desc}\n{}", claimed.prompt),
+            Some(desc) => desc.to_string(),
+            None => claimed.prompt.clone(),
+        };
+        if claimed.kind == "followup" && matches!(session.role.as_str(), "task" | "review") {
+            let rkind = if session.role == "review" { "review" } else { "task" };
+            let rules = self.work_rules(&agent, task.as_ref().and_then(|task| task.repo.as_deref()), Some(rkind), Some(&combined_brief)).await?;
             claimed.prompt = prompts::with_current_rules(std::mem::take(&mut claimed.prompt), &rules);
         }
         if room_answer && !isolates_room_answers(&runner.capabilities) {
@@ -711,6 +717,23 @@ impl RunnerCoordinator {
                 }
             },
         )?;
+        let narrowed_caps = match claimed.task_id.filter(|_| matches!(claimed.kind.as_str(), "task" | "followup" | "review")) {
+            Some(task_id) => {
+                let child_mcps: std::collections::BTreeSet<String> = self
+                    .store
+                    .mcp_servers_for(agent.id)
+                    .await?
+                    .into_iter()
+                    .map(|entry| entry.name)
+                    .collect();
+                Some(self.store.narrow_task_capabilities(task_id, &agent, &agent_keys, &child_mcps).await?)
+            }
+            None => None,
+        };
+        let agent_keys = match &narrowed_caps {
+            Some(caps) => caps.filter_agent_keys(agent_keys),
+            None => agent_keys,
+        };
         let job_keys = self
             .store
             .job_keys(
@@ -735,10 +758,11 @@ impl RunnerCoordinator {
                 bail!("Vault reference for {name} could not be read: this Mac runs an older Loka app that cannot read vault references. Update the Loka app on it.");
             }
         }
+        let allowed_mcps = narrowed_caps.as_ref().and_then(|caps| caps.allowed_mcp_servers.as_ref());
         let mcp_servers = if claimed.kind == "aside" || claimed.kind == pr_actions::KIND || claimed.kind == loka_shared::script_schedules::KIND {
             json!({})
         } else {
-            self.mcp_servers(agent.id, claimed.kind == "review", &all_environment, &all_vault_refs)
+            self.mcp_servers(agent.id, claimed.kind == "review", &all_environment, &all_vault_refs, allowed_mcps)
                 .await?
         };
         let system_prompt = match claimed.kind.as_str() {
@@ -778,7 +802,10 @@ impl RunnerCoordinator {
         } else if claimed.kind == "aside" {
             "full".to_string()
         } else {
-            agent.approval_mode.clone()
+            narrowed_caps
+                .as_ref()
+                .map(|caps| caps.approval_mode.clone())
+                .unwrap_or_else(|| agent.approval_mode.clone())
         };
         let live_sessions = Some(live_sessions);
         let keys_version = Some(keys_version);
@@ -787,20 +814,25 @@ impl RunnerCoordinator {
         } else {
             None
         };
-        let host_grants = if !lean && matches!(claimed.kind.as_str(), "task" | "followup" | "direct" | "review" | "quick") {
+        let elevated = !lean && approval != "read_only" && matches!(claimed.kind.as_str(), "task" | "followup" | "direct" | "review" | "quick");
+        let host_grants = if elevated {
             self.store.host_grants_for(&agent, claimed.task_id).await?
         } else {
             loka_shared::host_grants::JobGrants::default()
         };
-        let approved_actions = if !lean && matches!(claimed.kind.as_str(), "task" | "followup" | "direct" | "review" | "quick") {
-            let rkind = match claimed.kind.as_str() {
-                "review" => "review",
-                "quick" => "quick",
-                "direct" => "direct",
-                _ => "task",
+        let approved_actions = if matches!(claimed.kind.as_str(), "task" | "followup" | "direct" | "review" | "quick") && !lean {
+            let actions = if elevated {
+                let rkind = match claimed.kind.as_str() {
+                    "review" => "review",
+                    "quick" => "quick",
+                    "direct" => "direct",
+                    _ => "task",
+                };
+                let (rules, _) = self.rules_in_place(&agent, task.as_ref().and_then(|task| task.repo.as_deref()), Some(rkind)).await?;
+                loka_shared::approvals::from_rules_with_brief(&rules, Some(&combined_brief)).actions
+            } else {
+                Vec::new()
             };
-            let (rules, _) = self.rules_in_place(&agent, task.as_ref().and_then(|task| task.repo.as_deref()), Some(rkind)).await?;
-            let actions = loka_shared::approvals::from_rules_with_brief(&rules, Some(&claimed.prompt)).actions;
             self.store.record_approved_actions(claimed.run_id, &actions).await?;
             actions
         } else {
@@ -821,20 +853,52 @@ impl RunnerCoordinator {
             backend: &claimed.backend,
             kind: &claimed.kind,
             model: &model,
-            runner: claimed.runner_id,
+            runner: Some(claimed.runner_id),
             owner_values: &owner_values,
             models_yml: omp_models.as_deref(),
             environment: &environment,
         };
-        let (vertex_adc_path, vertex_adc_denied) = match vertex_file.grant() {
-            Ok(path) => (Some(path), None),
-            Err(reason) if vertex_file.wants_file() => {
-                tracing::warn!(agent = %agent.id, run = %claimed.run_id, reason, "Vertex login file not shared with this run");
-                (None, Some(reason.to_string()))
+        let (vertex_adc_path, vertex_adc_denied) = vertex_file.resolve();
+        if let Some(reason) = vertex_adc_denied.as_deref() {
+            tracing::warn!(agent = %agent.id, run = %claimed.run_id, reason, "Vertex login file not shared with this run");
+        }
+        let mut prior_workspace = None;
+        let mut prior_missing_note = None;
+        if matches!(claimed.kind.as_str(), "task" | "followup") {
+            if let Some(t) = task.as_ref() {
+                if let Some(prior_id) = t.continue_from_task_id {
+                    if let Some(prior) = self
+                        .store
+                        .prior_quest_workspace(t.user_id, t.org_id, t.id, prior_id, Some(claimed.runner_id))
+                        .await?
+                    {
+                        match prior.working_dir.filter(|key| {
+                            !key.starts_with('/') && !key.split('/').any(|part| part == ".." || part.is_empty())
+                        }) {
+                            Some(key) => {
+                                prior_workspace = Some(loka_shared::runners::RunnerPriorWorkspace {
+                                    task_id: prior.task_id,
+                                    key,
+                                    title: prior.title,
+                                    pr_url: prior.pr_url,
+                                    branch: prior.branch,
+                                });
+                            }
+                            None => {
+                                prior_missing_note = Some(loka_shared::quests::prior_quest_prompt_note(
+                                    prior.task_id,
+                                    &prior.title,
+                                    prior.pr_url.as_deref(),
+                                    prior.branch.as_deref(),
+                                    None,
+                                ));
+                            }
+                        }
+                    }
+                }
             }
-            Err(_) => (None, None),
-        };
-        let full_prompt = [instructions, Some(claimed.prompt), skipped_note].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        }
+        let full_prompt = [instructions, Some(claimed.prompt), skipped_note, prior_missing_note].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
         if let Some(prefix_role) = loka_shared::ledgers::PrefixRole::from_run_kind(&claimed.kind) {
             let (rules_bytes, approvals_bytes, notes_skills_bytes) = self
                 .measure_job_rules(&agent, &claimed.kind, task.as_ref().and_then(|t| t.repo.as_deref()), &full_prompt, &skills, fresh_instructions.is_none())
@@ -949,6 +1013,7 @@ impl RunnerCoordinator {
             script_schedule,
             compact_first: prepared.compact_first(),
             tool_timing: true,
+            prior_workspace,
         })
     }
 
@@ -1649,13 +1714,26 @@ impl RunnerCoordinator {
         let brief = resolved_brief.as_deref();
         let continuation = start_brief.continuation();
         let public_brief = if continuation.is_some() { None } else { brief };
-        let task = self
+        let mut task = self
             .db
             .get_task(task_id)
             .await?
             .ok_or_else(|| anyhow!("task {task_id} not found"))?;
         if task.assigned_agent_id != Some(agent.id) {
             bail!("task is not assigned to this agent")
+        }
+        if task.repo.is_none() && task.kind != "doc" {
+            if let Some(owner) = agent.owner_user_id {
+                let accessible = self.store.accessible_repos(owner, agent.org_id).await.unwrap_or_default();
+                if let Some(inferred) = loka_shared::git_names::infer_accessible_repo(
+                    &[&task.title, task.description.as_deref().unwrap_or(""), brief.unwrap_or("")],
+                    &accessible,
+                ) {
+                    if let Ok(attached) = self.store.attach_quest_repo(task.id, owner, agent.org_id, &inferred).await {
+                        task.repo = Some(attached);
+                    }
+                }
+            }
         }
         let resume = match continuation {
             Some(item) => self
@@ -1840,9 +1918,29 @@ impl RunnerCoordinator {
         }
     }
 
+    fn session_has_repo_checkout(session: &AgentSession, repo: &str) -> bool {
+        let Some(dir) = session.working_dir.as_deref() else {
+            return true;
+        };
+        let leaf = std::path::Path::new(dir)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        let is_scratch = leaf == "scratch" || leaf.starts_with("scratch-attempt-");
+        if !is_scratch {
+            return true;
+        }
+        repo.rsplit('/').next().is_some_and(|name| name.eq_ignore_ascii_case("scratch"))
+    }
+
     async fn quest_has_repo(&self, session: &AgentSession) -> Result<bool> {
         Ok(match session.task_id {
-            Some(task_id) => self.db.get_task(task_id).await?.and_then(|task| task.repo).is_some(),
+            Some(task_id) => self
+                .db
+                .get_task(task_id)
+                .await?
+                .and_then(|task| task.repo)
+                .is_some_and(|repo| Self::session_has_repo_checkout(session, &repo)),
             None => false,
         })
     }
@@ -1945,11 +2043,7 @@ impl RunnerCoordinator {
     }
 
     async fn ship_winner(&self, agent: &WorldAgent, winner: &AgentSession, verdict: Option<Value>, source_run_id: Uuid) -> Result<()> {
-        let has_repo = match winner.task_id {
-            Some(task_id) => self.db.get_task(task_id).await?.and_then(|task| task.repo).is_some(),
-            None => false,
-        };
-        if has_repo {
+        if self.quest_has_repo(winner).await? {
             self.queue_publish(agent, winner, source_run_id).await
         } else {
             self.finalize_task(agent, winner, verdict, None, None, None).await
@@ -2181,11 +2275,7 @@ impl RunnerCoordinator {
                 .await?;
             return Ok(());
         }
-        let task = match task_session.task_id {
-            Some(task_id) => self.db.get_task(task_id).await?,
-            None => None,
-        };
-        if task.as_ref().and_then(|task| task.repo.as_ref()).is_some() {
+        if self.quest_has_repo(&task_session).await? {
             self.queue_publish(agent, &task_session, run_id).await
         } else {
             self.finalize_task(agent, &task_session, Some(verdict_value), None, None, None)
@@ -3535,9 +3625,13 @@ impl RunnerCoordinator {
         keyless: bool,
         environment: &BTreeMap<String, String>,
         vault_refs: &BTreeMap<String, String>,
+        allowed_mcps: Option<&std::collections::BTreeSet<String>>,
     ) -> Result<Value> {
         let mut servers = Map::new();
         for entry in self.store.mcp_servers_for(agent_id).await? {
+            if allowed_mcps.is_some_and(|allowed| !allowed.contains(&entry.name)) {
+                continue;
+            }
             let definition = loka_shared::environment::runnable_definition(entry.definition);
             if let Err(error) = loka_shared::environment::validate_mcp_transport(&definition) {
                 tracing::warn!(%agent_id, server = %entry.name, %error, "Skipping an MCP server without a usable transport");
@@ -3695,6 +3789,9 @@ fn workspace_for(
         base_branch: task.map(|task| task.target_branch_or_default().to_string()),
         create: session.role == "main" && session.cli_session_id.is_none()
             || session.role == "task" && kind == "task" && (fork || session.attempt.is_some() && session.cli_session_id.is_none()),
+        detached_review: kind == "review"
+            && task.and_then(|task| task.repo.as_deref()).is_some()
+            && loka_shared::quests::compare_candidates(session).is_none(),
     })
 }
 

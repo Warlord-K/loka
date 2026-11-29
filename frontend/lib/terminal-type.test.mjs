@@ -55,5 +55,10 @@ test("the quote and the note say a copied command was copied, and name the devic
   assert.match(typedReport("not_copied", "Studio Mac").context, /^Not typed/);
   assert.equal(typedReport("cancelled", "Studio Mac"), null);
   assert.equal(typedReport("empty", "Studio Mac"), null);
-  for (const r of [typed, copied, typedReport("not_copied", "x")]) assert.doesNotMatch(r.note + r.context, /—/);
+  const mismatch = typedReport("typed", "Studio Mac", { requested: "fish", running: "zsh" });
+  assert.match(mismatch.note, /written for fish; this terminal runs zsh/);
+  assert.match(mismatch.context, /written for fish; this terminal runs zsh/);
+  const matching = typedReport("typed", "Studio Mac", { requested: "fish", running: "fish" });
+  assert.doesNotMatch(matching.note, /written for/);
+  for (const r of [typed, copied, mismatch, matching, typedReport("not_copied", "x")]) assert.doesNotMatch(r.note + r.context, /—/);
 });
