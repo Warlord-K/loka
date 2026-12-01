@@ -71,6 +71,10 @@ pub struct Bundle {
     pub practice_attempts: Vec<Value>,
     #[serde(default)]
     pub practice_coach_prefs: Vec<Value>,
+    #[serde(default)]
+    pub quests: Vec<Value>,
+    #[serde(default)]
+    pub milestones: Vec<Value>,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -164,6 +168,8 @@ const EXPORTED_TABLES: &[&str] = &[
     "agent_team_members",
     "world_practice_attempts",
     "world_practice_coach_prefs",
+    "agent_tasks",
+    "task_milestones",
 ];
 
 impl WorldStore {
@@ -337,6 +343,17 @@ impl WorldStore {
             "SELECT to_jsonb(p) FROM world_practice_coach_prefs p WHERE p.user_id = $1 AND p.agent_id = ANY($3) AND $2::uuid IS NOT NULL",
         )
         .await?;
+        let quests = q("agent_tasks", "SELECT to_jsonb(x) FROM agent_tasks x WHERE x.user_id = $1 AND x.org_id = $2 AND cardinality($3::uuid[]) >= 0 ORDER BY x.created_at").await?;
+        let milestones = if has("agent_tasks") {
+            q(
+                "task_milestones",
+                "SELECT to_jsonb(m) FROM task_milestones m JOIN agent_tasks t ON t.id = m.task_id
+                 WHERE t.user_id = $1 AND t.org_id = $2 AND cardinality($3::uuid[]) >= 0 ORDER BY m.task_id, m.position",
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
         let team_ids = ids_of(&teams);
         let team_members = if has("agent_team_members") {
             sqlx::query_scalar::<_, Value>("SELECT to_jsonb(m) FROM agent_team_members m WHERE m.team_id = ANY($1)")
@@ -371,6 +388,8 @@ impl WorldStore {
             team_members,
             practice_attempts,
             practice_coach_prefs,
+            quests,
+            milestones,
         })
     }
 
