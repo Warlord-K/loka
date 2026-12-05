@@ -525,16 +525,50 @@ export function centerIndex(state: Companion): number {
   return focused && focused.region === "center" ? state.focus : Math.max(paneOf(state, MAIN_TAB), 0);
 }
 
-export const FULL_VIEW_LABEL = "Open the page in the full view";
+export const FULL_VIEW_LABEL = "Open in the main view";
 
-export function fullViewPage(tab: CompanionTab | null | undefined): string | null {
-  return tab?.kind === "report" && tab.id ? tab.id : null;
+const OWN_VIEWS = ["report", "quest", "agent", "channel"] as const;
+
+export type OwnView = { kind: (typeof OWN_VIEWS)[number]; id: string };
+
+export type FullView = OwnView | { kind: "center"; key: string };
+
+export type FullViewEffects = {
+  closeTab: (key: string) => void;
+  moveToCenter: (key: string) => void;
+  hideSideChat: () => void;
+  open: (view: OwnView) => void;
+};
+
+function ownView(kind: string, id: string | null): OwnView | null {
+  const own = OWN_VIEWS.find((k) => k === kind);
+  return own && id ? { kind: own, id } : null;
 }
 
-export function openFullView(tab: CompanionTab | null | undefined, effects: { closeTab: (key: string) => void; openPage: (id: string) => void }): boolean {
-  const id = fullViewPage(tab);
-  if (!tab || !id) return false;
-  effects.closeTab(tab.key);
-  effects.openPage(id);
+export function fullViewOf(tab: CompanionTab | null | undefined): FullView | null {
+  if (!tab || tab.key === MAIN_TAB || tab.kind === "main") return null;
+  return ownView(tab.kind, tab.id) ?? { kind: "center", key: tab.key };
+}
+
+export function sideChatView(agentId: string | null | undefined, channelId: string | null | undefined): OwnView | null {
+  if (channelId) return { kind: "channel", id: channelId };
+  return agentId ? { kind: "agent", id: agentId } : null;
+}
+
+export function openFullView(tab: CompanionTab | null | undefined, effects: FullViewEffects): boolean {
+  const view = fullViewOf(tab);
+  if (!tab || !view) return false;
+  if (view.kind === "center") effects.moveToCenter(view.key);
+  else {
+    effects.closeTab(tab.key);
+    effects.open(view);
+  }
+  return true;
+}
+
+export function openSideChatFullView(view: OwnView | null, effects: FullViewEffects): boolean {
+  if (!view) return false;
+  effects.hideSideChat();
+  effects.open(view);
   return true;
 }

@@ -18,7 +18,7 @@ import {
   companionForStorage,
   cycleTab,
   dockTab,
-  fullViewPage,
+  fullViewOf,
   makeTab,
   makeThreadTab,
   makeViewTab,
@@ -26,6 +26,7 @@ import {
   newShellTab,
   newWebTab,
   openFullView,
+  openSideChatFullView,
   openTab,
   paneOf,
   readCompanion,
@@ -37,6 +38,7 @@ import {
   stageChatTab,
   showMain,
   showTab,
+  sideChatView,
   splitTab,
   tabLabel,
   tabShown,
@@ -355,28 +357,65 @@ test("moveTab reorders tabs forward and backward within the same pane and suppor
   assert.deepEqual(state.panes[at].tabs.map((t) => t.key), ["view:settings", "main", "view:pages", "view:lists"]);
 });
 
-test("a page in a side pane opens the same page in the full view and leaves the pane", () => {
-  const page = makeTab("report", R, "Plan");
-  assert.equal(fullViewPage(page), R);
+function fullViewRecorder() {
   const calls = [];
-  const opened = openFullView(page, { closeTab: (key) => calls.push(["close", key]), openPage: (id) => calls.push(["open", id]) });
-  assert.equal(opened, true);
-  assert.deepEqual(calls, [["close", page.key], ["open", R]]);
-});
+  return {
+    calls,
+    effects: {
+      closeTab: (key) => calls.push(["close", key]),
+      moveToCenter: (key) => calls.push(["center", key]),
+      hideSideChat: () => calls.push(["hide_chat"]),
+      open: (view) => calls.push(["open", view.kind, view.id]),
+    },
+  };
+}
 
-test("only pages get the full view button", () => {
-  const calls = [];
-  const effects = { closeTab: (key) => calls.push(key), openPage: (id) => calls.push(id) };
-  for (const tab of [makeTab("quest", Q, "Quest"), makeViewTab("pages"), makeTab("terminal", null), null, undefined]) {
-    assert.equal(fullViewPage(tab), null);
-    assert.equal(openFullView(tab, effects), false);
+test("pages, quests, agents and channels in a side pane open their own full view and leave the pane", () => {
+  for (const [kind, id] of [["report", R], ["quest", Q], ["agent", S], ["channel", D]]) {
+    const tab = makeTab(kind, id, "Title");
+    assert.deepEqual(fullViewOf(tab), { kind, id });
+    const { calls, effects } = fullViewRecorder();
+    assert.equal(openFullView(tab, effects), true);
+    assert.deepEqual(calls, [["close", tab.key], ["open", kind, id]]);
   }
-  assert.deepEqual(calls, []);
 });
 
-test("the side pane header shows the full view button next to its close button", () => {
+test("every other side pane tab moves into the main view as it is", () => {
+  const tabs = [makeTab("terminal", null), makeTab("browser", null), makeViewTab("pages"), newWebTab(EMPTY_COMPANION, "Docs"), newShellTab(R)];
+  for (const tab of tabs) {
+    assert.ok(tab);
+    assert.deepEqual(fullViewOf(tab), { kind: "center", key: tab.key });
+    const { calls, effects } = fullViewRecorder();
+    assert.equal(openFullView(tab, effects), true);
+    assert.deepEqual(calls, [["center", tab.key]]);
+  }
+});
+
+test("the main tab and an empty pane have no full view", () => {
+  for (const tab of [null, undefined, allTabs(EMPTY_COMPANION).find((t) => t.key === MAIN_TAB)]) {
+    const { calls, effects } = fullViewRecorder();
+    assert.equal(fullViewOf(tab), null);
+    assert.equal(openFullView(tab, effects), false);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("the side chat opens its agent or channel in the main view and hides the side chat", () => {
+  assert.deepEqual(sideChatView(S, null), { kind: "agent", id: S });
+  assert.deepEqual(sideChatView(S, D), { kind: "channel", id: D });
+  assert.equal(sideChatView(null, null), null);
+  const { calls, effects } = fullViewRecorder();
+  assert.equal(openSideChatFullView(sideChatView(S, null), effects), true);
+  assert.deepEqual(calls, [["hide_chat"], ["open", "agent", S]]);
+  const none = fullViewRecorder();
+  assert.equal(openSideChatFullView(null, none.effects), false);
+  assert.deepEqual(none.calls, []);
+});
+
+test("every side pane header shows the full view button next to its close button", () => {
   const game = readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8");
   const header = game.slice(game.indexOf("const renderPane = "), game.indexOf('aria-label="Hide the side pane" title="Hide the side pane"'));
-  assert.match(header, /current !== CHAT_TAB && fullViewPage\(shownTab\) && \(\s*<button type="button" onClick=\{\(\) => openFullView\(shownTab, \{ closeTab: closeCompanionTab, openPage: \(id\) => openReport\(id, null, true\) \}\)\} aria-label=\{FULL_VIEW_LABEL\} title=\{FULL_VIEW_LABEL\}/);
-  assert.match(FULL_VIEW_LABEL, /full view/);
+  assert.match(header, /\(current === CHAT_TAB \? chatHere && sideChatView\(sideAgent\?\.id, sideChannel\?\.id\) : fullViewOf\(shownTab\)\) && \(\s*<button type="button" onClick=\{\(\) => \(current === CHAT_TAB \? openSideChatFullView\(sideChatView\(sideAgent\?\.id, sideChannel\?\.id\), fullViewEffects\) : openFullView\(shownTab, fullViewEffects\)\)\} aria-label=\{FULL_VIEW_LABEL\} title=\{FULL_VIEW_LABEL\}/);
+  assert.match(game, /open: \(view\) => \{\s*if \(view\.kind === "report"\) openReport\(view\.id, null, true\);\s*else if \(view\.kind === "agent"\) openAgent\(view\.id\);\s*else void navigate\(\{ kind: view\.kind, id: view\.id \}\);/);
+  assert.equal(FULL_VIEW_LABEL, "Open in the main view");
 });

@@ -7,9 +7,9 @@ export type ChangelogEntry = {
 export const CHANGELOG: ChangelogEntry[] = [
   {
     date: "2026-12-05",
-    title: "Pages open full view from the side",
+    title: "Expand anything from the side",
     items: [
-      "A page open beside your chat has an expand button in its header that opens the same page in the full view in one click.",
+      "Anything open beside your chat, such as a page, quest, chat, channel, terminal or browser tab, has an expand button in its header that moves it into the main view in one click.",
     ],
   },
   {
