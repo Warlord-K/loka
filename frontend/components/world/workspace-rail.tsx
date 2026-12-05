@@ -2,7 +2,7 @@
 
 import { SOLO } from "@/lib/edition";
 import { useEffect, useMemo, useState } from "react";
-import { Eye, LockSimple, X } from "@phosphor-icons/react";
+import { ArrowsOut, Eye, LockSimple, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type ChannelDetail, type WorldAgent } from "@/lib/world";
 import { REPORTS_STALE, canvasItemKind, canvasItemLabel, reportsApi, type ReportDetail } from "@/lib/reports";
@@ -12,6 +12,7 @@ import { ConversationPicker } from "./conversation-picker";
 import { AgentStatus, Shimmer } from "./work-ui";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { FOCUS } from "./styles";
+import { FULL_VIEW_LABEL, type OwnView } from "@/lib/companion";
 
 type ChannelState = { id: string; status: "loading" | "ok" | "denied" | "error"; detail: ChannelDetail | null };
 
@@ -199,6 +200,7 @@ export function WorkspaceRail({
   onOpenAgent,
   onOpenSession,
   onOpenQuest,
+  onOpenFull,
   onClose,
 }: {
   detail: ReportDetail | null;
@@ -215,6 +217,7 @@ export function WorkspaceRail({
   onOpenAgent: (id: string) => void;
   onOpenSession: (sessionId: string, agentId: string) => void;
   onOpenQuest: (taskId: string) => void;
+  onOpenFull: (view: OwnView) => void;
   onClose: () => void;
 }) {
   const { conversation, room } = useConversation(detail);
@@ -222,6 +225,7 @@ export function WorkspaceRail({
   const channel = useBoardChannel(conversation.kind === "channel" ? conversation.channelId : null);
   const agent = pane === "chat" ? (talkable.find((a) => a.id === agentId) ?? talkable.find((a) => a.id === mainId) ?? talkable[0] ?? null) : null;
   const active = agent ? agent.id : ROOM;
+  const fullView: OwnView | null = agent ? { kind: "agent", id: agent.id } : conversation.kind === "quest" ? { kind: "quest", id: conversation.taskId } : conversation.kind === "channel" ? { kind: "channel", id: conversation.channelId } : null;
 
   const roomBody = () => {
     if (!detail) return <p className="p-4 text-w-sm text-w-muted"><Shimmer>Opening the board</Shimmer></p>;
@@ -251,6 +255,11 @@ export function WorkspaceRail({
           }}
           variant="inline"
         />
+        {fullView && (
+          <button type="button" onClick={() => onOpenFull(fullView)} aria-label={FULL_VIEW_LABEL} title={FULL_VIEW_LABEL} className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-text2 hover:bg-w-card", FOCUS)}>
+            <ArrowsOut size={14} weight="bold" />
+          </button>
+        )}
         <button type="button" onClick={onClose} aria-label="Hide the chat" title="Hide the chat" className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-text2 hover:bg-w-card", FOCUS)}>
           <X size={14} weight="bold" />
         </button>

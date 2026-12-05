@@ -6507,6 +6507,10 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
               });
             }}
             onOpenQuest={(id) => void navigate({ kind: "quest", id })}
+            onOpenFull={(view) => {
+              showSideChat(side.id, false);
+              fullViewEffects.open(view);
+            }}
             onClose={() => {
               cancelPendingNavigation();
               showSideChat(side.id, false);
