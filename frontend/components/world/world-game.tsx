@@ -46,7 +46,7 @@ import { navigationCollections, navigationDetails } from "@/lib/navigation-detai
 import { OPEN_ACADEMY, type AcademyTarget } from "@/lib/loka";
 import { questNeedsYou } from "@/lib/quest-status";
 import { chatPane, type ChatPane } from "@/lib/workspace-rail";
-import { renamePane, CHAT_TAB, EMPTY_COMPANION, MAIN_TAB, MAX_PANES, activeKey, centerColumns, centerIndex, centerTabsCount, collapsePanes, isViewId, makeThreadTab, makeViewTab, newWebTab, promoteToCenter, rehomeHiddenMain, resizePanes, showMain, sideIndex, stageChatTab, stageCompanionTab, webSlot, allTabs, closeTab, companionForStorage, companionKey, cycleTab, dockTab, focusPane, makeTab, moveTab, newShellTab, shellIds, openTab, paneOf, readCompanion, regionPanes, showTab, splitTab, tabLabel, tabShown, titleTab, type Companion, type CompanionKind, type CompanionPane, type CompanionTab, type DockRegion, type SplitDir, type ViewId } from "@/lib/companion";
+import { renamePane, CHAT_TAB, FULL_VIEW_LABEL, fullViewPage, openFullView, EMPTY_COMPANION, MAIN_TAB, MAX_PANES, activeKey, centerColumns, centerIndex, centerTabsCount, collapsePanes, isViewId, makeThreadTab, makeViewTab, newWebTab, promoteToCenter, rehomeHiddenMain, resizePanes, showMain, sideIndex, stageChatTab, stageCompanionTab, webSlot, allTabs, closeTab, companionForStorage, companionKey, cycleTab, dockTab, focusPane, makeTab, moveTab, newShellTab, shellIds, openTab, paneOf, readCompanion, regionPanes, showTab, splitTab, tabLabel, tabShown, titleTab, type Companion, type CompanionKind, type CompanionPane, type CompanionTab, type DockRegion, type SplitDir, type ViewId } from "@/lib/companion";
 import { SplitHandle } from "./split-handle";
 import { DockMenu, GroupMenu, NewTabMenu, SourceMenu, TabListMenu, type DockMenuAt, type NewTabAt, type NewTabChoice, type SourceMenuAt, type TabListAt } from "./dock-menu";
 import { ConfirmDialog, ConfirmHost, confirmAction, type ConfirmRequest } from "./confirm-dialog";
@@ -92,7 +92,7 @@ import { StarterTeamCard, prefetchStarterPlan } from "./starter-team-ui";
 import { TEAMS_CHANGED, TeamRequestError, teamsApi, useTeams, type Team } from "@/lib/teams";
 import { newerSeq, resyncHead, streamUrl } from "@/lib/stream-resume";
 import { sharedWithMe } from "@/lib/report-sharing";
-import { REPORTS_STALE, ReportError, reportCollection, reportsApi, type ReportCollection, type ReportDetail } from "@/lib/reports";
+import { REPORTS_STALE, ReportError, openReport, reportCollection, reportsApi, type ReportCollection, type ReportDetail } from "@/lib/reports";
 import { ATTEMPT_ID, ATTEMPT_ITEM, openPractice, practiceApi, PRACTICE_VOICE } from "@/lib/practice";
 import { OPEN_CHANGELOG, primeChangelog, unseenChangelog } from "@/lib/changelog";
 import { everyoneNow, ownsAgent, ScopeToggle, useEveryone } from "./scope";
@@ -7543,6 +7543,11 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
                 onRename={() => setRenamingGroup(index)}
                 onClose={() => closeGroup(index)}
               />
+              {current !== CHAT_TAB && fullViewPage(shownTab) && (
+                <button type="button" onClick={() => openFullView(shownTab, { closeTab: closeCompanionTab, openPage: (id) => openReport(id, null, true) })} aria-label={FULL_VIEW_LABEL} title={FULL_VIEW_LABEL} className={cn("grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-muted transition-colors hover:bg-w-card hover:text-w-text", FOCUS, "focus-visible:ring-offset-0")}>
+                  <ArrowsOut size={12} weight="bold" />
+                </button>
+              )}
               {index === 0 && (
                 <button type="button" onClick={hidePane} aria-label="Hide the side pane" title="Hide the side pane" className={cn("grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-muted transition-colors hover:bg-w-card hover:text-w-text", FOCUS, "focus-visible:ring-offset-0")}>
                   <X size={12} weight="bold" />

@@ -1,8 +1,10 @@
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
   CHAT_TAB,
   EMPTY_COMPANION,
+  FULL_VIEW_LABEL,
   MAIN_TAB,
   MAX_PANES,
   MAX_TABS,
@@ -16,12 +18,14 @@ import {
   companionForStorage,
   cycleTab,
   dockTab,
+  fullViewPage,
   makeTab,
   makeThreadTab,
   makeViewTab,
   moveTab,
   newShellTab,
   newWebTab,
+  openFullView,
   openTab,
   paneOf,
   readCompanion,
@@ -349,4 +353,30 @@ test("moveTab reorders tabs forward and backward within the same pane and suppor
   assert.deepEqual(state.panes[at].tabs.map((t) => t.key), ["main", "view:pages", "view:lists", "view:settings"]);
   state = moveTab(state, "view:settings", at, 0);
   assert.deepEqual(state.panes[at].tabs.map((t) => t.key), ["view:settings", "main", "view:pages", "view:lists"]);
+});
+
+test("a page in a side pane opens the same page in the full view and leaves the pane", () => {
+  const page = makeTab("report", R, "Plan");
+  assert.equal(fullViewPage(page), R);
+  const calls = [];
+  const opened = openFullView(page, { closeTab: (key) => calls.push(["close", key]), openPage: (id) => calls.push(["open", id]) });
+  assert.equal(opened, true);
+  assert.deepEqual(calls, [["close", page.key], ["open", R]]);
+});
+
+test("only pages get the full view button", () => {
+  const calls = [];
+  const effects = { closeTab: (key) => calls.push(key), openPage: (id) => calls.push(id) };
+  for (const tab of [makeTab("quest", Q, "Quest"), makeViewTab("pages"), makeTab("terminal", null), null, undefined]) {
+    assert.equal(fullViewPage(tab), null);
+    assert.equal(openFullView(tab, effects), false);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("the side pane header shows the full view button next to its close button", () => {
+  const game = readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8");
+  const header = game.slice(game.indexOf("const renderPane = "), game.indexOf('aria-label="Hide the side pane" title="Hide the side pane"'));
+  assert.match(header, /current !== CHAT_TAB && fullViewPage\(shownTab\) && \(\s*<button type="button" onClick=\{\(\) => openFullView\(shownTab, \{ closeTab: closeCompanionTab, openPage: \(id\) => openReport\(id, null, true\) \}\)\} aria-label=\{FULL_VIEW_LABEL\} title=\{FULL_VIEW_LABEL\}/);
+  assert.match(FULL_VIEW_LABEL, /full view/);
 });

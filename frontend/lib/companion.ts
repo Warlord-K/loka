@@ -524,3 +524,17 @@ export function centerIndex(state: Companion): number {
   const focused = state.panes[state.focus];
   return focused && focused.region === "center" ? state.focus : Math.max(paneOf(state, MAIN_TAB), 0);
 }
+
+export const FULL_VIEW_LABEL = "Open the page in the full view";
+
+export function fullViewPage(tab: CompanionTab | null | undefined): string | null {
+  return tab?.kind === "report" && tab.id ? tab.id : null;
+}
+
+export function openFullView(tab: CompanionTab | null | undefined, effects: { closeTab: (key: string) => void; openPage: (id: string) => void }): boolean {
+  const id = fullViewPage(tab);
+  if (!tab || !id) return false;
+  effects.closeTab(tab.key);
+  effects.openPage(id);
+  return true;
+}
