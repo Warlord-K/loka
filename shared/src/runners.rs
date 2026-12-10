@@ -357,12 +357,12 @@ pub struct HandoffRunner {
     pub summary: String,
 }
 
-fn moved_effort(saved: &Option<String>, unchanged: bool, requested: Option<&Value>, listed: &[crate::effort::Effort]) -> Option<String> {
+fn moved_effort(saved: Option<&str>, same_model: bool, requested: Option<&Value>, listed: Option<&[crate::effort::Effort]>) -> Option<String> {
     match requested {
         Some(Value::Null) => None,
-        Some(Value::String(raw)) => crate::effort::keep_valid(Some(raw), listed),
-        _ if unchanged => saved.clone(),
-        _ => crate::effort::keep_valid(saved.as_deref(), listed),
+        Some(Value::String(raw)) => crate::effort::keep_valid(Some(raw), listed.unwrap_or_default()),
+        _ if same_model && listed.is_none() => saved.map(str::to_string),
+        _ => crate::effort::keep_valid(saved, listed.unwrap_or_default()),
     }
 }
 
@@ -373,7 +373,7 @@ pub struct AgentMove {
     pub model: String,
     pub summary: String,
     pub by: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::world::explicit_null", skip_serializing_if = "Option::is_none")]
     pub effort: Option<Value>,
 }
 
@@ -1504,12 +1504,14 @@ impl RunnerStore {
             }
             moved_efforts = crate::effort::EffortCatalog::from_capabilities(&capabilities);
         }
-        let agent = sqlx::query_as::<_, (Option<Uuid>, String, String, Option<String>, Option<Value>, Option<String>)>(
-            "SELECT runner_id, cli, model, inbox_claimed_by, pending_move, effort FROM agent_profiles
-             WHERE id = $1 AND owner_user_id = $2 FOR UPDATE",
+        let agent = sqlx::query_as::<_, (Option<Uuid>, String, String, Option<String>, Option<Value>, Option<String>, Option<String>)>(
+            "SELECT a.runner_id, a.cli, a.model, a.inbox_claimed_by, a.pending_move, a.effort,
+               CASE WHEN $3 = 'omp' THEN (SELECT config FROM agent_omp_configs WHERE agent_id = a.id) END
+             FROM agent_profiles a WHERE a.id = $1 AND a.owner_user_id = $2 FOR UPDATE",
         )
         .bind(agent_id)
         .bind(owner)
+        .bind(cli)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(HandoffRunnerError::AgentNotFound)?;
@@ -1548,6 +1550,11 @@ impl RunnerStore {
             return Err(HandoffRunnerError::Busy);
         }
 
+        if let Some(config) = agent.6.as_deref() {
+            crate::omp_config::merge_efforts(config, &mut moved_efforts);
+        }
+        let listed = moved_efforts.get(cli, model);
+        let effort = moved_effort(agent.5.as_deref(), agent.1 == cli && agent.2 == model, target.effort.as_ref(), listed.as_deref());
         sqlx::query(
             "UPDATE agent_sessions SET status = 'archived', updated_at = NOW()
              WHERE agent_id = $1 AND status <> 'archived' AND role <> 'direct'",
@@ -1564,7 +1571,7 @@ impl RunnerStore {
         .bind(target.runner_id)
         .bind(cli)
         .bind(model)
-        .bind(moved_effort(&agent.5, agent.1 == cli && agent.2 == model, target.effort.as_ref(), &moved_efforts.get(cli, model).unwrap_or_default()))
+        .bind(effort)
         .execute(&mut *tx)
         .await?;
         let session_id = sqlx::query_scalar::<_, Uuid>(
@@ -3955,8 +3962,31 @@ mod tests {
         assert_eq!(saved().await, None, "a requested level the target does not list is not saved");
         let cleared = AgentMove { model: "opus".into(), effort: Some(Value::Null), ..queued };
         sqlx::query("UPDATE agent_profiles SET effort = 'low' WHERE id = $1").bind(agent_id).execute(&pool).await.unwrap();
-        store.move_agent(owner, agent_id, &cleared, false).await.unwrap();
+        store.queue_move(agent_id, &cleared).await.unwrap();
+        store.apply_pending_move(agent_id).await.unwrap();
+        assert!(!store.has_pending_move(agent_id).await.unwrap());
         assert_eq!(saved().await, None);
+
+        let other = registration(&store, owner, "Other Mac").await;
+        sqlx::query("UPDATE world_runners SET capabilities = $2 WHERE id = $1")
+            .bind(other.runner.id)
+            .bind(serde_json::json!({ "efforts": { "claude": { "opus": ["low"] } } }))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE agent_profiles SET effort = 'high' WHERE id = $1").bind(agent_id).execute(&pool).await.unwrap();
+        let same_model = HandoffRunner { runner_id: other.runner.id, ..hand_to("claude", "opus") };
+        store.handoff_agent(owner, agent_id, &same_model).await.unwrap();
+        assert_eq!(saved().await, None, "the same model may have different levels on another device");
+
+        let world = crate::world::WorldStore::new(pool.clone());
+        world.set_omp_config(agent_id, Some("providers:\n  custom:\n    models:\n      - id: think\n        thinking:\n          efforts: [high]\n")).await.unwrap();
+        let custom = AgentMove { cli: "omp".into(), model: "custom/think".into(), effort: Some(serde_json::json!("high")), ..cleared };
+        store.queue_move(agent_id, &custom).await.unwrap();
+        store.apply_pending_move(agent_id).await.unwrap();
+        assert_eq!(saved().await.as_deref(), Some("high"), "the move uses the agent's custom model capabilities");
+        store.handoff_agent(owner, agent_id, &hand_to("omp", "think")).await.unwrap();
+        assert_eq!(saved().await.as_deref(), Some("high"), "the bare model alias has the same levels");
     }
 
     #[tokio::test]

@@ -3,8 +3,6 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-pub const ANY_MODEL: &str = "*";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
@@ -65,13 +63,8 @@ impl EffortCatalog {
         Self { by_cli }
     }
 
-    pub fn reports(&self, cli: &str) -> bool {
-        self.by_cli.get(cli).is_some_and(Value::is_object)
-    }
-
     pub fn get(&self, cli: &str, model: &str) -> Option<Vec<Effort>> {
-        let models = self.by_cli.get(cli)?.as_object()?;
-        let listed = models.get(model.trim()).or_else(|| models.get(ANY_MODEL))?;
+        let listed = self.by_cli.get(cli)?.as_object()?.get(model.trim())?;
         Some(Effort::parse_all(listed.as_array()?.iter().filter_map(Value::as_str)))
     }
 
@@ -87,6 +80,10 @@ impl EffortCatalog {
         if let Some(models) = models.as_object_mut() {
             models.insert(model.to_string(), json!(efforts.iter().map(|e| e.as_str()).collect::<Vec<_>>()));
         }
+    }
+
+    pub fn clear_cli(&mut self, cli: &str) {
+        self.by_cli.remove(cli);
     }
 
     pub fn to_value(&self) -> Value {
@@ -129,16 +126,15 @@ mod tests {
     }
 
     #[test]
-    fn catalog_prefers_the_model_then_the_any_model_entry() {
+    fn catalog_requires_a_model_entry() {
         let caps = json!({ "efforts": {
             "claude": { "opus": ["low", "high", "max"], "*": ["low", "medium"] },
             "cursor": {}
         }});
         let catalog = EffortCatalog::from_capabilities(&caps);
         assert_eq!(catalog.get("claude", "opus"), Some(vec![Effort::Low, Effort::High, Effort::Max]));
-        assert_eq!(catalog.get("claude", "sonnet"), Some(vec![Effort::Low, Effort::Medium]));
+        assert_eq!(catalog.get("claude", "sonnet"), None);
         assert_eq!(catalog.get("cursor", "gpt-5"), None);
-        assert!(catalog.reports("cursor") && !catalog.reports("codex"));
         assert_eq!(EffortCatalog::from_capabilities(&json!({})).get("claude", "opus"), None);
     }
 

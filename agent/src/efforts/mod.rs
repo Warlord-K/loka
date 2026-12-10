@@ -41,12 +41,7 @@ pub fn keep_valid(saved: Option<&str>, cli: &str, model: &str, reported: &Effort
 pub async fn catalog_for(store: &WorldStore, agent: &WorldAgent, capabilities: Option<&Value>) -> anyhow::Result<EffortCatalog> {
     let mut catalog = capabilities.map(EffortCatalog::from_capabilities).unwrap_or_default();
     if let Some(config) = store.omp_config(agent.id).await? {
-        for (selector, efforts) in omp::from_config(&config) {
-            catalog.insert("omp", &selector, &efforts);
-            if let Some((_, bare)) = selector.split_once('/') {
-                catalog.insert_missing("omp", bare, &efforts);
-            }
-        }
+        loka_shared::omp_config::merge_efforts(&config, &mut catalog);
     }
     Ok(catalog)
 }
@@ -103,15 +98,15 @@ mod tests {
     }
 
     #[test]
-    fn every_driver_answers_for_the_model_asked_or_the_any_model_entry() {
+    fn every_driver_answers_for_the_model_asked() {
         let reported = catalog(json!({
-            "claude": { "haiku": [], "opus": ["low", "max"], "*": ["low"] },
+            "claude": { "haiku": [], "opus": ["low", "max"] },
             "codex": { "gpt-6.1-sol": ["minimal", "low", "xhigh"] },
             "omp": { "fal/glm-5.3": ["low", "high", "max"] }
         }));
         assert!(available_efforts("claude", "haiku", &reported).is_empty());
         assert_eq!(available_efforts("claude", "opus", &reported), [Effort::Low, Effort::Max]);
-        assert_eq!(available_efforts("claude", "claude-sonnet-9", &reported), [Effort::Low]);
+        assert!(available_efforts("claude", "claude-sonnet-9", &reported).is_empty());
         assert_eq!(available_efforts("codex", "gpt-6.1-sol", &reported), [Effort::Minimal, Effort::Low, Effort::XHigh]);
         assert!(available_efforts("codex", "gpt-other", &reported).is_empty());
         assert_eq!(available_efforts("omp", "fal/glm-5.3", &reported), [Effort::Low, Effort::High, Effort::Max]);
@@ -120,7 +115,7 @@ mod tests {
 
     #[test]
     fn efforts_the_cli_does_not_report_for_cursor_and_opencode_are_ignored() {
-        let reported = catalog(json!({ "cursor": { "auto": ["low"] }, "opencode": { "*": ["high"] } }));
+        let reported = catalog(json!({ "cursor": { "auto": ["low"] }, "opencode": { "a/b": ["high"] } }));
         assert!(available_efforts("cursor", "auto", &reported).is_empty());
         assert!(available_efforts("opencode", "a/b", &reported).is_empty());
     }

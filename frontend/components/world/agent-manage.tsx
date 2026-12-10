@@ -200,23 +200,25 @@ export function EffortRow({ agent, canChange, onUpdated }: { agent: WorldAgent; 
     enabled: canChange,
   });
   if (!canChange || !data) return null;
-  const saved = agent.effort ?? "";
+  const saved = agent.effort ?? null;
   const levels = data.efforts;
   if (!levels.length && !saved) return null;
+  const unavailable = saved !== null && !levels.includes(saved);
   const pick = async (next: string) => {
-    if (next === saved) return;
+    if (!next) return;
+    const effort = next === "default" ? null : next;
+    if (effort === saved) return;
     setBusy(true);
     setFailed(null);
     try {
-      onUpdated(await worldApi.update(agent.id, { effort: next || null }));
+      onUpdated(await worldApi.update(agent.id, { effort }));
     } catch (error) {
       setFailed(error instanceof WorldApiError ? error.message : "Could not change the effort.");
     } finally {
       setBusy(false);
     }
   };
-  const options = [{ value: "", label: "Default", hint: "The CLI's own setting" }, ...levels.map((value) => ({ value, label: EFFORT_LABELS[value] ?? value }))];
-  if (saved && !levels.includes(saved)) options.push({ value: saved, label: EFFORT_LABELS[saved] ?? saved });
+  const options = [{ value: "default", label: "Default", hint: "The CLI's own setting" }, ...levels.map((value) => ({ value, label: EFFORT_LABELS[value] ?? value }))];
   return (
     <section className={cn(SECTION, "flex flex-wrap items-center gap-3 space-y-0")}>
       <span aria-hidden className={cn(ROW_ICON, "text-w-link")}>
@@ -226,7 +228,7 @@ export function EffortRow({ agent, canChange, onUpdated }: { agent: WorldAgent; 
         <span className="block font-semibold text-w-strong">Reasoning effort</span>
         {failed ? <span className="text-w-danger">{failed}</span> : `How hard ${agent.name} thinks. Only the levels ${agent.cli} supports for ${agent.model} are listed.`}
       </span>
-      <WSelect ariaLabel="Reasoning effort" className="w-full max-w-48 @md:w-44" value={saved} disabled={busy} onChange={(v) => void pick(v)} options={options} />
+      <WSelect ariaLabel="Reasoning effort" className="w-full max-w-48 @md:w-44" value={unavailable ? "" : saved ?? "default"} placeholder="Using default" disabled={busy} onChange={(v) => void pick(v)} options={options} />
     </section>
   );
 }

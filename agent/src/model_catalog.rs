@@ -56,9 +56,8 @@ pub fn efforts_snapshot() -> Value {
     efforts_cache().lock().unwrap().to_value()
 }
 
-async fn reported_efforts(backend: &str, models: &[ModelOption]) -> EffortCatalog {
-    let mut reported = EffortCatalog::default();
-    let mut shared: Option<Vec<Effort>> = None;
+fn record_efforts(reported: &mut EffortCatalog, backend: &str, models: &[ModelOption]) {
+    reported.clear_cli(backend);
     for model in models {
         let Some(efforts) = &model.efforts else {
             continue;
@@ -67,21 +66,7 @@ async fn reported_efforts(backend: &str, models: &[ModelOption]) -> EffortCatalo
         for alias in &model.aliases {
             reported.insert_missing(backend, alias, efforts);
         }
-        shared = Some(match shared {
-            Some(common) => common.into_iter().filter(|level| efforts.contains(level)).collect(),
-            None => efforts.clone(),
-        });
     }
-    if let (Some(common), "claude") = (shared.as_mut(), backend) {
-        let levels = crate::claude::detect::detected().await.map(|launch| launch.caps.effort_levels()).unwrap_or_default();
-        if !levels.is_empty() {
-            common.retain(|level| levels.contains(level));
-        }
-    }
-    if let Some(shared) = shared {
-        reported.insert(backend, loka_shared::effort::ANY_MODEL, &shared);
-    }
-    reported
 }
 
 pub fn spawn_refresh() {
@@ -95,31 +80,23 @@ pub fn spawn_refresh() {
 
 async fn refresh() {
     let mut found = Map::new();
-    let mut efforts = Vec::new();
     for (backend, bin) in BACKENDS {
         if !loka_shared::backends::enabled_here(backend) || !installed(backend, bin) {
+            efforts_cache().lock().unwrap().clear_cli(backend);
             continue;
         }
         match tokio::time::timeout(DISCOVERY_TIMEOUT, discover(backend)).await {
-            Ok(Ok(models)) if !models.is_empty() => {
-                let reported = reported_efforts(backend, &models).await;
-                for model in &models {
-                    let Some(levels) = &model.efforts else {
-                        continue;
-                    };
-                    for name in std::iter::once(&model.id).chain(&model.aliases) {
-                        efforts.push((*backend, name.clone(), levels.clone()));
-                    }
+            Ok(Ok(models)) => {
+                record_efforts(&mut efforts_cache().lock().unwrap(), backend, &models);
+                if models.is_empty() {
+                    debug!(backend, "CLI reported no models");
+                } else {
+                    found.insert(
+                        backend.to_string(),
+                        Value::Array(models.into_iter().map(|m| json!([m.id, m.label])).collect()),
+                    );
                 }
-                if let Some(any) = reported.get(backend, loka_shared::effort::ANY_MODEL) {
-                    efforts.push((*backend, loka_shared::effort::ANY_MODEL.to_string(), any));
-                }
-                found.insert(
-                    backend.to_string(),
-                    Value::Array(models.into_iter().map(|m| json!([m.id, m.label])).collect()),
-                );
             }
-            Ok(Ok(_)) => debug!(backend, "CLI reported no models"),
             Ok(Err(error)) => warn!(
                 backend,
                 error = %crate::cli::host_redactor().redact(&format!("{error:#}")),
@@ -128,11 +105,6 @@ async fn refresh() {
             Err(_) => debug!(backend, "Model discovery timed out"),
         }
     }
-    let mut published = efforts_cache().lock().unwrap();
-    for (backend, model, levels) in efforts {
-        published.insert(backend, &model, &levels);
-    }
-    drop(published);
     let mut current = cache().lock().unwrap();
     for (backend, models) in found {
         if current.get(&backend) != Some(&models) {
@@ -232,7 +204,16 @@ async fn claude() -> Result<Vec<ModelOption>> {
         v.get("type").and_then(Value::as_str) == Some("control_response")
     })
     .await?;
-    Ok(parse_claude(&response))
+    if !response.pointer("/response/response/models").is_some_and(Value::is_array) {
+        return Err(anyhow!("Claude did not return an initialize model list"));
+    }
+    let mut models = parse_claude(&response);
+    for model in &mut models {
+        if let Some(efforts) = &mut model.efforts {
+            efforts.retain(|effort| launch.caps.effort(effort.as_str()) == Some(effort.as_str()));
+        }
+    }
+    Ok(models)
 }
 
 fn parse_claude(response: &Value) -> Vec<ModelOption> {
@@ -257,6 +238,9 @@ async fn codex() -> Result<Vec<ModelOption>> {
         json!({"jsonrpc": "2.0", "id": 2, "method": "model/list", "params": {}}),
     ];
     let response = converse(cmd, &requests, |v| v.get("id").and_then(Value::as_i64) == Some(2)).await?;
+    if !response.pointer("/result/data").is_some_and(Value::is_array) {
+        return Err(anyhow!("Codex did not return a model/list model list"));
+    }
     Ok(parse_codex(&response))
 }
 
@@ -283,6 +267,9 @@ async fn omp() -> Result<Vec<ModelOption>> {
     cmd.env("PI_CODING_AGENT_DIR", run_dir.path());
     cmd.args(["models", "--json"]);
     let listing: Value = serde_json::from_str(&output(cmd).await?)?;
+    if !listing.get("models").is_some_and(Value::is_array) {
+        return Err(anyhow!("omp did not return a model list"));
+    }
     let models_yml = tokio::fs::read_to_string(config.join("models.yml")).await.ok();
     Ok(parse_omp(&listing, models_yml.as_deref()))
 }
@@ -418,27 +405,46 @@ mod tests {
         assert!(parse_cursor("composer-2.5 - Composer 2.5\n").iter().all(|m| m.efforts.is_none()));
     }
 
-    #[tokio::test]
-    async fn models_the_cli_did_not_describe_get_only_what_every_described_model_shares() {
+    #[test]
+    fn models_without_reported_effort_levels_get_none() {
         let models = vec![
             ModelOption::new("omp", "fal/glm-5.3", "GLM", Some(&json!({"thinking": ["low", "high", "max"]}))),
             ModelOption::new("omp", "fal/kimi", "Kimi", Some(&json!({"thinking": ["low", "medium", "high"]}))),
             ModelOption::new("omp", "fal/other", "Other", Some(&json!({"reasoning": true}))),
         ];
-        let reported = reported_efforts("omp", &models).await;
+        let mut reported = EffortCatalog::default();
+        record_efforts(&mut reported, "omp", &models);
         assert_eq!(crate::efforts::available_efforts("omp", "fal/glm-5.3", &reported), [Effort::Low, Effort::High, Effort::Max]);
-        assert_eq!(crate::efforts::available_efforts("omp", "fal/other", &reported), [Effort::Low, Effort::High]);
-        assert_eq!(crate::efforts::available_efforts("omp", "fal/never-listed", &reported), [Effort::Low, Effort::High]);
+        assert!(crate::efforts::available_efforts("omp", "fal/other", &reported).is_empty());
+        assert!(crate::efforts::available_efforts("omp", "fal/never-listed", &reported).is_empty());
         assert!(crate::efforts::available_efforts("codex", "gpt-5", &reported).is_empty());
     }
 
-    #[tokio::test]
-    async fn claude_aliases_share_the_levels_of_their_model() {
+    #[test]
+    fn refresh_replaces_only_the_reported_cli_models_and_aliases() {
         let opus = json!({"value": "opus", "resolvedModel": "claude-opus-5-5", "supportsEffort": true, "supportedEffortLevels": ["low", "high"]});
         let models = vec![ModelOption::new("claude", "opus", "Opus", Some(&opus))];
         assert_eq!(models[0].aliases, ["claude-opus-5-5"]);
-        let reported = reported_efforts("claude", &models).await;
+        let mut reported = EffortCatalog::default();
+        reported.insert("omp", "fal/glm-5.3", &[Effort::Max]);
+        record_efforts(&mut reported, "claude", &models);
         assert_eq!(crate::efforts::available_efforts("claude", "claude-opus-5-5", &reported), [Effort::Low, Effort::High]);
+
+        let sonnet = json!({"value": "sonnet", "resolvedModel": "claude-sonnet", "supportedEffortLevels": ["low"]});
+        let claude_sonnet = json!({"value": "claude-sonnet", "supportedEffortLevels": ["high"]});
+        let models = [
+            ModelOption::new("claude", "claude-sonnet", "Sonnet", Some(&claude_sonnet)),
+            ModelOption::new("claude", "sonnet", "Sonnet", Some(&sonnet)),
+        ];
+        record_efforts(&mut reported, "claude", &models);
+        assert_eq!(reported.get("claude", "claude-sonnet"), Some(vec![Effort::High]));
+        assert_eq!(reported.get("claude", "opus"), None);
+        assert_eq!(reported.get("claude", "claude-opus-5-5"), None);
+        assert_eq!(reported.get("omp", "fal/glm-5.3"), Some(vec![Effort::Max]));
+
+        let models = [ModelOption::new("claude", "sonnet", "Sonnet", None)];
+        record_efforts(&mut reported, "claude", &models);
+        assert_eq!(reported.get("claude", "sonnet"), None);
     }
 
     #[test]

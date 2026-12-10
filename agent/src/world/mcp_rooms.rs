@@ -317,7 +317,7 @@ mod tests {
         let runner: Uuid = sqlx::query_scalar("INSERT INTO world_runners (owner_user_id, name, platform, token_hash, capabilities) VALUES ($1, $2, 'macos', $3, $4) RETURNING id")
             .bind(caller.owner_user_id)
             .bind(&device)
-            .bind(Uuid::new_v4().simple().to_string())
+            .bind(Uuid::new_v4().simple().to_string().into_bytes())
             .bind(&capabilities)
             .fetch_one(&pool)
             .await

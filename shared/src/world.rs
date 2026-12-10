@@ -2603,7 +2603,7 @@ pub fn normalize_handle(raw: &str) -> Option<String> {
     valid.then_some(handle)
 }
 
-fn explicit_null<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Value>, D::Error> {
+pub(crate) fn explicit_null<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Value>, D::Error> {
     Ok(Some(Value::deserialize(d)?))
 }
 
