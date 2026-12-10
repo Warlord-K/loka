@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::wake_gates::WakeGate;
 use crate::world::WorldStore;
 
 pub const WATCHES_MAX: i64 = 64;
@@ -30,7 +31,12 @@ pub struct Watch {
     pub suppressed_count: i32,
     #[sqlx(default)]
     pub last_suppressed_at: Option<DateTime<Utc>>,
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub gate: crate::wake_gates::WakeGateState,
 }
+
+const WATCH_COLUMNS: &str = "id, event_type, match, task_id, expires_at, note, created_at, change_only, last_digest, suppressed_count, last_suppressed_at";
 
 const VOLATILE_DIGEST_KEYS: &[&str] = &[
     "timestamp", "at", "created_at", "updated_at", "checked_at", "seen_at",
@@ -61,7 +67,7 @@ pub fn state_digest(event_type: &str, payload: &Value) -> String {
 pub fn is_error_transition(event_type: &str, payload: &Value) -> bool {
     if event_type.ends_with(".failed")
         || event_type.ends_with(".error")
-        || matches!(event_type, "task.failed" | "action.failed" | "run.failed" | "script.failed")
+        || matches!(event_type, "task.failed" | "action.failed" | "run.failed" | "script.failed" | "schedule.failed")
     {
         return true;
     }
@@ -121,6 +127,9 @@ impl Watch {
             } else {
                 out.push_str(" (change-only)");
             }
+        }
+        if self.gate.condition.is_some() || self.gate.events_received > 0 {
+            out.push_str(&format!(" ({})", self.gate.label()));
         }
         if let Some(task) = self.task_id {
             out.push_str(&format!(" (quest {}, ends with its pull request)", &task.to_string()[..8]));
@@ -190,21 +199,22 @@ impl WorldStore {
             .bind(agent_id)
             .execute(self.pool())
             .await?;
-        Ok(sqlx::query_as::<_, Watch>(
-            "SELECT id, event_type, match, task_id, expires_at, note, created_at, change_only, last_digest, suppressed_count, last_suppressed_at
-             FROM agent_subscriptions
-             WHERE agent_id = $1 AND (match <> '{}'::jsonb OR task_id IS NOT NULL)
+        Ok(sqlx::query_as::<_, Watch>(&format!(
+            "SELECT {WATCH_COLUMNS}, {} FROM agent_subscriptions
+             WHERE agent_id = $1 AND (match <> '{{}}'::jsonb OR task_id IS NOT NULL)
              ORDER BY task_id NULLS LAST, created_at",
-        )
+            crate::wake_gates::GATE_COLUMNS
+        ))
         .bind(agent_id)
         .fetch_all(self.pool())
         .await?)
     }
 
     pub async fn add_watch(&self, agent_id: Uuid, event_type: &str, matcher: Value, days: Option<i64>, note: Option<&str>) -> Result<Watch> {
-        self.upsert_watch(agent_id, event_type, matcher, days, note, false, false).await
+        self.upsert_watch(agent_id, event_type, matcher, days, note, false, false, None).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn add_watch_with_options(
         &self,
         agent_id: Uuid,
@@ -213,12 +223,13 @@ impl WorldStore {
         days: Option<i64>,
         note: Option<&str>,
         change_only: bool,
+        gate: Option<Option<&WakeGate>>,
     ) -> Result<Watch> {
-        self.upsert_watch(agent_id, event_type, matcher, days, note, false, change_only).await
+        self.upsert_watch(agent_id, event_type, matcher, days, note, false, change_only, gate).await
     }
 
     pub async fn extend_watch(&self, agent_id: Uuid, event_type: &str, matcher: Value, days: i64, note: Option<&str>) -> Result<Watch> {
-        self.upsert_watch(agent_id, event_type, matcher, Some(days), note, true, false).await
+        self.upsert_watch(agent_id, event_type, matcher, Some(days), note, true, false, None).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -231,6 +242,7 @@ impl WorldStore {
         note: Option<&str>,
         extend_only: bool,
         change_only: bool,
+        gate: Option<Option<&WakeGate>>,
     ) -> Result<Watch> {
         let Some(event_type) = crate::world::normalize_event_type(event_type) else {
             bail!("{event_type:?} is not an event type");
@@ -249,13 +261,21 @@ impl WorldStore {
         } else {
             "EXCLUDED.expires_at"
         };
+        let (condition, notify_mode, cooldown) = WakeGate::columns(gate.flatten());
         let watch = sqlx::query_as::<_, Watch>(&format!(
-            "INSERT INTO agent_subscriptions (agent_id, event_type, match, expires_at, note, change_only)
-             VALUES ($1, $2, $3, NOW() + make_interval(days => $4), $5, $6)
+            "INSERT INTO agent_subscriptions (agent_id, event_type, match, expires_at, note, change_only, condition, notify_mode, cooldown_minutes)
+             VALUES ($1, $2, $3, NOW() + make_interval(days => $4), $5, $6, $9, $10, $11)
              ON CONFLICT (agent_id, event_type, match, COALESCE(task_id, '00000000-0000-0000-0000-000000000000'::uuid))
              DO UPDATE SET expires_at = {expires}, note = COALESCE(EXCLUDED.note, agent_subscriptions.note),
-                           change_only = CASE WHEN $7 THEN agent_subscriptions.change_only ELSE EXCLUDED.change_only END
-             RETURNING id, event_type, match, task_id, expires_at, note, created_at, change_only, last_digest, suppressed_count, last_suppressed_at"
+                           change_only = CASE WHEN $7 THEN agent_subscriptions.change_only ELSE EXCLUDED.change_only END,
+                           condition = CASE WHEN $8 THEN EXCLUDED.condition ELSE agent_subscriptions.condition END,
+                           notify_mode = CASE WHEN $8 THEN EXCLUDED.notify_mode ELSE agent_subscriptions.notify_mode END,
+                           cooldown_minutes = CASE WHEN $8 THEN EXCLUDED.cooldown_minutes ELSE agent_subscriptions.cooldown_minutes END,
+                           last_signal_state = CASE WHEN $8 THEN 'ok' ELSE agent_subscriptions.last_signal_state END,
+                           last_signal_at = CASE WHEN $8 THEN NULL ELSE agent_subscriptions.last_signal_at END,
+                           last_output_hash = CASE WHEN $8 THEN NULL ELSE agent_subscriptions.last_output_hash END
+             RETURNING {WATCH_COLUMNS}, {}",
+            crate::wake_gates::GATE_COLUMNS
         ))
         .bind(agent_id)
         .bind(&event_type)
@@ -264,6 +284,10 @@ impl WorldStore {
         .bind(note)
         .bind(change_only)
         .bind(extend_only)
+        .bind(gate.is_some())
+        .bind(condition)
+        .bind(notify_mode)
+        .bind(cooldown)
         .fetch_one(&mut *tx)
         .await?;
         let count: i64 = sqlx::query_scalar(
@@ -369,7 +393,7 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         let watch = store
-            .add_watch_with_options(agent, "github.", json!({ "repo": "acme/app" }), Some(7), Some("CI watch"), true)
+            .add_watch_with_options(agent, "github.", json!({ "repo": "acme/app" }), Some(7), Some("CI watch"), true, None)
             .await?;
         assert!(watch.change_only);
         assert!(watch.label().contains("change-only"));

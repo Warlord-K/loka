@@ -2376,7 +2376,7 @@ impl WorldStore {
                    (session_id, agent_id, task_id, kind, status, fork_from, prompt, timeout_secs, request)
                  VALUES ($1, $2, $3, 'task', 'queued', $4, $5, $6, $7)
                  RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                           timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                           timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                            created_at, started_at, finished_at, request",
             )
             .bind(session.id)
@@ -3385,6 +3385,23 @@ impl WorldStore {
         Ok(())
     }
 }
+pub fn refresh_task_prompt(prompt: &str, title: &str, description: Option<&str>) -> Option<String> {
+    let start_marker = "\n\nTask: ";
+    let end_marker = "\n\nQuest folder:";
+    let start = prompt.find(start_marker)?;
+    let body_start = start + start_marker.len();
+    let rest = &prompt[body_start..];
+    let rel_end = rest.find(end_marker)?;
+    let replacement = format!("{title}\n{}", description.unwrap_or(""));
+    if rest[..rel_end] == replacement {
+        return None;
+    }
+    let mut out = String::with_capacity(prompt.len() + replacement.len());
+    out.push_str(&prompt[..body_start]);
+    out.push_str(&replacement);
+    out.push_str(&rest[rel_end..]);
+    Some(out)
+}
 
 #[cfg(test)]
 mod tests {
@@ -3846,7 +3863,7 @@ mod tests {
         let main = store
             .create_session(NewSession { agent_id: agent, role: "main", backend: "claude", model: "opus", parent_session_id: None, task_id: None, working_dir: None, usage_baseline: json!({}) })
             .await?;
-        let outcome = |status| crate::world::RunOutcome { status, output: Some("late"), error: None, cost_usd: 2.0, input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 };
+        let outcome = |status| crate::world::RunOutcome { status, output: Some("late"), error: None, cost_usd: 2.0, input_tokens: 10, cached_input_tokens: 0, output_tokens: 5, cache_write_input_tokens: None, cache_usage_measured: false };
 
         let race: Uuid = sqlx::query_scalar("INSERT INTO agent_tasks (user_id, title, status) VALUES ($1, 'Race', 'in_progress') RETURNING id")
             .bind(user)
@@ -5859,5 +5876,15 @@ mod tests {
         assert!(!is_report_retry_run(Some("report"), "[before big work: ask when unclear]\nAsk if unclear."));
         assert!(!is_report_retry_run(None, crate::world::REPORT_NUDGE));
         assert!(!is_report_retry_run(Some("verdict"), crate::world::REPORT_NUDGE));
+    }
+
+    #[test]
+    fn refresh_task_prompt_updates_title_and_description_without_touching_followups() {
+        let prompt = "[task session] Header.\n\nTask: Old title\nOld description\n\nQuest folder: tasks/1/repo\n\n[follow-up from Ana]\nKeep this note.";
+        let updated = refresh_task_prompt(prompt, "New title", Some("Fresh details")).expect("should refresh");
+        assert!(updated.contains("\n\nTask: New title\nFresh details\n\nQuest folder: tasks/1/repo"));
+        assert!(updated.ends_with("[follow-up from Ana]\nKeep this note."));
+        assert_eq!(refresh_task_prompt(&updated, "New title", Some("Fresh details")), None);
+        assert_eq!(refresh_task_prompt("Unrelated prompt", "New title", Some("Fresh details")), None);
     }
 }

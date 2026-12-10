@@ -8,9 +8,11 @@ export const qk = {
   hostPermissions: (ownerId: string) => ["world", "host-permissions", ownerId] as const,
   sharedKeys: () => ["world", "shared-keys"] as const,
   github: () => ["world", "github"] as const,
+  connections: () => ["world", "connections"] as const,
   backends: () => ["world", "backends"] as const,
   mcpLibrary: () => ["world", "kit", "mcp-library"] as const,
   skillLibrary: () => ["world", "kit", "skill-library"] as const,
+  sharedKits: () => ["world", "shared-kits"] as const,
   agent: {
     all: (id: string) => ["world", "agent", id] as const,
     subscriptions: (id: string) => ["world", "agent", id, "subscriptions"] as const,

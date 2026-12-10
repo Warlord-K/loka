@@ -260,13 +260,17 @@ pub fn settings(
         .flat_map(|p| crate::cli::both_spellings(&p))
         .map(|p| p.display().to_string())
         .collect();
-    let writable: Vec<String> = writable
-        .iter()
-        .cloned()
-        .chain(crate::cli::extra_writable(granted).iter().map(|p| p.display().to_string()))
-        .filter(|w| !readonly_dirs.iter().any(|ro| w == ro || w.starts_with(&format!("{}/", ro.trim_end_matches('/')))))
-        .collect();
-    let writable = writable.as_slice();
+    let under_ro = |w: &String| readonly_dirs.iter().any(|ro| w == ro || w.starts_with(&format!("{}/", ro.trim_end_matches('/'))));
+    let git_roots: Vec<String> = writable.iter().filter(|w| !under_ro(w)).cloned().collect();
+    let mut extra_writable: Vec<String> = Vec::new();
+    for path in crate::cli::extra_writable(granted) {
+        for spelling in crate::cli::both_spellings(&path) {
+            let value = spelling.display().to_string();
+            if !under_ro(&value) && !git_roots.contains(&value) && !extra_writable.contains(&value) {
+                extra_writable.push(value);
+            }
+        }
+    }
     let mut deny_read: Vec<String> = HIDDEN_PATHS.iter().map(|p| p.to_string()).collect();
     deny_read.push("~/.ssh".into());
     let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
@@ -329,9 +333,14 @@ pub fn settings(
         .filter(|name| !granted.contains_key(*name))
         .map(|name| json!({ "name": name, "mode": "deny" }))
         .collect();
-    let allow_write: Vec<String> = WRITABLE_CACHES.iter().map(|p| p.to_string()).chain(writable.iter().cloned()).collect();
+    let allow_write: Vec<String> = WRITABLE_CACHES
+        .iter()
+        .map(|p| p.to_string())
+        .chain(git_roots.iter().cloned())
+        .chain(extra_writable)
+        .collect();
     let mut deny_write: Vec<String> =
-        writable.iter().flat_map(|root| GIT_CONFIG_FILES.map(|name| format!("{}/{name}", root.trim_end_matches('/')))).collect();
+        git_roots.iter().flat_map(|root| GIT_CONFIG_FILES.map(|name| format!("{}/{name}", root.trim_end_matches('/')))).collect();
     for ro in &readonly_dirs {
         deny_write.push(ro.clone());
         deny_write.push(format!("{}/**", ro.trim_end_matches('/')));
@@ -470,15 +479,40 @@ pub(crate) fn exclude_commands(settings: &mut Value, commands: Vec<String>) {
     }
 }
 
-pub(crate) fn allow_private_dir(settings: &mut Value, dir: &Path) {
-    let paths: Vec<Value> = crate::cli::both_spellings(dir).into_iter().map(|path| Value::String(path.display().to_string())).collect();
+pub fn allow_private_dir(settings: &mut Value, dir: &Path) {
+    allow_private_dirs(settings, &[dir.to_path_buf()]);
+}
+
+pub(crate) fn allow_private_dirs(settings: &mut Value, dirs: &[PathBuf]) {
+    let mut paths: Vec<Value> = Vec::new();
+    for dir in dirs {
+        for spelling in crate::cli::both_spellings(dir) {
+            let value = Value::String(spelling.display().to_string());
+            if !paths.contains(&value) {
+                paths.push(value);
+            }
+        }
+    }
+    if paths.is_empty() {
+        return;
+    }
     if let Some(write) = settings["sandbox"]["filesystem"]["allowWrite"].as_array_mut() {
-        write.extend(paths.iter().cloned());
+        for path in &paths {
+            if !write.contains(path) {
+                write.push(path.clone());
+            }
+        }
     }
     let network = &mut settings["sandbox"]["network"];
     if network.is_object() {
         match network["allowUnixSockets"].as_array_mut() {
-            Some(sockets) => sockets.extend(paths),
+            Some(sockets) => {
+                for path in paths {
+                    if !sockets.contains(&path) {
+                        sockets.push(path);
+                    }
+                }
+            }
             None => network["allowUnixSockets"] = Value::Array(paths),
         }
     }
@@ -764,6 +798,35 @@ mod tests {
         assert_eq!(Path::new(&sockets[1]), std::fs::canonicalize(dir.join("real/agent.sock")).unwrap());
         assert!(agent_sockets(None).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn approved_write_roots_and_own_temp_dirs_reach_claude_sandbox_without_blocking_repo_config() {
+        let granted = BTreeMap::from([(
+            loka_shared::approvals::ENV.to_string(),
+            serde_json::json!(["Create and write inside ~/dev/castle only.\nLimits: never write to ~/dev/other or ~/.ssh"]).to_string(),
+        )]);
+        let mut s = settings(Mode::Auto, &granted, None, &["/runner/repos/o/r/.git".to_string()], false).unwrap();
+        let home = std::fs::canonicalize(std::env::var_os("HOME").unwrap()).unwrap();
+        let castle = home.join("dev/castle").display().to_string();
+        let allow_write: Vec<&str> = s["sandbox"]["filesystem"]["allowWrite"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        let deny_write: Vec<&str> = s["sandbox"]["filesystem"]["denyWrite"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(allow_write.contains(&castle.as_str()), "approved dir missing from allowWrite: {allow_write:?}");
+        assert!(!allow_write.iter().any(|p| p.contains("dev/other") || p.ends_with("/.ssh")), "{allow_write:?}");
+        assert!(!deny_write.iter().any(|p| p.starts_with(&castle)), "approved repo dir config files must stay writable: {deny_write:?}");
+        assert!(deny_write.contains(&"/runner/repos/o/r/.git/config"), "shared git common dir config stays protected");
+
+        let quest = uuid::Uuid::new_v4();
+        let cwd = PathBuf::from(format!("/r/workspaces/tasks/{quest}/world"));
+        let own_temps = crate::cli::own_temp_dirs(&cwd);
+        allow_private_dirs(&mut s, &own_temps);
+        let allow_write: Vec<&str> = s["sandbox"]["filesystem"]["allowWrite"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        let sockets: Vec<&str> = s["sandbox"]["network"]["allowUnixSockets"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        for dir in &own_temps {
+            let text = dir.display().to_string();
+            assert!(allow_write.contains(&text.as_str()), "allowWrite missing {text}: {allow_write:?}");
+            assert!(sockets.contains(&text.as_str()), "allowUnixSockets missing {text}: {sockets:?}");
+        }
     }
 }
 

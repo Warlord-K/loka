@@ -982,7 +982,7 @@ async fn codex_cumulative_usage_is_charged_per_run_on_both_workers() -> anyhow::
             session_id: Some("thread-1".into()),
             cost_usd: 0.0,
             exit_code: 0,
-            usage: crate::cli::Usage { input_tokens: total.0, cached_input_tokens: total.1, output_tokens: total.2, context_tokens: 0 },
+            usage: crate::cli::Usage { input_tokens: total.0, cached_input_tokens: total.1, output_tokens: total.2, context_tokens: 0, ..Default::default() },
             checkpoint: None,
         };
         for (worker, side) in [(&local, true), (&remote, false)] {
@@ -1256,7 +1256,7 @@ fn codex_total(total: (u64, u64, u64)) -> CliResult {
         session_id: Some("thread-1".into()),
         cost_usd: 0.0,
         exit_code: 0,
-        usage: crate::cli::Usage { input_tokens: total.0, cached_input_tokens: total.1, output_tokens: total.2, context_tokens: 0 },
+        usage: crate::cli::Usage { input_tokens: total.0, cached_input_tokens: total.1, output_tokens: total.2, context_tokens: 0, ..Default::default() },
         checkpoint: None,
     }
 }

@@ -17,6 +17,13 @@ import { Keycap } from "./keycap";
 
 export type Role = "view" | "read" | "write" | "admin";
 
+export interface UserProgress {
+  tried: string[];
+  untried: string[];
+  teach_me_dismissed: boolean;
+  offers_seen: string[];
+}
+
 export interface Me {
   id: string;
   name: string | null;
@@ -31,6 +38,7 @@ export interface Me {
   new_art?: boolean;
   onboarding?: boolean;
   avatar?: string | null;
+  progress?: UserProgress;
 }
 
 export type BeforeBigWork = "ask_when_unclear" | "just_build" | "always_show_plan";

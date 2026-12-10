@@ -129,7 +129,7 @@ pub fn delivery_for(cli: &str, model: &str, claude: &ClaudeFacts) -> Delivery {
 pub fn core(role: Role) -> &'static [&'static str] {
     match role {
         Role::Main => &[
-            "world_agents", "list_tasks", "create_task", "start_task", "message_agent", "my_sessions", "message_session", "find_messages", "list_reports", "get_report", "write_report", "features",
+            "world_agents", "list_tasks", "create_task", "start_task", "message_agent", "my_sessions", "message_session", "find_messages", "list_reports", "get_report", "write_report", "read_my_notes", "read_skill", "features",
         ],
         Role::Quest => &["my_quest", "attach_repo", "ask_agent", "message_agent", "get_report", "write_report", "show_media", "features"],
         Role::Quick => &["world_agents", "list_tasks", "create_task", "message_agent", "find_messages", "list_reports", "get_report", "write_report", "features"],
@@ -195,10 +195,10 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    pub fn new(role: Role, delivery: Delivery, tools: Vec<Value>) -> Self {
+    pub fn new(role: Role, delivery: Delivery, mut tools: Vec<Value>) -> Self {
+        tools.sort_by(|a, b| name_of(a).cmp(name_of(b)));
         Self { role, delivery, tools, label: "Loka".to_string() }
     }
-
     pub fn labelled(self, label: &str) -> Self {
         Self { label: label.to_string(), ..self }
     }
@@ -383,7 +383,7 @@ mod tests {
 
     fn fixture() -> Vec<Value> {
         vec![
-            tool("world_agents", "List everyone in the world. More detail."),
+            tool("world_agents", "List everyone in the organization: agents and people with their exact @handles. More detail."),
             tool("create_canvas", "Make a canvas report with items and arrows."),
             tool("canvas_layout", "Arrange items on a canvas."),
             tool("create_schedule", "Create a routine that wakes you on a cron."),
@@ -400,8 +400,19 @@ mod tests {
     }
 
     #[test]
-    fn full_lists_everything_unchanged() {
-        assert_eq!(catalog(Delivery::Full).listed(), fixture());
+    fn full_lists_everything_in_canonical_name_order() {
+        let mut expected = fixture();
+        expected.sort_by(|a, b| name_of(a).cmp(name_of(b)));
+        assert_eq!(catalog(Delivery::Full).listed(), expected);
+        let mut reversed = fixture();
+        reversed.reverse();
+        for delivery in [Delivery::Full, Delivery::Native, Delivery::Index] {
+            assert_eq!(
+                Catalog::new(Role::Main, delivery, fixture()).listed(),
+                Catalog::new(Role::Main, delivery, reversed.clone()).listed(),
+                "{delivery:?} must stay byte-for-byte identical regardless of input order"
+            );
+        }
     }
 
     #[test]

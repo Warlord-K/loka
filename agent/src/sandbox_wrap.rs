@@ -15,7 +15,7 @@ pub(crate) struct Spec {
     pub working_dir: PathBuf,
     pub read_only: bool,
     pub readable: Vec<PathBuf>,
-    pub readable_files: Vec<PathBuf>,
+    pub hidden: Vec<PathBuf>,
     pub hide_github_logins: bool,
     pub state: Vec<PathBuf>,
 }
@@ -33,8 +33,8 @@ impl Drop for RunTemp {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Paths {
     pub hidden: Vec<PathBuf>,
+    pub pinned_hidden: Vec<PathBuf>,
     pub readable: Vec<PathBuf>,
-    pub readable_files: Vec<PathBuf>,
     pub readonly_dirs: Vec<PathBuf>,
     pub writable: Vec<PathBuf>,
     pub owner_temp: Vec<PathBuf>,
@@ -96,7 +96,7 @@ fn paths_with_gates(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: O
     }
     hidden.extend(std::env::var_os("WORLD_SLACK_KEY_FILE").filter(|v| !v.is_empty()).map(PathBuf::from));
     hidden.extend(sandbox::app_session_file());
-    hidden.extend(spec.readable_files.iter().filter_map(|path| path.parent().map(Path::to_path_buf)));
+    hidden.extend(spec.hidden.iter().cloned());
     let temp = std::env::temp_dir();
     if !home.as_deref().is_some_and(|home| resolve(home).starts_with(resolve(&temp))) {
         hidden.push(temp);
@@ -111,7 +111,10 @@ fn paths_with_gates(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: O
     readable.extend(crate::mcp_hub::get().map(|hub| hub.socket().to_path_buf()));
     readable.extend(gates.readable);
     readable.extend(std::env::var_os("SSH_AUTH_SOCK").filter(|v| !v.is_empty()).map(PathBuf::from));
-    let temp_grants: Vec<PathBuf> = run_temp.map(crate::cli::both_spellings).unwrap_or_default();
+    let mut temp_grants: Vec<PathBuf> = run_temp.map(crate::cli::both_spellings).unwrap_or_default();
+    if !spec.read_only {
+        temp_grants.extend(crate::cli::own_temp_dirs(&spec.working_dir));
+    }
     let mut writable: Vec<PathBuf> = spec.state.iter().cloned().chain(temp_grants.iter().cloned()).collect();
     if !spec.read_only {
         writable.push(spec.working_dir.clone());
@@ -122,15 +125,15 @@ fn paths_with_gates(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: O
     }
     let owner_temp = if spec.read_only { Vec::new() } else { sandbox::user_temp_dirs() };
     let hidden = dedup(hidden.iter().map(|p| resolve(p)).collect());
+    let pinned_hidden = dedup(spec.hidden.iter().map(|p| resolve(p)).collect());
     let readonly_dirs = dedup(extra_ro.iter().map(|p| resolve(p)).collect());
     let mut writable = dedup(writable.iter().map(|p| resolve(p)).collect());
     writable.retain(|w| !readonly_dirs.iter().any(|ro| w.starts_with(ro)));
     let sockets = dedup(temp_grants.iter().chain(&gates.sockets).map(|p| resolve(p)).collect());
-    let readable_files = dedup(spec.readable_files.clone());
     Paths {
         hidden,
+        pinned_hidden,
         readable: dedup(readable.iter().map(|p| resolve(p)).collect()),
-        readable_files,
         readonly_dirs,
         writable,
         owner_temp: dedup(owner_temp),
@@ -227,13 +230,12 @@ pub(crate) fn seatbelt_profile(paths: &Paths) -> String {
             ));
         }
     }
-    for path in &paths.readable_files {
-        rules.push(format!("(allow file-read-data file-read-metadata (literal {}))", quote(path)));
-        rules.push(format!("(deny file-write* file-link (literal {}))", quote(path)));
-    }
     for path in &paths.readonly_dirs {
         rules.push(format!("(allow file-read* {})", subpaths(path)));
         rules.push(format!("(deny file-write* file-link {})", subpaths(path)));
+    }
+    for path in &paths.pinned_hidden {
+        rules.push(format!("(deny file-read-data file-write* file-link {})", subpaths(path)));
     }
     rules.join("\n")
 }
@@ -274,6 +276,13 @@ pub(crate) fn bwrap_args(paths: &Paths, exists: impl Fn(&Path) -> Option<bool>) 
     for path in &paths.readonly_dirs {
         if exists(path).is_some() {
             push("--ro-bind", path, path);
+        }
+    }
+    for path in &paths.pinned_hidden {
+        match exists(path) {
+            Some(true) => push("--tmpfs", path, Path::new("")),
+            Some(false) => push("--ro-bind", Path::new("/dev/null"), path),
+            None => {}
         }
     }
     args
@@ -361,14 +370,11 @@ pub(crate) fn wrap(
     granted: &BTreeMap<String, String>,
 ) -> Result<(tokio::process::Command, Option<RunTemp>)> {
     let mode = sandbox::mode();
-    if !spec.readable_files.is_empty() && mode == Mode::Off {
-        anyhow::bail!("{backend} credential file grants require the task sandbox");
-    }
     if mode == Mode::Off && !spec.read_only {
         return Ok((cmd, None));
     }
     let Some(kind) = available() else {
-        if mode == Mode::Strict || spec.read_only || !spec.readable_files.is_empty() {
+        if mode == Mode::Strict || spec.read_only {
             anyhow::bail!(unavailable_error(backend));
         }
         warn!(backend, "No OS sandbox is available here, running without one");
@@ -376,16 +382,6 @@ pub(crate) fn wrap(
     };
     let temp = run_temp(&spec.working_dir)?;
     let paths = paths(spec, granted, Some(&temp.0));
-    if !paths.readable_files.is_empty() && kind != Kind::Seatbelt {
-        anyhow::bail!("{backend} credential file grants require the macOS sandbox");
-    }
-    if paths
-        .readable_files
-        .iter()
-        .any(|file| paths.writable.iter().any(|writable| file.starts_with(writable) || writable.starts_with(file)))
-    {
-        anyhow::bail!("{backend} credential file grant overlaps a writable sandbox path");
-    }
     let mut wrapped = match kind {
         Kind::Seatbelt => rebuild(&cmd, SANDBOX_EXEC, vec!["-p".into(), seatbelt_profile(&paths).into()]),
         Kind::Bubblewrap => rebuild(&cmd, BWRAP, bwrap_args(&paths, on_disk).into_iter().chain([OsString::from("--")]).collect()),
@@ -431,8 +427,8 @@ mod tests {
     fn sample() -> Paths {
         Paths {
             hidden: vec![PathBuf::from("/home/a/.aws"), PathBuf::from("/home/a/.ssh"), PathBuf::from("/tmp")],
+            pinned_hidden: Vec::new(),
             readable: vec![PathBuf::from("/home/a/.ssh/known_hosts"), PathBuf::from("/tmp/run/config.json")],
-            readable_files: Vec::new(),
             readonly_dirs: Vec::new(),
             writable: vec![PathBuf::from("/work/repo"), PathBuf::from("/tmp/run")],
             owner_temp: Vec::new(),
@@ -556,7 +552,14 @@ mod tests {
     #[test]
     fn task_sandbox_hides_local_settings_and_the_app_session() {
         std::env::set_var("LOKA_APP_SESSION_FILE", "/run/loka-session/app-session.key");
-        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), hide_github_logins: false, state: Vec::new() };
+        let spec = Spec {
+            working_dir: std::env::temp_dir(),
+            read_only: false,
+            readable: Vec::new(),
+            hidden: Vec::new(),
+            hide_github_logins: false,
+            state: Vec::new(),
+        };
         let paths = paths(&spec, &BTreeMap::new(), None);
         assert!(paths.hidden.iter().any(|p| p.ends_with("dev.ygpt.loka/local.json")));
         assert!(paths.hidden.iter().any(|p| p.ends_with("dev.ygpt.loka/app-session.key")));
@@ -568,7 +571,14 @@ mod tests {
 
     #[test]
     fn a_launcher_alias_in_the_hidden_temp_folder_stays_runnable() {
-        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), hide_github_logins: false, state: Vec::new() };
+        let spec = Spec {
+            working_dir: std::env::temp_dir(),
+            read_only: false,
+            readable: Vec::new(),
+            hidden: Vec::new(),
+            hide_github_logins: false,
+            state: Vec::new(),
+        };
         let paths = paths(&spec, &BTreeMap::new(), None);
         if let Some(dir) = crate::cli::launcher_alias_dir() {
             let dir = resolve(&dir);
@@ -594,13 +604,17 @@ mod tests {
         let paths = paths_with_gates(&spec, &BTreeMap::new(), None, gates.paths.clone());
         let socket = resolve(&gates.socket);
         let alias = resolve(&gates.alias);
+        let shims = resolve(&gates.github.join("bin"));
+        let github_socket = resolve(&gates.github.join("gate.sock"));
         assert!(paths.hidden.iter().any(|hidden| socket.starts_with(hidden)), "the socket sits in a hidden folder: {:?}", paths.hidden);
-        assert!(paths.sockets.contains(&socket), "{:?}", paths.sockets);
-        assert!(paths.readable.contains(&socket) && paths.readable.contains(&alias), "{:?}", paths.readable);
-        assert!(!paths.writable.iter().any(|w| socket.starts_with(w) || alias.starts_with(w)), "{:?}", paths.writable);
+        assert!(paths.hidden.iter().any(|hidden| shims.starts_with(hidden)), "the GitHub shims sit in a hidden folder: {:?}", paths.hidden);
+        assert!(paths.sockets.contains(&socket) && paths.sockets.contains(&github_socket), "{:?}", paths.sockets);
+        assert!(paths.readable.contains(&socket) && paths.readable.contains(&alias) && paths.readable.contains(&shims), "{:?}", paths.readable);
+        assert!(!paths.writable.iter().any(|w| [&socket, &alias, &shims, &github_socket].iter().any(|gate| gate.starts_with(w))), "{:?}", paths.writable);
         let profile = seatbelt_profile(&paths);
         assert!(profile.contains(&format!("(allow network-outbound (remote unix-socket {}))", subpaths(&socket))), "{profile}");
-        for path in [&socket, &alias] {
+        assert!(profile.contains(&format!("(allow network-outbound (remote unix-socket {}))", subpaths(&github_socket))), "{profile}");
+        for path in [&socket, &alias, &shims] {
             assert!(profile.contains(&format!("(allow file-read* {})", subpaths(path))), "{profile}");
             assert!(!profile.contains(&format!("(allow file-write* {})", subpaths(path))), "{profile}");
         }
@@ -648,7 +662,14 @@ mod tests {
 
     #[test]
     fn owner_runs_read_only_signing_keys_in_ssh_and_keep_teleport() {
-        let spec = Spec { working_dir: std::env::temp_dir(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), hide_github_logins: false, state: Vec::new() };
+        let spec = Spec {
+            working_dir: std::env::temp_dir(),
+            read_only: false,
+            readable: Vec::new(),
+            hidden: Vec::new(),
+            hide_github_logins: false,
+            state: Vec::new(),
+        };
         let owner = paths(&spec, &BTreeMap::new(), None);
         assert!(owner.hidden.iter().any(|p| p.ends_with(".ssh")));
         assert!(owner.readable.iter().any(|p| p.ends_with(".ssh/loka_signing")));
@@ -669,6 +690,41 @@ mod tests {
         assert_eq!(args, vec![OsString::from("--print")]);
         let plain = std::process::Command::new("opencode");
         assert_eq!(split_job_prefix(&plain).1, "opencode");
+    }
+
+    #[test]
+    fn approved_write_roots_and_own_quest_temp_dirs_are_scoped_in_seatbelt() {
+        let quest_a = uuid::Uuid::new_v4();
+        let quest_b = uuid::Uuid::new_v4();
+        let work_a = PathBuf::from(format!("/r/workspaces/tasks/{quest_a}/world"));
+        let name_a = crate::cli::quest_temp_name(quest_a);
+        let name_b = crate::cli::quest_temp_name(quest_b);
+        let approved_rule = "Create and write inside ~/dev/castle only (mkdir -p ~/dev/castle). Copy Godot to /Applications/Godot.app.\nLimits: never write to ~/dev/other, ~/.ssh, ~/.aws, /etc, or $HOME";
+        let granted = BTreeMap::from([(
+            loka_shared::approvals::ENV.to_string(),
+            serde_json::json!([approved_rule]).to_string(),
+        )]);
+        let owner_spec = Spec { working_dir: work_a, read_only: false, ..Default::default() };
+        let owner_paths = paths_with_gates(&owner_spec, &granted, None, Default::default());
+        let profile = seatbelt_profile(&owner_paths);
+
+        let home_real = resolve(&home().unwrap());
+        let castle = home_real.join("dev/castle");
+        assert!(owner_paths.writable.contains(&castle), "approved write root missing: {:?}", owner_paths.writable);
+        assert!(profile.contains(&format!("(allow file-write* (subpath \"{}\"))", castle.display())), "{profile}");
+        assert!(!profile.contains(&format!("(allow file-write* (subpath \"{}\"))", home_real.display())), "HOME itself must stay denied");
+        assert!(!profile.contains(&format!("(allow file-write* (subpath \"{}\"))", home_real.join("dev/other").display())), "unapproved sibling dir must stay denied");
+        assert!(!profile.contains("(allow file-write* (subpath \"/etc\"))"), "/etc must stay denied");
+        assert!(profile.contains(&format!("(deny file-read* file-write* (subpath \"{}\"))", home_real.join(".ssh").display())), "~/.ssh must stay denied");
+
+        if cfg!(target_os = "macos") {
+            assert!(owner_paths.writable.contains(&PathBuf::from("/Applications/Godot.app")), "approved app bundle missing: {:?}", owner_paths.writable);
+            assert!(profile.contains(&format!("(subpath \"/private/tmp/{name_a}\") (subpath \"/tmp/{name_a}\")")), "own quest /tmp dir missing: {profile}");
+        }
+        let own_real = resolve(&crate::cli::private_temp_root().join(&name_a));
+        assert!(owner_paths.writable.contains(&own_real), "own quest temp dir missing: {:?}", owner_paths.writable);
+        assert!(!profile.contains(&name_b), "sibling quest temp dir must never appear in seatbelt profile: {profile}");
+
     }
 
 
@@ -826,7 +882,14 @@ for line in sys.stdin:
         git(&["-c", "user.email=a@b", "-c", "user.name=a", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"]);
         let tree = work.0.join("tree");
         git(&["worktree", "add", "-q", tree.to_str().unwrap(), "-b", "task"]);
-        let spec = Spec { working_dir: tree.clone(), read_only: false, readable: Vec::new(), readable_files: Vec::new(), hide_github_logins: false, state: Vec::new() };
+        let spec = Spec {
+            working_dir: tree.clone(),
+            read_only: false,
+            readable: Vec::new(),
+            hidden: Vec::new(),
+            hide_github_logins: false,
+            state: Vec::new(),
+        };
         let profile = seatbelt_profile(&paths(&spec, &BTreeMap::new(), Some(&run_temp.0)));
         let checks: String = ["id_rsa", "id_ed25519", "id_ecdsa"]
             .iter()
@@ -906,5 +969,67 @@ for line in sys.stdin:
         assert_eq!(std::fs::read_to_string(work.0.join("existing.txt")).unwrap(), "keep me");
         assert!(!work.0.join("created.txt").exists(), "a read-only task created a file");
         drop(result);
+    }
+
+    #[test]
+    fn seatbelt_profile_denies_vertex_adc_and_hidden_paths_without_read_exception() {
+        let work = scratch("adc-deny");
+        let explicit_adc = work.0.join("custom-adc.json");
+        std::fs::write(&explicit_adc, r#"{"refresh_token":"synthetic-never-read"}"#).unwrap();
+        let spec = Spec {
+            working_dir: work.0.clone(),
+            read_only: false,
+            readable: Vec::new(),
+            hidden: vec![explicit_adc.clone()],
+            hide_github_logins: false,
+            state: Vec::new(),
+        };
+        let resolved = paths(&spec, &BTreeMap::new(), None);
+        let profile = seatbelt_profile(&resolved);
+        let adc_pattern = regex_escape_case_insensitive("application_default_credentials.json");
+        assert!(profile.contains(&adc_pattern), "{profile}");
+        assert!(
+            !profile.contains("(allow file-read-data file-read-metadata (literal"),
+            "sandbox must never carve out a raw credential file read exception: {profile}"
+        );
+        let canonical_adc = resolve(&explicit_adc);
+        assert!(resolved.hidden.contains(&canonical_adc));
+        assert!(resolved.pinned_hidden.contains(&canonical_adc));
+        let final_deny = format!("(deny file-read-data file-write* file-link {}", subpaths(&canonical_adc));
+        let allow_work = format!("(allow file-read* file-write* {}", subpaths(&resolve(&work.0)));
+        let deny_pos = profile.rfind(&final_deny).expect("final deny for explicit hidden ADC");
+        let allow_pos = profile.rfind(&allow_work).unwrap_or(0);
+        assert!(deny_pos > allow_pos, "explicit hidden ADC deny must come after workdir allow:\n{profile}");
+
+        #[cfg(target_os = "macos")]
+        {
+            let probe = std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
+                .status();
+            if matches!(probe, Ok(status) if status.success()) {
+                let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+                let cfg_dir = Scratch(home.join(".config").join(format!("loka-vtx-test-{}", uuid::Uuid::new_v4().simple())));
+                std::fs::create_dir_all(&cfg_dir.0).unwrap();
+                let home_adc = cfg_dir.0.join("application_default_credentials.json");
+                std::fs::write(&home_adc, "synthetic-home-adc-secret").unwrap();
+
+                let run_temp = scratch("adc-deny-tmp");
+                let live_profile = seatbelt_profile(&paths(&spec, &BTreeMap::new(), Some(&run_temp.0)));
+                let script = format!(
+                    "cat '{}' >/dev/null 2>&1 && echo 'EXPLICIT_READ' || echo 'EXPLICIT_DENIED'; cat '{}' >/dev/null 2>&1 && echo 'HOME_ADC_READ' || echo 'HOME_ADC_DENIED'",
+                    explicit_adc.display(),
+                    home_adc.display()
+                );
+                let output = std::process::Command::new("/usr/bin/sandbox-exec")
+                    .args(["-p", &live_profile, "/bin/sh", "-c", &script])
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(stdout.contains("EXPLICIT_DENIED"), "explicit hidden ADC must be denied: {stdout}");
+                assert!(stdout.contains("HOME_ADC_DENIED"), "home ~/.config/*/application_default_credentials.json must be denied: {stdout}");
+                assert!(!stdout.contains("synthetic-home-adc-secret"));
+                assert!(!stdout.contains("synthetic-never-read"));
+            }
+        }
     }
 }

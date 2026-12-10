@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { COMPANION_SOURCE_DRAG, COMPANION_SOURCE_EVENT, companionSourceProps, companionWebSource } from "../components/world/companion-source.ts";
 
@@ -36,9 +37,14 @@ test("claims menus and drags only when a host accepts them", (t) => {
   const dragTarget = {};
   const drag = { currentTarget: dragTarget, dataTransfer: { effectAllowed: "none", setData: (kind, value) => values.set(kind, value) }, stopPropagation() { this.stopped = true; } };
   props.onDragStart(drag);
-  assert.equal(values.get(COMPANION_SOURCE_DRAG), "");
+  assert.equal(values.get(COMPANION_SOURCE_DRAG), "quest");
   assert.equal(drag.stopped, true);
   assert.equal(received[1].type, "drag");
   companionSourceProps(source).onDragEnd({ currentTarget: dragTarget, stopPropagation() {} });
   assert.equal(received[2].type, "end");
+});
+
+test("source drag defers React drag state with requestAnimationFrame for WKWebView", () => {
+  const world = readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8");
+  assert.match(world, /if \(detail\.type === "drag"\) \{\s*sourceDrag\.current = prepared;\s*window\.requestAnimationFrame\(/);
 });

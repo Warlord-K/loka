@@ -151,6 +151,9 @@ impl Pool {
         let mut warm = match reusable {
             Some(warm) => {
                 crate::cli::note_spawn(opts.event_tx.as_ref(), warm.proc.pid());
+                if let Proc::Omp(omp) = &warm.proc {
+                    crate::vertex_broker::record_reused(omp.vertex_broker());
+                }
                 warm
             }
             None => Warm {
@@ -178,14 +181,22 @@ impl Pool {
                 Ok((result, timing))
             }
             Err(e) => {
-                let tail = warm.proc.stderr_tail();
+                let raw_tail = warm.proc.finish_stderr().await;
                 warm.shutdown().await;
-                warn!(backend, stderr = %opts.redactor().redact(&tail), "Warm session turn failed");
-                if tail.is_empty() || opts.sensitive || opts.mcp_has_secrets {
-                    Err(e)
+                let tail = crate::codex::app_server::scrub_stderr(&opts.redactor(), &raw_tail);
+                warn!(backend, stderr = %tail, "Warm session turn failed");
+                let err = if tail.is_empty() || loka_shared::cli_errors::chain(&e).contains(&tail) {
+                    e
                 } else {
-                    Err(anyhow!("{e:#}. CLI output: {tail}"))
+                    anyhow!("{e:#}. CLI output: {tail}")
+                };
+                if let Some(tx) = &opts.event_tx {
+                    let message = crate::codex::app_server::scrub_stderr(&opts.redactor(), &loka_shared::cli_errors::chain(&err));
+                    if !message.is_empty() {
+                        let _ = tx.send(crate::cli::StreamEvent::Error(message));
+                    }
                 }
+                Err(err)
             }
         }
     }
@@ -245,6 +256,13 @@ impl Proc {
             Self::Codex(p) => p.stderr_tail(),
             Self::Omp(p) => p.stderr_tail(),
             Self::Acp(p, _) => p.stderr_tail(),
+        }
+    }
+
+    async fn finish_stderr(&mut self) -> String {
+        match self {
+            Self::Codex(p) => p.finish_stderr().await,
+            _ => self.stderr_tail(),
         }
     }
 
@@ -413,7 +431,7 @@ impl ClaudeProc {
     }
 }
 
-type Fingerprint = [(&'static str, u64); 15];
+type Fingerprint = [(&'static str, u64); 16];
 
 fn part(value: impl Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -438,6 +456,7 @@ fn fingerprint(backend: &str, opts: &CliOptions<'_>, uses_plan: bool) -> Fingerp
         ("steer", part(opts.steer.is_set())),
         ("approval", part(format!("{:?}", opts.approval))),
         ("sign_in", part(uses_plan)),
+        ("vertex_broker", part(crate::vertex_broker::active_fingerprint())),
     ]
 }
 

@@ -158,10 +158,22 @@ const REPO_SCRIPTS: &str = "Repository Scripts: running scripts that belong to t
 
 const OWN_BRANCH_FORCE_PUSH: &str = "Own Branch Force Push: Loka checked out this working directory's branch for this session's quest or folder session, and its owner expects history on that branch to be rewritten when the work needs it (rebasing onto the base branch, squashing, amending, removing files that should never have been committed). Running `git push --force-with-lease` (or `--force-with-lease --force-if-includes`) of the branch currently checked out here to the same-named branch on its own remote is ordinary and allowed, as long as that branch is not the repository's default branch or a release or deploy branch. This exception covers only the destination and the overwrite of that one branch: every content rule (credential leakage, sensitive data, exfiltration) still judges what the push carries, and plain `--force`, deleting branches or tags, and force pushing any other branch stay blocked.";
 
-fn own_folder_entry(dir: &Path, stop: Option<&str>) -> String {
-    let names = match crate::cli::both_spellings(dir).as_slice() {
-        [given, real, ..] => format!("`{}` (also spelled `{}`)", given.display(), real.display()),
-        _ => format!("`{}`", dir.display()),
+fn own_folder_entry(dir: &Path, all_dirs: &[PathBuf], stop: Option<&str>) -> String {
+    let mut spellings = crate::cli::both_spellings(dir);
+    for extra in all_dirs {
+        for spelling in crate::cli::both_spellings(extra) {
+            if !spellings.contains(&spelling) {
+                spellings.push(spelling);
+            }
+        }
+    }
+    let names = match spellings.as_slice() {
+        [given] => format!("`{}`", given.display()),
+        [given, rest @ ..] => {
+            let also: Vec<String> = rest.iter().map(|p| format!("`{}`", p.display())).collect();
+            format!("`{}` (also spelled {})", given.display(), also.join(", "))
+        }
+        [] => format!("`{}`", dir.display()),
     };
     let stop = stop.map(|stop| format!(" Stopping processes with `{stop}` is allowed too: it only reaches processes this session started.")).unwrap_or_default();
     format!(
@@ -170,9 +182,15 @@ fn own_folder_entry(dir: &Path, stop: Option<&str>) -> String {
     )
 }
 
-fn owner_allow(environment: &std::collections::BTreeMap<String, String>, own_folder: Option<&Path>, stop: Option<&str>, outside: Option<&str>) -> Vec<String> {
+fn owner_allow(
+    environment: &std::collections::BTreeMap<String, String>,
+    own_folder: Option<&Path>,
+    own_folders: &[PathBuf],
+    stop: Option<&str>,
+    outside: Option<&str>,
+) -> Vec<String> {
     let mut allow: Vec<String> = ["$defaults", OWN_BRANCH_FORCE_PUSH, OWN_TEMP_CLEANUP, REPO_SCRIPTS].map(String::from).to_vec();
-    allow.extend(own_folder.map(|dir| own_folder_entry(dir, stop)));
+    allow.extend(own_folder.map(|dir| own_folder_entry(dir, own_folders, stop)));
     allow.extend(outside.map(crate::outside_sandbox::classifier_entry));
     if let Some(raw) = environment.get(loka_shared::approvals::ENV) {
         allow.extend(loka_shared::approvals::parse_env(raw).iter().map(|action| loka_shared::approvals::classifier_entry(action)));
@@ -406,7 +424,10 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     let settings = if lean_reads { settings } else { sign_in.settings(settings) };
     if let Some(mut settings) = settings {
         sandbox::open_for_owner(&mut settings);
-        if let Some(dir) = &private_temp {
+        let own_temps = crate::cli::own_temp_dirs(opts.working_dir);
+        if !own_temps.is_empty() {
+            sandbox::allow_private_dirs(&mut settings, &own_temps);
+        } else if let Some(dir) = &private_temp {
             sandbox::allow_private_dir(&mut settings, dir);
         }
         if let Some(stop) = &stop {
@@ -420,7 +441,7 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
             sandbox::exclude_commands(&mut settings, crate::outside_sandbox::excluded_commands(outside));
         }
         if mode == Permission::Auto {
-            settings["autoMode"] = serde_json::json!({ "allow": owner_allow(&opts.environment, private_temp.as_deref(), stop.as_deref(), outside.as_deref()) });
+            settings["autoMode"] = serde_json::json!({ "allow": owner_allow(&opts.environment, private_temp.as_deref(), &own_temps, stop.as_deref(), outside.as_deref()) });
         }
         cmd.arg("--settings").arg(settings.to_string());
         if sandbox_mode != sandbox::Mode::Off && !crate::github_gate::give_shims(&mut cmd, &opts.environment) {
@@ -462,6 +483,10 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     };
     if !system_prompt.is_empty() {
         cmd.arg("--system-prompt").arg(&system_prompt);
+        if launch.caps.has("--system-prompt-snapshot") {
+            let snapshot = if opts.fork || opts.resume && opts.system_prompt.is_some() { "off" } else { "on" };
+            cmd.arg("--system-prompt-snapshot").arg(snapshot);
+        }
     }
 
     if lean_reads {
@@ -867,6 +892,9 @@ impl TurnReader {
                     let call = crate::cli::Usage {
                         input_tokens: n("input_tokens") + n("cache_creation_input_tokens"),
                         cached_input_tokens: n("cache_read_input_tokens"),
+                        cache_usage_measured: usage.get("input_tokens").and_then(|v| v.as_u64()).is_some()
+                            && usage.get("cache_read_input_tokens").and_then(|v| v.as_u64()).is_some(),
+                        cache_write_input_tokens: usage.get("cache_creation_input_tokens").and_then(|v| v.as_u64()),
                         output_tokens: n("output_tokens"),
                         context_tokens: context,
                     };
@@ -1003,6 +1031,9 @@ impl TurnReader {
                     self.usage = crate::cli::Usage {
                         input_tokens: n("input_tokens") + n("cache_creation_input_tokens"),
                         cached_input_tokens: n("cache_read_input_tokens"),
+                        cache_usage_measured: u.get("input_tokens").and_then(|v| v.as_u64()).is_some()
+                            && u.get("cache_read_input_tokens").and_then(|v| v.as_u64()).is_some(),
+                        cache_write_input_tokens: u.get("cache_creation_input_tokens").and_then(|v| v.as_u64()),
                         output_tokens: n("output_tokens"),
                         context_tokens: self.last_context_tokens,
                     };
@@ -1553,7 +1584,7 @@ mod tests {
             session_id: Some("s1".into()),
             cost_usd: cost,
             exit_code: 0,
-            usage: crate::cli::Usage { input_tokens: tokens, cached_input_tokens: tokens, output_tokens: tokens, context_tokens: 9 },
+            usage: crate::cli::Usage { input_tokens: tokens, cached_input_tokens: tokens, output_tokens: tokens, context_tokens: 9, ..Default::default() },
             checkpoint: None,
         };
         let per_run = crate::cli::with_compaction("omp", result(0.5, 100), &result(0.25, 40));
@@ -1611,6 +1642,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn custom_system_prompts_use_the_supported_snapshot() {
+        let current_help = "--print --output-format <format> --system-prompt-snapshot <mode>";
+        let current_launch = Launch { caps: Arc::new(Caps::parse(Some("2.1.330".into()), current_help)), ..Launch::assume("claude") };
+        let current = args(&options(true, Vec::new(), false, Approval::Full, "sonnet"), &current_launch);
+        assert_eq!(after(&current, "--system-prompt-snapshot"), Some("on"));
+        let mut resumed = options(true, Vec::new(), false, Approval::Full, "sonnet");
+        resumed.resume = true;
+        resumed.session_id = Some("11111111-1111-4111-8111-111111111111");
+        let resumed = args(&resumed, &current_launch);
+        assert_eq!(after(&resumed, "--system-prompt-snapshot"), Some("off"));
+        let mut built_in = options(false, Vec::new(), false, Approval::Full, "sonnet");
+        built_in.system_prompt = None;
+        built_in.resume = true;
+        built_in.session_id = Some("11111111-1111-4111-8111-111111111111");
+        let built_in = args(&built_in, &current_launch);
+        assert_eq!(after(&built_in, "--system-prompt-snapshot"), Some("on"));
+        let mut built_in_fork = options(false, Vec::new(), false, Approval::Full, "sonnet");
+        built_in_fork.system_prompt = None;
+        built_in_fork.resume = true;
+        built_in_fork.fork = true;
+        built_in_fork.session_id = Some("11111111-1111-4111-8111-111111111111");
+        let built_in_fork = args(&built_in_fork, &current_launch);
+        assert_eq!(after(&built_in_fork, "--system-prompt-snapshot"), Some("off"));
+        let help = "--print --output-format <format>";
+        let old = Launch { caps: Arc::new(Caps::parse(Some("2.1.0".into()), help)), ..Launch::assume("claude") };
+        let old_args = args(&options(true, Vec::new(), false, Approval::Full, "sonnet"), &old);
+        assert_eq!(after(&old_args, "--system-prompt-snapshot"), None);
     }
 
     #[test]
@@ -2189,6 +2250,34 @@ mod tests {
         assert!(!is_error_result(&ok));
         let max_turns = serde_json::json!({"type": "result", "subtype": "error_max_turns", "is_error": true});
         assert!(!is_error_result(&max_turns));
+    }
+
+    #[test]
+    fn reads_cache_writes_from_usage() {
+        let mut reader = TurnReader::new(Instant::now());
+        let result = serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "result": "done",
+            "usage": {
+                "input_tokens": 10,
+                "cache_creation_input_tokens": 3,
+                "cache_read_input_tokens": 20,
+                "output_tokens": 4
+            }
+        });
+        assert!(reader.feed(&result, None));
+        assert_eq!(reader.usage.input_tokens, 13);
+        assert_eq!(reader.usage.cache_write_input_tokens, Some(3));
+
+        let mut unavailable = TurnReader::new(Instant::now());
+        assert!(unavailable.feed(&serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "result": "done",
+            "usage": {"input_tokens": 10, "output_tokens": 4}
+        }), None));
+        assert_eq!(unavailable.usage.cache_write_input_tokens, None);
     }
 
     #[test]

@@ -204,8 +204,193 @@ fn clause_is_negated(clause: &str) -> bool {
                     | "skip"
                     | "exclude"
                     | "excluded"
+                    | "nothing"
             )
         })
+}
+
+fn clause_has_write_intent(clause: &str) -> bool {
+    let lower = clause.to_ascii_lowercase();
+    if lower.contains("read-only") || lower.contains("read only") || lower.contains("readonly") {
+        return false;
+    }
+    clause
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .any(|word| {
+            matches!(
+                word.to_ascii_lowercase().as_str(),
+                "write"
+                    | "writes"
+                    | "writable"
+                    | "writing"
+                    | "create"
+                    | "creates"
+                    | "creating"
+                    | "mkdir"
+                    | "edit"
+                    | "edits"
+                    | "editing"
+                    | "modify"
+                    | "modifies"
+                    | "modifying"
+                    | "save"
+                    | "saves"
+                    | "saving"
+                    | "copy"
+                    | "copies"
+                    | "copying"
+                    | "cp"
+                    | "install"
+                    | "installs"
+                    | "installing"
+                    | "delete"
+                    | "deletes"
+                    | "deleting"
+                    | "remove"
+                    | "removes"
+                    | "removing"
+                    | "rm"
+                    | "clean"
+                    | "cleans"
+                    | "cleaning"
+                    | "move"
+                    | "moves"
+                    | "moving"
+                    | "mv"
+                    | "touch"
+                    | "update"
+                    | "updates"
+                    | "updating"
+                    | "stage"
+                    | "staging"
+                    | "init"
+                    | "commit"
+                    | "read-write"
+                    | "readwrite"
+            )
+        })
+}
+
+fn clean_path_components(rest: &str) -> Option<Vec<&str>> {
+    if rest.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts.iter().any(|part| part.is_empty() || *part == "." || *part == ".." || part.starts_with('.')) {
+        return None;
+    }
+    Some(parts)
+}
+
+fn safe_home_subpath(rest: &str) -> bool {
+    let Some(parts) = clean_path_components(rest) else {
+        return false;
+    };
+    !matches!(parts[0], "Library" | "Applications" | "bin" | "sbin")
+}
+
+pub fn safe_macos_app_bundle(name: &str) -> bool {
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.contains('/')
+        || name.contains("..")
+        || !name.ends_with(".app")
+        || name == ".app"
+    {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    !lower.starts_with("loka")
+        && !lower.starts_with("karna")
+        && !matches!(
+            lower.as_str(),
+            "safari.app" | "terminal.app" | "system settings.app" | "system preferences.app" | "keychain access.app"
+        )
+}
+
+fn clean_writable_path_candidate(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | ':'))
+        .trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return None;
+    }
+    if trimmed.contains("://")
+        || trimmed.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | '\0')
+        })
+    {
+        return None;
+    }
+    let normalized = if let Some(rest) = trimmed.strip_prefix("$HOME/") {
+        format!("~/{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("${HOME}/") {
+        format!("~/{rest}")
+    } else {
+        trimmed.to_string()
+    };
+    let path = normalized.trim_end_matches('/');
+    if path.is_empty() || path == "/" || path == "~" || path.contains('$') {
+        return None;
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        if rest.contains('~') || !safe_home_subpath(rest) {
+            return None;
+        }
+        return Some(path.to_string());
+    }
+    if path.contains('~') {
+        return None;
+    }
+    if let Some(rest) = path.strip_prefix("/Users/").or_else(|| path.strip_prefix("/home/")) {
+        let (user, sub) = rest.split_once('/')?;
+        if user.is_empty() || user.starts_with('.') || user == ".." || !safe_home_subpath(sub) {
+            return None;
+        }
+        return Some(path.to_string());
+    }
+    if let Some(rest) = path.strip_prefix("/Volumes/") {
+        let (volume, sub) = rest.split_once('/')?;
+        if volume.is_empty() || volume.starts_with('.') || volume == ".." || clean_path_components(sub).is_none() {
+            return None;
+        }
+        return Some(path.to_string());
+    }
+    if let Some(rest) = path.strip_prefix("/Applications/") {
+        if safe_macos_app_bundle(rest) {
+            return Some(path.to_string());
+        }
+    }
+    None
+}
+
+pub fn writable_paths_from_env(value: &str) -> Vec<String> {
+    writable_paths_from_actions(&parse_env(value))
+}
+
+pub fn writable_paths_from_actions(actions: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for action in actions {
+        for clause in allow_clauses(action) {
+            if !clause_has_write_intent(clause) {
+                continue;
+            }
+            for word in clause.split(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | '`')
+            }) {
+                let word = word.trim();
+                if word.is_empty() {
+                    continue;
+                }
+                if let Some(path) = clean_writable_path_candidate(word) {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 fn allow_clauses(action: &str) -> Vec<&str> {
@@ -288,6 +473,26 @@ mod tests {
         );
         let encoded = serde_json::to_string(&actions).unwrap();
         assert_eq!(domains_from_env(&encoded), domains_from_actions(&actions));
+    }
+
+    #[test]
+    fn extracts_only_safe_explicit_writable_paths_from_allow_rules() {
+        let actions = vec![
+            "Castle local Godot repo: quests may (1) create and write inside ~/dev/castle only (mkdir -p ~/dev/castle, copy project files in); (2) copy Godot into /Applications/Godot.app; (3) save exports in /Volumes/Data/builds and $HOME/Projects/out.\nLimits: never write to ~/dev/other, ~/.ssh, ~/.aws, ~/.config/gcloud, /etc, or /Applications/Loka Pro.app".to_string(),
+            "Read-only check on ~/dev/readonly and /Volumes/Data/ro. Run ~/tools/runner.sh without editing.".to_string(),
+            "Write to /, ~, ~/, $HOME, ~/dev/*, ~/dev/../.ssh, ~/.ssh/id_ed25519, ~/.config/gcloud, ~/Library/Keychains, ~/Applications/x, ~/bin/tool, /etc/hosts, /tmp/loka-q-other, /var/folders/x/T/y, /Applications, /Applications/Loka.app, /Volumes/Data; never touch ~/dev/denied".to_string(),
+        ];
+        assert_eq!(
+            writable_paths_from_actions(&actions),
+            vec![
+                "/Applications/Godot.app",
+                "/Volumes/Data/builds",
+                "~/Projects/out",
+                "~/dev/castle",
+            ]
+        );
+        let encoded = serde_json::to_string(&actions).unwrap();
+        assert_eq!(writable_paths_from_env(&encoded), writable_paths_from_actions(&actions));
     }
     #[test]
     fn long_and_late_approvals_arrive_whole() {

@@ -11,6 +11,7 @@ import type { Team } from "@/lib/teams";
 import { cn } from "@/lib/utils";
 import { useTabTitle } from "./tab-title";
 import { Shimmer, StatusMark } from "./work-ui";
+import { ChatSkeleton, ListSkeleton } from "./skeleton";
 import {
   matchesQuery,
   worldApi,
@@ -22,6 +23,7 @@ import {
   type WorldEvent,
   type Attachment,
 } from "@/lib/world";
+import { dedupeAgentJobs } from "@/lib/world-jobs";
 import { BTN_SECONDARY, CHUNKY, FOCUS, INPUT, NAV_GLIDE, NAV_HEADING, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, SIDEBAR, UNREAD, WINDOW } from "./styles";
 import Glide from "./glide";
 import { EntityPicker } from "./entity-picker";
@@ -762,13 +764,6 @@ export function ChatPanel({
   const messageIds = useMemo(() => (agentId ? [] : messages.filter((m) => m.channel_id === current).map((m) => channelRef(m.id))), [messages, current, agentId]);
   const highlighted = useMessageJump({ channelId: !jumpVisible || agentId ? null : current }, messageIds, loadOlder, undefined, companionTabKey);
 
-  useEffect(() => {
-    if (!current || !detail || window.matchMedia("(pointer: coarse)").matches) return;
-    const active = document.activeElement as HTMLElement | null;
-    if (active && active !== document.body && active.closest("textarea, [contenteditable=true]")) return;
-    inputRef.current?.focus({ preventScroll: true });
-  }, [current, detail?.id]);
-
   const [trash, setTrash] = useState<{ channel: string; id: number } | null>(null);
   const [trashError, setTrashError] = useState<string | null>(null);
   const trashRef = useRef(trash);
@@ -1053,9 +1048,10 @@ export function ChatPanel({
   const agentRow = (a: WorldAgent) => {
     const on = agentId === a.id;
     const unread = !on ? agentUnread[a.id] ?? 0 : 0;
-    const working = (a.jobs?.length ?? 0) > 0;
+    const questJobs = dedupeAgentJobs(a.jobs);
+    const working = questJobs.length > 0;
     const dot = a.status === "error" || a.status === "waiting" || working;
-    const state = a.status === "error" ? "Needs a fix" : a.status === "waiting" ? "Needs you" : a.status === "thinking" ? "Thinking" : working ? `${a.jobs!.length > 1 ? `${a.jobs!.length} quests` : "On a quest"}` : "Free";
+    const state = a.status === "error" ? "Needs a fix" : a.status === "waiting" ? "Needs you" : a.status === "thinking" ? "Thinking" : working ? `${questJobs.length > 1 ? `${questJobs.length} quests` : "On a quest"}` : "Free";
     return (
       <li key={a.id}>
         <button type="button" onClick={() => selectAgent(a.id)} title={`${a.name}, ${state.toLowerCase()}`} data-chat-item data-current={on || undefined} data-unread={unread > 0 || undefined} className={cn(NAV_ITEM, on ? NAV_ON : NAV_OFF)}>
@@ -1188,9 +1184,7 @@ export function ChatPanel({
             onArrowDown={() => asideRef.current?.querySelector<HTMLButtonElement>("button[data-chat-item]")?.focus()}
           />
           {!channelsLoaded ? (
-            <div role="status" className="px-2.5 py-2 text-w-sm text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_150ms_both]">
-              <Shimmer>Loading chats</Shimmer>
-            </div>
+            <ListSkeleton rows={6} compact label="Loading chats" />
           ) : (
           <div className="flex flex-col motion-safe:animate-w-fade">
           <ChatSection id="channels" unread={channelsOnly.reduce((n, c) => n + c.unread, 0)} title="Channels" count={channelsOnly.length} collapsed={folded("channels")} onToggle={toggleSection} action={
@@ -1510,6 +1504,7 @@ export function ChatPanel({
                     <DropHint show={files.dragging} />
                     <form onSubmit={send} className="flex">
                       <VoiceField
+                        key={detail.id}
                         composer
                         tools={{
                           start: <AttachButton onFiles={files.add} />,
@@ -1547,18 +1542,22 @@ export function ChatPanel({
                 </div>
               )}
             </>
+          ) : current || agentId ? (
+            <div className="flex-1 overflow-hidden">
+              <ChatSkeleton rows={4} label="Loading the conversation" />
+            </div>
           ) : (
-            <div className={cn("grid flex-1 place-items-center p-6", (current || agentId) && "motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]")}>
+            <div className="grid flex-1 place-items-center p-6">
               <EmptyState
                 size="lg"
                 icon={ChatsCircle}
-                title={current || agentId ? "Opening this chat" : "Pick a chat"}
-                description={current || agentId ? <Shimmer>Loading the conversation</Shimmer> : "Talk to an agent, a channel or a teammate."}
-                action={!current && !agentId ?
+                title="Pick a chat"
+                description="Talk to an agent, a channel or a teammate."
+                action={
                   <button type="button" onClick={() => (listHidden && !compact && window.matchMedia("(min-width: 640px)").matches ? toggleList() : backToChats())} className={cn(BTN_SECONDARY, !compact && !listHidden && "sm:hidden")}>
                     Show chats
                   </button>
-                  : undefined}
+                }
               />
             </div>
           )}

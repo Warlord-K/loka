@@ -28,6 +28,8 @@ pub fn min_role(method: &Method, path: &str) -> Role {
         ["world", "me"] => Role::View,
         ["world", "tokens", ..] => Role::View,
         ["world", "github", ..] => Role::Write,
+        ["world", "connections"] if get => Role::View,
+        ["world", "connections", ..] => Role::Write,
         ["world", "agents"] if get => Role::View,
         ["world", "stream"] | ["world", "events"] => Role::View,
         ["world", "items", ..] if get => Role::View,

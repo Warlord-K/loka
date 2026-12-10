@@ -666,11 +666,11 @@ impl WorldStore {
             .await?)
     }
 
-    async fn free_agent_slug(&self, name: &str) -> Result<String> {
+    async fn free_agent_slug(&self, org: Option<Uuid>, name: &str) -> Result<String> {
         let base = agent_slug(name);
         let mut slug = base.clone();
         let mut n = 2;
-        while self.slug_taken(&slug).await? {
+        while self.slug_taken(org, &slug).await? {
             slug = format!("{base}-{n}");
             n += 1;
         }
@@ -683,11 +683,14 @@ impl WorldStore {
         }
         let (skill, body) = notes(&agent.name, &agent.slug, label, duty);
         let orphan: Option<Uuid> = sqlx::query_scalar(
-            "SELECT s.id FROM world_skills s WHERE s.name = $1 AND s.scope = 'agent' AND s.created_by = $2
-               AND NOT EXISTS (SELECT 1 FROM agent_skills a WHERE a.skill_id = s.id)",
+            "SELECT s.id FROM world_skills s
+              WHERE s.name = $1 AND s.scope = 'agent' AND s.created_by = $2
+                AND ($3::uuid IS NULL OR s.org_id = $3)
+                AND NOT EXISTS (SELECT 1 FROM agent_skills a WHERE a.skill_id = s.id)",
         )
         .bind(&skill)
         .bind(owner)
+        .bind(agent.org_id)
         .fetch_optional(self.pool())
         .await?;
         if let Some(id) = orphan {
@@ -737,7 +740,7 @@ impl WorldStore {
                 continue;
             }
             let identity = identities(planned.job).iter().find(|i| i.name == planned.name).unwrap_or(&identities(planned.job)[0]);
-            let slug = self.free_agent_slug(&planned.name).await?;
+            let slug = self.free_agent_slug(scope.org, &planned.name).await?;
             let agent = self
                 .create_agent(NewAgent {
                     slug: &slug,

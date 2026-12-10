@@ -13,6 +13,7 @@ use chrono::Utc;
 use loka_shared::feed_auth::{Method, Sender, Verdict};
 use loka_shared::feed_intake::{self, IntakeChange};
 use loka_shared::feeds::{self, AgentFeed, Checked, Intaken, NewFeed};
+use loka_shared::wake_gates::WakeGate;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tracing::{error, info, warn};
@@ -176,6 +177,7 @@ fn with_secret(feed: &AgentFeed, secret: Option<String>) -> Value {
             "curl": format!("curl -X POST {url} \\\n  -H 'Authorization: Bearer {secret}' \\\n  -H 'Content-Type: application/json' \\\n  -d '{{\"title\": \"deploy finished\"}}'"),
             "alertmanager": format!("receivers:\n  - name: loka\n    webhook_configs:\n      - url: {url}\n        send_resolved: true\n        http_config:\n          authorization:\n            type: Bearer\n            credentials: {secret}"),
             "github": format!("Payload URL: {url}\nContent type: application/json\nSecret: {secret}"),
+            "linear": format!("URL: {url}\nSigning secret: {secret}"),
         },
     })
 }
@@ -190,6 +192,12 @@ pub struct CreateFeed {
     auth: Option<String>,
     #[serde(flatten)]
     intake: IntakeChange,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, Value>,
+}
+
+fn wake_gate(rest: &serde_json::Map<String, Value>) -> Result<Option<Option<WakeGate>>, ApiError> {
+    WakeGate::from_args(&Value::Object(rest.clone())).map_err(|e| refuse(StatusCode::BAD_REQUEST, &e.to_string()))
 }
 
 fn by_address(auth: Option<&str>) -> Result<Option<bool>, ApiError> {
@@ -221,6 +229,7 @@ pub async fn create(
     let format = body.format.as_deref().map(str::trim).filter(|f| !f.is_empty() && *f != "auto").unwrap_or(preset.format).to_lowercase();
     let name = body.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&intake.source).to_string();
     let by_address = by_address(body.auth.as_deref())?.unwrap_or(false);
+    let gate = wake_gate(&body.rest)?.flatten();
     let feed = state
         .world
         .create_feed(NewFeed {
@@ -241,6 +250,10 @@ pub async fn create(
         })
         .await
         .map_err(failed)?;
+    let feed = match &gate {
+        Some(gate) => state.world.set_feed_gate(feed.id, Some(gate)).await.map_err(failed)?.unwrap_or(feed),
+        None => feed,
+    };
     if by_address {
         return Ok(Json(with_secret(&feed, None)));
     }
@@ -286,6 +299,8 @@ pub struct UpdateFeed {
     format: Option<String>,
     #[serde(flatten)]
     intake: IntakeChange,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, Value>,
 }
 
 pub async fn update(
@@ -315,6 +330,9 @@ pub async fn update(
         let format = body.format.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(str::to_lowercase).or(preset_format.map(String::from));
         let intake = body.intake.onto(&feed.intake()).map_err(failed)?;
         feed = state.world.set_feed_intake(feed_id, &intake, format.as_deref()).await.map_err(failed)?.ok_or_else(gone)?;
+    }
+    if let Some(gate) = wake_gate(&body.rest)? {
+        feed = state.world.set_feed_gate(feed_id, gate.as_ref()).await.map_err(failed)?.ok_or_else(gone)?;
     }
     if let Some(paused) = body.paused {
         feed = state.world.set_feed_paused(feed_id, paused).await.map_err(failed)?.ok_or_else(gone)?;

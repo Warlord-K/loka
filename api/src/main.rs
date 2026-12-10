@@ -131,6 +131,8 @@ async fn main() -> anyhow::Result<()> {
     loka_shared::pricing::spawn_refresh();
     tokio::spawn(sweep_terminal_sessions(state.clone()));
     tokio::spawn(loka_shared::feeds::poll_loop(state.world.clone(), schedule_notify.clone()));
+    tokio::spawn(loka_shared::connections::refresh_loop(state.world.clone(), schedule_notify.clone()));
+    tokio::spawn(loka_shared::wake_gates::gate_loop(state.world.clone(), state.world_tx.subscribe()));
     tokio::spawn(run_runner_schedules(state.clone(), schedule_notify));
 
     let cors = CorsLayer::new()
@@ -183,6 +185,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/agents/{id}/messages/{message_id}", patch(routes::world::edit_message))
         .route("/world/agents/{id}/messages/{message_id}/rewind", post(routes::world::rewind_message))
         .route("/world/agents/{id}/messages/{message_id}/replies", get(routes::world::list_replies))
+        .route("/world/agents/{id}/rule-offer/{message_id}", post(routes::world::answer_rule_offer))
+        .route("/world/agents/{id}/outcome-offer/{message_id}", post(routes::world::answer_outcome_offer))
         .route("/world/agents/{id}/sessions", get(routes::world::list_sessions))
         .route("/world/agents/{id}/runs", get(routes::world::list_runs))
         .route("/world/agents/{id}/usage", get(routes::world::agent_usage))
@@ -239,7 +243,7 @@ async fn main() -> anyhow::Result<()> {
             "/world/agents/{id}/watches",
             get(routes::github::watches).post(routes::github::add_watch),
         )
-        .route("/world/agents/{id}/watches/{watch_id}", delete(routes::github::remove_watch))
+        .route("/world/agents/{id}/watches/{watch_id}", patch(routes::github::update_watch).delete(routes::github::remove_watch))
         .route(
             "/world/mcp-servers",
             get(routes::world::list_mcp_servers).post(routes::world::install_mcp_server),
@@ -279,7 +283,6 @@ async fn main() -> anyhow::Result<()> {
             "/world/uploads",
             post(routes::world::upload).layer(axum::extract::DefaultBodyLimit::max(routes::world::MAX_UPLOAD + 4096)),
         )
-        .route("/world/uploads/{id}", get(routes::world::get_upload))
         .route("/world/notifications", get(routes::world::notifications))
         .route("/world/away", get(routes::world::away_summary))
         .route("/world/notifications/seen", post(routes::world::notifications_seen))
@@ -393,6 +396,13 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/tokens", get(routes::tokens::list).post(routes::tokens::create))
         .route("/world/tokens/{id}", delete(routes::tokens::revoke))
         .route("/world/github", get(routes::github::get).patch(routes::github::update))
+        .route("/world/connections", get(routes::connections::list))
+        .route("/world/connections/oauth/callback", get(routes::connections::oauth_callback))
+        .route("/world/connections/linear/webhook", post(routes::connections::create_linear_webhook))
+        .route("/world/connections/{provider}/start", post(routes::connections::start))
+        .route("/world/connections/{id}", delete(routes::connections::disconnect))
+        .route("/world/connections/{id}/confirm", post(routes::connections::confirm))
+        .route("/world/connections/{id}/agents/{agent_id}", put(routes::connections::set_agent_grant))
         .route("/world/quests", get(routes::world::list_quests))
         .route("/world/shell/{id}", get(routes::shell::get_run))
         .route("/world/terminal/sessions", post(routes::terminal::open_session))
@@ -498,6 +508,7 @@ async fn main() -> anyhow::Result<()> {
             "/leases/{lease_id}/media",
             post(routes::runners::media).layer(axum::extract::DefaultBodyLimit::max(loka_shared::media::MAX_VIDEO + 4096)),
         )
+        .route("/leases/{lease_id}/media/rollback", post(routes::runners::media_rollback))
         .layer(tower_http::decompression::RequestDecompressionLayer::new());
 
     let mcp_api = Router::new()
@@ -522,6 +533,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/page-kit.css", get(routes::pages::kit))
         .route("/api/terminal/socket", get(routes::terminal::browser_socket))
         .route("/api/app-session", get(auth::app_session_handoff))
+        .route("/api/world/uploads/{id}", get(routes::world::get_upload))
         .nest("/api/runner", runner_api)
         .nest("/api", api.layer(tower_http::compression::CompressionLayer::new()))
         .route_layer(middleware::from_fn(metrics::track))
@@ -681,6 +693,12 @@ async fn sweep_runner_leases(state: AppState) {
         }
         if last_tidy.elapsed() >= Duration::from_secs(3600) {
             last_tidy = std::time::Instant::now();
+            if let Err(error) = sqlx::query("DELETE FROM world_tool_results WHERE expires_at <= NOW()")
+                .execute(state.world.pool())
+                .await
+            {
+                tracing::error!(%error, "failed to prune expired tool results");
+            }
             match state.world.prune_done_timers(7).await {
                 Ok(0) => {}
                 Ok(removed) => tracing::info!(removed, "removed finished timers older than a week"),

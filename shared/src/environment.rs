@@ -132,6 +132,18 @@ fn open_with_keys(current: &[u8; 32], previous: &[[u8; 32]], owner: Uuid, name: 
         .map(|plain| (plain, true))
 }
 
+#[cfg(test)]
+pub(crate) fn open_with_keys_for_test(
+    current: &[u8; 32],
+    previous: &[[u8; 32]],
+    owner: Uuid,
+    name: &str,
+    ciphertext: &[u8],
+    nonce: &[u8],
+) -> Option<(Vec<u8>, bool)> {
+    open_with_keys(current, previous, owner, name, ciphertext, nonce)
+}
+
 pub(crate) fn open(owner: Uuid, name: &str, ciphertext: &[u8], nonce: &[u8]) -> Result<Vec<u8>> {
     let previous = PREVIOUS_KEYS.get().map(Vec::as_slice).unwrap_or_default();
     open_with_keys(master_key()?, previous, owner, name, ciphertext, nonce)
@@ -395,7 +407,7 @@ pub fn reads_stored_values_only(kind: &str) -> bool {
 }
 
 pub fn gets_credential_file(kind: &str) -> bool {
-    WORK_KINDS.contains(&kind) || matches!(kind, "review" | "aside")
+    WORK_KINDS.contains(&kind) || matches!(kind, "turn" | "review" | "aside")
 }
 
 impl WorldStore {
@@ -676,7 +688,7 @@ impl WorldStore {
         self.rotate_environment_key_with(master_key()?, &previous).await
     }
 
-    async fn rotate_environment_key_with(&self, key: &[u8; 32], previous: &[[u8; 32]]) -> Result<Rotation> {
+    pub(crate) async fn rotate_environment_key_with(&self, key: &[u8; 32], previous: &[[u8; 32]]) -> Result<Rotation> {
         let rows = sqlx::query_as::<_, StoredSecret>(
             "SELECT 'user' AS table_key, owner_user_id AS aad_owner, name, ciphertext, nonce FROM world_environment
              UNION ALL
@@ -684,11 +696,17 @@ impl WorldStore {
              UNION ALL
              SELECT org_id::text, CASE WHEN org_id = $1 THEN $2::uuid ELSE org_id END, name, ciphertext, nonce FROM world_shared_environment
              UNION ALL
-             SELECT 'feed', id, $3, secret_ciphertext, secret_nonce FROM agent_feeds WHERE secret_ciphertext IS NOT NULL AND secret_nonce IS NOT NULL",
+             SELECT 'feed', id, $3, secret_ciphertext, secret_nonce FROM agent_feeds WHERE secret_ciphertext IS NOT NULL AND secret_nonce IS NOT NULL
+             UNION ALL
+             SELECT 'conn_access', id, $4, access_token_ciphertext, access_token_nonce FROM world_connections WHERE access_token_ciphertext IS NOT NULL AND access_token_nonce IS NOT NULL
+             UNION ALL
+             SELECT 'conn_refresh', id, $5, refresh_token_ciphertext, refresh_token_nonce FROM world_connections WHERE refresh_token_ciphertext IS NOT NULL AND refresh_token_nonce IS NOT NULL",
         )
         .bind(crate::orgs::DEFAULT_ORG)
         .bind(SHARED_OWNER)
         .bind(crate::feed_auth::rotation_name())
+        .bind(crate::connections::ACCESS_TOKEN_AAD)
+        .bind(crate::connections::REFRESH_TOKEN_AAD)
         .fetch_all(self.pool())
         .await?;
         let mut rotation = Rotation::default();
@@ -700,6 +718,22 @@ impl WorldStore {
                     let (ciphertext, nonce) = encrypt(key, row.aad_owner, &row.name, &plain)?;
                     let updated = if row.table_key == "feed" {
                         sqlx::query("UPDATE agent_feeds SET secret_ciphertext = $2, secret_nonce = $3 WHERE id = $1 AND secret_ciphertext = $4")
+                            .bind(row.aad_owner)
+                            .bind(&ciphertext)
+                            .bind(&nonce)
+                            .bind(&row.ciphertext)
+                            .execute(self.pool())
+                            .await?
+                    } else if row.table_key == "conn_access" {
+                        sqlx::query("UPDATE world_connections SET access_token_ciphertext = $2, access_token_nonce = $3, updated_at = NOW() WHERE id = $1 AND access_token_ciphertext = $4")
+                            .bind(row.aad_owner)
+                            .bind(&ciphertext)
+                            .bind(&nonce)
+                            .bind(&row.ciphertext)
+                            .execute(self.pool())
+                            .await?
+                    } else if row.table_key == "conn_refresh" {
+                        sqlx::query("UPDATE world_connections SET refresh_token_ciphertext = $2, refresh_token_nonce = $3, updated_at = NOW() WHERE id = $1 AND refresh_token_ciphertext = $4")
                             .bind(row.aad_owner)
                             .bind(&ciphertext)
                             .bind(&nonce)
@@ -1130,10 +1164,10 @@ mod tests {
             assert!(super::gets_credential_file(kind) && super::gets_environment("claude", kind, None), "{kind}");
             assert!(!super::reads_stored_values_only(kind), "{kind}");
         }
-        for kind in ["review", "aside"] {
+        for kind in ["turn", "review", "aside"] {
             assert!(super::gets_credential_file(kind), "{kind}");
         }
-        for kind in ["turn", "publish", "action"] {
+        for kind in ["publish", "action"] {
             assert!(!super::gets_credential_file(kind), "{kind}");
         }
     }

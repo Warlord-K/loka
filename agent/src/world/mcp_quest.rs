@@ -221,7 +221,7 @@ mod tests {
         assert!(pick(&work, "").is_none());
     }
 
-    const TOOL_SOURCES: [&str; 16] = [
+    const TOOL_SOURCES: [&str; 17] = [
         include_str!("mcp.rs"),
         include_str!("mcp_rooms.rs"),
         include_str!("mcp_control.rs"),
@@ -233,6 +233,7 @@ mod tests {
         include_str!("music_tools.rs"),
         include_str!("browser_tools.rs"),
         include_str!("tabs_tools.rs"),
+        include_str!("connections_tools.rs"),
         include_str!("reports_tools.rs"),
         include_str!("canvas_tools.rs"),
         include_str!("practice_tools.rs"),
@@ -266,7 +267,9 @@ mod tests {
             .chain(loka_shared::run_causes::Cause::ALL.iter().map(|cause| cause.as_str()))
             .chain(loka_shared::cleanup::CleanupKind::ALL.iter().map(|kind| kind.key()))
             .chain(loka_shared::world::APPROVAL_MODES)
+            .chain(["starts_with", "on_change", "non_empty", "non_zero_exit", "on_transition", "every_match"])
             .chain(loka_shared::pr_actions::ACTION_NAMES.iter().copied())
+            .chain(loka_shared::connectors::CONNECTORS.iter().map(|c| c.provider))
             .chain(readiness.features.iter().map(|feature| feature.key))
             .map(str::to_string)
             .collect()

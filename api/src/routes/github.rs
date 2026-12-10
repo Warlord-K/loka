@@ -94,6 +94,8 @@ pub struct NewWatch {
     note: Option<String>,
     #[serde(default)]
     change_only: bool,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, Value>,
 }
 
 fn github_prefix() -> String {
@@ -113,12 +115,34 @@ pub async fn add_watch(
         Ok(matcher) => matcher,
         Err(e) => return refuse(e.to_string()),
     };
-    let watch = match state.world.add_watch_with_options(id, &body.event_type, matcher, body.days, body.note.as_deref(), body.change_only).await {
+    let gate = match loka_shared::wake_gates::WakeGate::from_args(&Value::Object(body.rest)) {
+        Ok(gate) => gate,
+        Err(e) => return refuse(e.to_string()),
+    };
+    let watch = match state.world.add_watch_with_options(id, &body.event_type, matcher, body.days, body.note.as_deref(), body.change_only, gate.as_ref().map(Option::as_ref)).await {
         Ok(watch) => watch,
         Err(e) if e.to_string().starts_with("at most") => return refuse(e.to_string()),
         Err(e) => return Err(internal(e)),
     };
     Ok((StatusCode::CREATED, Json(serde_json::json!(watch))))
+}
+
+pub async fn update_watch(
+    State(state): State<AppState>,
+    Path((id, watch)): Path<(Uuid, Uuid)>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>), StatusCode> {
+    let refuse = |message: String| Ok((StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": message }))));
+    let gate = match loka_shared::wake_gates::WakeGate::from_args(&body) {
+        Ok(Some(gate)) => gate,
+        Ok(None) => return refuse("give condition, notify_mode or cooldown_minutes".into()),
+        Err(e) => return refuse(e.to_string()),
+    };
+    if !state.world.set_watch_gate(id, watch, gate.as_ref()).await.map_err(internal)? {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let updated = state.world.watches(id).await.map_err(internal)?.into_iter().find(|w| w.id == watch).ok_or(StatusCode::NOT_FOUND)?;
+    Ok((StatusCode::OK, Json(serde_json::json!(updated))))
 }
 
 pub async fn remove_watch(State(state): State<AppState>, Path((id, watch)): Path<(Uuid, Uuid)>) -> Result<StatusCode, StatusCode> {

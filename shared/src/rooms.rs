@@ -401,13 +401,19 @@ impl WorldStore {
         Ok(sqlx::query_as::<_, SessionBrief>(
             "SELECT s.id, s.agent_id, s.role, s.backend, s.model, s.status, s.task_id, t.title AS task_title,
                     COALESCE(s.title, t.title) AS title, s.summary,
-                    COALESCE((SELECT SUM(cost_usd) FROM session_runs r WHERE r.session_id = s.id), 0)::float8 AS cost_usd,
-                    COALESCE((SELECT SUM(input_tokens + cached_input_tokens + output_tokens) FROM session_runs r WHERE r.session_id = s.id), 0)::int8 AS tokens,
-                    (SELECT COUNT(*) FROM session_runs r WHERE r.session_id = s.id) AS runs,
-                    EXISTS (SELECT 1 FROM session_runs r WHERE r.session_id = s.id AND r.status IN ('queued', 'running')) AS running,
+                    u.cost_usd, u.tokens, u.input_tokens, u.cached_input_tokens, u.runs, u.running,
                     s.created_at, s.updated_at, s.working_dir, t.target_branch AS base_branch,
                     s.plan_state, s.attempt, s.attempt_state
              FROM agent_sessions s JOIN agent_tasks t ON t.id = s.task_id
+             LEFT JOIN LATERAL (
+                 SELECT COALESCE(SUM(r.cost_usd), 0)::float8 AS cost_usd,
+                        COALESCE(SUM(r.input_tokens + r.cached_input_tokens + r.output_tokens), 0)::int8 AS tokens,
+                        COALESCE(SUM(r.input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS input_tokens,
+                        COALESCE(SUM(r.cached_input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS cached_input_tokens,
+                        COUNT(*)::int8 AS runs,
+                        COALESCE(BOOL_OR(r.status IN ('queued', 'running')), false) AS running
+                 FROM session_runs r WHERE r.session_id = s.id
+             ) u ON TRUE
              WHERE s.task_id = ANY($1)
              ORDER BY s.created_at",
         )

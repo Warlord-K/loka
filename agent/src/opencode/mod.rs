@@ -238,7 +238,7 @@ fn sandbox_spec(opts: &CliOptions<'_>, config: Option<&Path>, agent: Option<&Run
         working_dir: opts.working_dir.to_path_buf(),
         read_only: opts.approval == crate::cli::Approval::ReadOnly,
         readable,
-        readable_files: Vec::new(),
+        hidden: Vec::new(),
         hide_github_logins: false,
         state,
     }
@@ -403,6 +403,7 @@ struct Turn {
     texts: Vec<(String, String)>,
     last_message: Option<String>,
     usage: crate::cli::Usage,
+    usage_events: usize,
     cost_usd: f64,
     error: Option<String>,
     tools: u32,
@@ -455,11 +456,25 @@ impl Turn {
             "step_finish" => {
                 let n = |p: &str| part.pointer(p).and_then(|v| v.as_u64()).unwrap_or(0);
                 let (input, read, write) = (n("/tokens/input"), n("/tokens/cache/read"), n("/tokens/cache/write"));
+                let cache_write = part.pointer("/tokens/cache/write").and_then(serde_json::Value::as_u64);
+                self.usage.cache_write_input_tokens = if self.usage_events == 0 {
+                    cache_write
+                } else {
+                    self.usage.cache_write_input_tokens.zip(cache_write).map(|(total, call)| total + call)
+                };
+                let cache_usage_measured = part.pointer("/tokens/input").and_then(serde_json::Value::as_u64).is_some()
+                    && part.pointer("/tokens/cache/read").and_then(serde_json::Value::as_u64).is_some();
+                self.usage.cache_usage_measured = if self.usage_events == 0 {
+                    cache_usage_measured
+                } else {
+                    self.usage.cache_usage_measured && cache_usage_measured
+                };
                 self.usage.input_tokens += input + write;
                 self.usage.cached_input_tokens += read;
                 self.usage.output_tokens += n("/tokens/output") + n("/tokens/reasoning");
                 self.usage.context_tokens = input + read + write;
                 self.cost_usd += part.get("cost").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                self.usage_events += 1;
                 if let Some(message) = part.get("messageID").and_then(|v| v.as_str()) {
                     self.last_message = Some(message.to_string());
                 }
@@ -495,7 +510,7 @@ pub(crate) async fn acp_setup(opts: &CliOptions<'_>) -> Result<crate::acp::Setup
     if let Some(agent) = agent {
         keep.push(Box::new(agent));
     }
-    Ok(crate::acp::Setup { command, mode, model: Some(opts.model.to_string()), mcp_servers: serde_json::json!([]), keep })
+    Ok(crate::acp::Setup { command, mode, model: Some(opts.model.to_string()), mcp_servers: serde_json::json!([]), initial_prompt: None, keep })
 }
 
 async fn run_inner(opts: &CliOptions<'_>, config: Option<&Path>) -> Result<CliResult> {
@@ -610,7 +625,7 @@ async fn run_inner(opts: &CliOptions<'_>, config: Option<&Path>) -> Result<CliRe
 
 #[cfg(test)]
 mod tests {
-    use super::{opencode_mcp, rewrite_export};
+    use super::{opencode_mcp, rewrite_export, Turn};
 
     #[tokio::test]
     #[ignore]
@@ -672,6 +687,26 @@ mod tests {
         assert_eq!(messages[0]["parts"][0]["messageID"], first);
         assert_eq!(messages[0]["parts"][0]["sessionID"], session.as_str());
         assert!(rewrite_export(export, std::path::Path::new("/new"), "abc", "", Some("msg_missing")).is_err());
+    }
+
+    #[test]
+    fn step_usage_keeps_cache_writes_separate() {
+        let mut turn = Turn::default();
+        turn.feed(&json!({
+            "type": "step_finish",
+            "part": {
+                "tokens": {
+                    "input": 10,
+                    "cache": {"read": 20, "write": 3},
+                    "output": 4,
+                    "reasoning": 2
+                }
+            }
+        }), None);
+        assert_eq!(turn.usage.input_tokens, 13);
+        assert_eq!(turn.usage.cache_write_input_tokens, Some(3));
+        assert_eq!(turn.usage.cached_input_tokens, 20);
+        assert!(turn.usage.cache_usage_measured);
     }
     use serde_json::json;
 

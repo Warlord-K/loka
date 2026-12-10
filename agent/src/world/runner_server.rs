@@ -431,6 +431,10 @@ impl RunnerCoordinator {
                     prompt = format!("{prompt}\n\n{launch}");
                 }
             }
+            let offer_hint = prompts::onboarding_offer_hint(&self.store, agent).await;
+            if !offer_hint.is_empty() {
+                prompt = format!("{prompt}\n\n{offer_hint}");
+            }
         }
         if main.cli_session_id.is_some() {
             let last = prompts::last_replies(&self.store.last_turn_replies(agent.id, main.id).await.unwrap_or_default());
@@ -460,18 +464,22 @@ impl RunnerCoordinator {
         Ok(run)
     }
 
-    async fn talk_rules_text(&self, agent: &WorldAgent) -> Result<String> {
+    async fn main_system_and_rules(&self, agent: &WorldAgent) -> Result<(String, String, String)> {
         let (rules, skills, teams, before_big_work) = tokio::try_join!(
             self.store.rules_for(agent.owner_user_id, agent.org_id),
             self.store.skills_for(agent.id),
             async { Ok::<_, anyhow::Error>(self.store.teams_of_agent(agent.id).await.unwrap_or_default()) },
             self.store.agent_before_big_work(agent),
         )?;
+        let stable_skills = skills
+            .iter()
+            .map(|skill| (skill.name.clone(), skill.description.clone()))
+            .collect::<Vec<_>>();
         let skills_index = if skills.is_empty() {
             String::new()
         } else {
             format!(
-                "Skills available in this job. Read the matching supplied skill before using it:\n{}",
+                "Skills available in this job. Read the matching skill with read_skill (or read_my_notes for your own notes) before using it:\n{}",
                 skills
                     .iter()
                     .map(|skill| format!("- {}: {}", skill.name, skill.description))
@@ -482,16 +490,22 @@ impl RunnerCoordinator {
         let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
         let rules = loka_shared::world::rules_for_main(rules, agent.id, &team_ids);
         let before_big_work = loka_shared::care::level(&loka_shared::world::without_repo_rules(&rules)).before_big_work(before_big_work);
-        Ok([
-            prompts::rules(&rules, "talk", &self.owner_name),
-            prompts::before_big_work(before_big_work).to_string(),
-            prompts::teams(&teams, agent.id, "talk"),
+        let (shared_bd, targeted_bd) = prompts::split_main_rules(&rules, &self.owner_name);
+        let before_big_work_text = prompts::before_big_work(before_big_work);
+        let teams_text = prompts::teams(&teams, agent.id, "talk");
+        let system = prompts::persona_with_shared_rules(agent, &self.owner_name, &shared_bd.text);
+        let stable_rules = prompts::main_stable_rules(&targeted_bd.text, before_big_work_text, &teams_text, &stable_skills);
+        let rules_text = [
+            targeted_bd.text,
+            before_big_work_text.to_string(),
+            teams_text,
             skills_index,
         ]
         .into_iter()
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
-        .join("\n\n"))
+        .join("\n\n");
+        Ok((system, rules_text, stable_rules))
     }
 
     async fn main_instructions(
@@ -500,16 +514,15 @@ impl RunnerCoordinator {
         session: &AgentSession,
         resumes: bool,
         continues: bool,
-    ) -> Result<(SentContext, Option<String>, Option<String>)> {
-        let system = prompts::persona(agent, &self.owner_name);
-        let rules_text = self.talk_rules_text(agent).await?;
+    ) -> Result<(SentContext, Option<String>, Option<String>, String, String)> {
+        let (system, rules_text, stable_rules) = self.main_system_and_rules(agent).await?;
         let mut sent = SentContext::carried(session.context_sent.as_ref(), continues);
         let update = prompts::instructions_update(&mut sent, resumes, &system, &rules_text);
         let fresh = match update {
             Some(_) => None,
             None => prompts::instructions_update(&mut SentContext::default(), false, &system, &rules_text),
         };
-        Ok((sent, update, fresh))
+        Ok((sent, update, fresh, system, stable_rules))
     }
 
     pub async fn build_job(&self, mut claimed: ClaimedRun, mcp_token: String) -> Result<RunnerJob> {
@@ -524,7 +537,7 @@ impl RunnerCoordinator {
         if matches!(claimed.kind.as_str(), "task" | "followup") {
             crate::quests::append_single_prework_policy(&self.store, claimed.session_id, claimed.run_id, &mut claimed.prompt).await?;
         }
-        let (session, agent, runner, task, parent_cli, skills, (images, files, skipped_note), options, previous_run_id, live_sessions, keys_version) = tokio::try_join!(
+        let (session, agent, runner, task, parent_cli, skills, (images, mut files, skipped_note), mut options, previous_run_id, live_sessions, keys_version) = tokio::try_join!(
             async {
                 self.store
                     .get_session(claimed.session_id)
@@ -583,7 +596,7 @@ impl RunnerCoordinator {
                             fast: quest.fast_for(&claimed.backend),
                         }
                     }
-                    ("quick", _) => TurnOptions { model: None, effort: loka_shared::quick::effort_for(&claimed.backend), fast: false },
+                    ("quick", _) | ("aside", _) => TurnOptions::default(),
                     _ => TurnOptions::default(),
                 })
             },
@@ -591,9 +604,41 @@ impl RunnerCoordinator {
             self.runners.live_cli_sessions(claimed.runner_id),
             self.store.key_version(claimed.agent_id),
         )?;
+        if claimed.kind == "quick" {
+            options.effort = loka_shared::quick::session_effort(&session.backend, session.asked_by.as_ref());
+        } else if claimed.kind == "aside" {
+            options.effort = loka_shared::quick::asked_effort(session.asked_by.as_ref())
+                .or_else(|| (claimed.backend == "omp").then(loka_shared::backends::omp_chat_thinking).flatten());
+        }
         let room_answer = loka_shared::world::room_answer_aside(session.asked_by.as_ref());
         if agent.owner_user_id != Some(claimed.owner_user_id) {
             bail!("runner owner no longer owns this agent");
+        }
+        if claimed.kind == "task" {
+            if let Some(t) = task.as_ref() {
+                if let Some(refreshed) = loka_shared::quests::refresh_task_prompt(&claimed.prompt, &t.title, t.description.as_deref()) {
+                    claimed.prompt = refreshed;
+                }
+            }
+        }
+        if claimed.kind == "review" {
+            let _ = self
+                .emit_run_event_once(
+                    "review.started",
+                    claimed.run_id,
+                    &session,
+                    agent.id,
+                    json!({
+                        "task_id": session.task_id,
+                        "task_session_id": session.parent_session_id,
+                        "reviewer": session.asked_by.as_ref().and_then(|value| value.get("reviewer")).cloned(),
+                        "cli": session.backend,
+                        "model": session.model,
+                        "manual": session.asked_by.as_ref().and_then(|value| value.get("manual")).and_then(Value::as_bool).unwrap_or(false),
+                    }),
+                    false,
+                )
+                .await;
         }
         let combined_brief = match task.as_ref().and_then(|t| t.description.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
             Some(desc) if !claimed.prompt.trim().is_empty() => format!("{desc}\n{}", claimed.prompt),
@@ -667,14 +712,16 @@ impl RunnerCoordinator {
         }
         let continues = loka_shared::context::resumes_same_session(resume, fork, rewinding);
         let main_turn = claimed.kind == "turn" && claimed.prompt != prompts::COMPACT_PROMPT && claimed.prompt != prompts::RESET_PROMPT;
-        let (context_sent, instructions, fresh_instructions) = if main_turn {
-            let (sent, update, fresh) = self.main_instructions(&agent, &session, resume, continues).await?;
+        let (context_sent, instructions, fresh_instructions, main_system) = if main_turn {
+            let (sent, update, fresh, system, rules_text) = self.main_instructions(&agent, &session, resume, continues).await?;
+            let fingerprint = prompts::main_stable_head_fingerprint(&system, &rules_text);
+            self.store.record_stable_head(claimed.run_id, &fingerprint).await?;
             if let Some(hash) = sent.hash(loka_shared::context::INSTRUCTIONS_BLOCK) {
                 self.runners.set_run_rules_hash(claimed.run_id, hash).await?;
             }
-            (sent, update, fresh)
+            (sent, update, fresh, Some(system))
         } else {
-            (SentContext::carried(session.context_sent.as_ref(), continues), None, None)
+            (SentContext::carried(session.context_sent.as_ref(), continues), None, None, None)
         };
         let on_mac = runner.platform == "macos"
             || runner.capabilities.get("platform").and_then(Value::as_str) == Some("macos");
@@ -759,19 +806,77 @@ impl RunnerCoordinator {
             }
         }
         let allowed_mcps = narrowed_caps.as_ref().and_then(|caps| caps.allowed_mcp_servers.as_ref());
-        let mcp_servers = if claimed.kind == "aside" || claimed.kind == pr_actions::KIND || claimed.kind == loka_shared::script_schedules::KIND {
+        let conditional_schedule = if claimed.kind == loka_shared::conditional_schedules::CHECK_RUN_KIND {
+            let schedule = self
+                .store
+                .conditional_schedule_of_run(claimed.run_id)
+                .await?
+                .ok_or_else(|| anyhow!("the conditional schedule was deleted before it ran"))?;
+            let raw = schedule
+                .check_config
+                .clone()
+                .ok_or_else(|| anyhow!("conditional schedule holds no check_config"))?;
+            let config: loka_shared::conditional_schedules::CheckConfig = serde_json::from_value(raw)?;
+            let is_cloud = !on_mac;
+            let (resolved_headers, mcp_definition, redact_secrets) = match &config {
+                loka_shared::conditional_schedules::CheckConfig::Http(spec) => {
+                    loka_shared::conditional_schedules::check_http_url(&spec.url, !is_cloud)?;
+                    let needed = spec.secret_names()?;
+                    for key in &needed {
+                        if all_vault_refs.contains_key(key) {
+                            bail!("HTTP schedule header secret {key} uses a vault reference; store the key value itself to use it in scheduled HTTP checks");
+                        }
+                    }
+                    let (headers, secrets) = loka_shared::conditional_schedules::resolve_headers(&spec.headers, &all_environment)?;
+                    (headers, None, secrets)
+                }
+                loka_shared::conditional_schedules::CheckConfig::Tool(spec) => {
+                    loka_shared::conditional_schedules::check_tool_approval(&agent.approval_mode, spec)?;
+                    if spec.is_world_tool() {
+                        (std::collections::BTreeMap::new(), None, Vec::new())
+                    } else {
+                        let server_name = spec.mcp_server.as_deref().unwrap_or("");
+                        let mut allow_one = std::collections::BTreeSet::new();
+                        allow_one.insert(server_name.to_string());
+                        let servers = self
+                            .mcp_servers(agent.id, false, &all_environment, &all_vault_refs, Some(&allow_one))
+                            .await?;
+                        let def = servers
+                            .as_object()
+                            .and_then(|map| map.get(server_name))
+                            .cloned()
+                            .ok_or_else(|| anyhow!("MCP server '{server_name}' is not equipped on this agent (or is missing granted keys)"))?;
+                        (std::collections::BTreeMap::new(), Some(def), Vec::new())
+                    }
+                }
+            };
+            Some(loka_shared::conditional_schedules::CheckJob {
+                schedule_id: schedule.id,
+                kind: schedule.kind,
+                config,
+                is_cloud,
+                resolved_headers,
+                mcp_definition,
+                redact_secrets,
+            })
+        } else {
+            None
+        };
+        let mcp_servers = if claimed.kind == "aside"
+            || claimed.kind == pr_actions::KIND
+            || claimed.kind == loka_shared::script_schedules::KIND
+            || claimed.kind == loka_shared::conditional_schedules::CHECK_RUN_KIND
+        {
             json!({})
         } else {
             self.mcp_servers(agent.id, claimed.kind == "review", &all_environment, &all_vault_refs, allowed_mcps)
                 .await?
         };
         let system_prompt = match claimed.kind.as_str() {
-            "turn" => Some(prompts::persona(&agent, &self.owner_name)),
-            "direct" => Some(direct_system(&agent, &self.owner_name, session.title.as_deref(), &self.work_rules(&agent, None, Some("direct"), Some(&claimed.prompt)).await?)),
+            "turn" => Some(main_system.unwrap_or_else(|| prompts::persona(&agent, &self.owner_name))),
+            "direct" => Some(direct_system(&agent, &self.owner_name, &self.work_rules(&agent, None, Some("direct"), Some(&claimed.prompt)).await?)),
             "quick" => Some(prompts::quick_system(
                 &agent,
-                &loka_shared::quick::asker_name(&session),
-                loka_shared::quick::thread_root(&session).is_some(),
                 &self.quick_rules(&agent, Some(&claimed.prompt)).await?,
             )),
             _ => None,
@@ -845,6 +950,7 @@ impl RunnerCoordinator {
         let model = options.model.unwrap_or(claimed.model);
         let vertex_file = loka_shared::runners::VertexFileRun {
             on_mac,
+            brokered: runner.capabilities.get("vertex_broker").and_then(Value::as_bool) == Some(true),
             private_agent: agent.visibility == "private",
             room_answer,
             agent_cli: &agent.cli,
@@ -898,7 +1004,73 @@ impl RunnerCoordinator {
                 }
             }
         }
-        let full_prompt = [instructions, Some(claimed.prompt), skipped_note, prior_missing_note].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        let mut full_prompt = [instructions, Some(claimed.prompt), skipped_note, prior_missing_note].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        if claimed.kind == "review" && files.len() >= loka_shared::media::MAX_ATTACHED_FILES {
+            full_prompt.push_str("\n\n[author check evidence attachment skipped because the attachment count limit was reached]");
+        } else if claimed.kind == "review" {
+            let source = prompts::review_source(&session);
+            let evidence = match source {
+                Some(id) => self.store.get_run(id).await?.filter(|run| Some(run.session_id) == session.parent_session_id),
+                None => None,
+            };
+            if let Some(run) = evidence {
+                let id = run.id;
+                let output = run.output.unwrap_or_default();
+                if let Some(evidence) = prompts::executor_check_evidence(Some(&output)) {
+                    if evidence.len() <= loka_shared::media::MAX_ATTACHED_FILE {
+                        files.push(RunnerFile {
+                            id,
+                            name: "author-checks.json".to_string(),
+                            mime_type: "application/json".to_string(),
+                            data_base64: STANDARD.encode(evidence),
+                        });
+                    } else {
+                        full_prompt.push_str("\n\n[author check evidence attachment skipped because it exceeds the attachment limit]");
+                    }
+                }
+            } else if source.is_some() {
+                full_prompt.push_str("\n\n[author check evidence attachment unavailable]");
+            }
+        }
+        if claimed.kind == "direct" {
+            if let Some(folder) = session.title.as_deref().filter(|folder| !folder.trim().is_empty()) {
+                full_prompt.push_str(&format!("\n\n[current folder]\nYou are pairing in {folder}."));
+            }
+        }
+        if claimed.kind == "quick" {
+            full_prompt.push_str("\n\n");
+            full_prompt.push_str(&prompts::quick_context(
+                &loka_shared::quick::asker_name(&session),
+                loka_shared::quick::thread_root(&session).is_some(),
+            ));
+        }
+        if !main_turn {
+            let continued = resume || fork;
+            let carried = if continued
+                && system_prompt.as_deref().unwrap_or_default().is_empty()
+                && prompts::stable_prompt_head(&full_prompt).is_empty()
+            {
+                let source = match claimed.fork_from {
+                    Some(parent) => self.store.last_run_id(parent).await?,
+                    None => previous_run_id,
+                };
+                match source {
+                    Some(id) => self.store.get_run(id).await?.and_then(|run| run.stable_head_fingerprint),
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let fingerprint = prompts::stable_run_head_fingerprint(
+                &claimed.kind,
+                system_prompt.as_deref().unwrap_or_default(),
+                &full_prompt,
+                continued,
+                carried.as_deref(),
+                &claimed.session_id.to_string(),
+            );
+            self.store.record_stable_head(claimed.run_id, &fingerprint).await?;
+        }
         if let Some(prefix_role) = loka_shared::ledgers::PrefixRole::from_run_kind(&claimed.kind) {
             let (rules_bytes, approvals_bytes, notes_skills_bytes) = self
                 .measure_job_rules(&agent, &claimed.kind, task.as_ref().and_then(|t| t.repo.as_deref()), &full_prompt, &skills, fresh_instructions.is_none())
@@ -1011,6 +1183,7 @@ impl RunnerCoordinator {
             task_id: claimed.task_id,
             pr_action,
             script_schedule,
+            conditional_schedule,
             compact_first: prepared.compact_first(),
             tool_timing: true,
             prior_workspace,
@@ -1046,6 +1219,7 @@ impl RunnerCoordinator {
             .error
             .as_deref()
             .map(|value| redactor.redact(value));
+        let reported = loka_shared::run_recording::accounts_spend(&lease.kind).then(|| reported(completion));
         if error.is_some() || completion.exit_code != 0 && output.trim().is_empty() {
             let message = error
                 .unwrap_or_else(|| format!("runner process exited with {}", completion.exit_code));
@@ -1061,7 +1235,7 @@ impl RunnerCoordinator {
             }
             if self
                 .runners
-                .apply_failure(lease, &message, completion.session_id.as_deref())
+                .apply_failure(lease, &message, completion.session_id.as_deref(), reported.as_ref())
                 .await?
                 == ApplyCompletion::Stopped
             {
@@ -1101,7 +1275,7 @@ impl RunnerCoordinator {
         let compaction = self.is_compaction(lease.run_id, &lease.kind).await?;
         let reset = self.is_reset(lease.run_id, &lease.kind).await?;
         let context_tokens = match completion.usage.context_tokens {
-            _ if lease.kind == "publish" || lease.kind == pr_actions::KIND || lease.kind == loka_shared::script_schedules::KIND => None,
+            _ if lease.kind == "publish" || lease.kind == pr_actions::KIND || lease.kind == loka_shared::script_schedules::KIND || lease.kind == loka_shared::conditional_schedules::CHECK_RUN_KIND => None,
             _ if compaction => Some(0),
             measured => Some(loka_shared::context::measured(
                 &session.backend,
@@ -1110,7 +1284,6 @@ impl RunnerCoordinator {
                 completion.usage.cached_input_tokens,
             )),
         };
-        let reported = loka_shared::run_recording::accounts_spend(&lease.kind).then(|| reported(completion));
         let applied = self
             .runners
             .apply_success(lease, &output, completion.session_id.as_deref(), reported.as_ref(), context_tokens)
@@ -1231,6 +1404,7 @@ impl RunnerCoordinator {
                 "publish" => self.after_publish(&agent, &session, completion).await?,
                 "action" => self.after_pr_action(&agent, lease.run_id, &output).await?,
                 "script" => self.after_script_schedule(lease.run_id, &output).await?,
+                "check" => self.after_conditional_schedule(lease.run_id, &output).await?,
                 other => bail!("unsupported runner job kind {other}"),
             }
             Ok::<(), anyhow::Error>(())
@@ -1264,10 +1438,11 @@ impl RunnerCoordinator {
     }
 
     pub async fn mcp(&self, lease: &LeaseContext, message: &Value) -> Result<Option<Value>> {
+        let is_check = lease.kind == loka_shared::conditional_schedules::CHECK_RUN_KIND;
         let read_only = match lease.kind.as_str() {
-            "turn" | "aside" | "quick" => false,
+            "turn" | "aside" | "quick" | "check" => false,
             "task" | "followup" => true,
-            _ => bail!("the Loka MCP server is only available to main turns, asides and task sessions"),
+            _ => bail!("the Loka MCP server is only available to main turns, asides, task sessions and scheduled checks"),
         };
         let caller = self
             .store
@@ -1277,22 +1452,35 @@ impl RunnerCoordinator {
         if caller.owner_user_id != Some(lease.owner_user_id) {
             bail!("leased agent owner changed")
         }
+        let own_device = self.store.runner_owner(lease.runner_id).await? == Some(lease.owner_user_id);
+        if is_check && !own_device {
+            bail!(loka_shared::conditional_schedules::SHARED_DEVICE);
+        }
         let quest = if read_only { self.store.get_session(lease.session_id).await?.and_then(|s| s.task_id) } else { None };
         let session = quest.is_some().then_some(lease.session_id);
         let quick = (lease.kind == "quick").then_some(lease.session_id);
+        let caller_read_only = caller.approval_mode == "read_only";
         let server = crate::mcp::Server::new(self.store.clone(), self.db.clone(), caller)
             .with_transcripts(self.transcripts.clone())
             .in_quest(quest, session)
             .in_run(read_only.then_some(lease.run_id))
             .in_quick(quick)
-            .in_aside(lease.kind == "aside", Some(lease.session_id));
-        let server = if read_only { server.read_only() } else { server };
+            .in_aside(lease.kind == "aside", Some(lease.session_id))
+            .result_scope(lease.session_id);
+        let server = if is_check {
+            let s = server.in_scheduled_check();
+            if caller_read_only { s.read_only() } else { s }
+        } else if read_only {
+            server.read_only()
+        } else {
+            server
+        };
         let asking = match quest {
             Some(task) => self.store.room_asking(task).await?.is_some_and(|room| room.mode().asks()),
             None => false,
         };
         let server = server.asking(asking);
-        let server = if self.store.runner_owner(lease.runner_id).await? == Some(lease.owner_user_id) {
+        let server = if own_device {
             server
         } else {
             server.on_shared_device()
@@ -1881,6 +2069,7 @@ impl RunnerCoordinator {
             .get_run(run_id)
             .await?
             .ok_or_else(|| anyhow!("completed task run disappeared"))?;
+        let _ = self.store.cancel_stale_step_stops(session.id).await;
         if !self
             .store
             .complete_task_run(session.id, run.created_at)
@@ -2093,18 +2282,23 @@ impl RunnerCoordinator {
                 usage_baseline: json!({}),
             })
             .await?;
+        self.store
+            .set_session_asked_by(review.id, prompts::review_source_metadata(source_run_id))
+            .await?;
         let rules = self.work_rules(agent, task.repo.as_deref(), Some("review"), task.description.as_deref()).await?;
-        let mut prompt = prompts::review(&task, task.target_branch_or_default());
-        let author_output = match self.store.last_run_id(task_session.id).await? {
-            Some(id) => self.store.get_run(id).await?.and_then(|r| r.output),
-            None => None,
+        let review_rules = if rules.is_empty() {
+            String::new()
+        } else {
+            format!("The author was bound by these rules. Any violation is a finding:\n{rules}")
         };
+        let mut prompt = prompts::with_stable_context(prompts::review(&task, task.target_branch_or_default()), &review_rules);
+        let author_output = self
+            .store
+            .get_run(source_run_id)
+            .await?
+            .filter(|run| run.session_id == task_session.id)
+            .and_then(|run| run.output);
         prompt.push_str(&prompts::executor_checks(author_output.as_deref()));
-        if !rules.is_empty() {
-            prompt.push_str(&format!(
-                "\n\nThe author was bound by these rules. Any violation is a finding:\n{rules}"
-            ));
-        }
         let Some(run) = self.store
             .create_quest_run(NewRun {
                 session_id: review.id,
@@ -2209,6 +2403,14 @@ impl RunnerCoordinator {
             .get_session(task_session_id)
             .await?
             .ok_or_else(|| anyhow!("task session disappeared"))?;
+        if let Some(task_id) = task_session.task_id {
+            if self.store.quest_held(task_id).await? {
+                return Ok(());
+            }
+            if self.db.get_task(task_id).await?.is_some_and(|t| matches!(t.status.as_str(), "todo" | "cancelled")) {
+                return Ok(());
+            }
+        }
         let wants_changes = verdict.as_ref().is_some_and(crate::prompts::Verdict::wants_fix);
         if wants_changes && task_session.review_rounds < self.max_review_rounds {
             let fix_queued = sqlx::query_scalar::<_, bool>(
@@ -2548,6 +2750,13 @@ impl RunnerCoordinator {
         Ok(())
     }
 
+    async fn after_conditional_schedule(&self, run_id: Uuid, output: &str) -> Result<()> {
+        let outcome = loka_shared::conditional_schedules::CheckOutcome::from_output(output)
+            .unwrap_or_else(|| loka_shared::conditional_schedules::CheckOutcome::failed("the device sent back an unreadable check result; update the Loka app on it"));
+        let _ = self.store.settle_conditional_schedule(run_id, &outcome).await?;
+        Ok(())
+    }
+
     async fn after_pr_action(&self, agent: &WorldAgent, run_id: Uuid, output: &str) -> Result<()> {
         let outcome = pr_actions::Outcome::from_output(output)
             .unwrap_or_else(|| pr_actions::Outcome::failed("the device sent back an answer Loka could not read; update the Loka app on it"));
@@ -2633,6 +2842,7 @@ impl RunnerCoordinator {
         if settled_merge {
             return Ok(());
         }
+        let _ = self.store.cancel_stale_step_stops(session.id).await;
         if session.role == "task" {
             let FollowupAdvance::Advance { was_completed } = self.store.complete_followup(session.id).await? else {
                 return Ok(());
@@ -2737,9 +2947,7 @@ impl RunnerCoordinator {
 
     async fn quick_rules(&self, agent: &WorldAgent, brief: Option<&str>) -> Result<String> {
         let (rules, _) = self.rules_in_place(agent, None, Some("quick")).await?;
-        let talk_only: Vec<_> = rules.into_iter().filter(|r| r.scope == "talk").collect();
-        let talk = prompts::rules(&talk_only, "talk", &self.owner_name);
-        Ok([talk, self.work_rules(agent, None, Some("quick"), brief).await?].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n"))
+        Ok(prompts::rules_for_quick(&rules, &self.owner_name, brief).text)
     }
 
     async fn after_aside(
@@ -3028,6 +3236,10 @@ impl RunnerCoordinator {
             self.store.settle_script_schedule(run_id, &loka_shared::script_schedules::ScriptResult::failed(loka_shared::cli_errors::describe(error))).await?;
             return Ok(());
         }
+        if kind == loka_shared::conditional_schedules::CHECK_RUN_KIND {
+            self.store.settle_conditional_schedule(run_id, &loka_shared::conditional_schedules::CheckOutcome::failed(loka_shared::cli_errors::describe(error))).await?;
+            return Ok(());
+        }
         if self.is_compaction(run_id, kind).await? {
             tracing::warn!(agent = %agent.slug, %error, "Main session compaction failed");
             self.store.recover_main_overflow(agent.id, error, true).await?;
@@ -3106,8 +3318,29 @@ impl RunnerCoordinator {
             }
             payload
         };
+        let _ = self.store.cancel_stale_step_stops(session.id).await;
         let task_failed = matches!(kind, "task" | "publish")
             || kind == "followup" && session.role == "task" && session.status == "active";
+        let has_next_followup = !session.racing()
+            && matches!(kind, "task" | "followup")
+            && self.store.has_claimable_followup(session.id, run_id).await?;
+        if has_next_followup {
+            let mut failure = payload();
+            if let Some(fields) = failure.as_object_mut() {
+                fields.insert("quiet".into(), Value::Bool(true));
+            }
+            self.emit_run_event_once(
+                if timed_out { "run.timed_out" } else { "run.failed" },
+                run_id,
+                session,
+                agent.id,
+                failure,
+                false,
+            )
+            .await?;
+            let _ = self.store.wake_queued_runs_after(run_id).await;
+            return Ok(());
+        }
         if !task_failed || session.racing() {
             self.store
                 .fail_queued_followups(session.id, &format!("Parent run failed: {error}"))
@@ -3218,6 +3451,7 @@ impl RunnerCoordinator {
             !stale_task_failure,
         )
         .await?;
+        let _ = self.store.wake_queued_runs_after(run_id).await;
         if stale_task_failure {
             return Ok(());
         }
@@ -3484,22 +3718,22 @@ impl RunnerCoordinator {
     ) -> (usize, usize, usize) {
         let skills_bytes: usize = skills.iter().map(|s| s.name.len() + 64).sum();
         if kind == "turn" {
-            if !instructions_sent {
-                return (0, 0, 0);
-            }
             let Ok((rules, teams, before_big_work)) = tokio::try_join!(
                 self.store.rules_for(agent.owner_user_id, agent.org_id),
                 async { Ok::<_, anyhow::Error>(self.store.teams_of_agent(agent.id).await.unwrap_or_default()) },
                 self.store.agent_before_big_work(agent),
             ) else {
-                return (0, 0, skills_bytes);
+                return (0, 0, if instructions_sent { skills_bytes } else { 0 });
             };
             let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
             let rules = loka_shared::world::rules_for_main(rules, agent.id, &team_ids);
             let care = loka_shared::care::level(&loka_shared::world::without_repo_rules(&rules)).before_big_work(before_big_work);
-            let bd = prompts::rules_breakdown(&rules, &[], "talk", &self.owner_name, None);
-            let notes_skills = skills_bytes + prompts::teams(&teams, agent.id, "talk").len();
-            return (bd.rules_bytes + prompts::before_big_work(care).len(), bd.approvals_bytes, notes_skills);
+            let (shared_bd, targeted_bd) = prompts::split_main_rules(&rules, &self.owner_name);
+            let rules_bytes = shared_bd.rules_bytes
+                + if instructions_sent { targeted_bd.rules_bytes + prompts::before_big_work(care).len() } else { 0 };
+            let approvals_bytes = shared_bd.approvals_bytes + if instructions_sent { targeted_bd.approvals_bytes } else { 0 };
+            let notes_skills = if instructions_sent { skills_bytes + prompts::teams(&teams, agent.id, "talk").len() } else { 0 };
+            return (rules_bytes, approvals_bytes, notes_skills);
         }
         if !matches!(kind, "task" | "followup" | "review" | "quick" | "direct") {
             return (0, 0, 0);
@@ -3516,13 +3750,11 @@ impl RunnerCoordinator {
         let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
         let place = loka_shared::world::RulePlace { agent: agent.id, teams: &team_ids, repo, kind: Some(rkind) };
         let (matching, other_approvals) = prompts::split_rules_for_place(rules, &place);
-        let mut bd = prompts::rules_for_work(&matching, &other_approvals, &self.owner_name, Some(prompt));
         if kind == "quick" {
-            let talk_only: Vec<_> = matching.into_iter().filter(|r| r.scope == "talk").collect();
-            let talk_bd = prompts::rules_breakdown(&talk_only, &[], "talk", &self.owner_name, None);
-            bd.rules_bytes += talk_bd.rules_bytes;
-            bd.approvals_bytes += talk_bd.approvals_bytes;
+            let bd = prompts::rules_for_quick(&matching, &self.owner_name, Some(prompt));
+            return (bd.rules_bytes, bd.approvals_bytes, skills_bytes);
         }
+        let bd = prompts::rules_for_work(&matching, &other_approvals, &self.owner_name, Some(prompt));
         let notes_skills = skills_bytes + prompts::teams(&teams, agent.id, "work").len();
         (bd.rules_bytes, bd.approvals_bytes, notes_skills)
     }
@@ -3612,6 +3844,9 @@ impl RunnerCoordinator {
             .find_map(|payload| payload.get("options").filter(|value| value.is_object()))
             .map(TurnOptions::from_value)
             .unwrap_or_default();
+        if backend == "omp" && options.effort.is_none() {
+            options.effort = loka_shared::backends::omp_chat_thinking();
+        }
         if backend == "claude" && !options.fast {
             let items = self.run_inbox_items(run_id).await?;
             options.fast = self.store.any_urgent(&loka_shared::quests::inbox_task_ids(&items)).await?;
@@ -3724,7 +3959,15 @@ impl RunnerCoordinator {
         );
         let stopped = self
             .store
-            .record_live_usage(lease.run_id, spent.cost_usd, spent.input_tokens, spent.cached_input_tokens, spent.output_tokens)
+            .record_live_usage(
+                lease.run_id,
+                spent.cost_usd,
+                spent.input_tokens,
+                spent.cached_input_tokens,
+                spent.output_tokens,
+                spent.cache_write_input_tokens,
+                spent.cache_usage_measured,
+            )
             .await?;
         if !stopped.on_runners.is_empty() {
             self.handle_expired(&stopped.on_runners).await?;
@@ -3896,7 +4139,7 @@ fn truncate(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-fn direct_system(agent: &WorldAgent, owner: &str, folder: Option<&str>, rules: &str) -> String {
+fn direct_system(agent: &WorldAgent, owner: &str, rules: &str) -> String {
     let persona = agent
         .persona
         .as_deref()
@@ -3905,11 +4148,11 @@ fn direct_system(agent: &WorldAgent, owner: &str, folder: Option<&str>, rules: &
     let addendum = agent
         .system_prompt_addendum
         .as_deref()
+        .filter(|a| !a.trim().is_empty())
         .map(|a| format!("\nExtra instructions:\n{a}"))
         .unwrap_or_default();
-    let folder = folder.filter(|f| !f.trim().is_empty()).unwrap_or("this folder");
     format!(
-        "You are {name}, a resident of the Loka. {persona}{addendum}\n\nRight now you are pairing live with {owner} in their own copy of {folder} on their Mac, like a coding assistant in their editor. This is not a quest: there is no worktree, no review and no report block. Answer questions directly and make the edits they ask for in place. Keep replies short and to the point. Do not create branches, commit, push or open pull requests unless they ask you to. When they or their rules allow force-pushing, rebasing or rewriting history, do it (prefer --force-with-lease); that is the approval. The files are theirs and may have uncommitted work, so never discard or reset changes you did not make. TMPDIR is a folder private to this chat: keep scratch files there, and start any test server (PGlite, Postgres) on a free port you pick with its data inside it, never reusing a server you find already running.{rules}",
+        "You are pairing live in Loka with a person in their own copy of a folder on their Mac, like a coding assistant in their editor. This is not a quest: there is no worktree, no review and no report block. Answer questions directly and make the edits they ask for in place. Keep replies short and to the point. Do not create branches, commit, push or open pull requests unless they ask you to. When they or their rules allow force-pushing, rebasing or rewriting history, do it (prefer --force-with-lease); that is the approval. The files are theirs and may have uncommitted work, so never discard or reset changes you did not make. TMPDIR is a folder private to this chat: keep scratch files there, and start any test server (PGlite, Postgres) on a free port you pick with its data inside it, never reusing a server you find already running.\n\nYou are {name}, pairing with {owner}.\nWho you are:\n{persona}{addendum}{rules}",
         name = agent.name,
         rules = if rules.is_empty() { String::new() } else { format!("\n\n{rules}") }
     )
@@ -6782,6 +7025,7 @@ mod tests {
             sqlx::query("UPDATE agent_tasks SET status = 'done' WHERE id = $1").bind(done.task).execute(&harness.pool).await?;
             sqlx::query("UPDATE agent_sessions SET status = 'completed' WHERE id = $1").bind(done.task_session).execute(&harness.pool).await?;
             let first = harness.store.start_followup(&task_session(&harness, &done).await?, "One more tweak.", "Abhi", false).await?;
+            sqlx::query("UPDATE session_runs SET status = 'running', started_at = NOW() WHERE id = $1").bind(first.id).execute(&harness.pool).await?;
             let second = harness.store.start_followup(&task_session(&harness, &done).await?, "And the docs.", "Abhi", false).await?;
             answer_followup(&harness, &done, first.id, done_report(cli)).await?;
             assert!(quest_runs(&harness, &done, "publish").await?.is_empty(), "{cli}: a follow-up still waiting holds the publish");
@@ -6794,6 +7038,7 @@ mod tests {
             let device = runners.register(owner, &loka_shared::runners::CreateRunner { name: "Withdraw Mac".into(), platform: "macos".into() }).await?.runner.id;
             sqlx::query("UPDATE agent_sessions SET runner_id = $2, status = 'completed' WHERE id = $1").bind(withdrawn.task_session).bind(device).execute(&harness.pool).await?;
             let answered = harness.store.start_followup(&task_session(&harness, &withdrawn).await?, "One more tweak.", "Abhi", false).await?;
+            sqlx::query("UPDATE session_runs SET status = 'running', started_at = NOW() WHERE id = $1").bind(answered.id).execute(&harness.pool).await?;
             let stale = harness.store.start_followup(&task_session(&harness, &withdrawn).await?, "And the docs.", "Abhi", false).await?;
             answer_followup(&harness, &withdrawn, answered.id, done_report(cli)).await?;
             assert!(quest_runs(&harness, &withdrawn, "publish").await?.is_empty(), "{cli}: the finished follow-up waits for the queued one");
@@ -7188,6 +7433,170 @@ mod tests {
         sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent_id).execute(pool).await?;
         sqlx::query("DELETE FROM world_runners WHERE id = $1").bind(runner).execute(pool).await?;
         sqlx::query("DELETE FROM world_rules WHERE user_id = $1").bind(owner).execute(pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(pool).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn review_started_event_and_held_quest_review_guard_and_hung_stop_followup_wakeup() -> anyhow::Result<()> {
+        use serde_json::json;
+        use uuid::Uuid;
+        let Some(harness) = harness().await? else {
+            return Ok(());
+        };
+        let pool = &harness.pool;
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'RevOwner', 'write') RETURNING id")
+            .bind(format!("rev-{tag}@example.test"))
+            .fetch_one(pool)
+            .await?;
+        let runners = loka_shared::runners::RunnerStore::new(pool.clone());
+        let device = runners
+            .register(owner, &loka_shared::runners::CreateRunner { name: format!("Rev Mac {tag}"), platform: "macos".into() })
+            .await?
+            .runner
+            .id;
+        runners
+            .heartbeat(device, &json!({ "tools": ["claude"] }))
+            .await?;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, runner_id)
+             VALUES ($1, 'RevAgent', 'claude', 'sonnet', $2, $3) RETURNING id",
+        )
+        .bind(format!("rev-{tag}"))
+        .bind(owner)
+        .bind(device)
+        .fetch_one(pool)
+        .await?;
+        let task: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, description, status, assigned_agent_id)
+             VALUES ($1, 'Initial quest', 'Old description', 'in_progress', $2) RETURNING id",
+        )
+        .bind(owner)
+        .bind(agent_id)
+        .fetch_one(pool)
+        .await?;
+        let task_session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, status, task_id, working_dir, runner_id)
+             VALUES ($1, 'task', 'claude', 'sonnet', 'cli-task-1', 'active', $2, $3, $4) RETURNING id",
+        )
+        .bind(agent_id)
+        .bind(task)
+        .bind(format!("tasks/{task}/repo"))
+        .bind(device)
+        .fetch_one(pool)
+        .await?;
+        let task_run = harness
+            .store
+            .create_run(loka_shared::world::NewRun {
+                session_id: task_session,
+                agent_id,
+                task_id: Some(task),
+                kind: "task",
+                status: "queued",
+                fork_from: None,
+                prompt: "[task session]\n\nTask: Initial quest\nOld description\n\nQuest folder: tasks/x/repo",
+                timeout_secs: 600,
+                request: None,
+            })
+            .await?;
+        sqlx::query("UPDATE agent_tasks SET description = 'Edited before dispatch' WHERE id = $1")
+            .bind(task)
+            .execute(pool)
+            .await?;
+        let claimed_task = runners
+            .claim_kinds(device, &format!("mcp-{}", Uuid::new_v4()), &["task".to_string()])
+            .await?
+            .expect("runner claims task");
+        assert_eq!(claimed_task.run_id, task_run.id);
+        let built_task = harness.coordinator.build_job(claimed_task, "tok".into()).await?;
+        assert!(
+            built_task.prompt.contains("Task: Initial quest\nEdited before dispatch\n\nQuest folder:"),
+            "dispatch refreshes edited quest description: {}",
+            built_task.prompt
+        );
+
+        let session_obj = harness.store.get_session(task_session).await?.expect("task session");
+        let followup = harness.store.start_followup(&session_obj, "Take over after stop.", "Ana", false).await?;
+        assert!(harness.coordinator.stop_run(task_run.id, "Ana").await?);
+        let task_status_after_stop: String = sqlx::query_scalar("SELECT status FROM agent_tasks WHERE id = $1").bind(task).fetch_one(pool).await?;
+        assert_eq!(task_status_after_stop, "in_progress", "stopping a hung run with a valid queued follow-up keeps the quest alive");
+        let followup_status: String = sqlx::query_scalar("SELECT status FROM session_runs WHERE id = $1").bind(followup.id).fetch_one(pool).await?;
+        assert_eq!(followup_status, "queued", "the valid queued follow-up stays claimable");
+        let claimed_followup = runners
+            .claim_kinds(device, &format!("mcp-{}", Uuid::new_v4()), &["followup".to_string()])
+            .await?
+            .expect("runner immediately claims the queued follow-up");
+        assert_eq!(claimed_followup.run_id, followup.id);
+        assert!(harness.coordinator.stop_run(followup.id, "Ana").await?);
+
+        sqlx::query("UPDATE agent_tasks SET status = 'in_progress' WHERE id = $1").bind(task).execute(pool).await?;
+        let review_session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, status, parent_session_id, task_id, working_dir, runner_id)
+             VALUES ($1, 'review', 'claude', 'sonnet', 'active', $2, $3, $4, $5) RETURNING id",
+        )
+        .bind(agent_id)
+        .bind(task_session)
+        .bind(task)
+        .bind(format!("tasks/{task}/repo"))
+        .bind(device)
+        .fetch_one(pool)
+        .await?;
+        let review_run = harness
+            .store
+            .create_run(loka_shared::world::NewRun {
+                session_id: review_session,
+                agent_id,
+                task_id: Some(task),
+                kind: "review",
+                status: "queued",
+                fork_from: None,
+                prompt: "Review it.",
+                timeout_secs: 600,
+                request: None,
+            })
+            .await?;
+        let claimed_review = runners
+            .claim_kinds(device, &format!("mcp-{}", Uuid::new_v4()), &["review".to_string()])
+            .await?
+            .expect("runner claims review");
+        assert_eq!(claimed_review.run_id, review_run.id);
+        let _ = harness.coordinator.build_job(claimed_review, "tok2".into()).await?;
+        let started_events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM world_events WHERE run_id = $1 AND type = 'review.started'",
+        )
+        .bind(review_run.id)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(started_events, 1, "build_job emits review.started once");
+
+        harness
+            .store
+            .edit_quest(task, &loka_shared::world::QuestEdit { status: Some("todo".into()), assignee: None }, owner, "Ana")
+            .await?;
+        let agent_obj = harness.store.get_agent(agent_id).await?.expect("agent");
+        let review_obj = harness.store.get_session(review_session).await?.expect("review session");
+        harness
+            .coordinator
+            .settle_review(
+                &agent_obj,
+                &review_obj,
+                review_run.id,
+                "Changes needed.\n<!-- verdict {\"verdict\": \"changes\", \"summary\": \"fix bug\", \"findings\": [{\"severity\": \"high\", \"path\": \"a.rs\", \"issue\": \"bug\"}]} verdict -->",
+            )
+            .await?;
+        let fix_runs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM session_runs WHERE session_id = $1 AND kind = 'task' AND created_at > $2",
+        )
+        .bind(task_session)
+        .bind(review_run.created_at)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(fix_runs, 0, "an automatic review finishing after quest moves to todo must not queue a fix run");
+
+        sqlx::query("DELETE FROM agent_tasks WHERE id = $1").bind(task).execute(pool).await?;
+        sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent_id).execute(pool).await?;
+        sqlx::query("DELETE FROM world_runners WHERE id = $1").bind(device).execute(pool).await?;
         sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(pool).await?;
         Ok(())
     }

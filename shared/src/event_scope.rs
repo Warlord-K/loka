@@ -25,6 +25,7 @@ pub(crate) const ORG_VISIBLE: &[&str] = &[
     "run.activity",
     "run.completed",
     "task.",
+    "review.started",
     "review.finished",
     "milestones.updated",
     "skill.updated",
@@ -286,5 +287,11 @@ mod tests {
         assert!(!private_from(&event("agent.typing", Some(mine), None, typing_for_guest), other, crate::access::Role::Write, &HashSet::new()));
         let typing_in_channel = json!({ "typing": true, "channel_id": Uuid::new_v4().to_string() });
         assert!(!private_from(&event("agent.typing", Some(theirs), None, typing_in_channel), me, crate::access::Role::Write, &owned), "channel typing follows the channel's own visibility");
+    }
+
+    #[test]
+    fn review_started_is_org_visible() {
+        assert!(org_visible("review.started"));
+        assert!(org_visible("review.finished"));
     }
 }

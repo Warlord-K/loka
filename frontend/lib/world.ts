@@ -5,6 +5,25 @@ import type { Asking, DecisionStatus, DecisionSummary, MixSlot, Party, QuestionM
 import { collectRunEventPages } from "./run-event-pages";
 import { runCommandPayload, type RunShell } from "./run-device";
 import { rememberAvatars } from "./avatars";
+import type {
+  ScheduleCheckConfig,
+  ScheduleCompareOp,
+  ScheduleCondition,
+  ScheduleJsonOp,
+  ScheduleKind,
+  ScheduleNotifyMode,
+  ScheduleSignalState,
+} from "./conditional-schedules";
+export type {
+  ScheduleCheckConfig,
+  ScheduleCompareOp,
+  ScheduleCondition,
+  ScheduleJsonOp,
+  ScheduleKind,
+  ScheduleNotifyMode,
+  ScheduleSignalState,
+};
+export { scheduleKindLabel, scheduleTargetText, summarizeCondition, wakeGateLine } from "./conditional-schedules";
 
 function withAvatars<T extends { id: string; avatar?: string | null }>(people: T[]): T[] {
   rememberAvatars(people);
@@ -116,6 +135,8 @@ export interface WorldAgent {
   is_main: boolean;
   cost_usd: number;
   tokens: number;
+  input_tokens?: number | null;
+  cached_input_tokens?: number | null;
   jobs?: AgentJob[];
 }
 
@@ -192,7 +213,25 @@ export interface GithubSettings {
   devices: GithubDevice[];
 }
 
-export interface AgentWatch {
+export interface WakeGateFields {
+  condition?: ScheduleCondition | null;
+  notify_mode?: ScheduleNotifyMode;
+  cooldown_minutes?: number | null;
+  last_signal_state?: "ok" | "triggered" | "error";
+  last_signal_summary?: string | null;
+  events_received?: number;
+  wakes_triggered?: number;
+  last_event_at?: string | null;
+  last_wake_at?: string | null;
+}
+
+export interface WakeGateChange {
+  condition: ScheduleCondition | null;
+  notify_mode?: ScheduleNotifyMode;
+  cooldown_minutes?: number | null;
+}
+
+export interface AgentWatch extends WakeGateFields {
   id: string;
   event_type: string;
   match: Record<string, string | number | boolean>;
@@ -303,9 +342,39 @@ export function draftDecision(drafts: Draft[], decisions: { approved: boolean; b
   return `My decisions on your drafts:\n${lines.join("\n")}`;
 }
 
+export interface RuleOfferMeta {
+  body: string;
+  scope: "all" | "talk" | "work";
+  target: "agent" | "all" | "org";
+  agent_id: string;
+  agent_name: string;
+  reason?: string | null;
+}
+
+export interface RuleOfferAnswer {
+  status: "saved" | "dismissed";
+  rule_id?: string | null;
+  body?: string | null;
+  scope?: string | null;
+  target?: string | null;
+}
+
+export interface OutcomeOfferMeta {
+  key: string;
+  title: string;
+  summary: string;
+  accept_label: string;
+  accept_message: string;
+}
+
+export interface OutcomeOfferAnswer {
+  status: "accepted" | "dismissed";
+  key: string;
+}
+
 export interface MessageMeta {
   quote?: { text: string; label?: string; source?: string };
-  kind?: "ask" | "quest" | "voice" | "shell" | "reset" | "equip" | "ui";
+  kind?: "ask" | "quest" | "voice" | "shell" | "reset" | "equip" | "ui" | "rule_offer" | "outcome_offer";
   ui?: unknown;
   keys?: string[];
   voice_request?: boolean;
@@ -358,6 +427,10 @@ export interface MessageMeta {
   failed?: boolean;
   browser_help?: { task_id: string; session_id: string; site: string; url: string; title?: string };
   host_access?: { task_id: string; session_id: string; command: string; similar?: string | null; repo?: string | null; scopes?: string[] };
+  rule_offer?: RuleOfferMeta;
+  rule_offer_answered?: RuleOfferAnswer;
+  outcome_offer?: OutcomeOfferMeta;
+  outcome_offer_answered?: OutcomeOfferAnswer;
 }
 
 export interface QuickBrief {
@@ -475,6 +548,8 @@ export interface SessionBrief {
   summary: string | null;
   cost_usd: number;
   tokens: number;
+  input_tokens: number;
+  cached_input_tokens: number;
   runs: number;
   running: boolean;
   created_at: string;
@@ -492,6 +567,8 @@ export interface AgentUsageRow {
   cost_usd: number;
   input_tokens: number;
   cached_input_tokens: number;
+  measured_input_tokens?: number | null;
+  measured_cached_input_tokens?: number | null;
   output_tokens: number;
 }
 
@@ -569,6 +646,8 @@ export interface SessionRun {
   cost_usd: number;
   input_tokens: number;
   cached_input_tokens: number;
+  cache_usage_measured?: boolean;
+  cache_write_input_tokens?: number | null;
   output_tokens: number;
   created_at: string;
   started_at?: string | null;
@@ -882,7 +961,7 @@ export interface SharedKeysResponse {
   keys: SharedKey[];
 }
 
-export interface AgentFeed {
+export interface AgentFeed extends WakeGateFields {
   id: string;
   agent_id: string;
   kind: "rss" | "webhook";
@@ -945,6 +1024,7 @@ async function feedJson<T>(res: Response): Promise<T> {
   return (await res.json()) as T;
 }
 
+
 export interface AgentSchedule {
   id: string;
   agent_id: string;
@@ -954,14 +1034,70 @@ export interface AgentSchedule {
   run_at: string | null;
   next_run_at: string | null;
   enabled: boolean;
-  kind?: "routine" | "heartbeat" | "action";
+  kind?: ScheduleKind;
   task_id?: string | null;
   action?: { kind: "merge" | "delete_branch" | "close" | "rerun_checks"; repo: string; number: number; sha: string; check?: string };
   on_event?: "task.finished" | "task.merged" | "task.pr_closed";
   fired?: { type: string; at?: string };
   outcome?: { status: "ran" | "skipped" | "failed"; reason: string; merge_sha?: string | null; at?: string };
   run_id?: string | null;
+  script?: { command: string; cwd?: string | null; timeout_secs?: number; label?: string | null } | null;
+  check_config?: ScheduleCheckConfig | null;
+  condition?: ScheduleCondition | null;
+  notify_mode?: ScheduleNotifyMode;
+  notify_recovery?: boolean;
+  cooldown_minutes?: number | null;
+  last_checked_at?: string | null;
+  last_signal_state?: ScheduleSignalState;
+  last_signal_at?: string | null;
+  last_signal_summary?: string | null;
+  checks_run?: number;
+  wakes_triggered?: number;
 }
+
+export interface ScheduleCreateInput {
+  name: string;
+  prompt: string;
+  cron_expression?: string;
+  run_at?: string;
+  kind?: "routine" | "heartbeat" | "script" | "http" | "tool";
+  command?: string;
+  cwd?: string;
+  url?: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  tool_name?: string;
+  tool_args?: Record<string, unknown>;
+  mcp_server?: string;
+  timeout_secs?: number;
+  condition?: ScheduleCondition;
+  notify_mode?: ScheduleNotifyMode;
+  notify_recovery?: boolean;
+  cooldown_minutes?: number;
+}
+
+export interface ScheduleUpdateInput {
+  prompt?: string;
+  cron_expression?: string;
+  enabled?: boolean;
+  command?: string;
+  cwd?: string;
+  url?: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  tool_name?: string;
+  tool_args?: Record<string, unknown>;
+  mcp_server?: string;
+  timeout_secs?: number;
+  condition?: ScheduleCondition;
+  clear_condition?: boolean;
+  notify_mode?: ScheduleNotifyMode;
+  notify_recovery?: boolean;
+  cooldown_minutes?: number;
+}
+
 
 const ACTION_EVENT_WORDS: Record<string, string> = {
   "task.finished": "the quest finishes its review",
@@ -1017,6 +1153,7 @@ export interface TaskBrief {
   pace?: QuestPace | null;
   decisions?: DecisionSummary | null;
   asking?: Asking | null;
+  handoff_note?: string | null;
 }
 
 export type QuestPace = "normal" | "quick" | "urgent";
@@ -1075,6 +1212,8 @@ export interface QuestRoomTask {
   pr_url: string | null;
   past_prs?: PastPr[];
   assigned_agent_id: string | null;
+  assignee_user_id?: string | null;
+  handoff_note?: string | null;
   user_id: string | null;
   result_content: string | null;
   error_message: string | null;
@@ -1110,6 +1249,7 @@ export interface QuestPatch extends QuestOptions {
   time_limit_minutes?: number | null;
   assigned_agent_id?: string | null;
   assignee_user_id?: string | null;
+  handoff_note?: string | null;
 }
 
 export interface Milestone {
@@ -1144,7 +1284,7 @@ export interface RunnerView {
 }
 
 export type ReadinessState = "ready" | "needs_setup" | "unavailable";
-export type SetupAction = "devices" | "keys" | "github" | "storage";
+export type SetupAction = "devices" | "keys" | "github" | "storage" | "connections";
 export type FeatureKey = "devices" | "clis" | "signing" | "terminal" | "workshop" | "browser" | "screen" | "apps" | "slack" | "github_feed" | "live_voice" | "keys" | "opencode" | "disk";
 
 export interface FeatureReadiness {
@@ -1223,9 +1363,23 @@ export function compactNumber(n: number): string {
   return `${rounded(value)}${units[unit]}`;
 }
 
-export function formatUsage(cost: number, tokens: number, partialCost = false): string {
+export function cacheHitLabel(inputTokens: number, cachedInputTokens: number): string {
+  const input = inputTokens + cachedInputTokens;
+  return input > 0 ? `${Math.round((cachedInputTokens / input) * 100)}% cache hit` : "";
+}
+
+export function formatUsage(
+  cost: number,
+  tokens: number,
+  partialCost = false,
+  cache?: { inputTokens: number; cachedInputTokens: number },
+): string {
   const parts: string[] = [];
   if (tokens > 0) parts.push(`${compactNumber(tokens)} tokens`);
+  if (cache) {
+    const hit = cacheHitLabel(cache.inputTokens, cache.cachedInputTokens);
+    if (hit) parts.push(hit);
+  }
   if (cost > 0) {
     const amount = cost < 0.001 ? "<$0.001" : cost >= 1 ? `$${cost.toFixed(2)}` : `$${cost.toFixed(3)}`;
     parts.push(partialCost ? (cost < 0.001 ? `Recorded cost ${amount}` : `Cost at least ${amount}`) : `Cost ${amount}`);
@@ -1366,7 +1520,7 @@ export interface SearchResults {
     items?: { id: string; kind: string; label: string }[];
     practice?: { subject: string; coach_agent_id?: string | null } | null;
   }[];
-  quests: { id: string; title: string; status: string; assigned_agent_id: string | null; updated_at: string | null; plan_waiting?: boolean; decisions?: DecisionSummary | null }[];
+  quests: { id: string; title: string; status: string; assigned_agent_id: string | null; assignee_user_id?: string | null; updated_at: string | null; plan_waiting?: boolean; decisions?: DecisionSummary | null }[];
   todos: { id: string; text: string; status: string; priority: number; added_at: string }[];
   lists: { id: string; kind?: "list" | "timer"; name: string; status: string; updated_at: string }[];
   channels: { id: string; name: string; topic: string | null }[];
@@ -1379,6 +1533,7 @@ export interface SearchResults {
   kit?: { id: string; kind: "skill" | "mcp"; name: string; description: string; agent_id: string }[];
   devices?: { id: string; name: string; platform: string; status: string }[];
   people?: { id: string; name: string | null; email: string; role: string }[];
+  connections?: { id: string; provider: string; name: string; account: string | null; state: string }[];
 }
 
 export function matchesQuery(query: string, ...fields: (string | null | undefined)[]): boolean {
@@ -1394,6 +1549,70 @@ export interface TerminalOpened {
   agent?: string | null;
   socket: string;
   expires_at: number;
+}
+
+export interface ConnectorSpec {
+  provider: string;
+  slug: string;
+  name: string;
+  summary: string;
+  category: string;
+  auth_mode: "mcp_oauth" | "server_oauth";
+  scopes: string[];
+  capabilities: string[];
+  tools: string[];
+  schedule_tools: string[];
+  supports_webhook: boolean;
+  webhook_source: string | null;
+  mcp_url: string | null;
+  mcp_server_name: string | null;
+  api_key_env: string | null;
+  fallback_hint: string | null;
+  access_levels: string[];
+}
+
+export interface ConnectionAgentGrant {
+  agent_id: string;
+  level: string;
+}
+
+export interface ConnectionRecord {
+  id: string;
+  provider: string;
+  external_account_email: string | null;
+  external_account_label: string;
+  scopes: string[];
+  state: "pending" | "connected" | "needs_reauth" | "revoked";
+  last_error: string | null;
+  expires_at: string | null;
+  created_at: string;
+  updated_at: string;
+  agents: ConnectionAgentGrant[];
+}
+
+export interface ConnectionsOverview {
+  catalog: ConnectorSpec[];
+  connections: ConnectionRecord[];
+  oauth_configured: { google: boolean };
+}
+
+export interface StartConnectionResult {
+  mode: "oauth" | "fallback" | "mcp_oauth" | "api_key";
+  provider: string;
+  auth_url?: string;
+  reason?: string;
+  fallback_hint?: string | null;
+  mcp_definition?: Record<string, unknown>;
+  server_name?: string;
+  equipped_agent_ids?: string[];
+  connection?: ConnectionRecord;
+}
+
+export interface LinearWebhookResult {
+  feed: { id: string; name: string };
+  webhook_url: string | null;
+  secret: string;
+  setup: string;
 }
 
 export const worldApi = {
@@ -1500,7 +1719,7 @@ export const worldApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ body, attachments, options, answers, spoken, task_id: taskId, reply_to: replyTo, quote: quote ?? undefined, changes }),
     }).then((r) => sendJson<AgentMessage>(r)),
-  quickStart: (agentId: string, body: { text: string; attachments?: string[]; spoken?: boolean; cli?: string; model?: string; quote?: { text: string; label?: string; source?: string; context?: string } | null }) =>
+  quickStart: (agentId: string, body: { text: string; attachments?: string[]; spoken?: boolean; cli?: string; model?: string; effort?: string; quote?: { text: string; label?: string; source?: string; context?: string } | null }) =>
     fetch(`/api/world/agents/${agentId}/quick`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1594,7 +1813,7 @@ export const worldApi = {
     }
     return res.json() as Promise<{ message_id: string }>;
   },
-  aside: (id: string, question: string, choice?: { cli?: string; model?: string }, spoken?: boolean) =>
+  aside: (id: string, question: string, choice?: { cli?: string; model?: string; effort?: string }, spoken?: boolean) =>
     fetch(`/api/world/agents/${id}/asides`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1614,6 +1833,40 @@ export const worldApi = {
   },
   startOnboarding: () =>
     fetch("/api/world/onboarding", { method: "POST" }).then((r) => json<OnboardingState>(r)),
+  answerRuleOffer: async (
+    agentId: string,
+    messageId: string,
+    body: { action: "save" | "dismiss"; body?: string; scope?: string; target?: string },
+  ) => {
+    const res = await fetch(`/api/world/agents/${agentId}/rule-offer/${messageId}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const problem = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new WorldApiError(res.status, problem?.error ?? "Could not update that rule suggestion.");
+    }
+    return res.json() as Promise<{ message: AgentMessage; rule?: WorldRule | null }>;
+  },
+  answerOutcomeOffer: async (agentId: string, messageId: string, action: "accept" | "dismiss") => {
+    const res = await fetch(`/api/world/agents/${agentId}/outcome-offer/${messageId}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    if (!res.ok) {
+      const problem = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new WorldApiError(res.status, problem?.error ?? "Could not update that suggestion.");
+    }
+    return res.json() as Promise<{ message: AgentMessage; reply?: AgentMessage | null }>;
+  },
+  setTeachMeDismissed: (dismissed: boolean) =>
+    fetch("/api/world/me", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ teach_me_dismissed: dismissed }),
+    }).then((r) => json<Record<string, unknown>>(r)),
   ensureAssistant: () =>
     fetch("/api/world/assistant", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).then((r) =>
       json<WorldAgent>(r),
@@ -1653,6 +1906,18 @@ export const worldApi = {
   },
   subscriptions: (id: string) => fetch(`/api/world/agents/${id}/subscriptions`, { cache: "no-store" }).then((r) => json<string[]>(r)),
   watches: (id: string) => fetch(`/api/world/agents/${id}/watches`, { cache: "no-store" }).then((r) => json<AgentWatch[]>(r)),
+  setWatchGate: (id: string, watch: string, body: WakeGateChange) =>
+    fetch(`/api/world/agents/${id}/watches/${watch}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => json<AgentWatch>(r)),
+  setFeedGate: (id: string, feedId: string, body: WakeGateChange) =>
+    fetch(`/api/world/agents/${id}/feeds/${feedId}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => feedJson<AgentFeed>(r)),
   removeWatch: async (id: string, watch: string) => {
     const res = await fetch(`/api/world/agents/${id}/watches/${watch}`, { method: "DELETE" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1666,7 +1931,7 @@ export const worldApi = {
   schedules: (id: string) => fetch(`/api/world/agents/${id}/schedules`, { cache: "no-store" }).then((r) => json<AgentSchedule[]>(r)),
   schedule: (id: string) =>
     fetch(`/api/world/schedules/${encodeURIComponent(id)}`, { cache: "no-store" }).then((r) => json<{ schedule: AgentSchedule; agent: { id: string; name: string } }>(r)),
-  addSchedule: (id: string, input: { name: string; prompt: string; cron_expression?: string; run_at?: string; kind?: "routine" | "heartbeat" }) =>
+  addSchedule: (id: string, input: ScheduleCreateInput) =>
     fetch(`/api/world/agents/${id}/schedules`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1678,7 +1943,7 @@ export const worldApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ enabled }),
     }),
-  updateSchedule: async (id: string, scheduleId: string, input: { prompt?: string; cron_expression?: string; enabled?: boolean }) => {
+  updateSchedule: async (id: string, scheduleId: string, input: ScheduleUpdateInput) => {
     const r = await fetch(`/api/world/agents/${id}/schedules/${scheduleId}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
@@ -1920,6 +2185,36 @@ export const worldApi = {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
   },
   github: () => fetch("/api/world/github", { cache: "no-store" }).then((r) => json<GithubSettings>(r)),
+  connections: () => fetch("/api/world/connections", { cache: "no-store" }).then((r) => json<ConnectionsOverview>(r)),
+  startConnection: (
+    provider: string,
+    body: { return_to?: string; agent_id?: string; use_api_key?: boolean; equip_agent_ids?: string[] } = {},
+  ) =>
+    fetch(`/api/world/connections/${encodeURIComponent(provider)}/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => sendJson<StartConnectionResult>(r)),
+  disconnectConnection: (id: string) =>
+    fetch(`/api/world/connections/${encodeURIComponent(id)}`, { method: "DELETE" }).then((r) =>
+      sendJson<{ ok: boolean; provider: string }>(r),
+    ),
+  confirmConnection: (id: string) =>
+    fetch(`/api/world/connections/${encodeURIComponent(id)}/confirm`, { method: "POST" }).then((r) =>
+      sendJson<ConnectionRecord>(r),
+    ),
+  setConnectionAgentGrant: (id: string, agentId: string, level: string | null) =>
+    fetch(`/api/world/connections/${encodeURIComponent(id)}/agents/${encodeURIComponent(agentId)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ level }),
+    }).then((r) => sendJson<ConnectionRecord>(r)),
+  createLinearWebhook: (body: { agent_id?: string; name?: string } = {}) =>
+    fetch("/api/world/connections/linear/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => sendJson<LinearWebhookResult>(r)),
   setGithub: (enabled: boolean) =>
     fetch("/api/world/github", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }) }).then((r) => json<GithubSettings>(r)),
   setMentionWakesMain: async (on: boolean) => {
@@ -2103,6 +2398,27 @@ export const worldApi = {
         wait_for_merge: waitForMerge,
         time_limit_minutes: timeLimitMinutes,
         ...options,
+      }),
+    }).then((r) => json<TaskBrief>(r)),
+  createTask: (body: {
+    title: string;
+    description?: string | null;
+    repo?: string | null;
+    assigned_agent_id?: string | null;
+    assignee_user_id?: string | null;
+    handoff_note?: string | null;
+  }) =>
+    fetch("/api/tasks", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        title: body.title,
+        description: body.description || undefined,
+        repo: body.repo || null,
+        kind: body.repo ? "code" : "doc",
+        assigned_agent_id: body.assigned_agent_id ?? null,
+        assignee_user_id: body.assigned_agent_id ? null : (body.assignee_user_id ?? null),
+        handoff_note: body.handoff_note?.trim() || undefined,
       }),
     }).then((r) => json<TaskBrief>(r)),
   addMilestones: (taskId: string, items: MilestoneDraft[]) =>

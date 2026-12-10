@@ -27,6 +27,7 @@ pub struct CreateTask {
     output_target: Option<String>,
     assignee_user_id: Option<Uuid>,
     assigned_agent_id: Option<Uuid>,
+    handoff_note: Option<String>,
     planner_agent_id: Option<Uuid>,
     implementer_agent_id: Option<Uuid>,
     reviewer_agent_id: Option<Uuid>,
@@ -109,6 +110,9 @@ pub async fn create(
             return Err(StatusCode::BAD_REQUEST);
         }
     }
+    if body.assigned_agent_id.is_some() && body.assignee_user_id.is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     if let Some(agent_id) = body.assigned_agent_id {
         let agent = state
             .world
@@ -184,6 +188,27 @@ pub async fn create(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         task.org_id = viewer.org;
     }
+    if let Some(note) = body.handoff_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        state
+            .world
+            .set_task_handoff_note(task.id, Some(note))
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        task.handoff_note = Some(note.to_string());
+    }
+    if let Some(person) = body.assignee_user_id.filter(|_| body.assigned_agent_id.is_none() && team.is_none()) {
+        let by = state
+            .world
+            .user_display_name(user.0)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "Someone".into());
+        let _ = state
+            .world
+            .notify_person_task_assigned(task.id, &task.title, person, Some(user.0), None, &by, "user", task.handoff_note.as_deref())
+            .await;
+    }
 
     if let Some(minutes) = body.time_limit_minutes {
         state
@@ -225,7 +250,7 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(task)))
 }
 
-const QUEST_KEYS: [&str; 8] = ["status", "assigned_agent_id", "assignee_user_id", "time_limit_minutes", "plan_first", "attempts", "attempt_variants", "ci_feedback"];
+const QUEST_KEYS: [&str; 9] = ["status", "assigned_agent_id", "assignee_user_id", "handoff_note", "time_limit_minutes", "plan_first", "attempts", "attempt_variants", "ci_feedback"];
 
 fn uuid_field(body: &std::collections::HashMap<String, Value>, key: &str) -> Result<Option<Option<Uuid>>, StatusCode> {
     match body.get(key) {
@@ -282,8 +307,20 @@ pub async fn update(
     }
     let agent = uuid_field(&body, "assigned_agent_id")?;
     let person = uuid_field(&body, "assignee_user_id")?;
+    let handoff_note = match body.remove("handoff_note") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            Some((!trimmed.is_empty()).then(|| trimmed.to_string()))
+        }
+        Some(_) => return Err(StatusCode::BAD_REQUEST),
+    };
     body.remove("assigned_agent_id");
     body.remove("assignee_user_id");
+    if matches!((agent, person), (Some(Some(_)), Some(Some(_)))) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     edit.assignee = match (agent, person) {
         (Some(Some(a)), _) => Some(QuestAssignee::Agent(a)),
         (_, Some(Some(p))) => Some(QuestAssignee::Person(p)),
@@ -296,8 +333,8 @@ pub async fn update(
                 return Err(StatusCode::FORBIDDEN);
             }
         }
-        Some(QuestAssignee::Person(p)) => {
-            state.world.user_display_name(p).await.map_err(internal)?.ok_or(StatusCode::BAD_REQUEST)?;
+        Some(QuestAssignee::Person(p)) if !state.world.is_org_member(viewer.org(), p).await.map_err(internal)? => {
+            return Err(StatusCode::BAD_REQUEST);
         }
         _ => {}
     }
@@ -338,7 +375,15 @@ pub async fn update(
             return Err(StatusCode::NOT_FOUND);
         }
     }
+    if body.contains_key("title") || body.contains_key("description") {
+        if let Ok(Some(updated)) = state.db.get_task(id).await {
+            let _ = state.world.sync_queued_task_prompts(id, &updated.title, updated.description.as_deref()).await;
+        }
+    }
     if edit.status.is_none() && edit.assignee.is_none() {
+        if let Some(note) = handoff_note {
+            state.world.set_task_handoff_note(id, note.as_deref()).await.map_err(internal)?;
+        }
         return Ok(Json(json!({ "ok": true })));
     }
 
@@ -347,7 +392,8 @@ pub async fn update(
         let cancelled = state.world.cancel_task(id, &name, None).await.map_err(internal)?;
         ("cancelled".to_string(), cancelled.running)
     } else {
-        let edited = state.world.edit_quest(id, &edit, user.0, &name).await.map_err(internal)?;
+        let note_arg = handoff_note.as_ref().map(|n| n.as_deref());
+        let edited = state.world.edit_quest_with(id, &edit, note_arg, false, user.0, &name).await.map_err(internal)?;
         (edited.status, edited.running)
     };
     let coordinator = loka_agent::runner_server::RunnerCoordinator::new(state.db.clone(), state.world.clone());

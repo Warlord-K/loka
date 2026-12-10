@@ -243,7 +243,7 @@ impl Server {
                 let base = slugify(&name);
                 let mut slug = base.clone();
                 let mut n = 2;
-                while self.store.slug_taken(&slug).await? {
+                while self.store.slug_taken(source.org_id, &slug).await? {
                     slug = format!("{base}-{n}");
                     n += 1;
                 }

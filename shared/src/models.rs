@@ -235,6 +235,9 @@ pub struct AgentTask {
     #[sqlx(default)]
     #[serde(default)]
     pub capability_grant: Option<serde_json::Value>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub handoff_note: Option<String>,
 }
 
 impl AgentTask {

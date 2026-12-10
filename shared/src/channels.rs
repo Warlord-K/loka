@@ -153,6 +153,48 @@ pub fn person_handle(name: &str) -> String {
         .collect::<Vec<_>>()
         .join("-")
 }
+pub fn person_display_handle(name: Option<&str>, email: Option<&str>) -> String {
+    if let Some(h) = name.map(person_handle).filter(|h| !h.is_empty()) {
+        return h;
+    }
+    email
+        .and_then(|e| e.split('@').next())
+        .map(person_handle)
+        .filter(|h| !h.is_empty())
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersonMatchError {
+    NotFound,
+    Ambiguous,
+}
+
+pub fn resolve_person<'a>(people: &'a [crate::access::Person], wanted: &str) -> Result<&'a crate::access::Person, PersonMatchError> {
+    let trimmed = wanted.trim().trim_start_matches('@');
+    if trimmed.is_empty() {
+        return Err(PersonMatchError::NotFound);
+    }
+    if let Ok(id) = trimmed.parse::<Uuid>() {
+        if let Some(p) = people.iter().find(|p| p.id == id) {
+            return Ok(p);
+        }
+    }
+    let key = handle(trimmed);
+    let hits: Vec<_> = people
+        .iter()
+        .filter(|p| {
+            p.email.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(trimmed))
+                || (!key.is_empty() && p.name.as_deref().is_some_and(|n| handle(n) == key))
+                || (!key.is_empty() && p.email.as_deref().and_then(|e| e.split('@').next()).is_some_and(|l| handle(l) == key))
+        })
+        .collect();
+    match hits.as_slice() {
+        [p] => Ok(p),
+        [] => Err(PersonMatchError::NotFound),
+        _ => Err(PersonMatchError::Ambiguous),
+    }
+}
 
 pub fn first_name_mentions(tokens: &[String], people: &[(Uuid, Option<String>)], taken: &std::collections::HashSet<String>) -> Vec<Uuid> {
     let mut out = Vec::new();
@@ -668,7 +710,8 @@ impl WorldStore {
         let aliases: std::collections::HashMap<Uuid, Vec<String>> = if tokens.is_empty() {
             std::collections::HashMap::new()
         } else {
-            sqlx::query_as::<_, (Uuid, String)>("SELECT agent_id, slug FROM agent_slug_aliases")
+            sqlx::query_as::<_, (Uuid, String)>("SELECT agent_id, slug FROM agent_slug_aliases WHERE org_id = $1")
+                .bind(channel.org_id)
                 .fetch_all(self.pool())
                 .await?
                 .into_iter()
@@ -1086,5 +1129,57 @@ mod tests {
         store.post_channel_reply(&channel, Author::User(owner), &format!("@bob{tag} can you check?"), Value::Null, Some(ask.id)).await?;
         assert_eq!(mentions(ada).await?.len(), ada_before + 1, "a reply to a person does not wake the thread's agent");
         Ok(())
+    }
+    #[test]
+    fn person_resolver_matches_handle_name_email_and_rejects_first_name_or_ambiguity() {
+        use crate::access::Person;
+        let p1 = Person {
+            id: Uuid::new_v4(),
+            name: Some("Ana Lima".into()),
+            email: Some("ana@example.com".into()),
+            world_role: Some("admin".into()),
+            avatar_at: None,
+        };
+        let p2 = Person {
+            id: Uuid::new_v4(),
+            name: Some("Alex Chen".into()),
+            email: Some("achen@example.com".into()),
+            world_role: Some("write".into()),
+            avatar_at: None,
+        };
+        let p3 = Person {
+            id: Uuid::new_v4(),
+            name: Some("Sam Lee".into()),
+            email: Some("sam1@example.com".into()),
+            world_role: Some("write".into()),
+            avatar_at: None,
+        };
+        let p4 = Person {
+            id: Uuid::new_v4(),
+            name: Some("Sam Lee".into()),
+            email: Some("sam2@example.com".into()),
+            world_role: Some("write".into()),
+            avatar_at: None,
+        };
+        let p5 = Person {
+            id: Uuid::new_v4(),
+            name: None,
+            email: Some("solo.dev@example.com".into()),
+            world_role: Some("read".into()),
+            avatar_at: None,
+        };
+        let list = [p1.clone(), p2.clone(), p3.clone(), p4.clone(), p5.clone()];
+        assert_eq!(person_display_handle(p1.name.as_deref(), p1.email.as_deref()), "ana-lima");
+        assert_eq!(person_display_handle(p5.name.as_deref(), p5.email.as_deref()), "solodev");
+        assert_eq!(resolve_person(&list, "@ana-lima").unwrap().id, p1.id);
+        assert_eq!(resolve_person(&list, "Ana Lima").unwrap().id, p1.id);
+        assert_eq!(resolve_person(&list, "ana").unwrap().id, p1.id);
+        assert_eq!(resolve_person(&list, "ana@example.com").unwrap().id, p1.id);
+        assert_eq!(resolve_person(&list, &p1.id.to_string()).unwrap().id, p1.id);
+        assert_eq!(resolve_person(&list, "@alex-chen").unwrap().id, p2.id);
+        assert_eq!(resolve_person(&list, "alex").unwrap_err(), PersonMatchError::NotFound);
+        assert_eq!(resolve_person(&list, "@sam-lee").unwrap_err(), PersonMatchError::Ambiguous);
+        assert_eq!(resolve_person(&list, "sam2@example.com").unwrap().id, p4.id);
+        assert_eq!(resolve_person(&list, "nobody").unwrap_err(), PersonMatchError::NotFound);
     }
 }

@@ -55,6 +55,7 @@ import {
   GraduationCap,
   FolderSimple,
   PushPinSimple,
+  TerminalWindow,
   Trash,
   TreeStructure,
   X,
@@ -71,7 +72,7 @@ import { VideoPlayer } from "./video-player";
 import { Lightbox } from "./media-view";
 import { UiCard } from "./lazy";
 import { MAIN_TARGET, sendQuote } from "./quote";
-import { RunCommandContext, useRunCommand, type RunCommand } from "./run-command";
+import { openInTerminal, RunCommandContext, useRunCommand, type RunCommand } from "./run-command";
 import { BTN_PRIMARY, BTN_SECONDARY_SM, BTN_GHOST, BTN_DANGER_GHOST, BTN_SM, EASE, FOCUS } from "./styles";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
 import { BOTTOM_TOAST_MOTION, NOTICE_MOTION, POPOVER_MOTION } from "./motion";
@@ -281,7 +282,7 @@ function ItemBody({ item }: { item: CanvasItem }) {
       return <ItemCard item={item} />;
     case "ref":
       return (
-        <div className="nowheel h-full w-full overflow-hidden *:my-0! *:h-full *:max-w-none! *:overflow-hidden [&>span>*]:my-0! [&>span>*]:h-full [&>span>*]:max-w-none! [&>span>*]:overflow-hidden [&_.line-clamp-3]:min-h-0 [&_.line-clamp-3]:[-webkit-line-clamp:unset]">
+        <div className="nowheel h-full w-full overflow-y-auto overflow-x-hidden rounded-lg *:my-0! *:min-h-full *:max-w-none! [&>span>*]:my-0! [&>span>*]:min-h-full [&>span>*]:max-w-none! [&_.line-clamp-3]:min-h-0 [&_.line-clamp-3]:[-webkit-line-clamp:unset]">
           <RefCard target={item.target ?? ""} />
         </div>
       );
@@ -1122,6 +1123,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
     },
     { icon: Quotes, label: "Quote this workspace in chat", menu: "Quote in chat", onClick: quoteCanvas },
     ...(ownCanvas ? [{ icon: Phone, label: "Call your main agent about this workspace", menu: "Call about this", onClick: callAbout }] : []),
+    ...(meId ? [{ icon: TerminalWindow, label: "Open in terminal", onClick: () => openInTerminal({ runnerId: author?.runner_id ?? null, agentId: author?.id }) }] : []),
     ...(onWorkspace && !inWorkspace ? [{ icon: Layout, label: "Open as workspace, with its room and your agents beside it", menu: "Open with room and agents", onClick: onWorkspace }] : []),
     ...(ownCanvas ? [{ icon: GraduationCap, label: practice.busy ? "Making the lesson" : practice.error ?? PRACTICE_THIS_HINT, menu: "Practice this", active: practice.busy, onClick: practice.run }] : []),
     { icon: ClockCounterClockwise, label: "History", onClick: onHistory },

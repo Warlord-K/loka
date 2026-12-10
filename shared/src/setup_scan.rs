@@ -895,7 +895,7 @@ impl WorldStore {
             "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt, timeout_secs)
              VALUES ($1, $2, 'aside', 'queued', $3, $4)
              RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                        created_at, started_at, finished_at",
         )
         .bind(session.id)
@@ -961,11 +961,23 @@ impl WorldStore {
         Ok(raw.map(|v| v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect()))
     }
 
-    async fn free_kit_name(&self, table: &str, base: &str) -> Result<String> {
-        let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE name = $1)");
+    async fn free_kit_name(&self, table: &str, base: &str, org: Option<Uuid>) -> Result<String> {
         let mut name = base.to_string();
         let mut n = 2;
-        while sqlx::query_scalar::<_, bool>(&sql).bind(&name).fetch_one(self.pool()).await? {
+        loop {
+            let exists: bool = match org {
+                Some(org_id) => {
+                    let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE name = $1 AND org_id = $2)");
+                    sqlx::query_scalar(&sql).bind(&name).bind(org_id).fetch_one(self.pool()).await?
+                }
+                None => {
+                    let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE name = $1)");
+                    sqlx::query_scalar(&sql).bind(&name).fetch_one(self.pool()).await?
+                }
+            };
+            if !exists {
+                break;
+            }
             name = format!("{base}-{n}");
             n += 1;
             if n > 50 {
@@ -1043,7 +1055,7 @@ impl WorldStore {
         for skill in s.skills.iter().filter(|k| picked(&k.id)) {
             let agent = target(&skill.agent);
             let result = async {
-                let name = self.free_kit_name("world_skills", &skill.name).await?;
+                let name = self.free_kit_name("world_skills", &skill.name, org).await?;
                 let body = skill_markdown(&name, &skill.description, &skill.body);
                 let entry = self.upsert_skill(&name, &skill.description, &body, None, "agent", Some(owner), org).await?;
                 self.attach_skill(agent.id, entry.id, true).await?;
@@ -1063,7 +1075,7 @@ impl WorldStore {
         let granted = self.environment_names_for_agent(main.id).await.unwrap_or_default();
         for server in s.mcp_servers.iter().filter(|m| picked(&m.id)) {
             let result = async {
-                let name = self.free_kit_name("world_mcp_servers", &server.name).await?;
+                let name = self.free_kit_name("world_mcp_servers", &server.name, None).await?;
                 let entry = self.upsert_mcp_server(&name, &server.definition, "agent", Some(owner), org).await?;
                 let missing: Vec<String> = crate::environment::secret_reference_names(&server.definition)?
                     .into_iter()

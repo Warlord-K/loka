@@ -5,9 +5,9 @@ import { parseTokens, tokenText } from "@/lib/budgets";
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
-import { Archive, ArrowCounterClockwise, Broom, Stack, Star, Globe, HandArrowUp, Heartbeat, LockSimple, MagnifyingGlass, Plus, ShieldCheck, Trash, X, Rss, CalendarBlank, Plugs, BookOpen, ChartBar, GithubLogo, UsersThree } from "@phosphor-icons/react";
+import { Archive, ArrowCounterClockwise, Broom, Stack, Star, Globe, HandArrowUp, Heartbeat, LockSimple, MagnifyingGlass, PencilSimple, Plus, ShieldCheck, Terminal, Trash, X, Rss, CalendarBlank, Plugs, BookOpen, ChartBar, GithubLogo, UsersThree } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { APPROVAL_MODES, approvalHint, compactNumber, formatUsage, reviewerLabel, type AgentUsageRow, POWERS, SUBSCRIPTION_EVENTS, worldApi, WorldApiError, type AgentFeed, type FeedSecret, type AgentSchedule, prActionState, type AgentWatch, type WorldEvent, type AgentUsage, type ApprovalMode, type QuestContext, type McpServer, type Person, type Skill, type WorldAgent } from "@/lib/world";
+import { APPROVAL_MODES, approvalHint, cacheHitLabel, compactNumber, formatUsage, reviewerLabel, scheduleKindLabel, scheduleTargetText, summarizeCondition, wakeGateLine, type WakeGateChange, type WakeGateFields, type AgentUsageRow, POWERS, SUBSCRIPTION_EVENTS, worldApi, WorldApiError, type AgentFeed, type FeedSecret, type AgentSchedule, prActionState, type AgentWatch, type WorldEvent, type AgentUsage, type ApprovalMode, type QuestContext, type McpServer, type Person, type ScheduleCompareOp, type ScheduleCondition, type ScheduleJsonOp, type ScheduleNotifyMode, type Skill, type WorldAgent } from "@/lib/world";
 import { BTN, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, PILL_DANGER, PILL_INFO, PILL_NEUTRAL, PILL_OK, PILL_WARN } from "./styles";
 import { ConfirmDelete, WSelect } from "./controls";
 import { CliPicker, ModelPicker, cliModelsFor, useBackendCatalog } from "./runtime-controls";
@@ -642,6 +642,112 @@ function watchTarget(w: AgentWatch): string {
   return repo || Object.entries(w.match).map(([k, v]) => `${k}=${String(v)}`).join(", ");
 }
 
+const GATE_MODES = [
+  { value: "every", label: "Every event" },
+  { value: "contains", label: "Contains text" },
+  { value: "starts_with", label: "Starts with text" },
+  { value: "regex", label: "Matches regex" },
+  { value: "json", label: "Field equals" },
+  { value: "custom", label: "Advanced JSON (all / any / not)" },
+];
+
+const GATE_NOTIFY = [
+  { value: "every_match", label: "Each match" },
+  { value: "on_transition", label: "Only when it starts matching" },
+];
+
+function gateMode(c: ScheduleCondition | null | undefined): string {
+  if (!c) return "every";
+  if (c.type === "contains" || c.type === "starts_with" || c.type === "regex") return c.type;
+  if (c.type === "json" && c.op === "eq") return "json";
+  return "custom";
+}
+
+function WakeGateControl({ gate, canChange, fieldsHint, onSave }: { gate: WakeGateFields; canChange: boolean; fieldsHint: string; onSave: (change: WakeGateChange) => Promise<unknown> }) {
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState("every");
+  const [text, setText] = useState("");
+  const [path, setPath] = useState("");
+  const [custom, setCustom] = useState("");
+  const [notify, setNotify] = useState<ScheduleNotifyMode>("every_match");
+  const [cooldown, setCooldown] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const start = () => {
+    const c = gate.condition ?? null;
+    setMode(gateMode(c));
+    setText(c && (c.type === "contains" || c.type === "starts_with") ? c.value : c?.type === "regex" ? c.pattern : c?.type === "json" ? String(c.value ?? "") : "");
+    setPath(c?.type === "json" ? c.path : "");
+    setCustom(c ? JSON.stringify(c, null, 2) : "");
+    setNotify(gate.notify_mode ?? "every_match");
+    setCooldown(gate.cooldown_minutes ? String(gate.cooldown_minutes) : "");
+    setError(null);
+    setOpen(true);
+  };
+  const build = (): ScheduleCondition | null => {
+    if (mode === "every") return null;
+    if (mode === "custom") return JSON.parse(custom) as ScheduleCondition;
+    if (mode === "json") {
+      if (!path.trim()) throw new Error("Enter a field path such as $.repo.");
+      return { type: "json", path: path.trim(), op: "eq", value: parseJsonValue(text) };
+    }
+    if (!text.trim()) throw new Error("Enter the text to match.");
+    if (mode === "regex") return { type: "regex", pattern: text, case_insensitive: true };
+    return mode === "contains" ? { type: "contains", value: text, case_insensitive: true } : { type: "starts_with", value: text, case_insensitive: true, trim: true };
+  };
+  const save = async () => {
+    setError(null);
+    try {
+      const condition = build();
+      const minutes = cooldown.trim() ? Number.parseInt(cooldown, 10) : null;
+      await onSave(condition ? { condition, notify_mode: notify, cooldown_minutes: minutes } : { condition: null });
+      setOpen(false);
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "That condition did not work.");
+    }
+  };
+  return (
+    <div className="space-y-1.5">
+      <p className="flex flex-wrap items-center gap-x-2 text-w-xs text-w-muted tabular-nums">
+        <span>{wakeGateLine(gate)}</span>
+        {canChange && !open && (
+          <button type="button" onClick={start} className="underline decoration-w-muted/30 underline-offset-4 hover:decoration-w-muted">
+            {gate.condition ? "Change condition" : "Add condition"}
+          </button>
+        )}
+      </p>
+      <Disclose open={open}>
+        <div className="space-y-2 rounded-lg border border-w-line p-3">
+          <div className="flex flex-col gap-2 @md:flex-row">
+            <WSelect ariaLabel="Wake condition" size="sm" className="w-full @md:w-56" value={mode} onChange={setMode} options={GATE_MODES} />
+            {mode === "json" && <input aria-label="Field path" value={path} onChange={(e) => setPath(e.target.value)} placeholder="$.repo" className={cn(INPUT, "h-8! @md:w-40")} />}
+            {(mode === "contains" || mode === "starts_with" || mode === "regex" || mode === "json") && (
+              <input aria-label="Match value" value={text} onChange={(e) => setText(e.target.value)} placeholder={mode === "regex" ? "failed|error" : mode === "json" ? "acme/api" : "deploy"} className={cn(INPUT, "h-8! min-w-0 flex-1")} />
+            )}
+          </div>
+          {mode === "custom" && (
+            <textarea aria-label="Condition JSON" value={custom} onChange={(e) => setCustom(e.target.value)} rows={4} placeholder='{"type":"all","conditions":[{"type":"json","path":"$.ci_status","op":"eq","value":"failed"}]}' className={cn(INPUT, "h-auto! font-mono text-w-xs")} />
+          )}
+          {mode !== "every" && (
+            <div className="flex flex-col gap-2 @md:flex-row @md:items-center">
+              <WSelect ariaLabel="When to wake" size="sm" className="w-full @md:w-64" value={notify} onChange={(v) => setNotify(v as ScheduleNotifyMode)} options={GATE_NOTIFY} />
+              <input aria-label="Cooldown minutes" inputMode="numeric" value={cooldown} onChange={(e) => setCooldown(e.target.value.replace(/\D/g, ""))} placeholder="Cooldown (min)" className={cn(INPUT, "h-8! @md:w-36")} />
+            </div>
+          )}
+          <p className="text-w-xs text-w-muted">Checked with no AI turns. {fieldsHint}</p>
+          {error && <p role="alert" className="text-w-xs text-w-danger">{error}</p>}
+          <div className="flex gap-1.5">
+            <button type="button" onClick={() => void save()} className={BTN_PRIMARY_SM}>Save</button>
+            <button type="button" onClick={() => setOpen(false)} className={BTN_SECONDARY_SM}>Cancel</button>
+          </div>
+        </div>
+      </Disclose>
+    </div>
+  );
+}
+
+const WATCH_FIELDS = "Fields: $.text, $.event, $.repo, $.number, $.author, $.title, $.ci_status, $.channel, $.mentions.";
+const FEED_FIELDS = "Fields: $.title, $.summary, $.link, $.text, and $.body for webhook calls.";
+
 function WatchList({ agentId, canChange }: { agentId: string; canChange: boolean }) {
   const queryClient = useQueryClient();
   const watches = useQuery({ queryKey: qk.agent.watches(agentId), queryFn: () => worldApi.watches(agentId) }).data ?? [];
@@ -661,7 +767,8 @@ function WatchList({ agentId, canChange }: { agentId: string; canChange: boolean
       <p className="mb-1 text-w-xs font-medium text-w-muted">Watching</p>
       <ul className="space-y-1">
         {watches.map((w) => (
-          <li key={w.id} className="flex items-center gap-2 text-w-xs">
+          <li key={w.id} className="text-w-xs">
+            <div className="flex items-center gap-2">
             {slackTarget(w) ? <SlackMark size={12} /> : null}
             <span className="min-w-0 flex-1 truncate">
               {w.note?.startsWith("https://") ? (
@@ -678,6 +785,18 @@ function WatchList({ agentId, canChange }: { agentId: string; canChange: boolean
               <button type="button" aria-label={`Stop watching ${watchTarget(w)}`} onClick={() => void remove(w.id)} className="rounded-md p-0.5 hover:bg-w-sand">
                 <X size={11} weight="bold" />
               </button>
+            )}
+            </div>
+            {!w.task_id && (
+              <WakeGateControl
+                gate={w}
+                canChange={canChange}
+                fieldsHint={WATCH_FIELDS}
+                onSave={async (change) => {
+                  await worldApi.setWatchGate(agentId, w.id, change);
+                  void queryClient.invalidateQueries({ queryKey: qk.agent.watches(agentId) });
+                }}
+              />
             )}
           </li>
         ))}
@@ -1019,6 +1138,7 @@ export function FeedsSection({ agentId, agentName, canChange, focusId }: { agent
                             {f.turned_away} {f.turned_away === 1 ? "call" : "calls"} turned away by its checks{f.turned_away_why ? `, last because ${f.turned_away_why}` : ""}
                           </p>
                         )}
+                        <WakeGateControl gate={f} canChange={canChange} fieldsHint={FEED_FIELDS} onSave={async (change) => { await worldApi.setFeedGate(agentId, f.id, change); refresh(); }} />
                         {f.last_error && <p className="text-w-xs text-w-danger">{f.last_error}</p>}
                         {canChange && f.kind === "webhook" && (
                           <div className="flex flex-wrap gap-1.5 pt-1">
@@ -1319,44 +1439,372 @@ function PrActions({ agentId, agentName, actions, focusId, onChanged }: { agentI
   );
 }
 
+type EditableScheduleKind = "routine" | "script" | "http" | "tool";
+type ConditionMode = "default" | "on_change" | "non_empty" | "starts_with" | "contains" | "regex" | "json" | "status_code" | "non_zero_exit" | "custom";
+
+const SCHEDULE_KINDS: { value: EditableScheduleKind; label: string }[] = [
+  { value: "routine", label: "Routine" },
+  { value: "script", label: "Script" },
+  { value: "http", label: "HTTP" },
+  { value: "tool", label: "Tool / MCP" },
+];
+
+const HTTP_METHODS = [
+  { value: "GET", label: "GET" },
+  { value: "POST", label: "POST" },
+  { value: "PUT", label: "PUT" },
+  { value: "PATCH", label: "PATCH" },
+  { value: "DELETE", label: "DELETE" },
+  { value: "HEAD", label: "HEAD" },
+];
+
+const CONDITION_MODES: { value: ConditionMode; label: string }[] = [
+  { value: "default", label: "Default for check type" },
+  { value: "starts_with", label: "Starts with text" },
+  { value: "contains", label: "Contains text" },
+  { value: "on_change", label: "Output changes" },
+  { value: "non_empty", label: "Non-empty output" },
+  { value: "regex", label: "Matches regex" },
+  { value: "json", label: "JSON path rule" },
+  { value: "status_code", label: "HTTP status code" },
+  { value: "non_zero_exit", label: "Non-zero exit code" },
+  { value: "custom", label: "Advanced JSON (all / any / not)" },
+];
+
+const JSON_OPS: { value: ScheduleJsonOp; label: string }[] = [
+  { value: "eq", label: "equals (=)" },
+  { value: "ne", label: "not equals (!=)" },
+  { value: "gt", label: "greater than (>)" },
+  { value: "gte", label: "at least (>=)" },
+  { value: "lt", label: "less than (<)" },
+  { value: "lte", label: "at most (<=)" },
+  { value: "contains", label: "contains" },
+  { value: "not_contains", label: "does not contain" },
+  { value: "starts_with", label: "starts with" },
+  { value: "matches", label: "matches regex" },
+  { value: "exists", label: "exists" },
+  { value: "non_empty", label: "is non-empty" },
+  { value: "empty", label: "is empty" },
+];
+
+const COMPARE_OPS: { value: ScheduleCompareOp; label: string }[] = [
+  { value: "gte", label: ">=" },
+  { value: "eq", label: "=" },
+  { value: "ne", label: "!=" },
+  { value: "gt", label: ">" },
+  { value: "lt", label: "<" },
+  { value: "lte", label: "<=" },
+];
+
+const NOTIFY_MODES: { value: ScheduleNotifyMode; label: string }[] = [
+  { value: "on_transition", label: "On state change (deduped)" },
+  { value: "every_match", label: "Every match" },
+];
+
+function parseHeadersText(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const idx = trimmed.indexOf(":");
+    if (idx <= 0) throw new Error(`Header line must be "Name: value": ${trimmed}`);
+    const key = trimmed.slice(0, idx).trim();
+    const val = trimmed.slice(idx + 1).trim();
+    if (!key) throw new Error("Header name cannot be empty");
+    out[key] = val;
+  }
+  return out;
+}
+
+function parseJsonValue(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
+
+
+function signalLabel(state?: string): { text: string; tone: string } {
+  if (state === "triggered") return { text: "triggered", tone: "text-w-warn font-medium" };
+  if (state === "error") return { text: "error", tone: "text-w-danger font-medium" };
+  return { text: "ok", tone: "text-w-ok" };
+}
+
 export function SchedulesSection({ agentId, agentName, focusId }: { agentId: string; agentName: string; focusId?: string }) {
   const queryClient = useQueryClient();
   const schedulesQuery = useQuery({ queryKey: qk.agent.schedules(agentId), queryFn: () => worldApi.schedules(agentId), staleTime: 30_000 });
+  const kitQuery = useQuery({ queryKey: qk.agent.kit(agentId), queryFn: () => worldApi.kit(agentId), staleTime: 60_000 });
   const list: AgentSchedule[] = schedulesQuery.data ?? EMPTY_SCHEDULES;
+  const equippedServers = kitQuery.data?.mcp_servers ?? EMPTY_SERVERS;
+
   const [adding, setAdding] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [kind, setKind] = useState<EditableScheduleKind>("routine");
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [repeat, setRepeat] = useState(REPEATS[0].value);
   const [cron, setCron] = useState("");
   const [at, setAt] = useState("");
+  const [command, setCommand] = useState("");
+  const [cwd, setCwd] = useState("");
+  const [url, setUrl] = useState("");
+  const [method, setMethod] = useState("GET");
+  const [headersText, setHeadersText] = useState("");
+  const [reqBody, setReqBody] = useState("");
+  const [toolName, setToolName] = useState("");
+  const [mcpServer, setMcpServer] = useState("");
+  const [toolArgsText, setToolArgsText] = useState("{}");
+  const [timeoutSecs, setTimeoutSecs] = useState("");
+  const [condMode, setCondMode] = useState<ConditionMode>("default");
+  const [condText, setCondText] = useState("");
+  const [condCaseInsensitive, setCondCaseInsensitive] = useState(false);
+  const [jsonPath, setJsonPath] = useState("$.status");
+  const [jsonOp, setJsonOp] = useState<ScheduleJsonOp>("eq");
+  const [jsonVal, setJsonVal] = useState("");
+  const [statusOp, setStatusOp] = useState<ScheduleCompareOp>("gte");
+  const [statusCode, setStatusCode] = useState("400");
+  const [customCondText, setCustomCondText] = useState('{"type":"starts_with","value":"FAIL"}');
+  const [notifyMode, setNotifyMode] = useState<ScheduleNotifyMode>("on_transition");
+  const [notifyRecovery, setNotifyRecovery] = useState(false);
+  const [cooldownMinutes, setCooldownMinutes] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
   const refresh = () => void queryClient.invalidateQueries({ queryKey: qk.agent.schedules(agentId) });
   const reload = useCallback(() => void queryClient.invalidateQueries({ queryKey: qk.agent.schedules(agentId) }), [queryClient, agentId]);
-  const ownScheduleChanged = useCallback((e: WorldEvent) => e.agent_id === agentId && (e.type.startsWith("action.") || e.type === "schedule.updated"), [agentId]);
+  const ownScheduleChanged = useCallback(
+    (e: WorldEvent) =>
+      e.agent_id === agentId &&
+      (e.type.startsWith("action.") ||
+        e.type.startsWith("schedule.") ||
+        e.type === "script.changed" ||
+        e.type === "script.failed"),
+    [agentId]
+  );
   useWorldRefresh(reload, ownScheduleChanged);
 
-  const add = async (e: React.FormEvent) => {
+  const resetForm = () => {
+    setEditingId(null);
+    setKind("routine");
+    setName("");
+    setPrompt("");
+    setRepeat(REPEATS[0].value);
+    setCron("");
+    setAt("");
+    setCommand("");
+    setCwd("");
+    setUrl("");
+    setMethod("GET");
+    setHeadersText("");
+    setReqBody("");
+    setToolName("");
+    setMcpServer("");
+    setToolArgsText("{}");
+    setTimeoutSecs("");
+    setCondMode("default");
+    setCondText("");
+    setCondCaseInsensitive(false);
+    setJsonPath("$.status");
+    setJsonOp("eq");
+    setJsonVal("");
+    setStatusOp("gte");
+    setStatusCode("400");
+    setCustomCondText('{"type":"starts_with","value":"FAIL"}');
+    setNotifyMode("on_transition");
+    setNotifyRecovery(false);
+    setCooldownMinutes("");
+    setError(null);
+  };
+
+  const loadConditionIntoForm = (cond?: ScheduleCondition | null) => {
+    if (!cond) {
+      setCondMode("default");
+      return;
+    }
+    if (cond.type === "on_change" || cond.type === "non_empty" || cond.type === "non_zero_exit") {
+      setCondMode(cond.type);
+    } else if (cond.type === "starts_with" || cond.type === "contains") {
+      setCondMode(cond.type);
+      setCondText(cond.value);
+      setCondCaseInsensitive(Boolean(cond.case_insensitive));
+    } else if (cond.type === "regex") {
+      setCondMode("regex");
+      setCondText(cond.pattern);
+      setCondCaseInsensitive(Boolean(cond.case_insensitive));
+    } else if (cond.type === "json") {
+      setCondMode("json");
+      setJsonPath(cond.path);
+      setJsonOp(cond.op);
+      setJsonVal(cond.value === undefined ? "" : typeof cond.value === "string" ? cond.value : JSON.stringify(cond.value));
+    } else if (cond.type === "status_code" && cond.value !== undefined) {
+      setCondMode("status_code");
+      setStatusOp(cond.op ?? "eq");
+      setStatusCode(String(cond.value));
+    } else {
+      setCondMode("custom");
+      setCustomCondText(JSON.stringify(cond, null, 2));
+    }
+  };
+
+  const startEdit = (s: AgentSchedule) => {
+    resetForm();
+    setEditingId(s.id);
+    setAdding(true);
+    const editKind: EditableScheduleKind =
+      s.kind === "script" || s.kind === "http" || s.kind === "tool" ? s.kind : "routine";
+    setKind(editKind);
+    setName(s.name);
+    setPrompt(s.prompt);
+    if (s.cron_expression) {
+      const preset = REPEATS.find((r) => r.value === s.cron_expression);
+      if (preset) {
+        setRepeat(preset.value);
+      } else {
+        setRepeat("custom");
+        setCron(s.cron_expression);
+      }
+    } else {
+      setRepeat("once");
+      setAt(s.run_at ? s.run_at.slice(0, 16) : "");
+    }
+    if (s.kind === "script" && s.script) {
+      setCommand(s.script.command);
+      setCwd(s.script.cwd ?? "");
+      setTimeoutSecs(s.script.timeout_secs ? String(s.script.timeout_secs) : "");
+    } else if (s.kind === "http" && s.check_config?.source === "http") {
+      setUrl(s.check_config.url);
+      setMethod(s.check_config.method ?? "GET");
+      setHeadersText(
+        s.check_config.headers
+          ? Object.entries(s.check_config.headers)
+              .map(([k, v]) => `${k}: ${v}`)
+              .join("\n")
+          : ""
+      );
+      setReqBody(s.check_config.body ?? "");
+      setTimeoutSecs(s.check_config.timeout_secs ? String(s.check_config.timeout_secs) : "");
+    } else if (s.kind === "tool" && s.check_config?.source === "tool") {
+      setToolName(s.check_config.tool_name);
+      setMcpServer(s.check_config.mcp_server ?? "");
+      setToolArgsText(JSON.stringify(s.check_config.tool_args ?? {}, null, 2));
+      setTimeoutSecs(s.check_config.timeout_secs ? String(s.check_config.timeout_secs) : "");
+    }
+    loadConditionIntoForm(s.condition);
+    setNotifyMode(s.notify_mode ?? "on_transition");
+    setNotifyRecovery(Boolean(s.notify_recovery));
+    setCooldownMinutes(s.cooldown_minutes ? String(s.cooldown_minutes) : "");
+  };
+
+  const buildCondition = (): ScheduleCondition | undefined => {
+    switch (condMode) {
+      case "default":
+        return undefined;
+      case "on_change":
+      case "non_empty":
+      case "non_zero_exit":
+        return { type: condMode };
+      case "starts_with":
+        if (!condText.trim()) throw new Error("Enter the starting text to match.");
+        return { type: "starts_with", value: condText, case_insensitive: condCaseInsensitive, trim: true };
+      case "contains":
+        if (!condText.trim()) throw new Error("Enter the text to match.");
+        return { type: "contains", value: condText, case_insensitive: condCaseInsensitive };
+      case "regex":
+        if (!condText.trim()) throw new Error("Enter a regex pattern.");
+        return { type: "regex", pattern: condText, case_insensitive: condCaseInsensitive };
+      case "json": {
+        if (!jsonPath.trim()) throw new Error("Enter a JSON path such as $.items.length.");
+        const unary = jsonOp === "exists" || jsonOp === "empty" || jsonOp === "non_empty";
+        return unary
+          ? { type: "json", path: jsonPath.trim(), op: jsonOp }
+          : { type: "json", path: jsonPath.trim(), op: jsonOp, value: parseJsonValue(jsonVal) };
+      }
+      case "status_code": {
+        const parsed = Number.parseInt(statusCode, 10);
+        if (!Number.isFinite(parsed) || parsed < 100 || parsed > 599) throw new Error("Status code must be between 100 and 599.");
+        return { type: "status_code", op: statusOp, value: parsed };
+      }
+      case "custom": {
+        const parsed = JSON.parse(customCondText) as ScheduleCondition;
+        if (!parsed || typeof parsed !== "object" || !("type" in parsed)) {
+          throw new Error("Condition JSON must be an object with a type field.");
+        }
+        return parsed;
+      }
+    }
+  };
+
+  const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
     setError(null);
     setSaving(true);
     try {
-      await worldApi.addSchedule(agentId, {
-        name: name.trim(),
-        prompt: prompt.trim(),
-        ...(repeat === "once"
-          ? { run_at: new Date(at).toISOString() }
-          : { cron_expression: repeat === "custom" ? cron.trim() : repeat }),
-      });
-      setName("");
-      setPrompt("");
-      setCron("");
-      setAt("");
+      const conditional = kind !== "routine";
+      const condition = conditional ? buildCondition() : undefined;
+      const parsedTimeout = timeoutSecs.trim() ? Number.parseInt(timeoutSecs.trim(), 10) : undefined;
+      if (parsedTimeout !== undefined && (!Number.isFinite(parsedTimeout) || parsedTimeout < 1)) {
+        throw new Error("Timeout must be a positive number of seconds.");
+      }
+      const parsedCooldown = cooldownMinutes.trim() ? Number.parseInt(cooldownMinutes.trim(), 10) : undefined;
+      if (parsedCooldown !== undefined && (!Number.isFinite(parsedCooldown) || parsedCooldown < 0 || parsedCooldown > 10080)) {
+        throw new Error("Cooldown must be between 1 and 10080 minutes.");
+      }
+      const headers = kind === "http" ? parseHeadersText(headersText) : undefined;
+      let toolArgs: Record<string, unknown> | undefined;
+      if (kind === "tool") {
+        const parsedArgs = toolArgsText.trim() ? JSON.parse(toolArgsText) : {};
+        if (!parsedArgs || typeof parsedArgs !== "object" || Array.isArray(parsedArgs)) {
+          throw new Error("Tool arguments must be a JSON object.");
+        }
+        toolArgs = parsedArgs as Record<string, unknown>;
+      }
+      const cronExpr = repeat === "once" ? undefined : repeat === "custom" ? cron.trim() : repeat;
+
+      if (editingId) {
+        await worldApi.updateSchedule(agentId, editingId, {
+          prompt: prompt.trim(),
+          ...(cronExpr ? { cron_expression: cronExpr } : {}),
+          ...(kind === "script" ? { command: command.trim(), cwd: cwd.trim() || undefined, timeout_secs: parsedTimeout } : {}),
+          ...(kind === "http" ? { url: url.trim(), method, headers, body: reqBody.trim() ? reqBody : undefined, timeout_secs: parsedTimeout } : {}),
+          ...(kind === "tool" ? { tool_name: toolName.trim(), mcp_server: mcpServer.trim(), tool_args: toolArgs, timeout_secs: parsedTimeout } : {}),
+          ...(conditional
+            ? {
+                ...(condition ? { condition } : { clear_condition: true }),
+                notify_mode: notifyMode,
+                notify_recovery: notifyRecovery,
+                cooldown_minutes: parsedCooldown ?? 0,
+              }
+            : {}),
+        });
+      } else {
+        await worldApi.addSchedule(agentId, {
+          name: name.trim(),
+          prompt: prompt.trim(),
+          kind,
+          ...(repeat === "once" ? { run_at: new Date(at).toISOString() } : { cron_expression: cronExpr }),
+          ...(kind === "script" ? { command: command.trim(), cwd: cwd.trim() || undefined, timeout_secs: parsedTimeout } : {}),
+          ...(kind === "http" ? { url: url.trim(), method, headers, body: reqBody.trim() ? reqBody : undefined, timeout_secs: parsedTimeout } : {}),
+          ...(kind === "tool" ? { tool_name: toolName.trim(), mcp_server: mcpServer.trim() || undefined, tool_args: toolArgs, timeout_secs: parsedTimeout } : {}),
+          ...(conditional
+            ? {
+                condition,
+                notify_mode: notifyMode,
+                notify_recovery: notifyRecovery,
+                cooldown_minutes: parsedCooldown && parsedCooldown > 0 ? parsedCooldown : undefined,
+              }
+            : {}),
+        });
+      }
+      resetForm();
       setAdding(false);
       refresh();
-    } catch {
-      setError("That schedule did not work. Check the time or cron.");
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "That schedule did not work. Check the time, cron or condition.");
     } finally {
       setSaving(false);
     }
@@ -1365,7 +1813,13 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
   const routines = list.filter((s) => s.kind !== "heartbeat" && s.kind !== "action");
   const actions = list.filter((s) => s.kind === "action");
   const beat = list.find((s) => s.kind === "heartbeat");
-  const ready = Boolean(name.trim() && prompt.trim() && (repeat === "once" ? Boolean(at) : repeat !== "custom" || cron.trim()));
+  const hasScheduleTime = editingId ? (repeat === "once" || repeat !== "custom" || Boolean(cron.trim())) : (repeat === "once" ? Boolean(at) : repeat !== "custom" || Boolean(cron.trim()));
+  const hasSource =
+    kind === "routine" ||
+    (kind === "script" && Boolean(command.trim())) ||
+    (kind === "http" && Boolean(url.trim())) ||
+    (kind === "tool" && Boolean(toolName.trim()));
+  const ready = Boolean((editingId || name.trim()) && prompt.trim() && hasScheduleTime && hasSource);
 
   return (
     <Loaded
@@ -1378,36 +1832,226 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
         <HeartbeatPanel agentId={agentId} agentName={agentName} beat={beat} onChanged={refresh} focused={Boolean(beat && beat.id === focusId)} />
 
         <SettingsGroup
-          title="Routines"
-          description={`${agentName} wakes up on these and runs the prompt on its own.`}
+          title="Schedules and checks"
+          description={`Routines wake ${agentName} on time. Script, HTTP and Tool / MCP checks run with 0 AI turns and only wake ${agentName} when a condition matches.`}
           action={
             <button
               type="button"
               onClick={() => {
-                setAdding((cur) => !cur);
-                setError(null);
+                if (adding) {
+                  resetForm();
+                  setAdding(false);
+                } else {
+                  resetForm();
+                  setAdding(true);
+                }
               }}
               className={adding ? BTN_SECONDARY_SM : BTN_PRIMARY_SM}
             >
               {adding ? <X size={13} weight="bold" /> : <Plus size={13} weight="bold" />}
-              {adding ? "Cancel" : "Add routine"}
+              {adding ? "Cancel" : "Add schedule"}
             </button>
           }
         >
           <div className="space-y-3">
             <Disclose open={adding}>
               <SettingsCard>
-                <form onSubmit={add} className="space-y-3">
+                <form onSubmit={save} className="space-y-3">
+                  {!editingId && (
+                    <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Schedule type">
+                      {SCHEDULE_KINDS.map((item) => (
+                        <button
+                          key={item.value}
+                          type="button"
+                          onClick={() => {
+                            setKind(item.value);
+                            setError(null);
+                          }}
+                          className={cn(
+                            "rounded-lg border px-2.5 py-1 text-w-xs font-medium transition-colors",
+                            kind === item.value
+                              ? "border-w-strong bg-w-strong text-w-paper"
+                              : "border-w-line bg-w-paper text-w-text2 hover:border-w-line2 hover:text-w-strong"
+                          )}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {kind !== "routine" && (
+                    <p className="text-w-xs text-w-muted">
+                      Runs with 0 AI turns where {agentName} lives (device or cloud) and only wakes {agentName} when the condition matches.
+                    </p>
+                  )}
+
                   <div className="flex flex-col gap-2 @md:flex-row">
-                    <input className={INPUT} placeholder="Morning standup" value={name} onChange={(e) => setName(e.target.value)} aria-label="Routine name" />
-                    <WSelect ariaLabel="Repeat" className="w-full @md:w-52" value={repeat} onChange={setRepeat} options={REPEATS} />
+                    <input
+                      className={INPUT}
+                      placeholder={kind === "routine" ? "Morning standup" : kind === "http" ? "API health check" : kind === "tool" ? "Canary status check" : "Disk check"}
+                      value={name}
+                      disabled={Boolean(editingId)}
+                      onChange={(e) => setName(e.target.value)}
+                      aria-label="Schedule name"
+                    />
+                    <WSelect ariaLabel="Repeat" className="w-full @md:w-52" value={repeat} onChange={setRepeat} options={editingId ? REPEATS.filter((r) => r.value !== "once") : REPEATS} />
                   </div>
                   {repeat === "custom" && <input className={cn(INPUT, "w-full font-mono")} placeholder="*/30 * * * *" value={cron} onChange={(e) => setCron(e.target.value)} aria-label="Cron expression" />}
-                  {repeat === "once" && <input type="datetime-local" className={cn(INPUT, "w-full")} value={at} onChange={(e) => setAt(e.target.value)} aria-label="Run at" />}
-                  <VoiceField multiline ariaLabel="Routine prompt" placeholder="Check open PRs and tell me which need me." value={prompt} onChange={setPrompt} />
+                  {repeat === "once" && !editingId && <input type="datetime-local" className={cn(INPUT, "w-full")} value={at} onChange={(e) => setAt(e.target.value)} aria-label="Run at" />}
+
+                  {kind === "script" && (
+                    <div className="space-y-2 rounded-lg border border-w-line bg-w-paper/60 p-3">
+                      <input
+                        className={cn(INPUT, "w-full font-mono")}
+                        placeholder="df -h / | awk 'NR==2 {print $5}'"
+                        value={command}
+                        onChange={(e) => setCommand(e.target.value)}
+                        aria-label="Read-only command"
+                      />
+                      <div className="flex flex-col gap-2 @md:flex-row">
+                        <input className={cn(INPUT, "flex-1 font-mono")} placeholder="Working directory (optional)" value={cwd} onChange={(e) => setCwd(e.target.value)} aria-label="Working directory" />
+                        <input className={cn(INPUT, "w-full @md:w-36")} placeholder="Timeout (s)" value={timeoutSecs} onChange={(e) => setTimeoutSecs(e.target.value)} aria-label="Timeout seconds" />
+                      </div>
+                    </div>
+                  )}
+
+                  {kind === "http" && (
+                    <div className="space-y-2 rounded-lg border border-w-line bg-w-paper/60 p-3">
+                      <div className="flex flex-col gap-2 @md:flex-row">
+                        <WSelect ariaLabel="HTTP method" className="w-full @md:w-28" value={method} onChange={setMethod} options={HTTP_METHODS} />
+                        <input className={cn(INPUT, "flex-1 font-mono")} placeholder="https://status.example.com/health" value={url} onChange={(e) => setUrl(e.target.value)} aria-label="HTTP URL" />
+                        <input className={cn(INPUT, "w-full @md:w-28")} placeholder="Timeout (s)" value={timeoutSecs} onChange={(e) => setTimeoutSecs(e.target.value)} aria-label="Timeout seconds" />
+                      </div>
+                      <textarea
+                        rows={2}
+                        className={cn(INPUT, "w-full font-mono text-w-xs")}
+                        placeholder={"Headers, one per line (optional, supports ${secret:KEY})\nAuthorization: Bearer ${secret:API_TOKEN}"}
+                        value={headersText}
+                        onChange={(e) => setHeadersText(e.target.value)}
+                        aria-label="HTTP headers"
+                      />
+                      {method !== "GET" && method !== "HEAD" && (
+                        <textarea
+                          rows={2}
+                          className={cn(INPUT, "w-full font-mono text-w-xs")}
+                          placeholder="Request body (optional)"
+                          value={reqBody}
+                          onChange={(e) => setReqBody(e.target.value)}
+                          aria-label="HTTP body"
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {kind === "tool" && (
+                    <div className="space-y-2 rounded-lg border border-w-line bg-w-paper/60 p-3">
+                      <div className="flex flex-col gap-2 @md:flex-row">
+                        <input
+                          className={cn(INPUT, "flex-1 font-mono")}
+                          placeholder="MCP server (optional, blank = Loka built-in tool)"
+                          list={`mcp-servers-${agentId}`}
+                          value={mcpServer}
+                          onChange={(e) => setMcpServer(e.target.value)}
+                          aria-label="MCP server name"
+                        />
+                        <datalist id={`mcp-servers-${agentId}`}>
+                          {equippedServers.map((srv) => (
+                            <option key={srv.id} value={srv.name} />
+                          ))}
+                        </datalist>
+                        <input className={cn(INPUT, "flex-1 font-mono")} placeholder="Tool name (e.g. canary_status)" value={toolName} onChange={(e) => setToolName(e.target.value)} aria-label="Tool name" />
+                        <input className={cn(INPUT, "w-full @md:w-28")} placeholder="Timeout (s)" value={timeoutSecs} onChange={(e) => setTimeoutSecs(e.target.value)} aria-label="Timeout seconds" />
+                      </div>
+                      <textarea
+                        rows={2}
+                        className={cn(INPUT, "w-full font-mono text-w-xs")}
+                        placeholder='Tool arguments JSON object, e.g. {"prompt": "check canary; start reply with FAIL if bad"}'
+                        value={toolArgsText}
+                        onChange={(e) => setToolArgsText(e.target.value)}
+                        aria-label="Tool arguments JSON"
+                      />
+                    </div>
+                  )}
+
+                  {kind !== "routine" && (
+                    <div className="space-y-2.5 rounded-lg border border-w-line bg-w-paper/60 p-3">
+                      <div className="flex flex-col gap-2 @md:flex-row @md:items-center">
+                        <span className="shrink-0 text-w-xs font-semibold text-w-muted">Wake condition</span>
+                        <WSelect ariaLabel="Wake condition" className="w-full @md:w-64" value={condMode} onChange={(v) => setCondMode(v as ConditionMode)} options={CONDITION_MODES} />
+                      </div>
+
+                      {(condMode === "starts_with" || condMode === "contains" || condMode === "regex") && (
+                        <div className="flex flex-col gap-2 @md:flex-row @md:items-center">
+                          <input
+                            className={cn(INPUT, "flex-1 font-mono")}
+                            placeholder={condMode === "starts_with" ? "FAIL" : condMode === "contains" ? "degraded" : "error|timeout"}
+                            value={condText}
+                            onChange={(e) => setCondText(e.target.value)}
+                            aria-label="Condition match text"
+                          />
+                          <label className="flex shrink-0 items-center gap-1.5 text-w-xs text-w-text2">
+                            <input type="checkbox" checked={condCaseInsensitive} onChange={(e) => setCondCaseInsensitive(e.target.checked)} />
+                            Ignore case
+                          </label>
+                        </div>
+                      )}
+
+                      {condMode === "json" && (
+                        <div className="flex flex-col gap-2 @md:flex-row">
+                          <input className={cn(INPUT, "flex-1 font-mono")} placeholder="$.items.length" value={jsonPath} onChange={(e) => setJsonPath(e.target.value)} aria-label="JSON path" />
+                          <WSelect ariaLabel="JSON operator" className="w-full @md:w-44" value={jsonOp} onChange={(v) => setJsonOp(v as ScheduleJsonOp)} options={JSON_OPS} />
+                          {jsonOp !== "exists" && jsonOp !== "empty" && jsonOp !== "non_empty" && (
+                            <input className={cn(INPUT, "w-full font-mono @md:w-36")} placeholder='0 or "failed"' value={jsonVal} onChange={(e) => setJsonVal(e.target.value)} aria-label="Expected value" />
+                          )}
+                        </div>
+                      )}
+
+                      {condMode === "status_code" && (
+                        <div className="flex items-center gap-2">
+                          <WSelect ariaLabel="Status operator" className="w-24" value={statusOp} onChange={(v) => setStatusOp(v as ScheduleCompareOp)} options={COMPARE_OPS} />
+                          <input className={cn(INPUT, "w-28 font-mono")} placeholder="400" value={statusCode} onChange={(e) => setStatusCode(e.target.value)} aria-label="HTTP status code" />
+                        </div>
+                      )}
+
+                      {condMode === "custom" && (
+                        <textarea
+                          rows={3}
+                          className={cn(INPUT, "w-full font-mono text-w-xs")}
+                          placeholder='{"type":"all","conditions":[{"type":"status_code","op":"eq","value":200},{"type":"json","path":"$.ok","op":"eq","value":false}]}'
+                          value={customCondText}
+                          onChange={(e) => setCustomCondText(e.target.value)}
+                          aria-label="Custom condition JSON"
+                        />
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <WSelect ariaLabel="Notification mode" className="w-56" value={notifyMode} onChange={(v) => setNotifyMode(v as ScheduleNotifyMode)} options={NOTIFY_MODES} />
+                        <input
+                          className={cn(INPUT, "w-36")}
+                          placeholder="Cooldown (min)"
+                          value={cooldownMinutes}
+                          onChange={(e) => setCooldownMinutes(e.target.value)}
+                          aria-label="Cooldown minutes"
+                        />
+                        <label className="flex items-center gap-1.5 text-w-xs text-w-text2">
+                          <input type="checkbox" checked={notifyRecovery} onChange={(e) => setNotifyRecovery(e.target.checked)} />
+                          Notify on recovery
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
+                  <VoiceField
+                    multiline
+                    ariaLabel="Schedule instructions"
+                    placeholder={kind === "routine" ? "Check open PRs and tell me which need me." : "Investigate the failure and summarize what changed."}
+                    value={prompt}
+                    onChange={setPrompt}
+                  />
                   <div className="flex flex-wrap items-center gap-2">
                     <button type="submit" disabled={!ready || saving} className={BTN_PRIMARY}>
-                      Add routine
+                      {editingId ? "Save changes" : kind === "routine" ? "Add routine" : `Add ${scheduleKindLabel(kind).toLowerCase()} check`}
                     </button>
                     {error && <span role="alert" className="text-w-xs font-medium text-w-danger">{error}</span>}
                   </div>
@@ -1416,32 +2060,88 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
             </Disclose>
 
             {routines.length === 0 ? (
-              <EmptyState icon={CalendarBlank} title="Routines will live here" description="Recurring work you schedule runs on its own, on time." />
+              <EmptyState icon={CalendarBlank} title="Schedules and checks will live here" description="Add a routine, or a zero-AI script, HTTP or tool check that only wakes the agent when a condition matches." />
             ) : (
               <SettingsCard rows>
                 <ul className="divide-y divide-w-line/80">
-                  {routines.map((s) => (
-                    <li key={s.id} {...(focusId === s.id ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-w-sand/20", !s.enabled && "opacity-65", SEARCH_ROW_RING)}>
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-w-sm font-semibold text-w-strong">{s.name}</span>
-                          <span className={s.enabled ? PILL_INFO : PILL_NEUTRAL}>
-                            {when(s)}
-                            {s.enabled && s.next_run_at ? <RelativeTime at={s.next_run_at} prefix=" · next " /> : s.enabled ? "" : " · paused"}
-                          </span>
+                  {routines.map((s) => {
+                    const conditional = s.kind === "script" || s.kind === "http" || s.kind === "tool";
+                    const target = scheduleTargetText(s);
+                    const condSummary = conditional ? summarizeCondition(s.condition, s.kind) : "";
+                    const sig = signalLabel(s.last_signal_state);
+                    const checks = s.checks_run ?? 0;
+                    const wakes = s.wakes_triggered ?? 0;
+                    return (
+                      <li key={s.id} {...(focusId === s.id ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-w-sand/20", !s.enabled && "opacity-65", SEARCH_ROW_RING)}>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            {s.kind === "http" ? (
+                              <Globe size={14} className="shrink-0 text-w-muted" />
+                            ) : s.kind === "tool" ? (
+                              <Plugs size={14} className="shrink-0 text-w-muted" />
+                            ) : s.kind === "script" ? (
+                              <Terminal size={14} className="shrink-0 text-w-muted" />
+                            ) : (
+                              <CalendarBlank size={14} className="shrink-0 text-w-muted" />
+                            )}
+                            <span className="truncate text-w-sm font-semibold text-w-strong">{s.name}</span>
+                            <span className="text-w-xs text-w-muted">
+                              {scheduleKindLabel(s.kind)} · {when(s)}
+                              {s.enabled && s.next_run_at ? <RelativeTime at={s.next_run_at} prefix=" · next " /> : s.enabled ? "" : " · paused"}
+                            </span>
+                          </div>
+                          {conditional && (target || condSummary) && (
+                            <p className="truncate font-mono text-w-xs text-w-text2">
+                              {target}
+                              {target && condSummary ? " · " : ""}
+                              {condSummary}
+                            </p>
+                          )}
+                          <p className="line-clamp-2 text-w-xs leading-relaxed text-w-text2">{s.prompt}</p>
+                          {conditional && (
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-w-xs text-w-muted tabular-nums">
+                              <span>
+                                {s.last_checked_at ? <RelativeTime at={s.last_checked_at} prefix="Last checked " /> : "Not checked yet"}
+                              </span>
+                              <span>·</span>
+                              <span>
+                                Last signal: <span className={sig.tone}>{sig.text}</span>
+                              </span>
+                              <span>·</span>
+                              <span>
+                                {checks} {checks === 1 ? "check" : "checks"} / {wakes} AI {wakes === 1 ? "wake" : "wakes"}
+                              </span>
+                              {s.cooldown_minutes ? (
+                                <>
+                                  <span>·</span>
+                                  <span>{s.cooldown_minutes}m cooldown</span>
+                                </>
+                              ) : null}
+                            </div>
+                          )}
+                          {conditional && s.last_signal_summary && (
+                            <p className="truncate text-w-xs text-w-muted">{s.last_signal_summary}</p>
+                          )}
                         </div>
-                        <p className="line-clamp-2 text-w-xs leading-relaxed text-w-text2">{s.prompt}</p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <Switch
-                          checked={s.enabled}
-                          onChange={(next) => void worldApi.toggleSchedule(agentId, s.id, next).then(refresh)}
-                          label={`${s.enabled ? "Pause" : "Resume"} ${s.name}`}
-                        />
-                        <ConfirmDelete label={`Delete ${s.name}`} onConfirm={() => void worldApi.deleteSchedule(agentId, s.id).then(refresh)} />
-                      </div>
-                    </li>
-                  ))}
+                        <div className="flex shrink-0 items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => startEdit(s)}
+                            aria-label={`Edit ${s.name}`}
+                            className={BTN_SECONDARY_SM}
+                          >
+                            <PencilSimple size={13} />
+                          </button>
+                          <Switch
+                            checked={s.enabled}
+                            onChange={(next) => void worldApi.toggleSchedule(agentId, s.id, next).then(refresh)}
+                            label={`${s.enabled ? "Pause" : "Resume"} ${s.name}`}
+                          />
+                          <ConfirmDelete label={`Delete ${s.name}`} onConfirm={() => void worldApi.deleteSchedule(agentId, s.id).then(refresh)} />
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               </SettingsCard>
             )}
@@ -1463,11 +2163,13 @@ function UsageBlock({ title, rows }: { title: string; rows: AgentUsageRow[] }) {
         <ul className="divide-y divide-w-line/80">
           {rows.map((r) => {
             const tokens = r.input_tokens + r.cached_input_tokens + r.output_tokens;
+            const cacheHit = r.measured_input_tokens != null && r.measured_cached_input_tokens != null ? cacheHitLabel(r.measured_input_tokens, r.measured_cached_input_tokens) : "";
             return (
               <li key={r.bucket} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-w-xs transition-colors hover:bg-w-sand/20 tabular-nums">
                 <span className="min-w-0 flex-1 truncate font-medium text-w-strong">{r.bucket}</span>
                 <span className="text-w-muted">{r.runs} runs</span>
                 {tokens > 0 && <span className="text-w-muted">{compactNumber(tokens)} tokens</span>}
+                {cacheHit && <span className="text-w-muted">{cacheHit}</span>}
                 {r.cost_usd > 0 && <span className="font-semibold text-w-text">${r.cost_usd < 0.01 ? r.cost_usd.toFixed(4) : r.cost_usd.toFixed(2)}</span>}
               </li>
             );
@@ -1620,8 +2322,12 @@ export function UsageSection({ agent, canChange, onUpdated }: { agent: WorldAgen
   const savedTokens = agent.daily_token_budget ? tokenText(agent.daily_token_budget) : "";
 
   const totalTokens = usage ? usage.total.input_tokens + usage.total.cached_input_tokens + usage.total.output_tokens : 0;
-  const totalLabel = usage ? formatUsage(usage.total.cost_usd, totalTokens) : "";
-
+  const totalCache = usage && usage.total.measured_input_tokens != null && usage.total.measured_cached_input_tokens != null
+    ? { inputTokens: usage.total.measured_input_tokens, cachedInputTokens: usage.total.measured_cached_input_tokens }
+    : undefined;
+  const totalLabel = usage
+    ? formatUsage(usage.total.cost_usd, totalTokens, false, totalCache)
+    : "";
   return (
     <Loaded
       ready={!usageQuery.isPending}
@@ -1772,9 +2478,11 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
 
   return (
     <section className={SECTION}>
-      <div>
-        <p className="text-w-sm font-semibold text-w-strong">Kit</p>
-        <p className="mt-0.5 text-w-xs leading-relaxed text-w-muted">Tools and skills {agentName} carries on every quest.</p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <p className="text-w-sm font-semibold text-w-strong">Kit</p>
+          <p className="mt-0.5 text-w-xs leading-relaxed text-w-muted">Tools and skills {agentName} carries on every quest.</p>
+        </div>
       </div>
       <div>
         <p className={LABEL}>MCP servers</p>

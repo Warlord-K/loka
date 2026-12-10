@@ -7,6 +7,7 @@ import { Shimmer } from "./shimmer";
 import { useNow } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 import { TRADES, WAITING_FOR_DISK, type AgentJob, type WorldAgent } from "@/lib/world";
+import { dedupeAgentJobs } from "@/lib/world-jobs";
 import type { Trade } from "./types";
 import { OpenWorkshop } from "./workbench/open-workshop";
 
@@ -52,7 +53,7 @@ export function JobList({
   className?: string;
   onOpen?: (job: AgentJob) => void;
 }) {
-  const jobs = agent.jobs ?? [];
+  const jobs = dedupeAgentJobs(agent.jobs);
   const now = useNow(1000, jobs.length > 0);
   const [open, setOpen] = useState(false);
   useEffect(() => setOpen(readJobsOpen()), []);

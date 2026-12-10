@@ -377,6 +377,7 @@ impl Database {
             "model",
             "assignee_user_id",
             "assigned_agent_id",
+            "handoff_note",
             "planner_agent_id",
             "implementer_agent_id",
             "reviewer_agent_id",
@@ -1927,7 +1928,7 @@ impl Database {
         let inserted = sqlx::query_as::<_, AgentProfile>(
             r#"INSERT INTO agent_profiles (slug, name, cli, model, is_default)
                VALUES ($1, $2, $3, $4, $5)
-               ON CONFLICT (slug) DO NOTHING
+               ON CONFLICT (org_id, world_handle_key(slug)) DO NOTHING
                RETURNING *"#,
         )
         .bind(slug)
@@ -1942,10 +1943,15 @@ impl Database {
             return Ok(row);
         }
 
-        let row = sqlx::query_as::<_, AgentProfile>("SELECT * FROM agent_profiles WHERE slug = $1")
-            .bind(slug)
-            .fetch_one(&self.pool)
-            .await?;
+        let row = sqlx::query_as::<_, AgentProfile>(
+            "SELECT * FROM agent_profiles
+             WHERE org_id = COALESCE(world_only_org(), world_default_org())
+               AND world_handle_key(slug) = world_handle_key($1)
+             LIMIT 1",
+        )
+        .bind(slug)
+        .fetch_one(&self.pool)
+        .await?;
         Ok(row)
     }
 

@@ -80,6 +80,7 @@ const ACTION_LABEL: Record<SetupAction, string> = {
   keys: "Open environment",
   github: "Open GitHub",
   storage: "Open storage",
+  connections: "Open connections",
 };
 
 export function SetupHint({

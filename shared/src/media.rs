@@ -162,6 +162,54 @@ impl WorldStore {
         .await?)
     }
 
+    pub async fn rollback_agent_media(&self, agent: &WorldAgent, ids: &[Uuid]) -> Result<usize> {
+        let Some(owner) = agent.owner_user_id else {
+            return Ok(0);
+        };
+        let mut unique = Vec::new();
+        for id in ids {
+            if !unique.contains(id) {
+                unique.push(*id);
+            }
+        }
+        if unique.is_empty() {
+            return Ok(0);
+        }
+        let removed: Vec<Uuid> = sqlx::query_scalar(
+            "DELETE FROM world_uploads u
+             WHERE u.id = ANY($1)
+               AND u.uploaded_by = $2
+               AND u.org_id IS NOT DISTINCT FROM $3
+               AND u.created_at > NOW() - INTERVAL '15 minutes'
+               AND NOT EXISTS (
+                 SELECT 1 FROM world_reports r
+                 WHERE r.org_id IS NOT DISTINCT FROM u.org_id
+                   AND (strpos(r.body, '/api/world/uploads/' || u.id::text) > 0 OR strpos(r.body, u.id::text) > 0)
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM agent_messages m
+                 WHERE m.meta ? 'attachments'
+                   AND m.meta->'attachments' @> jsonb_build_array(jsonb_build_object('id', u.id::text))
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM channel_messages m
+                 WHERE m.meta ? 'attachments'
+                   AND m.meta->'attachments' @> jsonb_build_array(jsonb_build_object('id', u.id::text))
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM world_practice_attempts p
+                 WHERE p.image_upload_id = u.id
+               )
+             RETURNING u.id",
+        )
+        .bind(&unique)
+        .bind(owner)
+        .bind(agent.org_id)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(removed.len())
+    }
+
     pub async fn agent_media(&self, agent: &WorldAgent, ids: &[Uuid]) -> Result<Vec<Upload>> {
         let Some(owner) = agent.owner_user_id else {
             return Ok(Vec::new());
@@ -297,5 +345,62 @@ mod tests {
         assert_eq!(parse_range("bytes=5-100", 10), Some((5, 9)));
         assert_eq!(parse_range("bytes=10-", 10), None);
         assert_eq!(parse_range("bytes=0-1,3-4", 10), None);
+    }
+
+    #[tokio::test]
+    async fn rollback_agent_media_deletes_only_orphans() -> Result<()> {
+        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL").or_else(|_| std::env::var("STEER_TEST_DATABASE_URL")) else {
+            return Ok(());
+        };
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let org = crate::orgs::DEFAULT_ORG;
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, active_org_id) VALUES ($1, 'Media Owner', $2) RETURNING id")
+            .bind(format!("media-rb-{tag}@example.com"))
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+        sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING")
+            .bind(org)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id) VALUES ($1, 'CanvasBot', 'claude', 'sonnet', $2, $3) RETURNING id",
+        )
+        .bind(format!("canvas-rb-{tag}"))
+        .bind(owner)
+        .bind(org)
+        .fetch_one(&pool)
+        .await?;
+        let agent = store.get_agent(agent_id).await?.expect("agent");
+
+        let png = b"\x89PNG\r\n\x1a\nxxxx";
+        let kept = store.store_agent_media(&agent, "kept.png", png).await?;
+        let orphan = store.store_agent_media(&agent, "orphan.png", png).await?;
+
+        let report_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO world_reports (owner_user_id, author_user_id, title, slug, body, org_id) VALUES ($1, $1, 'Has image', $2, $3, $4) RETURNING id",
+        )
+        .bind(owner)
+        .bind(format!("has-img-{tag}"))
+        .bind(format!("![kept](/api/world/uploads/{})", kept.id))
+        .bind(org)
+        .fetch_one(&pool)
+        .await?;
+
+        let rolled = store.rollback_agent_media(&agent, &[kept.id, orphan.id, orphan.id]).await?;
+        assert_eq!(rolled, 1, "only orphaned upload should be removed");
+        let still_kept: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM world_uploads WHERE id = $1)").bind(kept.id).fetch_one(&pool).await?;
+        let orphan_gone: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM world_uploads WHERE id = $1)").bind(orphan.id).fetch_one(&pool).await?;
+        assert!(still_kept && orphan_gone);
+        assert_eq!(store.rollback_agent_media(&agent, &[orphan.id]).await?, 0, "repeat rollback removes nothing");
+
+        sqlx::query("DELETE FROM world_reports WHERE id = $1").bind(report_id).execute(&pool).await?;
+        sqlx::query("DELETE FROM world_uploads WHERE id = $1").bind(kept.id).execute(&pool).await?;
+        sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent_id).execute(&pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(&pool).await?;
+        Ok(())
     }
 }

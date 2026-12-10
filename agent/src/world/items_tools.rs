@@ -334,7 +334,7 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, name: &str, args: &Va
                         Some(Value::Null) => set(&mut data, "agent_id", Value::Null, &mut changed),
                         Some(Value::String(k)) if k.trim().is_empty() || k.trim().eq_ignore_ascii_case("none") => set(&mut data, "agent_id", Value::Null, &mut changed),
                         Some(Value::String(k)) => {
-                            let staff = store.staff_agent(owner_id, k).await?;
+                            let staff = store.staff_agent(owner_id, caller.org_id, k).await?;
                             set(&mut data, "agent_id", json!(staff.id), &mut changed);
                         }
                         _ => {}

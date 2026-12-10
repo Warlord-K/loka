@@ -56,6 +56,24 @@ impl RunRequest {
         self.model_tier = kept(Some(model_tier));
         self
     }
+    pub fn with_description(mut self, description: Option<&str>) -> Self {
+        self.text = kept(description);
+        self
+    }
+
+    pub fn append_followup(mut self, from: &str, text: &str) -> Self {
+        let Some(added) = kept(Some(text)) else {
+            return self;
+        };
+        if self.from.is_none() {
+            self.from = kept(Some(from));
+        }
+        self.text = Some(match self.text.take() {
+            Some(existing) if !existing.is_empty() => format!("{existing}\n\n{added}"),
+            _ => added,
+        });
+        self
+    }
 
     pub fn value(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)
@@ -83,5 +101,11 @@ mod tests {
         let scaffolded = RunRequest::task(Some("Ship it"), None).with_scaffold("frontier", "frontier");
         assert_eq!(scaffolded.value(), json!({ "text": "Ship it", "prompt_scaffold": "frontier", "model_tier": "frontier" }));
         assert_eq!(RunRequest::from_value(Some(&scaffolded.value())), scaffolded);
+        let updated = RunRequest::task(Some("Old"), Some("Plan")).with_description(Some("New"));
+        assert_eq!(updated.text.as_deref(), Some("New"));
+        assert_eq!(updated.brief.as_deref(), Some("Plan"));
+        let merged = RunRequest::asked("Ana", Some("First")).append_followup("Ana", "Second");
+        assert_eq!(merged.from.as_deref(), Some("Ana"));
+        assert_eq!(merged.text.as_deref(), Some("First\n\nSecond"));
     }
 }

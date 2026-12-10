@@ -45,12 +45,10 @@ pub fn vertex_environment_problem(
     if environment.get("GOOGLE_APPLICATION_CREDENTIALS").is_none_or(String::is_empty) {
         return Some("GOOGLE_APPLICATION_CREDENTIALS is not granted to the agent");
     }
-    let Some(provider) = models_yml
-        .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(text).ok())
-        .and_then(|config| config.get("providers")?.get("google-vertex").cloned())
-    else {
-        return Some("the agent's omp model config has no google-vertex provider");
+    let Ok(config) = crate::omp_config::with_vertex_provider(models_yml, [model_id], project) else {
+        return Some("the agent's omp model config is not valid");
     };
+    let provider = &config["providers"]["google-vertex"];
     if provider.get("api").and_then(serde_yaml::Value::as_str) != Some("google-vertex") {
         return Some("the google-vertex provider in the agent's omp model config does not use api google-vertex");
     }
@@ -61,13 +59,6 @@ pub fn vertex_environment_problem(
         != Some(project)
     {
         return Some("the google-vertex provider in the agent's omp model config does not set x-goog-user-project to GOOGLE_CLOUD_PROJECT");
-    }
-    if !provider
-        .get("models")
-        .and_then(serde_yaml::Value::as_sequence)
-        .is_some_and(|models| models.iter().any(|model| model.get("id").and_then(serde_yaml::Value::as_str) == Some(model_id)))
-    {
-        return Some("the agent's omp model config does not list the run's model under google-vertex");
     }
     None
 }
@@ -82,6 +73,7 @@ pub fn vertex_environment_is_configured(
 
 pub struct VertexFileRun<'a> {
     pub on_mac: bool,
+    pub brokered: bool,
     pub private_agent: bool,
     pub room_answer: bool,
     pub agent_cli: &'a str,
@@ -112,7 +104,7 @@ impl VertexFileRun<'_> {
             return Err("the run is not a private agent's own run");
         }
         if self.backend != "omp" || !crate::environment::gets_credential_file(self.kind) {
-            return Err("only omp work, review and aside runs get the file");
+            return Err("only omp chat, work, review and aside runs get the Vertex broker");
         }
         if self.agent_cli != self.backend || self.agent_model != self.model {
             return Err("the run's cli or model is not the agent's own");
@@ -125,6 +117,9 @@ impl VertexFileRun<'_> {
         }
         if let Some(problem) = vertex_environment_problem(self.model, self.models_yml, self.environment) {
             return Err(problem);
+        }
+        if !self.brokered {
+            return Err("update the Loka app on this Mac to use the Vertex broker");
         }
         self.environment.get("GOOGLE_APPLICATION_CREDENTIALS").cloned().ok_or("GOOGLE_APPLICATION_CREDENTIALS is not granted to the agent")
     }
@@ -514,6 +509,10 @@ pub struct RunnerUsage {
     pub input_tokens: u64,
     #[serde(default)]
     pub cached_input_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cache_usage_measured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_input_tokens: Option<u64>,
     #[serde(default)]
     pub output_tokens: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -522,6 +521,10 @@ pub struct RunnerUsage {
 
 fn is_zero(value: &u64) -> bool {
     *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 pub const MAX_REPORTED_TOKENS: u64 = 100_000_000_000;
@@ -549,13 +552,17 @@ impl RunnerUsage {
         [self.input_tokens, self.cached_input_tokens, self.output_tokens, self.context_tokens]
             .iter()
             .all(|tokens| *tokens <= MAX_REPORTED_TOKENS)
+            && self.cache_write_input_tokens.is_none_or(|tokens| tokens <= self.input_tokens)
     }
 
     pub fn since(&self, baseline: &Value) -> RunnerUsage {
         let before = |key: &str| baseline.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let previous_cache_write = baseline.get("cache_write_input_tokens").and_then(Value::as_u64);
         let previous = RunnerUsage {
             input_tokens: before("input_tokens"),
             cached_input_tokens: before("cached_input_tokens"),
+            cache_usage_measured: baseline.get("cache_usage_measured").and_then(Value::as_bool).unwrap_or(false),
+            cache_write_input_tokens: previous_cache_write,
             output_tokens: before("output_tokens"),
             context_tokens: 0,
         };
@@ -566,9 +573,20 @@ impl RunnerUsage {
         if lower && all(self).saturating_mul(2) < all(&previous) {
             return *self;
         }
+        let input_tokens = self.input_tokens.saturating_sub(previous.input_tokens);
+        let cache_write_input_tokens = match (self.cache_write_input_tokens, previous_cache_write) {
+            (Some(current), Some(previous)) => Some(current.saturating_sub(previous)),
+            (Some(current), None) if previous.input_tokens == 0 => Some(current),
+            _ => None,
+        }
+        .filter(|tokens| *tokens <= input_tokens);
         RunnerUsage {
-            input_tokens: self.input_tokens.saturating_sub(previous.input_tokens),
+            input_tokens,
             cached_input_tokens: self.cached_input_tokens.saturating_sub(previous.cached_input_tokens),
+            cache_usage_measured: self.cache_usage_measured
+                && (previous.cache_usage_measured
+                    || previous.input_tokens == 0 && previous.cached_input_tokens == 0),
+            cache_write_input_tokens,
             output_tokens: self.output_tokens.saturating_sub(previous.output_tokens),
             context_tokens: self.context_tokens,
         }
@@ -581,6 +599,15 @@ impl RunnerUsage {
         if let Some(object) = baseline.as_object_mut() {
             object.insert("input_tokens".into(), self.input_tokens.into());
             object.insert("cached_input_tokens".into(), self.cached_input_tokens.into());
+            if self.cache_usage_measured {
+                object.insert("cache_usage_measured".into(), true.into());
+            } else {
+                object.remove("cache_usage_measured");
+            }
+            match self.cache_write_input_tokens {
+                Some(tokens) => object.insert("cache_write_input_tokens".into(), tokens.into()),
+                None => object.remove("cache_write_input_tokens"),
+            };
             object.insert("output_tokens".into(), self.output_tokens.into());
         }
     }
@@ -670,6 +697,8 @@ pub struct RunnerJob {
     pub pr_action: Option<crate::pr_actions::ActionJob>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_schedule: Option<crate::script_schedules::ScriptJob>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditional_schedule: Option<crate::conditional_schedules::CheckJob>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compact_first: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1882,11 +1911,12 @@ impl RunnerStore {
              JOIN agent_profiles a ON a.id = q.agent_id
              JOIN users u ON u.id = a.owner_user_id
              JOIN world_runners w ON w.id = $1
-             WHERE q.status = 'queued' AND q.runner_id = $1 AND s.runner_id = $1
+            WHERE q.status = 'queued' AND q.runner_id = $1 AND s.runner_id = $1 AND s.status <> 'archived'
                AND (a.runner_id = $1 OR (q.kind = 'direct' AND s.role = 'direct' AND a.owner_user_id = w.owner_user_id))
                AND (q.kind <> 'quick' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'quick')::boolean, FALSE)))
                AND (q.kind <> 'action' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'pr_actions')::boolean, FALSE)))
                AND (q.kind <> 'script' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'script_schedules')::boolean, FALSE)))
+               AND (q.kind <> 'check' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'conditional_schedules')::boolean, FALSE)))
                AND __SERVES__
                AND u.world_role IN ('read', 'write', 'admin')
                AND a.paused_reason IS NULL
@@ -2314,6 +2344,10 @@ impl RunnerStore {
             sqlx::query(
                 "UPDATE session_runs SET status = 'completed', output = $2, error = NULL,
                    cost_usd = $3, input_tokens = $4, cached_input_tokens = $5,
+                   cache_write_input_tokens = CASE WHEN $7::bigint IS NOT NULL AND $7 <= $4 THEN $7
+                       WHEN input_tokens = $4 THEN cache_write_input_tokens ELSE NULL END,
+                   cache_usage_measured = CASE WHEN $8 THEN true
+                       WHEN input_tokens = $4 AND cached_input_tokens = $5 THEN cache_usage_measured ELSE false END,
                    output_tokens = $6, finished_at = NOW()
                  WHERE id = $1",
             )
@@ -2323,6 +2357,8 @@ impl RunnerStore {
             .bind(billed.as_ref().map_or(0, |billed| billed.input_tokens))
             .bind(billed.as_ref().map_or(0, |billed| billed.cached_input_tokens))
             .bind(billed.as_ref().map_or(0, |billed| billed.output_tokens))
+            .bind(billed.as_ref().and_then(|billed| billed.cache_write_input_tokens))
+            .bind(billed.as_ref().is_some_and(|billed| billed.cache_usage_measured))
             .execute(&mut *tx)
             .await?;
             write_session_after_run(&mut tx, lease.session_id, cli_session_id, context_tokens).await?;
@@ -2347,45 +2383,90 @@ impl RunnerStore {
         lease: &LeaseContext,
         error: &str,
         cli_session_id: Option<&str>,
+        reported: Option<&Reported>,
     ) -> Result<ApplyCompletion> {
         let mut tx = self.pool.begin().await?;
         if !lock_finishing_lease(&mut tx, lease).await? {
             return Ok(ApplyCompletion::Stopped);
         }
-        let changed = sqlx::query(
-            "UPDATE session_runs SET status = 'failed', error = $2, finished_at = NOW()
-             WHERE id = $1 AND status = 'running' AND lease_id = $3",
-        )
-        .bind(lease.run_id)
-        .bind(error)
-        .bind(lease.lease_id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        let status = if changed == 1 {
+        let live = sqlx::query_scalar::<_, bool>("SELECT status = 'running' AND lease_id = $2 FROM session_runs WHERE id = $1 FOR UPDATE")
+            .bind(lease.run_id)
+            .bind(lease.lease_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or(false);
+        if live {
+            let held = sqlx::query_as::<_, (String, String, Value)>(
+                "SELECT backend, model, usage_baseline FROM agent_sessions WHERE id = $1 FOR UPDATE",
+            )
+            .bind(lease.session_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let (billed, next_baseline) = match (held, reported) {
+                (Some((backend, model, baseline)), Some(reported)) => {
+                    let accounted = crate::run_recording::account(&backend, &model, &baseline, reported);
+                    let raised = (backend != "codex").then(|| crate::run_recording::raise_baseline(&baseline, &accounted.baseline));
+                    (Some(accounted), raised)
+                }
+                _ => (None, None),
+            };
+            if cli_session_id.is_some() {
+                sqlx::query("UPDATE agent_sessions SET cli_session_id = COALESCE($2, cli_session_id) WHERE id = $1")
+                    .bind(lease.session_id)
+                    .bind(cli_session_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            sqlx::query(
+                "UPDATE session_runs SET status = 'failed', error = $2,
+                   cost_usd = GREATEST(cost_usd, $3), input_tokens = GREATEST(input_tokens, $4),
+                   cached_input_tokens = GREATEST(cached_input_tokens, $5),
+                   cache_write_input_tokens = CASE
+                       WHEN input_tokens > $4 THEN cache_write_input_tokens
+                       WHEN input_tokens < $4 AND $7::bigint IS NOT NULL AND $7 <= $4 THEN GREATEST(COALESCE(cache_write_input_tokens, 0), $7)
+                       WHEN input_tokens < $4 THEN NULL
+                       WHEN $7::bigint IS NULL OR $7 > $4 THEN cache_write_input_tokens
+                       ELSE GREATEST(COALESCE(cache_write_input_tokens, 0), $7) END,
+                   cache_usage_measured = CASE
+                       WHEN cache_usage_measured AND input_tokens >= $4 AND cached_input_tokens >= $5 THEN true
+                       WHEN $8 AND $4 >= input_tokens AND $5 >= cached_input_tokens THEN true
+                       ELSE false END,
+                   output_tokens = GREATEST(output_tokens, $6), finished_at = NOW()
+                 WHERE id = $1",
+            )
+            .bind(lease.run_id)
+            .bind(error)
+            .bind(billed.as_ref().map_or(0.0, |billed| billed.cost_usd))
+            .bind(billed.as_ref().map_or(0, |billed| billed.input_tokens))
+            .bind(billed.as_ref().map_or(0, |billed| billed.cached_input_tokens))
+            .bind(billed.as_ref().map_or(0, |billed| billed.output_tokens))
+            .bind(billed.as_ref().and_then(|billed| billed.cache_write_input_tokens))
+            .bind(billed.as_ref().is_some_and(|billed| billed.cache_usage_measured))
+            .execute(&mut *tx)
+            .await?;
             sqlx::query(
                 "UPDATE agent_sessions SET cli_session_id = COALESCE($2, cli_session_id),
-                   updated_at = NOW() WHERE id = $1",
+                   usage_baseline = COALESCE($3, usage_baseline), updated_at = NOW() WHERE id = $1",
             )
             .bind(lease.session_id)
             .bind(cli_session_id)
+            .bind(next_baseline)
             .execute(&mut *tx)
             .await?;
-            ApplyCompletion::Applied
-        } else {
-            let status =
-                sqlx::query_scalar::<_, String>("SELECT status FROM session_runs WHERE id = $1")
-                    .bind(lease.run_id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            if status == "failed" {
-                ApplyCompletion::AlreadyApplied
-            } else {
-                ApplyCompletion::Stopped
-            }
-        };
+            tx.commit().await?;
+            return Ok(ApplyCompletion::Applied);
+        }
+        let status =
+            sqlx::query_scalar::<_, String>("SELECT status FROM session_runs WHERE id = $1")
+                .bind(lease.run_id)
+                .fetch_one(&mut *tx)
+                .await?;
         tx.commit().await?;
-        Ok(status)
+        Ok(if status == "failed" {
+            ApplyCompletion::AlreadyApplied
+        } else {
+            ApplyCompletion::Stopped
+        })
     }
 
     pub async fn pending_completions(
@@ -2456,6 +2537,10 @@ impl RunnerStore {
         .await?
         .rows_affected();
         if changed == 1 {
+            let _ = sqlx::query("SELECT pg_notify('runner_jobs', $1)")
+                .bind(runner_id.to_string())
+                .execute(&self.pool)
+                .await;
             return Ok(true);
         }
         Ok(sqlx::query_scalar::<_, bool>(
@@ -2730,11 +2815,12 @@ impl RunnerStore {
                JOIN users u ON u.id = w.owner_user_id
                WHERE r.runner_id = $1 AND r.status = 'queued'
                  AND (r.not_before IS NULL OR r.not_before <= NOW())
-                 AND s.runner_id = $1 AND __SERVES__
+                 AND s.runner_id = $1 AND s.status <> 'archived' AND __SERVES__
                  AND (a.runner_id = $1 OR (r.kind = 'direct' AND s.role = 'direct' AND a.owner_user_id = w.owner_user_id))
                  AND (r.kind <> 'quick' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'quick')::boolean, FALSE)))
                  AND (r.kind <> 'action' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'pr_actions')::boolean, FALSE)))
                  AND (r.kind <> 'script' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'script_schedules')::boolean, FALSE)))
+                AND (r.kind <> 'check' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'conditional_schedules')::boolean, FALSE)))
                  AND o.world_role IN ('read', 'write', 'admin') AND a.paused_reason IS NULL
                  AND (r.kind <> 'followup' OR s.cli_session_id IS NOT NULL)
                  AND NOT EXISTS (
@@ -2927,6 +3013,20 @@ impl RunnerStore {
             .await?;
         }
         run_ids.extend(timed_out);
+        if !run_ids.is_empty() {
+            let runners: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT DISTINCT runner_id FROM session_runs WHERE id = ANY($1) AND runner_id IS NOT NULL",
+            )
+            .bind(&run_ids)
+            .fetch_all(&mut *tx)
+            .await?;
+            for runner_id in runners {
+                sqlx::query("SELECT pg_notify('runner_jobs', $1)")
+                    .bind(runner_id.to_string())
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
         tx.commit().await?;
         Ok(run_ids)
     }
@@ -2983,7 +3083,54 @@ mod tests {
     use sqlx::postgres::PgPoolOptions;
 
     fn usage(input: u64, cached: u64, output: u64) -> RunnerUsage {
-        RunnerUsage { input_tokens: input, cached_input_tokens: cached, output_tokens: output, context_tokens: 0 }
+        RunnerUsage {
+            input_tokens: input,
+            cached_input_tokens: cached,
+            cache_usage_measured: false,
+            cache_write_input_tokens: None,
+            output_tokens: output,
+            context_tokens: 0,
+        }
+    }
+
+    #[test]
+    fn cache_write_usage_is_optional_and_deltas_when_measured() {
+        let old: RunnerUsage = serde_json::from_value(json!({
+            "input_tokens": 10,
+            "cached_input_tokens": 2,
+            "output_tokens": 3
+        }))
+        .unwrap();
+        assert_eq!(old.cache_write_input_tokens, None);
+        assert!(!old.cache_usage_measured);
+        assert!(serde_json::to_value(old).unwrap().get("cache_usage_measured").is_none());
+        assert!(serde_json::to_value(old).unwrap().get("cache_write_input_tokens").is_none());
+        let measured_zero = RunnerUsage { cache_write_input_tokens: Some(0), ..old };
+        assert_eq!(serde_json::to_value(measured_zero).unwrap()["cache_write_input_tokens"], 0);
+        let explicit_zero = RunnerUsage { cache_usage_measured: true, ..usage(0, 0, 0) };
+        assert!(serde_json::to_value(explicit_zero).unwrap()["cache_usage_measured"].as_bool().unwrap());
+        let mut measured_baseline = Value::Null;
+        explicit_zero.record(&mut measured_baseline);
+        assert_eq!(measured_baseline["cache_usage_measured"], true);
+        assert!(RunnerUsage { cache_usage_measured: true, ..usage(4, 3, 2) }
+            .since(&measured_baseline)
+            .cache_usage_measured);
+
+        let measured = RunnerUsage { cache_write_input_tokens: Some(7), ..usage(30, 20, 4) };
+        let baseline = json!({
+            "input_tokens": 10,
+            "cached_input_tokens": 8,
+            "cache_write_input_tokens": 2,
+            "output_tokens": 1
+        });
+        assert_eq!(measured.since(&baseline).cache_write_input_tokens, Some(5));
+        assert_eq!(measured.since(&json!({ "input_tokens": 20 })).cache_write_input_tokens, None);
+        assert!(!RunnerUsage { cache_write_input_tokens: Some(31), ..measured }.plausible());
+        let mut recorded = Value::Null;
+        measured.record(&mut recorded);
+        assert_eq!(recorded["cache_write_input_tokens"], 7);
+        old.record(&mut recorded);
+        assert!(recorded.get("cache_write_input_tokens").is_none());
     }
 
     const VERTEX_FILE: &str = "/Users/me/.config/neon-usage/application_default_credentials.json";
@@ -3012,6 +3159,7 @@ mod tests {
         fn request(&self) -> VertexFileRun<'_> {
             VertexFileRun {
                 on_mac: true,
+                brokered: true,
                 private_agent: true,
                 room_answer: false,
                 agent_cli: "omp",
@@ -3037,7 +3185,7 @@ mod tests {
     #[test]
     fn any_agent_whose_own_environment_names_the_login_file_gets_it_and_nobody_else_does() {
         let agent = VertexAgent::granted();
-        for kind in ["task", "followup", "review", "aside", "quick", "direct"] {
+        for kind in ["turn", "task", "followup", "review", "aside", "quick", "direct"] {
             assert_eq!(agent.run(|run| run.kind = kind), Ok(VERTEX_FILE.to_string()), "{kind}");
             assert!(agent.run(|run| { run.kind = kind; run.private_agent = false; }).is_err(), "public {kind}");
             assert!(agent.run(|run| { run.kind = kind; run.room_answer = true; }).is_err(), "room {kind}");
@@ -3057,6 +3205,16 @@ mod tests {
         let mut shared = VertexAgent::granted();
         shared.owner_values.remove("GOOGLE_CLOUD_PROJECT");
         assert!(shared.run(|_| {}).unwrap_err().contains("stored for this agent"));
+        for models in [
+            None,
+            Some("providers:\n  fal:\n    models:\n      - id: kimi-k3\n".to_string()),
+            Some("providers:\n  google-vertex:\n    api: google-vertex\n    models:\n      - id: gemini-4-neon\n".to_string()),
+            Some(VERTEX_MODELS.replace("gemini-4-neon", "gemini-4-carbon")),
+        ] {
+            let mut agent = VertexAgent::granted();
+            agent.models = models.clone();
+            assert_eq!(agent.run(|_| {}), Ok(VERTEX_FILE.to_string()), "{models:?}");
+        }
     }
 
     #[test]
@@ -3064,21 +3222,22 @@ mod tests {
         let agent = VertexAgent::granted();
         let reason = |edit: fn(&mut VertexFileRun<'_>)| agent.run(edit).unwrap_err();
         assert_eq!(reason(|run| run.on_mac = false), "the run is not on a Mac");
+        assert_eq!(reason(|run| run.brokered = false), "update the Loka app on this Mac to use the Vertex broker");
         assert_eq!(reason(|run| run.private_agent = false), "the run is not a private agent's own run");
-        assert_eq!(reason(|run| run.kind = "turn"), "only omp work, review and aside runs get the file");
-        assert_eq!(reason(|run| run.backend = "claude"), "only omp work, review and aside runs get the file");
+        assert_eq!(reason(|run| run.kind = "publish"), "only omp chat, work, review and aside runs get the Vertex broker");
+        assert_eq!(reason(|run| run.backend = "claude"), "only omp chat, work, review and aside runs get the Vertex broker");
         assert_eq!(reason(|run| run.agent_model = "google-vertex/gemini-4-carbon"), "the run's cli or model is not the agent's own");
         assert_eq!(reason(|run| run.agent_runner = Some(Uuid::new_v4())), "the agent does not live on this device");
         assert_eq!(reason(|run| run.agent_runner = None), "the agent does not live on this device");
-        let mut no_header = VertexAgent::granted();
-        no_header.models = Some("providers:\n  google-vertex:\n    api: google-vertex\n    models:\n      - id: gemini-4-neon\n".into());
-        assert!(no_header.run(|_| {}).unwrap_err().contains("x-goog-user-project"));
-        let mut no_models = VertexAgent::granted();
-        no_models.models = None;
-        assert!(no_models.run(|_| {}).unwrap_err().contains("no google-vertex provider"));
-        let mut other_model = VertexAgent::granted();
-        other_model.models = Some(VERTEX_MODELS.replace("gemini-4-neon", "gemini-4-carbon"));
-        assert!(other_model.run(|_| {}).unwrap_err().contains("does not list the run's model"));
+        let mut other_project = VertexAgent::granted();
+        other_project.models = Some(VERTEX_MODELS.replace("x-goog-user-project: demo", "x-goog-user-project: elsewhere"));
+        assert!(other_project.run(|_| {}).unwrap_err().contains("x-goog-user-project"));
+        let mut other_api = VertexAgent::granted();
+        other_api.models = Some(VERTEX_MODELS.replace("api: google-vertex", "api: openai-completions"));
+        assert!(other_api.run(|_| {}).unwrap_err().contains("does not use api google-vertex"));
+        let mut broken = VertexAgent::granted();
+        broken.models = Some("providers: [".into());
+        assert_eq!(broken.run(|_| {}).unwrap_err(), "the agent's omp model config is not valid");
         let mut europe = VertexAgent::granted();
         europe.environment.insert("GOOGLE_CLOUD_LOCATION".into(), "europe-west1".into());
         assert!(europe.run(|_| {}).unwrap_err().contains("GOOGLE_CLOUD_LOCATION"));
@@ -3092,11 +3251,10 @@ mod tests {
             edit(&mut run);
             run.wants_file()
         };
-        for kind in ["task", "followup", "review", "aside", "direct", "quick"] {
+        for kind in ["turn", "task", "followup", "review", "aside", "direct", "quick"] {
             assert!(wants(&|run| run.kind = kind), "{kind}");
         }
         assert!(!wants(&|run| run.backend = "claude"));
-        assert!(!wants(&|run| run.kind = "turn"));
         assert!(!wants(&|run| run.kind = "publish"));
         assert!(!wants(&|run| run.model = "opus"));
     }
@@ -3282,6 +3440,8 @@ mod tests {
             usage: RunnerUsage {
                 input_tokens: 10,
                 cached_input_tokens: 2,
+                cache_usage_measured: false,
+                cache_write_input_tokens: None,
                 output_tokens: 3,
                 context_tokens: 0,
             },
@@ -3415,6 +3575,19 @@ mod tests {
         store.heartbeat(runner, &serde_json::json!({ "quick": true })).await.unwrap();
         assert!(store.has_work(runner).await.unwrap(), "quick chats wake runners that advertise them");
         run("UPDATE session_runs SET kind = 'turn' WHERE id = $1").await;
+
+        sqlx::query("UPDATE agent_sessions SET status = 'archived' WHERE id = $1")
+            .bind(session_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!store.has_work(runner).await.unwrap(), "archived sessions are not counted as work");
+        assert!(store.claim_kinds(runner, &token("archived"), &[]).await.unwrap().is_none());
+        sqlx::query("UPDATE agent_sessions SET status = 'active' WHERE id = $1")
+            .bind(session_id)
+            .execute(&pool)
+            .await
+            .unwrap();
 
         sqlx::query(
             "INSERT INTO session_runs (id, session_id, agent_id, kind, status, prompt)
@@ -4306,7 +4479,7 @@ mod tests {
                 .apply_success(
                     &lease,
                     "done",
-                    Some("cli-session"), Some(&Reported { cost_usd: 0.1, usage: RunnerUsage { input_tokens: 10, cached_input_tokens: 2, output_tokens: 3, context_tokens: 0 } }), Some(12))
+                    Some("cli-session"), Some(&Reported { cost_usd: 0.1, usage: usage(10, 2, 3) }), Some(12))
                 .await
                 .unwrap(),
             ApplyCompletion::Applied
@@ -4891,14 +5064,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .apply_failure(&lease, "launch failed", Some("failed-session"))
+                .apply_failure(&lease, "launch failed", Some("failed-session"), None)
                 .await
                 .unwrap(),
             ApplyCompletion::Applied
         );
         assert_eq!(
             store
-                .apply_failure(&lease, "launch failed again", Some("other-session"))
+                .apply_failure(&lease, "launch failed again", Some("other-session"), None)
                 .await
                 .unwrap(),
             ApplyCompletion::AlreadyApplied
@@ -4968,7 +5141,7 @@ mod tests {
                 .apply_success(
                     &lease,
                     "done",
-                    Some("failed-session"), Some(&Reported { cost_usd: 0.1, usage: RunnerUsage { input_tokens: 10, cached_input_tokens: 2, output_tokens: 3, context_tokens: 0 } }), Some(12))
+                    Some("failed-session"), Some(&Reported { cost_usd: 0.1, usage: usage(10, 2, 3) }), Some(12))
                 .await
                 .unwrap(),
             ApplyCompletion::Applied
@@ -5327,11 +5500,12 @@ mod tests {
             .unwrap();
         let apply = store.clone();
         let pause = store.clone();
+        let reported = Reported { cost_usd: 0.1, usage: usage(10, 2, 3) };
         let (applied, paused) = tokio::join!(
             apply.apply_success(
                 &lease,
                 "done",
-                Some("cli-session"), Some(&Reported { cost_usd: 0.1, usage: RunnerUsage { input_tokens: 10, cached_input_tokens: 2, output_tokens: 3, context_tokens: 0 } }), Some(12)),
+                Some("cli-session"), Some(&reported), Some(12)),
             pause.update(
                 owner,
                 registration.runner.id,
@@ -5380,7 +5554,7 @@ mod tests {
             assert_eq!((run.1, run.2, run.3, run.4), (0.0, 0, 0, 0));
         }
         let reapplied = store
-            .apply_success(&lease, "done", None, Some(&Reported { cost_usd: 0.1, usage: RunnerUsage { input_tokens: 10, cached_input_tokens: 2, output_tokens: 3, context_tokens: 0 } }), Some(12))
+            .apply_success(&lease, "done", None, Some(&Reported { cost_usd: 0.1, usage: usage(10, 2, 3) }), Some(12))
             .await
             .unwrap();
         assert!(matches!(
@@ -5788,4 +5962,5 @@ mod tests {
     async fn next_wake(listener: &mut sqlx::postgres::PgListener) -> String {
         tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv()).await.unwrap().unwrap().payload().to_string()
     }
+
 }

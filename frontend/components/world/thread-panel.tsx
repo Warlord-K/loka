@@ -10,7 +10,7 @@ import type { Attachment, Person, ReplyAuthor, WorldAgent, WorldEvent } from "@/
 import { AgentAvatar, AgentFace, PersonAvatar, lookPortrait } from "./channel-ui";
 import { RelativeTime } from "./relative-time";
 import { useConversationReveal, AttachButton, AttachmentGrid, DropHint, MessageEditor, NewMessagesPill, PendingStrip, RichText, SendButton, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
-import { MSG_IN, MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
+import { MESSAGE_ROW_BODY_PAD, MSG_IN, MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
 import { AuthorProfilePopover, type ProfileSubject } from "./profile-card";
 export { ReplyButton } from "./message-row";
 import { useDraft } from "./drafts";
@@ -482,7 +482,7 @@ export function ThreadPanel({
               </Fragment>
             ))}
             {thinking && (
-              <p className={cn("px-4 py-2 pl-17 text-w-sm", MSG_IN)}>
+              <p className={cn("px-4 py-2 text-w-sm", MESSAGE_ROW_BODY_PAD, MSG_IN)}>
                 <Shimmer>{`${waitingFor} is thinking`}</Shimmer>
               </p>
             )}

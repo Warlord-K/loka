@@ -54,6 +54,8 @@ pub struct StartQuick {
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
     quote: Option<Value>,
 }
 
@@ -71,7 +73,9 @@ pub async fn start(
     if agent.owner_user_id != Some(viewer.user) {
         return Err(refuse(StatusCode::FORBIDDEN, "Quick chats are only for the agent's owner."));
     }
-    let choice = AsideChoice::parse(body.cli.as_deref(), body.model.as_deref()).map_err(|e| refuse(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    let choice = AsideChoice::parse(body.cli.as_deref(), body.model.as_deref())
+        .and_then(|choice| choice.with_effort(body.effort.as_deref()))
+        .map_err(|e| refuse(StatusCode::BAD_REQUEST, &e.to_string()))?;
     if choice.cli.as_deref() == Some(loka_shared::backends::OPENCODE)
         && agent.cli != loka_shared::backends::OPENCODE
         && !opencode_allowed_for(&state, &agent).await.map_err(failed)?

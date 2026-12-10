@@ -79,7 +79,7 @@ export function companionSourceProps<T extends HTMLElement>(source: CompanionSou
       acceptedDrags.add(event.currentTarget);
       event.stopPropagation();
       event.dataTransfer.effectAllowed = "copy";
-      event.dataTransfer.setData(COMPANION_SOURCE_DRAG, "");
+      event.dataTransfer.setData(COMPANION_SOURCE_DRAG, source.kind);
     },
     onDragEnd: (event) => {
       if (!acceptedDrags.has(event.currentTarget)) return;

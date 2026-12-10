@@ -152,6 +152,7 @@ fn policy_with_gates(
         .collect();
     read.extend(gates.readable);
     let mut write: Vec<PathBuf> = inputs.temp.map(crate::cli::both_spellings).unwrap_or_default();
+    write.extend(crate::cli::own_temp_dirs(working_dir));
     write.extend(inputs.extra_writable.iter().flat_map(|p| crate::cli::both_spellings(p)));
     if let Some(home) = &home {
         read.extend(HOME_TOOLCHAINS.iter().map(|rel| home.join(rel)));

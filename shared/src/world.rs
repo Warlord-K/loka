@@ -363,7 +363,16 @@ pub struct SessionRun {
     pub cost_usd: f64,
     pub input_tokens: i64,
     pub cached_input_tokens: i64,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub cache_usage_measured: bool,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub cache_write_input_tokens: Option<i64>,
     pub output_tokens: i64,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing)]
+    pub stable_head_fingerprint: Option<String>,
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
@@ -536,6 +545,7 @@ pub fn direct_key(folder: Uuid) -> String {
 pub struct AsideChoice {
     pub cli: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 impl AsideChoice {
@@ -552,7 +562,18 @@ impl AsideChoice {
                 anyhow::bail!("that model name is not valid");
             }
         }
-        Ok(Self { cli, model })
+        Ok(Self { cli, model, effort: None })
+    }
+
+    pub fn with_effort(mut self, effort: Option<&str>) -> Result<Self> {
+        let effort = effort.map(str::trim).filter(|v| !v.is_empty());
+        if let Some(value) = effort {
+            if !matches!(value, "minimal" | "low" | "medium" | "high" | "xhigh" | "max") {
+                anyhow::bail!("unknown effort level {value}");
+            }
+            self.effort = Some(value.to_string());
+        }
+        Ok(self)
     }
 }
 
@@ -659,10 +680,20 @@ fn leased_sql(run: &str) -> String {
     format!("EXISTS (SELECT 1 FROM runner_leases held_lease WHERE held_lease.run_id = {run}.id AND held_lease.status IN ('active', 'finishing'))")
 }
 
-pub fn quest_not_paused_sql(run: &str, session: &str) -> String {
+pub(crate) fn quest_not_paused_sql(run: &str, session: &str) -> String {
     format!(
         "NOT ({run}.kind IN ('review', 'publish') AND {session}.asked_by->>'manual' IS DISTINCT FROM 'true'
-           AND EXISTS (SELECT 1 FROM agent_tasks paused WHERE paused.id = {run}.task_id AND paused.status = 'todo'))"
+           AND EXISTS (
+             SELECT 1 FROM agent_tasks paused
+             WHERE paused.id = COALESCE({run}.task_id, {session}.task_id)
+               AND paused.status = 'todo'
+           ))
+         AND NOT ({run}.kind IN ('task', 'followup', 'review', 'publish')
+           AND EXISTS (
+             SELECT 1 FROM agent_tasks closed
+             WHERE closed.id = COALESCE({run}.task_id, {session}.task_id)
+               AND closed.status = 'cancelled'
+           ))"
     )
 }
 
@@ -886,7 +917,7 @@ pub async fn clone_run(tx: &mut Transaction<'_, Postgres>, source: Uuid, clone: 
                      ELSE request END
          FROM session_runs WHERE id = $1
          RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                        created_at, started_at, finished_at, request",
     )
     .bind(source)
@@ -1525,6 +1556,65 @@ pub fn direct_steer_text(prompt: &str) -> String {
         prompt.trim_end()
     )
 }
+pub fn is_step_stop_prompt(prompt: &str) -> bool {
+    let body = strip_followup_ask(prompt).0;
+    let body = body
+        .strip_prefix("[follow-up from ")
+        .and_then(|rest| rest.split_once("]\n").map(|(_, after)| after))
+        .unwrap_or(body)
+        .trim();
+    body.contains("stopped the step you were running. Do not run it again the same way")
+        || body.contains("pressed Stop on the step you were running. Do not run it again the same way")
+}
+
+fn strip_followup_ask(prompt: &str) -> (&str, Option<&'static str>) {
+    for ask in [
+        FOLLOWUP_ASK,
+        REOPENED_ASK,
+        crate::quests::PLAN_AGAIN,
+        crate::quests::PLAN_SKIPPED,
+    ] {
+        if let Some(body) = prompt.strip_suffix(ask) {
+            return (body.trim_end(), Some(ask));
+        }
+    }
+    (prompt.trim_end(), None)
+}
+
+fn merge_followup_prompt(existing: &str, from: &str, text: &str, ask: &str) -> String {
+    if is_step_stop_prompt(existing) {
+        return format!("[follow-up from {from}]\n{text}\n\n{ask}");
+    }
+    let (body, existing_ask) = strip_followup_ask(existing);
+    let suffix = if ask != FOLLOWUP_ASK {
+        ask
+    } else {
+        existing_ask.unwrap_or(ask)
+    };
+    format!("{body}\n\n[follow-up from {from}]\n{text}\n\n{suffix}")
+}
+
+fn append_queued_run_prompt(existing: &str, from: &str, text: &str) -> String {
+    format!("{}\n\n[follow-up from {from}]\n{text}", existing.trim_end())
+}
+
+pub(crate) async fn notify_run_channels(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Uuid,
+    runner_id: Option<Uuid>,
+) -> Result<()> {
+    sqlx::query("SELECT pg_notify('session_runs', $1)")
+        .bind(run_id.to_string())
+        .execute(&mut **tx)
+        .await?;
+    if let Some(runner_id) = runner_id {
+        sqlx::query("SELECT pg_notify('runner_jobs', $1)")
+            .bind(runner_id.to_string())
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RetriedRun {
@@ -1721,6 +1811,47 @@ pub struct AgentSchedule {
     pub last_output_hash: Option<String>,
     #[sqlx(default)]
     pub consecutive_unchanged: i32,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_config: Option<Value>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<Value>,
+    #[sqlx(default)]
+    #[serde(default = "default_notify_mode")]
+    pub notify_mode: String,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub notify_recovery: bool,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_minutes: Option<i32>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_checked_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    #[serde(default = "default_signal_state")]
+    pub last_signal_state: String,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_signal_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_signal_summary: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub checks_run: i32,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub wakes_triggered: i32,
+}
+
+fn default_notify_mode() -> String {
+    "on_transition".to_string()
+}
+
+fn default_signal_state() -> String {
+    "ok".to_string()
 }
 
 pub const FOLLOW_UP_HOURS_DEFAULT: i64 = 24;
@@ -1746,6 +1877,18 @@ impl AgentSchedule {
 
     pub fn is_script(&self) -> bool {
         self.kind == crate::script_schedules::KIND
+    }
+
+    pub fn is_http(&self) -> bool {
+        self.kind == crate::conditional_schedules::KIND_HTTP
+    }
+
+    pub fn is_tool(&self) -> bool {
+        self.kind == crate::conditional_schedules::KIND_TOOL
+    }
+
+    pub fn is_conditional(&self) -> bool {
+        self.is_script() || self.is_http() || self.is_tool()
     }
 }
 
@@ -1893,6 +2036,9 @@ pub struct TaskRef {
     pub status: String,
     pub assigned_agent_id: Option<Uuid>,
     pub user_id: Uuid,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub assignee_user_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -1959,6 +2105,9 @@ pub struct TaskBrief {
     #[sqlx(default)]
     #[serde(default)]
     pub pace: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub handoff_note: Option<String>,
     #[sqlx(skip)]
     #[serde(default)]
     pub milestones: Vec<crate::milestones::Milestone>,    #[sqlx(skip)]
@@ -2306,6 +2455,12 @@ pub struct SessionBrief {
     pub summary: Option<String>,
     pub cost_usd: f64,
     pub tokens: i64,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub input_tokens: i64,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub cached_input_tokens: i64,
     pub runs: i64,
     pub running: bool,
     pub created_at: DateTime<Utc>,
@@ -2489,6 +2644,8 @@ pub struct RunOutcome<'a> {
     pub input_tokens: i64,
     pub cached_input_tokens: i64,
     pub output_tokens: i64,
+    pub cache_write_input_tokens: Option<i64>,
+    pub cache_usage_measured: bool,
 }
 
 const AGENT_COLUMNS: &str = "id, slug, name, avatar_emoji, cli, model, system_prompt_addendum, persona, role, look, gear, status, status_detail, owner_user_id, visibility, paused_reason, archived_at, archive_delete_at, tags, expertise, created_at, revoked_powers, approval_mode, reviewer, daily_budget_usd, daily_token_budget, agent_profiles.org_id, agent_profiles.quest_context, agent_profiles.asking, agent_profiles.crew_variants,
@@ -2657,7 +2814,7 @@ async fn create_run_in(conn: &mut sqlx::PgConnection, new: NewRun<'_>) -> Result
                  CASE WHEN $5 = 'running' THEN NOW() END,
                  $9)
          RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                   timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                   timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                    created_at, started_at, finished_at, request",
     )
     .bind(new.session_id)
@@ -2830,16 +2987,66 @@ impl WorldStore {
         Ok(agent)
     }
 
-    pub async fn slug_taken(&self, slug: &str) -> Result<bool> {
+    pub async fn slug_taken(&self, org: Option<Uuid>, slug: &str) -> Result<bool> {
         Ok(sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM agent_profiles WHERE world_handle_key(slug) = world_handle_key($1))
-                OR EXISTS (SELECT 1 FROM agent_slug_aliases WHERE world_handle_key(slug) = world_handle_key($1))",
+            "SELECT EXISTS (
+                 SELECT 1 FROM agent_profiles
+                  WHERE org_id = COALESCE($2::uuid, world_only_org(), world_default_org())
+                    AND world_handle_key(slug) = world_handle_key($1))
+                OR EXISTS (
+                 SELECT 1 FROM agent_slug_aliases
+                  WHERE org_id = COALESCE($2::uuid, world_only_org(), world_default_org())
+                    AND world_handle_key(slug) = world_handle_key($1))",
         )
         .bind(slug)
-            .fetch_one(&self.pool)
-            .await?)
+        .bind(org)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
+    pub async fn can_adopt_legacy_home(&self, agent_id: Uuid, slug: &str, legacy_path: &str) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT (
+               EXISTS (SELECT 1 FROM agent_sessions WHERE agent_id = $1 AND working_dir = $3)
+               OR NOT EXISTS (SELECT 1 FROM agent_profiles WHERE id <> $1 AND lower(slug) = lower($2))
+             ) AND NOT EXISTS (
+               SELECT 1 FROM agent_sessions WHERE agent_id <> $1 AND working_dir = $3
+             )",
+        )
+        .bind(agent_id)
+        .bind(slug)
+        .bind(legacy_path)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+    pub async fn has_live_legacy_cli_session(&self, agent_id: Uuid, legacy_path: &str) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+               SELECT 1 FROM agent_sessions
+               WHERE agent_id = $1
+                 AND status <> 'archived'
+                 AND cli_session_id IS NOT NULL
+                 AND (working_dir = $2 OR working_dir IS NULL)
+             )",
+        )
+        .bind(agent_id)
+        .bind(legacy_path)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn rewrite_session_working_dir(&self, agent_id: Uuid, from: &str, to: &str) -> Result<u64> {
+        Ok(sqlx::query(
+            "UPDATE agent_sessions SET working_dir = $3, updated_at = NOW()
+             WHERE agent_id = $1 AND working_dir = $2",
+        )
+        .bind(agent_id)
+        .bind(from)
+        .bind(to)
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
+    }
     pub async fn user_display_name(&self, user_id: Uuid) -> Result<Option<String>> {
         display_name_on(&self.pool, user_id).await
     }
@@ -2936,6 +3143,9 @@ impl WorldStore {
         if schedule.is_script() {
             return Ok(self.queue_script_schedule(schedule).await?.is_some());
         }
+        if schedule.is_http() || schedule.is_tool() {
+            return Ok(self.queue_conditional_schedule(schedule).await?.is_some());
+        }
         if self.tick_pending(schedule.agent_id, schedule.id).await? {
             return Ok(false);
         }
@@ -2971,7 +3181,10 @@ impl WorldStore {
     pub async fn list_agent_schedules(&self, agent_id: Uuid) -> Result<Vec<AgentSchedule>> {
         Ok(sqlx::query_as::<_, AgentSchedule>(
             "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, enabled, kind, task_id, expires_at,
-                    action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged FROM schedules
+                    action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged,
+                    check_config, condition, notify_mode, notify_recovery, cooldown_minutes,
+                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered
+             FROM schedules
              WHERE agent_id = $1 AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at",
         )
         .bind(agent_id)
@@ -2982,7 +3195,10 @@ impl WorldStore {
     pub async fn schedule_by_id(&self, id: Uuid) -> Result<Option<AgentSchedule>> {
         Ok(sqlx::query_as::<_, AgentSchedule>(
             "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, enabled, kind, task_id, expires_at,
-                    action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged FROM schedules
+                    action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged,
+                    check_config, condition, notify_mode, notify_recovery, cooldown_minutes,
+                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered
+             FROM schedules
              WHERE id = $1 AND (expires_at IS NULL OR expires_at > NOW())",
         )
         .bind(id)
@@ -3006,7 +3222,9 @@ impl WorldStore {
         Ok(sqlx::query_as::<_, OwnedSchedule>(
             "SELECT a.name AS agent, a.slug AS agent_slug, s.id, s.agent_id, s.name, s.prompt, s.cron_expression, s.run_at,
                     s.next_run_at, s.enabled, s.kind, s.task_id, s.expires_at, s.action, s.on_event, s.fired, s.outcome, s.run_id,
-                    s.script, s.last_output_hash, s.consecutive_unchanged
+                    s.script, s.last_output_hash, s.consecutive_unchanged,
+                    s.check_config, s.condition, s.notify_mode, s.notify_recovery, s.cooldown_minutes,
+                    s.last_checked_at, s.last_signal_state, s.last_signal_at, s.last_signal_summary, s.checks_run, s.wakes_triggered
              FROM schedules s JOIN agent_profiles a ON a.id = s.agent_id
              WHERE a.owner_user_id = $1 AND (s.expires_at IS NULL OR s.expires_at > NOW())
              ORDER BY a.name, s.created_at",
@@ -3020,8 +3238,8 @@ impl WorldStore {
         sqlx::query(
             "WITH cancelled AS (
               UPDATE session_runs SET status = 'cancelled', error = 'The scheduled job was deleted before it ran', finished_at = NOW()
-              WHERE status = 'queued' AND kind IN ('action', 'script')
-                AND id = (SELECT run_id FROM schedules WHERE id = $2 AND agent_id = $1 AND kind IN ('action', 'script'))
+              WHERE status = 'queued' AND kind IN ('action', 'script', 'check')
+                AND id = (SELECT run_id FROM schedules WHERE id = $2 AND agent_id = $1 AND kind IN ('action', 'script', 'http', 'tool'))
               RETURNING session_id
              )
              UPDATE agent_sessions SET status = 'archived', updated_at = NOW() WHERE id IN (SELECT session_id FROM cancelled)",
@@ -3401,10 +3619,6 @@ impl WorldStore {
         Ok(())
     }
 
-    pub async fn find_agent(&self, name_or_slug: &str) -> Result<Option<WorldAgent>> {
-        self.find_agent_in(None, name_or_slug).await
-    }
-
     pub async fn find_agent_in(&self, org: Option<Uuid>, name_or_slug: &str) -> Result<Option<WorldAgent>> {
         let name_or_slug = name_or_slug.trim().trim_start_matches('@').trim();
         let sql = format!(
@@ -3412,7 +3626,7 @@ impl WorldStore {
              WHERE ($2::uuid IS NULL OR agent_profiles.org_id = $2)
                AND (id::text = $1 OR lower(slug) = lower($1) OR lower(name) = lower($1)
                 OR EXISTS (SELECT 1 FROM agent_slug_aliases aa
-                           WHERE aa.agent_id = agent_profiles.id AND lower(aa.slug) = lower($1)))
+                           WHERE aa.agent_id = agent_profiles.id AND aa.org_id = agent_profiles.org_id AND lower(aa.slug) = lower($1)))
              ORDER BY (lower(slug) = lower($1)) DESC, (lower(name) = lower($1)) DESC,
                       (id::text = $1 OR lower(slug) = lower($1) OR lower(name) = lower($1)) DESC
              LIMIT 1"
@@ -3445,11 +3659,11 @@ impl WorldStore {
     pub async fn rename_handle(&self, id: Uuid, handle: &str) -> std::result::Result<HandleRename, RenameHandleError> {
         let handle = normalize_handle(handle).ok_or(RenameHandleError::Invalid)?;
         let mut tx = self.pool.begin().await?;
-        let current: Option<String> = sqlx::query_scalar("SELECT slug FROM agent_profiles WHERE id = $1 FOR UPDATE")
+        let current: Option<(String, Uuid)> = sqlx::query_as("SELECT slug, org_id FROM agent_profiles WHERE id = $1 FOR UPDATE")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
-        let Some(slug) = current else {
+        let Some((slug, org_id)) = current else {
             return Err(RenameHandleError::NotFound);
         };
         if slug.eq_ignore_ascii_case(&handle) {
@@ -3459,17 +3673,22 @@ impl WorldStore {
         if RESERVED_HANDLES.contains(&key.as_str()) {
             return Err(RenameHandleError::Taken(handle));
         }
-        let taken: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM agent_profiles WHERE world_handle_key(slug) = $1 AND id <> $2)
-                OR EXISTS (SELECT 1 FROM agent_slug_aliases WHERE world_handle_key(slug) = $1 AND agent_id <> $2)
-                OR EXISTS (SELECT 1 FROM users
-                           WHERE world_handle_key(name) = $1 OR world_handle_key(split_part(email, '@', 1)) = $1)",
+        let agent_taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM agent_profiles WHERE org_id = $3 AND world_handle_key(slug) = $1 AND id <> $2)
+                OR EXISTS (SELECT 1 FROM agent_slug_aliases WHERE org_id = $3 AND world_handle_key(slug) = $1 AND agent_id <> $2)",
         )
         .bind(&key)
         .bind(id)
+        .bind(org_id)
         .fetch_one(&mut *tx)
         .await?;
-        if taken {
+        if agent_taken {
+            return Err(RenameHandleError::Taken(handle));
+        }
+        let people = crate::access::people_in_on(&mut *tx, org_id)
+            .await
+            .map_err(RenameHandleError::Internal)?;
+        if !matches!(crate::channels::resolve_person(&people, &handle), Err(crate::channels::PersonMatchError::NotFound)) {
             return Err(RenameHandleError::Taken(handle));
         }
         if let Err(e) = sqlx::query("UPDATE agent_profiles SET slug = $2, updated_at = NOW() WHERE id = $1")
@@ -3480,15 +3699,17 @@ impl WorldStore {
         {
             return Err(if handle_collision(&e) { RenameHandleError::Taken(handle) } else { e.into() });
         }
-        sqlx::query("DELETE FROM agent_slug_aliases WHERE agent_id = $1 AND world_handle_key(slug) = world_handle_key($2)")
+        sqlx::query("DELETE FROM agent_slug_aliases WHERE org_id = $1 AND agent_id = $2 AND world_handle_key(slug) = world_handle_key($3)")
+            .bind(org_id)
             .bind(id)
             .bind(&handle)
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "INSERT INTO agent_slug_aliases (slug, agent_id) VALUES ($1, $2)
-             ON CONFLICT (slug) DO UPDATE SET agent_id = EXCLUDED.agent_id",
+            "INSERT INTO agent_slug_aliases (org_id, slug, agent_id) VALUES ($1, $2, $3)
+             ON CONFLICT (org_id, slug) DO UPDATE SET agent_id = EXCLUDED.agent_id",
         )
+        .bind(org_id)
         .bind(&slug)
         .bind(id)
         .execute(&mut *tx)
@@ -3609,8 +3830,8 @@ impl WorldStore {
 
     pub async fn owner_tasks(&self, owner: Uuid, org: Option<Uuid>, agent_id: Option<Uuid>, open_only: bool, limit: i64) -> Result<Vec<TaskBrief>> {
         Ok(sqlx::query_as::<_, TaskBrief>(&format!(
-            "SELECT t.id, t.title, t.status, t.repo, t.pr_url, t.assigned_agent_id, t.assignee_user_id, t.result_content, t.updated_at,
-                    {} AS plan_waiting
+            "SELECT t.id, t.title, t.status, t.repo, t.pr_url, t.assigned_agent_id, t.assignee_user_id, t.user_id, t.result_content, t.updated_at,
+                    t.handoff_note, {} AS plan_waiting
              FROM agent_tasks t
              WHERE ($2::uuid IS NULL OR t.assigned_agent_id = $2) AND ($5::uuid IS NULL OR t.org_id = $5)
                AND (NOT $3 OR t.status NOT IN ('done', 'cancelled'))
@@ -3621,6 +3842,24 @@ impl WorldStore {
         ))
         .bind(owner)
         .bind(agent_id)
+        .bind(open_only)
+        .bind(limit)
+        .bind(org)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+    pub async fn person_tasks(&self, org: Option<Uuid>, person_id: Uuid, open_only: bool, limit: i64) -> Result<Vec<TaskBrief>> {
+        Ok(sqlx::query_as::<_, TaskBrief>(&format!(
+            "SELECT t.id, t.title, t.status, t.repo, t.pr_url, t.assigned_agent_id, t.assignee_user_id, t.user_id, t.result_content, t.updated_at,
+                    t.handoff_note, {} AS plan_waiting
+             FROM agent_tasks t
+             WHERE t.assigned_agent_id IS NULL AND t.assignee_user_id = $1
+               AND ($4::uuid IS NULL OR t.org_id = $4)
+               AND (NOT $2 OR t.status NOT IN ('done', 'cancelled'))
+             ORDER BY t.updated_at DESC NULLS LAST LIMIT $3",
+            plan_waiting_sql("t")
+        ))
+        .bind(person_id)
         .bind(open_only)
         .bind(limit)
         .bind(org)
@@ -3665,7 +3904,7 @@ impl WorldStore {
 
     pub async fn agent_tasks(&self, agent_id: Option<Uuid>, open_only: bool, limit: i64) -> Result<Vec<TaskBrief>> {
         Ok(sqlx::query_as::<_, TaskBrief>(&format!(
-            "SELECT id, title, status, repo, pr_url, assigned_agent_id, assignee_user_id, result_content, updated_at, {} AS plan_waiting
+            "SELECT id, title, status, repo, pr_url, assigned_agent_id, assignee_user_id, result_content, updated_at, handoff_note, {} AS plan_waiting
              FROM agent_tasks
              WHERE ($1::uuid IS NULL OR assigned_agent_id = $1)
                AND (NOT $2 OR status NOT IN ('done', 'cancelled'))
@@ -3771,6 +4010,11 @@ impl WorldStore {
         let mut asked_by = asked_by;
         if let Some(obj) = asked_by.as_object_mut() {
             obj.insert("question".into(), Value::String(question.to_string()));
+            if !guest {
+                if let Some(effort) = choice.effort.as_deref() {
+                    obj.insert("effort".into(), Value::String(effort.to_string()));
+                }
+            }
         }
         let switches_cli = !guest && choice.cli.as_deref().is_some_and(|cli| cli != main.backend);
         if switches_cli && choice.model.is_none() {
@@ -3850,7 +4094,7 @@ impl WorldStore {
                (session_id, agent_id, kind, status, fork_from, prompt, timeout_secs, request)
              VALUES ($1, $2, 'aside', 'queued', $3, $4, 600, $5)
              RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                        created_at, started_at, finished_at, request",
         )
         .bind(session.id)
@@ -3913,7 +4157,7 @@ impl WorldStore {
                (session_id, agent_id, kind, status, fork_from, prompt, timeout_secs)
              VALUES ($1, $2, 'aside', 'queued', NULL, $3, 600)
              RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                        created_at, started_at, finished_at",
         )
         .bind(session.id)
@@ -4057,10 +4301,9 @@ impl WorldStore {
         sqlx::query_as::<_, SkillEntry>(
             "INSERT INTO world_skills (name, description, body, source_url, scope, created_by, org_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7)
-             ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, body = EXCLUDED.body,
+             ON CONFLICT (org_id, name) DO UPDATE SET description = EXCLUDED.description, body = EXCLUDED.body,
                source_url = EXCLUDED.source_url, scope = EXCLUDED.scope, enabled = TRUE, updated_at = NOW()
              WHERE world_skills.created_by IS NOT DISTINCT FROM EXCLUDED.created_by
-               AND world_skills.org_id = EXCLUDED.org_id
              RETURNING id, name, description, body, source_url, scope, enabled, created_at",
         )
         .bind(name)
@@ -4158,7 +4401,7 @@ impl WorldStore {
         let skill = sqlx::query_as::<_, SkillEntry>(&format!(
             "INSERT INTO world_skills (name, description, body, scope, created_by, org_id)
              VALUES ($1, $2, $3, 'agent', $4, (SELECT org_id FROM agent_profiles WHERE id = $5))
-             ON CONFLICT (name) DO NOTHING RETURNING {columns}"
+             ON CONFLICT (org_id, name) DO NOTHING RETURNING {columns}"
         ))
         .bind(name)
         .bind(description)
@@ -4370,7 +4613,7 @@ impl WorldStore {
     pub async fn find_owner_runs(&self, owner: Uuid, prefix: &str) -> Result<Vec<SessionRun>> {
         Ok(sqlx::query_as::<_, SessionRun>(
             "SELECT r.id, r.session_id, r.agent_id, r.task_id, r.kind, r.status, r.fork_from, r.prompt, r.output, r.error,
-                    r.timeout_secs, r.cost_usd, r.input_tokens, r.cached_input_tokens, r.output_tokens,
+                    r.timeout_secs, r.cost_usd, r.input_tokens, r.cached_input_tokens, r.cache_usage_measured, r.cache_write_input_tokens, r.output_tokens, r.stable_head_fingerprint,
                     r.created_at, r.started_at, r.finished_at
              FROM session_runs r JOIN agent_profiles p ON p.id = r.agent_id
              WHERE p.owner_user_id = $1 AND r.id::text LIKE $2 || '%'
@@ -4410,12 +4653,38 @@ impl WorldStore {
         Ok(reason.filter(|r| crate::withdraw::is_budget_pause(r)))
     }
 
-    pub async fn record_live_usage(&self, run_id: Uuid, cost_usd: f64, input_tokens: i64, cached_input_tokens: i64, output_tokens: i64) -> Result<crate::withdraw::StoppedWork> {
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_live_usage(
+        &self,
+        run_id: Uuid,
+        cost_usd: f64,
+        input_tokens: i64,
+        cached_input_tokens: i64,
+        output_tokens: i64,
+        cache_write_input_tokens: Option<i64>,
+        cache_usage_measured: bool,
+    ) -> Result<crate::withdraw::StoppedWork> {
         let agent: Option<Uuid> = sqlx::query_scalar(
-            "UPDATE session_runs SET cost_usd = GREATEST(cost_usd, $2), input_tokens = GREATEST(input_tokens, $3),
-               cached_input_tokens = GREATEST(cached_input_tokens, $4), output_tokens = GREATEST(output_tokens, $5)
+            "UPDATE session_runs SET cost_usd = GREATEST(cost_usd, $2),
+               cached_input_tokens = GREATEST(cached_input_tokens, $4),
+               cache_write_input_tokens = CASE
+                   WHEN input_tokens > $3 THEN cache_write_input_tokens
+                   WHEN input_tokens = $3 AND ($6::bigint IS NULL OR $6 > $3) THEN cache_write_input_tokens
+                   WHEN $6::bigint IS NULL OR $6 > $3 THEN NULL
+                   WHEN input_tokens = $3 THEN GREATEST(COALESCE(cache_write_input_tokens, 0), $6)
+                   ELSE GREATEST(COALESCE(cache_write_input_tokens, 0), $6) END,
+               cache_usage_measured = CASE
+                   WHEN cache_usage_measured AND input_tokens >= $3 AND cached_input_tokens >= $4 THEN true
+                   WHEN $7 AND $3 >= input_tokens AND $4 >= cached_input_tokens THEN true
+                   ELSE false END,
+               input_tokens = GREATEST(input_tokens, $3), output_tokens = GREATEST(output_tokens, $5)
              WHERE id = $1 AND status = 'running'
-               AND (cost_usd < $2 OR input_tokens < $3 OR cached_input_tokens < $4 OR output_tokens < $5)
+               AND (cost_usd < $2 OR input_tokens < $3 OR cached_input_tokens < $4
+                    OR (input_tokens <= $3 AND $6::bigint IS NOT NULL AND $6 <= $3
+                        AND COALESCE(cache_write_input_tokens, -1) < $6)
+                    OR output_tokens < $5 OR cache_usage_measured IS DISTINCT FROM
+                       ((cache_usage_measured AND input_tokens >= $3 AND cached_input_tokens >= $4)
+                        OR ($7 AND $3 >= input_tokens AND $4 >= cached_input_tokens)))
              RETURNING agent_id",
         )
         .bind(run_id)
@@ -4423,6 +4692,8 @@ impl WorldStore {
         .bind(input_tokens.max(0))
         .bind(cached_input_tokens.max(0))
         .bind(output_tokens.max(0))
+        .bind(cache_write_input_tokens.map(|tokens| tokens.max(0)))
+        .bind(cache_usage_measured)
         .fetch_optional(&self.pool)
         .await?;
         let Some(agent) = agent else {
@@ -4501,12 +4772,18 @@ impl WorldStore {
         Ok(sqlx::query_as::<_, SessionBrief>(
             "SELECT s.id, s.agent_id, s.role, s.backend, s.model, s.status, s.task_id, t.title AS task_title,
                     COALESCE(s.title, t.title) AS title, s.summary,
-                    COALESCE((SELECT SUM(cost_usd) FROM session_runs r WHERE r.session_id = s.id), 0)::float8 AS cost_usd,
-                    COALESCE((SELECT SUM(input_tokens + cached_input_tokens + output_tokens) FROM session_runs r WHERE r.session_id = s.id), 0)::int8 AS tokens,
-                    (SELECT COUNT(*) FROM session_runs r WHERE r.session_id = s.id) AS runs,
-                    EXISTS (SELECT 1 FROM session_runs r WHERE r.session_id = s.id AND r.status IN ('queued', 'running')) AS running,
+                    u.cost_usd, u.tokens, u.input_tokens, u.cached_input_tokens, u.runs, u.running,
                     s.created_at, s.updated_at, s.working_dir, t.target_branch AS base_branch
              FROM agent_sessions s LEFT JOIN agent_tasks t ON t.id = s.task_id
+             LEFT JOIN LATERAL (
+                 SELECT COALESCE(SUM(r.cost_usd), 0)::float8 AS cost_usd,
+                        COALESCE(SUM(r.input_tokens + r.cached_input_tokens + r.output_tokens), 0)::int8 AS tokens,
+                        COALESCE(SUM(r.input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS input_tokens,
+                        COALESCE(SUM(r.cached_input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS cached_input_tokens,
+                        COUNT(*)::int8 AS runs,
+                        COALESCE(BOOL_OR(r.status IN ('queued', 'running')), false) AS running
+                 FROM session_runs r WHERE r.session_id = s.id
+             ) u ON TRUE
              WHERE ($1::uuid IS NULL OR s.agent_id = $1)
                AND ($2::uuid IS NULL OR s.id = $2)
                AND ($4::uuid[] IS NULL OR s.agent_id = ANY($4))
@@ -4697,7 +4974,7 @@ impl WorldStore {
         let running = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (
                SELECT 1 FROM session_runs
-               WHERE session_id = $1 AND status = 'running' AND kind = $2
+               WHERE session_id = $1 AND status = 'running' AND kind IN ($2, 'followup')
              )",
         )
         .bind(session.id)
@@ -4724,20 +5001,23 @@ impl WorldStore {
         .bind(current.3)
         .fetch_one(&mut *tx)
         .await?;
-        let starting = current.0 == "task"
-            && sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM session_runs WHERE session_id = $1 AND kind = 'task' AND status = 'queued')",
-            )
-            .bind(session.id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let queued_primary = sqlx::query_as::<_, (Uuid, String, Option<Value>, Option<Uuid>)>(
+            "SELECT id, prompt, request, runner_id FROM session_runs
+             WHERE session_id = $1 AND kind = $2 AND status = 'queued'
+             ORDER BY created_at, id LIMIT 1 FOR UPDATE",
+        )
+        .bind(session.id)
+        .bind(&current.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let starting = queued_primary.is_some();
         let ready = if current.0 == "review" {
-            (current.4 == Some(true) || task_finished) && (running || current.1.is_some())
+            (current.4 == Some(true) || task_finished) && (running || starting || current.1.is_some())
         } else {
             running || starting || current.1.is_some() && (current.2 == "active" || task_finished || !review_active)
         };
         if !ready {
-            if current.1.is_some() || current.0 == "review" && running {
+            if current.1.is_some() || current.0 == "review" && (running || starting) {
                 anyhow::bail!("that session is being reviewed; wait for the review to finish or stop the review run, then message it again");
             }
             match current.3 {
@@ -4745,6 +5025,31 @@ impl WorldStore {
                     "that session has not started yet. If the quest stalled before it began, start_task on task_id {task_id} opens a fresh session for it"
                 ),
                 None => anyhow::bail!("that session has not started yet"),
+            }
+        }
+        if !running {
+            if let Some((run_id, existing_prompt, existing_request, runner_id)) = queued_primary {
+                let updated_prompt = append_queued_run_prompt(&existing_prompt, from, text);
+                let updated_request = crate::run_request::RunRequest::from_value(existing_request.as_ref())
+                    .append_followup(from, text)
+                    .value();
+                let run = sqlx::query_as::<_, SessionRun>(
+                    "UPDATE session_runs
+                     SET prompt = $2, request = $3, interrupt = interrupt OR $4
+                     WHERE id = $1
+                     RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
+                               timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
+                               created_at, started_at, finished_at, request",
+                )
+                .bind(run_id)
+                .bind(updated_prompt)
+                .bind(updated_request)
+                .bind(interrupt)
+                .fetch_one(&mut *tx)
+                .await?;
+                notify_run_channels(&mut tx, run.id, runner_id).await?;
+                tx.commit().await?;
+                return Ok(run);
             }
         }
         let reopened_session = current.0 == "task" && current.2 == "failed" && reopen_failed_session(&mut tx, session.id).await?;
@@ -4787,23 +5092,62 @@ impl WorldStore {
         } else {
             FOLLOWUP_ASK
         };
-        let prompt = format!("[follow-up from {from}]\n{text}\n\n{ask}");
-        let run = sqlx::query_as::<_, SessionRun>(
-            "INSERT INTO session_runs
-               (session_id, agent_id, task_id, kind, status, prompt, timeout_secs, interrupt, request)
-             VALUES ($1, $2, $3, 'followup', 'queued', $4, 3600, $5, $6)
-             RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
-                       created_at, started_at, finished_at, request",
+        let queued_followup = sqlx::query_as::<_, (Uuid, String, Option<Value>, Option<Uuid>)>(
+            "SELECT id, prompt, request, runner_id FROM session_runs
+             WHERE session_id = $1 AND kind = 'followup' AND status = 'queued' AND heartbeat_at IS NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM runner_run_inbox x JOIN agent_inbox i ON i.id = x.inbox_id
+                 WHERE x.run_id = session_runs.id AND i.payload ? 'clarification_continuation'
+               )
+             ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE",
         )
         .bind(session.id)
-        .bind(session.agent_id)
-        .bind(current.3)
-        .bind(prompt)
-        .bind(interrupt)
-        .bind(crate::run_request::RunRequest::asked(from, Some(text)).value())
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
+        let run = if let Some((run_id, existing_prompt, existing_request, runner_id)) = queued_followup {
+            let updated_prompt = merge_followup_prompt(&existing_prompt, from, text, ask);
+            let updated_request = if is_step_stop_prompt(&existing_prompt) {
+                crate::run_request::RunRequest::asked(from, Some(text)).value()
+            } else {
+                crate::run_request::RunRequest::from_value(existing_request.as_ref())
+                    .append_followup(from, text)
+                    .value()
+            };
+            let run = sqlx::query_as::<_, SessionRun>(
+                "UPDATE session_runs
+                 SET prompt = $2, interrupt = interrupt OR $3, request = $4
+                 WHERE id = $1
+                 RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
+                           timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
+                           created_at, started_at, finished_at, request",
+            )
+            .bind(run_id)
+            .bind(updated_prompt)
+            .bind(interrupt)
+            .bind(updated_request)
+            .fetch_one(&mut *tx)
+            .await?;
+            notify_run_channels(&mut tx, run.id, runner_id).await?;
+            run
+        } else {
+            let prompt = format!("[follow-up from {from}]\n{text}\n\n{ask}");
+            sqlx::query_as::<_, SessionRun>(
+                "INSERT INTO session_runs
+                   (session_id, agent_id, task_id, kind, status, prompt, timeout_secs, interrupt, request)
+                 VALUES ($1, $2, $3, 'followup', 'queued', $4, 3600, $5, $6)
+                 RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
+                           timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
+                           created_at, started_at, finished_at, request",
+            )
+            .bind(session.id)
+            .bind(session.agent_id)
+            .bind(current.3)
+            .bind(prompt)
+            .bind(interrupt)
+            .bind(crate::run_request::RunRequest::asked(from, Some(text)).value())
+            .fetch_one(&mut *tx)
+            .await?
+        };
         if current.0 == "task" {
             if let Some(task_id) = current.3 {
                 adopt_saved_clarifications(&mut tx, run.id, session.id, session.agent_id, task_id).await?;
@@ -4887,7 +5231,7 @@ impl WorldStore {
                (session_id, agent_id, kind, status, prompt, timeout_secs, interrupt)
              VALUES ($1, $2, 'direct', 'queued', $3, $4, $5)
              RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                        created_at, started_at, finished_at",
         )
         .bind(session.id)
@@ -5538,6 +5882,14 @@ impl WorldStore {
         if rows.is_empty() || !self.approvals_unchanged(session_id).await? {
             return Ok(Vec::new());
         }
+        let ids: Vec<Uuid> = rows.iter().map(|(id, _, _, _)| *id).collect();
+        sqlx::query(
+            "UPDATE session_runs SET heartbeat_at = COALESCE(heartbeat_at, NOW())
+             WHERE id = ANY($1) AND status = 'queued'",
+        )
+        .bind(&ids)
+        .execute(&self.pool)
+        .await?;
         Ok(rows
             .into_iter()
             .map(|(id, kind, prompt, interrupt)| PendingSteer {
@@ -5546,6 +5898,41 @@ impl WorldStore {
                 interrupt,
             })
             .collect())
+    }
+
+    pub async fn sync_queued_task_prompts(
+        &self,
+        task_id: Uuid,
+        title: &str,
+        description: Option<&str>,
+    ) -> Result<u64> {
+        let mut tx = self.pool.begin().await?;
+        let rows = sqlx::query_as::<_, (Uuid, String, Option<Value>)>(
+            "SELECT id, prompt, request FROM session_runs
+             WHERE task_id = $1 AND kind = 'task' AND status = 'queued'
+             FOR UPDATE",
+        )
+        .bind(task_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut updated = 0u64;
+        for (run_id, prompt, request) in rows {
+            let next_prompt = crate::quests::refresh_task_prompt(&prompt, title, description);
+            let next_request = crate::run_request::RunRequest::from_value(request.as_ref())
+                .with_description(description)
+                .value();
+            if let Some(next_prompt) = next_prompt {
+                sqlx::query("UPDATE session_runs SET prompt = $2, request = $3 WHERE id = $1 AND status = 'queued'")
+                    .bind(run_id)
+                    .bind(next_prompt)
+                    .bind(next_request)
+                    .execute(&mut *tx)
+                    .await?;
+                updated += 1;
+            }
+        }
+        tx.commit().await?;
+        Ok(updated)
     }
 
     pub async fn run_allows_elevated_approvals(
@@ -5763,20 +6150,19 @@ impl WorldStore {
         if session.is_none() {
             return Ok(false);
         }
-        let withdrawn = sqlx::query(
-            "UPDATE session_runs SET status = 'cancelled', finished_at = NOW(), stop_requested_by = $2, error = $3
-             WHERE id = $1 AND status = 'queued' AND kind <> 'turn'",
+        let withdrawn = sqlx::query_scalar::<_, Option<Uuid>>(
+            "UPDATE session_runs SET status = 'cancelled', finished_at = NOW(), waiting_for = NULL, stop_requested_by = $2, error = $3
+             WHERE id = $1 AND status = 'queued' AND kind <> 'turn'
+             RETURNING runner_id",
         )
         .bind(run_id)
         .bind(by)
         .bind(withdrawn_note(by))
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-            == 1;
-        if !withdrawn {
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(runner_id) = withdrawn else {
             return Ok(false);
-        }
+        };
         sqlx::query(
             "UPDATE session_runs SET carries_on = (
                SELECT prior.id FROM session_runs w
@@ -5797,6 +6183,7 @@ impl WorldStore {
         .bind(run_id)
         .execute(&mut *tx)
         .await?;
+        notify_run_channels(&mut tx, run_id, runner_id).await?;
         tx.commit().await?;
         crate::withdraw::announce_stopped(&self.pool, &crate::withdraw::StoppedWork { runs: vec![run_id], ..Default::default() }).await;
         Ok(true)
@@ -5873,27 +6260,193 @@ impl WorldStore {
 
     pub async fn stop_runner_run(&self, run_id: Uuid, error: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
-        let stopped = sqlx::query(
-            "UPDATE session_runs SET status = 'failed', error = $2, finished_at = NOW()
-             WHERE id = $1 AND status = 'running' AND lease_id IS NOT NULL",
+        let runner_id = sqlx::query_scalar::<_, Option<Uuid>>(
+            "UPDATE session_runs SET status = 'failed', error = $2, finished_at = NOW(), waiting_for = NULL
+             WHERE id = $1 AND status = 'running' AND lease_id IS NOT NULL
+             RETURNING runner_id",
         )
         .bind(run_id)
         .bind(error)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(runner_id) = runner_id else {
+            tx.rollback().await?;
+            return Ok(false);
+        };
+        sqlx::query(
+            "UPDATE runner_leases SET status = 'cancelled', finished_at = NOW()
+             WHERE run_id = $1 AND status IN ('active', 'finishing')",
+        )
+        .bind(run_id)
         .execute(&mut *tx)
-        .await?
-        .rows_affected()
-            == 1;
-        if stopped {
-            sqlx::query(
-                "UPDATE runner_leases SET status = 'cancelled', finished_at = NOW()
-                 WHERE run_id = $1 AND status = 'active'",
+        .await?;
+        notify_run_channels(&mut tx, run_id, runner_id).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn request_step_stop(&self, run_id: Uuid, by: &str, text: &str) -> Result<SessionRun> {
+        let mut tx = self.pool.begin().await?;
+        let target = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>, String, String, Option<Uuid>)>(
+            "SELECT r.session_id, r.agent_id, r.task_id, r.kind, s.role, r.runner_id
+             FROM session_runs r
+             JOIN agent_sessions s ON s.id = r.session_id
+             WHERE r.id = $1 AND r.status = 'running'
+             FOR UPDATE OF s",
+        )
+        .bind(run_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((session_id, agent_id, task_id, kind, role, runner_id)) = target else {
+            anyhow::bail!("that run is no longer running");
+        };
+        if kind == "turn" {
+            anyhow::bail!("cannot stop a main turn step");
+        }
+        let steer_kind = if role == "direct" { "direct" } else { "followup" };
+        let existing = sqlx::query_as::<_, (Uuid, Option<Uuid>)>(
+            "SELECT id, runner_id FROM session_runs
+             WHERE session_id = $1 AND kind = $2 AND status = 'queued'
+               AND NOT EXISTS (
+                 SELECT 1 FROM runner_run_inbox x JOIN agent_inbox i ON i.id = x.inbox_id
+                 WHERE x.run_id = session_runs.id AND i.payload ? 'clarification_continuation'
+               )
+             ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE",
+        )
+        .bind(session_id)
+        .bind(steer_kind)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let run = if let Some((existing_id, existing_runner)) = existing {
+            let run = sqlx::query_as::<_, SessionRun>(
+                "UPDATE session_runs SET interrupt = TRUE
+                 WHERE id = $1
+                 RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
+                           timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
+                           created_at, started_at, finished_at, request",
             )
-            .bind(run_id)
-            .execute(&mut *tx)
+            .bind(existing_id)
+            .fetch_one(&mut *tx)
             .await?;
+            notify_run_channels(&mut tx, run.id, existing_runner.or(runner_id)).await?;
+            run
+        } else {
+            let prompt = if steer_kind == "direct" {
+                text.to_string()
+            } else {
+                format!("[follow-up from {by}]\n{text}\n\n{FOLLOWUP_ASK}")
+            };
+            let run = sqlx::query_as::<_, SessionRun>(
+                "INSERT INTO session_runs
+                   (session_id, agent_id, task_id, kind, status, prompt, timeout_secs, interrupt, request)
+                 VALUES ($1, $2, $3, $4, 'queued', $5, 3600, TRUE, $6)
+                 RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
+                           timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
+                           created_at, started_at, finished_at, request",
+            )
+            .bind(session_id)
+            .bind(agent_id)
+            .bind(task_id)
+            .bind(steer_kind)
+            .bind(prompt)
+            .bind(crate::run_request::RunRequest::asked(by, Some(text)).value())
+            .fetch_one(&mut *tx)
+            .await?;
+            notify_run_channels(&mut tx, run.id, runner_id).await?;
+            run
+        };
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    pub async fn cancel_stale_step_stops(&self, session_id: Uuid) -> Result<u64> {
+        let queued = sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT id, prompt FROM session_runs
+             WHERE session_id = $1 AND kind IN ('followup', 'direct') AND status = 'queued'",
+        )
+        .bind(session_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let stale: Vec<Uuid> = queued
+            .into_iter()
+            .filter(|(_, prompt)| is_step_stop_prompt(prompt))
+            .map(|(id, _)| id)
+            .collect();
+        if stale.is_empty() {
+            return Ok(0);
+        }
+        let cancelled = sqlx::query(
+            "UPDATE session_runs
+             SET status = 'cancelled', finished_at = NOW(), waiting_for = NULL, error = 'Parent run ended'
+             WHERE id = ANY($1) AND status = 'queued'",
+        )
+        .bind(&stale)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(cancelled)
+    }
+
+    pub async fn has_claimable_followup(&self, session_id: Uuid, after_run_id: Uuid) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+               SELECT 1 FROM session_runs q
+               JOIN agent_sessions s ON s.id = q.session_id
+               JOIN session_runs p ON p.id = $2
+               LEFT JOIN agent_tasks t ON t.id = COALESCE(q.task_id, s.task_id)
+               WHERE q.session_id = $1
+                 AND q.kind = 'followup'
+                 AND q.status = 'queued'
+                 AND q.id <> $2
+                 AND q.created_at > p.created_at
+                 AND s.status <> 'archived'
+                 AND s.cli_session_id IS NOT NULL
+                 AND (t.id IS NULL OR t.status NOT IN ('done', 'cancelled', 'todo'))
+             )",
+        )
+        .bind(session_id)
+        .bind(after_run_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn wake_queued_runs_after(&self, run_id: Uuid) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let runner_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT runner_id FROM session_runs WHERE id = $1",
+        )
+        .bind(run_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        notify_run_channels(&mut tx, run_id, runner_id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn cancel_superseded_quest_runs(&self, task_id: Uuid, keep_session_id: Uuid, note: &str) -> Result<u64> {
+        let mut tx = self.pool.begin().await?;
+        let cancelled = sqlx::query_as::<_, (Uuid, Option<Uuid>)>(
+            "UPDATE session_runs r
+             SET status = 'cancelled', error = $3, finished_at = NOW(), waiting_for = NULL
+             WHERE r.status = 'queued'
+               AND r.session_id <> $2
+               AND r.kind IN ('task', 'followup', 'review', 'publish')
+               AND (r.task_id = $1 OR r.session_id IN (SELECT id FROM agent_sessions WHERE task_id = $1))
+             RETURNING r.id, r.runner_id",
+        )
+        .bind(task_id)
+        .bind(keep_session_id)
+        .bind(note)
+        .fetch_all(&mut *tx)
+        .await?;
+        let count = cancelled.len() as u64;
+        if let Some((first_id, _)) = cancelled.first() {
+            let runner_id = cancelled.iter().find_map(|(_, r)| *r);
+            notify_run_channels(&mut tx, *first_id, runner_id).await?;
         }
         tx.commit().await?;
-        Ok(stopped)
+        Ok(count)
     }
 
     pub async fn settle_pr(&self, task_id: Uuid, expected_pr_url: &str, merged: bool) -> Result<bool> {
@@ -6566,7 +7119,7 @@ impl WorldStore {
 
     pub async fn find_tasks_by_prefix_in(&self, org: Option<Uuid>, prefix: &str) -> Result<Vec<TaskRef>> {
         Ok(sqlx::query_as::<_, TaskRef>(
-            "SELECT id, title, status, assigned_agent_id, user_id FROM agent_tasks
+            "SELECT id, title, status, assigned_agent_id, user_id, assignee_user_id FROM agent_tasks
              WHERE id::text LIKE $1 || '%' AND ($2::uuid IS NULL OR org_id = $2) ORDER BY updated_at DESC NULLS LAST LIMIT 5",
         )
         .bind(prefix.trim().to_lowercase())
@@ -6613,7 +7166,7 @@ impl WorldStore {
         crate::orgs::lock_org_parent(&mut tx, org).await?;
         let task = lock_task(&mut tx, task_id).await?;
         let subtasks = sqlx::query_as::<_, TaskRef>(
-            "SELECT id, title, status, assigned_agent_id, user_id FROM agent_tasks WHERE parent_task_id = $1 FOR UPDATE",
+            "SELECT id, title, status, assigned_agent_id, user_id, assignee_user_id FROM agent_tasks WHERE parent_task_id = $1 FOR UPDATE",
         )
         .bind(task_id)
         .fetch_all(&mut *tx)
@@ -6660,7 +7213,7 @@ impl WorldStore {
     pub async fn quests(&self, viewer: Uuid, org: Uuid, limit: i64) -> Result<Vec<TaskBrief>> {
         Ok(sqlx::query_as::<_, TaskBrief>(&format!(
             "SELECT id, title, status, repo, pr_url, assigned_agent_id, assignee_user_id, left(result_content, 600) AS result_content, updated_at, user_id,
-                    plan_first, attempts, pace, {} AS plan_waiting
+                    plan_first, attempts, pace, handoff_note, {} AS plan_waiting
              FROM agent_tasks
              WHERE org_id = $3 AND (assigned_agent_id IS NOT NULL
                 OR (COALESCE(source, '') <> 'chat' AND (user_id = $1 OR assignee_user_id = $1)))
@@ -6693,10 +7246,61 @@ impl WorldStore {
         Ok(secs)
     }
 
-        pub async fn edit_quest(&self, task_id: Uuid, edit: &QuestEdit, actor: Uuid, by: &str) -> Result<QuestEdited> {
+    pub async fn set_task_handoff_note(&self, task_id: Uuid, note: Option<&str>) -> Result<()> {
+        let cleaned = note.map(str::trim).filter(|s| !s.is_empty());
+        sqlx::query("UPDATE agent_tasks SET handoff_note = $2, updated_at = NOW() WHERE id = $1")
+            .bind(task_id)
+            .bind(cleaned)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn notify_person_task_assigned(
+        &self,
+        task_id: Uuid,
+        title: &str,
+        assignee_user_id: Uuid,
+        actor_user_id: Option<Uuid>,
+        agent_id: Option<Uuid>,
+        by: &str,
+        by_kind: &str,
+        handoff_note: Option<&str>,
+    ) -> Result<()> {
+        let mut event = NewEvent::new("task.assigned").task(Some(task_id)).actor(actor_user_id);
+        if let Some(agent) = agent_id {
+            event = event.agent(agent);
+        }
+        let note = handoff_note.map(str::trim).filter(|s| !s.is_empty());
+        event = event.payload(json!({
+            "task_id": task_id,
+            "title": title,
+            "assignee_user_id": assignee_user_id,
+            "by": by,
+            "by_kind": by_kind,
+            "handoff_note": note,
+        }));
+        self.emit(event, None).await?;
+        Ok(())
+    }
+
+    pub async fn edit_quest(&self, task_id: Uuid, edit: &QuestEdit, actor: Uuid, by: &str) -> Result<QuestEdited> {
+        self.edit_quest_with(task_id, edit, None, false, actor, by).await
+    }
+
+    pub async fn edit_quest_with(
+        &self,
+        task_id: Uuid,
+        edit: &QuestEdit,
+        handoff_note: Option<Option<&str>>,
+        by_agent: bool,
+        actor: Uuid,
+        by: &str,
+    ) -> Result<QuestEdited> {
         let mut tx = self.pool.begin().await?;
-        let (title, from_status, from_agent, from_user): (String, String, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
-            "SELECT title, status, assigned_agent_id, assignee_user_id FROM agent_tasks WHERE id = $1 FOR UPDATE",
+        let (title, from_status, from_agent, from_user, from_note): (String, String, Option<Uuid>, Option<Uuid>, Option<String>) = sqlx::query_as(
+            "SELECT title, status, assigned_agent_id, assignee_user_id, handoff_note FROM agent_tasks WHERE id = $1 FOR UPDATE",
         )
         .bind(task_id)
         .fetch_optional(&mut *tx)
@@ -6710,6 +7314,10 @@ impl WorldStore {
             Some(QuestAssignee::Nobody) => (None, None),
             None => (from_agent, from_user),
         };
+        let next_note = match handoff_note {
+            Some(raw) => raw.map(str::trim).filter(|s| !s.is_empty()).map(String::from),
+            None => from_note,
+        };
         let mut running = Vec::new();
         let mut clarification_agents = Vec::new();
         if let Some(old) = from_agent.filter(|old| agent != Some(*old)) {
@@ -6717,14 +7325,18 @@ impl WorldStore {
             running.extend(released);
             clarification_agents.extend(settled);
         }
-        if edit.status.is_none() && agent.is_some() && agent != from_agent && closed(&status) {
+        if edit.status.is_none()
+            && ((agent.is_some() && agent != from_agent) || (person.is_some() && person != from_user))
+            && closed(&status)
+        {
             status = "todo".into();
         }
-        sqlx::query("UPDATE agent_tasks SET status = $2, assigned_agent_id = $3, assignee_user_id = $4 WHERE id = $1")
+        sqlx::query("UPDATE agent_tasks SET status = $2, assigned_agent_id = $3, assignee_user_id = $4, handoff_note = $5 WHERE id = $1")
             .bind(task_id)
             .bind(&status)
             .bind(agent)
             .bind(person)
+            .bind(&next_note)
             .execute(&mut *tx)
             .await?;
         if from_status == "done" && (status != "done" || agent != from_agent) {
@@ -6742,14 +7354,16 @@ impl WorldStore {
             let cleanup = clean_up_task(&mut tx, task_id, &closing_note(verb, by, None)).await?;
             running.extend(cleanup.running);
             clarification_agents.extend(cleanup.clarification_agents);
-        } else if status != from_status {
+        } else if status != from_status || status == "todo" {
             let note = format!("Quest moved to {status} by {by}");
             if status == "todo" {
                 running.extend(halt_task_runs(&mut tx, task_id, &note).await?.1);
             }
-            clarification_agents.extend(retire_task_continuations(&mut tx, task_id, None, &note).await?);
-            if matches!(status.as_str(), "todo" | "planning" | "plan_review" | "review" | "failed") {
-                clarification_agents.extend(settle_task_clarifications(&mut tx, task_id, None, None, None, &note).await?);
+            if status != from_status {
+                clarification_agents.extend(retire_task_continuations(&mut tx, task_id, None, &note).await?);
+                if matches!(status.as_str(), "todo" | "planning" | "plan_review" | "review" | "failed") {
+                    clarification_agents.extend(settle_task_clarifications(&mut tx, task_id, None, None, None, &note).await?);
+                }
             }
         }
         let mut event = NewEvent::new("task.updated");
@@ -6759,12 +7373,15 @@ impl WorldStore {
         event.payload = json!({
             "title": title,
             "by": by,
+            "by_user_id": actor,
+            "by_kind": if by_agent { "agent" } else { "user" },
             "status": status,
             "from_status": from_status,
             "assigned_agent_id": agent,
             "assignee_user_id": person,
             "from_agent_id": from_agent,
             "from_user_id": from_user,
+            "handoff_note": next_note,
             "stopping_runs": running.len(),
         });
         emit_in(&mut tx, &event, None).await?;
@@ -6991,7 +7608,7 @@ impl WorldStore {
                (session_id, agent_id, task_id, kind, status, prompt, timeout_secs, request)
              VALUES ($1, $2, $3, 'review', 'queued', $4, 3600, $5)
              RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                        created_at, started_at, finished_at, request",
         )
         .bind(review.id)
@@ -7008,7 +7625,7 @@ impl WorldStore {
     pub async fn get_run(&self, id: Uuid) -> Result<Option<SessionRun>> {
         Ok(sqlx::query_as::<_, SessionRun>(
             "SELECT id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                    timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                    timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                     created_at, started_at, finished_at, request
              FROM session_runs WHERE id = $1",
         )
@@ -7098,7 +7715,7 @@ impl WorldStore {
         .await?;
         let run = sqlx::query_as::<_, SessionRun>(
             "SELECT id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                    timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                    timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                     created_at, started_at, finished_at, request
              FROM session_runs WHERE id = $1 FOR UPDATE",
         )
@@ -8199,17 +8816,35 @@ impl WorldStore {
     }
 
     pub async fn set_session_status(&self, id: Uuid, status: &str, summary: Option<&str>) -> Result<bool> {
-        Ok(sqlx::query(
+        let mut tx = self.pool.begin().await?;
+        let changed = sqlx::query(
             "UPDATE agent_sessions SET status = $2, summary = COALESCE($3, summary), updated_at = NOW()
              WHERE id = $1 AND (status <> 'archived' OR $2 = 'archived')",
         )
         .bind(id)
         .bind(status)
         .bind(summary)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected()
-            > 0)
+            > 0;
+        if status == "archived" {
+            let dropped = sqlx::query_as::<_, (Uuid, Option<Uuid>)>(
+                "UPDATE session_runs
+                 SET status = 'cancelled', error = 'Session archived', finished_at = NOW(), waiting_for = NULL
+                 WHERE session_id = $1 AND status = 'queued' AND kind IN ('task', 'followup', 'review', 'publish')
+                 RETURNING id, runner_id",
+            )
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+            if let Some((first_id, _)) = dropped.first() {
+                let runner_id = dropped.iter().find_map(|(_, r)| *r);
+                notify_run_channels(&mut tx, *first_id, runner_id).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(changed)
     }
 
     pub async fn set_session_summary(&self, id: Uuid, summary: &str) -> Result<bool> {
@@ -8279,6 +8914,15 @@ impl WorldStore {
         let mut tx = self.pool.begin().await?;
         if let Some(task_id) = new.task_id {
             if quest_held_in(&mut tx, task_id).await? {
+                return Ok(None);
+            }
+            let cancelled = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM agent_tasks WHERE id = $1 AND status = 'cancelled')",
+            )
+            .bind(task_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if cancelled {
                 return Ok(None);
             }
         }
@@ -8373,7 +9017,8 @@ impl WorldStore {
                WHERE q.status = 'queued'
                  AND q.runner_id IS NULL
                  AND s.runner_id IS NULL
-                 AND a.paused_reason IS NULL
+                AND s.status <> 'archived'
+                AND a.paused_reason IS NULL
                  AND NOT EXISTS (
                    SELECT 1 FROM session_runs r WHERE r.session_id = q.session_id AND r.status = 'running'
                  )
@@ -8399,12 +9044,12 @@ impl WorldStore {
             "UPDATE session_runs q SET status = 'running', claimed_by = $1, started_at = NOW(), heartbeat_at = NOW()
              FROM agent_sessions s, agent_profiles a
              WHERE q.id = $2 AND q.status = 'queued' AND q.runner_id IS NULL
-               AND s.id = q.session_id AND s.runner_id IS NULL AND a.id = q.agent_id AND a.paused_reason IS NULL
+              AND s.id = q.session_id AND s.runner_id IS NULL AND s.status <> 'archived' AND a.id = q.agent_id AND a.paused_reason IS NULL
                AND NOT EXISTS (SELECT 1 FROM session_runs r WHERE r.session_id = q.session_id AND r.status = 'running')
                AND (q.kind <> 'followup' OR s.cli_session_id IS NOT NULL)
                AND (q.not_before IS NULL OR q.not_before <= NOW()) AND {folder_free} AND {not_paused}
              RETURNING q.id, q.session_id, q.agent_id, q.task_id, q.kind, q.status, q.fork_from, q.prompt, q.output, q.error,
-                       q.timeout_secs, q.cost_usd, q.input_tokens, q.cached_input_tokens, q.output_tokens,
+                       q.timeout_secs, q.cost_usd, q.input_tokens, q.cached_input_tokens, q.cache_usage_measured, q.cache_write_input_tokens, q.output_tokens, q.stable_head_fingerprint,
                        q.created_at, q.started_at, q.finished_at",
             folder_free = folder_free_sql("q", "s"),
             not_paused = quest_not_paused_sql("q", "s"),
@@ -8466,6 +9111,8 @@ impl WorldStore {
                     input_tokens: outcome.input_tokens,
                     cached_input_tokens: outcome.cached_input_tokens,
                     output_tokens: outcome.output_tokens,
+                    cache_write_input_tokens: outcome.cache_write_input_tokens,
+                    cache_usage_measured: outcome.cache_usage_measured,
                 }
             } else {
                 outcome
@@ -8521,11 +9168,26 @@ impl WorldStore {
             input_tokens: billed.as_ref().map_or(0, |billed| billed.input_tokens),
             cached_input_tokens: billed.as_ref().map_or(0, |billed| billed.cached_input_tokens),
             output_tokens: billed.as_ref().map_or(0, |billed| billed.output_tokens),
+            cache_write_input_tokens: billed.as_ref().and_then(|billed| billed.cache_write_input_tokens),
+            cache_usage_measured: billed.as_ref().is_some_and(|billed| billed.cache_usage_measured),
         };
         finish_run_on(&mut *tx, run.id, outcome).await?;
         crate::run_recording::write_session_after_run(&mut tx, run.session_id, cli_session_id, Some(context_tokens)).await?;
         tx.commit().await?;
         Ok(true)
+    }
+
+    pub async fn record_stable_head(&self, run_id: Uuid, fingerprint: &str) -> Result<()> {
+        anyhow::ensure!(
+            fingerprint.len() == 64 && fingerprint.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+            "invalid stable head fingerprint"
+        );
+        sqlx::query("UPDATE session_runs SET stable_head_fingerprint = $2 WHERE id = $1 AND status IN ('queued', 'running')")
+            .bind(run_id)
+            .bind(fingerprint)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn requeue_for_space(&self, run: &SessionRun, error: &str) -> Result<bool> {
@@ -8582,7 +9244,7 @@ impl WorldStore {
     pub async fn list_runs(&self, agent_id: Uuid, limit: i64) -> Result<Vec<SessionRun>> {
         Ok(sqlx::query_as::<_, SessionRun>(
             "SELECT id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                    timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                    timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                     created_at, started_at, finished_at
              FROM session_runs WHERE agent_id = $1 ORDER BY created_at DESC LIMIT $2",
         )
@@ -8627,7 +9289,7 @@ impl WorldStore {
                SELECT id, session_id, agent_id, task_id, kind, status, fork_from,
                       CASE WHEN $4 THEN '' ELSE prompt END AS prompt,
                       CASE WHEN $4 THEN NULL ELSE output END AS output, error,
-                      timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                      timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                       created_at, started_at, finished_at, request
                FROM session_runs
                WHERE session_id = requested.session_id AND ($2::timestamptz IS NULL OR created_at < $2)
@@ -9846,7 +10508,7 @@ impl WorldStore {
                  AND EXISTS (SELECT 1 FROM agent_profiles a WHERE a.id = schedules.agent_id AND a.runner_id IS NULL)
                FOR UPDATE SKIP LOCKED
              )
-            RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, task_id, action, on_event, fired, script, last_output_hash, consecutive_unchanged",
+           RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, task_id, action, on_event, fired, script, last_output_hash, consecutive_unchanged, check_config, condition, notify_mode, notify_recovery, cooldown_minutes, last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered",
         )
         .fetch_all(&self.pool)
         .await?)
@@ -9866,7 +10528,7 @@ impl WorldStore {
                  AND u.world_role IN ('write', 'admin')
                FOR UPDATE OF s SKIP LOCKED
              )
-            RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, task_id, action, on_event, fired, script, last_output_hash, consecutive_unchanged",
+           RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, task_id, action, on_event, fired, script, last_output_hash, consecutive_unchanged, check_config, condition, notify_mode, notify_recovery, cooldown_minutes, last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered",
         )
         .fetch_all(&self.pool)
         .await?)
@@ -9898,7 +10560,7 @@ impl WorldStore {
              WHERE status = 'running' AND runner_id IS NULL
                AND COALESCE(heartbeat_at, started_at, created_at) < NOW() - make_interval(secs => $1)
              RETURNING id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                       timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                        created_at, started_at, finished_at",
         )
         .bind(run_heartbeat_secs as f64)
@@ -9908,27 +10570,29 @@ impl WorldStore {
         Ok(swept)
     }
 
-    pub async fn agent_cost(&self, agent_id: Uuid) -> Result<(f64, i64)> {
-        Ok(sqlx::query_as::<_, (f64, i64)>(
+    pub async fn agent_cost(&self, agent_id: Uuid) -> Result<(f64, i64, Option<i64>, Option<i64>)> {
+        Ok(sqlx::query_as::<_, (f64, i64, Option<i64>, Option<i64>)>(
             "SELECT COALESCE((SELECT cost_usd::float8 FROM agent_usage_totals WHERE agent_id = $1), 0),
-                    COALESCE((SELECT tokens FROM agent_usage_totals WHERE agent_id = $1), 0)",
+                    COALESCE((SELECT tokens FROM agent_usage_totals WHERE agent_id = $1), 0),
+                    (SELECT measured_input_tokens FROM agent_usage_totals WHERE agent_id = $1),
+                    (SELECT measured_cached_input_tokens FROM agent_usage_totals WHERE agent_id = $1)",
         )
         .bind(agent_id)
         .fetch_one(&self.pool)
         .await?)
     }
 
-    pub async fn agent_costs(&self, agent_ids: &[Uuid]) -> Result<HashMap<Uuid, (f64, i64)>> {
+    pub async fn agent_costs(&self, agent_ids: &[Uuid]) -> Result<HashMap<Uuid, (f64, i64, Option<i64>, Option<i64>)>> {
         if agent_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let rows = sqlx::query_as::<_, (Uuid, f64, i64)>(
-            "SELECT agent_id, cost_usd::float8, tokens FROM agent_usage_totals WHERE agent_id = ANY($1)",
+        let rows = sqlx::query_as::<_, (Uuid, f64, i64, Option<i64>, Option<i64>)>(
+            "SELECT agent_id, cost_usd::float8, tokens, measured_input_tokens, measured_cached_input_tokens FROM agent_usage_totals WHERE agent_id = ANY($1)",
         )
         .bind(agent_ids)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(|(id, cost, tokens)| (id, (cost, tokens))).collect())
+        Ok(rows.into_iter().map(|(id, cost, tokens, input, cached)| (id, (cost, tokens, input, cached))).collect())
     }
 
     pub async fn agent_usage(&self, agent_id: Uuid, days: i32) -> Result<AgentUsage> {
@@ -9936,6 +10600,8 @@ impl WorldStore {
             "SELECT 'total' AS bucket, COUNT(*)::int8 AS runs, COALESCE(SUM(r.cost_usd), 0)::float8 AS cost_usd,
                     COALESCE(SUM(r.input_tokens), 0)::int8 AS input_tokens,
                     COALESCE(SUM(r.cached_input_tokens), 0)::int8 AS cached_input_tokens,
+                    COALESCE(SUM(r.input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS measured_input_tokens,
+                    COALESCE(SUM(r.cached_input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS measured_cached_input_tokens,
                     COALESCE(SUM(r.output_tokens), 0)::int8 AS output_tokens
              FROM session_runs r
              WHERE r.agent_id = $1 AND r.created_at >= NOW() - make_interval(days => $2)",
@@ -9951,6 +10617,8 @@ impl WorldStore {
                     COALESCE(SUM(r.cost_usd), 0)::float8 AS cost_usd,
                     COALESCE(SUM(r.input_tokens), 0)::int8 AS input_tokens,
                     COALESCE(SUM(r.cached_input_tokens), 0)::int8 AS cached_input_tokens,
+                    COALESCE(SUM(r.input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS measured_input_tokens,
+                    COALESCE(SUM(r.cached_input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS measured_cached_input_tokens,
                     COALESCE(SUM(r.output_tokens), 0)::int8 AS output_tokens
              FROM session_runs r
              WHERE r.agent_id = $1 AND r.created_at >= NOW() - make_interval(days => $2)
@@ -9965,6 +10633,8 @@ impl WorldStore {
             "SELECT r.kind AS bucket, COUNT(*)::int8 AS runs, COALESCE(SUM(r.cost_usd), 0)::float8 AS cost_usd,
                     COALESCE(SUM(r.input_tokens), 0)::int8 AS input_tokens,
                     COALESCE(SUM(r.cached_input_tokens), 0)::int8 AS cached_input_tokens,
+                    COALESCE(SUM(r.input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS measured_input_tokens,
+                    COALESCE(SUM(r.cached_input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS measured_cached_input_tokens,
                     COALESCE(SUM(r.output_tokens), 0)::int8 AS output_tokens
              FROM session_runs r
              WHERE r.agent_id = $1 AND r.created_at >= NOW() - make_interval(days => $2)
@@ -9979,6 +10649,8 @@ impl WorldStore {
             "SELECT s.backend || ' ' || s.model AS bucket, COUNT(*)::int8 AS runs, COALESCE(SUM(r.cost_usd), 0)::float8 AS cost_usd,
                     COALESCE(SUM(r.input_tokens), 0)::int8 AS input_tokens,
                     COALESCE(SUM(r.cached_input_tokens), 0)::int8 AS cached_input_tokens,
+                    COALESCE(SUM(r.input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS measured_input_tokens,
+                    COALESCE(SUM(r.cached_input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS measured_cached_input_tokens,
                     COALESCE(SUM(r.output_tokens), 0)::int8 AS output_tokens
              FROM session_runs r
              JOIN agent_sessions s ON s.id = r.session_id
@@ -10006,6 +10678,10 @@ pub struct AgentUsageRow {
     pub cost_usd: f64,
     pub input_tokens: i64,
     pub cached_input_tokens: i64,
+    #[serde(default)]
+    pub measured_input_tokens: i64,
+    #[serde(default)]
+    pub measured_cached_input_tokens: i64,
     pub output_tokens: i64,
 }
 
@@ -10133,7 +10809,7 @@ async fn release_quest(tx: &mut Transaction<'_, Postgres>, task_id: Uuid, agent_
 }
 
 async fn lock_task(tx: &mut Transaction<'_, Postgres>, task_id: Uuid) -> Result<TaskRef> {
-    sqlx::query_as::<_, TaskRef>("SELECT id, title, status, assigned_agent_id, user_id FROM agent_tasks WHERE id = $1 FOR UPDATE")
+    sqlx::query_as::<_, TaskRef>("SELECT id, title, status, assigned_agent_id, user_id, assignee_user_id FROM agent_tasks WHERE id = $1 FOR UPDATE")
         .bind(task_id)
         .fetch_optional(&mut **tx)
         .await?
@@ -10157,15 +10833,20 @@ pub(crate) async fn quest_held_in(tx: &mut Transaction<'_, Postgres>, task_id: U
 async fn halt_task_runs(tx: &mut Transaction<'_, Postgres>, task_id: Uuid, note: &str) -> Result<(u64, Vec<Uuid>)> {
     let work = "r.kind IN ('task', 'followup', 'review', 'publish')
                 AND (r.task_id = $1 OR r.session_id IN (SELECT id FROM agent_sessions WHERE task_id = $1))";
-    let dropped = sqlx::query(&format!(
-        "UPDATE session_runs r SET status = 'cancelled', error = $2, finished_at = NOW()
-         WHERE r.status = 'queued' AND {work}"
+    let dropped = sqlx::query_as::<_, (Uuid, Option<Uuid>)>(&format!(
+        "UPDATE session_runs r SET status = 'cancelled', error = $2, finished_at = NOW(), waiting_for = NULL
+         WHERE r.status = 'queued' AND {work}
+         RETURNING r.id, r.runner_id"
     ))
     .bind(task_id)
     .bind(note)
-    .execute(&mut **tx)
-    .await?
-    .rows_affected();
+    .fetch_all(&mut **tx)
+    .await?;
+    if let Some((first_id, _)) = dropped.first() {
+        let runner_id = dropped.iter().find_map(|(_, r)| *r);
+        notify_run_channels(tx, *first_id, runner_id).await?;
+    }
+    let dropped = dropped.len() as u64;
     let running = sqlx::query_scalar::<_, Uuid>(&format!(
         "SELECT r.id FROM session_runs r WHERE r.status = 'running' AND {work} ORDER BY r.created_at"
     ))
@@ -10456,6 +11137,22 @@ async fn finish_run_on(executor: impl sqlx::PgExecutor<'_>, id: Uuid, outcome: R
              cost_usd = CASE WHEN prev.live AND $2 = 'completed' THEN $5 ELSE GREATEST(r.cost_usd, $5) END,
              input_tokens = CASE WHEN prev.live AND $2 = 'completed' THEN $6 ELSE GREATEST(r.input_tokens, $6) END,
              cached_input_tokens = CASE WHEN prev.live AND $2 = 'completed' THEN $7 ELSE GREATEST(r.cached_input_tokens, $7) END,
+             cache_usage_measured = CASE
+                 WHEN prev.live AND $2 = 'completed' AND $10 THEN true
+                 WHEN prev.live AND $2 = 'completed' AND r.input_tokens = $6 AND r.cached_input_tokens = $7 THEN r.cache_usage_measured
+                 WHEN prev.live AND $2 = 'completed' THEN false
+                 WHEN r.cache_usage_measured AND r.input_tokens >= $6 AND r.cached_input_tokens >= $7 THEN true
+                 WHEN $10 AND $6 >= r.input_tokens AND $7 >= r.cached_input_tokens THEN true
+                 ELSE false END,
+             cache_write_input_tokens = CASE
+                 WHEN prev.live AND $2 = 'completed' AND $9::bigint IS NOT NULL AND $9 <= $6 THEN $9
+                 WHEN prev.live AND $2 = 'completed' AND r.input_tokens = $6 THEN r.cache_write_input_tokens
+                 WHEN prev.live AND $2 = 'completed' THEN NULL
+                 WHEN r.input_tokens > $6 THEN r.cache_write_input_tokens
+                 WHEN r.input_tokens < $6 AND $9::bigint IS NOT NULL AND $9 <= $6 THEN GREATEST(COALESCE(r.cache_write_input_tokens, 0), $9)
+                 WHEN r.input_tokens < $6 THEN NULL
+                 WHEN $9::bigint IS NULL OR $9 > $6 THEN r.cache_write_input_tokens
+                 ELSE GREATEST(COALESCE(r.cache_write_input_tokens, 0), $9) END,
              output_tokens = CASE WHEN prev.live AND $2 = 'completed' THEN $8 ELSE GREATEST(r.output_tokens, $8) END,
              finished_at = CASE WHEN prev.live THEN NOW() ELSE COALESCE(r.finished_at, NOW()) END
          FROM prev WHERE r.id = prev.id
@@ -10469,6 +11166,8 @@ async fn finish_run_on(executor: impl sqlx::PgExecutor<'_>, id: Uuid, outcome: R
     .bind(outcome.input_tokens)
     .bind(outcome.cached_input_tokens)
     .bind(outcome.output_tokens)
+    .bind(outcome.cache_write_input_tokens)
+    .bind(outcome.cache_usage_measured)
     .fetch_optional(executor)
     .await?;
     Ok(live.unwrap_or(false))
@@ -10983,13 +11682,14 @@ pub(crate) mod tests {
         for i in 0..6 {
             runs.push(
                 sqlx::query_scalar::<_, Uuid>(
-                    "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt, cost_usd, input_tokens, cached_input_tokens, output_tokens)
-                     VALUES ($1, $2, 'turn', 'completed', 'x', $3, $4, 5, 7) RETURNING id",
+                    "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt, cost_usd, input_tokens, cached_input_tokens, output_tokens, cache_usage_measured)
+                     VALUES ($1, $2, 'turn', 'completed', 'x', $3, $4, 5, 7, $5) RETURNING id",
                 )
                 .bind(session)
                 .bind(agents[0])
                 .bind(0.1 * f64::from(i) + 0.013)
                 .bind(i64::from(i) * 100)
+                .bind(i % 2 == 0)
                 .fetch_one(&pool)
                 .await?,
             );
@@ -10998,10 +11698,16 @@ pub(crate) mod tests {
             .bind(&runs[..3])
             .execute(&pool)
             .await?;
+        sqlx::query("UPDATE session_runs SET input_tokens = input_tokens - 10, cached_input_tokens = cached_input_tokens - 2 WHERE id = $1")
+            .bind(runs[2])
+            .execute(&pool)
+            .await?;
         sqlx::query("UPDATE session_runs SET agent_id = $2 WHERE id = $1").bind(runs[3]).bind(agents[1]).execute(&pool).await?;
         sqlx::query("DELETE FROM session_runs WHERE id = $1").bind(runs[4]).execute(&pool).await?;
-        let expected: Vec<(Uuid, f64, i64)> = sqlx::query_as(
-            "SELECT agent_id, SUM(cost_usd)::float8, SUM(input_tokens + cached_input_tokens + output_tokens)::int8
+        let expected: Vec<(Uuid, f64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT agent_id, SUM(cost_usd)::float8, SUM(input_tokens + cached_input_tokens + output_tokens)::int8,
+                    COALESCE(SUM(input_tokens) FILTER (WHERE cache_usage_measured), 0)::int8,
+                    COALESCE(SUM(cached_input_tokens) FILTER (WHERE cache_usage_measured), 0)::int8
              FROM session_runs WHERE agent_id = ANY($1) GROUP BY agent_id",
         )
         .bind(&agents)
@@ -11009,12 +11715,27 @@ pub(crate) mod tests {
         .await?;
         let totals = store.agent_costs(&agents).await?;
         assert_eq!(totals.len(), expected.len());
-        for (agent, cost, tokens) in expected {
-            let (got_cost, got_tokens) = totals[&agent];
+        for (agent, cost, tokens, input, cached) in expected {
+            let (got_cost, got_tokens, got_input, got_cached) = totals[&agent];
             assert!((got_cost - cost).abs() < 1e-9, "{got_cost} vs {cost}");
             assert_eq!(got_tokens, tokens);
-            assert_eq!(store.agent_cost(agent).await?, (got_cost, got_tokens));
+            assert_eq!((got_input, got_cached), (Some(input), Some(cached)));
+            assert_eq!(store.agent_cost(agent).await?, (got_cost, got_tokens, got_input, got_cached));
         }
+        let retained = store.agent_cost(agents[0]).await?;
+        sqlx::query("UPDATE agent_usage_totals SET cost_usd = cost_usd + 10, tokens = tokens + 1000 WHERE agent_id = $1")
+            .bind(agents[0])
+            .execute(&pool)
+            .await?;
+        let before_cleanup = store.agent_cost(agents[0]).await?;
+        assert_eq!((before_cleanup.2, before_cleanup.3), (retained.2, retained.3));
+        assert!((before_cleanup.0 - retained.0 - 10.0).abs() < 1e-9, "older pruned cost history stays in the lifetime total");
+        assert_eq!(before_cleanup.1, retained.1 + 1000, "older pruned token history stays in the lifetime total");
+        let mut cleanup = pool.begin().await?;
+        sqlx::query("SET LOCAL loka.cleanup = 'on'").execute(&mut *cleanup).await?;
+        sqlx::query("DELETE FROM session_runs WHERE id = $1").bind(runs[5]).execute(&mut *cleanup).await?;
+        cleanup.commit().await?;
+        assert_eq!(store.agent_cost(agents[0]).await?, before_cleanup, "cleanup keeps lifetime usage from pruned runs");
         sqlx::query("DELETE FROM agent_profiles WHERE id = ANY($1)").bind(&agents).execute(&pool).await?;
         assert!(store.agent_costs(&agents).await?.is_empty());
         Ok(())
@@ -14180,8 +14901,8 @@ pub(crate) mod tests {
         };
         let thread = session("task", "codex", Some("thread"), serde_json::json!({ "input_tokens": 100, "cached_input_tokens": 50, "output_tokens": 5, "cost_usd": 0.0 })).await?;
         let run = failed(thread).await?;
-        store.record_live_usage(run, 0.2, 40, 10, 3).await?;
-        let stop = |cost: f64, input: i64, output: i64| super::RunOutcome { status: "failed", output: None, error: Some("stopped"), cost_usd: cost, input_tokens: input, cached_input_tokens: 0, output_tokens: output };
+        store.record_live_usage(run, 0.2, 40, 10, 3, None, false).await?;
+        let stop = |cost: f64, input: i64, output: i64| super::RunOutcome { status: "failed", output: None, error: Some("stopped"), cost_usd: cost, input_tokens: input, cached_input_tokens: 0, output_tokens: output, cache_write_input_tokens: None, cache_usage_measured: false };
         assert!(store.finish_run(run, stop(0.0, 0, 0)).await?);
         assert_eq!(
             baseline_of(thread).await?,
@@ -14193,7 +14914,7 @@ pub(crate) mod tests {
 
         let claude = session("task", "claude", Some("claude-session"), serde_json::json!({ "cost_usd": 3.0 })).await?;
         let run = failed(claude).await?;
-        store.record_live_usage(run, 0.4, 900, 0, 30).await?;
+        store.record_live_usage(run, 0.4, 900, 0, 30, None, false).await?;
         assert!(store.finish_run(run, stop(0.0, 0, 0)).await?);
         assert_eq!(baseline_of(claude).await?, serde_json::json!({ "cost_usd": 3.0 }), "Claude keeps a killed run out of its own total, so nothing is folded in");
         Ok(())
@@ -14307,9 +15028,9 @@ pub(crate) mod tests {
         assert!(store.metered(cursor).await?);
         let first = running(cursor, cursor_session).await?;
         let other = running(cursor, cursor_session).await?;
-        assert!(store.record_live_usage(first, 0.0, 300, 50_000, 200).await?.is_empty(), "cached reads do not count");
+        assert!(store.record_live_usage(first, 0.0, 300, 50_000, 200, Some(30), true).await?.is_empty(), "cached reads do not count");
         assert!(store.get_agent(cursor).await?.unwrap().paused_reason.is_none());
-        let stopped = store.record_live_usage(first, 0.0, 600, 50_000, 500).await?;
+        let stopped = store.record_live_usage(first, 0.0, 600, 50_000, 500, Some(60), true).await?;
         let paused = store.get_agent(cursor).await?.unwrap().paused_reason.unwrap();
         assert!(paused.starts_with("Daily budget of 1K tokens reached (1.1K tokens used today)"), "{paused}");
         let mut runs = stopped.runs.clone();
@@ -14319,14 +15040,15 @@ pub(crate) mod tests {
         assert_eq!(runs, expected, "running work of the paused agent is stopped");
         assert_eq!(store.stop_requested(other).await?.as_deref(), Some(crate::withdraw::STOPPED_BY));
         assert!(store.spend_blocker(cursor).await?.is_some());
-        assert!(store.record_live_usage(first, 0.0, 600, 50_000, 500).await?.is_empty(), "no change, nothing to do");
+        assert!(store.record_live_usage(first, 0.0, 500, 50_000, 500, Some(100), true).await?.is_empty());
+        assert!(store.record_live_usage(first, 0.0, 600, 50_000, 500, Some(60), true).await?.is_empty(), "no change, nothing to do");
 
         let finished = store
-            .finish_run(first, super::RunOutcome { status: "failed", output: None, error: Some("stopped"), cost_usd: 0.0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 })
+            .finish_run(first, super::RunOutcome { status: "failed", output: None, error: Some("stopped"), cost_usd: 0.0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, cache_write_input_tokens: None, cache_usage_measured: false })
             .await?;
         assert!(finished);
-        let kept: (i64, i64) = sqlx::query_as("SELECT input_tokens, output_tokens FROM session_runs WHERE id = $1").bind(first).fetch_one(&pool).await?;
-        assert_eq!(kept, (600, 500), "a failed run keeps the spend it streamed");
+        let kept: (i64, i64, Option<i64>, bool) = sqlx::query_as("SELECT input_tokens, output_tokens, cache_write_input_tokens, cache_usage_measured FROM session_runs WHERE id = $1").bind(first).fetch_one(&pool).await?;
+        assert_eq!(kept, (600, 500, Some(60), true), "a failed run keeps the spend and cache measurement it streamed");
 
         assert!(store.release_budget_pauses(Some(cursor)).await?.is_empty(), "still over the token budget");
         let raise = AgentUpdate { daily_token_budget: Some(serde_json::json!(5000)), ..Default::default() };
@@ -14337,14 +15059,20 @@ pub(crate) mod tests {
         let money = AgentUpdate { daily_budget_usd: Some(serde_json::json!(1)), ..Default::default() };
         store.update_agent(codex, &money).await?;
         let run = running(codex, codex_session).await?;
-        assert!(store.record_live_usage(run, 0.6, 10, 0, 10).await?.is_empty());
+        let fingerprint = "a".repeat(64);
+        store.record_stable_head(run, &fingerprint).await?;
+        assert!(store.record_stable_head(run, &"A".repeat(64)).await.is_err());
+        assert!(store.record_live_usage(run, 0.6, 10, 0, 10, Some(2), true).await?.is_empty());
         store
-            .finish_run(run, super::RunOutcome { status: "completed", output: Some("ok"), error: None, cost_usd: 0.5, input_tokens: 12, cached_input_tokens: 0, output_tokens: 11 })
+            .finish_run(run, super::RunOutcome { status: "completed", output: Some("ok"), error: None, cost_usd: 0.5, input_tokens: 12, cached_input_tokens: 0, output_tokens: 11, cache_write_input_tokens: None, cache_usage_measured: false })
             .await?;
-        let exact: f64 = sqlx::query_scalar("SELECT cost_usd FROM session_runs WHERE id = $1").bind(run).fetch_one(&pool).await?;
-        assert!((exact - 0.5).abs() < 1e-9, "a completed run records what the CLI reported, got {exact}");
+        let exact: (f64, Option<i64>, Option<String>, bool) = sqlx::query_as("SELECT cost_usd::float8, cache_write_input_tokens, stable_head_fingerprint, cache_usage_measured FROM session_runs WHERE id = $1").bind(run).fetch_one(&pool).await?;
+        assert!((exact.0 - 0.5).abs() < 1e-9, "a completed run records what the CLI reported, got {}", exact.0);
+        assert_eq!(exact.1, None, "a final sample with more input and no write count clears the stale breakdown");
+        assert_eq!(exact.2.as_deref(), Some(fingerprint.as_str()));
+        assert!(!exact.3);
         let run = running(codex, codex_session).await?;
-        store.record_live_usage(run, 0.7, 10, 0, 10).await?;
+        store.record_live_usage(run, 0.7, 10, 0, 10, None, false).await?;
         let paused = store.get_agent(codex).await?.unwrap().paused_reason.unwrap();
         assert!(paused.starts_with("Daily budget of $1.00 reached ($1.20"), "{paused}");
         assert_eq!(store.stop_requested(run).await?.as_deref(), Some(crate::withdraw::STOPPED_BY));
@@ -17894,10 +18622,11 @@ pub(crate) mod tests {
         assert!(matches!(store.rename_handle(agent_a, &mk("hb")).await, Err(RenameHandleError::Taken(_))));
         let renamed = store.rename_handle(agent_a, &mk("HR")).await?;
         assert!(matches!(&renamed, HandleRename::Renamed { from, to } if from == &mk("ha") && to == &mk("hr")));
-        let by_alias = store.find_agent(&mk("ha")).await?.expect("old handle resolves through the alias");
+        let org = Some(crate::orgs::DEFAULT_ORG);
+        let by_alias = store.find_agent_in(org, &mk("ha")).await?.expect("old handle resolves through the alias");
         assert_eq!(by_alias.id, agent_a);
         assert_eq!(by_alias.slug, mk("hr"));
-        let by_new = store.find_agent(&mk("hr")).await?.expect("new handle resolves");
+        let by_new = store.find_agent_in(org, &mk("hr")).await?.expect("new handle resolves");
         assert_eq!(by_new.id, agent_a);
         assert!(matches!(store.rename_handle(agent_b, &mk("hr")).await, Err(RenameHandleError::Taken(_))));
         assert!(matches!(store.rename_handle(agent_b, &mk("ha")).await, Err(RenameHandleError::Taken(_))), "another agent's alias must block the takeover");
@@ -17909,14 +18638,14 @@ pub(crate) mod tests {
             .fetch_one(&pool)
             .await?;
         assert!(!reclaimed, "reclaiming the old handle drops its own alias row");
-        assert_eq!(store.find_agent(&mk("hr")).await?.expect("previous handle now resolves through its alias").id, agent_a);
-        let conflict = store.find_agent(&mk("hb")).await?.expect("agent b");
+        assert_eq!(store.find_agent_in(org, &mk("hr")).await?.expect("previous handle now resolves through its alias").id, agent_a);
+        let conflict = store.find_agent_in(org, &mk("hb")).await?.expect("agent b");
         sqlx::query("INSERT INTO agent_slug_aliases (slug, agent_id) VALUES ($1, $2)")
             .bind(mk("hb"))
             .bind(agent_a)
             .execute(&pool)
             .await?;
-        assert_eq!(store.find_agent(&mk("hb")).await?.expect("lookup works").id, conflict.id, "a live slug always beats an alias");
+        assert_eq!(store.find_agent_in(org, &mk("hb")).await?.expect("lookup works").id, conflict.id, "a live slug always beats an alias");
         let dashless = format!("hb{tag}");
         match store.rename_handle(agent_a, &dashless).await {
             Err(RenameHandleError::Taken(h)) => assert_eq!(RenameHandleError::Taken(h).to_string(), format!("@{dashless} is taken")),
@@ -17928,6 +18657,7 @@ pub(crate) mod tests {
             .bind(format!("Pat {tag}"))
             .fetch_one(&pool)
             .await?;
+        crate::orgs::join_default_for_tests(&pool, person, None).await?;
         assert!(matches!(store.rename_handle(agent_a, &format!("pat-{tag}")).await, Err(RenameHandleError::Taken(_))), "a person's name is in the mention namespace");
         assert!(matches!(store.rename_handle(agent_a, &format!("person-{tag}")).await, Err(RenameHandleError::Taken(_))), "so is the email local part");
         let raw = sqlx::query("UPDATE agent_profiles SET slug = $2 WHERE id = $1").bind(agent_b).bind(mk("HR")).execute(&pool).await;
@@ -17942,6 +18672,156 @@ pub(crate) mod tests {
         assert!(matches!(first, Ok(_) | Err(RenameHandleError::Taken(_))) && matches!(second, Ok(_) | Err(RenameHandleError::Taken(_))));
         sqlx::query("DELETE FROM users WHERE id = $1").bind(person).execute(&pool).await?;
         sqlx::query("DELETE FROM agent_profiles WHERE id IN ($1, $2)").bind(agent_a).bind(agent_b).execute(&pool).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn handles_aliases_and_notes_are_isolated_per_org() -> anyhow::Result<()> {
+        use super::{HandleRename, NewAgent, RenameHandleError};
+        let Ok(url) = std::env::var("HANDLE_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let pool = PgPoolOptions::new().max_connections(test_connections()).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let shared_slug = format!("abhi-{tag}");
+        let renamed_slug = format!("scout-{tag}");
+
+        let alice: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, $2) RETURNING id")
+            .bind(format!("alice-{tag}@test.dev"))
+            .bind(format!("Alice {tag}"))
+            .fetch_one(&pool)
+            .await?;
+        let bob: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, $2) RETURNING id")
+            .bind(format!("bob-{tag}@test.dev"))
+            .bind(format!("Bob {tag}"))
+            .fetch_one(&pool)
+            .await?;
+        let org_a: Uuid = sqlx::query_scalar("INSERT INTO orgs (slug, name, created_by) VALUES ($1, 'Org A', $2) RETURNING id")
+            .bind(format!("org-a-{tag}"))
+            .bind(alice)
+            .fetch_one(&pool)
+            .await?;
+        let org_b: Uuid = sqlx::query_scalar("INSERT INTO orgs (slug, name, created_by) VALUES ($1, 'Org B', $2) RETURNING id")
+            .bind(format!("org-b-{tag}"))
+            .bind(bob)
+            .fetch_one(&pool)
+            .await?;
+        sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'owner'), ($3, $4, 'owner')")
+            .bind(org_a)
+            .bind(alice)
+            .bind(org_b)
+            .bind(bob)
+            .execute(&pool)
+            .await?;
+
+        let a1 = store
+            .create_agent(NewAgent {
+                slug: &shared_slug,
+                name: "Abhi A",
+                avatar_emoji: "🦊",
+                cli: "claude",
+                model: "haiku",
+                persona: None,
+                role: "worker",
+                look: json!({}),
+                gear: json!({}),
+                visibility: "public",
+                owner_user_id: Some(alice),
+                org_id: Some(org_a),
+            })
+            .await?;
+        assert!(store.slug_taken(Some(org_a), &shared_slug).await?);
+        assert!(!store.slug_taken(Some(org_b), &shared_slug).await?, "another org can use the same handle");
+
+        let dup_same_org = sqlx::query(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id) VALUES ($1, 'Dup', 'claude', 'haiku', $2, $3)",
+        )
+        .bind(&shared_slug)
+        .bind(alice)
+        .bind(org_a)
+        .execute(&pool)
+        .await;
+        assert!(
+            dup_same_org.as_ref().is_err_and(super::handle_collision),
+            "same org duplicate must fail with agent_handle_taken: {dup_same_org:?}"
+        );
+
+        let b1 = store
+            .create_agent(NewAgent {
+                slug: &shared_slug,
+                name: "Abhi B",
+                avatar_emoji: "🦊",
+                cli: "claude",
+                model: "haiku",
+                persona: None,
+                role: "worker",
+                look: json!({}),
+                gear: json!({}),
+                visibility: "public",
+                owner_user_id: Some(bob),
+                org_id: Some(org_b),
+            })
+            .await?;
+        assert_eq!(a1.slug, shared_slug);
+        assert_eq!(b1.slug, shared_slug);
+        assert_eq!(store.find_agent_in(Some(org_a), &shared_slug).await?.map(|a| a.id), Some(a1.id));
+        assert_eq!(store.find_agent_in(Some(org_b), &shared_slug).await?.map(|a| a.id), Some(b1.id));
+
+        let legacy_path = format!("/workspaces/agents/{shared_slug}");
+        assert!(!store.can_adopt_legacy_home(a1.id, &shared_slug, &legacy_path).await?, "ambiguous slug blocks legacy adoption");
+        assert!(!store.can_adopt_legacy_home(b1.id, &shared_slug, &legacy_path).await?);
+        let live_session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, status, working_dir)
+             VALUES ($1, 'main', 'claude', 'haiku', 'claude-live-1', 'active', $2) RETURNING id",
+        )
+        .bind(a1.id)
+        .bind(&legacy_path)
+        .fetch_one(&pool)
+        .await?;
+        assert!(store.can_adopt_legacy_home(a1.id, &shared_slug, &legacy_path).await?, "recorded owner session can adopt");
+        assert!(!store.can_adopt_legacy_home(b1.id, &shared_slug, &legacy_path).await?, "other org still cannot adopt");
+        assert!(store.has_live_legacy_cli_session(a1.id, &legacy_path).await?, "live cli session keeps legacy cwd");
+        sqlx::query("UPDATE agent_sessions SET status = 'archived' WHERE id = $1").bind(live_session).execute(&pool).await?;
+        assert!(!store.has_live_legacy_cli_session(a1.id, &legacy_path).await?, "archived session frees legacy dir for migration");
+        let notes_name = format!("{shared_slug}-notes");
+        let notes_a = store
+            .save_own_notes(a1.id, Some(alice), None, &notes_name, "Org A notes", "org-a-secret")
+            .await?;
+        let notes_b = store
+            .save_own_notes(b1.id, Some(bob), None, &notes_name, "Org B notes", "org-b-secret")
+            .await?;
+        assert_ne!(notes_a.id, notes_b.id);
+        assert_eq!(store.own_notes_skill(a1.id, Some(alice)).await?.map(|s| s.body), Some("org-a-secret".into()));
+        assert_eq!(store.own_notes_skill(b1.id, Some(bob)).await?.map(|s| s.body), Some("org-b-secret".into()));
+
+        assert!(
+            matches!(store.rename_handle(a1.id, &format!("bob-{tag}")).await, Ok(HandleRename::Renamed { .. })),
+            "person in org B must not block a rename in org A"
+        );
+        assert!(
+            matches!(store.rename_handle(a1.id, &format!("alice-{tag}")).await, Err(RenameHandleError::Taken(_))),
+            "person in org A still blocks a rename in org A"
+        );
+        assert!(matches!(store.rename_handle(a1.id, &renamed_slug).await, Ok(HandleRename::Renamed { .. })));
+        assert!(matches!(store.rename_handle(b1.id, &renamed_slug).await, Ok(HandleRename::Renamed { .. })));
+        assert_eq!(store.find_agent_in(Some(org_a), &shared_slug).await?.map(|a| a.id), Some(a1.id));
+        assert_eq!(store.find_agent_in(Some(org_b), &shared_slug).await?.map(|a| a.id), Some(b1.id));
+
+        let chan_a = store.create_channel(Some(org_a), &format!("ops-{tag}"), None, alice).await?;
+        let posted = store
+            .post_channel_message(
+                &chan_a,
+                crate::channels::Author::User(alice),
+                &format!("hey @{shared_slug} check this"),
+                json!({}),
+            )
+            .await?;
+        let mentioned = posted.mentions["agents"].as_array().cloned().unwrap_or_default();
+        assert_eq!(mentioned, vec![json!(a1.id.to_string())], "channel alias mention only resolves within the channel's org");
+
+        sqlx::query("DELETE FROM orgs WHERE id IN ($1, $2)").bind(org_a).bind(org_b).execute(&pool).await?;
+        sqlx::query("DELETE FROM users WHERE id IN ($1, $2)").bind(alice).bind(bob).execute(&pool).await?;
         Ok(())
     }
 
@@ -17968,12 +18848,13 @@ pub(crate) mod tests {
             .fetch_one(&pool)
             .await?;
         crate::orgs::join_default_for_tests(&pool, person, Some(main)).await?;
-        let by_person = store.find_agent(&format!("abhi {tag}")).await?.expect("person name resolves to the main agent");
+        let org = Some(crate::orgs::DEFAULT_ORG);
+        let by_person = store.find_agent_in(org, &format!("abhi {tag}")).await?.expect("person name resolves to the main agent");
         assert_eq!(by_person.id, main);
-        assert_eq!(store.find_agent(&format!("@Abhi {tag}")).await?.expect("with an at sign").id, main);
-        assert_eq!(store.find_agent(&slug).await?.expect("handle still resolves").id, main);
-        assert_eq!(store.find_agent(&format!("@{slug}")).await?.expect("handle with an at sign").id, main);
-        assert_eq!(store.find_agent(&format!("@{}", slug.to_uppercase())).await?.expect("at sign and case").id, main);
+        assert_eq!(store.find_agent_in(org, &format!("@Abhi {tag}")).await?.expect("with an at sign").id, main);
+        assert_eq!(store.find_agent_in(org, &slug).await?.expect("handle still resolves").id, main);
+        assert_eq!(store.find_agent_in(org, &format!("@{slug}")).await?.expect("handle with an at sign").id, main);
+        assert_eq!(store.find_agent_in(org, &format!("@{}", slug.to_uppercase())).await?.expect("at sign and case").id, main);
         let twin: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, $2) RETURNING id")
             .bind(format!("abhi-twin-{tag}@test.dev"))
             .bind(format!("ABHI {tag}"))
@@ -17984,12 +18865,12 @@ pub(crate) mod tests {
             .fetch_one(&pool)
             .await?;
         crate::orgs::join_default_for_tests(&pool, twin, Some(twin_main)).await?;
-        assert!(store.find_agent(&format!("abhi {tag}")).await?.is_none(), "two people with the same name resolve to nobody");
+        assert!(store.find_agent_in(org, &format!("abhi {tag}")).await?.is_none(), "two people with the same name resolve to nobody");
         sqlx::query("DELETE FROM users WHERE id = $1").bind(twin).execute(&pool).await?;
         sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(twin_main).execute(&pool).await?;
-        assert_eq!(store.find_agent(&format!("abhi {tag}")).await?.expect("unique again").id, main);
-        assert_eq!(store.find_agent("Side").await?.map(|a| a.id), Some(other));
-        assert!(store.find_agent(&format!("nobody-{tag}")).await?.is_none());
+        assert_eq!(store.find_agent_in(org, &format!("abhi {tag}")).await?.expect("unique again").id, main);
+        assert_eq!(store.find_agent_in(org, "Side").await?.map(|a| a.id), Some(other));
+        assert!(store.find_agent_in(org, &format!("nobody-{tag}")).await?.is_none());
         sqlx::query("DELETE FROM users WHERE id = $1").bind(person).execute(&pool).await?;
         sqlx::query("DELETE FROM agent_profiles WHERE id IN ($1, $2)").bind(main).bind(other).execute(&pool).await?;
         Ok(())
@@ -18925,6 +19806,396 @@ mod bell_tests {
 
         sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent).execute(&pool).await?;
         sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(&pool).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unified_run_queue_steering_step_stop_wakeup_and_hygiene() -> Result<()> {
+        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let _db = super::tests::steer_db().write().await;
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'QueueOwner') RETURNING id")
+            .bind(format!("queue-{tag}@example.test"))
+            .fetch_one(&pool)
+            .await?;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id)
+             VALUES ($1, 'QueueAgent', 'claude', 'sonnet', $2) RETURNING id",
+        )
+        .bind(format!("queue-{tag}"))
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+        let task: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, description, status, assigned_agent_id)
+             VALUES ($1, 'Initial title', 'Initial desc', 'in_progress', $2) RETURNING id",
+        )
+        .bind(owner)
+        .bind(agent)
+        .fetch_one(&pool)
+        .await?;
+        let session = store
+            .create_session(NewSession {
+                agent_id: agent,
+                role: "task",
+                backend: "claude",
+                model: "sonnet",
+                parent_session_id: None,
+                task_id: Some(task),
+                working_dir: Some(&format!("tasks/{task}/repo")),
+                usage_baseline: json!({}),
+            })
+            .await?;
+        let queued_task = store
+            .create_run(NewRun {
+                session_id: session.id,
+                agent_id: agent,
+                task_id: Some(task),
+                kind: "task",
+                status: "queued",
+                fork_from: None,
+                prompt: "[task session]\n\nTask: Initial title\nInitial desc\n\nQuest folder: tasks/x/repo",
+                timeout_secs: 600,
+                request: Some(crate::run_request::RunRequest::task(Some("Initial desc"), None)),
+            })
+            .await?;
+
+        let steered_queued = store.start_followup(&session, "Please also add logs.", "Ana", false).await?;
+        assert_eq!(steered_queued.id, queued_task.id, "steering a queued task run updates it in place");
+        assert!(steered_queued.prompt.contains("Please also add logs."));
+        let queued_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_runs WHERE session_id = $1 AND status = 'queued'")
+            .bind(session.id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(queued_count, 1, "no duplicate queued followup is inserted");
+
+        let refreshed = store.sync_queued_task_prompts(task, "Updated title", Some("Updated desc")).await?;
+        assert_eq!(refreshed, 1);
+        let refreshed_prompt: String = sqlx::query_scalar("SELECT prompt FROM session_runs WHERE id = $1")
+            .bind(queued_task.id)
+            .fetch_one(&pool)
+            .await?;
+        assert!(refreshed_prompt.contains("Task: Updated title\nUpdated desc\n\nQuest folder:"));
+        assert!(refreshed_prompt.contains("Please also add logs."));
+
+        sqlx::query("UPDATE agent_sessions SET cli_session_id = 'cli-live' WHERE id = $1").bind(session.id).execute(&pool).await?;
+        sqlx::query("UPDATE session_runs SET status = 'running', started_at = NOW(), heartbeat_at = NOW() WHERE id = $1")
+            .bind(queued_task.id)
+            .execute(&pool)
+            .await?;
+
+        let s1 = store.start_followup(&session, "First steer.", "Ana", false).await?;
+        let s2 = store.start_followup(&session, "Second steer.", "Ana", true).await?;
+        assert_eq!(s1.id, s2.id, "unfetched live steers coalesce into one queued followup");
+        assert!(s2.prompt.contains("First steer.") && s2.prompt.contains("Second steer."));
+        let interrupt: bool = sqlx::query_scalar("SELECT interrupt FROM session_runs WHERE id = $1").bind(s1.id).fetch_one(&pool).await?;
+        assert!(interrupt, "coalesced steer keeps interrupt = true");
+
+        let step_stop = store
+            .request_step_stop(queued_task.id, "Ana", "Ana stopped the step you were running. Do not run it again the same way; carry on.")
+            .await?;
+        assert_eq!(step_stop.id, s1.id, "step stop upgrades existing pending steer without queueing a duplicate");
+
+        let fetched = store.pending_steers(session.id).await?;
+        assert_eq!(fetched.len(), 1);
+        assert_eq!(fetched[0].id, s1.id);
+        assert!(fetched[0].interrupt);
+        let s3 = store.start_followup(&session, "After fetch.", "Ana", false).await?;
+        assert_ne!(s3.id, s1.id, "a steer already handed out via pending_steers is not mutated in place");
+
+        assert!(store.has_claimable_followup(session.id, queued_task.id).await?);
+        assert!(store.withdraw_queued(s1.id, "Ana").await?);
+        assert!(store.withdraw_queued(s3.id, "Ana").await?);
+
+        let bare_stop = store
+            .request_step_stop(queued_task.id, "Ana", "Ana stopped the step you were running. Do not run it again the same way; carry on.")
+            .await?;
+        let bare_stop_2 = store
+            .request_step_stop(queued_task.id, "Ana", "Ana stopped the step you were running. Do not run it again the same way; carry on.")
+            .await?;
+        assert_eq!(bare_stop.id, bare_stop_2.id, "repeated step stop is idempotent");
+        assert!(is_step_stop_prompt(&bare_stop.prompt));
+        assert_eq!(store.cancel_stale_step_stops(session.id).await?, 1);
+
+        sqlx::query("UPDATE session_runs SET status = 'completed', finished_at = NOW() WHERE id = $1")
+            .bind(queued_task.id)
+            .execute(&pool)
+            .await?;
+        let manual_review_session = store
+            .create_session(NewSession {
+                agent_id: agent,
+                role: "review",
+                backend: "claude",
+                model: "sonnet",
+                parent_session_id: Some(session.id),
+                task_id: Some(task),
+                working_dir: Some(&format!("tasks/{task}/repo")),
+                usage_baseline: json!({}),
+            })
+            .await?;
+        sqlx::query("UPDATE agent_sessions SET asked_by = '{\"manual\": true}'::jsonb WHERE id = $1")
+            .bind(manual_review_session.id)
+            .execute(&pool)
+            .await?;
+        let review_run = store
+            .create_run(NewRun {
+                session_id: manual_review_session.id,
+                agent_id: agent,
+                task_id: Some(task),
+                kind: "review",
+                status: "queued",
+                fork_from: None,
+                prompt: "Review the work.",
+                timeout_secs: 600,
+                request: None,
+            })
+            .await?;
+        let steered_review = store
+            .start_followup(&manual_review_session, "Check edge cases.", "Ana", false)
+            .await?;
+        assert_eq!(steered_review.id, review_run.id, "steering a queued manual review updates it in place");
+
+        store
+            .edit_quest(task, &QuestEdit { status: Some("todo".into()), assignee: None }, owner, "Ana")
+            .await?;
+        let review_status: String = sqlx::query_scalar("SELECT status FROM session_runs WHERE id = $1")
+            .bind(review_run.id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(review_status, "cancelled", "moving quest to todo cancels queued review");
+
+        let auto_review_session = store
+            .create_session(NewSession {
+                agent_id: agent,
+                role: "review",
+                backend: "claude",
+                model: "sonnet",
+                parent_session_id: Some(session.id),
+                task_id: Some(task),
+                working_dir: Some(&format!("tasks/{task}/repo")),
+                usage_baseline: json!({}),
+            })
+            .await?;
+        let held_review = store
+            .create_run(NewRun {
+                session_id: auto_review_session.id,
+                agent_id: agent,
+                task_id: Some(task),
+                kind: "review",
+                status: "queued",
+                fork_from: None,
+                prompt: "Late automatic review on held quest.",
+                timeout_secs: 600,
+                request: None,
+            })
+            .await?;
+        sqlx::query("UPDATE session_runs SET created_at = '2000-01-01T00:00:00Z' WHERE id = $1")
+            .bind(held_review.id)
+            .execute(&pool)
+            .await?;
+        let claimed_held = store.claim_queued_run("test-worker").await?;
+        assert!(
+            claimed_held.as_ref().is_none_or(|r| r.id != held_review.id),
+            "automatic queued reviews never start on a todo quest"
+        );
+
+        let manual_review = store
+            .create_run(NewRun {
+                session_id: manual_review_session.id,
+                agent_id: agent,
+                task_id: Some(task),
+                kind: "review",
+                status: "queued",
+                fork_from: None,
+                prompt: "Manual review on todo quest.",
+                timeout_secs: 600,
+                request: None,
+            })
+            .await?;
+        sqlx::query("UPDATE session_runs SET created_at = '2000-01-01T00:00:01Z' WHERE id = $1")
+            .bind(manual_review.id)
+            .execute(&pool)
+            .await?;
+        let claimed_manual = store.claim_queued_run("test-worker").await?;
+        assert_eq!(
+            claimed_manual.as_ref().map(|r| r.id),
+            Some(manual_review.id),
+            "manual request_review on a todo quest remains claimable"
+        );
+        sqlx::query("UPDATE session_runs SET status = 'completed', finished_at = NOW() WHERE id = $1")
+            .bind(manual_review.id)
+            .execute(&pool)
+            .await?;
+
+        assert!(store.set_session_status(auto_review_session.id, "archived", None).await?);
+        let archived_review_status: String = sqlx::query_scalar("SELECT status FROM session_runs WHERE id = $1")
+            .bind(held_review.id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(archived_review_status, "cancelled", "archiving a session cancels its queued runs");
+
+        sqlx::query("DELETE FROM agent_tasks WHERE id = $1").bind(task).execute(&pool).await?;
+        sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent).execute(&pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(&pool).await?;
+        Ok(())
+    }
+    #[tokio::test]
+    async fn person_task_handoff_bell_and_search() -> Result<()> {
+        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let options = url.parse::<sqlx::postgres::PgConnectOptions>()?.statement_cache_capacity(0);
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect_with(options).await?;
+        let store = WorldStore::new(pool.clone());
+        let db = crate::db::Database::from_pool(pool.clone());
+
+        let alice = Uuid::new_v4();
+        let bob = Uuid::new_v4();
+        let charlie = Uuid::new_v4();
+        let outsider = Uuid::new_v4();
+        for (uid, name, email) in [
+            (alice, "Alice Tester", format!("alice-{}@example.com", alice)),
+            (bob, "Bob Tester", format!("bob-{}@example.com", bob)),
+            (charlie, "Charlie Tester", format!("charlie-{}@example.com", charlie)),
+            (outsider, "Outsider Tester", format!("outsider-{}@example.com", outsider)),
+        ] {
+            sqlx::query("INSERT INTO users (id, name, email, world_role) VALUES ($1, $2, $3, 'write')")
+                .bind(uid)
+                .bind(name)
+                .bind(email)
+                .execute(&pool)
+                .await?;
+        }
+        let org = Uuid::new_v4();
+        sqlx::query("INSERT INTO orgs (id, name, slug) VALUES ($1, 'Wave2 Org', $2)")
+            .bind(org)
+            .bind(format!("wave2-{}", &org.to_string()[..8]))
+            .execute(&pool)
+            .await?;
+        for (uid, role) in [(alice, "admin"), (bob, "member"), (charlie, "member")] {
+            sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, $3)")
+                .bind(org)
+                .bind(uid)
+                .bind(role)
+                .execute(&pool)
+                .await?;
+        }
+        assert!(store.is_org_member(org, bob).await?);
+        assert!(!store.is_org_member(org, outsider).await?);
+
+        let agent = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_profiles (id, name, slug, cli, model, owner_user_id, org_id, visibility) VALUES ($1, 'Helper', $2, 'claude', 'sonnet', $3, $4, 'private')")
+            .bind(agent)
+            .bind(format!("helper-{}", &agent.to_string()[..8]))
+            .bind(alice)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+
+        let t1 = db
+            .create_task_full(
+                alice,
+                "Review deployment checklist",
+                Some("Verify staging health"),
+                None,
+                "medium",
+                None,
+                None,
+                Some(bob),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("doc"),
+                None,
+                None,
+                None,
+            )
+            .await?;
+        sqlx::query("UPDATE agent_tasks SET org_id = $2 WHERE id = $1").bind(t1.id).bind(org).execute(&pool).await?;
+        store.set_task_handoff_note(t1.id, Some("Staging zebra-token-42 is green")).await?;
+        store
+            .notify_person_task_assigned(t1.id, &t1.title, bob, Some(alice), None, "Alice Tester", "user", Some("Staging zebra-token-42 is green"))
+            .await?;
+
+        let bob_bells: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM world_notifications n JOIN world_events e ON e.seq = n.event_seq WHERE n.user_id = $1 AND n.kind = 'quest' AND e.task_id = $2 AND e.type = 'task.assigned'",
+        )
+        .bind(bob)
+        .bind(t1.id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(bob_bells, 1, "assigning a task to Bob rings Bob's bell");
+
+        store
+            .notify_person_task_assigned(t1.id, &t1.title, alice, Some(alice), Some(agent), "Helper", "agent", Some("Needs your approval"))
+            .await?;
+        let alice_agent_bells: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM world_notifications n JOIN world_events e ON e.seq = n.event_seq WHERE n.user_id = $1 AND n.kind = 'quest' AND e.task_id = $2 AND e.type = 'task.assigned'",
+        )
+        .bind(alice)
+        .bind(t1.id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(alice_agent_bells, 1, "agent assigning a task to its own owner rings the owner's bell");
+
+        let t_self = db
+            .create_task_full(alice, "Self reminder", None, None, "medium", None, None, Some(alice), None, None, None, None, None, None, None, Some("doc"), None, None, None)
+            .await?;
+        sqlx::query("UPDATE agent_tasks SET org_id = $2 WHERE id = $1").bind(t_self.id).bind(org).execute(&pool).await?;
+        store.notify_person_task_assigned(t_self.id, &t_self.title, alice, Some(alice), None, "Alice Tester", "user", None).await?;
+        let self_bells: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM world_notifications n JOIN world_events e ON e.seq = n.event_seq WHERE n.user_id = $1 AND e.task_id = $2",
+        )
+        .bind(alice)
+        .bind(t_self.id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(self_bells, 0, "assigning a task to yourself as a user does not ring your own bell");
+
+        let t2 = db
+            .create_task_full(alice, "Agent quest handed off", Some("Ship release"), None, "medium", None, None, None, Some(agent), None, None, None, None, None, None, Some("doc"), None, None, None)
+            .await?;
+        let edit = QuestEdit { status: None, assignee: Some(QuestAssignee::Person(bob)) };
+        store.edit_quest_with(t2.id, &edit, Some(Some("Please sign off on release")), true, alice, "Helper").await?;
+        let t2_row = db.get_task(t2.id).await?.expect("t2 exists");
+        assert_eq!(t2_row.assigned_agent_id, None);
+        assert_eq!(t2_row.assignee_user_id, Some(bob));
+        assert_eq!(t2_row.handoff_note.as_deref(), Some("Please sign off on release"));
+        let handoff_bells: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM world_notifications n JOIN world_events e ON e.seq = n.event_seq WHERE n.user_id = $1 AND n.kind = 'quest' AND e.task_id = $2 AND e.type = 'task.updated'",
+        )
+        .bind(bob)
+        .bind(t2.id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(handoff_bells, 1, "handing an agent quest over to Bob rings Bob's bell");
+
+        let bob_tasks = store.person_tasks(Some(org), bob, true, 20).await?;
+        assert!(bob_tasks.iter().any(|t| t.id == t1.id && t.handoff_note.as_deref() == Some("Staging zebra-token-42 is green")));
+        assert!(bob_tasks.iter().any(|t| t.id == t2.id && t.handoff_note.as_deref() == Some("Please sign off on release")));
+
+        let bob_search = store.search(bob, crate::access::Role::Write, org, "zebra-token-42", 20).await?;
+        assert!(bob_search.quests.iter().any(|q| q.id == t1.id && q.assignee_user_id == Some(bob)));
+
+        let charlie_search = store.search(charlie, crate::access::Role::Write, org, "zebra-token-42", 20).await?;
+        assert!(!charlie_search.quests.iter().any(|q| q.id == t1.id), "unrelated non-admin member does not see Bob's task in search");
+
+        let ref_key = format!("quest:{}", t1.id);
+        let bob_refs = store.describe_refs(bob, org, std::slice::from_ref(&ref_key)).await?;
+        assert!(bob_refs.contains_key(&ref_key), "assignee can resolve quest ref card");
+
+        sqlx::query("DELETE FROM agent_tasks WHERE id = ANY($1)").bind(&[t1.id, t_self.id, t2.id][..]).execute(&pool).await?;
+        sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent).execute(&pool).await?;
+        sqlx::query("DELETE FROM orgs WHERE id = $1").bind(org).execute(&pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)").bind(&[alice, bob, charlie, outsider][..]).execute(&pool).await?;
         Ok(())
     }
 }

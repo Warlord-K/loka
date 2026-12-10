@@ -7,6 +7,7 @@ mod loka_tools;
 mod music_tools;
 mod browser_tools;
 mod tabs_tools;
+mod connections_tools;
 mod quests;
 mod reports_tools;
 mod canvas_tools;
@@ -19,18 +20,20 @@ mod turn;
 pub mod warm;
 mod watch;
 
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use loka_shared::world::{
-    WorldStore, CHANNEL_INBOX, CHANNEL_RUNS, CHANNEL_SCHEDULES,
+    AgentSession, WorldAgent, WorldStore, CHANNEL_INBOX, CHANNEL_RUNS, CHANNEL_SCHEDULES,
 };
 use sqlx::postgres::PgListener;
 use tokio::sync::{Notify, Semaphore};
 use tracing::{error, info, warn};
-
+use uuid::Uuid;
 use crate::config::Config;
 use crate::db::Database;
 
@@ -126,6 +129,7 @@ pub async fn run(
     handles.push(tokio::spawn(run_loop(ctx.clone(), bus.clone(), run_slots.clone(), shutdown.clone())));
     handles.push(tokio::spawn(schedule::run(ctx.clone(), bus.clone(), shutdown.clone())));
     handles.push(tokio::spawn(loka_shared::feeds::poll_loop(ctx.store.clone(), bus.feeds.clone())));
+    handles.push(tokio::spawn(loka_shared::connections::refresh_loop(ctx.store.clone(), bus.feeds.clone())));
     handles.push(tokio::spawn(ctx.warm.clone().reap_loop()));
     handles.push(tokio::spawn(sweep_loop(ctx.clone(), bus.clone(), shutdown.clone())));
     handles.push(tokio::spawn(carry_on_loop(ctx.clone(), bus.clone(), shutdown.clone())));
@@ -238,6 +242,7 @@ async fn run_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, slots: Arc<Semaphore>, shutdown:
         match ctx.store.claim_queued_run(&ctx.worker).await {
             Ok(Some(run)) => {
                 let ctx = ctx.clone();
+                let bus = bus.clone();
                 let span = tracing::info_span!("run", run = %run.id, agent = %run.agent_id, kind = %run.kind);
                 tokio::spawn(tracing::Instrument::instrument(async move {
                     let run_id = run.id;
@@ -245,6 +250,7 @@ async fn run_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, slots: Arc<Semaphore>, shutdown:
                         error!(run = %run_id, error = %e, "Run handling failed");
                     }
                     drop(permit);
+                    bus.runs.notify_waiters();
                 }, span));
             }
             Ok(None) => {
@@ -321,14 +327,338 @@ async fn sweep_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, shutdown: Arc<AtomicBool>) {
     }
 }
 
-pub fn agent_home(ctx: &Ctx, slug: &str) -> std::path::PathBuf {
-    ctx.config.workspaces_dir.join("agents").join(slug)
+pub fn agent_home_dir(workspaces_dir: &Path, agent_id: Uuid) -> PathBuf {
+    workspaces_dir.join("agents").join(agent_id.to_string())
 }
 
+pub fn agent_home(ctx: &Ctx, agent_id: Uuid) -> PathBuf {
+    agent_home_dir(&ctx.config.workspaces_dir, agent_id)
+}
+
+pub fn legacy_agent_home_dir(workspaces_dir: &Path, slug: &str) -> Option<PathBuf> {
+    if slug.is_empty() {
+        return None;
+    }
+    let mut parts = Path::new(slug).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(part)), None) if part == OsStr::new(slug) => Some(workspaces_dir.join("agents").join(part)),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LegacyHomePolicy {
+    pub unambiguous_owner: bool,
+    pub session_has_cli_id: bool,
+    pub session_points_to_legacy: bool,
+    pub agent_has_live_legacy_cli_session: bool,
+}
+
+pub async fn resolve_session_home_dir(
+    workspaces_dir: &Path,
+    agent_id: Uuid,
+    slug: &str,
+    policy: LegacyHomePolicy,
+) -> Result<(PathBuf, bool)> {
+    let target = agent_home_dir(workspaces_dir, agent_id);
+    let legacy = legacy_agent_home_dir(workspaces_dir, slug).filter(|path| *path != target);
+    let legacy_is_real_dir = match &legacy {
+        Some(path) => tokio::fs::symlink_metadata(path)
+            .await
+            .is_ok_and(|meta| meta.file_type().is_dir()),
+        None => false,
+    };
+    if policy.session_has_cli_id && policy.session_points_to_legacy && policy.unambiguous_owner && legacy_is_real_dir {
+        return Ok((legacy.expect("legacy exists"), false));
+    }
+    if tokio::fs::symlink_metadata(&target).await.is_ok() {
+        return Ok((target, false));
+    }
+    if policy.unambiguous_owner && !policy.agent_has_live_legacy_cli_session && legacy_is_real_dir {
+        let legacy_path = legacy.expect("legacy exists");
+        if let Some(parent) = target.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        match tokio::fs::rename(&legacy_path, &target).await {
+            Ok(()) => return Ok((target, true)),
+            Err(_) if tokio::fs::symlink_metadata(&target).await.is_ok() => return Ok((target, false)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                warn!(
+                    error = %e,
+                    agent_id = %agent_id,
+                    legacy = %legacy_path.display(),
+                    target = %target.display(),
+                    "Could not move legacy agent home directory"
+                );
+            }
+        }
+    }
+    tokio::fs::create_dir_all(&target).await?;
+    Ok((target, false))
+}
+
+pub async fn session_home(ctx: &Ctx, agent: &WorldAgent, session: &AgentSession) -> Result<PathBuf> {
+    let target = agent_home(ctx, agent.id);
+    let legacy = legacy_agent_home_dir(&ctx.config.workspaces_dir, &agent.slug).filter(|path| *path != target);
+    let legacy_str = legacy.as_ref().map(|path| path.to_string_lossy().to_string());
+    let session_has_cli_id = session.cli_session_id.is_some();
+    let session_points_to_legacy = legacy_str
+        .as_deref()
+        .is_some_and(|legacy_dir| session.working_dir.as_deref().is_none_or(|dir| dir == legacy_dir));
+    let legacy_is_real_dir = match &legacy {
+        Some(path) => tokio::fs::symlink_metadata(path)
+            .await
+            .is_ok_and(|meta| meta.file_type().is_dir()),
+        None => false,
+    };
+    if !legacy_is_real_dir {
+        tokio::fs::create_dir_all(&target).await?;
+        return Ok(target);
+    }
+    let legacy_dir = legacy_str.as_deref().expect("legacy exists");
+    let unambiguous_owner = ctx
+        .store
+        .can_adopt_legacy_home(agent.id, &agent.slug, legacy_dir)
+        .await
+        .unwrap_or(false);
+    let agent_has_live_legacy_cli_session = if session_has_cli_id && session_points_to_legacy {
+        true
+    } else if unambiguous_owner {
+        ctx.store
+            .has_live_legacy_cli_session(agent.id, legacy_dir)
+            .await
+            .unwrap_or(true)
+    } else {
+        false
+    };
+    let (path, moved) = resolve_session_home_dir(
+        &ctx.config.workspaces_dir,
+        agent.id,
+        &agent.slug,
+        LegacyHomePolicy {
+            unambiguous_owner,
+            session_has_cli_id,
+            session_points_to_legacy,
+            agent_has_live_legacy_cli_session,
+        },
+    )
+    .await?;
+    if moved {
+        let target_str = path.to_string_lossy().to_string();
+        if let Err(e) = ctx.store.rewrite_session_working_dir(agent.id, legacy_dir, &target_str).await {
+            warn!(error = %e, agent_id = %agent.id, "Could not update session working_dir after home migration");
+        }
+    }
+    Ok(path)
+}
+
+pub async fn ensure_agent_home(ctx: &Ctx, agent: &WorldAgent) -> Result<PathBuf> {
+    let target = agent_home(ctx, agent.id);
+    if tokio::fs::symlink_metadata(&target).await.is_ok() {
+        return Ok(target);
+    }
+    if let Some(legacy) = legacy_agent_home_dir(&ctx.config.workspaces_dir, &agent.slug).filter(|path| *path != target) {
+        if tokio::fs::symlink_metadata(&legacy)
+            .await
+            .is_ok_and(|meta| meta.file_type().is_dir())
+        {
+            let legacy_str = legacy.to_string_lossy().to_string();
+            let unambiguous_owner = ctx
+                .store
+                .can_adopt_legacy_home(agent.id, &agent.slug, &legacy_str)
+                .await
+                .unwrap_or(false);
+            let agent_has_live_legacy_cli_session = if unambiguous_owner {
+                ctx.store
+                    .has_live_legacy_cli_session(agent.id, &legacy_str)
+                    .await
+                    .unwrap_or(true)
+            } else {
+                false
+            };
+            let (path, moved) = resolve_session_home_dir(
+                &ctx.config.workspaces_dir,
+                agent.id,
+                &agent.slug,
+                LegacyHomePolicy {
+                    unambiguous_owner,
+                    session_has_cli_id: false,
+                    session_points_to_legacy: false,
+                    agent_has_live_legacy_cli_session,
+                },
+            )
+            .await?;
+            if moved {
+                let target_str = path.to_string_lossy().to_string();
+                if let Err(e) = ctx.store.rewrite_session_working_dir(agent.id, &legacy_str, &target_str).await {
+                    warn!(error = %e, agent_id = %agent.id, "Could not update main session working_dir after home migration");
+                }
+            }
+            return Ok(path);
+        }
+    }
+    tokio::fs::create_dir_all(&target).await?;
+    Ok(target)
+}
 fn env_num(key: &str, default: usize) -> usize {
     std::env::var(key)
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|v: &usize| *v > 0)
         .unwrap_or(default)
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::{agent_home_dir, legacy_agent_home_dir, resolve_session_home_dir, LegacyHomePolicy};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn live_cli_session_keeps_unambiguous_legacy_home_while_other_org_gets_uuid_home() {
+        let root = std::env::temp_dir().join(format!("loka-home-live-test-{}", Uuid::new_v4()));
+        let agent_a = Uuid::new_v4();
+        let agent_b = Uuid::new_v4();
+        let legacy = legacy_agent_home_dir(&root, "abhi").expect("valid slug");
+        tokio::fs::create_dir_all(&legacy).await.unwrap();
+        tokio::fs::write(legacy.join("secret.txt"), "org-a-only").await.unwrap();
+        tokio::fs::create_dir_all(agent_home_dir(&root, agent_a)).await.unwrap();
+
+        let (home_a_live, moved_a_live) = resolve_session_home_dir(
+            &root,
+            agent_a,
+            "abhi",
+            LegacyHomePolicy {
+                unambiguous_owner: true,
+                session_has_cli_id: true,
+                session_points_to_legacy: true,
+                agent_has_live_legacy_cli_session: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!moved_a_live);
+        assert_eq!(home_a_live, legacy, "live CLI session keeps its legacy cwd so resume succeeds");
+        assert!(legacy.join("secret.txt").exists());
+
+        let (home_b, moved_b) = resolve_session_home_dir(
+            &root,
+            agent_b,
+            "abhi",
+            LegacyHomePolicy {
+                unambiguous_owner: false,
+                session_has_cli_id: false,
+                session_points_to_legacy: false,
+                agent_has_live_legacy_cli_session: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!moved_b);
+        assert_eq!(home_b, agent_home_dir(&root, agent_b));
+        assert_ne!(home_b, home_a_live);
+        assert!(!home_b.join("secret.txt").exists(), "other org never sees legacy files");
+
+        let (home_b_even_with_cli, moved_b_cli) = resolve_session_home_dir(
+            &root,
+            agent_b,
+            "abhi",
+            LegacyHomePolicy {
+                unambiguous_owner: false,
+                session_has_cli_id: true,
+                session_points_to_legacy: true,
+                agent_has_live_legacy_cli_session: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!moved_b_cli);
+        assert_eq!(home_b_even_with_cli, agent_home_dir(&root, agent_b));
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn fresh_session_waits_until_live_legacy_cli_session_ends_then_migrates_to_uuid() {
+        let root = std::env::temp_dir().join(format!("loka-home-migrate-test-{}", Uuid::new_v4()));
+        let agent_a = Uuid::new_v4();
+        let legacy = legacy_agent_home_dir(&root, "abhi").expect("valid slug");
+        tokio::fs::create_dir_all(&legacy).await.unwrap();
+        tokio::fs::write(legacy.join("secret.txt"), "org-a-only").await.unwrap();
+
+        let (fresh_while_live, moved_while_live) = resolve_session_home_dir(
+            &root,
+            agent_a,
+            "abhi",
+            LegacyHomePolicy {
+                unambiguous_owner: true,
+                session_has_cli_id: false,
+                session_points_to_legacy: false,
+                agent_has_live_legacy_cli_session: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!moved_while_live);
+        assert_eq!(fresh_while_live, agent_home_dir(&root, agent_a));
+        assert!(legacy.join("secret.txt").exists(), "must not move legacy dir while a live CLI session still uses it");
+
+        let _ = tokio::fs::remove_dir_all(&fresh_while_live).await;
+        let (after_reset, moved_after_reset) = resolve_session_home_dir(
+            &root,
+            agent_a,
+            "abhi",
+            LegacyHomePolicy {
+                unambiguous_owner: true,
+                session_has_cli_id: false,
+                session_points_to_legacy: true,
+                agent_has_live_legacy_cli_session: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(moved_after_reset);
+        assert_eq!(after_reset, agent_home_dir(&root, agent_a));
+        assert_eq!(tokio::fs::read_to_string(after_reset.join("secret.txt")).await.unwrap(), "org-a-only");
+        assert!(!legacy.exists());
+
+        assert!(legacy_agent_home_dir(&root, "../escape").is_none());
+        assert!(legacy_agent_home_dir(&root, "a/b").is_none());
+        assert!(legacy_agent_home_dir(&root, "").is_none());
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn legacy_symlink_is_never_kept_or_adopted() {
+        let root = std::env::temp_dir().join(format!("loka-symlink-test-{}", Uuid::new_v4()));
+        let outside = root.join("outside");
+        tokio::fs::create_dir_all(&outside).await.unwrap();
+        tokio::fs::write(outside.join("leak.txt"), "do-not-move").await.unwrap();
+        let agents_dir = root.join("agents");
+        tokio::fs::create_dir_all(&agents_dir).await.unwrap();
+        std::os::unix::fs::symlink(&outside, agents_dir.join("abhi")).unwrap();
+
+        let agent_id = Uuid::new_v4();
+        let (home_live, moved_live) = resolve_session_home_dir(
+            &root,
+            agent_id,
+            "abhi",
+            LegacyHomePolicy {
+                unambiguous_owner: true,
+                session_has_cli_id: true,
+                session_points_to_legacy: true,
+                agent_has_live_legacy_cli_session: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!moved_live);
+        assert_eq!(home_live, agent_home_dir(&root, agent_id));
+        assert!(!home_live.join("leak.txt").exists());
+        assert!(outside.join("leak.txt").exists());
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
 }

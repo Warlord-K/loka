@@ -429,7 +429,7 @@ export function UpdateCard() {
                         <p className="mt-0.5 text-w-xs leading-snug text-w-muted">
                           {busy > 0
                             ? `${working(busy)}. Restarting pauses them briefly.`
-                            : note ?? "Restart to finish updating."}
+                            : "Restart to finish updating."}
                         </p>
                         {error && <p role="alert" className="mt-1 text-w-xs text-w-danger">{error}</p>}
                         <div className="mt-2.5 flex flex-wrap gap-2">

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import ts from "typescript";
 import { applyNavigationDestination, consumeMessageFocus, conversationIsForeground, foregroundWindowLayer, guardedDetailLoader, mergeReportCandidates, raiseWindowLayer, navigationRequests, reportCollection, resolveMessageJump, resolveExactDestination, revealExactMap, runNavigation } from "./exact-world-navigation.ts";
+import { damerauLevenshtein, paletteScore, termsScore, words } from "./palette-search.ts";
 
 test("documents and canvases resolve to separate libraries", () => {
   assert.equal(reportCollection({ kind: "doc" }), "reports");
@@ -906,4 +907,43 @@ test("missing workspace wiki links navigate to a report draft", () => {
   assert.match(source, /requestSelection\(\{ id: null, collection: "reports", draft: \{ title, folder:/);
   assert.match(world, /type ReportTarget = \{[\s\S]*draft\?: \{ title: string; folder: string \}/);
   assert.match(world, /setReports\(\{[\s\S]*draft: destination\.draft/);
+});
+
+test("Cmd+K search matches typos and ranks exact > prefix > substring > typo", () => {
+  assert.equal(damerauLevenshtein("homw", "home", 1), 1);
+  assert.equal(damerauLevenshtein("hmoe", "home", 1), 1);
+  assert.equal(damerauLevenshtein("schdule", "schedule", 2), 1);
+  assert.equal(damerauLevenshtein("wrksapce", "workspace", 2), 2);
+  assert.ok(damerauLevenshtein("zzzz", "home", 1) > 1);
+
+  const homeKw = ["Open Home", "home start dashboard overview today"];
+  const exact = paletteScore("action:home", "home", homeKw);
+  const prefix = paletteScore("action:home", "hom", homeKw);
+  const substring = paletteScore("action:home", "ome", homeKw);
+  const typo = paletteScore("action:home", "homw", homeKw);
+  const transposition = paletteScore("action:home", "hmoe", homeKw);
+  assert.ok(exact > prefix && prefix > substring && substring > typo && typo > 0);
+  assert.ok(transposition > 0 && transposition < substring);
+  assert.equal(paletteScore("action:home", "zzzz", homeKw), 0);
+
+  const schedKw = ["Schedules and routines", "cron heartbeat timers clock tower"];
+  const schedExact = paletteScore("action:schedules", "schedules", schedKw);
+  const schedPrefix = paletteScore("action:schedules", "sched", schedKw);
+  const schedSub = paletteScore("action:schedules", "chedule", schedKw);
+  const schedTypo = paletteScore("action:schedules", "schdule", schedKw);
+  assert.ok(schedExact > schedPrefix && schedPrefix > schedSub && schedSub > schedTypo && schedTypo > 0);
+
+  const workspaceKw = ["Open workspaces", "workspace canvas board live cursors"];
+  assert.ok(paletteScore("action:workspace", "wrksapce", workspaceKw) > 0);
+
+  const agentKw = ["Priya", "priya", "coordinator", "lead"];
+  const agentExact = paletteScore("agent:1", "priya", agentKw);
+  const agentPrefix = paletteScore("agent:1", "pri", agentKw);
+  const agentSub = paletteScore("agent:1", "iya", agentKw);
+  const agentTypo = paletteScore("agent:1", "pirya", agentKw);
+  assert.ok(agentExact > agentPrefix && agentPrefix > agentSub && agentSub > agentTypo && agentTypo > 0);
+
+  assert.ok(termsScore(words("homw"), words("home")) > 0);
+  assert.ok(termsScore(words("schdule"), words("schedules")) > 0);
+  assert.equal(termsScore(words("xyzzy"), words("schedules")), 0);
 });

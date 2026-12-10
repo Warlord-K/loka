@@ -12,7 +12,7 @@ import {
 } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { qk } from "@/lib/query-keys";
-import { worldApi, type FeatureKey, type Skill, type WorldAgent } from "@/lib/world";
+import { formatUsage, worldApi, type FeatureKey, type Skill, type WorldAgent } from "@/lib/world";
 import { FeedsSection, KitSection, SchedulesSection, UsageSection } from "./agent-manage";
 import { RichText, useAgentHandles } from "./chat-kit";
 import { AgentFace } from "./channel-ui";
@@ -289,6 +289,19 @@ function AgentsSheet({
   const agent = picked ? mine.find((a) => a.id === picked) : mine[0];
   const recordId = agent?.id === initialAgent ? focusId : undefined;
   const total = mine.reduce((n, a) => n + (a.cost_usd ?? 0), 0);
+  const tokens = mine.reduce((n, a) => n + (a.tokens ?? 0), 0);
+  const measured = mine.filter((a) => a.input_tokens != null && a.cached_input_tokens != null);
+  const usage = formatUsage(
+    total,
+    tokens,
+    false,
+    measured.length > 0
+      ? {
+          inputTokens: measured.reduce((n, a) => n + (a.input_tokens ?? 0), 0),
+          cachedInputTokens: measured.reduce((n, a) => n + (a.cached_input_tokens ?? 0), 0),
+        }
+      : undefined,
+  );
   const paused = mine.filter((a) => (a.paused_reason ?? "").startsWith("Daily budget of"));
   const meta = AGENT_META[surface];
   const hasTabs = mine.length > 0;
@@ -310,7 +323,7 @@ function AgentsSheet({
             <SettingsCard className="space-y-2.5">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <p className="text-w-base font-medium text-w-strong">
-                  Total API list spend: <span className="font-semibold tabular-nums">${total.toFixed(2)}</span>
+                  Total API list spend: <span className="font-semibold tabular-nums">{usage || "$0.00"}</span>
                 </p>
                 {paused.length > 0 && (
                   <span className={PILL_WARN}>Paused by budget: {paused.map((a) => a.name).join(", ")}</span>

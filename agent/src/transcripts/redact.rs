@@ -106,37 +106,44 @@ impl Layer1Redactor {
     }
 
     pub fn redact(&self, text: &str) -> String {
-        let mut out = self.literals.redact(text);
-        for regex in &PATTERNS.direct {
-            if regex.is_match(&out) {
-                out = regex
-                    .replace_all(&out, |caps: &regex_lite::Captures<'_>| {
-                        let matched = caps.get(0).map(|m| m.as_str()).unwrap_or_default();
-                        if is_identifier(matched) {
-                            matched.to_string()
-                        } else {
-                            MASK.to_string()
-                        }
-                    })
-                    .into_owned();
-            }
-        }
-        if PATTERNS.bearer.is_match(&out) {
-            out = PATTERNS
-                .bearer
+        redact_secret_patterns(&self.literals.redact(text))
+    }
+}
+
+pub fn redact_secret_patterns(text: &str) -> String {
+    let mut out = text.to_string();
+    for regex in &PATTERNS.direct {
+        if regex.is_match(&out) {
+            out = regex
                 .replace_all(&out, |caps: &regex_lite::Captures<'_>| {
-                    let prefix = caps.get(1).map(|m| m.as_str()).unwrap_or("Bearer ");
-                    let token = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
-                    if is_identifier(token) {
-                        format!("{prefix}{token}")
+                    let matched = caps.get(0).map(|m| m.as_str()).unwrap_or_default();
+                    if is_identifier(matched) {
+                        matched.to_string()
                     } else {
-                        format!("{prefix}{MASK}")
+                        MASK.to_string()
                     }
                 })
                 .into_owned();
         }
-        out
     }
+    if PATTERNS.bearer.is_match(&out) {
+        out = PATTERNS
+            .bearer
+            .replace_all(&out, |caps: &regex_lite::Captures<'_>| {
+                let prefix = caps.get(1).map(|m| m.as_str()).unwrap_or("Bearer ");
+                let token = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
+                if is_identifier(token) {
+                    format!("{prefix}{token}")
+                } else {
+                    format!("{prefix}{MASK}")
+                }
+            })
+            .into_owned();
+    }
+    out
+}
+
+impl Layer1Redactor {
 
     pub fn redact_response(&self, response: &mut TranscriptResponse) {
         response.redact_with(|text| self.redact(text));

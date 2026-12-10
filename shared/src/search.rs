@@ -51,6 +51,7 @@ pub struct QuestHit {
     pub title: String,
     pub status: String,
     pub assigned_agent_id: Option<Uuid>,
+    pub assignee_user_id: Option<Uuid>,
     pub updated_at: Option<DateTime<Utc>>,
     pub plan_waiting: bool,
     #[sqlx(skip)]
@@ -180,6 +181,15 @@ pub struct PersonHit {
     pub role: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ConnectionHit {
+    pub id: Uuid,
+    pub provider: String,
+    pub name: String,
+    pub account: Option<String>,
+    pub state: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SearchResults {
     pub agents: Vec<AgentHit>,
@@ -198,6 +208,7 @@ pub struct SearchResults {
     pub kit: Vec<KitHit>,
     pub devices: Vec<DeviceHit>,
     pub people: Vec<PersonHit>,
+    pub connections: Vec<ConnectionHit>,
 }
 
 async fn when<T, F>(on: bool, rows: F) -> Result<Vec<T>>
@@ -432,13 +443,13 @@ impl WorldStore {
         let quests = async {
             if write {
                 sqlx::query_as::<_, QuestHit>(&format!(
-                "SELECT t.id, t.title, t.status, t.assigned_agent_id, t.updated_at, {plan_waiting} AS plan_waiting
+                "SELECT t.id, t.title, t.status, t.assigned_agent_id, t.assignee_user_id, t.updated_at, {plan_waiting} AS plan_waiting
                  FROM agent_tasks t
                  LEFT JOIN agent_profiles a ON a.id = t.assigned_agent_id
                  WHERE t.org_id = $5 AND (t.assigned_agent_id IS NOT NULL
                         OR (COALESCE(t.source, '') <> 'chat' AND (t.user_id = $1 OR t.assignee_user_id = $1)))
-                   AND ($2 OR t.user_id = $1 OR (a.org_id = $5 AND (a.visibility = 'public' OR a.owner_user_id = $1)))
-                   AND ({quest_title} ILIKE $3 OR {quest_description} ILIKE $3 OR t.id::text LIKE $6)
+                   AND ($2 OR t.user_id = $1 OR t.assignee_user_id = $1 OR (a.org_id = $5 AND (a.visibility = 'public' OR a.owner_user_id = $1)))
+                   AND ({quest_title} ILIKE $3 OR {quest_description} ILIKE $3 OR COALESCE(t.handoff_note, '') ILIKE $3 OR t.id::text LIKE $6)
                  ORDER BY COALESCE(t.id::text LIKE $6, false) DESC, t.updated_at DESC NULLS LAST
                  LIMIT $4",
                 plan_waiting = crate::world::plan_waiting_sql("t")
@@ -687,7 +698,44 @@ impl WorldStore {
             .fetch_all(pool),
         );
 
-        let ((agents, messages, reports, mut quests, todos, lists, channels), (schedules, feeds, teams, regions, places, rules, kit, devices, people)) = futures_util::try_join!(
+        let connections = when(
+            write,
+            sqlx::query_as::<_, ConnectionHit>(
+                "SELECT id, provider,
+                        CASE provider
+                            WHEN 'linear' THEN 'Linear'
+                            WHEN 'google_calendar' THEN 'Google Calendar'
+                            WHEN 'gmail' THEN 'Gmail'
+                            WHEN 'notion' THEN 'Notion'
+                            ELSE provider
+                        END AS name,
+                        COALESCE(NULLIF(external_account_email, ''), NULLIF(external_account_label, '')) AS account,
+                        state
+                 FROM world_connections
+                 WHERE user_id = $1 AND org_id = $2
+                   AND (
+                       provider ILIKE $3
+                       OR COALESCE(external_account_email, '') ILIKE $3
+                       OR COALESCE(external_account_label, '') ILIKE $3
+                       OR CASE provider
+                           WHEN 'linear' THEN 'Linear'
+                           WHEN 'google_calendar' THEN 'Google Calendar'
+                           WHEN 'gmail' THEN 'Gmail'
+                           WHEN 'notion' THEN 'Notion'
+                           ELSE provider
+                       END ILIKE $3
+                   )
+                 ORDER BY provider
+                 LIMIT $4",
+            )
+            .bind(user)
+            .bind(org)
+            .bind(&pattern)
+            .bind(limit)
+            .fetch_all(pool),
+        );
+
+        let ((agents, messages, reports, mut quests, todos, lists, channels), (schedules, feeds, teams, regions, places, rules, kit, devices, people, connections)) = futures_util::try_join!(
             async {
                 futures_util::try_join!(
                     async { agents.await.map_err(anyhow::Error::from) },
@@ -710,6 +758,7 @@ impl WorldStore {
                     kit,
                     devices,
                     people,
+                    connections,
                 )
             },
         )?;
@@ -719,7 +768,7 @@ impl WorldStore {
         for quest in &mut quests {
             quest.decisions = decisions.remove(&quest.id);
         }
-        Ok(SearchResults { agents, messages, reports, quests, todos, lists, channels, schedules, feeds, teams, regions, places, rules, kit, devices, people })
+        Ok(SearchResults { agents, messages, reports, quests, todos, lists, channels, schedules, feeds, teams, regions, places, rules, kit, devices, people, connections })
     }
 }
 

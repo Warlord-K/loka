@@ -41,4 +41,12 @@ test("search finds items in Suggested and deduplicates matching targets", () => 
     filterNewTabChoices(sample, "roadmap").map((c) => c.key),
     ["page:1", "workspace:1"],
   );
+  assert.deepEqual(
+    filterNewTabChoices(sample, "homw").map((c) => c.key),
+    ["view:home"],
+  );
+  assert.deepEqual(
+    filterNewTabChoices(sample, "wrksapce").map((c) => c.key),
+    ["top:view:workspaces", "workspace:1"],
+  );
 });

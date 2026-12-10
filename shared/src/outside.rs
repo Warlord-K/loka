@@ -12,7 +12,7 @@ const MARKERS: &[(&str, &str)] = &[
     (">>>", "> > >"),
 ];
 
-pub const SQL_OUTSIDE_KINDS: &str = "(kind = 'feed.item' OR starts_with(kind, 'slack.') OR starts_with(kind, 'github.') OR starts_with(kind, 'script.'))";
+pub const SQL_OUTSIDE_KINDS: &str = "(kind = 'feed.item' OR starts_with(kind, 'slack.') OR starts_with(kind, 'github.') OR starts_with(kind, 'script.') OR starts_with(kind, 'schedule.'))";
 
 pub fn visible(text: &str) -> String {
     text.chars()

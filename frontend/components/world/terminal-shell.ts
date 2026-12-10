@@ -600,8 +600,9 @@ export class Shell {
         const last = b.baseY + b.cursorY;
         const lines: string[] = [];
         for (let y = from; y <= last; y++) lines.push(b.getLine(y)?.translateToString(true) ?? "");
+        const lastWasBlank = lines.length > 1 && !lines[lines.length - 1].trim();
         while (lines.length > 1 && !lines[lines.length - 1].trim()) lines.pop();
-        if (lines.length > 1) lines.pop();
+        if (!lastWasBlank && lines.length > 1) lines.pop();
         const text = lines.join("\n").trim();
         resolve(text ? text.slice(-RUN_OUTPUT_CHARS) : null);
       };

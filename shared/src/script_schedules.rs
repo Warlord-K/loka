@@ -257,7 +257,9 @@ impl WorldStore {
     pub async fn script_schedule_of_run(&self, run_id: Uuid) -> Result<Option<AgentSchedule>> {
         Ok(sqlx::query_as::<_, AgentSchedule>(
             "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, enabled, kind, task_id, expires_at,
-                    action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged
+                    action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged,
+                    check_config, condition, notify_mode, notify_recovery, cooldown_minutes,
+                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered
              FROM schedules WHERE run_id = $1 AND kind = 'script'",
         )
         .bind(run_id)
@@ -266,6 +268,35 @@ impl WorldStore {
     }
 
     pub async fn settle_script_schedule(&self, run_id: Uuid, result: &ScriptResult) -> Result<Option<(ScriptSpec, ScriptDecision)>> {
+        let has_custom_condition = sqlx::query_scalar::<_, bool>(
+            "SELECT condition IS NOT NULL FROM schedules WHERE run_id = $1 AND kind = 'script'",
+        )
+        .bind(run_id)
+        .fetch_optional(self.pool())
+        .await?;
+        if has_custom_condition == Some(true) {
+            let raw = sqlx::query_scalar::<_, Value>(
+                "SELECT script FROM schedules WHERE run_id = $1 AND kind = 'script'",
+            )
+            .bind(run_id)
+            .fetch_optional(self.pool())
+            .await?;
+            let outcome = crate::conditional_schedules::CheckOutcome::from_script(result);
+            let settled = self.settle_conditional_schedule(run_id, &outcome).await?;
+            return match (raw, settled) {
+                (Some(raw_script), Some(tr)) => {
+                    let spec: ScriptSpec = serde_json::from_value(raw_script)?;
+                    let dec = match tr.action {
+                        crate::conditional_schedules::TransitionAction::Failed => ScriptDecision::Failed,
+                        crate::conditional_schedules::TransitionAction::Triggered
+                        | crate::conditional_schedules::TransitionAction::Recovered => ScriptDecision::Changed,
+                        crate::conditional_schedules::TransitionAction::Silent => ScriptDecision::Unchanged,
+                    };
+                    Ok(Some((spec, dec)))
+                }
+                _ => Ok(None),
+            };
+        }
         let mut tx = self.pool().begin().await?;
         let row = sqlx::query_as::<_, (Uuid, Uuid, String, String, Value, Option<String>)>(
             "SELECT id, agent_id, name, prompt, script, last_output_hash
@@ -281,35 +312,71 @@ impl WorldStore {
         };
         let spec: ScriptSpec = serde_json::from_value(raw_script)?;
         let decision = decide(previous_hash.as_deref(), result);
+        let now = Utc::now();
+        let signal_state = match decision {
+            ScriptDecision::Baseline | ScriptDecision::Unchanged => "ok",
+            ScriptDecision::Changed => "triggered",
+            ScriptDecision::Failed => "error",
+        };
+        let summary = crate::conditional_schedules::compact_summary(
+            result.error.as_deref().unwrap_or(&result.output),
+            None,
+            Some(result.exit_code),
+            decision == ScriptDecision::Failed,
+        );
+        let wakes_delta = if decision.wakes_agent() { 1 } else { 0 };
         match decision {
             ScriptDecision::Baseline | ScriptDecision::Changed => {
                 sqlx::query(
                     "UPDATE schedules
-                     SET run_id = NULL, last_output_hash = $2, consecutive_unchanged = 0
+                     SET run_id = NULL, last_output_hash = $2, consecutive_unchanged = 0,
+                         last_checked_at = $3, last_signal_state = $4,
+                         last_signal_at = CASE WHEN $5 > 0 THEN $3 ELSE last_signal_at END,
+                         last_signal_summary = $6,
+                         checks_run = checks_run + 1,
+                         wakes_triggered = wakes_triggered + $5
                      WHERE id = $1",
                 )
                 .bind(schedule_id)
                 .bind(&result.output_hash)
+                .bind(now)
+                .bind(signal_state)
+                .bind(wakes_delta)
+                .bind(&summary)
                 .execute(&mut *tx)
                 .await?;
             }
             ScriptDecision::Unchanged => {
                 sqlx::query(
                     "UPDATE schedules
-                     SET run_id = NULL, consecutive_unchanged = consecutive_unchanged + 1
+                     SET run_id = NULL, consecutive_unchanged = consecutive_unchanged + 1,
+                         last_checked_at = $2, last_signal_state = $3,
+                         last_signal_summary = $4,
+                         checks_run = checks_run + 1
                      WHERE id = $1",
                 )
                 .bind(schedule_id)
+                .bind(now)
+                .bind(signal_state)
+                .bind(&summary)
                 .execute(&mut *tx)
                 .await?;
             }
             ScriptDecision::Failed => {
                 sqlx::query(
                     "UPDATE schedules
-                     SET run_id = NULL, consecutive_unchanged = 0
+                     SET run_id = NULL, consecutive_unchanged = 0,
+                         last_checked_at = $2, last_signal_state = $3,
+                         last_signal_at = $2,
+                         last_signal_summary = $4,
+                         checks_run = checks_run + 1,
+                         wakes_triggered = wakes_triggered + 1
                      WHERE id = $1",
                 )
                 .bind(schedule_id)
+                .bind(now)
+                .bind(signal_state)
+                .bind(&summary)
                 .execute(&mut *tx)
                 .await?;
             }

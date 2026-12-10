@@ -48,6 +48,8 @@ fn world_tool(tool: &str) -> Option<&'static str> {
         "post_to_channel" => "Posting in chat",
         "create_agent" => "Creating a new agent",
         "update_agent" | "update_my_profile" => "Updating a profile",
+        "read_my_notes" => "Reading notes",
+        "read_skill" => "Reading a skill",
         "update_my_notes" => "Updating notes",
         "install_skill" | "install_mcp_server" => "Installing a tool",
         "kit" | "rules" => "Checking the toolbox",

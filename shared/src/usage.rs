@@ -27,6 +27,8 @@ pub struct UsageRow {
     pub cost_usd: f64,
     pub input_tokens: i64,
     pub cached_input_tokens: i64,
+    pub measured_input_tokens: i64,
+    pub measured_cached_input_tokens: i64,
     pub output_tokens: i64,
     pub avg_secs: Option<f64>,
     pub max_secs: Option<f64>,
@@ -90,6 +92,8 @@ impl WorldStore {
                     COALESCE(SUM(r.cost_usd), 0)::float8 AS cost_usd,
                     COALESCE(SUM(r.input_tokens), 0)::int8 AS input_tokens,
                     COALESCE(SUM(r.cached_input_tokens), 0)::int8 AS cached_input_tokens,
+                    COALESCE(SUM(r.input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS measured_input_tokens,
+                    COALESCE(SUM(r.cached_input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS measured_cached_input_tokens,
                     COALESCE(SUM(r.output_tokens), 0)::int8 AS output_tokens,
                     AVG(EXTRACT(EPOCH FROM (r.finished_at - r.started_at)))::float8 AS avg_secs,
                     MAX(EXTRACT(EPOCH FROM (r.finished_at - r.started_at)))::float8 AS max_secs
@@ -276,9 +280,12 @@ pub fn render(report: &UsageReport) -> String {
         let share = if total > 0.0 { cost / total * 100.0 } else { 0.0 };
         let _ = writeln!(out, "- {agent} (now {cli}/{model}): ${cost:.2}, {share:.0}% of spend");
         for r in rows {
+            let cache_hit = cache_hit_percent(r.measured_input_tokens, r.measured_cached_input_tokens)
+                .map(|percent| format!(", {percent}% cache hit"))
+                .unwrap_or_default();
             let _ = writeln!(
                 out,
-                "    {} {}/{}: {} runs {}/{}/{}, ${:.2}{}, {}/{}/{}, avg {} max {}",
+                "    {} {}/{}: {} runs {}/{}/{}, ${:.2}{}, {}/{}/{}{}, avg {} max {}",
                 r.kind,
                 r.cli,
                 r.model,
@@ -291,6 +298,7 @@ pub fn render(report: &UsageReport) -> String {
                 tokens(r.input_tokens),
                 tokens(r.cached_input_tokens),
                 tokens(r.output_tokens),
+                cache_hit,
                 minutes(r.avg_secs),
                 minutes(r.max_secs)
             );
@@ -380,6 +388,10 @@ pub fn render(report: &UsageReport) -> String {
     }
     out
 }
+fn cache_hit_percent(input_tokens: i64, cached_input_tokens: i64) -> Option<i64> {
+    let total = input_tokens.saturating_add(cached_input_tokens);
+    (total > 0).then(|| ((cached_input_tokens as f64 / total as f64) * 100.0).round() as i64)
+}
 
 #[cfg(test)]
 mod tests {
@@ -407,5 +419,11 @@ mod tests {
     fn renders_empty_reports() {
         let report = UsageReport { days: 7, rows: Vec::new(), quests: Vec::new(), failures: Vec::new(), prefix: Vec::new(), wakes: Vec::new(), scaffold_ab: Vec::new() };
         assert_eq!(render(&report), "No runs in the last 7 days.");
+    }
+    #[test]
+    fn cache_hit_needs_input_and_preserves_measured_zero() {
+        assert_eq!(cache_hit_percent(0, 0), None);
+        assert_eq!(cache_hit_percent(100, 0), Some(0));
+        assert_eq!(cache_hit_percent(25, 75), Some(75));
     }
 }

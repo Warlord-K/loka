@@ -1018,6 +1018,7 @@ pub async fn complete(
             "Completion was cancelled",
         ));
     }
+    state.runner_tx.wake(runner.id);
     if let Err(error) = state.runners.apply_pending_move(lease.agent_id).await {
         tracing::error!(%error, agent_id = %lease.agent_id, "failed to apply pending device move");
     }
@@ -1084,6 +1085,36 @@ pub async fn media(
         Ok(up) => Ok((StatusCode::CREATED, Json(json!({ "id": up.id, "mime": up.mime, "name": up.name }))).into_response()),
         Err(error) => Err(problem(StatusCode::UNPROCESSABLE_ENTITY, "media_refused", error.to_string())),
     }
+}
+
+#[derive(serde::Deserialize)]
+pub struct MediaRollbackBody {
+    ids: Vec<Uuid>,
+}
+
+pub async fn media_rollback(
+    State(state): State<AppState>,
+    Path(lease_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<MediaRollbackBody>,
+) -> Result<Response, ApiError> {
+    let token = authorization(&headers, "RunnerMcp")?;
+    let lease = state
+        .runners
+        .lease_for_mcp(token)
+        .await
+        .map_err(internal)?
+        .filter(|lease| lease.lease_id == lease_id && matches!(lease.kind.as_str(), "task" | "followup"))
+        .ok_or_else(|| problem(StatusCode::UNAUTHORIZED, "invalid_mcp_lease", "MCP lease is invalid"))?;
+    let agent = state
+        .world
+        .get_agent(lease.agent_id)
+        .await
+        .map_err(internal)?
+        .filter(|agent| agent.owner_user_id == Some(lease.owner_user_id))
+        .ok_or_else(|| problem(StatusCode::NOT_FOUND, "agent_not_found", "The agent is gone"))?;
+    let rolled_back = state.world.rollback_agent_media(&agent, &body.ids).await.map_err(internal)?;
+    Ok(Json(json!({ "rolled_back": rolled_back })).into_response())
 }
 
 pub async fn lease_upload(

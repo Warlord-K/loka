@@ -99,7 +99,7 @@ async fn owned_agent(store: &WorldStore, caller: &WorldAgent, wanted: &str) -> R
         .find_agent_in(caller.org_id, wanted.trim().trim_start_matches('@'))
         .await?
         .filter(|agent| agent.owner_user_id == Some(owner))
-        .ok_or_else(|| anyhow!("no agent called {wanted} works for your owner; use world_agents for exact handles"))
+        .ok_or_else(|| anyhow!("no agent called {wanted} works for your owner; use world_agents for exact agent and people handles"))
 }
 
 async fn device(store: &WorldStore, owner: Uuid, wanted: &str) -> Result<(Uuid, String)> {

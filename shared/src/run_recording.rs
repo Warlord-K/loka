@@ -64,11 +64,11 @@ pub fn no_room_to_start_message(free: f64, freed: u64) -> String {
 }
 
 pub fn shows_activity(kind: &str) -> bool {
-    !matches!(kind, "aside" | "publish" | "action")
+    !matches!(kind, "aside" | "publish" | "action" | "check")
 }
 
 pub fn accounts_spend(kind: &str) -> bool {
-    !matches!(kind, "publish" | "action" | "script")
+    !matches!(kind, "publish" | "action" | "script" | "check")
 }
 
 pub fn waits_for_space(kind: &str, error: &str) -> bool {
@@ -177,6 +177,12 @@ pub struct Accounted {
     pub input_tokens: i64,
     pub cached_input_tokens: i64,
     pub output_tokens: i64,
+    pub cache_write_input_tokens: Option<i64>,
+    pub cache_usage_measured: bool,
+}
+
+pub fn token_count(value: u64) -> i64 {
+    value.min(i64::MAX as u64) as i64
 }
 
 pub fn account(backend: &str, model: &str, held: &Value, reported: &Reported) -> Accounted {
@@ -188,7 +194,7 @@ pub fn account(backend: &str, model: &str, held: &Value, reported: &Reported) ->
     } else {
         reported.usage
     };
-    let RunnerUsage { input_tokens, cached_input_tokens, output_tokens, .. } = usage;
+    let RunnerUsage { input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, .. } = usage;
     let cost_usd = if crate::backends::cost_per_run(backend) && reported.cost_usd > 0.0 {
         reported.cost_usd
     } else if reported.cost_usd > 0.0 {
@@ -203,20 +209,40 @@ pub fn account(backend: &str, model: &str, held: &Value, reported: &Reported) ->
     Accounted {
         baseline,
         cost_usd,
-        input_tokens: input_tokens as i64,
-        cached_input_tokens: cached_input_tokens as i64,
-        output_tokens: output_tokens as i64,
+        input_tokens: token_count(input_tokens),
+        cached_input_tokens: token_count(cached_input_tokens),
+        output_tokens: token_count(output_tokens),
+        cache_write_input_tokens: cache_write_input_tokens.map(token_count),
+        cache_usage_measured,
     }
 }
 
 pub fn raise_baseline(current: &Value, reported: &Value) -> Value {
     let mut raised = if current.is_object() { current.clone() } else { serde_json::json!({}) };
     if let (Some(target), Some(reported)) = (raised.as_object_mut(), reported.as_object()) {
+        let prev_in = target.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+        let prev_cached = target.get("cached_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+        let prev_measured = target.get("cache_usage_measured").and_then(Value::as_bool).unwrap_or(false);
+        let mut input_raised = false;
         for (key, value) in reported.iter().filter(|(_, value)| value.is_number()) {
             let higher = target.get(key).and_then(Value::as_f64).is_none_or(|held| value.as_f64().is_some_and(|new| new > held));
             if higher {
+                if key == "input_tokens" || key == "cached_input_tokens" {
+                    input_raised = true;
+                }
                 target.insert(key.clone(), value.clone());
             }
+        }
+        let rep_measured = reported.get("cache_usage_measured").and_then(Value::as_bool).unwrap_or(false);
+        let measured = if input_raised {
+            rep_measured && (prev_measured || (prev_in == 0 && prev_cached == 0))
+        } else {
+            prev_measured || (rep_measured && prev_in == 0 && prev_cached == 0)
+        };
+        if measured {
+            target.insert("cache_usage_measured".into(), true.into());
+        } else {
+            target.remove("cache_usage_measured");
         }
     }
     raised
@@ -268,7 +294,18 @@ pub async fn keep_spend_of_closed_run(tx: &mut Transaction<'_, Postgres>, run_id
     };
     sqlx::query(
         "UPDATE session_runs SET cost_usd = GREATEST(cost_usd, $2), input_tokens = GREATEST(input_tokens, $3),
-           cached_input_tokens = GREATEST(cached_input_tokens, $4), output_tokens = GREATEST(output_tokens, $5)
+           cached_input_tokens = GREATEST(cached_input_tokens, $4),
+           cache_write_input_tokens = CASE
+               WHEN input_tokens > $3 THEN cache_write_input_tokens
+               WHEN input_tokens < $3 AND $6::bigint IS NOT NULL AND $6 <= $3 THEN GREATEST(COALESCE(cache_write_input_tokens, 0), $6)
+               WHEN input_tokens < $3 THEN NULL
+               WHEN $6::bigint IS NULL OR $6 > $3 THEN cache_write_input_tokens
+               ELSE GREATEST(COALESCE(cache_write_input_tokens, 0), $6) END,
+           cache_usage_measured = CASE
+               WHEN cache_usage_measured AND input_tokens >= $3 AND cached_input_tokens >= $4 THEN true
+               WHEN $7 AND $3 >= input_tokens AND $4 >= cached_input_tokens THEN true
+               ELSE false END,
+           output_tokens = GREATEST(output_tokens, $5)
          WHERE id = $1",
     )
     .bind(run_id)
@@ -276,6 +313,8 @@ pub async fn keep_spend_of_closed_run(tx: &mut Transaction<'_, Postgres>, run_id
     .bind(spend.input_tokens)
     .bind(spend.cached_input_tokens)
     .bind(spend.output_tokens)
+    .bind(spend.cache_write_input_tokens)
+    .bind(spend.cache_usage_measured)
     .execute(&mut **tx)
     .await?;
     Ok(true)

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowRight, ArrowSquareOut, ArrowUp, Check, CalendarCheck, CaretRight, ChatCircleDots, CheckCircle, Clock, ClockCounterClockwise, Eye, FileText, ListChecks, MapTrifold, Question, Sword, UsersThree, Wrench, X, type Icon } from "@phosphor-icons/react";
+import { ArrowRight, ArrowSquareOut, ArrowUp, Check, CalendarCheck, CaretRight, ChatCircleDots, CheckCircle, Clock, ClockCounterClockwise, Eye, FileText, Lightbulb, ListChecks, MapTrifold, Question, Scroll, Sword, TerminalWindow, UsersThree, Wrench, X, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type AgentSchedule, type Notifications, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { openReport, reportsApi, type ReportBrief } from "@/lib/reports";
@@ -10,6 +10,7 @@ import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
 import { awayFor, AWAY_AFTER_MS } from "@/lib/away";
 import { homeComposerLayout } from "@/lib/home-composer";
 import { canAutoFocusComposer } from "@/lib/focus-guard";
+import { teachMeItems, type TeachMeKey } from "@/lib/teach-me";
 import { useTabTitle } from "./tab-title";
 import { AgentFace } from "./channel-ui";
 import { WSelect } from "./controls";
@@ -18,6 +19,7 @@ import { KeyHints } from "./keycap";
 import { describeNotification } from "./panels";
 import { RelativeTime } from "./relative-time";
 import { SLOT_ICONS } from "./hud";
+import type { UserProgress } from "./hud";
 import { TodoNudgeActions, focusTodo } from "./todos-ui";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, PIXEL } from "./styles";
 import { EASE_SMOOTH } from "./motion";
@@ -57,6 +59,14 @@ const TRIES: Try[] = [
   { key: "team", title: "Grow your team", line: "Add agents with their own skills.", icon: UsersThree, text: "Bring in a teammate who " },
   { key: "town", title: "Explore the town", line: "See your agents at work in Loka.", icon: MapTrifold, town: true },
 ];
+
+const TEACH_ME_ICONS: Record<TeachMeKey, Icon> = {
+  quest: Sword,
+  rules: Scroll,
+  schedules: Clock,
+  pages: FileText,
+  tools: TerminalWindow,
+};
 
 function readAgent(): string | null {
   try {
@@ -108,6 +118,7 @@ export function HomeView({
   notes,
   away,
   recent,
+  progress,
   canWrite,
   active,
   onSend,
@@ -116,6 +127,8 @@ export function HomeView({
   onSeeAllNotes,
   onSeeAway,
   onDismissAway,
+  onDismissTeachMe,
+  onRefreshProgress,
   onVisitTown,
 }: {
   meName: string | null;
@@ -124,6 +137,7 @@ export function HomeView({
   notes: Notifications;
   away: AwayState | null;
   recent: HomeRecent[];
+  progress?: UserProgress | null;
   canWrite: boolean;
   active: boolean;
   onSend: (agentId: string, text: string) => Promise<void>;
@@ -132,6 +146,8 @@ export function HomeView({
   onSeeAllNotes: () => void;
   onSeeAway: () => void;
   onDismissAway: () => void;
+  onDismissTeachMe?: () => void;
+  onRefreshProgress?: () => void;
   onVisitTown: () => void;
 }) {
   useTabTitle("Home");
@@ -139,6 +155,7 @@ export function HomeView({
   const [picked, setPicked] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [startingFlow, setStartingFlow] = useState<string | null>(null);
   const [lists, setLists] = useState<Lists | null>(null);
   const [upcoming, setUpcoming] = useState<Upcoming[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -238,6 +255,15 @@ export function HomeView({
     syncComposer();
   }, [text, active, agentId, syncComposer]);
 
+
+  const wasActive = useRef(active);
+  const hasUntried = Boolean(progress && !progress.teach_me_dismissed && progress.untried.length > 0);
+  useEffect(() => {
+    if (active && !wasActive.current && hasUntried && onRefreshProgress) {
+      onRefreshProgress();
+    }
+    wasActive.current = active;
+  }, [active, hasUntried, onRefreshProgress]);
   useEffect(() => {
     syncComposer();
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(() => syncComposer()) : null;
@@ -325,6 +351,19 @@ export function HomeView({
     writeAgent(id);
   };
   const pickTry = (t: Try) => (t.town ? onVisitTown() : t.text && applyStarter(t.text));
+  const teachMe = useMemo(() => (canWrite && agent ? teachMeItems(progress) : []), [canWrite, agent, progress]);
+  const startTeachMe = async (key: string, prompt: string) => {
+    if (!agentId || startingFlow || sending) return;
+    setStartingFlow(key);
+    setFailed(false);
+    try {
+      await onSend(agentId, prompt);
+    } catch {
+      setFailed(true);
+    } finally {
+      setStartingFlow(null);
+    }
+  };
 
   const summary = away?.summary ?? null;
   const awayStats = summary
@@ -505,6 +544,72 @@ export function HomeView({
                 </button>
               </span>
             </motion.div>
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence initial={false}>
+          {teachMe.length > 0 && agent && (
+            <motion.section
+              key="teach-me"
+              aria-labelledby="home-teach-me"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1, transition: { duration: 0.2, ease: EASE_SMOOTH, delay: 0.08 } }}
+              exit={{ opacity: 0, transition: { duration: 0.12 } }}
+              className="mt-6 rounded-xl border-2 border-w-line bg-w-card/70 p-3.5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2">
+                  <Lightbulb size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-muted" />
+                  <div>
+                    <h2 id="home-teach-me" className="text-w-sm font-semibold text-w-strong">
+                      Teach me
+                    </h2>
+                    <p className="text-w-xs text-w-muted">Pick a flow to try with {agent.name}.</p>
+                  </div>
+                </div>
+                {onDismissTeachMe && (
+                  <button
+                    type="button"
+                    onClick={onDismissTeachMe}
+                    aria-label="Dismiss Teach me"
+                    className={cn("grid size-7 shrink-0 place-items-center rounded-md text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0")}
+                  >
+                    <X size={13} weight="bold" />
+                  </button>
+                )}
+              </div>
+              <ul className="mt-2.5 grid grid-cols-1 gap-1.5 @lg/home:grid-cols-2">
+                {teachMe.map((item) => {
+                  const FlowIcon = TEACH_ME_ICONS[item.key];
+                  const activeItem = startingFlow === item.key;
+                  return (
+                    <li key={item.key}>
+                      <button
+                        type="button"
+                        disabled={startingFlow !== null || sending}
+                        onClick={() => void startTeachMe(item.key, item.prompt)}
+                        className={cn(
+                          "group/teach relative flex w-full items-center gap-2.5 rounded-lg border border-transparent px-2 py-2 text-left transition-colors duration-150 hover:border-w-line hover:bg-w-paper disabled:opacity-60",
+                          FOCUS,
+                          "focus-visible:ring-offset-0",
+                        )}
+                      >
+                        <span className="grid size-6 shrink-0 place-items-center rounded-md bg-w-sand text-w-text2 transition-colors duration-150 group-hover/teach:text-w-strong">
+                          <FlowIcon size={14} weight="duotone" />
+                        </span>
+                        <span className="min-w-0 flex-1 pr-5">
+                          <span className="block truncate text-w-sm font-medium text-w-text group-hover/teach:text-w-strong">
+                            {activeItem ? <Shimmer>Starting</Shimmer> : item.title}
+                          </span>
+                          <span className="mt-0.5 block truncate text-w-2xs font-medium text-w-muted">{item.line}</span>
+                        </span>
+                        <CaretRight size={13} weight="bold" className="absolute right-2 top-1/2 -translate-y-1/2 text-w-muted opacity-0 transition-opacity duration-150 group-hover/teach:opacity-100 group-focus-visible/teach:opacity-100" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </motion.section>
           )}
         </AnimatePresence>
 

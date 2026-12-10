@@ -15,12 +15,29 @@ pub const SKIP: &str = "Not now";
 pub const MEMORY_LINE_MAX: usize = 300;
 
 pub fn effort_for(backend: &str) -> Option<String> {
-    matches!(backend, "claude" | "codex" | "omp").then(|| "medium".to_string())
+    match backend {
+        "omp" => crate::backends::omp_chat_thinking(),
+        "claude" | "codex" => Some("medium".to_string()),
+        _ => None,
+    }
+}
+
+pub fn asked_effort(asked_by: Option<&serde_json::Value>) -> Option<String> {
+    asked_by
+        .and_then(|v| v.get("effort"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|e| matches!(*e, "minimal" | "low" | "medium" | "high" | "xhigh" | "max"))
+        .map(String::from)
+}
+
+pub fn session_effort(backend: &str, asked_by: Option<&serde_json::Value>) -> Option<String> {
+    asked_effort(asked_by).or_else(|| effort_for(backend))
 }
 const MEMORY_SECTION: &str = "## Remembered from quick chats";
 const THREAD_CONTEXT: i64 = 16;
 const RUN_COLUMNS: &str = "id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
-                           timeout_secs, cost_usd, input_tokens, cached_input_tokens, output_tokens,
+                           timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
                            created_at, started_at, finished_at";
 
 pub fn thread_root(session: &AgentSession) -> Option<Uuid> {
@@ -173,6 +190,9 @@ impl WorldStore {
         let mut asked_by = json!({ "kind": "user", "user_id": o.user_id, "name": o.asker, "quick": true });
         if fresh {
             asked_by["switched"] = json!(true);
+        }
+        if let Some(effort) = o.choice.effort.as_deref() {
+            asked_by["effort"] = json!(effort);
         }
         if let Some(root) = o.thread_root {
             asked_by["thread_root"] = json!(root.to_string());
@@ -950,5 +970,16 @@ mod tests {
         assert_eq!(memory_line("  - Prefers   short answers \u{2014} always ").unwrap(), "Prefers short answers - always");
         assert!(memory_line("   ").is_err());
         assert!(memory_line(&"x".repeat(MEMORY_LINE_MAX + 1)).is_err());
+    }
+
+    #[test]
+    fn quick_effort_prefers_explicit_choice_and_validates_levels() {
+        let parsed = AsideChoice::parse(Some("codex"), Some("o3")).unwrap().with_effort(Some("high")).unwrap();
+        assert_eq!(parsed.effort.as_deref(), Some("high"));
+        assert!(AsideChoice::parse(None, None).unwrap().with_effort(Some("turbo")).is_err());
+        assert_eq!(session_effort("claude", Some(&json!({ "effort": "xhigh" }))).as_deref(), Some("xhigh"));
+        assert_eq!(session_effort("claude", Some(&json!({ "effort": "invalid" }))).as_deref(), Some("medium"));
+        assert_eq!(session_effort("claude", None).as_deref(), Some("medium"));
+        assert_eq!(asked_effort(Some(&json!({ "effort": "low" }))).as_deref(), Some("low"));
     }
 }

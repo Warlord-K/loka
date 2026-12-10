@@ -183,6 +183,11 @@ pub fn signature(secret: &str, body: &[u8]) -> String {
     format!("sha256={}", hex(hmac::sign(&key, body).as_ref()))
 }
 
+pub fn linear_signature(secret: &str, body: &[u8]) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+    hex(hmac::sign(&key, body).as_ref())
+}
+
 pub fn proof(secret: &str, header: impl Fn(&str) -> Option<String>, body: &[u8]) -> Option<Method> {
     if secret.len() < 16 {
         return None;
@@ -217,6 +222,15 @@ pub fn proof(secret: &str, header: impl Fn(&str) -> Option<String>, body: &[u8])
         let Some(digest) = value.trim().strip_prefix("sha256=").and_then(|h| unhex(h.trim())) else { continue };
         if hmac::verify(&key, body, &digest).is_ok() {
             return Some(Method::Signature);
+        }
+    }
+    if let Some(value) = header("linear-signature") {
+        let trimmed = value.trim();
+        let hex_part = trimmed.strip_prefix("sha256=").unwrap_or(trimmed).trim();
+        if let Some(digest) = unhex(hex_part) {
+            if hmac::verify(&key, body, &digest).is_ok() {
+                return Some(Method::Signature);
+            }
         }
     }
     None
@@ -526,6 +540,7 @@ mod tests {
             turned_away: 0,
             turned_away_at: None,
             turned_away_why: None,
+            gate: Default::default(),
         }
     }
 
@@ -547,6 +562,8 @@ mod tests {
         assert_eq!(check(vec![("Authorization", format!("Basic {basic}"))]), Verdict::Accepted(Method::Basic));
         assert_eq!(check(vec![("X-Loka-Signature", signature(SECRET, BODY))]), Verdict::Accepted(Method::Signature));
         assert_eq!(check(vec![("X-Hub-Signature-256", signature(SECRET, BODY))]), Verdict::Accepted(Method::Signature));
+        assert_eq!(check(vec![("Linear-Signature", linear_signature(SECRET, BODY))]), Verdict::Accepted(Method::Signature));
+        assert_eq!(check(vec![("linear-signature", format!("sha256={}", linear_signature(SECRET, BODY)))]), Verdict::Accepted(Method::Signature));
     }
 
     #[test]
@@ -562,6 +579,8 @@ mod tests {
         assert_eq!(check(vec![("Authorization", format!("Basic {user_only}"))]), Verdict::Refused);
         assert_eq!(check(vec![("X-Loka-Signature", signature(SECRET, b"other body"))]), Verdict::Refused);
         assert_eq!(check(vec![("X-Loka-Signature", signature("lkwh_another_secret_value_here", BODY))]), Verdict::Refused);
+        assert_eq!(check(vec![("Linear-Signature", linear_signature(SECRET, b"tampered"))]), Verdict::Refused);
+        assert_eq!(check(vec![("Linear-Signature", "not-valid-hex".into())]), Verdict::Refused);
         assert_eq!(check(vec![("X-Hub-Signature", signature(SECRET, BODY))]), Verdict::Refused);
         assert_eq!(check(vec![("X-Loka-Signature", "sha256=zz".into())]), Verdict::Refused);
         let none = feed(None);

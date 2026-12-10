@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { useCopy } from "@/lib/copy";
 import type { Attachment } from "@/lib/world";
 import { EASE_SMOOTH, SCRIM_MOTION } from "./motion";
-import { clock, VideoPlayer } from "./video-player";
+import { clock, PreviewVideo, VideoPlayer } from "./video-player";
 import { ICON_BTN } from "./styles";
 import { ZoomableImage } from "./zoomable-image";
 
@@ -302,7 +302,6 @@ function MediaActions({ url, name, onOpen }: { url: string; name: string; onOpen
 
 function VideoTile({ item, url, onOpen }: { item: Attachment; url: string; onOpen: () => void }) {
   const [duration, setDuration] = useState(0);
-  const [ready, setReady] = useState(false);
   return (
     <span data-media-origin className="group/media relative inline-block w-[min(22rem,100%)] shrink-0">
       <MediaActions url={url} name={item.name || "video"} onOpen={onOpen} />
@@ -312,17 +311,7 @@ function VideoTile({ item, url, onOpen }: { item: Attachment; url: string; onOpe
         aria-label={`Play ${item.name || "video"}`}
         className="group/play relative block aspect-video w-full overflow-hidden rounded-xl border-2 border-w-ink bg-w-ink text-left shadow-[0_3px_0_rgb(var(--w-ink))] outline-hidden transition-transform duration-150 ease-w-press focus-visible:ring-2 focus-visible:ring-w-teal active:scale-[0.99] motion-reduce:transform-none"
       >
-        <video
-          src={`${url}#t=0.1`}
-          preload="metadata"
-          muted
-          playsInline
-          tabIndex={-1}
-          aria-hidden
-          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-          onLoadedData={() => setReady(true)}
-          className={cn("pointer-events-none h-full w-full object-cover transition-opacity duration-300 ease-w-out", ready ? "opacity-100" : "opacity-0")}
-        />
+        <PreviewVideo src={url} onDuration={setDuration} className="pointer-events-none h-full w-full object-cover" />
         <span aria-hidden className="absolute inset-0 bg-linear-to-t from-[rgb(var(--w-scrim)/0.85)] via-[rgb(var(--w-scrim)/0.15)] to-transparent" />
         <span aria-hidden className="absolute left-1/2 top-1/2 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-xl border-2 border-w-onscrim/25 bg-[rgb(var(--w-scrim)/0.55)] text-w-onscrim transition-[background-color,border-color,color,box-shadow,transform,translate,scale,rotate] duration-200 ease-w-out group-hover/play:scale-105 group-hover/play:border-w-ink group-hover/play:bg-w-teal group-hover/play:text-w-strong group-hover/play:shadow-[0_3px_0_rgb(var(--w-ink))] group-focus-visible/play:border-w-ink group-focus-visible/play:bg-w-teal group-focus-visible/play:text-w-strong group-active/play:scale-95 motion-reduce:transform-none">
           <Play size={18} weight="fill" className="translate-x-px" />

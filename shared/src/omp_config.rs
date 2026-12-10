@@ -298,6 +298,36 @@ pub fn merge(base: Option<&str>, custom: &str) -> Result<String> {
     Ok(serde_yaml::to_string(&merged)?)
 }
 
+fn mapping_in<'a>(map: &'a mut Mapping, key: &str) -> Result<&'a mut Mapping> {
+    let slot = map.entry(key.into()).or_insert(Value::Null);
+    if slot.is_null() {
+        *slot = Value::Mapping(Mapping::new());
+    }
+    slot.as_mapping_mut().ok_or_else(|| anyhow!("{key} in the omp model config is not a mapping"))
+}
+
+pub fn with_vertex_provider<'a>(text: Option<&str>, model_ids: impl IntoIterator<Item = &'a str>, project: &str) -> Result<Value> {
+    let mut root = match text.map(serde_yaml::from_str::<Value>).transpose()? {
+        None | Some(Value::Null) => Mapping::new(),
+        Some(Value::Mapping(root)) => root,
+        Some(_) => bail!("the omp model config is not a mapping"),
+    };
+    let provider = mapping_in(mapping_in(&mut root, "providers")?, "google-vertex")?;
+    provider.entry("api".into()).or_insert_with(|| "google-vertex".into());
+    mapping_in(provider, "headers")?.entry("x-goog-user-project".into()).or_insert_with(|| project.into());
+    let models = provider.entry("models".into()).or_insert_with(|| Value::Sequence(Vec::new()));
+    if models.is_null() {
+        *models = Value::Sequence(Vec::new());
+    }
+    let models = models.as_sequence_mut().ok_or_else(|| anyhow!("google-vertex models in the omp model config is not a list"))?;
+    for id in model_ids {
+        if !models.iter().any(|model| model.get("id").and_then(Value::as_str) == Some(id)) {
+            models.push(Value::Mapping(Mapping::from_iter([("id".into(), id.into())])));
+        }
+    }
+    Ok(Value::Mapping(root))
+}
+
 pub fn models(text: &str) -> Vec<OmpModel> {
     let Ok(root) = parse(text) else {
         return Vec::new();

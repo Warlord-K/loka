@@ -21,7 +21,7 @@ export const TerminalTargetContext = createContext<{ type: (command: string, she
 
 export const OPEN_TERMINAL_EVENT = "world:open-terminal";
 
-export type OpenTerminal = { command: string; shell?: RunShell | null; runnerId: string | null; agentId?: string; quote?: MessageQuote };
+export type OpenTerminal = { command?: string; shell?: RunShell | null; runnerId?: string | null; agentId?: string; workingDir?: string | null; beside?: "down" | "right"; quote?: MessageQuote };
 let terminalUp = false;
 
 export function setTerminalShown(open: boolean) {

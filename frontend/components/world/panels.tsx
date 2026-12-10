@@ -7,7 +7,7 @@ import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { RelativeTime } from "./relative-time";
 import { ownsQuest, ScopeToggle, useEveryone } from "./scope";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, BellSimple, ChatCircleText, ClockCounterClockwise, CaretRight, Check, Flag, GitPullRequest, WarningCircle } from "@phosphor-icons/react";
+import { ArrowLeft, BellSimple, ChatCircleText, ClockCounterClockwise, CaretRight, Check, Flag, GitPullRequest, Plus, WarningCircle } from "@phosphor-icons/react";
 import { parseStatusError } from "./error-ui";
 import { TodoNudgeActions, focusTodo } from "./todos-ui";
 import { EventMark, eventGlyph } from "./event-glyphs";
@@ -43,6 +43,7 @@ import { VoiceField } from "./voice-ui";
 import { useDraft } from "./drafts";
 import { CopyButton, DayDivider, MessageStamp, RichText, useAgentHandles } from "./chat-kit";
 import { Shimmer } from "./work-ui";
+import { ChatSkeleton, ListSkeleton } from "./skeleton";
 import { LocalPathContext } from "./local-path";
 import { LiveThinkingBlock, TranscriptThinkingBlock, useThinkingPref } from "./live-thinking";
 import { groupTranscriptBlocks, TranscriptNotice, TranscriptToolGroup, useRunTranscript } from "./run-transcript";
@@ -50,7 +51,7 @@ import { quoteProps } from "./quote";
 import { stripControlBlocks, useLiveRun } from "@/lib/live-stream";
 import { openReport } from "@/lib/reports";
 import { OpenWorkshop } from "./workbench/open-workshop";
-import { AssigneeBadge, assigneeName, personName, QUEST_STATUSES, SelectionBar, StatusIcon, statusLabel, useQuestControls, type QuestViewer } from "./quest-ui";
+import { AssigneeBadge, assigneeName, formatCreateTaskError, NewTaskDialog, personName, QUEST_STATUSES, SelectionBar, StatusIcon, statusLabel, useQuestControls, type NewTaskDraft, type QuestViewer } from "./quest-ui";
 import { EmptyState, WindowHeader, ListEmpty, SidebarEdgeToggle } from "./settings-shell";
 import { runtimeName } from "@/lib/model-names";
 import { openRoomAsk, roomAsk } from "@/lib/quest-board";
@@ -559,7 +560,12 @@ export function RunTurn({
     const call = [...list].reverse().find((e) => e.kind === "tool");
     return call ? stepPhrase(call.tool, call.body) : `${agentName} is thinking`;
   }, [run.status, events, progress, agentName]);
-  const usage = formatUsage(run.cost_usd, run.input_tokens + run.cached_input_tokens + run.output_tokens);
+  const usage = formatUsage(
+    run.cost_usd,
+    run.input_tokens + run.cached_input_tokens + run.output_tokens,
+    false,
+    run.cache_usage_measured ? { inputTokens: run.input_tokens, cachedInputTokens: run.cached_input_tokens } : undefined,
+  );
   const retry = async () => {
     if (!onRetry || retrying) return;
     setRetrying(true);
@@ -907,7 +913,7 @@ export function SessionTab({ sessionId, agents, onOpenAgent, onTitle }: { sessio
   }, [sessionId, agents]);
   useEffect(load, [load]);
   if (missing) return <p className="p-4 text-w-sm text-w-muted">This session is closed or you cannot open it.</p>;
-  if (!session) return <div className="grid h-full place-items-center text-w-sm text-w-muted"><Shimmer>Opening the session</Shimmer></div>;
+  if (!session) return <ChatSkeleton rows={4} label="Opening the session" />;
   return (
     <div className="h-full overflow-hidden bg-w-paper">
       <SessionDetail key={session.id} session={session} agents={agents} onSessionRefresh={load} onOpenAgent={onOpenAgent} workshop={false} />
@@ -1068,14 +1074,32 @@ export function SessionDetail({
   useWorldRefresh(refresh, pickedUp);
   const liveRun = [...runs].reverse().find((r) => r.status === "running" || r.status === "queued");
   const runningRun = runs.find((r) => r.status === "running");
+  const stopTarget = runningRun ?? (liveRun && liveRun.kind !== "turn" ? liveRun : null);
   const [stopping, setStopping] = useState<"step" | "run" | null>(null);
   const stop = async (mode: "step" | "run") => {
-    if (!runningRun || stopping) return;
-    if (mode === "run" && !(await confirmAction(`Stop ${agentName}'s run? The work so far stays, and you can resume it later.`, { action: "Stop run", danger: true }))) return;
+    const target = mode === "step" ? runningRun : stopTarget;
+    if (!target || stopping) return;
+    const queuedOnly = target.status === "queued";
+    if (
+      mode === "run" &&
+      !(await confirmAction(
+        queuedOnly
+          ? `Withdraw ${agentName}'s queued run? It will not start.`
+          : `Stop ${agentName}'s run? The work so far stays, and you can resume it later.`,
+        { action: queuedOnly ? "Withdraw run" : "Stop run", danger: true },
+      ))
+    )
+      return;
     setStopping(mode);
     try {
-      await worldApi.stopRun(runningRun.id, mode);
-      setNote(mode === "step" ? "Stopping the current step. It will carry on with the rest." : "Stopping the run.");
+      await worldApi.stopRun(target.id, mode);
+      setNote(
+        mode === "step"
+          ? "Stopping the current step. It will carry on with the rest."
+          : queuedOnly
+            ? "Withdrew the queued run."
+            : "Stopping the run.",
+      );
       refresh();
     } catch (error) {
       setNote(error instanceof Error ? error.message : "Could not stop it.");
@@ -1156,7 +1180,10 @@ export function SessionDetail({
   };
 
   const retryable = [...runs].reverse().find((run) => run.retryable)?.id;
-  const usage = formatUsage(session.cost_usd, session.tokens);
+  const usage = formatUsage(session.cost_usd, session.tokens, false, {
+    inputTokens: session.input_tokens,
+    cachedInputTokens: session.cached_input_tokens,
+  });
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -1174,9 +1201,9 @@ export function SessionDetail({
           {session.running ? " · working now" : ""}
           {usage ? ` · ${usage}` : ""}
         </p>
-        {canTalk && !isMain && runningRun && (
+        {canTalk && !isMain && stopTarget && (
           <div className="mt-2 flex flex-wrap gap-2">
-            {(session.role === "task" && (runningRun.kind === "task" || runningRun.kind === "followup") || session.role === "direct" && runningRun.kind === "direct") && (
+            {runningRun && (session.role === "task" && (runningRun.kind === "task" || runningRun.kind === "followup") || session.role === "direct" && runningRun.kind === "direct") && (
               <button
                 type="button"
                 onClick={() => void stop("step")}
@@ -1191,10 +1218,10 @@ export function SessionDetail({
               type="button"
               onClick={() => void stop("run")}
               disabled={!!stopping}
-              title="End this run now"
+              title={stopTarget.status === "queued" ? "Withdraw this queued run" : "End this run now"}
               className={cn(CHUNKY, "px-2.5 py-1 text-w-xs bg-w-alert text-w-onalert hover:bg-w-coral")}
             >
-              {stopping === "run" ? <Shimmer>Stopping</Shimmer> : "Stop run"}
+              {stopping === "run" ? <Shimmer>Stopping</Shimmer> : stopTarget.status === "queued" ? "Withdraw queued" : "Stop run"}
             </button>
           </div>
         )}
@@ -1458,13 +1485,16 @@ export function HistoryPanel({
             <FilterField value={filter} onChange={setFilter} placeholder="Filter sessions" />
           </div>
           <ul className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3 pt-1.5">
-            {!listed && <li className="px-3 py-4 text-w-sm"><Shimmer>Loading sessions</Shimmer></li>}
+            {!listed && <li><ListSkeleton rows={6} compact label="Loading sessions" /></li>}
             {listed && filter && !shown.length && <ListEmpty as="li" search>No sessions match.</ListEmpty>}
             {listed && !filter && !sessions.length && (
               <ListEmpty as="li">{effectiveAgentId ? "No sessions for this agent yet. They appear once it replies or starts a quest." : "No sessions yet. They appear once an agent replies or starts a quest."}</ListEmpty>
             )}
             {shown.map((s) => {
-              const usage = formatUsage(s.cost_usd, s.tokens);
+              const usage = formatUsage(s.cost_usd, s.tokens, false, {
+                inputTokens: s.input_tokens,
+                cachedInputTokens: s.cached_input_tokens,
+              });
               return (
                 <li key={s.id}>
                   <button
@@ -1610,6 +1640,7 @@ export function QuestBoard({
   const [filter, setFilter] = useState("");
   const [who, setWho] = useState<QuestWho>(readWho);
   const [person, setPerson] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const pickWho = (next: QuestWho) => {
     setWho(next);
     setPerson(null);
@@ -1617,6 +1648,7 @@ export function QuestBoard({
       window.localStorage.setItem(WHO_KEY, next);
     } catch {}
   };
+  const canCreateTask = Boolean(viewer && (viewer.role === "write" || viewer.role === "admin"));
   const everyone = useEveryone();
   const byId = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const others = useMemo(() => tasks.filter((t) => !ownsQuest(t, byId, viewer?.id)).length, [tasks, byId, viewer?.id]);
@@ -1625,7 +1657,7 @@ export function QuestBoard({
       (t) =>
         (everyone || who !== "agents" || ownsQuest(t, byId, viewer?.id)) &&
         (who === "all" ? everyone || ownsQuest(t, byId, viewer?.id) : who === "agents" ? !!t.assigned_agent_id : who === "people" ? !t.assigned_agent_id && !!t.assignee_user_id && (!person || t.assignee_user_id === person) : !t.assigned_agent_id && t.assignee_user_id === viewer?.id) &&
-        matchesQuery(filter, t.title, t.repo, statusLabel(t.status), t.assigned_agent_id ? byId.get(t.assigned_agent_id)?.name : null),
+        matchesQuery(filter, t.title, t.repo, t.handoff_note, statusLabel(t.status), t.assigned_agent_id ? byId.get(t.assigned_agent_id)?.name : null),
     );
   }, [tasks, byId, filter, everyone, viewer?.id, who, person]);
   const columns = useMemo(
@@ -1634,6 +1666,56 @@ export function QuestBoard({
   );
   const order = useMemo(() => columns.flatMap((c) => c.items.map((t) => t.id)), [columns]);
   const q = useQuestControls({ active, tasks, setTasks, agents, viewer, order });
+  const createTask = useCallback(
+    async (draft: NewTaskDraft) => {
+      const tempId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const optimisticTask: TaskBrief = {
+        id: tempId,
+        title: draft.title,
+        status: "todo",
+        repo: null,
+        pr_url: null,
+        assigned_agent_id: draft.assigned_agent_id,
+        assignee_user_id: draft.assignee_user_id,
+        result_content: null,
+        user_id: viewer?.id ?? null,
+        handoff_note: draft.handoff_note,
+      };
+      if (draft.assignee_user_id) {
+        if (who === "agents") pickWho("people");
+        else if (who === "mine" && draft.assignee_user_id !== viewer?.id) pickWho("people");
+        else if (who === "people" && person && draft.assignee_user_id !== person) setPerson(draft.assignee_user_id);
+      } else if (draft.assigned_agent_id && (who === "people" || who === "mine")) {
+        pickWho("all");
+      }
+      setTasks((prev) => [optimisticTask, ...prev]);
+      try {
+        const created = await worldApi.createTask({
+          title: draft.title,
+          description: draft.description || undefined,
+          assigned_agent_id: draft.assigned_agent_id,
+          assignee_user_id: draft.assignee_user_id,
+          handoff_note: draft.handoff_note,
+        });
+        setTasks((prev) => {
+          const withoutDup = prev.filter((item) => item.id !== created.id);
+          let replaced = false;
+          const next = withoutDup.map((item) => {
+            if (item.id === tempId) {
+              replaced = true;
+              return created;
+            }
+            return item;
+          });
+          return replaced ? next : [created, ...next];
+        });
+      } catch (error) {
+        setTasks((prev) => prev.filter((item) => item.id !== tempId));
+        q.notify(formatCreateTaskError(error));
+      }
+    },
+    [viewer?.id, who, person, setTasks, q],
+  );
   const acceptDrop = (e: React.DragEvent, column: string) => {
     if (!dragging) return;
     e.preventDefault();
@@ -1653,6 +1735,12 @@ export function QuestBoard({
           ))}
         </div>}
         {(who === "all" || who === "agents") && <ScopeToggle others={others} className={SOLO ? "ml-auto" : undefined} />}
+        {canCreateTask && (
+          <button type="button" onClick={() => setCreating(true)} className={BTN_PRIMARY_SM}>
+            <Plus size={13} weight="bold" />
+            New task
+          </button>
+        )}
       </div>
       {who === "people" && (
         <PeopleStrip tasks={tasks} people={q.people} person={person} onPick={setPerson} />
@@ -1729,7 +1817,7 @@ export function QuestBoard({
                         q.toggle(t.id, e.shiftKey);
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && e.target === e.currentTarget && a) onOpenQuest(t);
+                        if (e.key === "Enter" && e.target === e.currentTarget && (a || t.assignee_user_id)) onOpenQuest(t);
                       }}
                       className={cn(
                         ITEM_CARD,
@@ -1761,9 +1849,14 @@ export function QuestBoard({
                           onClick={() => onOpenQuest(t)}
                           title="Open the quest"
                           className="min-w-0 flex-1 rounded text-left outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal disabled:cursor-default"
-                          disabled={!a}
+                          disabled={!a && !t.assignee_user_id}
                         >
                           <span className="block text-pretty font-semibold leading-snug text-w-strong">{t.title}</span>
+                          {t.handoff_note && (
+                            <span className="mt-1 line-clamp-2 block text-w-xs leading-snug text-w-text2">
+                              {t.handoff_note}
+                            </span>
+                          )}
                           {questNeedsYou(t) && (
                             <span className={cn(PILL_WARN, "mt-1")} title="This quest is waiting for you">
                               Needs you
@@ -1849,6 +1942,16 @@ export function QuestBoard({
         onClear={q.clear}
       />
       {q.overlay}
+      <NewTaskDialog
+        open={creating}
+        agents={agents}
+        people={q.people}
+        viewer={viewer}
+        defaultKind={who === "people" || who === "mine" ? "person" : "agent"}
+        defaultPersonId={who === "people" ? person : who === "mine" ? (viewer?.id ?? null) : null}
+        onClose={() => setCreating(false)}
+        onCreate={createTask}
+      />
     </div>
   );
 }
@@ -1880,6 +1983,20 @@ export function describeNotification(e: WorldEvent, names: Map<string, string>):
       return `${who}'s quest is done: the PR for "${str("title")}" was merged`;
     case "task.pr_closed":
       return `The PR for ${who}'s quest "${str("title")}" was closed without merging`;
+    case "task.assigned":
+      if (typeof p.assignee_user_id === "string") {
+        const by = str("by") || who;
+        const note = str("handoff_note");
+        return `${by} handed you a task: ${str("title")}${note ? ` - ${note.slice(0, 120)}` : ""}`;
+      }
+      return `${who} picked up a task: ${str("title")}`;
+    case "task.updated":
+      if (typeof p.assignee_user_id === "string") {
+        const by = str("by") || who;
+        const note = str("handoff_note");
+        return `${by} handed you a task: ${str("title")}${note ? ` - ${note.slice(0, 120)}` : ""}`;
+      }
+      return `${who} updated a task: ${str("title")}`;
     case "action.ran":
     case "action.skipped":
     case "action.failed":
@@ -1965,7 +2082,7 @@ export function openNotification(e: WorldEvent, onOpenAgent: (id: string) => voi
   }
   else if (e.type === "runner.disk_low") requestSetup("storage");
   else if (roomAsk(e)) openRoomAsk(roomAsk(e)!, e.agent_id);
-  else if (e.type.startsWith("action.") && e.task_id)
+  else if ((e.type.startsWith("action.") || e.type === "task.assigned" || e.type === "task.updated") && e.task_id)
     window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: e.task_id, agentId: e.agent_id } }));
   else if (e.agent_id) onOpenAgent(e.agent_id);
   else return false;

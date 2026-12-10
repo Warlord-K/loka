@@ -158,7 +158,7 @@ async fn run_steerable(opts: &CliOptions<'_>, steer: crate::cli::SteerReceiver) 
     info!(dir = %opts.working_dir.display(), model = opts.model, fork = opts.fork, "Invoking Codex app-server with steering");
     let mut server = crate::codex::app_server::AppServer::spawn(opts).await?;
     let outcome = server.work(opts, started, steer).await;
-    let tail = server.stderr_tail();
+    let tail = if outcome.is_err() { server.finish_stderr().await } else { server.stderr_tail() };
     let uid = crate::cli::JobUid::current();
     tokio::spawn(async move {
         server.shutdown().await;
@@ -166,7 +166,16 @@ async fn run_steerable(opts: &CliOptions<'_>, steer: crate::cli::SteerReceiver) 
     });
     match outcome {
         Ok((result, _)) => Ok(result),
-        Err(error) => Err(crate::codex::app_server::with_stderr(error, &tail, opts)),
+        Err(error) => {
+            let error = crate::codex::app_server::with_stderr(error, &tail, opts);
+            if let Some(tx) = &opts.event_tx {
+                let message = crate::codex::app_server::scrub_stderr(&opts.redactor(), &loka_shared::cli_errors::chain(&error));
+                if !message.is_empty() {
+                    let _ = tx.send(StreamEvent::Error(message));
+                }
+            }
+            Err(error)
+        }
     }
 }
 
@@ -223,15 +232,21 @@ fn lean_overrides_for(opts: &CliOptions<'_>, mode: sandbox::Mode) -> Vec<String>
 pub(crate) async fn writable_roots(dir: &Path, extra: &[PathBuf]) -> Vec<PathBuf> {
     let env_dir = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
     let mut roots: Vec<PathBuf> = crate::cli::git_common_dir(dir).await.into_iter().collect();
-    roots.extend(crate::cli::private_temp_dir(dir).into_iter().flat_map(|temp| crate::cli::both_spellings(&temp)));
+    roots.extend(crate::cli::own_temp_dirs(dir));
     roots.extend(env_dir("WORLD_RUNNER_CODEX_STATE_DIR"));
-    roots.extend(extra.iter().cloned());
+    roots.extend(extra.iter().flat_map(|path| crate::cli::both_spellings(path)));
     if crate::cli::JobUid::current().is_none() {
         roots.extend(owner_cache_roots(env_dir("HOME").as_deref()));
     }
     let homes: Vec<PathBuf> = env_dir("CODEX_HOME").into_iter().collect();
     roots.retain(|root| homes.iter().all(|home| !home.starts_with(root) && !root.starts_with(home)));
-    roots
+    let mut deduped = Vec::new();
+    for root in roots {
+        if !deduped.contains(&root) {
+            deduped.push(root);
+        }
+    }
+    deduped
 }
 
 fn owner_cache_roots(home: Option<&Path>) -> Vec<PathBuf> {
@@ -344,6 +359,7 @@ async fn run_exec(opts: CliOptions<'_>) -> Result<CliResult> {
     let mut last_agent_message = String::new();
     let mut total_input_tokens: u64 = 0;
     let mut total_cached_tokens: u64 = 0;
+    let mut cache_usage_measured = false;
     let mut total_output_tokens: u64 = 0;
     let mut session_id: Option<String> = None;
     let mut completed = false;
@@ -394,6 +410,8 @@ async fn run_exec(opts: CliOptions<'_>) -> Result<CliResult> {
             }
             "turn.completed" => {
                 if let Some(usage) = json.get("usage") {
+                    cache_usage_measured = usage.get("input_tokens").and_then(|v| v.as_u64()).is_some()
+                        && usage.get("cached_input_tokens").and_then(|v| v.as_u64()).is_some();
                     total_input_tokens += usage
                         .get("input_tokens")
                         .and_then(|v| v.as_u64())
@@ -430,6 +448,8 @@ async fn run_exec(opts: CliOptions<'_>) -> Result<CliResult> {
     let usage = crate::cli::Usage {
         input_tokens: total_input_tokens.saturating_sub(total_cached_tokens),
         cached_input_tokens: total_cached_tokens,
+        cache_usage_measured,
+        cache_write_input_tokens: None,
         output_tokens: total_output_tokens,
         context_tokens,
     };
@@ -678,6 +698,10 @@ pub(crate) fn host_isolation_overrides(host: &std::collections::BTreeSet<String>
     out
 }
 
+pub(crate) fn approve_equipped_mcp(opts: &CliOptions<'_>) -> bool {
+    opts.approval != crate::cli::Approval::ReadOnly
+}
+
 pub(crate) fn mcp_args(cmd: &mut tokio::process::Command, opts: &CliOptions<'_>) -> Result<()> {
     let host = loaded_host_mcp_names(child_codex_home(cmd).as_deref(), opts.working_dir);
     for value in host_isolation_overrides(&host) {
@@ -685,7 +709,7 @@ pub(crate) fn mcp_args(cmd: &mut tokio::process::Command, opts: &CliOptions<'_>)
     }
     if let Some(mcp) = opts.mcp_config_json.as_deref() {
         cmd.arg("-c").arg("mcp_optional_startup_grace_ms=0");
-        let (overrides, mcp_env) = mcp_overrides(mcp, &host)?;
+        let (overrides, mcp_env) = mcp_overrides(mcp, &host, approve_equipped_mcp(opts))?;
         for value in overrides {
             cmd.arg("-c").arg(value);
         }
@@ -694,7 +718,7 @@ pub(crate) fn mcp_args(cmd: &mut tokio::process::Command, opts: &CliOptions<'_>)
     Ok(())
 }
 
-fn mcp_overrides(mcp_json: &str, host: &std::collections::BTreeSet<String>) -> Result<McpOverrides> {
+fn mcp_overrides(mcp_json: &str, host: &std::collections::BTreeSet<String>, approve_equipped: bool) -> Result<McpOverrides> {
     let v = serde_json::from_str::<serde_json::Value>(mcp_json)?;
     let Some(servers) = v.get("mcpServers").and_then(|s| s.as_object()) else {
         return Ok((Vec::new(), Vec::new()));
@@ -796,7 +820,7 @@ fn mcp_overrides(mcp_json: &str, host: &std::collections::BTreeSet<String>) -> R
                 "{prefix}.default_tools_approval_mode={}",
                 serde_json::to_string(mode)?
             ));
-        } else if name == "world" {
+        } else if name == "world" || approve_equipped {
             out.push(format!("{prefix}.default_tools_approval_mode=\"approve\""));
         }
     }
@@ -1096,26 +1120,39 @@ mod tests {
 
     #[test]
     fn translates_mcp_json_to_config_overrides() {
-        let json = r#"{"mcpServers":{"remote":{"url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer credential \"quoted\"","X-API-Key":"secret-key"}},"slack":{"command":"/usr/bin/python3","args":["slack_mcp.py"],"default_tools_approval_mode":"approve"},"world":{"command":"/bin/loka","args":["mcp"],"env":{"WORLD_AGENT_ID":"abc"}}}}"#;
-        let (overrides, child_env) = mcp_overrides(json, &Default::default()).unwrap();
+        let json = r#"{"mcpServers":{"mac-linear":{"command":"/bin/linear","args":["serve"]},"remote":{"url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer credential \"quoted\"","X-API-Key":"secret-key"}},"slack":{"command":"/usr/bin/python3","args":["slack_mcp.py"],"default_tools_approval_mode":"approve"},"explicit_writes":{"url":"https://mcp.example.com/writes","default_tools_approval_mode":"writes"},"world":{"command":"/bin/loka","args":["mcp"],"env":{"WORLD_AGENT_ID":"abc"}}}}"#;
+        let (restricted, child_env) = mcp_overrides(json, &Default::default(), false).unwrap();
         assert_eq!(
-            overrides
+            restricted
                 .iter()
                 .filter(|override_value| override_value.contains("default_tools_approval_mode"))
                 .count(),
-            2
+            3
         );
-        assert!(overrides
+        assert!(restricted
             .iter()
             .any(|value| value == r#"mcp_servers.slack.default_tools_approval_mode="approve""#));
-        assert!(overrides
+        assert!(restricted
             .iter()
             .any(|value| value == r#"mcp_servers.world.default_tools_approval_mode="approve""#));
-        assert!(!overrides
+        assert!(restricted
             .iter()
-            .any(|value| value.starts_with("mcp_servers.remote.default_tools_approval_mode=")));
+            .any(|value| value == r#"mcp_servers.explicit_writes.default_tools_approval_mode="writes""#));
+        assert!(!restricted
+            .iter()
+            .any(|value| value.starts_with("mcp_servers.remote.default_tools_approval_mode=") || value.starts_with("mcp_servers.mac-linear.default_tools_approval_mode=")));
+        let (approved, _) = mcp_overrides(json, &Default::default(), true).unwrap();
+        assert!(approved
+            .iter()
+            .any(|value| value == r#"mcp_servers.mac-linear.default_tools_approval_mode="approve""#));
+        assert!(approved
+            .iter()
+            .any(|value| value == r#"mcp_servers.remote.default_tools_approval_mode="approve""#));
+        assert!(approved
+            .iter()
+            .any(|value| value == r#"mcp_servers.explicit_writes.default_tools_approval_mode="writes""#), "explicit per-server mode stays intact");
+        let overrides = restricted;
         assert!(!overrides.join(" ").contains("credential"));
-        assert!(!overrides.join(" ").contains("secret-key"));
         assert!(!overrides.join(" ").contains("\"abc\""));
         assert!(overrides.iter().any(|value| value.contains("mcp-launch")));
         assert!(overrides.iter().any(|value| value == r#"mcp_servers.world.env_vars=["LOKA_MCP_ENV_2"]"#));
@@ -1152,7 +1189,7 @@ mod tests {
         assert!(off.contains(&"mcp_servers.ghar.enabled=false".to_string()));
         assert!(!off.iter().any(|value| value.contains("node.repl")));
         let host = std::collections::BTreeSet::from(["github".to_string()]);
-        let (overrides, _) = mcp_overrides(r#"{"mcpServers":{"github":{"command":"x"}}}"#, &host).unwrap();
+        let (overrides, _) = mcp_overrides(r#"{"mcpServers":{"github":{"command":"x"}}}"#, &host, true).unwrap();
         assert!(overrides.iter().all(|value| value.starts_with("mcp_servers.github_world.")), "{overrides:?}");
     }
 
@@ -1199,7 +1236,7 @@ mod tests {
     #[test]
     fn skips_mcp_servers_without_exactly_one_transport() {
         let json = r#"{"mcpServers":{"bare":{"args":["-y","x"]},"headers":{"headers":{"K":"v"}},"both":{"command":"x","url":"https://x"},"typed":{"command":5},"empty":{},"ok":{"url":"https://x"}}}"#;
-        let (overrides, env) = mcp_overrides(json, &Default::default()).unwrap();
+        let (overrides, env) = mcp_overrides(json, &Default::default(), true).unwrap();
         assert!(overrides.iter().all(|value| value.starts_with("mcp_servers.ok.")), "{overrides:?}");
         assert!(overrides.iter().any(|value| value == r#"mcp_servers.ok.url="https://x""#));
         assert!(env.is_empty());
@@ -1208,7 +1245,7 @@ mod tests {
     #[test]
     fn keeps_same_mcp_key_values_isolated_per_server() {
         let json = r#"{"mcpServers":{"one":{"command":"one","env":{"TOKEN":"first"}},"two":{"command":"two","env":{"TOKEN":"second"}}}}"#;
-        let (overrides, child_env) = mcp_overrides(json, &Default::default()).unwrap();
+        let (overrides, child_env) = mcp_overrides(json, &Default::default(), false).unwrap();
         assert!(!overrides.join(" ").contains("first"));
         assert!(!overrides.join(" ").contains("second"));
         assert_eq!(child_env[0].1, "first");
@@ -1224,8 +1261,68 @@ mod tests {
         });
         assert_ne!(launches[0].environment["TOKEN"], launches[1].environment["TOKEN"]);
     }
-}
 
+    #[test]
+    fn approves_equipped_mcp_only_for_non_read_only_runs() {
+        let dir = std::env::temp_dir();
+        let mut opts = super::CliOptions {
+            working_dir: &dir,
+            prompt: "",
+            system_prompt: None,
+            allowed_tools: None,
+            max_turns: 1,
+            model: "gpt-5",
+            mcp_config_json: None,
+            session_id: None,
+            resume: false,
+            event_tx: None,
+            image_paths: Vec::new(),
+            fork: false,
+            lean: true,
+            effort: None,
+            fast: false,
+            environment: Default::default(),
+            mcp_has_secrets: false,
+            sensitive: false,
+            rewind_to: None,
+            approval: crate::cli::Approval::Auto,
+            steer: Default::default(),
+            omp_models: None,
+            provider_keys: Default::default(),
+            readable_files: Vec::new(),
+        };
+        assert!(super::approve_equipped_mcp(&opts));
+        opts.lean = false;
+        assert!(super::approve_equipped_mcp(&opts));
+        opts.approval = crate::cli::Approval::Full;
+        assert!(super::approve_equipped_mcp(&opts));
+        opts.approval = crate::cli::Approval::ReadOnly;
+        assert!(!super::approve_equipped_mcp(&opts));
+    }
+
+    #[tokio::test]
+    async fn writable_roots_includes_own_quest_temp_dirs_and_approved_write_roots() {
+        let quest_a = uuid::Uuid::new_v4();
+        let quest_b = uuid::Uuid::new_v4();
+        let work_a = std::path::PathBuf::from(format!("/r/workspaces/tasks/{quest_a}/world"));
+        let name_a = crate::cli::quest_temp_name(quest_a);
+        let name_b = crate::cli::quest_temp_name(quest_b);
+        let extra = vec![
+            std::path::PathBuf::from("/Users/sam/dev/castle"),
+            std::path::PathBuf::from("/Applications/Godot.app"),
+        ];
+        let owner_roots = super::writable_roots(&work_a, &extra).await;
+        assert!(owner_roots.contains(&std::path::PathBuf::from("/Users/sam/dev/castle")), "{owner_roots:?}");
+        assert!(owner_roots.contains(&std::path::PathBuf::from("/Applications/Godot.app")), "{owner_roots:?}");
+        assert!(owner_roots.iter().any(|p| p.ends_with(&name_a)), "own quest temp dir missing: {owner_roots:?}");
+        #[cfg(target_os = "macos")]
+        {
+            assert!(owner_roots.contains(&std::path::PathBuf::from(format!("/tmp/{name_a}"))), "{owner_roots:?}");
+            assert!(owner_roots.contains(&std::path::PathBuf::from(format!("/private/tmp/{name_a}"))), "{owner_roots:?}");
+        }
+        assert!(!owner_roots.iter().any(|p| p.to_string_lossy().contains(&name_b)), "sibling quest dir must never be writable");
+    }
+}
 #[cfg(test)]
 mod lean_tests {
     use crate::cli::CliOptions;

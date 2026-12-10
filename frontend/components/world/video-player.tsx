@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { CornersIn, CornersOut, FastForward, Pause, PictureInPicture, Play, Rewind, SpeakerHigh, SpeakerLow, SpeakerX } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
+import { hasMediaFragment, needsManualPreviewSeek, previewSeekTime, VIDEO_PREVIEW_SECONDS, videoPreviewSrc } from "@/lib/video-preview";
 import { FOCUS } from "./styles";
 
 const SPEEDS = [1, 1.25, 1.5, 2, 0.5];
@@ -19,12 +20,77 @@ export function clock(seconds: number): string {
 
 const BAR_BTN = cn("grid size-7 shrink-0 @md/video:size-8 place-items-center rounded-md text-w-text2 transition-[background-color,color,transform,translate,scale,rotate] duration-150 ease-w-press hover:bg-w-sand hover:text-w-strong active:scale-[0.94] motion-reduce:transform-none", FOCUS, "focus-visible:ring-offset-0");
 
+export function PreviewVideo({
+  src,
+  className,
+  onDuration,
+  onReady,
+}: {
+  src: string;
+  className?: string;
+  onDuration?: (duration: number) => void;
+  onReady?: () => void;
+}) {
+  const video = useRef<HTMLVideoElement>(null);
+  const onReadyRef = useRef(onReady);
+  useEffect(() => {
+    onReadyRef.current = onReady;
+  }, [onReady]);
+  const [ready, setReady] = useState(false);
+  const mediaSrc = videoPreviewSrc(src);
+
+  const markReady = useCallback(() => {
+    setReady(true);
+    onReadyRef.current?.();
+  }, []);
+
+  useEffect(() => {
+    const el = video.current;
+    if (el && el.readyState >= 2) {
+      setReady(true);
+      onReadyRef.current?.();
+    } else {
+      setReady(false);
+    }
+  }, [mediaSrc]);
+
+  return (
+    <video
+      ref={video}
+      src={mediaSrc}
+      preload="metadata"
+      muted
+      playsInline
+      tabIndex={-1}
+      aria-hidden
+      onLoadedMetadata={(e) => {
+        const el = e.currentTarget;
+        if (Number.isFinite(el.duration) && el.duration > 0) onDuration?.(el.duration);
+        if (needsManualPreviewSeek(src, el.duration)) {
+          try {
+            el.currentTime = previewSeekTime(el.duration);
+          } catch {}
+        }
+      }}
+      onLoadedData={markReady}
+      onSeeked={markReady}
+      onCanPlay={markReady}
+      onError={markReady}
+      className={cn("transition-opacity duration-300 ease-w-out", ready ? "opacity-100" : "opacity-0", className)}
+    />
+  );
+}
+
 export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, className, videoClassName }: { src: string; name: string; keys?: MutableRefObject<((e: KeyboardEvent) => boolean) | null>; autoPlay?: boolean; fit?: boolean; className?: string; videoClassName?: string }) {
+  const previewable = !autoPlay && !hasMediaFragment(src);
+  const mediaSrc = previewable ? videoPreviewSrc(src) : src;
   const [ratio, setRatio] = useState(16 / 9);
   const box = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const idle = useRef(0);
+  const atPreview = useRef(previewable);
+  const [ready, setReady] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -37,6 +103,15 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, cla
   const [hover, setHover] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
 
+  useEffect(() => {
+    atPreview.current = previewable;
+    setPlaying(false);
+    setTime(0);
+    setDuration(0);
+    setBuffered(0);
+    setReady(Boolean(video.current && video.current.readyState >= 2));
+  }, [mediaSrc, previewable]);
+
   const wake = useCallback(() => {
     setShown(true);
     window.clearTimeout(idle.current);
@@ -48,8 +123,18 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, cla
   const toggle = useCallback(() => {
     const el = video.current;
     if (!el) return;
-    if (el.paused) void el.play().catch(() => {});
-    else el.pause();
+    if (el.paused) {
+      if (atPreview.current) {
+        atPreview.current = false;
+        if (el.currentTime > 0 && el.currentTime <= VIDEO_PREVIEW_SECONDS + 0.05) {
+          el.currentTime = 0;
+          setTime(0);
+        }
+      }
+      void el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
     wake();
   }, [wake]);
 
@@ -57,6 +142,7 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, cla
     (delta: number) => {
       const el = video.current;
       if (!el) return;
+      atPreview.current = false;
       el.currentTime = Math.min(Math.max(0, el.currentTime + delta), el.duration || el.currentTime + delta);
       wake();
     },
@@ -112,6 +198,7 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, cla
   const scrubTo = (clientX: number) => {
     const el = video.current;
     if (!el || !duration) return;
+    atPreview.current = false;
     el.currentTime = fraction(clientX) * duration;
     setTime(el.currentTime);
   };
@@ -135,7 +222,7 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, cla
     >
       <video
         ref={video}
-        src={src}
+        src={mediaSrc}
         autoPlay={autoPlay}
         preload="metadata"
         playsInline
@@ -143,18 +230,40 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, cla
         onClick={toggle}
         onDoubleClick={toggleFull}
         onPlay={() => {
+          if (atPreview.current && video.current) {
+            atPreview.current = false;
+            if (video.current.currentTime > 0 && video.current.currentTime <= VIDEO_PREVIEW_SECONDS + 0.05) {
+              video.current.currentTime = 0;
+              setTime(0);
+            }
+          }
           setPlaying(true);
+          setReady(true);
           wake();
         }}
         onPause={() => {
           setPlaying(false);
           wake();
         }}
-        onTimeUpdate={(e) => !dragging && setTime(e.currentTarget.currentTime)}
-        onLoadedMetadata={(e) => {
-          setDuration(e.currentTarget.duration);
-          if (e.currentTarget.videoWidth && e.currentTarget.videoHeight) setRatio(e.currentTarget.videoWidth / e.currentTarget.videoHeight);
+        onTimeUpdate={(e) => {
+          if (dragging) return;
+          if (atPreview.current && e.currentTarget.paused) return;
+          setTime(e.currentTarget.currentTime);
         }}
+        onLoadedMetadata={(e) => {
+          const el = e.currentTarget;
+          setDuration(el.duration);
+          if (el.videoWidth && el.videoHeight) setRatio(el.videoWidth / el.videoHeight);
+          if (previewable && needsManualPreviewSeek(src, el.duration)) {
+            try {
+              el.currentTime = previewSeekTime(el.duration);
+            } catch {}
+          }
+        }}
+        onLoadedData={() => setReady(true)}
+        onSeeked={() => setReady(true)}
+        onCanPlay={() => setReady(true)}
+        onError={() => setReady(true)}
         onDurationChange={(e) => setDuration(e.currentTarget.duration)}
         onProgress={(e) => {
           const el = e.currentTarget;
@@ -165,7 +274,7 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, cla
           setMuted(e.currentTarget.muted);
         }}
         onRateChange={(e) => setSpeed(e.currentTarget.playbackRate)}
-        className={cn("block max-h-full max-w-full", full || fit ? "h-full w-full object-contain" : (videoClassName ?? "max-h-[calc(100dvh-6rem)]"))}
+        className={cn("block max-h-full max-w-full transition-opacity duration-200 ease-w-out", ready ? "opacity-100" : "opacity-0", full || fit ? "h-full w-full object-contain" : (videoClassName ?? "max-h-[calc(100dvh-6rem)]"))}
       />
       <div
         className={cn(

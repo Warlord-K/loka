@@ -444,12 +444,17 @@ impl<'a> StartBrief<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn base_task_prompt(
+    agent: &WorldAgent,
     task: &AgentTask,
     dir: &str,
     options: &QuestOptions,
     scaffold: loka_shared::ledgers::PromptScaffold,
-    context: [&str; 3],
+    rules: &str,
+    block: &str,
+    notes: &str,
+    agent_notes: &str,
     handoff: Option<&str>,
     brief: Option<&str>,
 ) -> String {
@@ -458,10 +463,15 @@ fn base_task_prompt(
     } else {
         prompts::task_for(task, dir, scaffold)
     };
-    for part in context {
-        if !part.is_empty() {
-            prompt.push_str(&format!("\n\n{part}"));
-        }
+    let identity = prompts::task_identity(agent);
+    let stable = [identity.as_str(), rules, notes, agent_notes]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    prompt = prompts::with_stable_context(prompt, &stable);
+    if !block.is_empty() {
+        prompt.push_str(&format!("\n\n{block}"));
     }
     if let Some(handoff) = handoff.filter(|value| !value.is_empty()) {
         prompt.push_str(&format!("\n\n{handoff}"));
@@ -591,6 +601,13 @@ pub async fn open_sessions(
             .unwrap_or_default(),
         _ => String::new(),
     };
+    let agent_notes = store
+        .own_notes_skill(agent.id, agent.owner_user_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|skill| loka_shared::world::with_notes(String::new(), Some(&skill.body)).trim().to_string())
+        .unwrap_or_default();
     let handoff = store.quest_handoff(task.id).await.ok().flatten();
     let room = store.room_asking(task.id).await?;
     let asking = match room.as_ref().filter(|room| world_tools && room.mode().asks()) {
@@ -637,6 +654,11 @@ pub async fn open_sessions(
                 usage_baseline: if fork { main.usage_baseline.clone() } else { json!({}) },
             })
             .await?;
+        if !racing {
+            store
+                .cancel_superseded_quest_runs(task.id, session.id, "Superseded by a new session")
+                .await?;
+        }
         let session = store.set_session_review(session.id, review && !racing && !options.quick(), reviewer).await?;
         let (scaffold, model_tier) = loka_shared::ledgers::choose_prompt_scaffold(
             loka_shared::ledgers::ScaffoldMode::from_env(),
@@ -644,7 +666,7 @@ pub async fn open_sessions(
             task.id,
         );
         let recorded_scaffold = if options.quick() { "quick" } else { scaffold.as_str() };
-        let mut prompt = base_task_prompt(task, dir, options, scaffold, [rules, &block, &notes], handoff.as_deref(), brief);
+        let mut prompt = base_task_prompt(agent, task, dir, options, scaffold, rules, &block, &notes, &agent_notes, handoff.as_deref(), brief);
         if !options.quick() && !racing && scaffold != loka_shared::ledgers::PromptScaffold::Frontier {
             prompt.push_str(&format!("\n\n{}", prompts::quest_feature_map("your person")));
         }
@@ -702,7 +724,9 @@ pub async fn open_sessions(
             }
         }
         if !fork {
-            prompt = format!("{}\n\n{}", store.fresh_start_memory(agent, &fresh_intro(agent, &backend, too_large)).await?, prompts::unforked(&prompt));
+            prompt = prompts::unforked(&prompt);
+            let memory = store.handoff_memory(agent.id, &fresh_intro(agent, &backend, too_large)).await?;
+            prompt.push_str(&format!("\n\n{memory}"));
         }
         let new_run = NewRun {
             session_id: session.id,
@@ -767,6 +791,13 @@ pub async fn fan_out_sessions(
             .unwrap_or_default(),
         _ => String::new(),
     };
+    let agent_notes = store
+        .own_notes_skill(agent.id, agent.owner_user_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|skill| loka_shared::world::with_notes(String::new(), Some(&skill.body)).trim().to_string())
+        .unwrap_or_default();
     let quest_handoff = match prework_session.asked_by.as_ref().and_then(|value| value.get("quest_handoff")) {
         Some(Value::String(value)) => Some(value.clone()),
         Some(Value::Null) => None,
@@ -802,17 +833,15 @@ pub async fn fan_out_sessions(
             task.id,
         );
         let recorded_scaffold = if options.quick() { "quick" } else { scaffold.as_str() };
-        let mut prompt = base_task_prompt(task, dir, options, scaffold, [rules, &block, &notes], quest_handoff.as_deref(), brief);
+        let mut prompt = base_task_prompt(agent, task, dir, options, scaffold, rules, &block, &notes, &agent_notes, quest_handoff.as_deref(), brief);
         prompt.push_str(&format!(
             "\n\nYou are attempt {attempt} of {} at this quest. The other attempts work on the same task at the same time in their own workspaces, and an independent judge picks the one that ships. Work only in your workspace and do your best complete version.\n\n[best-of prework handoff]\nThe preference check already ran once for every attempt. Do not repeat it or ask the settled questions again. Use this shared context:\n{prework_handoff}",
             options.attempts
         ));
         if !fork {
-            prompt = format!(
-                "{}\n\n{}",
-                store.fresh_start_memory(agent, &fresh_intro(agent, &backend, too_large)).await?,
-                prompts::unforked(&prompt)
-            );
+            prompt = prompts::unforked(&prompt);
+            let memory = store.handoff_memory(agent.id, &fresh_intro(agent, &backend, too_large)).await?;
+            prompt.push_str(&format!("\n\n{memory}"));
         }
         attempts.push(BestOfAttempt {
             backend,
@@ -836,7 +865,7 @@ pub fn fresh_intro(agent: &WorldAgent, backend: &str, choice: Option<ForkChoice>
     let used = match choice {
         Some(ForkChoice::Fresh { used, .. }) => Some(used),
         Some(ForkChoice::Lean { .. }) => {
-            return loka_shared::context::lean_intro(&agent.name, backend, agent.persona.as_deref(), agent.system_prompt_addendum.as_deref());
+            return loka_shared::context::lean_intro(&agent.name, backend, None, None);
         }
         _ => None,
     };
@@ -1765,7 +1794,7 @@ mod tests {
     }
 
     fn task_ref(id: &str, title: &str) -> TaskRef {
-        TaskRef { id: id.parse().unwrap(), title: title.into(), status: "todo".into(), assigned_agent_id: None, user_id: Uuid::nil() }
+        TaskRef { id: id.parse().unwrap(), title: title.into(), status: "todo".into(), assigned_agent_id: None, user_id: Uuid::nil(), assignee_user_id: None }
     }
 
     #[test]

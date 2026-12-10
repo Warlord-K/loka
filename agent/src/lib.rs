@@ -25,6 +25,8 @@ mod music_tools;
 mod browser_tools;
 #[path = "world/tabs_tools.rs"]
 mod tabs_tools;
+#[path = "world/connections_tools.rs"]
+mod connections_tools;
 
 #[path = "world/reports_tools.rs"]
 mod reports_tools;

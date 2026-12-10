@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowsClockwise, ArrowsOutSimple, Cube, FileAudio, FilePdf, FilmStrip, GridFour, ImageSquare, MagnifyingGlassMinus, MagnifyingGlassPlus, Polygon, SunDim } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { Shimmer } from "@/components/world/shimmer";
+import { VideoPlayer } from "../video-player";
 
 export type MediaKind = "image" | "model" | "audio" | "video" | "pdf";
 
@@ -572,15 +573,16 @@ export function WorkbenchMediaViewer({ path, size, data, text }: { path: string;
   }
 
   if (kind === "video") {
+    const fileName = path.split("/").pop() ?? path;
     return (
       <div className="flex h-full min-h-0 flex-col bg-w-term-bg text-w-term-text">
         <div className="flex items-center gap-2 border-b border-w-term-line bg-w-term-bar px-3 py-1.5 text-w-xs text-w-term-dim">
           <FilmStrip size={14} className="text-w-term-cursor" />
-          <span className="truncate text-w-term-text">{path.split("/").pop() ?? path}</span>
+          <span className="truncate text-w-term-text">{fileName}</span>
           <span className="ml-auto font-mono">{formatBytes(size)}</span>
         </div>
-        <div className="flex min-h-0 flex-1 items-center justify-center bg-[#121214] p-4">
-          <video controls playsInline src={url} className="max-h-full max-w-full rounded-lg border border-w-term-line bg-black shadow-[0_6px_28px_rgba(0,0,0,0.45)]" />
+        <div className="grid min-h-0 w-full flex-1 place-items-center bg-w-term-bg p-4 @container-size">
+          <VideoPlayer key={url} src={url} name={fileName} autoPlay={false} fit className="border-w-term-line shadow-[0_6px_28px_rgba(0,0,0,0.45)]" />
         </div>
       </div>
     );

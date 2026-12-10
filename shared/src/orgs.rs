@@ -280,11 +280,10 @@ impl WorldStore {
         .fetch_optional(self.pool())
         .await?;
         let Some((source, slug)) = source else { return Ok(None) };
-        let org_slug: String = sqlx::query_scalar("SELECT slug FROM orgs WHERE id = $1").bind(org).fetch_one(self.pool()).await?;
-        let base: String = format!("{}-{}", slug.chars().take(24).collect::<String>(), org_slug.chars().take(16).collect::<String>());
+        let base = slug;
         let mut handle = base.clone();
         let mut n = 2;
-        while self.slug_taken(&handle).await? {
+        while self.slug_taken(Some(org), &handle).await? {
             handle = format!("{base}-{n}");
             n += 1;
         }
@@ -338,6 +337,8 @@ pub(crate) const ORG_COLUMNS_FOR_TESTS: &str = "
 ALTER TABLE IF EXISTS agent_profiles ADD COLUMN IF NOT EXISTS org_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001';
 ALTER TABLE IF EXISTS world_mcp_servers ADD COLUMN IF NOT EXISTS org_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001';
 ALTER TABLE IF EXISTS world_skills ADD COLUMN IF NOT EXISTS org_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001';
+ALTER TABLE IF EXISTS world_skills DROP CONSTRAINT IF EXISTS world_skills_name_key;
+CREATE UNIQUE INDEX IF NOT EXISTS world_skills_org_name_key ON world_skills (org_id, name);
 ALTER TABLE world_shared_environment_agents DROP CONSTRAINT IF EXISTS world_shared_environment_agents_name_fkey;
 ALTER TABLE world_shared_environment ADD COLUMN IF NOT EXISTS org_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001';
 ALTER TABLE world_shared_environment DROP CONSTRAINT IF EXISTS world_shared_environment_pkey;

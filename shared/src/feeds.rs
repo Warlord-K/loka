@@ -10,6 +10,7 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::feed_intake::{self, Intake, Outcome};
+use crate::wake_gates::{feed_item_fields, outcome_of, WakeGateState};
 use crate::world::{emit_in, NewEvent, WorldStore};
 
 pub const FEED_EVENT: &str = "feed.item";
@@ -72,6 +73,9 @@ pub struct AgentFeed {
     pub turned_away: i64,
     pub turned_away_at: Option<DateTime<Utc>>,
     pub turned_away_why: Option<String>,
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub gate: WakeGateState,
 }
 
 impl AgentFeed {
@@ -582,7 +586,7 @@ pub fn webhook_items(format: &str, body: &[u8]) -> Vec<FeedItem> {
     }
 }
 
-pub(crate) const FEED_COLUMNS: &str = "id, agent_id, owner_user_id, created_by_agent, kind, name, url, token, format, filter, poll_secs, next_poll_at, last_polled_at, last_item_at, last_error, etag, last_modified, seen, primed, item_count, paused, created_at, updated_at, secret_ciphertext, secret_nonce, secret_set_at, secret_shown_at, allowed_ips, auth_grace_until, authed_at, unauth_at, auth_mode, intake, last_fields, turned_away, turned_away_at, turned_away_why";
+pub(crate) const FEED_COLUMNS: &str = "id, agent_id, owner_user_id, created_by_agent, kind, name, url, token, format, filter, poll_secs, next_poll_at, last_polled_at, last_item_at, last_error, etag, last_modified, seen, primed, item_count, paused, created_at, updated_at, secret_ciphertext, secret_nonce, secret_set_at, secret_shown_at, allowed_ips, auth_grace_until, authed_at, unauth_at, auth_mode, intake, last_fields, turned_away, turned_away_at, turned_away_why, condition, notify_mode, cooldown_minutes, last_signal_state, last_signal_at, last_signal_summary, last_output_hash, events_received, wakes_triggered, last_event_at, last_wake_at";
 
 impl WorldStore {
     pub async fn create_feed(&self, new: NewFeed<'_>) -> Result<AgentFeed> {
@@ -781,11 +785,7 @@ impl WorldStore {
         let mut seen: Vec<String> = fresh.iter().map(|i| i.id.clone()).collect();
         seen.extend(feed.seen.iter().cloned());
         seen.truncate(SEEN_CAP);
-        let wanted: Vec<FeedItem> = if feed.primed {
-            fresh.into_iter().filter(|i| matches_filter(feed.filter.as_deref(), i)).cloned().collect()
-        } else {
-            Vec::new()
-        };
+        let arrived: Vec<FeedItem> = if feed.primed { fresh.into_iter().cloned().collect() } else { Vec::new() };
         sqlx::query(
             "UPDATE agent_feeds SET seen = $2, primed = TRUE, etag = $3, last_modified = $4, last_error = NULL, updated_at = NOW() WHERE id = $1",
         )
@@ -795,10 +795,13 @@ impl WorldStore {
         .bind(last_modified)
         .execute(&mut *tx)
         .await?;
-        let delivered = wanted.len();
-        if delivered > 0 {
-            deliver_in(&mut tx, &feed, wanted).await?;
-        }
+        let delivered = match arrived.is_empty() {
+            true => 0,
+            false => match deliver_gated(&mut tx, &feed, arrived, None, None).await? {
+                Gated::Delivered(n) => n,
+                Gated::Filtered | Gated::Held(_) => 0,
+            },
+        };
         tx.commit().await?;
         Ok(delivered)
     }
@@ -820,23 +823,101 @@ impl WorldStore {
             }
         };
         self.note_feed_call(feed.id, &fields, None).await?;
-        let items: Vec<FeedItem> = items.into_iter().filter(|i| matches_filter(feed.filter.as_deref(), i)).collect();
-        if items.is_empty() {
-            return Ok(Intaken::Skipped("the feed's keyword filter left nothing".into()));
-        }
-        let n = items.len();
         let mut tx = self.pool().begin().await?;
-        deliver_from(&mut tx, feed, items, Some(checked)).await?;
+        let Some(feed) = sqlx::query_as::<_, AgentFeed>(&format!("SELECT {FEED_COLUMNS} FROM agent_feeds WHERE id = $1 FOR UPDATE"))
+            .bind(feed.id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            return Ok(Intaken::Skipped("the feed is gone".into()));
+        };
+        let parsed = serde_json::from_slice::<Value>(body).ok();
+        let gated = deliver_gated(&mut tx, &feed, items, parsed.as_ref(), Some(checked)).await?;
         tx.commit().await?;
-        Ok(Intaken::Delivered(n))
+        Ok(match gated {
+            Gated::Delivered(n) => Intaken::Delivered(n),
+            Gated::Filtered => Intaken::Skipped("the feed's keyword filter left nothing".into()),
+            Gated::Held(why) => Intaken::Skipped(why),
+        })
     }
 }
 
-async fn deliver_in(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, feed: &AgentFeed, items: Vec<FeedItem>) -> Result<()> {
-    deliver_from(tx, feed, items, None).await
+pub enum Gated {
+    Delivered(usize),
+    Filtered,
+    Held(String),
 }
 
-async fn deliver_from(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, feed: &AgentFeed, mut items: Vec<FeedItem>, checked: Option<Checked>) -> Result<()> {
+pub fn gate_items(feed: &AgentFeed, items: &[FeedItem], body: Option<&Value>, now: DateTime<Utc>) -> (Vec<bool>, Option<crate::conditional_schedules::TransitionResult>, Option<String>) {
+    let Some(gate) = feed.gate.gate() else {
+        return (vec![true; items.len()], None, None);
+    };
+    let outcomes: Vec<_> = items.iter().map(|i| outcome_of(FEED_EVENT, feed_item_fields(feed, i, body))).collect();
+    let (matched, result) = gate.decide_batch(&feed.gate, &outcomes, now);
+    (matched, result, outcomes.last().map(|o| o.output_hash.clone()))
+}
+
+async fn deliver_gated(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    feed: &AgentFeed,
+    items: Vec<FeedItem>,
+    body: Option<&Value>,
+    checked: Option<Checked>,
+) -> Result<Gated> {
+    let now = Utc::now();
+    let received = items.len() as i32;
+    let items: Vec<FeedItem> = items.into_iter().filter(|i| matches_filter(feed.filter.as_deref(), i)).collect();
+    let (matched, result, hash) = gate_items(feed, &items, body, now);
+    let wake = !items.is_empty() && result.as_ref().is_none_or(|r| r.action.wakes_agent());
+    sqlx::query(
+        "UPDATE agent_feeds
+         SET events_received = events_received + $2,
+             last_event_at = $3,
+             last_signal_state = COALESCE($4, last_signal_state),
+             last_signal_at = CASE WHEN $5 AND $4 IS NOT NULL THEN $3 ELSE last_signal_at END,
+             last_signal_summary = CASE WHEN $6 THEN $7 ELSE last_signal_summary END,
+             last_output_hash = COALESCE($8, last_output_hash)
+         WHERE id = $1",
+    )
+    .bind(feed.id)
+    .bind(received)
+    .bind(now)
+    .bind(result.as_ref().map(|r| r.next_state.as_str()))
+    .bind(wake)
+    .bind(result.as_ref().is_some_and(|r| r.matched))
+    .bind(result.as_ref().map(|r| r.summary.clone()))
+    .bind(hash)
+    .execute(&mut **tx)
+    .await?;
+    if items.is_empty() {
+        return Ok(Gated::Filtered);
+    }
+    if let Some(r) = result.as_ref().filter(|r| !r.action.wakes_agent()) {
+        let why = if r.matched { "the feed's condition matched, but its cooldown or transition rule held the wake" } else { "nothing matched the feed's condition" };
+        return Ok(Gated::Held(why.into()));
+    }
+    let kept: Vec<FeedItem> = items.into_iter().zip(matched).filter_map(|(item, hit)| hit.then_some(item)).collect();
+    let n = kept.len();
+    let condition = feed.gate.gate().map(|g| g.condition.summary());
+    let woke = deliver_from(tx, feed, kept, checked, condition).await?;
+    sqlx::query(
+        "UPDATE agent_feeds SET wakes_triggered = wakes_triggered + CASE WHEN $2 THEN 1 ELSE 0 END, last_wake_at = CASE WHEN $2 THEN $3 ELSE last_wake_at END WHERE id = $1",
+    )
+    .bind(feed.id)
+    .bind(woke)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(Gated::Delivered(n))
+}
+
+async fn deliver_from(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    feed: &AgentFeed,
+    mut items: Vec<FeedItem>,
+    checked: Option<Checked>,
+    condition: Option<String>,
+) -> Result<bool> {
     let unverified = checked == Some(Checked::Unverified);
     let total = items.len();
     items.truncate(MAX_ITEMS_PER_DELIVERY);
@@ -855,6 +936,9 @@ async fn deliver_from(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, feed: &Age
     }
     if let Some(checked) = checked {
         payload["checked"] = json!(checked.label());
+    }
+    if let Some(condition) = condition {
+        payload["condition"] = json!(condition);
     }
     let seq = emit_in(tx, &NewEvent::new(FEED_EVENT).agent(feed.agent_id).payload(payload.clone()), None).await?;
     sqlx::query("UPDATE agent_feeds SET item_count = item_count + $2, last_item_at = NOW() WHERE id = $1")
@@ -901,6 +985,7 @@ async fn deliver_from(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, feed: &Age
             .bind(seq)
             .execute(&mut **tx)
             .await?;
+        Ok(false)
     } else {
         sqlx::query("INSERT INTO agent_inbox (agent_id, kind, event_seq, payload) VALUES ($1, $2, $3, $4)")
             .bind(feed.agent_id)
@@ -909,8 +994,8 @@ async fn deliver_from(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, feed: &Age
             .bind(payload)
             .execute(&mut **tx)
             .await?;
+        Ok(true)
     }
-    Ok(())
 }
 
 pub async fn poll_due(store: &WorldStore) -> Result<usize> {
@@ -1177,6 +1262,21 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1]["feed_kind"], json!("webhook"));
         assert_eq!(rows[1]["items"].as_array().unwrap().len(), 2);
+
+        sqlx::query("UPDATE agent_inbox SET status = 'done' WHERE agent_id = $1").bind(agents[0]).execute(&pool).await?;
+        let gate = crate::wake_gates::WakeGate::parse(Some(&json!({ "type": "json", "path": "$.title", "op": "starts_with", "value": "[FIRING" })), None, None)?;
+        let gated = store.set_feed_gate(hook.id, gate.as_ref()).await?.unwrap();
+        assert_eq!(store.ingest_webhook(&gated, &|_| None, &body, Checked::Secret).await?, Intaken::Delivered(1), "only the firing item matches");
+        assert!(matches!(store.ingest_webhook(&gated, &|_| None, br#"{"title":"all quiet"}"#, Checked::Secret).await?, Intaken::Skipped(_)));
+        let rows = inbox(&pool, agents[0]).await?;
+        assert_eq!(rows.len(), 3, "the miss cost no wake");
+        assert_eq!(rows[2]["items"].as_array().unwrap().len(), 1);
+        assert!(rows[2]["condition"].as_str().unwrap().contains("$.title starts with"));
+        let stats = store.get_feed(hook.id).await?.unwrap().gate;
+        assert_eq!((stats.events_received, stats.wakes_triggered), (5, 2));
+        assert_eq!(stats.last_signal_state, "ok");
+        let cleared = store.set_feed_gate(hook.id, None).await?.unwrap();
+        assert!(cleared.gate.condition.is_none());
 
         let paused = store.set_feed_paused(hook.id, true).await?.unwrap();
         assert!(matches!(store.ingest_webhook(&paused, &|_| None, &body, Checked::Secret).await?, Intaken::Skipped(_)));

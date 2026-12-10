@@ -1,7 +1,7 @@
 "use client";
 
 import { SOLO } from "@/lib/edition";
-import { AgentFace } from "./channel-ui";
+import { AgentFace, PersonAvatar } from "./channel-ui";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { runningTerminals, terminalSummaries, watchTerminals, type TerminalDevice, type TerminalSummary } from "@/lib/terminal-layout";
@@ -14,7 +14,7 @@ import { openQuickChat } from "./quick-chat";
 import { cn } from "@/lib/utils";
 import { Shimmer } from "./shimmer";
 import { DragHandle, SHEET_ON_PHONE } from "./mobile-shell";
-import { worldApi, type SearchResults, type WorldAgent } from "@/lib/world";
+import { worldApi, type Person, type SearchResults, type WorldAgent } from "@/lib/world";
 import { openMessage, plainExcerpt } from "./message-links";
 import { StatusIcon } from "./quest-ui";
 import { CHUNKY } from "./styles";
@@ -37,17 +37,9 @@ import { useLiveQuests } from "./live-quests";
 import { needsYouFirst, questNeedsYou } from "@/lib/quest-status";
 import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
 
-function words(text: string): string[] {
-  return text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-}
+import { paletteScore, TELL, termsScore, words } from "@/lib/palette-search";
 
-function subsequence(hay: string, needle: string): boolean {
-  let i = 0;
-  for (const ch of hay) if (ch === needle[i]) i += 1;
-  return i === needle.length;
-}
-
-export const TELL = "tell:main";
+export { paletteScore, TELL };
 
 export type PaletteJump =
   | { kind: "schedules" | "feeds"; agentId: string; id: string }
@@ -61,33 +53,6 @@ export type PaletteJump =
   | { kind: "rules" | "device" | "person"; id: string }
   | { kind: "region"; id: string; name: string }
   | { kind: "place"; id: string };
-
-const TALK = /^(talk( to)?|chat( with)?|message|dm|open)\s+/;
-
-export function paletteScore(value: string, search: string, keywords?: string[]): number {
-  const typed = search.trim().toLowerCase();
-  const query = value.startsWith("agent:") ? typed.replace(TALK, "") || typed : typed;
-  if (!query) return 1;
-  if (value === TELL) return 0.01;
-  if (value.startsWith("hit:")) return 0.3;
-  if (value.startsWith("give:")) return 0.55;
-  if (value.startsWith("doc:")) return 0.28;
-  if (value.startsWith("log:")) return 0.2;
-  const isAgent = value.startsWith("agent:");
-  const primary = (keywords?.[0] ?? "").toLowerCase();
-  const all = words(`${keywords?.join(" ") ?? ""} ${isAgent ? "" : value.slice(value.indexOf(":") + 1)}`);
-  const terms = words(query);
-  if (!terms.length) return 0;
-  const everyPrefix = terms.every((t) => all.some((w) => w.startsWith(t)));
-  if (isAgent) {
-    if (primary.startsWith(query)) return 1;
-    if (words(primary).some((w) => w.startsWith(query))) return 0.95;
-    if (everyPrefix) return 0.8;
-    if (all.join(" ").includes(query)) return 0.4;
-    return subsequence(primary.replace(/\s+/g, ""), query.replace(/\s+/g, "")) ? 0.2 : 0;
-  }
-  return everyPrefix ? 0.6 : 0;
-}
 
 const RECENT_KEY = "world.palette.recent";
 const RECENT_MAX = 5;
@@ -127,11 +92,6 @@ const CHANGES = CHANGELOG.map((entry, index) => ({
   head: words(entry.title),
   items: entry.items.map((item) => ({ text: plainText(item), words: words(item) })),
 }));
-
-function matchesAll(terms: string[], hay: string[] | Set<string>): boolean {
-  const list = Array.isArray(hay) ? hay : [...hay];
-  return terms.every((t) => list.some((w) => w.startsWith(t)));
-}
 
 const GROUP = "**:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1 **:[[cmdk-group-heading]]:text-w-xs **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-w-muted";
 const ITEM = "relative flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-w-base outline-hidden";
@@ -237,6 +197,7 @@ export function DesktopCommandPalette({
   onOpenChange,
   onBeginNavigation,
   onOpenAgent,
+  onOpenHome,
   onOpenQuests,
   onOpenChat,
   onOpenHistory,
@@ -270,6 +231,7 @@ export function DesktopCommandPalette({
   onOpenChange: (open: boolean, request?: NavigationRequest) => void;
   onBeginNavigation: () => NavigationRequest;
   onOpenAgent: (id: string, request?: NavigationRequest, tab?: "work") => void;
+  onOpenHome: () => void;
   onOpenQuests: () => void;
   onOpenChat: () => void;
   onOpenHistory: () => void;
@@ -306,6 +268,16 @@ export function DesktopCommandPalette({
     return () => window.cancelAnimationFrame(frame);
   }, [open, initialSearch]);
   const { results, pending } = useGlobalSearch(open, search);
+  const [people, setPeople] = useState<Person[]>([]);
+  const needsPeople = Boolean(results?.quests.some((q) => !q.assigned_agent_id && q.assignee_user_id));
+  useEffect(() => {
+    if (!open || !needsPeople || people.length > 0) return;
+    let live = true;
+    worldApi.people().then((list) => live && setPeople(list)).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [open, needsPeople, people.length]);
   const [selected, setSelected] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
   const shownSearch = useRef(search);
@@ -396,6 +368,7 @@ export function DesktopCommandPalette({
     })),
     { id: "quest-status", label: "Change quest status", hint: "S", icon: CircleHalf, available: canWrite && questControls > 0, run: questCommand("status"), core: true },
     { id: "quest-assign", label: "Assign quest to", hint: "A", icon: UserSwitch, available: canWrite && questControls > 0, run: questCommand("assignee"), core: true },
+    { id: "home", label: "Open Home", hint: "", icon: House, available: canWrite, run: onOpenHome, keywords: "home start dashboard overview today", core: true },
     { id: "new-tab", label: "Open a new tab", hint: `${mod} ⌥ T`, icon: Plus, available: canRead, run: () => window.dispatchEvent(new CustomEvent("world:new-tab")), group: "Create", keywords: "new tab open split view chat page browser terminal", core: true },
     { id: "quests", label: "Open quests", hint: "Q", icon: Scroll, available: canRead, run: onOpenQuests, keywords: "board tasks work", core: true },
     { id: "lists", label: "Open your lists (to-dos, lists, timers)", hint: "L", icon: CheckSquare, available: canWrite, run: onOpenLists, keywords: "todos reminders checklist", core: true },
@@ -431,6 +404,7 @@ export function DesktopCommandPalette({
     { id: "set-rules", label: "Rules", hint: "", icon: Scroll, available: true, run: you("rules", "world-rules"), group: "Settings", keywords: "instructions talking working" },
     { id: "set-setup", label: "Setup status", hint: "", icon: ListChecks, available: canWrite, run: you("setup"), group: "Settings", keywords: "ready readiness checklist" },
     { id: "set-keys", label: "Keys and environment", hint: "", icon: Key, available: canWrite, run: you("keys", "world-environment"), group: "Settings", keywords: "api provider secrets openai anthropic values" },
+    { id: "set-connections", label: "Connections", hint: "", icon: Plugs, available: canWrite, run: you("connections", "world-connections"), group: "Settings", keywords: "connections apps integrations linear google calendar gmail notion oauth webhook connect" },
     { id: "set-tokens", label: SOLO ? "Connect other tools" : "API tokens", hint: "", icon: Code, available: true, run: you("tokens", "world-tokens"), group: "Settings", keywords: "mcp claude cursor external" },
     { id: "set-appearance", label: "Appearance settings", hint: "", icon: CircleHalf, available: true, run: you("appearance"), group: "Settings", keywords: "theme dark light chat thinking reasoning thoughts" },
     { id: "set-sounds", label: "Sound settings", hint: "", icon: SpeakerHigh, available: true, run: you("sounds"), group: "Settings", keywords: "volume audio effects" },
@@ -513,32 +487,65 @@ export function DesktopCommandPalette({
   );
   const actionGroups = !open || !query ? [] : ACTION_GROUPS.map((group) => ({
     group,
-    items: shown.filter((action) => (action.group ?? "Go to") === group && paletteScore(`action:${action.id}`, query, [action.label, action.keywords ?? ""]) > 0),
+    items: shown
+      .filter((action) => (action.group ?? "Go to") === group)
+      .map((action, index) => ({ action, index, score: paletteScore(`action:${action.id}`, query, [action.label, action.keywords ?? ""]) }))
+      .filter((match) => match.score > 0)
+      .sort((left, right) => right.score - left.score || left.index - right.index)
+      .map((match) => match.action),
   }));
   const agentScore = agentMatches[0]?.score ?? 0;
   const giveTargets = useMemo(() => {
     if (!canWrite) return [];
-    const verbs = terms.filter((t) => t.length >= 3 && ["give", "quest"].some((w) => w.startsWith(t)));
+    const verbs = terms.filter((t) => t.length >= 3 && termsScore([t], ["give", "quest"]) > 0);
     if (!verbs.length) return [];
     const rest = terms.filter((t) => !verbs.includes(t) && t !== "a" && t !== "to");
-    return agents.filter((agent) => matchesAll(rest, words(`${agent.name} ${agent.slug}`))).slice(0, 8);
+    if (!rest.length) return agents.slice(0, 8);
+    return agents
+      .map((agent, index) => ({ agent, index, score: termsScore(rest, words(`${agent.name} ${agent.slug}`)) }))
+      .filter((match) => match.score > 0)
+      .sort((left, right) => right.score - left.score || left.index - right.index)
+      .map((match) => match.agent)
+      .slice(0, 8);
   }, [agents, canWrite, terms]);
   const docHits = useMemo(() => {
     if (query.length < 2 || !terms.length) return [];
-    const inHead = docs.filter((doc) => matchesAll(terms, doc.head));
-    const inBody = query.length < 3 ? [] : docs.filter((doc) => !inHead.includes(doc) && matchesAll(terms, doc.body));
-    return [...inHead, ...inBody].slice(0, 5);
+    const scored: { doc: DocEntry; index: number; score: number }[] = [];
+    docs.forEach((doc, index) => {
+      const head = termsScore(terms, doc.head);
+      if (head > 0) {
+        scored.push({ doc, index, score: head + 1 });
+        return;
+      }
+      if (query.length < 3) return;
+      const body = termsScore(terms, doc.body);
+      if (body > 0) scored.push({ doc, index, score: body });
+    });
+    return scored
+      .sort((left, right) => right.score - left.score || left.index - right.index)
+      .slice(0, 5)
+      .map((match) => match.doc);
   }, [docs, query, terms]);
   const changeHits = useMemo(() => {
     if (query.length < 3 || !terms.length) return [];
-    const found: { index: number; title: string; detail: string; date: string; rank: number }[] = [];
+    const found: { index: number; title: string; detail: string; date: string; score: number }[] = [];
     for (const change of CHANGES) {
-      const titled = matchesAll(terms, change.head);
-      const item = change.items.find((i) => matchesAll(terms, i.words));
-      if (!titled && !item) continue;
-      found.push({ index: change.index, title: change.entry.title, detail: (item ?? change.items[0])?.text ?? "", date: changelogDate(change.entry.date), rank: titled ? 0 : 1 });
+      const head = termsScore(terms, change.head);
+      let bestItem: { text: string; score: number } | null = null;
+      for (const item of change.items) {
+        const s = termsScore(terms, item.words);
+        if (s > 0 && (!bestItem || s > bestItem.score)) bestItem = { text: item.text, score: s };
+      }
+      if (head === 0 && !bestItem) continue;
+      found.push({
+        index: change.index,
+        title: change.entry.title,
+        detail: (bestItem ?? change.items[0])?.text ?? "",
+        date: changelogDate(change.entry.date),
+        score: head > 0 ? head + 1 : bestItem!.score,
+      });
     }
-    return found.sort((x, y) => x.rank - y.rank || x.index - y.index).slice(0, 4);
+    return found.sort((x, y) => y.score - x.score || x.index - y.index).slice(0, 4);
   }, [query, terms]);
   const recentItems = recent.flatMap((value): ({ kind: "agent"; agent: WorldAgent } | { kind: "action"; action: PaletteAction })[] => {
     if (value.startsWith("agent:")) {
@@ -684,7 +691,12 @@ export function DesktopCommandPalette({
                 <HitGroup heading="Quests">
                   {needsYouFirst(results.quests).map((quest) => {
                     const agent = agents.find((a) => a.id === quest.assigned_agent_id);
-                    const summary = summaryText(quest.decisions, agent?.name);
+                    const person = !agent && quest.assignee_user_id
+                      ? people.find((p) => p.id === quest.assignee_user_id) ??
+                        results.people?.find((p) => p.id === quest.assignee_user_id)
+                      : undefined;
+                    const assigneeLabel = agent?.name ?? (person ? (person.name || person.email?.split("@")[0] || "Someone") : undefined);
+                    const summary = summaryText(quest.decisions, assigneeLabel);
                     return (
                       <Command.Item
                         key={quest.id}
@@ -699,6 +711,12 @@ export function DesktopCommandPalette({
                         </span>
                         {questNeedsYou(quest) && <span className="shrink-0 text-w-xs font-semibold text-w-warn">Needs you</span>}
                         {agent && <span className="flex shrink-0 items-center gap-1.5 text-w-xs text-w-muted"><AgentFace agent={agent} size={16} />{agent.name}</span>}
+                        {!agent && person && (
+                          <span className="flex shrink-0 items-center gap-1.5 text-w-xs text-w-muted">
+                            <PersonAvatar id={person.id} name={assigneeLabel ?? "Someone"} size={16} soft />
+                            {assigneeLabel}
+                          </span>
+                        )}
                       </Command.Item>
                     );
                   })}
@@ -749,7 +767,7 @@ export function DesktopCommandPalette({
                       value={`hit:schedule:${s.id}`}
                       icon={<CalendarDots size={16} weight="duotone" className={cn("shrink-0", s.enabled ? "text-w-link" : "text-w-muted")} />}
                       title={s.name}
-                      detail={[agentName(s.agent_id), s.kind === "heartbeat" ? "heartbeat" : s.kind === "action" ? "pull request action" : "routine", s.enabled ? null : "off"].filter(Boolean).join(" · ")}
+                      detail={[agentName(s.agent_id), s.kind === "heartbeat" ? "heartbeat" : s.kind === "action" ? "pull request action" : s.kind === "script" ? "script check" : s.kind === "http" ? "HTTP check" : s.kind === "tool" ? "tool check" : "routine", s.enabled ? null : "off"].filter(Boolean).join(" · ")}
                       aside={s.enabled ? cronLabel(s.cron_expression, s.next_run_at) : null}
                       onSelect={jump({ kind: "schedules", agentId: s.agent_id, id: s.id })}
                     />
@@ -867,6 +885,20 @@ export function DesktopCommandPalette({
                       title={d.name}
                       detail={`${d.platform === "macos" ? "Mac" : d.platform} · ${d.status}`}
                       onSelect={jump({ kind: "device", id: d.id })}
+                    />
+                  ))}
+                </HitGroup>
+              )}
+              {(results.connections?.length ?? 0) > 0 && (
+                <HitGroup heading="Connections">
+                  {results.connections?.map((c) => (
+                    <HitRow
+                      key={c.id}
+                      value={`hit:connection:${c.id}`}
+                      icon={<Plugs size={16} weight="duotone" className={cn("shrink-0", c.state === "connected" ? "text-w-ok" : "text-w-warn")} />}
+                      title={c.name}
+                      detail={[c.account, c.state === "needs_reauth" ? "Needs reconnect" : c.state].filter(Boolean).join(" · ")}
+                      onSelect={you("connections", "world-connections")}
                     />
                   ))}
                 </HitGroup>

@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -292,5 +294,48 @@ async fn install(app: &AppHandle) -> Result<(), String> {
         set(app, UpdateView { error: Some(error.to_string()), ..view(app, "failed") }, true);
         return Err(format!("The update could not be installed: {error}"));
     }
+    relaunch(app);
+    Ok(())
+}
+
+fn app_bundle_path(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+        .map(Path::to_path_buf)
+}
+
+fn relaunch(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = std::env::current_exe().ok().and_then(|exe| app_bundle_path(&exe)) {
+        let pid = std::process::id().to_string();
+        let script = "pid=\"$1\"; bundle=\"$2\"; n=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$n\" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done; exec /usr/bin/open \"$bundle\"";
+        if Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .arg("loka-relaunch")
+            .arg(&pid)
+            .arg(&bundle)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+        {
+            app.exit(0);
+            return;
+        }
+    }
     app.restart();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_macos_app_bundle_from_executable_path() {
+        let exe = Path::new("/Applications/Loka.app/Contents/MacOS/loka");
+        assert_eq!(app_bundle_path(exe), Some(PathBuf::from("/Applications/Loka.app")));
+        assert_eq!(app_bundle_path(Path::new("/usr/local/bin/loka")), None);
+    }
 }

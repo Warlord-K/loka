@@ -13,6 +13,7 @@ use loka_shared::world::{
     AgentSession, FollowupAdvance, NewEvent, NewRun, NewSession, ReviewerChoice, RunOutcome, SessionRun, TaskResume, WorldAgent,
 };
 use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -26,14 +27,73 @@ const TASK_MAX_TURNS: u32 = 200;
 const REVIEW_MAX_TURNS: u32 = 60;
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 const STATUS_THROTTLE: Duration = Duration::from_secs(5);
-const LIVE_USAGE_EVERY: Duration = Duration::from_secs(5);
+pub(crate) const LIVE_USAGE_EVERY: Duration = Duration::from_secs(5);
 
-async fn record_live_usage(store: &loka_shared::world::WorldStore, run_id: Uuid, session: &AgentSession, usage: Usage) {
+fn review_evidence_path(working_dir: &str, session_id: Uuid) -> Option<PathBuf> {
+    cli::quest_temp_dir(Path::new(working_dir)).map(|dir| dir.join(format!("{session_id}-author-checks.json")))
+}
+
+struct ReviewEvidence(PathBuf);
+
+impl Drop for ReviewEvidence {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+async fn stage_review_evidence(ctx: &Ctx, session: &AgentSession) -> Result<Option<ReviewEvidence>> {
+    let Some(working_dir) = session.working_dir.as_deref() else {
+        return Ok(None);
+    };
+    let Some(source) = prompts::review_source(session) else {
+        return Ok(None);
+    };
+    let Some(run) = ctx
+        .store
+        .get_run(source)
+        .await?
+        .filter(|run| Some(run.session_id) == session.parent_session_id)
+    else {
+        return Ok(None);
+    };
+    let Some(evidence) = prompts::executor_check_evidence(run.output.as_deref()) else {
+        return Ok(None);
+    };
+    if evidence.len() > loka_shared::media::MAX_ATTACHED_FILE {
+        return Err(anyhow!("author check evidence exceeds the attachment limit"));
+    }
+    let path = review_evidence_path(working_dir, session.id)
+        .ok_or_else(|| anyhow!("private quest temp is unavailable"))?;
+    cli::prepare_quest_temp_dir(Path::new(working_dir))?;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).await?;
+    file.write_all(evidence.as_bytes()).await?;
+    file.flush().await?;
+    Ok(Some(ReviewEvidence(path)))
+}
+
+pub(crate) fn token_count(value: u64) -> i64 {
+    value.min(i64::MAX as u64) as i64
+}
+
+pub(crate) async fn record_live_usage(store: &loka_shared::world::WorldStore, run_id: Uuid, session: &AgentSession, usage: Usage) {
     let probe = CliResult { output: String::new(), session_id: None, cost_usd: 0.0, exit_code: 0, usage, checkpoint: None };
     let spent = account(session, &probe);
-    let n = |v: u64| v.min(i64::MAX as u64) as i64;
     match store
-        .record_live_usage(run_id, spent.cost_usd, n(spent.usage.input_tokens), n(spent.usage.cached_input_tokens), n(spent.usage.output_tokens))
+        .record_live_usage(
+            run_id,
+            spent.cost_usd,
+            token_count(spent.usage.input_tokens),
+            token_count(spent.usage.cached_input_tokens),
+            token_count(spent.usage.output_tokens),
+            spent.usage.cache_write_input_tokens.map(token_count),
+            spent.usage.cache_usage_measured,
+        )
         .await
     {
         Ok(stopped) if !stopped.is_empty() => info!(run = %run_id, stopped = stopped.runs.len(), "Budget reached, stopped running work"),
@@ -51,13 +111,22 @@ pub fn account(session: &AgentSession, result: &CliResult) -> Accounted {
     let u = result.usage;
     let reported = loka_shared::run_recording::Reported {
         cost_usd: result.cost_usd,
-        usage: RunnerUsage { input_tokens: u.input_tokens, cached_input_tokens: u.cached_input_tokens, output_tokens: u.output_tokens, context_tokens: 0 },
+        usage: RunnerUsage {
+            input_tokens: u.input_tokens,
+            cached_input_tokens: u.cached_input_tokens,
+            cache_usage_measured: u.cache_usage_measured,
+            cache_write_input_tokens: u.cache_write_input_tokens,
+            output_tokens: u.output_tokens,
+            context_tokens: 0,
+        },
     };
     let billed = loka_shared::run_recording::account(&session.backend, &session.model, &session.usage_baseline, &reported);
     Accounted {
         usage: Usage {
             input_tokens: billed.input_tokens as u64,
             cached_input_tokens: billed.cached_input_tokens as u64,
+            cache_usage_measured: billed.cache_usage_measured,
+            cache_write_input_tokens: billed.cache_write_input_tokens.map(|tokens| tokens as u64),
             output_tokens: billed.output_tokens as u64,
             context_tokens: u.context_tokens,
         },
@@ -263,6 +332,9 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
     if run.kind == loka_shared::script_schedules::KIND {
         return script_schedule(ctx, run).await;
     }
+    if run.kind == loka_shared::conditional_schedules::CHECK_RUN_KIND {
+        return conditional_schedule(ctx, run).await;
+    }
     let mut session = ctx
         .store
         .get_session(run.session_id)
@@ -277,12 +349,13 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
     let author_dir = if room_answer {
         crate::cli::room_answer_dir(session.id)?
     } else {
-        PathBuf::from(
-            session
-                .working_dir
-                .clone()
-                .unwrap_or_else(|| super::agent_home(ctx, &agent.slug).to_string_lossy().to_string()),
-        )
+        let legacy = super::legacy_agent_home_dir(&ctx.config.workspaces_dir, &agent.slug)
+            .map(|path| path.to_string_lossy().to_string());
+        match session.working_dir.as_deref() {
+            None => super::session_home(ctx, &agent, &session).await?,
+            Some(dir) if legacy.as_deref() == Some(dir) => super::session_home(ctx, &agent, &session).await?,
+            Some(dir) => PathBuf::from(dir),
+        }
     };
     if !tokio::fs::metadata(&author_dir).await.is_ok_and(|metadata| metadata.is_dir()) {
         let error = format!("the saved quest folder is missing: {}", author_dir.display());
@@ -323,6 +396,43 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
         Some(task_id) => ctx.db.get_task(task_id).await.ok().flatten(),
         None => None,
     };
+    if run.kind == "task" {
+        if let Some(t) = task_meta.as_ref() {
+            if let Some(refreshed) = loka_shared::quests::refresh_task_prompt(&run.prompt, &t.title, t.description.as_deref()) {
+                run.prompt = refreshed;
+            }
+        }
+    }
+    if run.kind == "review" {
+        let exists = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM world_events WHERE run_id = $1 AND type = 'review.started')",
+        )
+        .bind(run.id)
+        .fetch_one(ctx.store.pool())
+        .await
+        .unwrap_or(false);
+        if !exists {
+            let _ = ctx
+                .store
+                .emit(
+                    NewEvent::new("review.started")
+                        .agent(agent.id)
+                        .session(session.id)
+                        .run(run.id)
+                        .task(session.task_id)
+                        .payload(json!({
+                            "task_id": session.task_id,
+                            "task_session_id": session.parent_session_id,
+                            "reviewer": session.asked_by.as_ref().and_then(|value| value.get("reviewer")).cloned(),
+                            "cli": session.backend,
+                            "model": session.model,
+                            "manual": session.asked_by.as_ref().and_then(|value| value.get("manual")).and_then(Value::as_bool).unwrap_or(false),
+                        })),
+                    None,
+                )
+                .await;
+        }
+    }
     let combined_brief = match task_meta.as_ref().and_then(|t| t.description.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
         Some(desc) if !run.prompt.trim().is_empty() => format!("{desc}\n{}", run.prompt),
         Some(desc) => desc.to_string(),
@@ -532,10 +642,12 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
             if !approved.is_empty() {
                 environment.insert(loka_shared::approvals::ENV.to_string(), serde_json::to_string(&approved).unwrap_or_default());
             }
-            let bd = prompts::rules_for_work(&rules, &other_approvals, &ctx.owner, Some(&combined_brief));
-            ledger_rules_bytes = bd.rules_bytes;
-            ledger_approvals_bytes = bd.approvals_bytes;
-            ledger_notes_skills_bytes += prompts::teams(&teams, agent.id, "work").len();
+            if !quick {
+                let bd = prompts::rules_for_work(&rules, &other_approvals, &ctx.owner, Some(&combined_brief));
+                ledger_rules_bytes = bd.rules_bytes;
+                ledger_approvals_bytes = bd.approvals_bytes;
+                ledger_notes_skills_bytes += prompts::teams(&teams, agent.id, "work").len();
+            }
         }
     }
     let mut initial_command_policy = None;
@@ -590,26 +702,66 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
     };
     let system_prompt = if quick {
         let rules = match rules_in_place(ctx, agent.id, None, Some("quick")).await {
-            Ok((rules, _, _)) => rules.into_iter().filter(|r| r.scope == "talk").collect::<Vec<_>>(),
+            Ok((rules, _, _)) => rules,
             Err(_) => Vec::new(),
         };
-        let talk_bd = prompts::rules_breakdown(&rules, &[], "talk", &ctx.owner, None);
-        ledger_rules_bytes += talk_bd.rules_bytes;
-        ledger_approvals_bytes += talk_bd.approvals_bytes;
-        let rules = [talk_bd.text, work_rules(ctx, agent.id, None, Some("quick"), Some(&prompt)).await]
-            .into_iter()
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        Some(prompts::quick_system(
-            &agent,
-            &loka_shared::quick::asker_name(&session),
-            loka_shared::quick::thread_root(&session).is_some(),
-            &rules,
-        ))
+        let quick_bd = prompts::rules_for_quick(&rules, &ctx.owner, Some(&prompt));
+        ledger_rules_bytes = quick_bd.rules_bytes;
+        ledger_approvals_bytes = quick_bd.approvals_bytes;
+        Some(prompts::quick_system(&agent, &quick_bd.text))
     } else {
         None
     };
+    if quick {
+        prompt.push_str("\n\n");
+        prompt.push_str(&prompts::quick_context(
+            &loka_shared::quick::asker_name(&session),
+            loka_shared::quick::thread_root(&session).is_some(),
+        ));
+    }
+    let review_evidence = if run.kind == "review" {
+        match stage_review_evidence(ctx, &session).await {
+            Ok(path) => path,
+            Err(error) => {
+                warn!(run = %run.id, %error, "Could not stage author check evidence");
+                prompt.push_str(&format!("\n\n[author check evidence attachment unavailable: {error}]"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(path) = &review_evidence {
+        if let Some(note) = loka_shared::media::attached_files_note(&[(path.0.display().to_string(), "application/json".to_string())], &[]) {
+            prompt.push_str("\n\n");
+            prompt.push_str(&note);
+        }
+    }
+    let continued = resume || fork;
+    let carried = if continued
+        && system_prompt.as_deref().unwrap_or_default().is_empty()
+        && prompts::stable_prompt_head(&run.prompt).is_empty()
+    {
+        let source = match run.fork_from {
+            Some(parent) => ctx.store.last_run_id(parent).await?,
+            None => ctx.store.previous_run_id(run.session_id, run.id).await?,
+        };
+        match source {
+            Some(id) => ctx.store.get_run(id).await?.and_then(|run| run.stable_head_fingerprint),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let fingerprint = prompts::stable_run_head_fingerprint(
+        &run.kind,
+        system_prompt.as_deref().unwrap_or_default(),
+        &run.prompt,
+        continued,
+        carried.as_deref(),
+        &run.session_id.to_string(),
+    );
+    ctx.store.record_stable_head(run.id, &fingerprint).await?;
     if let Some(prefix_role) = loka_shared::ledgers::PrefixRole::from_run_kind(&run.kind) {
         let catalog_role = match run.kind.as_str() {
             "quick" => super::tool_catalog::Role::Quick,
@@ -675,13 +827,16 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
         _ => None,
     };
     let effort = if run.kind == "quick" {
-        loka_shared::quick::effort_for(&session.backend)
+        loka_shared::quick::session_effort(&session.backend, session.asked_by.as_ref())
+    } else if run.kind == "aside" {
+        loka_shared::quick::asked_effort(session.asked_by.as_ref())
+            .or_else(|| (session.backend == "omp").then(loka_shared::backends::omp_chat_thinking).flatten())
     } else {
         quest.as_ref().filter(|_| run.kind != "review").and_then(|q| q.effort_for(&session.backend))
     };
     let fast = quest.as_ref().is_some_and(|q| q.fast_for(&session.backend));
     let answer_payloads = ctx.store.run_answer_payloads(run.id).await?;
-    let upload_home = super::agent_home(ctx, &agent.slug).join(run.id.to_string());
+    let upload_home = super::agent_home(ctx, agent.id).join(run.id.to_string());
     let attached = super::prompts::attached_ids(&answer_payloads);
     let (image_paths, files_note) = super::turn::materialize_attached_uploads(ctx, &upload_home, attached).await;
     if let Some(note) = files_note {
@@ -690,6 +845,7 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
     let omp_models = omp.map(|omp| omp.models_yml);
     let vertex_file = loka_shared::runners::VertexFileRun {
         on_mac: cfg!(target_os = "macos"),
+        brokered: true,
         private_agent: agent.visibility == "private",
         room_answer: loka_shared::world::room_answer_aside(session.asked_by.as_ref()),
         agent_cli: &agent.cli,
@@ -707,16 +863,29 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
     if let Some(reason) = vertex_adc_denied.as_deref() {
         tracing::warn!(agent = %agent.id, run = %run.id, reason, "Vertex login file not shared with this run");
     }
-    let mut readable_files = match vertex_adc_path.as_deref() {
+    let vertex_broker = match vertex_adc_path.as_deref() {
         Some(path) => match crate::omp::validated_vertex_adc_path(path) {
-            Ok(valid) => vec![valid],
+            Ok(valid) => match crate::vertex_broker::VertexBroker::prepare_for_run(valid, &session.model, &environment) {
+                Ok(plan) => Some(plan),
+                Err(error) => return fail_with(ctx, &run, &session, &error, &redactor).await,
+            },
             Err(error) => return fail_with(ctx, &run, &session, &error, &redactor).await,
         },
-        None => Vec::new(),
+        None => None,
     };
+    let mut child_env = environment.clone();
+    if vertex_broker.is_some() {
+        child_env.remove("GOOGLE_APPLICATION_CREDENTIALS");
+    }
+    let redactor = match &vertex_broker {
+        Some(broker) => redactor.extended(broker.secret_values()),
+        None => redactor,
+    };
+    let mut readable_files = Vec::new();
     if session.backend == "cursor" {
         readable_files.extend(skill_files);
     }
+    readable_files.extend(review_evidence.iter().map(|evidence| evidence.0.clone()));
     let mut opts = CliOptions {
         working_dir: &working_dir,
         prompt: &prompt,
@@ -733,7 +902,7 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
         lean: aside,
         effort: effort.as_deref(),
         fast,
-        environment: environment.clone(),
+        environment: child_env,
         mcp_has_secrets,
         sensitive: !granted_environment.is_empty() || !provider_keys.is_empty() || mcp_has_secrets,
         rewind_to: None,
@@ -778,10 +947,17 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
     .await;
     let started = Instant::now();
     let mut stopped_by: Option<String> = None;
+    let run_call = async {
+        let fut = cli::record_spawns(wired.pids.clone(), cli::run_compacting(&session.backend, opts, prepared.compact_first()));
+        match vertex_broker.clone() {
+            Some(plan) => crate::vertex_broker::scope_plan(plan, fut).await,
+            None => fut.await,
+        }
+    };
     let outcome = tokio::select! {
         outcome = tokio::time::timeout(
             Duration::from_secs(run.timeout_secs.max(60) as u64),
-            cli::record_spawns(wired.pids.clone(), cli::run_compacting(&session.backend, opts, prepared.compact_first())),
+            run_call,
         ) => outcome,
         Ok(by) = stop_rx => {
             stopped_by = Some(by);
@@ -790,6 +966,11 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
             Ok(Err(anyhow!("stopped")))
         }
     };
+    let redactor = match &vertex_broker {
+        Some(broker) => redactor.extended(broker.secret_values()),
+        None => redactor,
+    };
+    drop(vertex_broker);
     stop_watch.abort();
     heartbeat.abort();
     if let Some(steering) = steering {
@@ -878,6 +1059,8 @@ async fn settle_completed(
         usage: RunnerUsage {
             input_tokens: result.usage.input_tokens,
             cached_input_tokens: result.usage.cached_input_tokens,
+            cache_usage_measured: result.usage.cache_usage_measured,
+            cache_write_input_tokens: result.usage.cache_write_input_tokens,
             output_tokens: result.usage.output_tokens,
             context_tokens: 0,
         },
@@ -1042,6 +1225,8 @@ async fn fail(
                 input_tokens: 0,
                 cached_input_tokens: 0,
                 output_tokens: 0,
+                cache_write_input_tokens: None,
+                cache_usage_measured: false,
             },
         );
     if !finish.await? {
@@ -1070,7 +1255,7 @@ async fn script_schedule(ctx: &Ctx, run: SessionRun) -> Result<()> {
         .store
         .finish_run(
             run.id,
-            RunOutcome { status: "completed", output: Some(&output), error: None, cost_usd: 0.0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 },
+            RunOutcome { status: "completed", output: Some(&output), error: None, cost_usd: 0.0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, cache_write_input_tokens: None, cache_usage_measured: false },
         )
         .await?;
     if !finished {
@@ -1078,6 +1263,75 @@ async fn script_schedule(ctx: &Ctx, run: SessionRun) -> Result<()> {
     }
     ctx.store.announce_completed(run.id).await?;
     let _ = ctx.store.settle_script_schedule(run.id, &result).await?;
+    Ok(())
+}
+
+async fn conditional_schedule(ctx: &Ctx, run: SessionRun) -> Result<()> {
+    use loka_shared::conditional_schedules::{resolve_headers, CheckConfig, CheckOutcome};
+    let outcome = match ctx.store.conditional_schedule_of_run(run.id).await? {
+        None => CheckOutcome::failed("the conditional schedule was deleted before it ran"),
+        Some(schedule) => match schedule.check_config.as_ref().and_then(|v| serde_json::from_value::<CheckConfig>(v.clone()).ok()) {
+            None => CheckOutcome::failed("invalid conditional schedule configuration"),
+            Some(CheckConfig::Http(spec)) => {
+                let env = ctx.store.environment_for_agent(schedule.agent_id).await.unwrap_or_default();
+                match resolve_headers(&spec.headers, &env) {
+                    Ok((headers, secrets)) => crate::conditional_schedules::run_http(&spec, &headers, &secrets, true).await,
+                    Err(err) => CheckOutcome::failed(format!("could not resolve HTTP headers: {}", loka_shared::cli_errors::chain(&err))),
+                }
+            }
+            Some(CheckConfig::Tool(spec)) => match ctx.store.get_agent(schedule.agent_id).await? {
+                None => CheckOutcome::failed("agent disappeared before scheduled tool check"),
+                Some(agent) => {
+                    if let Err(err) = loka_shared::conditional_schedules::check_tool_approval(&agent.approval_mode, &spec) {
+                        CheckOutcome::failed(loka_shared::cli_errors::chain(&err))
+                    } else if spec.is_world_tool() {
+                        let server = super::mcp::Server::new(ctx.store.clone(), ctx.db.clone(), agent)
+                            .in_scheduled_check();
+                        let msg = json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/call",
+                            "params": { "name": spec.tool_name, "arguments": spec.tool_args }
+                        });
+                        match server.jsonrpc(&msg).await {
+                            Some(resp) => crate::conditional_schedules::outcome_from_jsonrpc(&resp, &[]),
+                            None => CheckOutcome::failed("Loka tool returned no response"),
+                        }
+                    } else {
+                        let server_name = spec.mcp_server.as_deref().unwrap_or("");
+                        match super::kit::for_agent(ctx, schedule.agent_id).await {
+                            Err(err) => CheckOutcome::failed(format!("could not load equipped MCP servers: {}", loka_shared::cli_errors::chain(&err))),
+                            Ok(kit) => match kit.servers.get(server_name) {
+                                None => CheckOutcome::failed(format!("MCP server '{server_name}' is not equipped on this agent (or is missing granted keys)")),
+                                Some(def) => {
+                                    let sign_in = std::env::var_os("WORKSPACES_DIR")
+                                        .filter(|d| !d.is_empty())
+                                        .map(|dir| {
+                                            let who = schedule.agent_id.to_string();
+                                            std::path::PathBuf::from(dir).join(".mcp-auth").join(who)
+                                        });
+                                    crate::conditional_schedules::run_mcp_tool(server_name, def, &spec, &[], true, sign_in.as_deref()).await
+                                }
+                            },
+                        }
+                    }
+                }
+            },
+        },
+    };
+    let output = serde_json::to_string(&outcome)?;
+    let finished = ctx
+        .store
+        .finish_run(
+            run.id,
+            RunOutcome { status: "completed", output: Some(&output), error: None, cost_usd: 0.0, input_tokens: 0, cached_input_tokens: 0, cache_write_input_tokens: None, cache_usage_measured: false, output_tokens: 0 },
+        )
+        .await?;
+    if !finished {
+        return Ok(());
+    }
+    ctx.store.announce_completed(run.id).await?;
+    let _ = ctx.store.settle_conditional_schedule(run.id, &outcome).await?;
     Ok(())
 }
 async fn pr_action_with<G: crate::pr_actions::GitHub>(ctx: &Ctx, run: SessionRun, github: &G) -> Result<()> {
@@ -1093,7 +1347,7 @@ async fn pr_action_with<G: crate::pr_actions::GitHub>(ctx: &Ctx, run: SessionRun
         .store
         .finish_run(
             run.id,
-            RunOutcome { status: "completed", output: Some(&output), error: None, cost_usd: 0.0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 },
+            RunOutcome { status: "completed", output: Some(&output), error: None, cost_usd: 0.0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, cache_write_input_tokens: None, cache_usage_measured: false },
         )
         .await?;
     if !finished {
@@ -1188,6 +1442,10 @@ async fn handle_failure(
         ctx.store.settle_script_schedule(run.id, &loka_shared::script_schedules::ScriptResult::failed(loka_shared::cli_errors::describe(error))).await?;
         return Ok(());
     }
+    if run.kind == loka_shared::conditional_schedules::CHECK_RUN_KIND {
+        ctx.store.settle_conditional_schedule(run.id, &loka_shared::conditional_schedules::CheckOutcome::failed(loka_shared::cli_errors::describe(error))).await?;
+        return Ok(());
+    }
     let diagnosis = if matches!(run.kind.as_str(), "task" | "followup" | "review") {
         let diagnosis = ctx
             .store
@@ -1211,8 +1469,27 @@ async fn handle_failure(
         }
         payload
     };
+    let _ = ctx.store.cancel_stale_step_stops(session.id).await;
     let task_failed = matches!(run.kind.as_str(), "task" | "publish")
         || run.kind == "followup" && session.role == "task" && session.status == "active";
+    let has_next_followup = !session.racing()
+        && matches!(run.kind.as_str(), "task" | "followup")
+        && ctx.store.has_claimable_followup(session.id, run.id).await?;
+    if has_next_followup {
+        let mut failure = payload();
+        if let Some(fields) = failure.as_object_mut() {
+            fields.insert("quiet".into(), Value::Bool(true));
+        }
+        let ev = NewEvent::new(event)
+            .agent(run.agent_id)
+            .session(session.id)
+            .run(run.id)
+            .task(run.task_id)
+            .payload(failure);
+        ctx.store.emit(ev, None).await?;
+        let _ = ctx.store.wake_queued_runs_after(run.id).await;
+        return Ok(());
+    }
     if !task_failed || session.racing() {
         ctx.store
             .fail_queued_followups(session.id, &format!("Parent run failed: {error}"))
@@ -1340,6 +1617,7 @@ async fn handle_failure(
     ctx.store
         .emit(ev, (!stale_task_failure).then_some((run.agent_id, event)))
         .await?;
+    let _ = ctx.store.wake_queued_runs_after(run.id).await;
     Ok(())
 }
 
@@ -1355,6 +1633,7 @@ async fn after_task(
     if missing && missing_report(ctx, session, run, output).await? {
         return Ok(());
     }
+    let _ = ctx.store.cancel_stale_step_stops(session.id).await;
     if !ctx.store.complete_task_run(session.id, run.created_at).await? {
         return Ok(());
     }
@@ -1481,16 +1760,23 @@ async fn queue_review(ctx: &Ctx, agent: &WorldAgent, session: &AgentSession, tas
             usage_baseline: json!({}),
         })
         .await?;
+    ctx.store
+        .set_session_asked_by(review.id, prompts::review_source_metadata(source_run_id))
+        .await?;
     let rules = work_rules(ctx, agent.id, task.repo.as_deref(), Some("review"), task.description.as_deref()).await;
-    let mut prompt = prompts::review(task, &base_branch(ctx, task));
-    let author_output = match ctx.store.last_run_id(session.id).await? {
-        Some(id) => ctx.store.get_run(id).await?.and_then(|r| r.output),
-        None => None,
+    let review_rules = if rules.is_empty() {
+        String::new()
+    } else {
+        format!("The author was bound by these rules. Any violation is a finding:\n{rules}")
     };
+    let mut prompt = prompts::with_stable_context(prompts::review(task, &base_branch(ctx, task)), &review_rules);
+    let author_output = ctx
+        .store
+        .get_run(source_run_id)
+        .await?
+        .filter(|run| run.session_id == session.id)
+        .and_then(|run| run.output);
     prompt.push_str(&prompts::executor_checks(author_output.as_deref()));
-    if !rules.is_empty() {
-        prompt.push_str(&format!("\n\nThe author was bound by these rules. Any violation is a finding:\n{rules}"));
-    }
     let Some(run) = ctx.store
         .create_quest_run(NewRun {
             session_id: review.id,
@@ -1678,6 +1964,7 @@ async fn advance_followup(
     output: &str,
     unreported: bool,
 ) -> Result<()> {
+    let _ = ctx.store.cancel_stale_step_stops(session.id).await;
     let FollowupAdvance::Advance { was_completed } = ctx.store.complete_followup(session.id).await? else {
         return Ok(());
     };
@@ -1858,6 +2145,14 @@ async fn settle_review(
         .await?
         .ok_or_else(|| anyhow!("task session missing"))?;
     ctx.store.set_session_status(review.id, "completed", Some(&tail(output, 2000))).await?;
+    if let Some(task_id) = task_session.task_id {
+        if ctx.store.quest_held(task_id).await? {
+            return Ok(());
+        }
+        if ctx.db.get_task(task_id).await?.is_some_and(|t| matches!(t.status.as_str(), "todo" | "cancelled")) {
+            return Ok(());
+        }
+    }
     let verdict = prompts::readable_verdict(output);
     let verdict_value = review_verdict_value(output);
     let wants_changes = verdict.as_ref().is_some_and(prompts::Verdict::wants_fix);
@@ -2280,7 +2575,7 @@ fn spawn_activity(
         let elapsed_ms = |s: Instant| s.elapsed().as_millis() as u64;
         let (session_id, run_id) = (run.session_id, run.id);
         let mut last = Instant::now() - STATUS_THROTTLE;
-        let mut last_usage = Instant::now() - LIVE_USAGE_EVERY;
+        let mut usage_throttle = cli::UsageThrottle::new(LIVE_USAGE_EVERY);
         let mut session: Option<AgentSession> = None;
         let shows_activity = loka_shared::run_recording::shows_activity(&run.kind);
         let live_ctx = store
@@ -2343,13 +2638,12 @@ fn spawn_activity(
                     let raw_bytes = (raw_bytes > 0).then_some(raw_bytes as i64);
                     let event = raw.redacted_clip(&redactor, loka_shared::run_recording::EVENT_MAX_CHARS);
                     if let StreamEvent::Usage(usage) = &event {
-                        if last_usage.elapsed() >= LIVE_USAGE_EVERY {
-                            last_usage = Instant::now();
+                        if let Some(usage) = usage_throttle.push(*usage) {
                             if session.is_none() {
                                 session = store.get_session(session_id).await.ok().flatten();
                             }
                             if let Some(session) = &session {
-                                record_live_usage(&store, run_id, session, *usage).await;
+                                record_live_usage(&store, run_id, session, usage).await;
                             }
                         }
                         continue;
@@ -2414,6 +2708,14 @@ fn spawn_activity(
                         }
                     }
                 }
+            }
+        }
+        if let Some(usage) = usage_throttle.finish() {
+            if session.is_none() {
+                session = store.get_session(session_id).await.ok().flatten();
+            }
+            if let Some(session) = &session {
+                record_live_usage(&store, run_id, session, usage).await;
             }
         }
         if let (Some(c), Some(ctx)) = (coalescer.as_mut(), live_ctx.as_ref()) {
@@ -2718,6 +3020,7 @@ mod tests {
             .await?;
             let agent = ctx.store.get_agent(agent_id).await?.expect("agent");
             let first = ctx.store.start_followup(&ctx.store.get_session(session).await?.expect("session"), "One more tweak.", "Abhi", false).await?;
+            sqlx::query("UPDATE session_runs SET status = 'running', started_at = NOW() WHERE id = $1").bind(first.id).execute(&pool).await?;
             let second = ctx.store.start_followup(&ctx.store.get_session(session).await?.expect("session"), "And the docs.", "Abhi", false).await?;
             let output = "Done.\n<!-- report {\"status\": \"done\", \"summary\": \"Second version\"} report -->";
             let report = super::prompts::parse_report(output);
@@ -2992,6 +3295,7 @@ mod tests {
             .store
             .start_followup(&ctx.store.get_session(session).await?.expect("session"), "Merge it.", "Abhi", false)
             .await?;
+        sqlx::query("UPDATE session_runs SET status = 'running', started_at = NOW() WHERE id = $1").bind(first.id).execute(&pool).await?;
         let second = ctx
             .store
             .start_followup(&ctx.store.get_session(session).await?.expect("session"), "Clean up.", "Abhi", false)
@@ -3051,6 +3355,7 @@ mod tests {
         .await?;
         let agent = ctx.store.get_agent(agent_id).await?.expect("agent");
         let answered = ctx.store.start_followup(&ctx.store.get_session(session).await?.expect("session"), "One more tweak.", "Abhi", false).await?;
+        sqlx::query("UPDATE session_runs SET status = 'running', started_at = NOW() WHERE id = $1").bind(answered.id).execute(&pool).await?;
         let stale = ctx.store.start_followup(&ctx.store.get_session(session).await?.expect("session"), "And the docs.", "Abhi", false).await?;
         let output = "Done.\n<!-- report {\"status\": \"done\", \"summary\": \"Second version\"} report -->";
         sqlx::query("UPDATE session_runs SET status = 'completed', output = $2, started_at = NOW(), finished_at = NOW() WHERE id = $1")
@@ -3087,6 +3392,7 @@ mod tests {
         sqlx::query("UPDATE agent_sessions SET review = TRUE WHERE id = $1").bind(session).execute(&pool).await?;
         sqlx::query("UPDATE agent_tasks SET status = 'in_progress' WHERE id = $1").bind(task).execute(&pool).await?;
         let reviewed = ctx.store.start_followup(&ctx.store.get_session(session).await?.expect("session"), "Review this too.", "Abhi", false).await?;
+        sqlx::query("UPDATE session_runs SET status = 'running', started_at = NOW() WHERE id = $1").bind(reviewed.id).execute(&pool).await?;
         let withdrawn = ctx.store.start_followup(&ctx.store.get_session(session).await?.expect("session"), "This one is stale.", "Abhi", false).await?;
         sqlx::query("UPDATE session_runs SET status = 'completed', output = $2, started_at = NOW(), finished_at = NOW() WHERE id = $1")
             .bind(reviewed.id)

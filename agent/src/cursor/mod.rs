@@ -83,6 +83,7 @@ pub(crate) async fn acp_setup(opts: &CliOptions<'_>) -> Result<crate::acp::Setup
         mode: Some(if opts.lean { "ask" } else { "agent" }.into()),
         model: Some(opts.model.to_string()),
         mcp_servers: crate::acp::mcp_servers(opts.mcp_config_json.as_deref()),
+        initial_prompt: Some(initial_prompt(opts)),
         keep,
     })
 }
@@ -393,13 +394,18 @@ async fn session_to_resume(opts: &CliOptions<'_>) -> Option<String> {
     }
 }
 
+fn initial_prompt(opts: &CliOptions<'_>) -> String {
+    let mut parts = vec![AGENT_PREAMBLE.to_string()];
+    if let Some(system) = opts.system_prompt {
+        parts.push(system.to_string());
+    }
+    parts.join("\n\n")
+}
+
 fn full_prompt(opts: &CliOptions<'_>, resuming: bool) -> String {
     let mut parts = Vec::new();
     if !resuming {
-        parts.push(AGENT_PREAMBLE.to_string());
-        if let Some(system) = opts.system_prompt {
-            parts.push(system.to_string());
-        }
+        parts.push(initial_prompt(opts));
     }
     parts.push(opts.prompt.to_string());
     if !opts.image_paths.is_empty() {
@@ -434,6 +440,9 @@ fn usage_of(result: &serde_json::Value) -> crate::cli::Usage {
     crate::cli::Usage {
         input_tokens: n("inputTokens") + n("cacheWriteTokens"),
         cached_input_tokens: n("cacheReadTokens"),
+        cache_usage_measured: result.pointer("/usage/inputTokens").and_then(|v| v.as_u64()).is_some()
+            && result.pointer("/usage/cacheReadTokens").and_then(|v| v.as_u64()).is_some(),
+        cache_write_input_tokens: result.pointer("/usage/cacheWriteTokens").and_then(|v| v.as_u64()),
         output_tokens: n("outputTokens"),
         context_tokens: 0,
     }
@@ -991,7 +1000,7 @@ async fn run_inner(opts: &CliOptions<'_>, plugin_dir: Option<&Path>) -> Result<C
 #[cfg(test)]
 mod tests {
     use super::{
-        cursor_tool_call, full_prompt, mcp_server_names, permit_mcp_tools, resumed_session,
+        cursor_tool_call, full_prompt, initial_prompt, mcp_server_names, permit_mcp_tools, resumed_session,
         write_mcp_plugin,
     };
     use crate::cli::CliOptions;
@@ -1031,6 +1040,7 @@ mod tests {
     fn a_fork_that_cannot_branch_starts_fresh_with_full_prompt() {
         let opts = options("task brief", true);
         assert_eq!(resumed_session(&opts), Some("main-session"));
+        assert!(initial_prompt(&opts).starts_with(&format!("{}\n\npersona handoff", super::AGENT_PREAMBLE)));
         let prompt = full_prompt(&opts, false);
         assert!(prompt.contains("persona handoff"));
         assert!(prompt.contains("task brief"));
@@ -1047,6 +1057,11 @@ mod tests {
     fn reads_usage_from_the_result() {
         let usage = super::usage_of(&serde_json::json!({"usage": {"inputTokens": 100, "outputTokens": 7, "cacheReadTokens": 50, "cacheWriteTokens": 3}}));
         assert_eq!((usage.input_tokens, usage.cached_input_tokens, usage.output_tokens), (103, 50, 7));
+        assert_eq!(usage.cache_write_input_tokens, Some(3));
+        assert!(usage.cache_usage_measured);
+        let unavailable = super::usage_of(&serde_json::json!({"usage": {"inputTokens": 100}}));
+        assert_eq!(unavailable.cache_write_input_tokens, None);
+        assert!(!unavailable.cache_usage_measured);
     }
 
     #[tokio::test]

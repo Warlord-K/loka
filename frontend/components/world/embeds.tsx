@@ -10,6 +10,7 @@ import { AgentFace } from "./channel-ui";
 import { SiteIcon } from "./site-icon";
 import { MessageLink, messageRefFromHref, openWorldLink, worldRefFromHref } from "./message-links";
 import { requestSetup, SetupCard } from "./setup-hint";
+import { ConnectCard } from "./connections-ui";
 import { SlackMark } from "./panels";
 import { StatusIcon } from "./quest-ui";
 import { countdown, focusTodo, isTimerTodo } from "./todos-ui";
@@ -57,6 +58,7 @@ export type Embed =
   | { kind: "schedule"; ref: string }
   | { kind: "agent"; ref: string }
   | { kind: "setup"; key: string }
+  | { kind: "connect"; provider: string }
   | { kind: "channel"; id: string }
   | { kind: "slack"; url: string; workspace: string; thread: boolean }
   | { kind: "linear"; url: string; key: string; title: string }
@@ -98,6 +100,8 @@ export function embedFromHref(href?: string | null): Embed | null {
   if (linked) return linked;
   const setup = href.match(SETUP);
   if (setup) return { kind: "setup", key: setup[1].toLowerCase().replace(/-/g, "_") };
+  const connect = href.match(CONNECT);
+  if (connect) return { kind: "connect", provider: connect[1].toLowerCase().replace(/-/g, "_") };
   const open = href.match(/^open:(terminal|devices)$/i);
   if (open) return { kind: "open", target: open[1].toLowerCase() as "terminal" | "devices" };
   const item = href.match(new RegExp(`^report:(${ID_SOURCE})(${ITEM_SOURCE})$`, "i"));
@@ -123,11 +127,12 @@ export function embedFromHref(href?: string | null): Embed | null {
 }
 
 export function allowedEmbedUrl(url: string): boolean {
-  return /^(msg|todo|quest|report|practice|team|list|place|region|challenge|course|schedule):/i.test(url) || /^open:(terminal|devices)$/i.test(url) || SETUP.test(url) || url.startsWith("#channel-");
+  return /^(msg|todo|quest|report|practice|team|list|place|region|challenge|course|schedule):/i.test(url) || /^open:(terminal|devices)$/i.test(url) || SETUP.test(url) || CONNECT.test(url) || url.startsWith("#channel-");
 }
 
 const SETUP = /^setup:([a-z][a-z_-]{1,31})$/i;
-const CARD_LINE = new RegExp(`^([ \\t]*)((?:msg|todo|quest|report):(?:${REF_SOURCE})(?:${ITEM_SOURCE})?|(?:team|list|place|region|challenge|course|schedule):(?:${EXACT_ID_SOURCE})|practice:(?:${ATTEMPT_ID_SOURCE})|setup:[A-Za-z][A-Za-z_-]{1,31}|open:(?:terminal|devices)|https?:\\/\\/\\S+)[ \\t]*$`, "gim");
+const CONNECT = /^connect:([a-z][a-z0-9_-]{1,31})$/i;
+const CARD_LINE = new RegExp(`^([ \\t]*)((?:msg|todo|quest|report):(?:${REF_SOURCE})(?:${ITEM_SOURCE})?|(?:team|list|place|region|challenge|course|schedule):(?:${EXACT_ID_SOURCE})|practice:(?:${ATTEMPT_ID_SOURCE})|setup:[A-Za-z][A-Za-z_-]{1,31}|connect:[A-Za-z][A-Za-z0-9_-]{1,31}|open:(?:terminal|devices)|https?:\\/\\/\\S+)[ \\t]*$`, "gim");
 const BARE = new RegExp(`(^|[\\s(])(msg|todo|quest|report):(${REF_SOURCE})(${ITEM_SOURCE})?`, "gi");
 const WORLD_BARE = new RegExp(`(^|[\\s(])(team|list|place|region|challenge|course|schedule):(${EXACT_ID_SOURCE})(?![0-9a-fA-F-])`, "gi");
 const PRACTICE_BARE = new RegExp(`(^|[\\s(])practice:(${ATTEMPT_ID_SOURCE})(?![0-9a-fA-F-])`, "gi");
@@ -1235,6 +1240,8 @@ export function EmbedView({ embed, label, card }: { embed: Embed; label?: string
       return <ScheduleEmbed refId={embed.ref} label={label} card={card} />;
     case "setup":
       return <SetupCard featureKey={embed.key} />;
+    case "connect":
+      return <ConnectCard provider={embed.provider} />;
     case "channel":
       return <ChannelEmbed id={embed.id} label={label} />;
     case "slack":

@@ -22,6 +22,8 @@ import { EmptyState, WindowHeader, ListEmpty } from "./settings-shell";
 import { escapeTaken, takeEscape } from "@/lib/escape";
 import { WorldLinkButton, worldUrl } from "./message-links";
 import { quoteProps } from "./quote";
+import { InlineError } from "./error-ui";
+import { ListSkeleton } from "./skeleton";
 
 function left(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -557,10 +559,55 @@ export function ListsPanel({
       if (intent.current()) detailLoader.invalidate();
     };
   }, [focusId, allItems, initialFocus, meId, detailLoader]);
+  const [patches, setPatches] = useState<Record<string, WorldItem | null>>({});
+  const [itemError, setItemError] = useState<string | null>(null);
+  const inFlight = useRef(new Map<string, number>());
+  useEffect(() => {
+    setPatches((prev) => {
+      const keys = Object.keys(prev);
+      if (!keys.length) return prev;
+      let changed = false;
+      const next: Record<string, WorldItem | null> = {};
+      for (const k of keys) {
+        if ((inFlight.current.get(k) ?? 0) > 0) next[k] = prev[k];
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [allItems]);
+  const beginPatch = (entries: Array<[string, WorldItem | null]>) => {
+    setItemError(null);
+    for (const [id] of entries) inFlight.current.set(id, (inFlight.current.get(id) ?? 0) + 1);
+    setPatches((prev) => {
+      const next = { ...prev };
+      for (const [id, value] of entries) next[id] = value;
+      return next;
+    });
+  };
+  const finishPatch = (ids: string[], failed: boolean, message?: string) => {
+    for (const id of ids) {
+      const leftCount = (inFlight.current.get(id) ?? 1) - 1;
+      if (leftCount <= 0) inFlight.current.delete(id);
+      else inFlight.current.set(id, leftCount);
+    }
+    if (failed) {
+      setPatches((prev) => {
+        const next = { ...prev };
+        for (const id of ids) if (!inFlight.current.has(id)) delete next[id];
+        return next;
+      });
+      setItemError(message ?? "Could not save that change. Try again.");
+    }
+  };
+  const mergedItems = allItems.flatMap((i) => {
+    if (!(i.id in patches)) return [i];
+    const patched = patches[i.id];
+    return patched ? [patched] : [];
+  });
   const everyone = useEveryone();
-  const mineOnly = allItems.filter((i) => ownsItem(i, meId));
-  const items = everyone ? allItems : mineOnly;
-  const othersCount = allItems.filter((i) => (i.kind === "list" || i.kind === "timer") && !ownsItem(i, meId)).reduce((n, i) => n + (i.done_count ?? 1), 0);
+  const mineOnly = mergedItems.filter((i) => ownsItem(i, meId));
+  const items = everyone ? mergedItems : mineOnly;
+  const othersCount = mergedItems.filter((i) => (i.kind === "list" || i.kind === "timer") && !ownsItem(i, meId)).reduce((n, i) => n + (i.done_count ?? 1), 0);
   const [dragging, setDragging] = useState<string | null>(null);
   const lists = items
     .filter((i) => i.kind === "list" && i.status !== "archived")
@@ -588,30 +635,59 @@ export function ListsPanel({
 
   const toggle = async (list: WorldItem, index: number) => {
     const entries = ((list.data.items as Entry[] | undefined) ?? []).map((e, i) => (i === index ? { ...e, done: !e.done } : e));
-    const updated = await worldApi.updateItem(list.id, { data: { ...list.data, items: entries } }).catch(() => null);
-    if (updated) setFocused((current) => (current?.id === updated.id ? updated : current));
+    const optimistic: WorldItem = { ...list, data: { ...list.data, items: entries } };
+    beginPatch([[list.id, optimistic]]);
+    setFocused((current) => (current?.id === list.id ? optimistic : current));
+    const updated = await worldApi.updateItem(list.id, { data: optimistic.data }).catch(() => null);
+    if (updated) {
+      setPatches((prev) => ({ ...prev, [updated.id]: updated }));
+      setFocused((current) => (current?.id === updated.id ? updated : current));
+      finishPatch([list.id], false);
+    } else {
+      setFocused((current) => (current?.id === list.id ? list : current));
+      finishPatch([list.id], true, "Could not update that item. Try again.");
+    }
     onChanged();
   };
   const restyle = async (list: WorldItem, change: Partial<NoteStyle>) => {
-    const updated = await worldApi.updateItem(list.id, { data: { ...list.data, note: { ...noteOf(list), ...change } } }).catch(() => null);
-    if (updated) setFocused((current) => (current?.id === updated.id ? updated : current));
+    const optimistic: WorldItem = { ...list, data: { ...list.data, note: { ...noteOf(list), ...change } } };
+    beginPatch([[list.id, optimistic]]);
+    setFocused((current) => (current?.id === list.id ? optimistic : current));
+    const updated = await worldApi.updateItem(list.id, { data: optimistic.data }).catch(() => null);
+    if (updated) {
+      setPatches((prev) => ({ ...prev, [updated.id]: updated }));
+      setFocused((current) => (current?.id === updated.id ? updated : current));
+      finishPatch([list.id], false);
+    } else {
+      setFocused((current) => (current?.id === list.id ? list : current));
+      finishPatch([list.id], true, "Could not save that style. Try again.");
+    }
     onChanged();
   };
   const moveBefore = async (id: string, target: string) => {
     if (id === target) return;
     const ids = lists.map((l) => l.id).filter((x) => x !== id);
     ids.splice(ids.indexOf(target), 0, id);
-    await Promise.all(
-      ids.flatMap((x, i) => {
-        const list = lists.find((l) => l.id === x);
-        return list && noteOf(list).order !== i + 1 ? [worldApi.updateItem(x, { data: { ...list.data, note: { ...noteOf(list), order: i + 1 } } }).catch(() => {})] : [];
-      }),
-    );
+    const updates = ids.flatMap((x, i) => {
+      const list = lists.find((l) => l.id === x);
+      if (!list || noteOf(list).order === i + 1) return [];
+      const optimistic: WorldItem = { ...list, data: { ...list.data, note: { ...noteOf(list), order: i + 1 } } };
+      return [{ id: x, optimistic }];
+    });
+    if (!updates.length) return;
+    beginPatch(updates.map((u) => [u.id, u.optimistic]));
+    const results = await Promise.allSettled(updates.map((u) => worldApi.updateItem(u.id, { data: u.optimistic.data })));
+    const failed = results.some((r) => r.status === "rejected");
+    finishPatch(updates.map((u) => u.id), failed, "Could not reorder lists. Try again.");
     onChanged();
   };
   const archive = async (...ids: string[]) => {
-    await Promise.all(ids.map((id) => worldApi.updateItem(id, { status: "archived", group: true }).catch(() => {})));
-    if (focusIdRef.current && ids.includes(focusIdRef.current)) onFocusChange?.(null);
+    if (!ids.length) return;
+    beginPatch(ids.map((id) => [id, null]));
+    const results = await Promise.allSettled(ids.map((id) => worldApi.updateItem(id, { status: "archived", group: true })));
+    const failed = results.some((r) => r.status === "rejected");
+    finishPatch(ids, failed, "Could not remove that item. Try again.");
+    if (!failed && focusIdRef.current && ids.includes(focusIdRef.current)) onFocusChange?.(null);
     onChanged();
   };
   const timerList = (groups: TimerGroup[], empty: string, showAgent: boolean) => (
@@ -734,13 +810,20 @@ export function ListsPanel({
         </div>
       )}
       <div key={focusId ? `item:${focusId}` : shown} className="flex min-h-0 flex-1 animate-[fade-in_160ms_ease-out] flex-col overflow-y-auto p-4 motion-reduce:animate-none @xl:p-5 @4xl:overflow-hidden">
+        {itemError && (
+          <InlineError className="mb-3 shrink-0" onDismiss={() => setItemError(null)}>
+            {itemError}
+          </InlineError>
+        )}
         {!focusId && !creating && !(shown === "todos" && todosFailed) && <div className="mb-3 flex shrink-0 items-center gap-3">
           <FilterField value={filter} onChange={setFilter} placeholder={shown === "todos" ? "Filter to-dos" : "Filter lists"} className="w-full max-w-xs" />
           <ScopeToggle others={othersCount} className="ml-auto @xl:hidden" />
         </div>}
         {focusId ? (
           focused === undefined ? (
-            <p className="text-w-sm text-w-muted">Opening list...</p>
+            <div className="mx-auto w-full max-w-2xl">
+              <ListSkeleton rows={4} label="Opening list" />
+            </div>
           ) : focused === null || (focused.kind !== "list" && focused.kind !== "timer") ? (
             <EmptyState icon={Notepad} title="List unavailable" description="It may have been removed or shared with someone else." />
           ) : focused.kind === "list" ? (

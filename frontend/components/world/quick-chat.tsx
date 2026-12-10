@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { LayoutGroup, motion } from "motion/react";
-import { BookmarkSimple, Lightning, Phone, Plus, User, X } from "@phosphor-icons/react";
+import { BookmarkSimple, Lightning, Phone, Plus, TerminalWindow, User, X } from "@phosphor-icons/react";
 import { createRetainedCache } from "@/lib/agent-chat";
 import { canAutoFocusComposer } from "@/lib/focus-guard";
 import type { NavigationRequest } from "@/lib/exact-world-navigation";
@@ -12,18 +12,20 @@ import { runtimeName } from "@/lib/model-names";
 import { latestOnly, startRechecks } from "@/lib/latest";
 import { chatWaiting } from "@/lib/thread-wait";
 import { AgentFace, PersonAvatar, portraitOf, useArtVersion } from "./channel-ui";
-import { useConversationReveal, AskChoices, AttachButton, AttachmentGrid, DropHint, NewMessagesPill, PendingStrip, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
+import { AsideControls, useAsideChoice, useConversationReveal, AskChoices, AttachButton, AttachmentGrid, DropHint, NewMessagesPill, PendingStrip, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
 import { useDraft } from "./drafts";
 import { WSelect } from "./controls";
-import { MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
+import { MESSAGE_ROW_BODY_PAD, MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
 import { AuthorProfilePopover, type ProfileSubject } from "./profile-card";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { useEscape } from "./panels";
-import { QuotedBlock, QuotePreview, quoteProps, useQuote } from "./quote";
+import { QuotedBlock, QuotePreview, quoteProps, useQuote, type MessageQuote } from "./quote";
 import { RelativeTime } from "./relative-time";
 import { InlineError } from "./error-ui";
 import { EmptyState, GHOST_ICON_BTN, SidebarEdgeToggle, WindowHeader, ListEmpty } from "./settings-shell";
-import { BTN_SECONDARY_SM, CHUNKY, NAV_GLIDE, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, SIDEBAR, WINDOW } from "./styles";
+import { BTN_SECONDARY_SM, CHUNKY, FOCUS, NAV_GLIDE, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, WINDOW } from "./styles";
+import { ChatSkeleton } from "./skeleton";
+import { attachesByDefault } from "@/lib/terminal-context";
 import { ChatStart } from "./chat-start";
 import { SEGMENT_SPRING } from "./motion";
 import Glide from "./glide";
@@ -66,10 +68,12 @@ export function QuickChatWindow({
   embedded = false,
   pane = false,
   active = true,
+  attach,
 }: {
   embedded?: boolean;
   pane?: boolean;
   active?: boolean;
+  attach?: { on: string; off: string; read: () => MessageQuote | null };
   agents: WorldAgent[];
   mentionAgents?: WorldAgent[];
   mainAgentId: string | null;
@@ -229,6 +233,7 @@ export function QuickChatWindow({
     <Conversation
       embedded={embedded}
       active={active}
+      attach={attach}
       agents={agents}
       mentionAgents={mentionAgents ?? agents}
       agent={chatAgent}
@@ -439,6 +444,7 @@ function Conversation({
   onRefresh,
   onNew,
   onCloseChat,
+  attach,
 }: {
   embedded?: boolean;
   active?: boolean;
@@ -461,17 +467,23 @@ function Conversation({
   onRefresh: () => void;
   onNew: () => void;
   onCloseChat?: () => void;
+  attach?: { on: string; off: string; read: () => MessageQuote | null };
 }) {
   const [draft, setDraft] = useDraft(`quick:${sessionId ?? `new:${agentId}`}`);
   const [sending, setSending] = useState(false);
   const [dictated, setDictated] = useState(false);
   const [quote, setQuote] = useQuote(sessionId ? `quick:${sessionId}` : null);
+  const [attachChoice, setAttachChoice] = useState<boolean | null>(null);
+  const attachOn = attachChoice ?? attachesByDefault(agent?.owner_user_id, meId);
+  const asideChoice = useAsideChoice(agent);
+  const [optimistic, setOptimistic] = useState<AgentMessage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [answering, setAnswering] = useState<Set<string>>(new Set());
   const switchId = useId();
   useEffect(() => {
     setError(null);
     setDictated(false);
+    setOptimistic(null);
     setAnswering(new Set());
   }, [sessionId, agentId]);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -487,7 +499,12 @@ function Conversation({
   const picker = useMentionPicker({ value: draft, onChange: setDraft, inputRef, candidates });
   const endRef = useRef<HTMLDivElement>(null);
   const files = useAttachments();
-  const messages = useMemo(() => (chat?.messages ?? []).filter((m) => !(m.author_kind === "user" && (m.meta?.answers || m.meta?.voice_request))), [chat]);
+  const persistedMessages = useMemo(() => (chat?.messages ?? []).filter((m) => !(m.author_kind === "user" && (m.meta?.answers || m.meta?.voice_request))), [chat]);
+  const messages = useMemo(() => {
+    if (!optimistic) return persistedMessages;
+    const matched = persistedMessages.some((m) => m.id === optimistic.id || (m.author_kind === "user" && m.body === optimistic.body && m.created_at >= optimistic.created_at));
+    return matched ? persistedMessages : [...persistedMessages, optimistic];
+  }, [persistedMessages, optimistic]);
   const persistedRunIds = useMemo(
     () => new Set(messages.filter((m) => m.author_kind === "agent" && m.run_id).map((m) => m.run_id as string)),
     [messages],
@@ -545,21 +562,51 @@ function Conversation({
     if (!text || sending || files.uploading || !agentId) return;
     setSending(true);
     setError(null);
+    const quoted = quote ?? (attach && attachOn ? attach.read() : null);
+    const pending: AgentMessage = {
+      id: `pending:${Date.now()}`,
+      agent_id: agentId,
+      session_id: sessionId,
+      session_role: "quick",
+      author_kind: "user",
+      author_user_id: meId,
+      author_agent_id: null,
+      body: text,
+      run_id: null,
+      created_at: new Date().toISOString(),
+      meta: {
+        ...(quoted ? { quote: quoted } : {}),
+        ...(dictated ? { spoken: true } : {}),
+        ...(files.pending.some((p) => p.attachment) ? { attachments: files.pending.flatMap((p) => (p.attachment ? [p.attachment] : [])) } : {}),
+      },
+    };
+    setOptimistic(pending);
     if (fromDraft) setDraft("");
     follow.stick();
     try {
       if (sessionId) {
-        await worldApi.quickSend(sessionId, { text, attachments: files.ready, spoken: dictated || undefined, quote });
+        const sent = await worldApi.quickSend(sessionId, { text, attachments: files.ready, spoken: dictated || undefined, quote: quoted });
+        setOptimistic(sent.message);
         onRefresh();
       } else {
         const request = onBeginNavigation();
-        const started = await worldApi.quickStart(agentId, { text, attachments: files.ready, spoken: dictated || undefined });
+        const started = await worldApi.quickStart(agentId, {
+          text,
+          attachments: files.ready,
+          spoken: dictated || undefined,
+          cli: asideChoice.effective?.cli,
+          model: asideChoice.effective?.model,
+          effort: asideChoice.effective?.effort,
+          quote: quoted,
+        });
+        setOptimistic((cur) => (cur?.id === pending.id ? null : cur));
         onStarted(started.session_id, started.message, request);
       }
       files.clear();
       setDictated(false);
       setQuote(null);
     } catch (err) {
+      setOptimistic((cur) => (cur?.id === pending.id ? null : cur));
       setDraft(fromDraft ? text : draft);
       setError(err instanceof WorldApiError ? err.message : "Not sent. Your message is back in the box, try again.");
     } finally {
@@ -689,7 +736,7 @@ function Conversation({
           <EmptyState className="mx-4" icon={Lightning} title="No agents to chat with yet" description="Create an agent first, then come back for a quick chat." />
         )}
         {sessionId && !chat && (
-          <p className="px-4 text-w-sm text-w-muted">{loadFailed ? "Could not load this chat." : <Shimmer>Loading the chat</Shimmer>}</p>
+          loadFailed ? <p className="px-4 text-w-sm text-w-muted">Could not load this chat.</p> : <ChatSkeleton rows={3} label="Loading the chat" />
         )}
         {(() => {
           const seenRuns = new Set<string>();
@@ -715,7 +762,7 @@ function Conversation({
           return rows;
         })()}
         {!liveDraft && thinking && (
-          <p className="px-4 py-2 pl-17 text-w-sm">
+          <p className={cn("px-4 py-2 text-w-sm", MESSAGE_ROW_BODY_PAD)}>
             <Shimmer>{`${name} is thinking`}</Shimmer>
           </p>
         )}
@@ -734,7 +781,22 @@ function Conversation({
         <div className="shrink-0 px-3 pb-2.5 pt-1 @lg:px-4 @lg:pb-3 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:pt-0.5" {...files.dropProps}>
           <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] transition-[border-color,box-shadow] duration-150 ease-w-out focus-within:border-w-ink focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]">
             {picker.popover}
+            {!sessionId && agent && <AsideControls agent={agent} choice={asideChoice.choice} onChange={asideChoice.update} />}
             {quote && <QuotePreview quote={quote} onClear={() => setQuote(null)} />}
+            {attach && !quote && (
+              <div className="mx-2 mt-2 flex">
+                <button
+                  type="button"
+                  aria-pressed={attachOn}
+                  onClick={() => setAttachChoice(!attachOn)}
+                  title={attachOn ? "Stop sending it" : agent?.owner_user_id === meId ? "Send it with your messages" : "Off for agents you do not own. Click to send it"}
+                  className={cn(attachOn ? PILL_INFO : PILL_NEUTRAL, "min-w-0 transition-colors hover:border-w-teal", FOCUS)}
+                >
+                  <TerminalWindow size={12} weight="duotone" />
+                  <span className="truncate">{attachOn ? attach.on : attach.off}</span>
+                </button>
+              </div>
+            )}
             <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />
             <DropHint show={files.dragging} />
             <form onSubmit={submit} className="flex">

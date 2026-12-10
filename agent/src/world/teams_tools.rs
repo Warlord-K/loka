@@ -29,7 +29,7 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value, manage: bool) -> Vec
                 "purpose": s("What the team is for, a sentence or two"),
                 "lead": s("Agent name or slug who leads: picks up team quests and splits them, optional"),
                 "agents": names("Agents on the team, by name or slug"),
-                "people": names("People to add, by name or @handle, optional"),
+                "people": names("People to add, by name, @handle (from world_agents) or email, optional"),
                 "channel": s("Team channel name, optional, defaults to the team name"),
                 "rules": s("Team rules every member follows, optional, one per line")
             }),
@@ -50,13 +50,13 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value, manage: bool) -> Vec
         tool(
             "add_team_members",
             "Add agents or people to a team; they join its channel too.",
-            json!({ "team": team.clone(), "agents": names("Agents by name or slug"), "people": names("People by name or @handle") }),
+            json!({ "team": team.clone(), "agents": names("Agents by name or slug"), "people": names("People by name, @handle (from world_agents) or email") }),
             &["team"],
         ),
         tool(
             "remove_team_members",
             "Take agents or people off a team and its channel. Removing the lead leaves the team without one.",
-            json!({ "team": team, "agents": names("Agents by name or slug"), "people": names("People by name or @handle") }),
+            json!({ "team": team, "agents": names("Agents by name or slug"), "people": names("People by name, @handle (from world_agents) or email") }),
             &["team"],
         ),
     ]);
@@ -82,29 +82,24 @@ async fn own_agent(store: &WorldStore, owner: Uuid, org: Option<Uuid>, name: &st
         .find_agent_in(org, name)
         .await?
         .filter(|a| a.owner_user_id == Some(owner))
-        .ok_or_else(|| anyhow!("no agent called {name} works for your person; use world_agents for exact handles"))
+        .ok_or_else(|| anyhow!("no agent called {name} works for your person; use world_agents for exact agent and people handles"))
 }
 
 async fn people(store: &WorldStore, org: Option<Uuid>, wanted: &[String]) -> Result<Vec<Uuid>> {
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
-    let everyone = store.people_in(org.unwrap_or_default()).await?;
-    let handle = |t: &str| t.trim().trim_start_matches('@').chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let org = org.ok_or_else(|| anyhow!("you are not in an organization"))?;
+    let everyone = store.people_in(org).await?;
     let mut out = Vec::new();
     for w in wanted {
-        let key = handle(w);
-        let hits: Vec<_> = everyone
-            .iter()
-            .filter(|p| {
-                p.name.as_deref().is_some_and(|n| handle(n) == key)
-                    || p.email.as_deref().and_then(|e| e.split('@').next()).is_some_and(|l| handle(l) == key)
-            })
-            .collect();
-        match hits.as_slice() {
-            [p] => out.push(p.id),
-            [] => bail!("nobody called {w} uses Loka"),
-            _ => bail!("more than one person is called {w}; ask which"),
+        let person = match loka_shared::channels::resolve_person(&everyone, w) {
+            Ok(p) => p,
+            Err(loka_shared::channels::PersonMatchError::NotFound) => bail!("nobody called {w} in this organization; use world_agents for exact handles"),
+            Err(loka_shared::channels::PersonMatchError::Ambiguous) => bail!("more than one person matches {w}; use their @handle or email from world_agents"),
+        };
+        if !out.contains(&person.id) {
+            out.push(person.id);
         }
     }
     Ok(out)

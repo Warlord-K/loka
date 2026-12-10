@@ -20,6 +20,7 @@ pub const PROMPT_NOTE: &str = "GitHub in this run goes through Loka: `gh` and `g
 pub const PROMPT_NOTE_NO_REPO: &str = "GitHub in this run goes through Loka, and no repository is attached to this quest yet, so `gh` has no repo-scoped token yet. If this work needs a connected GitHub repository, call `attach_repo` with `owner/repo` to attach it and unlock `gh` and `git` right away without restarting.";
 
 const TOOLS: [&str; 2] = ["gh", "git"];
+const TEMP_PREFIX: &str = "loka-github-";
 const NETWORK: [&str; 4] = ["fetch", "push", "ls-remote", "pull"];
 const REQUEST_LIMIT: u64 = 2 * 1024 * 1024;
 const STDIN_LIMIT: usize = 1024 * 1024;
@@ -156,10 +157,19 @@ pub fn environment() -> Option<[(String, String); 2]> {
     ])
 }
 
+pub(crate) fn shims_and_socket() -> Option<(&'static Path, &'static Path)> {
+    PLACE.get().map(|place| (place.shims.as_path(), place.socket.as_path()))
+}
+
+fn is_shims_dir(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|name| name == "bin")
+        && dir.parent().and_then(Path::file_name).and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(TEMP_PREFIX))
+}
+
 pub fn path_with_shims(shims: &str, path: Option<&std::ffi::OsStr>) -> OsString {
     let mut dirs = vec![PathBuf::from(shims)];
     if let Some(path) = path {
-        dirs.extend(std::env::split_paths(path).filter(|dir| dir.as_os_str() != shims));
+        dirs.extend(std::env::split_paths(path).filter(|dir| dir.as_os_str() != shims && !is_shims_dir(dir)));
     }
     std::env::join_paths(dirs).unwrap_or_else(|_| OsString::from(shims))
 }
@@ -189,7 +199,7 @@ pub async fn start(root: &Path) -> Result<()> {
     }
     let spaced = |path: &Path| path.to_string_lossy().chars().any(char::is_whitespace);
     let wanted = root.join("github");
-    let dir = if spaced(&wanted) || wanted.as_os_str().len() > 80 { std::env::temp_dir().join(format!("loka-github-{}", std::process::id())) } else { wanted };
+    let dir = if spaced(&wanted) || wanted.as_os_str().len() > 80 { std::env::temp_dir().join(format!("{TEMP_PREFIX}{}", std::process::id())) } else { wanted };
     let shims = dir.join("bin");
     std::fs::create_dir_all(&shims)?;
     let socket = dir.join("gate.sock");
@@ -2138,6 +2148,12 @@ mod tests {
         let path = path_with_shims("/shims", Some(std::ffi::OsStr::new("/usr/bin:/shims:/bin")));
         assert_eq!(path, OsString::from("/shims:/usr/bin:/bin"));
         assert_eq!(path_with_shims("/shims", None), OsString::from("/shims"));
+        let rotated = path_with_shims(
+            "/T/loka-github-200/bin",
+            Some(std::ffi::OsStr::new("/T/loka-github-100/bin:/usr/bin:/T/loka-github-200/bin:/T/loka-github-150/bin:/opt/bin")),
+        );
+        assert_eq!(rotated, OsString::from("/T/loka-github-200/bin:/usr/bin:/opt/bin"));
+        assert_eq!(path_with_shims("/T/loka-github-200/bin", Some(std::ffi::OsStr::new("/repo/loka-github-tools:/bin"))), OsString::from("/T/loka-github-200/bin:/repo/loka-github-tools:/bin"));
         assert!(wants_stdin(&words("pr comment 3 --body-file -")) && wants_stdin(&words("api x -F body=@-")) && !wants_stdin(&words("pr list")));
     }
 

@@ -26,10 +26,12 @@ Git commit rules:\n\
 - NEVER add Co-Authored-By trailers to commits\n\
 - NEVER add Signed-off-by trailers to commits";
 
-const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const THINKING_LEVELS: &[&str] = loka_shared::backends::OMP_THINKING_LEVELS;
 const COPIED_CONFIG: &[&str] = &["models.yml", "models.yaml", "config.yml"];
 const MODEL_CONFIG: &[&str] = &["models.yml", "models.yaml"];
 const LOCAL_AUTH_FILE: &str = "model-auth/omp-vertex.json";
+const DEFAULT_MCP_STARTUP_TIMEOUT_MS: u64 = 15_000;
+const MCP_STARTUP_TIMEOUT_ENV: &str = "WORLD_OMP_MCP_STARTUP_TIMEOUT_MS";
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -153,14 +155,18 @@ pub(crate) fn local_auth_models(
 }
 
 pub(crate) fn validated_vertex_adc_path(value: &str) -> Result<PathBuf> {
-    #[cfg(unix)]
-    use std::os::unix::fs::MetadataExt;
-
-    let configured = PathBuf::from(value);
     let home = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
         .context("HOME is required for a Vertex credential file grant")?;
+    validated_vertex_adc_path_in(value, &home)
+}
+
+pub(crate) fn validated_vertex_adc_path_in(value: &str, home: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+
+    let configured = PathBuf::from(value);
     let canonical_home = std::fs::canonicalize(home).context("failed to validate the Vertex credential file grant")?;
     let canonical = std::fs::canonicalize(&configured).context("failed to validate the Vertex credential file grant")?;
     let parent = canonical.parent().context("invalid Vertex credential file grant")?;
@@ -328,7 +334,7 @@ pub fn config_source() -> PathBuf {
         .unwrap_or_else(|| home().join(".omp/agent"))
 }
 
-pub(crate) struct RunDir(PathBuf, Option<crate::sandbox_wrap::RunTemp>);
+pub(crate) struct RunDir(PathBuf, Option<crate::sandbox_wrap::RunTemp>, Option<std::sync::Arc<crate::vertex_broker::VertexBroker>>);
 
 impl Drop for RunDir {
     fn drop(&mut self) {
@@ -371,18 +377,53 @@ impl RunDir {
     }
 }
 
+fn mcp_startup_timeout_ms_from(raw: Option<&str>) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(DEFAULT_MCP_STARTUP_TIMEOUT_MS)
+}
+
+fn merge_omp_config(existing: Option<&str>, startup_timeout_ms: u64, has_mcp: bool) -> Result<String> {
+    let mut root = match existing.and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(text).ok()) {
+        Some(serde_yaml::Value::Mapping(map)) => map,
+        _ => serde_yaml::Mapping::new(),
+    };
+    let mcp_key = serde_yaml::Value::String("mcp".to_string());
+    let mcp_entry = root
+        .entry(mcp_key)
+        .or_insert_with(|| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+    if !mcp_entry.is_mapping() {
+        *mcp_entry = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
+    }
+    if let Some(mcp) = mcp_entry.as_mapping_mut() {
+        mcp.insert(serde_yaml::Value::String("enableProjectConfig".to_string()), serde_yaml::Value::Bool(false));
+        mcp.insert(serde_yaml::Value::String("notifications".to_string()), serde_yaml::Value::Bool(false));
+        if has_mcp {
+            mcp.insert(
+                serde_yaml::Value::String("startupTimeoutMs".to_string()),
+                serde_yaml::Value::Number(startup_timeout_ms.into()),
+            );
+        }
+    }
+    serde_yaml::to_string(&serde_yaml::Value::Mapping(root)).context("Failed to serialize omp config.yml")
+}
+
 async fn prepare_run_dir(opts: &CliOptions<'_>) -> Result<RunDir> {
     let dir = config_dir(opts.omp_models.as_deref()).await?;
     let mcp = run_mcp_json(opts.mcp_config_json.as_deref(), &foreign_mcp_names(opts.working_dir))?;
+    let has_mcp = opts.mcp_config_json.is_some();
     if let Some(mcp) = mcp {
         write_private(&dir.0.join("mcp.json"), mcp.as_bytes()).await?;
     }
+    let config_path = dir.0.join("config.yml");
+    let existing_config = tokio::fs::read_to_string(&config_path).await.ok();
+    let startup_timeout_ms = mcp_startup_timeout_ms_from(std::env::var(MCP_STARTUP_TIMEOUT_ENV).ok().as_deref());
+    let merged = merge_omp_config(existing_config.as_deref(), startup_timeout_ms, has_mcp)?;
+    write_private(&config_path, merged.as_bytes()).await?;
     give_to_job_user(&dir.0)?;
     Ok(dir)
 }
 
 pub(crate) async fn config_dir(custom: Option<&str>) -> Result<RunDir> {
-    let dir = RunDir(crate::cli::temp_dir().join(format!("loka-omp-{}", uuid::Uuid::new_v4())), None);
+    let dir = RunDir(crate::cli::temp_dir().join(format!("loka-omp-{}", uuid::Uuid::new_v4())), None, None);
     let mut builder = tokio::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -734,16 +775,31 @@ fn message_thinking(message: &Value) -> String {
 struct Totals {
     usage: Usage,
     cost_usd: f64,
+    calls: usize,
 }
 
 impl Totals {
     fn add(&mut self, usage: &Value) {
         let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let cache_write = usage.get("cacheWrite").and_then(Value::as_u64);
+        self.usage.cache_write_input_tokens = if self.calls == 0 {
+            cache_write
+        } else {
+            self.usage.cache_write_input_tokens.zip(cache_write).map(|(total, call)| total + call)
+        };
+        let cache_usage_measured = usage.get("input").and_then(Value::as_u64).is_some()
+            && usage.get("cacheRead").and_then(Value::as_u64).is_some();
+        self.usage.cache_usage_measured = if self.calls == 0 {
+            cache_usage_measured
+        } else {
+            self.usage.cache_usage_measured && cache_usage_measured
+        };
         self.usage.input_tokens += n("input") + n("cacheWrite");
         self.usage.cached_input_tokens += n("cacheRead");
         self.usage.output_tokens += n("output");
         self.usage.context_tokens = n("input") + n("cacheRead") + n("cacheWrite") + n("output");
         self.cost_usd += usage.pointer("/cost/total").and_then(Value::as_f64).unwrap_or(0.0);
+        self.calls += 1;
     }
 }
 
@@ -792,14 +848,25 @@ impl RpcProbe {
         cmd.env("PI_CODING_AGENT_DIR", &run_dir.0);
         cmd.args(["--mode", "rpc", "--no-title", "--no-tools", "--no-skills", "--no-rules", "--no-extensions", "--no-lsp"]);
         cmd.arg("--session-dir").arg(&sessions);
-        if !opts.model.is_empty() {
+        let model = if opts.model.is_empty() {
+            String::new()
+        } else {
             let models_yml = tokio::fs::read_to_string(run_dir.0.join("models.yml")).await.ok();
-            let model = resolve_model(opts.model, models_yml.as_deref());
-            shield_models(&mut cmd, &run_dir.0, &model).await?;
-            cmd.arg("--model").arg(model);
+            resolve_model(opts.model, models_yml.as_deref())
+        };
+        let hidden_paths = if let Some(broker) = crate::vertex_broker::acquire().await? {
+            apply_vertex_broker(&mut cmd, &mut run_dir, broker).await?
+        } else {
+            if !model.is_empty() {
+                shield_models(&mut cmd, &run_dir.0, &model).await?;
+            }
+            Vec::new()
+        };
+        if !model.is_empty() {
+            cmd.arg("--model").arg(&model);
         }
         cmd.arg("--resume").arg(sid);
-        cmd = sandbox_command(opts, cmd, &mut run_dir, &sessions)?;
+        cmd = sandbox_command(opts, cmd, &mut run_dir, &sessions, hidden_paths)?;
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
@@ -845,6 +912,9 @@ fn stats_usage(stats: &Value) -> (Usage, f64) {
     let usage = Usage {
         input_tokens: n("input") + n("cacheWrite"),
         cached_input_tokens: n("cacheRead"),
+        cache_usage_measured: tokens.get("input").and_then(Value::as_u64).is_some()
+            && tokens.get("cacheRead").and_then(Value::as_u64).is_some(),
+        cache_write_input_tokens: tokens.get("cacheWrite").and_then(Value::as_u64),
         output_tokens: n("output"),
         context_tokens: stats.pointer("/contextUsage/tokens").and_then(Value::as_u64).unwrap_or(0),
     };
@@ -852,9 +922,18 @@ fn stats_usage(stats: &Value) -> (Usage, f64) {
 }
 
 fn usage_since(after: Usage, before: Usage) -> Usage {
+    let input_tokens = after.input_tokens.saturating_sub(before.input_tokens);
+    let cache_write_input_tokens = match (after.cache_write_input_tokens, before.cache_write_input_tokens) {
+        (Some(after), Some(before)) => Some(after.saturating_sub(before)),
+        (Some(after), None) if before.input_tokens == 0 => Some(after),
+        _ => None,
+    }
+    .filter(|tokens| *tokens <= input_tokens);
     Usage {
-        input_tokens: after.input_tokens.saturating_sub(before.input_tokens),
+        input_tokens,
         cached_input_tokens: after.cached_input_tokens.saturating_sub(before.cached_input_tokens),
+        cache_usage_measured: after.cache_usage_measured && before.cache_usage_measured,
+        cache_write_input_tokens,
         output_tokens: after.output_tokens.saturating_sub(before.output_tokens),
         context_tokens: after.context_tokens,
     }
@@ -939,7 +1018,7 @@ async fn rewind(opts: &CliOptions<'_>, sid: &str, drop_head: &str) -> Result<Str
     }
 }
 
-fn sandbox_spec(opts: &CliOptions<'_>, run_dir: &Path, sessions: &Path) -> crate::sandbox_wrap::Spec {
+fn sandbox_spec(opts: &CliOptions<'_>, run_dir: &Path, sessions: &Path, hidden: Vec<PathBuf>) -> crate::sandbox_wrap::Spec {
     let omp_home = home().join(".omp");
     let state: Vec<PathBuf> = vec![run_dir.to_path_buf(), sessions.to_path_buf(), omp_home.join("logs"), omp_home.join("run")];
     for dir in &state[2..] {
@@ -949,7 +1028,7 @@ fn sandbox_spec(opts: &CliOptions<'_>, run_dir: &Path, sessions: &Path) -> crate
         working_dir: opts.working_dir.to_path_buf(),
         read_only: opts.approval == crate::cli::Approval::ReadOnly,
         readable: opts.image_paths.clone(),
-        readable_files: opts.readable_files.clone(),
+        hidden,
         hide_github_logins: true,
         state,
     }
@@ -960,21 +1039,57 @@ fn sandbox_command(
     cmd: Command,
     run_dir: &mut RunDir,
     sessions: &Path,
+    hidden: Vec<PathBuf>,
 ) -> Result<Command> {
     if opts.lean {
         return Ok(cmd);
     }
-    let (cmd, temp) = crate::sandbox_wrap::wrap("omp", cmd, &sandbox_spec(opts, &run_dir.0, sessions), &opts.environment)?;
+    let (cmd, temp) = crate::sandbox_wrap::wrap("omp", cmd, &sandbox_spec(opts, &run_dir.0, sessions, hidden), &opts.environment)?;
     run_dir.1 = temp;
     Ok(cmd)
 }
 
 pub(crate) async fn build_command(opts: &CliOptions<'_>, rpc: bool) -> Result<(Command, RunDir, String)> {
-    let sessions = state_dir().join("sessions");
+    build_command_in(opts, rpc, state_dir().join("sessions")).await
+}
+
+async fn apply_vertex_broker(
+    cmd: &mut Command,
+    run_dir: &mut RunDir,
+    broker: std::sync::Arc<crate::vertex_broker::VertexBroker>,
+) -> Result<Vec<PathBuf>> {
+    for var in [
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "CLOUDSDK_CONFIG",
+        "CLOUDSDK_AUTH_ACCESS_TOKEN",
+        "GOOGLE_CLOUD_ACCESS_TOKEN",
+        "GOOGLE_CLOUD_API_KEY",
+    ] {
+        cmd.env_remove(var);
+    }
+    let mut text = None;
+    for name in MODEL_CONFIG {
+        let path = run_dir.0.join(name);
+        if let Ok(found) = tokio::fs::read_to_string(&path).await {
+            text.get_or_insert(found);
+            let _ = tokio::fs::remove_file(&path).await;
+        }
+    }
+    let projected = broker.project_models_yml(text.as_deref().unwrap_or_default())?;
+    let path = run_dir.0.join("models.yml");
+    write_private(&path, projected.as_bytes()).await?;
+    give_to_job_user(&path)?;
+    let hidden_paths = broker.hidden_paths();
+    run_dir.2 = Some(broker);
+    Ok(hidden_paths)
+}
+
+async fn build_command_in(opts: &CliOptions<'_>, rpc: bool, sessions: PathBuf) -> Result<(Command, RunDir, String)> {
     tokio::fs::create_dir_all(&sessions)
         .await
         .with_context(|| format!("Failed to create omp session dir {}", sessions.display()))?;
-    let run_dir = prepare_run_dir(opts).await?;
+    let mut run_dir = prepare_run_dir(opts).await?;
+    let vertex_broker = crate::vertex_broker::acquire().await?;
 
     let mut cmd = job_command("omp");
     cmd.kill_on_drop(true);
@@ -998,7 +1113,12 @@ pub(crate) async fn build_command(opts: &CliOptions<'_>, rpc: bool) -> Result<(C
         let models_yml = tokio::fs::read_to_string(run_dir.0.join("models.yml")).await.ok();
         resolve_model(opts.model, models_yml.as_deref())
     };
-    shield_models(&mut cmd, &run_dir.0, &model).await?;
+    let hidden_paths = if let Some(broker) = vertex_broker {
+        apply_vertex_broker(&mut cmd, &mut run_dir, broker).await?
+    } else {
+        shield_models(&mut cmd, &run_dir.0, &model).await?;
+        Vec::new()
+    };
     if !model.is_empty() {
         cmd.arg("--model").arg(&model);
     }
@@ -1036,8 +1156,7 @@ pub(crate) async fn build_command(opts: &CliOptions<'_>, rpc: bool) -> Result<(C
             cmd.arg(format!("@{}", image.display()));
         }
     }
-    let mut run_dir = run_dir;
-    cmd = sandbox_command(opts, cmd, &mut run_dir, &sessions)?;
+    cmd = sandbox_command(opts, cmd, &mut run_dir, &sessions, hidden_paths)?;
 
     cmd.stdin(std::process::Stdio::piped());
     cmd.stdout(std::process::Stdio::piped());
@@ -1821,6 +1940,9 @@ impl WarmOmp {
         }
         Ok((result, timing))
     }
+    pub(crate) fn vertex_broker(&self) -> Option<std::sync::Arc<crate::vertex_broker::VertexBroker>> {
+        self._run_dir.2.clone()
+    }
 
     pub(crate) async fn shutdown(mut self) {
         drop(self.stdin);
@@ -1910,7 +2032,11 @@ async fn run_print(opts: CliOptions<'_>) -> Result<CliResult> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{local_auth_at_with_private_paths, local_auth_models_for, message_text, omp_tools, resolve_model, run, run_mcp_json, LocalVertexAuth, Totals};
+    use super::{
+        build_command_in, local_auth_at_with_private_paths, local_auth_models_for, mcp_startup_timeout_ms_from,
+        merge_omp_config, message_text, omp_tools, resolve_model, run, run_mcp_json,
+        DEFAULT_MCP_STARTUP_TIMEOUT_MS, LocalVertexAuth, Totals,
+    };
     use crate::cli::CliOptions;
 
     #[test]
@@ -1924,6 +2050,59 @@ pub(crate) mod tests {
         assert!(run_mcp_json(None, &Default::default()).unwrap().is_none());
     }
 
+    #[test]
+    fn merge_omp_config_waits_for_mcp_startup_and_preserves_other_settings() {
+        assert_eq!(mcp_startup_timeout_ms_from(None), DEFAULT_MCP_STARTUP_TIMEOUT_MS);
+        assert_eq!(mcp_startup_timeout_ms_from(Some("0")), 0);
+        assert_eq!(mcp_startup_timeout_ms_from(Some("9000")), 9000);
+        assert_eq!(mcp_startup_timeout_ms_from(Some("bad")), DEFAULT_MCP_STARTUP_TIMEOUT_MS);
+
+        let merged = merge_omp_config(Some("defaultThinkingLevel: high\nmcp:\n  renderMarkdownResults: false\n"), 15_000, true).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
+        assert_eq!(parsed["defaultThinkingLevel"].as_str(), Some("high"));
+        assert_eq!(parsed["mcp"]["renderMarkdownResults"].as_bool(), Some(false));
+        assert_eq!(parsed["mcp"]["enableProjectConfig"].as_bool(), Some(false));
+        assert_eq!(parsed["mcp"]["notifications"].as_bool(), Some(false));
+        assert_eq!(parsed["mcp"]["startupTimeoutMs"].as_u64(), Some(15_000));
+
+        let no_mcp = merge_omp_config(None, 15_000, false).unwrap();
+        let parsed_no_mcp: serde_yaml::Value = serde_yaml::from_str(&no_mcp).unwrap();
+        assert_eq!(parsed_no_mcp["mcp"]["enableProjectConfig"].as_bool(), Some(false));
+        assert!(parsed_no_mcp["mcp"]["startupTimeoutMs"].is_null());
+    }
+
+    #[tokio::test]
+    async fn build_command_applies_explicit_thinking_and_writes_mcp_startup_timeout() {
+        let dir = std::env::temp_dir().join(format!("loka-omp-build-{}", uuid::Uuid::new_v4()));
+        let sessions = dir.join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut chat_opts = options(&dir, "hi", "anthropic/claude-sonnet-4-5", None, false);
+        chat_opts.effort = Some("low");
+        chat_opts.lean = true;
+        chat_opts.mcp_config_json = Some(r#"{"mcpServers":{"world":{"command":"loka-agent","args":["mcp"]}}}"#.to_string());
+        let (cmd, run_dir, _) = build_command_in(&chat_opts, true, sessions.clone()).await.unwrap();
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let pos = args.iter().position(|a| a == "--thinking").expect("explicit effort sets --thinking");
+        assert_eq!(args.get(pos + 1).map(String::as_str), Some("low"));
+        let cfg: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(run_dir.path().join("config.yml")).unwrap()).unwrap();
+        assert_eq!(cfg["mcp"]["startupTimeoutMs"].as_u64(), Some(DEFAULT_MCP_STARTUP_TIMEOUT_MS));
+        assert_eq!(cfg["mcp"]["enableProjectConfig"].as_bool(), Some(false));
+
+        let mut lean_uncapped = options(&dir, "publish", "anthropic/claude-sonnet-4-5", None, false);
+        lean_uncapped.effort = None;
+        lean_uncapped.lean = true;
+        let (lean_cmd, _lean_dir, _) = build_command_in(&lean_uncapped, false, sessions.clone()).await.unwrap();
+        let lean_args: Vec<String> = lean_cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(!lean_args.iter().any(|a| a == "--thinking"), "lean runs without explicit effort stay uncapped: {lean_args:?}");
+
+        let mut task_opts = options(&dir, "fix bug", "anthropic/claude-sonnet-4-5", None, false);
+        task_opts.effort = None;
+        task_opts.lean = false;
+        let (task_cmd, _task_dir, _) = build_command_in(&task_opts, false, sessions).await.unwrap();
+        let task_args: Vec<String> = task_cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(!task_args.iter().any(|a| a == "--thinking"), "task runs keep omp full thinking: {task_args:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     pub(crate) fn options<'a>(dir: &'a std::path::Path, prompt: &'a str, model: &'a str, session: Option<&'a str>, fork: bool) -> CliOptions<'a> {
         CliOptions {
             working_dir: dir,
@@ -2336,6 +2515,8 @@ pub(crate) mod tests {
         totals.add(&usage);
         assert_eq!(totals.usage.input_tokens, 24);
         assert_eq!(totals.usage.cached_input_tokens, 200);
+        assert!(totals.usage.cache_usage_measured);
+        assert_eq!(totals.usage.cache_write_input_tokens, Some(4));
         assert_eq!(totals.usage.output_tokens, 10);
         assert_eq!(totals.usage.context_tokens, 117);
         assert!((totals.cost_usd - 0.5).abs() < 1e-9);
@@ -2349,6 +2530,8 @@ pub(crate) mod tests {
         let (after, cost_after) = super::stats_usage(&after);
         let used = super::usage_since(after, before);
         assert_eq!((used.input_tokens, used.cached_input_tokens, used.output_tokens, used.context_tokens), (205, 0, 50, 900));
+        assert_eq!(used.cache_write_input_tokens, Some(5));
+        assert!(used.cache_usage_measured);
         assert!((cost_after - cost_before - 0.25).abs() < 1e-9);
     }
 
@@ -2781,5 +2964,340 @@ providers:
         .await;
         let legacy_result = super::turn_result(legacy_turn, None, "").unwrap();
         assert!(legacy_result.output.contains("tests passed"), "{}", legacy_result.output);
+    }
+
+    #[tokio::test]
+    async fn vertex_broker_projects_models_yml_strips_adc_env_and_hides_adc_from_sandbox() {
+        let root = std::env::temp_dir().join(format!("loka-omp-vtx-{}", uuid::Uuid::new_v4().simple()));
+        let work = root.join("work");
+        let sessions = root.join("sessions");
+        let adc_dir = root.join(".config").join("loka-gcloud-test");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&adc_dir).unwrap();
+        let adc_path = adc_dir.join("application_default_credentials.json");
+        std::fs::write(
+            &adc_path,
+            r#"{"type":"authorized_user","client_id":"cid","client_secret":"super-secret-adc","refresh_token":"1//0gSuperRefreshSecret"}"#,
+        )
+        .unwrap();
+
+        let broker = crate::vertex_broker::VertexBroker::start(crate::vertex_broker::VertexBrokerConfig {
+            credentials_path: adc_path.clone(),
+            project: "approved-proj".into(),
+            location: "global".into(),
+            allowed_models: std::collections::BTreeSet::from(["gemini-4-neon".to_string()]),
+            upstream_base: Some("http://127.0.0.1:9".into()),
+            oauth_token_url: Some("http://127.0.0.1:9/token".into()),
+        })
+        .await
+        .unwrap();
+        let addr = broker.addr();
+        let expected_base = broker.base_url();
+        let expected_token = broker.proxy_token().to_string();
+
+        let models_yml = "\
+providers:
+  google-vertex:
+    api: google-vertex
+    auth: none
+    headers:
+      x-goog-user-project: approved-proj
+    models:
+      - id: gemini-4-neon
+        reasoning: true
+        contextWindow: 1048576
+        maxTokens: 65536
+      - id: gemini-2.5-pro
+        contextWindow: 1048576
+";
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("GOOGLE_APPLICATION_CREDENTIALS".into(), adc_path.display().to_string());
+        env.insert("CLOUDSDK_CONFIG".into(), adc_dir.display().to_string());
+        env.insert("GOOGLE_CLOUD_PROJECT".into(), "approved-proj".into());
+        env.insert("GOOGLE_CLOUD_LOCATION".into(), "global".into());
+
+        let opts = crate::cli::CliOptions {
+            working_dir: &work,
+            prompt: "hello",
+            system_prompt: None,
+            allowed_tools: None,
+            max_turns: 4,
+            model: "google-vertex/gemini-4-neon",
+            mcp_config_json: None,
+            session_id: None,
+            resume: false,
+            event_tx: None,
+            image_paths: Vec::new(),
+            fork: false,
+            lean: false,
+            effort: None,
+            fast: false,
+            environment: env,
+            mcp_has_secrets: false,
+            sensitive: false,
+            rewind_to: None,
+            approval: Default::default(),
+            steer: Default::default(),
+            omp_models: Some(models_yml.into()),
+            provider_keys: Default::default(),
+            readable_files: Vec::new(),
+        };
+
+        let (cmd, run_dir, resolved_model) = crate::vertex_broker::scope(
+            broker,
+            super::build_command_in(&opts, false, sessions.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved_model, "google-vertex/gemini-4-neon");
+
+        let std_cmd = cmd.as_std();
+        let env_map: std::collections::BTreeMap<_, _> = std_cmd.get_envs().collect();
+        assert!(!env_map.get(std::ffi::OsStr::new("GOOGLE_APPLICATION_CREDENTIALS")).is_some_and(Option::is_some));
+        assert!(!env_map.get(std::ffi::OsStr::new("CLOUDSDK_CONFIG")).is_some_and(Option::is_some));
+
+        let written = std::fs::read_to_string(run_dir.0.join("models.yml")).unwrap();
+        assert!(!written.contains("super-secret-adc"));
+        assert!(!written.contains("1//0gSuperRefreshSecret"));
+        assert!(!written.contains("gemini-2.5-pro"));
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&written).unwrap();
+        let gv = &parsed["providers"]["google-vertex"];
+        assert_eq!(gv["api"].as_str(), Some("google-generative-ai"));
+        assert_eq!(gv["apiKey"].as_str(), Some(expected_token.as_str()));
+        assert_eq!(gv["baseUrl"].as_str(), Some(expected_base.as_str()));
+        assert_eq!(gv["headers"]["x-goog-user-project"].as_str(), Some("approved-proj"));
+
+        let hidden = run_dir.2.as_ref().unwrap().hidden_paths();
+        let canonical_adc = std::fs::canonicalize(&adc_path).unwrap();
+        assert!(hidden.contains(&canonical_adc));
+        assert!(hidden.contains(&canonical_adc.parent().unwrap().to_path_buf()));
+        let spec = super::sandbox_spec(&opts, &run_dir.0, &sessions, hidden);
+        assert!(spec.hidden.contains(&canonical_adc));
+        assert!(!spec.readable.contains(&canonical_adc));
+
+        assert!(tokio::net::TcpStream::connect(addr).await.is_ok());
+        drop(run_dir);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn real_omp_streams_through_vertex_broker_with_synthetic_adc() {
+        let omp_ok = std::process::Command::new("omp")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !omp_ok {
+            return;
+        }
+
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::Router;
+        use std::sync::{Arc, Mutex};
+
+        let oauth_app = Router::new().route(
+            "/token",
+            axum::routing::post(|| async {
+                axum::Json(serde_json::json!({
+                    "access_token": "ya29.synthetic-omp-e2e-access",
+                    "expires_in": 3600
+                }))
+            }),
+        );
+        let oauth_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let oauth_addr = oauth_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(oauth_listener, oauth_app).await;
+        });
+
+        let seen = Arc::new(Mutex::new(Vec::<(String, String, String, String)>::new()));
+        let seen_srv = Arc::clone(&seen);
+        let vertex_app = Router::new().fallback(move |uri: axum::http::Uri, headers: HeaderMap, body: axum::body::Bytes| {
+            let seen = Arc::clone(&seen_srv);
+            async move {
+                let auth = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let user_project = headers
+                    .get("x-goog-user-project")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                seen.lock().unwrap().push((
+                    uri.to_string(),
+                    auth,
+                    user_project,
+                    String::from_utf8_lossy(&body).to_string(),
+                ));
+                let sse = concat!(
+                    "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"broker-e2e-ok\"}]}}]}\n\n",
+                    "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"!\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":4,\"totalTokenCount\":16}}\n\n"
+                );
+                (
+                    StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    sse,
+                )
+            }
+        });
+        let vertex_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let vertex_addr = vertex_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(vertex_listener, vertex_app).await;
+        });
+
+        let root = std::env::temp_dir().join(format!("loka-omp-e2e-{}", uuid::Uuid::new_v4().simple()));
+        let work = root.join("work");
+        let sessions = root.join("sessions");
+        let adc_dir = root.join(".config").join("loka-e2e");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&adc_dir).unwrap();
+        let adc_path = adc_dir.join("application_default_credentials.json");
+        std::fs::write(
+            &adc_path,
+            r#"{"type":"authorized_user","client_id":"cid-e2e","client_secret":"secret-e2e-never-leak","refresh_token":"1//0gRefreshE2eNeverLeak"}"#,
+        )
+        .unwrap();
+
+        let broker = crate::vertex_broker::VertexBroker::start(crate::vertex_broker::VertexBrokerConfig {
+            credentials_path: adc_path.clone(),
+            project: "approved-e2e-proj".into(),
+            location: "global".into(),
+            allowed_models: std::collections::BTreeSet::from(["gemini-4-neon".to_string()]),
+            upstream_base: Some(format!("http://{vertex_addr}")),
+            oauth_token_url: Some(format!("http://{oauth_addr}/token")),
+        })
+        .await
+        .unwrap();
+
+        let models_yml = "\
+providers:
+  google-vertex:
+    api: google-vertex
+    auth: none
+    headers:
+      x-goog-user-project: approved-e2e-proj
+    models:
+      - id: gemini-4-neon
+        reasoning: true
+        thinking:
+          mode: google-level
+          efforts: [low, medium, high]
+        contextWindow: 1048576
+        maxTokens: 65536
+";
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("GOOGLE_APPLICATION_CREDENTIALS".into(), adc_path.display().to_string());
+        env.insert("GOOGLE_CLOUD_PROJECT".into(), "approved-e2e-proj".into());
+        env.insert("GOOGLE_CLOUD_LOCATION".into(), "global".into());
+
+        let opts = crate::cli::CliOptions {
+            working_dir: &work,
+            prompt: "reply with ok",
+            system_prompt: None,
+            allowed_tools: None,
+            max_turns: 2,
+            model: "google-vertex/gemini-4-neon",
+            mcp_config_json: None,
+            session_id: None,
+            resume: false,
+            event_tx: None,
+            image_paths: Vec::new(),
+            fork: false,
+            lean: true,
+            effort: Some("low"),
+            fast: false,
+            environment: env,
+            mcp_has_secrets: false,
+            sensitive: false,
+            rewind_to: None,
+            approval: Default::default(),
+            steer: Default::default(),
+            omp_models: Some(models_yml.into()),
+            provider_keys: Default::default(),
+            readable_files: Vec::new(),
+        };
+
+        let (mut cmd, run_dir, _) = crate::vertex_broker::scope(
+            broker,
+            super::build_command_in(&opts, false, sessions.clone()),
+        )
+        .await
+        .unwrap();
+        let mut child = cmd.spawn().unwrap();
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            tokio::io::AsyncWriteExt::write_all(&mut stdin, b"reply with ok\n").await.unwrap();
+        }
+        let output = child.wait_with_output().await.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        assert!(output.status.success(), "omp failed: status={:?}\nstdout={stdout}\nstderr={stderr}", output.status);
+        assert!(stdout.contains("broker-e2e-ok!"), "expected streamed reply in omp output: {stdout}");
+        assert!(!stdout.contains("ya29.synthetic-omp-e2e-access"));
+        assert!(!stdout.contains("secret-e2e-never-leak"));
+        assert!(!stderr.contains("ya29.synthetic-omp-e2e-access"));
+
+        let recorded = seen.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1, "expected 1 upstream Vertex call: {recorded:?}");
+        assert_eq!(
+            recorded[0].0,
+            "/v1/projects/approved-e2e-proj/locations/global/publishers/google/models/gemini-4-neon:streamGenerateContent?alt=sse"
+        );
+        assert_eq!(recorded[0].1, "Bearer ya29.synthetic-omp-e2e-access");
+        assert_eq!(recorded[0].2, "approved-e2e-proj");
+        assert!(recorded[0].3.contains("safetySettings"), "expected injected Vertex safetySettings: {}", recorded[0].3);
+        drop(run_dir);
+
+        let sid = stdout
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|json| json.get("type").and_then(serde_json::Value::as_str) == Some("session"))
+            .and_then(|json| json.get("id").and_then(serde_json::Value::as_str).map(str::to_string))
+            .expect("omp printed its session id");
+        let resumed_broker = crate::vertex_broker::VertexBroker::start(crate::vertex_broker::VertexBrokerConfig {
+            credentials_path: adc_path.clone(),
+            project: "approved-e2e-proj".into(),
+            location: "global".into(),
+            allowed_models: std::collections::BTreeSet::from(["gemini-4-neon".to_string()]),
+            upstream_base: Some(format!("http://{vertex_addr}")),
+            oauth_token_url: Some(format!("http://{oauth_addr}/token")),
+        })
+        .await
+        .unwrap();
+        let resumed = crate::cli::CliOptions { prompt: "reply with ok again", session_id: Some(&sid), resume: true, ..opts };
+        let (mut cmd, run_dir, _) = crate::vertex_broker::scope(
+            resumed_broker,
+            super::build_command_in(&resumed, false, sessions.clone()),
+        )
+        .await
+        .unwrap();
+        let mut child = cmd.spawn().unwrap();
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            tokio::io::AsyncWriteExt::write_all(&mut stdin, b"reply with ok again\n").await.unwrap();
+        }
+        let output = child.wait_with_output().await.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        assert!(output.status.success(), "resumed omp failed: status={:?}\nstdout={stdout}\nstderr={stderr}", output.status);
+        assert!(stdout.contains("broker-e2e-ok!"), "expected streamed reply in resumed omp output: {stdout}");
+
+        let recorded = seen.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2, "expected 2 upstream Vertex calls: {recorded:?}");
+        assert_eq!(recorded[1].0, recorded[0].0);
+        assert_eq!(recorded[1].1, "Bearer ya29.synthetic-omp-e2e-access");
+        assert!(recorded[1].3.contains("broker-e2e-ok!"), "expected the resumed call to carry the first reply: {}", recorded[1].3);
+
+        drop(run_dir);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

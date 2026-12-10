@@ -4,12 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createPortal } from "react-dom";
 import { Command } from "cmdk";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
-import { MagnifyingGlass, User, UserCircleDashed, WarningCircle, X } from "@phosphor-icons/react";
+import { MagnifyingGlass, Robot, User, UserCircleDashed, WarningCircle, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { worldApi, type Person, type QuestPatch, type QuestTiming, type TaskBrief, type WorldAgent } from "@/lib/world";
+import { worldApi, WorldApiError, type Person, type QuestPatch, type QuestTiming, type TaskBrief, type WorldAgent } from "@/lib/world";
+import { SOLO } from "@/lib/edition";
 import type { Role } from "./hud";
 import { BOTTOM_TOAST_MOTION } from "./motion";
-import { BTN, BTN_SECONDARY_SM } from "./styles";
+import { BTN, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, MODAL, SCRIM, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
 import { Keycap } from "./keycap";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
@@ -98,6 +99,14 @@ export function canEditQuest(viewer: QuestViewer | null, task: TaskBrief, byId: 
 
 export function personName(p: Person): string {
   return p.name || p.email?.split("@")[0] || "Someone";
+}
+export function personHandle(p: Person): string {
+  const raw = p.name?.trim() || p.email?.split("@")[0] || "someone";
+  const words = raw
+    .split(/\s+/)
+    .map((w) => w.replace(/[^a-zA-Z0-9]/g, "").toLowerCase())
+    .filter(Boolean);
+  return words.join("-") || "someone";
 }
 
 export function AssigneeBadge({ task, byId, people }: { task: TaskBrief; byId: Map<string, WorldAgent>; people: Person[] }) {
@@ -242,6 +251,9 @@ function optimistic(task: TaskBrief, patch: QuestPatch): TaskBrief {
     if (!patch.status && next.assigned_agent_id && next.assigned_agent_id !== task.assigned_agent_id && ["done", "cancelled", "failed"].includes(task.status)) {
       next.status = "todo";
     }
+  }
+  if ("handoff_note" in patch) {
+    next.handoff_note = patch.handoff_note ?? null;
   }
   return next;
 }
@@ -500,6 +512,7 @@ export function useQuestControls({
     open,
     toggle,
     clear,
+    notify: (message: string) => setNotice(message),
     hover: (id: string | null) => {
       hovered.current = id;
       if (id) lastHovered.current = id;
@@ -537,4 +550,274 @@ export function SelectionBar({ count, onStatus, onAssignee, onClear }: { count: 
       </div>
     </MotionConfig>
   );
+}
+export interface NewTaskDraft {
+  title: string;
+  description: string;
+  assigned_agent_id: string | null;
+  assignee_user_id: string | null;
+  handoff_note: string | null;
+}
+
+export function NewTaskDialog(props: {
+  open: boolean;
+  agents: WorldAgent[];
+  people: Person[];
+  viewer: QuestViewer | null;
+  defaultKind?: "agent" | "person";
+  defaultPersonId?: string | null;
+  onClose: () => void;
+  onCreate: (draft: NewTaskDraft) => Promise<void> | void;
+}) {
+  if (!props.open) return null;
+  return <NewTaskDialogBody {...props} />;
+}
+
+function NewTaskDialogBody({
+  agents,
+  people,
+  viewer,
+  defaultKind = "agent",
+  defaultPersonId = null,
+  onClose,
+  onCreate,
+}: {
+  agents: WorldAgent[];
+  people: Person[];
+  viewer: QuestViewer | null;
+  defaultKind?: "agent" | "person";
+  defaultPersonId?: string | null;
+  onClose: () => void;
+  onCreate: (draft: NewTaskDraft) => Promise<void> | void;
+}) {
+  const usableAgents = useMemo(
+    () => agents.filter((a) => usable(viewer, a)),
+    [agents, viewer],
+  );
+  const [kind, setKind] = useState<"agent" | "person">(() =>
+    !SOLO && (defaultKind === "person" || usableAgents.length === 0) ? "person" : "agent",
+  );
+  const [agentId, setAgentId] = useState<string>(() => usableAgents[0]?.id ?? "");
+  const [personId, setPersonId] = useState<string>(
+    () => defaultPersonId ?? (people.some((p) => p.id === viewer?.id) ? viewer?.id : people[0]?.id) ?? "",
+  );
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [handoffNote, setHandoffNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => titleRef.current?.focus());
+    return () => window.cancelAnimationFrame(id);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+
+  const trimmedTitle = title.trim();
+  const resolvedAgent = kind === "agent" ? (usableAgents.some((a) => a.id === agentId) ? agentId : usableAgents[0]?.id ?? null) : null;
+  const resolvedPerson = kind === "person" ? (people.some((p) => p.id === personId) ? personId : people[0]?.id ?? null) : null;
+  const canSubmit = Boolean(trimmedTitle && (resolvedAgent || resolvedPerson));
+
+  const submit = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!trimmedTitle) {
+      setError("Give this task a title.");
+      titleRef.current?.focus();
+      return;
+    }
+    if (!resolvedAgent && !resolvedPerson) {
+      setError(kind === "agent" ? "Pick an agent to assign this task to." : "Pick a person to assign this task to.");
+      return;
+    }
+    const draft: NewTaskDraft = {
+      title: trimmedTitle,
+      description: description.trim(),
+      assigned_agent_id: resolvedAgent,
+      assignee_user_id: resolvedPerson,
+      handoff_note: handoffNote.trim() || null,
+    };
+    onClose();
+    void Promise.resolve(onCreate(draft)).catch(() => {});
+  };
+
+  return createPortal(
+    <div
+      className={cn(SCRIM, "z-95")}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div role="dialog" aria-modal="true" aria-label="New task" className={cn(MODAL, "max-w-[32rem] p-5")}>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-w-lg font-semibold leading-tight text-w-strong">New task</h2>
+            <p className="mt-0.5 text-w-xs text-w-muted">Assign work to an agent or hand it directly to a teammate.</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-lg text-w-muted transition-colors hover:bg-w-sand hover:text-w-text", FOCUS)}>
+            <X size={15} weight="bold" />
+          </button>
+        </div>
+
+        <form onSubmit={submit} className="mt-4 space-y-3.5">
+          <div>
+            <label htmlFor="new-task-title" className="mb-1 block text-w-xs font-semibold text-w-text2">Title</label>
+            <input
+              id="new-task-title"
+              ref={titleRef}
+              type="text"
+              value={title}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (error) setError(null);
+              }}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submit();
+              }}
+              placeholder="What needs to get done?"
+              className={cn(INPUT, "w-full")}
+            />
+          </div>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span className="text-w-xs font-semibold text-w-text2">Assign to</span>
+              {!SOLO && (
+                <div role="radiogroup" aria-label="Assignee type" className={SEGMENT}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={kind === "agent"}
+                    disabled={usableAgents.length === 0}
+                    onClick={() => setKind("agent")}
+                    className={cn(SEGMENT_ITEM, "inline-flex items-center gap-1.5", kind === "agent" ? SEGMENT_ON : SEGMENT_OFF, usableAgents.length === 0 && "opacity-45")}
+                  >
+                    <Robot size={12} weight="bold" />
+                    Agent
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={kind === "person"}
+                    disabled={people.length === 0}
+                    onClick={() => setKind("person")}
+                    className={cn(SEGMENT_ITEM, "inline-flex items-center gap-1.5", kind === "person" ? SEGMENT_ON : SEGMENT_OFF, people.length === 0 && "opacity-45")}
+                  >
+                    <User size={12} weight="bold" />
+                    Person
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {kind === "agent" ? (
+              <div role="radiogroup" aria-label="Pick an agent" className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto rounded-lg border-2 border-w-line bg-w-field/60 p-2">
+                {usableAgents.map((a) => {
+                  const active = resolvedAgent === a.id;
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setAgentId(a.id)}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-lg border-2 px-2 py-1 text-w-xs font-medium transition-colors",
+                        FOCUS,
+                        active ? "border-w-ink bg-w-teal/35 font-semibold text-w-strong" : "border-w-line bg-w-card text-w-text2 hover:border-w-line2 hover:text-w-text",
+                      )}
+                    >
+                      <AgentFace agent={a} size={18} />
+                      <span className="truncate">{a.name}</span>
+                    </button>
+                  );
+                })}
+                {usableAgents.length === 0 && <p className="px-1 py-1 text-w-xs text-w-muted">No agents available yet.</p>}
+              </div>
+            ) : (
+              <div role="radiogroup" aria-label="Pick a person" className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto rounded-lg border-2 border-w-line bg-w-field/60 p-2">
+                {people.map((p) => {
+                  const active = resolvedPerson === p.id;
+                  const label = personName(p);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setPersonId(p.id)}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-lg border-2 px-2 py-1 text-w-xs font-medium transition-colors",
+                        FOCUS,
+                        active ? "border-w-ink bg-w-teal/35 font-semibold text-w-strong" : "border-w-line bg-w-card text-w-text2 hover:border-w-line2 hover:text-w-text",
+                      )}
+                    >
+                      <PersonAvatar id={p.id} name={label} size={18} soft />
+                      <span className="truncate">{label}</span>
+                      <span className="text-w-2xs text-w-muted">@{personHandle(p)}</span>
+                    </button>
+                  );
+                })}
+                {people.length === 0 && <p className="px-1 py-1 text-w-xs text-w-muted">Loading people...</p>}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label htmlFor="new-task-details" className="mb-1 block text-w-xs font-semibold text-w-text2">Details <span className="font-normal text-w-muted">(optional)</span></label>
+            <textarea
+              id="new-task-details"
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submit();
+              }}
+              placeholder="What done looks like, links or context"
+              className={cn(INPUT, "w-full resize-none")}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="new-task-handoff" className="mb-1 block text-w-xs font-semibold text-w-text2">Handoff note <span className="font-normal text-w-muted">(optional)</span></label>
+            <input
+              id="new-task-handoff"
+              type="text"
+              value={handoffNote}
+              onChange={(e) => setHandoffNote(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submit();
+              }}
+              placeholder={kind === "person" ? "Shown in their notification and on the card" : "Short note for the handoff"}
+              className={cn(INPUT, "w-full")}
+            />
+          </div>
+
+          {error && <p className="text-w-xs font-medium text-w-danger">{error}</p>}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button type="button" onClick={onClose} className={BTN_SECONDARY}>Cancel</button>
+            <button type="submit" disabled={!canSubmit} className={BTN_PRIMARY}>
+              Create task
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export function formatCreateTaskError(error: unknown): string {
+  if (error instanceof WorldApiError) return error.message;
+  return "Could not create that task.";
 }

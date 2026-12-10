@@ -516,18 +516,21 @@ impl WorldStore {
         Ok(json!({ "kind": kind, "ref": resolved }))
     }
 
-    pub async fn staff_agent(&self, owner: Uuid, key: &str) -> Result<WorldAgent> {
+    pub async fn staff_agent(&self, owner: Uuid, org: Option<Uuid>, key: &str) -> Result<WorldAgent> {
         let key = key.trim().trim_start_matches('@');
         let id: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM agent_profiles a
              WHERE owner_user_id = $1
+               AND ($3::uuid IS NULL OR a.org_id = $3)
                AND (id::text LIKE lower($2) || '%' OR lower(slug) = lower($2) OR lower(name) = lower($2)
-                    OR EXISTS (SELECT 1 FROM agent_slug_aliases aa WHERE aa.agent_id = a.id AND lower(aa.slug) = lower($2)))
+                    OR EXISTS (SELECT 1 FROM agent_slug_aliases aa
+                               WHERE aa.agent_id = a.id AND aa.org_id = a.org_id AND lower(aa.slug) = lower($2)))
              ORDER BY (lower(slug) = lower($2)) DESC, (lower(name) = lower($2)) DESC, created_at
              LIMIT 1",
         )
         .bind(owner)
         .bind(key)
+        .bind(org)
         .fetch_optional(self.pool())
         .await?;
         let id = id.filter(|_| !key.is_empty()).ok_or_else(|| anyhow!("no agent of your person called {key}; a character can only be staffed by one of their own agents"))?;
@@ -1039,9 +1042,9 @@ mod tests {
         };
         let smith = agent("Smith", me).await?;
         let theirs = agent("Rook", other).await?;
-        assert_eq!(store.staff_agent(me, "smith").await?.id, smith);
-        assert!(store.staff_agent(me, "Rook").await.is_err(), "another owner's agent cannot staff my character");
-        assert!(store.staff_agent(me, &theirs.to_string()).await.is_err());
+        assert_eq!(store.staff_agent(me, None, "smith").await?.id, smith);
+        assert!(store.staff_agent(me, None, "Rook").await.is_err(), "another owner's agent cannot staff my character");
+        assert!(store.staff_agent(me, None, &theirs.to_string()).await.is_err());
 
         let forge = store.create_region(me, "Forge Row", Some("city"), None, None, None).await?;
         let npc = store

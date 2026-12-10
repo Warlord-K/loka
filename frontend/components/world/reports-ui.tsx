@@ -64,14 +64,11 @@ import { openAcademy } from "@/lib/loka";
 import { PRACTICE_THIS_HINT, usePracticeThis } from "./practice-this";
 import { fixedRefresh, type FixedRefresh } from "@/lib/fixed-refresh";
 import { confirmAction } from "./confirm-dialog";
+import { ListSkeleton, PageSkeleton, WorkspaceSkeleton } from "./skeleton";
 
 const ReportCanvas = dynamic(() => import("./report-canvas"), {
   ssr: false,
-  loading: () => (
-    <div className="grid h-full place-items-center text-w-base text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">
-      <Shimmer>Opening the workspace</Shimmer>
-    </div>
-  ),
+  loading: () => <WorkspaceSkeleton label="Opening the workspace" />,
 });
 
 const PracticeView = dynamic(() => import("./practice-view").then((m) => m.PracticeView), {
@@ -1658,7 +1655,7 @@ export function ReportsPanel({
         }}
       >
         {!query.trim() && all === null && !listError ? (
-          <li className="px-2.5 py-2 text-w-sm text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]"><Shimmer>Opening the library</Shimmer></li>
+          <li><ListSkeleton rows={6} compact label="Opening the library" /></li>
         ) : !query.trim() && listError ? (
           <li className="px-1 py-1">
             <InlineError onRetry={() => loadAll()}>{all === null ? "Could not load." : "Could not refresh."}</InlineError>
@@ -2395,9 +2392,7 @@ export function ReportsPanel({
               <p className="px-2.5 py-2 text-w-sm leading-relaxed text-w-muted">{collection === "workspaces" ? "Workspaces you or your agents make show up here." : "Reports you or your agents write show up here."}</p>
             ) : (
               all === null && !listError && !query.trim() ? (
-                <div role="status" className="px-2.5 py-2 text-w-sm text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">
-                  <Shimmer>Opening the library</Shimmer>
-                </div>
+                <ListSkeleton rows={6} compact label="Opening the library" />
               ) : (
                 <div key={everyone ? "everyone" : "mine"} className="animate-w-fade motion-reduce:animate-none">
                   {sidebar}
@@ -2502,7 +2497,7 @@ export function ReportsPanel({
               {searchError ? "Could not search. Try again from the library." : searchPending ? <Shimmer>Searching the library</Shimmer> : shown.length ? `Pick a ${collection === "workspaces" ? "workspace" : "page"} to open` : `No ${collection} match.`}
             </div>
           ) : !selected && all === null && !listError && lastLibraryEmpty[collection] !== true ? (
-            <div className="grid h-full place-items-center p-6 text-w-base text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]"><Shimmer>Opening the library</Shimmer></div>
+            collection === "workspaces" ? <WorkspaceSkeleton label="Opening the library" /> : <PageSkeleton label="Opening the library" />
           ) : !selected && all === null && listError ? (
             <div className="grid h-full place-items-center p-6">
               <ErrorState size="lg" title={`Your ${collection === "workspaces" ? "workspaces" : "pages"} could not load`} description="Check your connection and try again." onRetry={() => loadAll()} />
@@ -2522,9 +2517,7 @@ export function ReportsPanel({
               />
             </div>
           ) : selected && panelFailure?.kind !== "detail" ? (
-            <div className="grid h-full place-items-center p-6 text-w-base text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">
-              <Shimmer>Opening the {collection === "workspaces" ? "workspace" : "page"}</Shimmer>
-            </div>
+            collection === "workspaces" ? <WorkspaceSkeleton label="Opening the workspace" /> : <PageSkeleton label="Opening the page" />
           ) : selected ? (
             <div className="h-full" />
           ) : (

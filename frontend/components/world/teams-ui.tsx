@@ -286,7 +286,7 @@ function TeamCard({
         </div>
         <WorldLinkButton kind="team" id={team.id} label={team.name} className={cn(GHOST_ICON_BTN, "shrink-0")} />
         {canEdit && (
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div className="flex shrink-0 items-center gap-1">
             <button type="button" onClick={onEdit} aria-label={`Edit ${team.name}`} title="Edit" className={GHOST_ICON_BTN}>
               <PencilSimple size={16} />
             </button>

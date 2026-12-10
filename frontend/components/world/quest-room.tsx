@@ -1,22 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CaretDown, ArrowSquareOut, CaretRight, Check, ClockCounterClockwise, Hourglass, Link as LinkIcon, Play, Robot, Scales } from "@phosphor-icons/react";
+import { CaretDown, ArrowSquareOut, CaretRight, Check, ClockCounterClockwise, Hourglass, Link as LinkIcon, Play, Robot, Scales, TerminalWindow } from "@phosphor-icons/react";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { cn } from "@/lib/utils";
-import { causeLabel, formatUsage, WAITING_FOR_DISK, worldApi, WorldApiError, type AgentMessage, type QuestPart, type QuestRoomPage, type QuestRoomTask, type QuestTiming, type RunEvent, type SessionBrief, type SessionRun, type WorldAgent, type WorldEvent } from "@/lib/world";
+import { causeLabel, formatUsage, WAITING_FOR_DISK, worldApi, WorldApiError, type AgentMessage, type Person, type QuestPart, type QuestRoomPage, type QuestRoomTask, type QuestTiming, type RunEvent, type SessionBrief, type SessionRun, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { APP_HIDE, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, ICON_BTN, ICON_BTN_MD, ITEM_CARD, WINDOW } from "./styles";
 import { AskChoices, AttachButton, AttachmentGrid, CornerCopy, DropHint, DayDivider, DayPill, MessageStamp, NewMessagesPill, PendingStrip, PrChip, QuestCard, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom } from "./chat-kit";
 import { ReportCard, ROLE_LABEL, RunTurn, runIsLive, StatusLine, useEscape, useWorldRefresh, type Progress } from "./panels";
-import { formatTiming, paceLabel, StatusIcon, statusLabel } from "./quest-ui";
+import { formatTiming, paceLabel, personName, StatusIcon, statusLabel } from "./quest-ui";
 import { ContextMeter, QuestContextPill, useAgentContext } from "./context-control";
 import { Shimmer } from "./work-ui";
+import { ChatSkeleton } from "./skeleton";
 import { VoiceField } from "./voice-ui";
 import { WSelect } from "./controls";
 import { useDraft } from "./drafts";
 import { OpenWorkshop } from "./workbench/open-workshop";
 import { WatchBrowserButton } from "./browser-view";
 import { useFeature } from "./setup-hint";
+import { openInTerminal } from "./run-command";
 import { MilestoneList } from "./milestones-ui";
 import { CloseButton, EmptyState, ListEmpty } from "./settings-shell";
 import { StatusNotice } from "./error-ui";
@@ -158,6 +160,8 @@ export function eventLine(e: WorldEvent, who: string): string {
       const spent = typeof p.lost_cost_usd === "number" && p.lost_cost_usd > 0 ? `, $${p.lost_cost_usd.toFixed(2)} spent on the others` : "";
       return `Attempt ${String(p.winner_attempt ?? "?")} (${str(p.winner_cli)} ${str(p.winner_model)}) won over ${lost} other${lost === 1 ? "" : "s"}${spent}${str(p.why) ? `. ${str(p.why)}` : ""}`;
     }
+    case "review.started":
+      return `Review started${str(p.reviewer) ? ` (${str(p.reviewer)})` : ""}`;
     case "review.finished": {
       const r = (p.review ?? {}) as Record<string, unknown>;
       const miss = reviewMiss(r);
@@ -304,7 +308,12 @@ function RunCard({
   }, [open, run.id, tick, live]);
 
   const asked = run.kind === "followup" && run.request?.from ? (run.request.text ?? null) : null;
-  const usage = formatUsage(run.cost_usd, run.input_tokens + run.cached_input_tokens + run.output_tokens);
+  const usage = formatUsage(
+    run.cost_usd,
+    run.input_tokens + run.cached_input_tokens + run.output_tokens,
+    false,
+    run.cache_usage_measured ? { inputTokens: run.input_tokens, cachedInputTokens: run.cached_input_tokens } : undefined,
+  );
   const role = ROLE_LABEL[session.role] ?? session.role;
   const statusText = live ? (run.status === "queued" ? (run.waiting_for === "disk" ? WAITING_FOR_DISK.toLowerCase() : "waiting to start") : "working now") : run.status === "completed" ? "done" : run.status.replace("_", " ");
   const fullRun: SessionRun = { ...run, prompt: text?.prompt ?? "", output: text?.output ?? null };
@@ -617,6 +626,20 @@ export function QuestRoom({
   useEscape(rail || pane ? KEEP_OPEN : onClose);
   const currentInitial = initial?.task.id === taskId ? initial : undefined;
   const [task, setTask] = useState<QuestRoomTask | null>(currentInitial?.task ?? null);
+  const [people, setPeople] = useState<Person[]>([]);
+  const personAssigneeId = task?.assignee_user_id ?? null;
+  useEffect(() => {
+    if (!personAssigneeId || people.length > 0) return;
+    let live = true;
+    worldApi.people().then((list) => live && setPeople(list)).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [personAssigneeId, people.length]);
+  const personAssignee = useMemo(
+    () => (personAssigneeId ? people.find((p) => p.id === personAssigneeId) ?? null : null),
+    [personAssigneeId, people],
+  );
   const questTitle = task?.title ?? null;
   useEffect(() => {
     if (questTitle) onTitle?.(questTitle);
@@ -1222,7 +1245,10 @@ export function QuestRoom({
 
   const cost = sessions.reduce((n, s) => n + s.cost_usd, 0);
   const tokens = sessions.reduce((n, s) => n + s.tokens, 0);
-  const usage = formatUsage(cost, tokens);
+  const usage = formatUsage(cost, tokens, false, {
+    inputTokens: sessions.reduce((n, s) => n + s.input_tokens, 0),
+    cachedInputTokens: sessions.reduce((n, s) => n + s.cached_input_tokens, 0),
+  });
   const openClarification = [...messages]
     .reverse()
     .find((message) => message.meta?.clarification && !messages.some((answer) => answer.meta?.answers === message.id));
@@ -1246,6 +1272,7 @@ export function QuestRoom({
   const feedList = (
     <div className="space-y-2">
       {failed && <p className="text-w-sm text-w-danger">{failed}</p>}
+      {!task && !gone && !failed && <ChatSkeleton rows={3} label="Opening the room" className="px-0" />}
       {task && entries.length === 0 && !clarification && <EmptyState icon={Hourglass} title="Nothing has happened on this quest yet" description="Messages, work and reviews show up here as they happen." />}
       {entries.map((entry, i) => {
         const previous = entries[i - 1]?.at;
@@ -1470,6 +1497,21 @@ export function QuestRoom({
         <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5 text-w-sm">
           <dt className="text-w-muted">Status</dt>
           <dd className="flex min-w-0 items-center gap-1.5 font-medium text-w-strong"><StatusIcon status={task.status} size={13} />{statusLabel(task.status)}</dd>
+          {personAssigneeId && (
+            <>
+              <dt className="text-w-muted">Assigned to</dt>
+              <dd className="flex min-w-0 items-center gap-1.5 font-medium text-w-strong">
+                {personAssignee ? (
+                  <>
+                    <PersonAvatar id={personAssignee.id} name={personName(personAssignee)} size={18} soft />
+                    <span className="truncate">{personName(personAssignee)}</span>
+                  </>
+                ) : (
+                  <span className="truncate text-w-text2">Person</span>
+                )}
+              </dd>
+            </>
+          )}
           {task.repo && (<><dt className="text-w-muted">Repo</dt><dd className="min-w-0 truncate font-mono text-w-xs text-w-text">{task.repo}</dd></>)}
           {task.pr_url && (<><dt className="text-w-muted">Pull request</dt><dd className="min-w-0"><PrChip url={task.pr_url} /></dd></>)}
           {!!task.past_prs?.length && (
@@ -1503,6 +1545,14 @@ export function QuestRoom({
           {usage && (<><dt className="text-w-muted">Spent</dt><dd className="font-mono text-w-xs text-w-text2">{usage} so far</dd></>)}
         </dl>
       </section>
+      {task.handoff_note && (
+        <section aria-label="Handoff note">
+          {railHeading("Handoff note")}
+          <div className="rounded-lg border-2 border-w-line bg-w-field/70 px-3 py-2 text-w-sm leading-relaxed text-w-text">
+            <RichText text={task.handoff_note} handles={handles} onOpenAgent={onOpenAgent} />
+          </div>
+        </section>
+      )}
       {task.description && (
         <section aria-label="Brief">
           {railHeading("Brief")}
@@ -1601,6 +1651,17 @@ export function QuestRoom({
               <>
                 {main && meId && main.owner_user_id === meId && browserFeature?.state === "ready" && <WatchBrowserButton agentId={main.id} questId={taskId} questTitle={task?.title} className={cn(BTN_SECONDARY_SM, "hidden! sm:inline-flex!")} />}
                 {workshopSession && <OpenWorkshop detail={{ sessionId: executor?.id ?? null, taskId, agentId: workshopSession.agent_id }} label="Workshop" className="hidden! h-10 rounded-lg px-2.5 text-w-xs sm:inline-flex!" />}
+                {meId && (owner || main?.runner_id) && (
+                  <button
+                    type="button"
+                    onClick={() => openInTerminal({ runnerId: main?.runner_id ?? null, agentId: main?.id, workingDir: executor?.working_dir ?? workshopSession?.working_dir ?? null })}
+                    title="Open in terminal"
+                    aria-label="Open in terminal"
+                    className={ICON_BTN_MD}
+                  >
+                    <TerminalWindow size={16} weight="bold" />
+                  </button>
+                )}
                 <button type="button" onClick={() => void copyLink(worldUrl("quest", taskId))} title={linkCopied ? "Link copied" : "Copy a link to this quest"} aria-label={linkCopied ? "Link copied" : "Copy a link to this quest"} className={ICON_BTN_MD}>
                   {linkCopied ? <Check size={16} weight="bold" className="text-w-ok" /> : <LinkIcon size={16} weight="bold" />}
                 </button>

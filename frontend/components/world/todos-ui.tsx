@@ -899,9 +899,41 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
 
   const add = async (input: string, column: Column) => {
     const { text, minutes } = parseQuickTimer(input);
-    const made = await worldApi.addTodo(minutes ? { text, nudge_at: new Date(Date.now() + minutes * 60_000).toISOString(), repeat_nudge: false } : { text });
-    if (column !== "todo") await worldApi.updateTodo(made.id, columnPatch(column));
-    load();
+    const nowIso = new Date().toISOString();
+    const nudgeAt = minutes ? new Date(Date.now() + minutes * 60_000).toISOString() : null;
+    const tempId = `pending:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+    const base: Todo = {
+      id: tempId,
+      owner_user_id: "",
+      text,
+      status: "open",
+      priority: 2,
+      position: 0,
+      due_at: null,
+      nudge_at: nudgeAt,
+      nudge_count: 0,
+      repeat_nudge: false,
+      last_nudged_at: null,
+      source: null,
+      added_by_agent: null,
+      added_by_user: null,
+      added_at: nowIso,
+      updated_at: nowIso,
+      started_at: null,
+      done_at: null,
+    };
+    const optimistic: Todo = column === "todo" ? base : { ...base, ...columnChange(column, base) };
+    setTodos((prev) => [optimistic, ...prev]);
+    setFailed(null);
+    try {
+      const made = await worldApi.addTodo(nudgeAt ? { text, nudge_at: nudgeAt, repeat_nudge: false } : { text });
+      const saved = column !== "todo" ? await worldApi.updateTodo(made.id, columnPatch(column)) : made;
+      setTodos((prev) => prev.map((t) => (t.id === tempId ? saved : t)));
+      load();
+    } catch {
+      setTodos((prev) => prev.filter((t) => t.id !== tempId));
+      setFailed("Could not add that to-do. Try again.");
+    }
   };
 
   const drop = (column: Column, before: string | null) => {

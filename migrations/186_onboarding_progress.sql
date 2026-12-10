@@ -1,0 +1,2 @@
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS loka_progress JSONB NOT NULL DEFAULT '{}'::jsonb;

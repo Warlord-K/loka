@@ -2,7 +2,7 @@ use anyhow::Result;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
@@ -394,20 +394,49 @@ pub(crate) fn private_temp_homes() -> Vec<PathBuf> {
     homes
 }
 
+fn resolve_path(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let mut tail = Vec::new();
+    let mut cursor = path;
+    while let (Some(parent), Some(name)) = (cursor.parent(), cursor.file_name()) {
+        if parent == cursor {
+            break;
+        }
+        tail.push(name.to_os_string());
+        if let Ok(real_parent) = std::fs::canonicalize(parent) {
+            let mut resolved = real_parent;
+            for part in tail.into_iter().rev() {
+                resolved.push(part);
+            }
+            return resolved;
+        }
+        cursor = parent;
+    }
+    path.to_path_buf()
+}
+
 pub(crate) fn both_spellings(path: &Path) -> Vec<PathBuf> {
     let mut spellings = vec![path.to_path_buf()];
-    let canonical = std::fs::canonicalize(path).ok().or_else(|| Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?)));
-    if let Some(real) = canonical.as_ref().filter(|real| *real != path) {
-        spellings.push(real.clone());
+    let resolved = resolve_path(path);
+    if resolved != path && !spellings.contains(&resolved) {
+        spellings.push(resolved.clone());
     }
     if cfg!(target_os = "macos") {
-        let base = canonical.as_deref().unwrap_or(path);
-        for root in ["/private/var", "/private/tmp", "/private/etc"] {
-            if let Ok(rest) = base.strip_prefix(root) {
-                let alias = Path::new(&root["/private".len()..]).join(rest);
-                if !spellings.contains(&alias) {
-                    spellings.push(alias);
+        let mut extra = Vec::new();
+        for candidate in &spellings {
+            for (private_root, short_root) in [("/private/var", "/var"), ("/private/tmp", "/tmp"), ("/private/etc", "/etc")] {
+                if let Ok(rest) = candidate.strip_prefix(private_root) {
+                    extra.push(Path::new(short_root).join(rest));
+                } else if let Ok(rest) = candidate.strip_prefix(short_root) {
+                    extra.push(Path::new(private_root).join(rest));
                 }
+            }
+        }
+        for alias in extra {
+            if !spellings.contains(&alias) {
+                spellings.push(alias);
             }
         }
     }
@@ -450,6 +479,34 @@ pub(crate) fn private_temp_dir(working_dir: &Path) -> Option<PathBuf> {
         None => session_temp_name(SESSION_TEMP.try_with(|id| *id).ok()?),
     };
     Some(private_temp_root().join(name))
+}
+
+pub(crate) fn own_temp_dirs(working_dir: &Path) -> Vec<PathBuf> {
+    if job_user().is_some() {
+        return Vec::new();
+    }
+    let Some(name) = quest_id(working_dir)
+        .map(quest_temp_name)
+        .or_else(|| SESSION_TEMP.try_with(|id| session_temp_name(*id)).ok())
+    else {
+        return Vec::new();
+    };
+    let mut roots = private_temp_homes();
+    if cfg!(unix) {
+        let short = PathBuf::from(SHORT_TEMP_ROOT);
+        if !roots.contains(&short) {
+            roots.push(short);
+        }
+    }
+    let mut dirs = Vec::new();
+    for root in roots {
+        for spelling in both_spellings(&root.join(&name)) {
+            if !dirs.contains(&spelling) {
+                dirs.push(spelling);
+            }
+        }
+    }
+    dirs
 }
 
 pub(crate) fn room_answer_dir(session: uuid::Uuid) -> std::io::Result<PathBuf> {
@@ -828,7 +885,7 @@ pub(crate) struct GatePaths {
 pub(crate) fn gate_paths() -> GatePaths {
     let root = std::env::var_os("WORLD_RUNNER_ROOT").filter(|root| !root.is_empty()).map(PathBuf::from);
     let alias = launcher_alias_dir();
-    let mut gates = gate_paths_for(root.as_deref(), alias.clone());
+    let mut gates = gate_paths_for(root.as_deref(), alias.clone(), crate::github_gate::shims_and_socket());
     if alias.is_some() {
         if let Ok(exe) = std::env::current_exe() {
             gates.readable.extend(both_spellings(&exe));
@@ -837,9 +894,19 @@ pub(crate) fn gate_paths() -> GatePaths {
     gates
 }
 
-pub(crate) fn gate_paths_for(runner_root: Option<&Path>, launcher_alias: Option<PathBuf>) -> GatePaths {
-    let sockets: Vec<PathBuf> = runner_root.and_then(|root| crate::browser::socket_for(root).ok()).map(|socket| both_spellings(&socket)).unwrap_or_default();
-    let readable = launcher_alias.iter().flat_map(|dir| both_spellings(dir)).chain(sockets.iter().cloned()).collect();
+pub(crate) fn gate_paths_for(runner_root: Option<&Path>, launcher_alias: Option<PathBuf>, github: Option<(&Path, &Path)>) -> GatePaths {
+    let sockets: Vec<PathBuf> = runner_root
+        .and_then(|root| crate::browser::socket_for(root).ok())
+        .into_iter()
+        .chain(github.map(|(_, socket)| socket.to_path_buf()))
+        .flat_map(|socket| both_spellings(&socket))
+        .collect();
+    let readable = launcher_alias
+        .into_iter()
+        .chain(github.map(|(shims, _)| shims.to_path_buf()))
+        .flat_map(|dir| both_spellings(&dir))
+        .chain(sockets.iter().cloned())
+        .collect();
     GatePaths { readable, sockets }
 }
 
@@ -1371,10 +1438,13 @@ pub fn announce_spawn(event_tx: Option<&EventSender>, child: &tokio::process::Ch
     note_spawn(event_tx, child.id());
 }
 
-pub fn stderr_tail(pipe: Option<tokio::process::ChildStderr>, redactor: Redactor) -> std::sync::Arc<std::sync::Mutex<String>> {
+pub fn stderr_tail_handle(
+    pipe: Option<tokio::process::ChildStderr>,
+    redactor: Redactor,
+) -> (std::sync::Arc<std::sync::Mutex<String>>, Option<tokio::task::JoinHandle<()>>) {
     use tokio::io::AsyncReadExt;
     let sink = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    if let Some(mut pipe) = pipe {
+    let handle = pipe.map(|mut pipe| {
         let tail = sink.clone();
         tokio::spawn(async move {
             let mut buf = [0u8; 2048];
@@ -1391,9 +1461,13 @@ pub fn stderr_tail(pipe: Option<tokio::process::ChildStderr>, redactor: Redactor
                     text.drain(..cut);
                 }
             }
-        });
-    }
-    sink
+        })
+    });
+    (sink, handle)
+}
+
+pub fn stderr_tail(pipe: Option<tokio::process::ChildStderr>, redactor: Redactor) -> std::sync::Arc<std::sync::Mutex<String>> {
+    stderr_tail_handle(pipe, redactor).0
 }
 
 pub fn session_id_from_init<'a>(backend: &str, event: &'a serde_json::Value) -> Option<&'a str> {
@@ -1424,6 +1498,10 @@ pub struct CliResult {
 pub struct Usage {
     pub input_tokens: u64,
     pub cached_input_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cache_usage_measured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_input_tokens: Option<u64>,
     pub output_tokens: u64,
     #[serde(default)]
     pub context_tokens: u64,
@@ -1431,15 +1509,94 @@ pub struct Usage {
 
 impl Usage {
     pub fn sum<'a>(calls: impl IntoIterator<Item = &'a Usage>) -> Usage {
-        calls.into_iter().fold(Usage::default(), |total, call| Usage {
+        let mut calls = calls.into_iter();
+        let Some(first) = calls.next() else {
+            return Usage::default();
+        };
+        calls.fold(*first, |total, call| Usage {
             input_tokens: total.input_tokens + call.input_tokens,
             cached_input_tokens: total.cached_input_tokens + call.cached_input_tokens,
+            cache_usage_measured: total.cache_usage_measured && call.cache_usage_measured,
+            cache_write_input_tokens: total
+                .cache_write_input_tokens
+                .zip(call.cache_write_input_tokens)
+                .map(|(total, call)| total + call),
             output_tokens: total.output_tokens + call.output_tokens,
             context_tokens: call.context_tokens.max(total.context_tokens),
         })
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+pub struct UsageThrottle {
+    every: Duration,
+    last: Option<Instant>,
+    pending: Option<Usage>,
+}
+
+impl UsageThrottle {
+    pub fn new(every: Duration) -> Self {
+        Self { every, last: None, pending: None }
+    }
+
+    pub fn push(&mut self, usage: Usage) -> Option<Usage> {
+        if self.last.is_none_or(|last| last.elapsed() >= self.every) {
+            self.last = Some(Instant::now());
+            self.pending = None;
+            return Some(usage);
+        }
+        self.pending = Some(usage);
+        None
+    }
+
+    pub fn finish(&mut self) -> Option<Usage> {
+        self.pending.take()
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use std::time::Duration;
+
+    use super::{Usage, UsageThrottle};
+
+    #[test]
+    fn sums_cache_writes_only_when_every_call_reports_them() {
+        let measured = Usage {
+            input_tokens: 7,
+            cached_input_tokens: 11,
+            cache_usage_measured: true,
+            cache_write_input_tokens: Some(2),
+            output_tokens: 3,
+            context_tokens: 20,
+        };
+        let second = Usage { cache_write_input_tokens: Some(0), ..measured };
+        let summed = Usage::sum([&measured, &second]);
+        assert_eq!(summed.cache_write_input_tokens, Some(2));
+        assert!(summed.cache_usage_measured);
+        let unavailable = Usage { cache_write_input_tokens: None, ..measured };
+        assert_eq!(Usage::sum([&measured, &unavailable]).cache_write_input_tokens, None);
+        let estimated = Usage { cache_usage_measured: false, ..measured };
+        assert!(!Usage::sum([&measured, &estimated]).cache_usage_measured);
+        assert_eq!(Usage::sum(std::iter::empty::<&Usage>()).cache_write_input_tokens, None);
+    }
+
+    #[test]
+    fn throttled_usage_flushes_the_latest_sample_on_close() {
+        let first = Usage { input_tokens: 10, ..Usage::default() };
+        let latest = Usage { input_tokens: 20, cache_write_input_tokens: Some(3), ..Usage::default() };
+        let mut throttle = UsageThrottle::new(Duration::from_secs(5));
+        assert_eq!(throttle.push(first).unwrap().input_tokens, 10);
+        assert!(throttle.push(Usage { input_tokens: 15, ..Usage::default() }).is_none());
+        assert!(throttle.push(latest).is_none());
+        let flushed = throttle.finish().unwrap();
+        assert_eq!((flushed.input_tokens, flushed.cache_write_input_tokens), (20, Some(3)));
+        assert!(throttle.finish().is_none());
+    }
+}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Approval {
@@ -1778,34 +1935,162 @@ pub(crate) fn confine_prior_quest_dir(
     Ok(Some(real_candidate))
 }
 
+fn expand_candidate(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains('\n') || trimmed.contains('\r') {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("$HOME/")).or_else(|| trimmed.strip_prefix("${HOME}/")) {
+        return home.map(|home| home.join(rest));
+    }
+    let path = PathBuf::from(trimmed);
+    path.is_absolute().then_some(path)
+}
+
+fn resolve_writable_candidate(path: &Path, require_existing_dir: bool) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir)) {
+        return None;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                let real = std::fs::canonicalize(path).ok()?;
+                return real.is_dir().then_some(real);
+            }
+            let real = std::fs::canonicalize(path).ok()?;
+            real.is_dir().then_some(real)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && !require_existing_dir => {
+            let mut tail = Vec::new();
+            let mut cursor = path;
+            while let (Some(parent), Some(name)) = (cursor.parent(), cursor.file_name()) {
+                if parent == cursor {
+                    return None;
+                }
+                tail.push(name.to_os_string());
+                match std::fs::symlink_metadata(parent) {
+                    Ok(_) => {
+                        let mut resolved = std::fs::canonicalize(parent).ok()?;
+                        if !resolved.is_dir() {
+                            return None;
+                        }
+                        for part in tail.into_iter().rev() {
+                            resolved.push(part);
+                        }
+                        return Some(resolved);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        cursor = parent;
+                    }
+                    Err(_) => return None,
+                }
+            }
+            None
+        }
+        Err(_) => None,
+    }
+}
+
 pub(crate) fn extra_writable(environment: &BTreeMap<String, String>) -> Vec<PathBuf> {
-    let Some(raw) = environment.get(WRITABLE_ENV) else {
-        return Vec::new();
-    };
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).and_then(|h| std::fs::canonicalize(h).ok());
     let mut private: Vec<PathBuf> = runner_private_paths();
     private.extend(std::env::var_os("WORLD_RUNNER_ROOT").filter(|root| !root.is_empty()).map(PathBuf::from));
     private.extend(std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default());
-    let private: Vec<PathBuf> = private.iter().filter(|p| p.is_absolute()).map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())).collect();
-    serde_json::from_str::<Vec<String>>(raw)
-        .unwrap_or_default()
-        .into_iter()
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .filter_map(|path| std::fs::canonicalize(path).ok())
-        .filter(|real| real.is_dir() && writable_folder_ok(real, home.as_deref(), &private))
-        .collect()
+    private.extend(std::env::current_exe().ok());
+    private.extend(crate::claude::sandbox::app_session_file());
+    if let Some(home) = &home {
+        private.extend(
+            crate::claude::sandbox::HIDDEN_PATHS
+                .iter()
+                .filter_map(|p| p.strip_prefix("~/"))
+                .map(|rel| home.join(rel)),
+        );
+        private.push(home.join(crate::claude::sandbox::OWNER_SSH));
+    }
+    let private: Vec<PathBuf> = private
+        .iter()
+        .filter(|p| p.is_absolute())
+        .map(|p| resolve_path(p))
+        .collect();
+    extra_writable_with_home(environment, home.as_deref(), &private)
+}
+
+pub(crate) fn extra_writable_with_home(
+    environment: &BTreeMap<String, String>,
+    home: Option<&Path>,
+    private: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(raw) = environment.get(WRITABLE_ENV) {
+        for candidate in serde_json::from_str::<Vec<String>>(raw).unwrap_or_default() {
+            if let Some(path) = expand_candidate(&candidate, home) {
+                if let Some(real) = resolve_writable_candidate(&path, true) {
+                    if writable_folder_ok(&real, home, private) {
+                        out.push(real);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(raw) = environment.get(loka_shared::approvals::ENV) {
+        for candidate in loka_shared::approvals::writable_paths_from_env(raw) {
+            if let Some(path) = expand_candidate(&candidate, home) {
+                if let Some(real) = resolve_writable_candidate(&path, false) {
+                    if writable_folder_ok(&real, home, private) {
+                        out.push(real);
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 fn writable_folder_ok(path: &Path, home: Option<&Path>, private: &[PathBuf]) -> bool {
     if path.parent().is_none() || private.iter().any(|p| p.starts_with(path) || path.starts_with(p)) {
         return false;
     }
-    match home.map(|home| (home, path.strip_prefix(home))) {
-        Some((home, _)) if home.starts_with(path) => false,
-        Some((_, Ok(rest))) => rest.components().next().and_then(|c| c.as_os_str().to_str()).is_some_and(|first| !first.starts_with('.') && !matches!(first, "Library" | "Applications" | "bin")),
-        _ => path.starts_with("/Volumes/"),
+    if let Some(home) = home {
+        if home.starts_with(path) {
+            return false;
+        }
+        if let Ok(rest) = path.strip_prefix(home) {
+            let mut components = rest.components();
+            let Some(first) = components.next().and_then(|c| c.as_os_str().to_str()) else {
+                return false;
+            };
+            if first.starts_with('.') || matches!(first, "Library" | "Applications" | "bin" | "sbin") {
+                return false;
+            }
+            return components.all(|c| c.as_os_str().to_str().is_some_and(|s| !s.starts_with('.')));
+        }
     }
+    if let Ok(rest) = path.strip_prefix("/Volumes") {
+        let mut components = rest.components();
+        let Some(volume) = components.next().and_then(|c| c.as_os_str().to_str()) else {
+            return false;
+        };
+        let Some(sub) = components.next().and_then(|c| c.as_os_str().to_str()) else {
+            return false;
+        };
+        if volume.starts_with('.') || sub.starts_with('.') {
+            return false;
+        }
+        return components.all(|c| c.as_os_str().to_str().is_some_and(|s| !s.starts_with('.')));
+    }
+    if let Ok(rest) = path.strip_prefix("/Applications") {
+        let mut components = rest.components();
+        let Some(bundle) = components.next().and_then(|c| c.as_os_str().to_str()) else {
+            return false;
+        };
+        return components.next().is_none() && loka_shared::approvals::safe_macos_app_bundle(bundle);
+    }
+    false
 }
 
 fn runtime_name(name: &str) -> bool {
@@ -2004,14 +2289,57 @@ mod environment_tests {
         let private = vec![std::path::PathBuf::from("/Users/sam/Loka/runner")];
         let ok = |path: &str| super::writable_folder_ok(std::path::Path::new(path), Some(home), &private);
         assert!(ok("/Users/sam/Research/out"));
+        assert!(ok("/Users/sam/dev/castle"));
         assert!(ok("/Volumes/Data/runs"));
-        for bad in ["/", "/Users", "/Users/sam", "/Users/sam/.ssh", "/Users/sam/.config/gh", "/Users/sam/Library/Keychains", "/Users/sam/Loka", "/Users/sam/Loka/runner/leases", "/Users/sam/bin/tools", "/Users/sam/Applications/x", "/Users/other/x", "/etc", "/tmp/x"] {
+        assert!(ok("/Applications/Godot.app"));
+        for bad in [
+            "/",
+            "/Users",
+            "/Users/sam",
+            "/Users/sam/.ssh",
+            "/Users/sam/.config/gh",
+            "/Users/sam/dev/.ssh",
+            "/Users/sam/Library/Keychains",
+            "/Users/sam/Loka",
+            "/Users/sam/Loka/runner/leases",
+            "/Users/sam/bin/tools",
+            "/Users/sam/Applications/x",
+            "/Users/other/x",
+            "/etc",
+            "/tmp/x",
+            "/Volumes",
+            "/Volumes/Data",
+            "/Applications",
+            "/Applications/Loka.app",
+            "/Applications/Loka Pro.app",
+            "/Applications/Safari.app",
+            "/Applications/Godot.app/Contents",
+        ] {
             assert!(!ok(bad), "{bad} must stay read-only");
         }
         let dir = std::env::temp_dir().join(format!("loka-extra-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let env = std::collections::BTreeMap::from([(super::WRITABLE_ENV.to_string(), serde_json::to_string(&[dir.display().to_string(), "relative/x".into(), "/nope/missing".into()]).unwrap())]);
         assert!(super::extra_writable(&env).is_empty(), "a temp folder is neither in home nor on an external drive");
+
+        let fake_home = dir.join("home");
+        std::fs::create_dir_all(fake_home.join("dev")).unwrap();
+        std::fs::create_dir_all(fake_home.join(".ssh")).unwrap();
+        let real_home = std::fs::canonicalize(&fake_home).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(fake_home.join(".ssh"), fake_home.join("dev/escape")).unwrap();
+            std::os::unix::fs::symlink(dir.join("missing-target"), fake_home.join("dev/broken")).unwrap();
+        }
+        let rules = serde_json::json!([
+            "Create and write inside ~/dev/castle only. Copy to ~/dev/escape and ~/dev/broken and ~/dev/escape/sub. Install /Applications/Godot.app.\nLimits: never write to ~/dev/other or ~/.ssh or /etc"
+        ])
+        .to_string();
+        let approved_env = std::collections::BTreeMap::from([(loka_shared::approvals::ENV.to_string(), rules)]);
+        let resolved = super::extra_writable_with_home(&approved_env, Some(&real_home), &[real_home.join(".ssh")]);
+        assert!(resolved.contains(&real_home.join("dev/castle")), "non-existent approved repo path resolves safely: {resolved:?}");
+        assert!(!resolved.iter().any(|p| p.ends_with(".ssh") || p.to_string_lossy().contains("escape") || p.to_string_lossy().contains("broken")), "symlink escapes stay denied: {resolved:?}");
+        assert!(!resolved.iter().any(|p| p.ends_with("other")), "limits paths stay denied: {resolved:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2666,14 +2994,14 @@ mod tests {
     fn gates_list_the_browser_socket_and_launcher_alias_in_both_spellings() {
         let gates = super::gate_fixture::listening();
         assert!(!gates.socket.starts_with(&gates.base), "a runner root with a space moves the socket into the temp folder: {}", gates.socket.display());
-        for path in [&gates.socket, &gates.alias] {
+        for path in [&gates.socket, &gates.alias, &gates.github.join("bin")] {
             for spelling in [path.clone(), std::fs::canonicalize(path).unwrap()] {
                 assert!(gates.paths.readable.contains(&spelling), "{} missing in {:?}", spelling.display(), gates.paths.readable);
             }
         }
-        assert_eq!(gates.paths.sockets, super::both_spellings(&gates.socket));
+        assert_eq!(gates.paths.sockets, [super::both_spellings(&gates.socket), super::both_spellings(&gates.github.join("gate.sock"))].concat());
         assert!(!gates.paths.sockets.contains(&gates.alias));
-        assert_eq!(super::gate_paths_for(None, None), super::GatePaths::default());
+        assert_eq!(super::gate_paths_for(None, None, None), super::GatePaths::default());
     }
 
     #[test]
@@ -3148,6 +3476,7 @@ async fn relay(backend: &str, opts: CliOptions<'_>, mut steer: SteerReceiver) ->
     let mut fork = opts.fork;
     let mut outputs: Vec<String> = Vec::new();
     let mut usage = Usage::default();
+    let mut usage_segments = 0usize;
     let mut cost_usd = 0.0;
     let mut checkpoint = None;
     loop {
@@ -3255,7 +3584,22 @@ async fn relay(backend: &str, opts: CliOptions<'_>, mut steer: SteerReceiver) ->
                 }
                 usage.input_tokens += result.usage.input_tokens;
                 usage.cached_input_tokens += result.usage.cached_input_tokens;
+                usage.cache_usage_measured = if usage_segments == 0 {
+                    result.usage.cache_usage_measured
+                } else {
+                    usage.cache_usage_measured && result.usage.cache_usage_measured
+                };
+                usage.cache_write_input_tokens = if usage_segments == 0 {
+                    result.usage.cache_write_input_tokens
+                } else {
+                    usage
+                        .cache_write_input_tokens
+                        .zip(result.usage.cache_write_input_tokens)
+                        .map(|(total, segment)| total + segment)
+                };
                 usage.output_tokens += result.usage.output_tokens;
+                usage.context_tokens = usage.context_tokens.max(result.usage.context_tokens);
+                usage_segments += 1;
                 cost_usd = if loka_shared::backends::cost_per_run(backend) { cost_usd + result.cost_usd } else { result.cost_usd.max(cost_usd) };
                 checkpoint = result.checkpoint.or(checkpoint);
                 if let Some(id) = result.session_id {
@@ -3308,6 +3652,7 @@ pub(crate) mod gate_fixture {
         pub base: PathBuf,
         pub socket: PathBuf,
         pub alias: PathBuf,
+        pub github: PathBuf,
         pub paths: super::GatePaths,
         pub listener: std::os::unix::net::UnixListener,
     }
@@ -3331,8 +3676,10 @@ pub(crate) mod gate_fixture {
         let socket = crate::browser::socket_for(&root).unwrap();
         let _ = std::fs::remove_file(&socket);
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let paths = super::gate_paths_for(Some(&root), Some(alias.clone()));
-        Gates { base, socket, alias, paths, listener }
+        let github = base.join("loka-github-1");
+        std::fs::create_dir_all(github.join("bin")).unwrap();
+        let paths = super::gate_paths_for(Some(&root), Some(alias.clone()), Some((&github.join("bin"), &github.join("gate.sock"))));
+        Gates { base, socket, alias, github, paths, listener }
     }
 }
 

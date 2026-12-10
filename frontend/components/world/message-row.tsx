@@ -10,6 +10,8 @@ import { MessageMenu, MoreButton, hasMenuActions, useMessageMenu } from "./messa
 
 export const MSG_IN = "origin-bottom-left motion-safe:animate-w-msg-in motion-reduce:animate-w-fade";
 export const MSG_OUT = "origin-bottom-right motion-safe:animate-w-msg-in motion-reduce:animate-w-fade";
+export const MESSAGE_BODY_INDENT = "ml-[3.125rem]";
+export const MESSAGE_ROW_BODY_PAD = "pl-[4.125rem]";
 export const MSG_SEND = "origin-bottom-right motion-safe:animate-w-msg-send motion-reduce:animate-w-fade";
 
 const SETTLE_MS = 700;

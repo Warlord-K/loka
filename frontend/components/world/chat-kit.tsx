@@ -24,6 +24,7 @@ import { LinkedText, ReviewDiff } from "./review-draft";
 import { allowedEmbedUrl, embedFromHref, EmbedView, LinkPreview, linkEmbeds, useChannelNames } from "./embeds";
 import { headingSlug } from "@/lib/reports";
 import { isMedia, MediaGrid, mediaUrl, UploadMedia, ZoomImage } from "./media-view";
+import { PreviewVideo } from "./video-player";
 import { modelName } from "@/lib/model-names";
 import { RunCommandContext, TerminalTargetContext, openInTerminal, terminalShown, useAppRunner, useOwnDevices } from "./run-command";
 import { defaultDevice, devicePickerShown, devicesLoading, runnableFence, type RunnableCommand } from "@/lib/run-device";
@@ -2033,9 +2034,9 @@ function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => voi
   if (p.preview) {
     return (
       <span role="group" aria-label={label} title={p.error ?? p.name} className="relative block">
-        <span className={cn("relative flex max-h-16 min-h-8 min-w-10 max-w-56 items-center justify-center overflow-hidden rounded-lg border-2 bg-w-card", p.failed ? "border-w-danger" : "border-w-ink")}>
+        <span className={cn("relative flex max-h-16 min-h-8 min-w-10 max-w-56 items-center justify-center overflow-hidden rounded-lg border-2", p.mime.startsWith("video/") ? "bg-w-ink" : "bg-w-card", p.failed ? "border-w-danger" : "border-w-ink")}>
           {p.mime.startsWith("video/") ? (
-            <video src={p.preview} muted playsInline preload="metadata" className="block max-h-16 w-auto max-w-full object-contain" />
+            <PreviewVideo src={p.preview} className="block max-h-16 w-auto max-w-full object-contain" />
           ) : (
             <img src={p.preview} alt="" className="block max-h-16 w-auto max-w-full object-contain" />
           )}
@@ -2232,12 +2233,16 @@ export function TurnControls({
   );
 }
 
-export type AsideChoice = { cli?: string; model?: string };
+export type AsideChoice = { cli?: string; model?: string; effort?: string };
 
-export function useAsideChoice(agent: WorldAgent) {
-  const key = `world.aside.${agent.id}`;
+export function useAsideChoice(agent: WorldAgent | null) {
+  const key = agent ? `world.aside.${agent.id}` : null;
   const [choice, setChoice] = useState<AsideChoice>({});
   useEffect(() => {
+    if (!key) {
+      setChoice({});
+      return;
+    }
     try {
       const raw = window.localStorage.getItem(key);
       setChoice(raw ? (JSON.parse(raw) as AsideChoice) : {});
@@ -2247,11 +2252,13 @@ export function useAsideChoice(agent: WorldAgent) {
   }, [key]);
   const update = (next: AsideChoice) => {
     setChoice(next);
+    if (!key) return;
     try {
       window.localStorage.setItem(key, JSON.stringify(next));
     } catch {}
   };
-  const effective: AsideChoice | undefined = choice.model || (choice.cli && choice.cli !== agent.cli) ? choice : undefined;
+  const effective: AsideChoice | undefined =
+    agent && (choice.model || choice.effort || (choice.cli && choice.cli !== agent.cli)) ? choice : undefined;
   return { choice, update, effective };
 }
 
@@ -2270,7 +2277,7 @@ export function AsideControls({ agent, choice, onChange }: { agent: WorldAgent; 
           value={cli}
           loading={loading}
           currentCli={agent.cli}
-          onChange={(v) => onChange({ cli: v === agent.cli ? undefined : v, model: v === agent.cli ? undefined : backends[v]?.default_model || backends[v]?.models[0] })}
+          onChange={(v) => onChange({ cli: v === agent.cli ? undefined : v, model: v === agent.cli ? undefined : backends[v]?.default_model || backends[v]?.models[0], effort: undefined })}
         />
       </span>
       <div className="w-44 @[22rem]/composer:w-48">
@@ -2288,9 +2295,15 @@ export function AsideControls({ agent, choice, onChange }: { agent: WorldAgent; 
           labels={backends[cli]?.labels}
         />
       </div>
-      <span className="hidden @lg/composer:inline">{own ? "Same memory, pick a smaller model for a quicker answer." : "Fresh mind with their notes, no full memory."}</span>
+      <EffortControl
+        cli={cli}
+        value={choice.effort ?? ""}
+        onChange={(v) => onChange({ ...choice, effort: v || undefined })}
+        compact
+      />
+      <span className="hidden @xl/composer:inline">{own ? "Same memory, pick a smaller model for a quicker answer." : "Fresh mind with their notes, no full memory."}</span>
       <ResetOverridesButton
-        visible={Boolean(choice.cli || choice.model)}
+        visible={Boolean(choice.cli || choice.model || choice.effort)}
         onClick={() => onChange({})}
         label="Reset aside options"
       />

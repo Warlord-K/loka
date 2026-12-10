@@ -8,13 +8,14 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tracing::{info, warn};
 
 use super::full_prompt;
-use crate::cli::{configure_child_environment, job_command, own_cli_state, stderr_tail, Approval, CliOptions, CliResult, StreamEvent, Timing, Usage};
+use crate::cli::{configure_child_environment, job_command, own_cli_state, stderr_tail_handle, Approval, CliOptions, CliResult, StreamEvent, Timing, Usage};
 
 pub struct AppServer {
     child: Child,
     stdin: ChildStdin,
     stdout: Lines<BufReader<ChildStdout>>,
     stderr: Arc<Mutex<String>>,
+    stderr_task: Option<tokio::task::JoinHandle<()>>,
     secrets: crate::cli::Redactor,
     next_id: u64,
     thread_id: Option<String>,
@@ -50,17 +51,27 @@ fn probe_options<'a>(opts: &CliOptions<'a>) -> CliOptions<'a> {
 }
 
 pub async fn rewind(opts: &CliOptions<'_>, thread_id: &str, drop_head: &str) -> Result<Option<String>> {
-    let mut server = AppServer::spawn(&probe_options(opts)).await?;
+    let probe = probe_options(opts);
+    let mut server = AppServer::spawn(&probe).await?;
     let result = server.rewind(thread_id, drop_head).await;
+    let tail = if result.is_err() { server.finish_stderr().await } else { String::new() };
     server.shutdown().await;
-    result
+    match result {
+        Ok(rewound) => Ok(rewound),
+        Err(error) => Err(with_stderr(error, &tail, opts)),
+    }
+}
+
+pub(crate) fn scrub_stderr(redactor: &crate::cli::Redactor, text: &str) -> String {
+    crate::transcripts::redact::redact_secret_patterns(&redactor.redact(text)).trim().to_string()
 }
 
 pub(crate) fn with_stderr(error: anyhow::Error, tail: &str, opts: &CliOptions<'_>) -> anyhow::Error {
-    if tail.is_empty() || opts.sensitive {
+    let scrubbed = scrub_stderr(&opts.redactor(), tail);
+    if scrubbed.is_empty() || loka_shared::cli_errors::chain(&error).contains(&scrubbed) {
         error
     } else {
-        error.context(tail.to_string())
+        error.context(scrubbed)
     }
 }
 
@@ -68,12 +79,12 @@ pub async fn compact(opts: &CliOptions<'_>, thread_id: &str) -> Result<CliResult
     let probe = probe_options(opts);
     let mut server = AppServer::spawn(&probe).await?;
     let result = tokio::time::timeout(Duration::from_secs(600), server.compact(&probe, thread_id)).await;
-    let tail = server.stderr_tail();
+    let tail = if matches!(result, Ok(Err(_)) | Err(_)) { server.finish_stderr().await } else { server.stderr_tail() };
     server.shutdown().await;
     match result {
         Ok(Ok(result)) => Ok(result),
         Ok(Err(error)) => Err(with_stderr(error, &tail, opts)),
-        Err(_) => bail!("Codex compaction timed out"),
+        Err(_) => Err(with_stderr(anyhow!("Codex compaction timed out"), &tail, opts)),
     }
 }
 
@@ -257,15 +268,22 @@ impl AppServer {
         crate::cli::announce_spawn(opts.event_tx.as_ref(), &child);
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("codex stdin missing"))?;
         let stdout = BufReader::new(child.stdout.take().ok_or_else(|| anyhow!("codex stdout missing"))?).lines();
-        let stderr = stderr_tail(child.stderr.take(), opts.redactor());
-        let mut server = Self { child, stdin, stdout, stderr, secrets: opts.redactor(), next_id: 0, thread_id: None };
+        let (stderr, stderr_task) = stderr_tail_handle(child.stderr.take(), opts.redactor());
+        let mut server = Self { child, stdin, stdout, stderr, stderr_task, secrets: opts.redactor(), next_id: 0, thread_id: None };
         match server.start(api_key).await {
             Ok(()) => Ok(server),
             Err(error) => {
                 let _ = tokio::time::timeout(Duration::from_secs(3), server.child.wait()).await;
-                let tail = server.stderr_tail();
+                let tail = server.finish_stderr().await;
                 server.shutdown().await;
-                Err(with_stderr(error, &tail, opts))
+                let error = with_stderr(error, &tail, opts);
+                if let Some(tx) = &opts.event_tx {
+                    let message = scrub_stderr(&opts.redactor(), &loka_shared::cli_errors::chain(&error));
+                    if !message.is_empty() {
+                        let _ = tx.send(StreamEvent::Error(message));
+                    }
+                }
+                Err(error)
             }
         }
     }
@@ -292,6 +310,12 @@ impl AppServer {
         self.stderr.lock().unwrap().trim().to_string()
     }
 
+    pub async fn finish_stderr(&mut self) -> String {
+        if let Some(handle) = self.stderr_task.take() {
+            let _ = tokio::time::timeout(Duration::from_millis(500), handle).await;
+        }
+        scrub_stderr(&self.secrets, &self.stderr_tail())
+    }
     pub async fn shutdown(mut self) {
         drop(self.stdin);
         if tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await.is_err() {
@@ -732,9 +756,12 @@ impl AppServer {
                     Ok(Ok(status)) => status.to_string(),
                     _ => "unknown status".to_string(),
                 };
-                let stderr = self.secrets.redact(&self.stderr_tail());
+                let stderr = self.finish_stderr().await;
                 warn!(%status, %stderr, "Codex app-server exited");
-                bail!("codex app-server exited with {status}");
+                if stderr.is_empty() {
+                    bail!("codex app-server exited with {status}");
+                }
+                bail!("codex app-server exited with {status}: {stderr}");
             };
             if let Ok(value) = serde_json::from_str::<Value>(&line) {
                 return Ok(value);
@@ -1063,6 +1090,9 @@ fn thread_usage(params: &Value, thread_id: &str) -> Option<Usage> {
     Some(Usage {
         input_tokens: n("inputTokens").saturating_sub(n("cachedInputTokens")),
         cached_input_tokens: n("cachedInputTokens"),
+        cache_usage_measured: total.get("inputTokens").and_then(Value::as_u64).is_some()
+            && total.get("cachedInputTokens").and_then(Value::as_u64).is_some(),
+        cache_write_input_tokens: None,
         output_tokens: n("outputTokens"),
         context_tokens: params.pointer("/tokenUsage/last").map(super::context_of).unwrap_or(0),
     })
@@ -1090,8 +1120,11 @@ mod tests {
         let usage = thread_usage(&update("fork", 65857, 31872, 26), "fork").unwrap();
         assert_eq!(usage.input_tokens, 65857 - 31872);
         assert_eq!(usage.cached_input_tokens, 31872);
+        assert!(usage.cache_usage_measured);
+        assert_eq!(usage.cache_write_input_tokens, None);
         assert_eq!(usage.output_tokens, 26);
         assert_eq!(usage.context_tokens, 10);
+        assert!(thread_usage(&update("zero", 0, 0, 0), "zero").unwrap().cache_usage_measured);
     }
 
     #[test]
@@ -1144,6 +1177,8 @@ mod tests {
         let total = |u: crate::cli::Usage| loka_shared::runners::RunnerUsage {
             input_tokens: u.input_tokens,
             cached_input_tokens: u.cached_input_tokens,
+            cache_usage_measured: u.cache_usage_measured,
+            cache_write_input_tokens: u.cache_write_input_tokens,
             output_tokens: u.output_tokens,
             context_tokens: 0,
         };
@@ -1182,8 +1217,8 @@ mod tests {
         let mut child = command.spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
-        let stderr = crate::cli::stderr_tail(child.stderr.take(), crate::cli::Redactor::default());
-        super::AppServer { child, stdin, stdout, stderr, secrets: crate::cli::Redactor::default(), next_id: 0, thread_id: None }
+        let (stderr, stderr_task) = crate::cli::stderr_tail_handle(child.stderr.take(), crate::cli::Redactor::default());
+        super::AppServer { child, stdin, stdout, stderr, stderr_task, secrets: crate::cli::Redactor::default(), next_id: 0, thread_id: None }
     }
 
     fn message_done(thread: &str, text: &str) -> serde_json::Value {
@@ -1323,6 +1358,47 @@ mod tests {
                 "delta::true",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn early_non_zero_exit_captures_and_scrubs_stderr_for_run_logs_and_diagnostics() {
+        let mut command = tokio::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg("echo 'Error: invalid codex config token=secret-env-value key=sk-proj-abcdef1234567890' >&2; exit 1");
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        command.kill_on_drop(true);
+        let mut child = command.spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let redactor = crate::cli::Redactor::new(["secret-env-value"]);
+        let (stderr, stderr_task) = crate::cli::stderr_tail_handle(child.stderr.take(), redactor.clone());
+        let mut server = super::AppServer {
+            child,
+            stdin,
+            stdout,
+            stderr,
+            stderr_task,
+            secrets: redactor,
+            next_id: 0,
+            thread_id: None,
+        };
+        let dir = std::env::temp_dir();
+        let mut opts = options(&dir, "gpt-5", "hello", None);
+        opts.sensitive = true;
+        opts.environment.insert("MY_TOKEN".into(), "secret-env-value".into());
+        let err = server.start(None).await.unwrap_err();
+        let tail = server.finish_stderr().await;
+        let combined = super::with_stderr(err, &tail, &opts);
+        let text = loka_shared::cli_errors::chain(&combined);
+        assert!(text.contains("exit status: 1"), "missing exit status: {text}");
+        assert!(text.contains("invalid codex config"), "missing actual stderr diagnostic: {text}");
+        assert!(!text.contains("secret-env-value"), "env secret leaked: {text}");
+        assert!(!text.contains("sk-proj-abcdef1234567890"), "key pattern leaked: {text}");
+        assert_eq!(text.matches("invalid codex config").count(), 1, "stderr must not be duplicated: {text}");
     }
 }
 

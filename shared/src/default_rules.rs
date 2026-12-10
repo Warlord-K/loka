@@ -18,7 +18,7 @@ pub const DEFAULTS: &[DefaultRule] = &[
     DefaultRule { key: "quiet_agents", scope: "talk", body: "Message other agents only when they need to act: no acknowledgements or FYIs." },
     DefaultRule { key: "watches_end", scope: "talk", body: "Give every watch and follow-up check an end, and remove it once the thing it watches is settled." },
     DefaultRule { key: "one_step", scope: "talk", body: "When a person must do something, prepare it so it is one command or one click." },
-    DefaultRule { key: "save_corrections", scope: "talk", body: "When your person corrects how you work, offer to save it as a rule the same day, limited to the agents or repos it is about." },
+    DefaultRule { key: "save_corrections", scope: "talk", body: "When your person corrects a standing preference, call offer_rule with a short rule scoped to this agent or everyone." },
     DefaultRule { key: "verify_done", scope: "work", body: "Run the checks that cover your change before calling it done, and say what ran." },
     DefaultRule { key: "root_cause", scope: "work", body: "Fix the root cause, not one spot. If the same problem comes back twice, change the design." },
     DefaultRule { key: "only_what_asked", scope: "work", body: "Change only what the task needs: no extra helpers, refactors or test files nobody asked for." },

@@ -329,7 +329,7 @@ Attempts:");
         "add_npc" => {
             let n = arg("name").ok_or_else(|| anyhow!("name is required"))?;
             let staff = match arg("agent") {
-                Some(key) => Some(store.staff_agent(owner, key).await?),
+                Some(key) => Some(store.staff_agent(owner, caller.org_id, key).await?),
                 None => None,
             };
             let fallback = staff.as_ref().map(|a| format!("{} stands in here for {}.", n, a.name));

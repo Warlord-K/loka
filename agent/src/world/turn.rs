@@ -207,12 +207,13 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
     ctx.warm.evict(main.id).await;
     let kit = super::kit::for_agent(ctx, agent.id).await?;
     let provider_keys = ctx.store.provider_keys_for_agent(agent.id).await?;
-    let (agent_environment, job_environment) = turn_environment(ctx, agent.id, &main.backend).await?;
+    let (agent_environment, mut job_environment, owner_values) = turn_environment(ctx, agent.id, &main.backend).await?;
     let mut environment = provider_keys.clone();
     environment.extend(agent_environment);
     let omp = ctx.store.resolved_omp_config(agent.id, &main.backend).await?;
-    let home = super::agent_home(ctx, &agent.slug);
-    tokio::fs::create_dir_all(&home).await?;
+    let omp_models = omp.map(|omp| omp.models_yml);
+    let vertex_broker = prepare_turn_vertex_broker(agent, &main.backend, &main.model, omp_models.as_deref(), &owner_values, &mut job_environment)?;
+    let home = super::session_home(ctx, agent, &main).await?;
     let system = prompts::persona(agent, &ctx.owner);
     let run = ctx
         .store
@@ -228,6 +229,8 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
             request: None,
         })
         .await?;
+    let fingerprint = prompts::stable_head_fingerprint(&[&system, prompts::RESET_PROMPT]);
+    ctx.store.record_stable_head(run.id, &fingerprint).await?;
     let run_heartbeat = spawn_run_heartbeat(ctx.store.clone(), run.id);
     let sid = match &main.cli_session_id {
         Some(sid) => Some(sid.clone()),
@@ -238,6 +241,7 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
     let mut servers = kit.servers.clone();
     servers.extend(super::kit::world_server(agent.id, delivery));
     let wired = super::kit::wire(servers, agent.owner_user_id, agent.id, &home, delivery).await?;
+    let reset_effort = (main.backend == "omp").then(loka_shared::backends::omp_chat_thinking).flatten();
     let opts = CliOptions {
         working_dir: &home,
         prompt: prompts::RESET_PROMPT,
@@ -252,7 +256,7 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
         image_paths: Vec::new(),
         fork: false,
         lean: true,
-        effort: None,
+        effort: reset_effort.as_deref(),
         fast: false,
         environment: job_environment,
         mcp_has_secrets: kit.has_secret_refs,
@@ -260,11 +264,24 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
         rewind_to: None,
         approval: Default::default(),
         steer: Default::default(),
-        omp_models: omp.map(|omp| omp.models_yml),
+        omp_models,
         provider_keys: provider_keys.clone(),
         readable_files: kit.skill_files.clone(),
     };
-    let outcome = tokio::time::timeout(TURN_TIMEOUT, cli::record_spawns(wired.pids.clone(), cli::run(&main.backend, opts))).await;
+    let run_call = async {
+        let fut = cli::record_spawns(wired.pids.clone(), cli::run(&main.backend, opts));
+        match vertex_broker.clone() {
+            Some(plan) => crate::vertex_broker::scope_plan(plan, fut).await,
+            None => fut.await,
+        }
+    };
+    let outcome = tokio::time::timeout(TURN_TIMEOUT, run_call).await;
+    if let Some(broker) = &vertex_broker {
+        for (idx, value) in broker.secret_values().into_iter().enumerate() {
+            environment.insert(format!("__LOKA_VERTEX_SECRET_{idx}"), value);
+        }
+    }
+    drop(vertex_broker);
     drop(run_heartbeat);
     drop(wired);
     let abort = match outcome {
@@ -283,9 +300,11 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
                         output: Some(&output),
                         error: None,
                         cost_usd: acc.cost_usd,
-                        input_tokens: acc.usage.input_tokens as i64,
-                        cached_input_tokens: acc.usage.cached_input_tokens as i64,
-                        output_tokens: acc.usage.output_tokens as i64,
+                        input_tokens: runs::token_count(acc.usage.input_tokens),
+                        cached_input_tokens: runs::token_count(acc.usage.cached_input_tokens),
+                        output_tokens: runs::token_count(acc.usage.output_tokens),
+                        cache_write_input_tokens: acc.usage.cache_write_input_tokens.map(runs::token_count),
+                        cache_usage_measured: acc.usage.cache_usage_measured,
                     },
                     None,
                     Some(&acc.baseline),
@@ -348,27 +367,33 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
 async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result<TurnSettlement> {
     let turn_started = Instant::now();
     let (main, handoff) = ensure_main_session(ctx, agent).await?;
-    let (tasks, rules, kit, provider_keys, environments, omp, teams, before_big_work) = tokio::try_join!(
+    let (tasks, rules, kit, skills, provider_keys, environments, omp, teams, before_big_work) = tokio::try_join!(
         async { Ok::<_, anyhow::Error>(referenced_tasks(ctx, items).await) },
         ctx.store.rules_for(agent.owner_user_id, agent.org_id),
         super::kit::for_agent(ctx, agent.id),
+        ctx.store.skills_for(agent.id),
         ctx.store.provider_keys_for_agent(agent.id),
         turn_environment(ctx, agent.id, &main.backend),
         ctx.store.resolved_omp_config(agent.id, &main.backend),
         async { Ok::<_, anyhow::Error>(ctx.store.teams_of_agent(agent.id).await.unwrap_or_default()) },
         ctx.store.agent_before_big_work(agent),
     )?;
-    let (agent_environment, job_environment) = environments;
+    let (agent_environment, mut job_environment, owner_values) = environments;
     let mut environment = provider_keys.clone();
     environment.extend(agent_environment);
     let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
     let rules = loka_shared::world::rules_for_main(rules, agent.id, &team_ids);
     let before_big_work = loka_shared::care::level(&loka_shared::world::without_repo_rules(&rules)).before_big_work(before_big_work);
-    let rules_bd = prompts::rules_breakdown(&rules, &[], "talk", &ctx.owner, None);
+    let (shared_bd, targeted_bd) = prompts::split_main_rules(&rules, &ctx.owner);
     let before_big_work_text = prompts::before_big_work(before_big_work);
     let teams_text = prompts::teams(&teams, agent.id, "talk");
+    let stable_skills = skills
+        .into_iter()
+        .map(|skill| (skill.name, skill.description))
+        .collect::<Vec<_>>();
+    let stable_rules = prompts::main_stable_rules(&targeted_bd.text, before_big_work_text, &teams_text, &stable_skills);
     let rules_text = [
-        rules_bd.text.clone(),
+        targeted_bd.text.clone(),
         before_big_work_text.to_string(),
         teams_text.clone(),
         kit.skills_index.clone(),
@@ -377,7 +402,7 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-    let system = prompts::persona(agent, &ctx.owner);
+    let system = prompts::persona_with_shared_rules(agent, &ctx.owner, &shared_bd.text);
     let fresh = main.cli_session_id.is_none();
     let rewind = Rewind::from(main.rewind.as_ref());
     let resumes = !fresh || matches!(rewind, Rewind::At { .. });
@@ -397,6 +422,10 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
                 prompt = format!("{prompt}\n\n{launch}");
             }
         }
+        let offer_hint = prompts::onboarding_offer_hint(&ctx.store, agent).await;
+        if !offer_hint.is_empty() {
+            prompt = format!("{prompt}\n\n{offer_hint}");
+        }
     }
     if !fresh {
         let last = prompts::last_replies(&ctx.store.last_turn_replies(agent.id, main.id).await.unwrap_or_default());
@@ -412,17 +441,18 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
     if let Some(update) = instructions_sent {
         prompt = format!("{update}\n\n{prompt}");
     }
-    let home = super::agent_home(ctx, &agent.slug);
-    tokio::fs::create_dir_all(&home).await?;
+    let home = super::session_home(ctx, agent, &main).await?;
     let (image_paths, files_note) = materialize_uploads(ctx, &home, items).await;
     if let Some(note) = files_note {
         prompt = format!("{prompt}\n\n{note}");
     }
     let mut options = TurnOptions::from_items(items);
+    if main.backend == "omp" && options.effort.is_none() {
+        options.effort = loka_shared::backends::omp_chat_thinking();
+    }
     if main.backend == "claude" && !options.fast {
         options.fast = ctx.store.any_urgent(&loka_shared::quests::inbox_task_ids(items)).await.unwrap_or(false);
     }
-
     if !matches!(rewind, Rewind::None) {
         ctx.warm.evict(main.id).await;
     }
@@ -452,8 +482,10 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
             request: None,
         })
         .await?;
+    let fingerprint = prompts::main_stable_head_fingerprint(&system, &stable_rules);
+    ctx.store.record_stable_head(run.id, &fingerprint).await?;
     let run_heartbeat = spawn_run_heartbeat(ctx.store.clone(), run.id);
-    let (progress_tx, progress) = spawn_progress(ctx.store.clone(), agent.id, run.id, crate::cli::host_redactor().extended(environment.values()));
+    let (progress_tx, progress) = spawn_progress(ctx.store.clone(), agent.id, run.id, main.clone(), crate::cli::host_redactor().extended(environment.values()));
     let pids = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
     let progress_tx = runs::record_pids(progress_tx, pids.clone());
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<String>();
@@ -461,9 +493,9 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
     let delivery = super::kit::tool_delivery(&main.backend, options.model.as_deref().unwrap_or(&main.model), &environment).await;
     let model_name = options.model.as_deref().unwrap_or(&main.model);
     let prefix_sections = loka_shared::ledgers::PrefixSections {
-        template_bytes: system.len(),
-        rules_bytes: if sent_instructions { rules_bd.rules_bytes + before_big_work_text.len() } else { 0 },
-        approvals_bytes: if sent_instructions { rules_bd.approvals_bytes } else { 0 },
+        template_bytes: system.len().saturating_sub(shared_bd.rules_bytes + shared_bd.approvals_bytes),
+        rules_bytes: shared_bd.rules_bytes + if sent_instructions { targeted_bd.rules_bytes + before_big_work_text.len() } else { 0 },
+        approvals_bytes: shared_bd.approvals_bytes + if sent_instructions { targeted_bd.approvals_bytes } else { 0 },
         notes_skills_bytes: memory_bytes + if sent_instructions { teams_text.len() + kit.skills_index.len() } else { 0 },
         tool_schemas_bytes: super::tool_catalog::estimate_schema_bytes(delivery, super::tool_catalog::Role::Main, kit.servers.len()),
         brief_messages_bytes: turn_messages_bytes,
@@ -496,13 +528,16 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
     let mut servers = kit.servers.clone();
     servers.extend(super::kit::world_server(agent.id, delivery));
     let wired = super::kit::wire(servers, agent.owner_user_id, agent.id, &home, delivery).await?;
+    let omp_models = omp.map(|omp| omp.models_yml);
+    let active_model = options.model.as_deref().unwrap_or(&main.model);
+    let vertex_broker = prepare_turn_vertex_broker(agent, &main.backend, active_model, omp_models.as_deref(), &owner_values, &mut job_environment)?;
     let opts = CliOptions {
         working_dir: &home,
         prompt: &prompt,
         system_prompt: Some(&system),
         allowed_tools: None,
         max_turns: TURN_MAX_TURNS,
-        model: options.model.as_deref().unwrap_or(&main.model),
+        model: active_model,
         mcp_config_json: wired.mcp_json.clone(),
         session_id: sid.as_deref(),
         resume,
@@ -518,7 +553,7 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
         rewind_to: rewind.anchor(),
         approval: Default::default(),
         steer: Default::default(),
-        omp_models: omp.map(|omp| omp.models_yml),
+        omp_models,
         provider_keys: provider_keys.clone(),
         readable_files: kit.skill_files.clone(),
     };
@@ -541,8 +576,15 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
             cli::run(&main.backend, opts).await.map(|r| (r, None))
         }
     };
+    let scoped_call = async {
+        let fut = cli::record_spawns(wired.pids.clone(), call);
+        match vertex_broker.clone() {
+            Some(plan) => crate::vertex_broker::scope_plan(plan, fut).await,
+            None => fut.await,
+        }
+    };
     let outcome = tokio::select! {
-        outcome = tokio::time::timeout(TURN_TIMEOUT, cli::record_spawns(wired.pids.clone(), call)) => outcome,
+        outcome = tokio::time::timeout(TURN_TIMEOUT, scoped_call) => outcome,
         Ok(by) = stop_rx => {
             let roots = std::mem::take(&mut *pids.lock().unwrap());
             cli::kill_process_trees(roots).await;
@@ -550,6 +592,12 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
             Ok(Err(anyhow!("Stopped by {by}.")))
         }
     };
+    if let Some(broker) = &vertex_broker {
+        for (idx, value) in broker.secret_values().into_iter().enumerate() {
+            environment.insert(format!("__LOKA_VERTEX_SECRET_{idx}"), value);
+        }
+    }
+    drop(vertex_broker);
     stop_watch.abort();
     drop(run_heartbeat);
     drop(wired);
@@ -659,9 +707,11 @@ async fn settle_turn(
                 output: Some(&output),
                 error: None,
                 cost_usd: acc.cost_usd,
-                input_tokens: acc.usage.input_tokens as i64,
-                cached_input_tokens: acc.usage.cached_input_tokens as i64,
-                output_tokens: acc.usage.output_tokens as i64,
+                input_tokens: runs::token_count(acc.usage.input_tokens),
+                cached_input_tokens: runs::token_count(acc.usage.cached_input_tokens),
+                output_tokens: runs::token_count(acc.usage.output_tokens),
+                cache_write_input_tokens: acc.usage.cache_write_input_tokens.map(runs::token_count),
+                cache_usage_measured: acc.usage.cache_usage_measured,
             },
             result.session_id.as_deref().or(sid),
             Some(&acc.baseline),
@@ -763,11 +813,52 @@ async fn turn_environment(
     ctx: &Ctx,
     agent_id: Uuid,
     backend: &str,
-) -> Result<(std::collections::BTreeMap<String, String>, std::collections::BTreeMap<String, String>)> {
+) -> Result<(
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeSet<String>,
+)> {
     let keys = ctx.store.keys_for_agent(agent_id).await?;
     let environment = keys.values.clone();
     let job_keys = ctx.store.job_keys(agent_id, backend, "turn", None, false, keys).await?;
-    Ok((environment, job_keys.values))
+    Ok((environment, job_keys.values, job_keys.owner_values))
+}
+
+fn prepare_turn_vertex_broker(
+    agent: &WorldAgent,
+    backend: &str,
+    model: &str,
+    omp_models: Option<&str>,
+    owner_values: &std::collections::BTreeSet<String>,
+    job_environment: &mut std::collections::BTreeMap<String, String>,
+) -> Result<Option<std::sync::Arc<crate::vertex_broker::VertexBrokerPlan>>> {
+    let vertex_file = loka_shared::runners::VertexFileRun {
+        on_mac: cfg!(target_os = "macos"),
+        brokered: true,
+        private_agent: agent.visibility == "private",
+        room_answer: false,
+        agent_cli: &agent.cli,
+        agent_model: &agent.model,
+        agent_runner: agent.runner_id,
+        backend,
+        kind: "turn",
+        model,
+        runner: None,
+        owner_values,
+        models_yml: omp_models,
+        environment: job_environment,
+    };
+    let (vertex_adc_path, vertex_adc_denied) = vertex_file.resolve();
+    if let Some(reason) = vertex_adc_denied.as_deref() {
+        warn!(agent = %agent.id, reason, "Vertex login file not shared with this turn");
+    }
+    let Some(path) = vertex_adc_path else {
+        return Ok(None);
+    };
+    let valid = crate::omp::validated_vertex_adc_path(&path)?;
+    let plan = crate::vertex_broker::VertexBroker::prepare_for_run(valid, model, job_environment)?;
+    job_environment.remove("GOOGLE_APPLICATION_CREDENTIALS");
+    Ok(Some(plan))
 }
 
 fn redact_action(
@@ -822,16 +913,21 @@ async fn compact(
     };
     info!(agent = %agent.slug, tokens = used, backend = %main.backend, "Compacting main session");
     ctx.warm.evict(main.id).await;
-    let home = super::agent_home(ctx, &agent.slug);
+    let Ok(home) = super::session_home(ctx, agent, main).await else {
+        return false;
+    };
     let omp_models = ctx.store.resolved_omp_config(agent.id, &main.backend).await.ok().flatten().map(|omp| omp.models_yml);
     let Ok(provider_keys) = ctx.store.provider_keys_for_agent(agent.id).await else {
         return false;
     };
-    let Ok((agent_environment, job_environment)) = turn_environment(ctx, agent.id, &main.backend).await else {
+    let Ok((agent_environment, mut job_environment, owner_values)) = turn_environment(ctx, agent.id, &main.backend).await else {
         return false;
     };
     let mut environment = provider_keys.clone();
     environment.extend(agent_environment);
+    let Ok(vertex_broker) = prepare_turn_vertex_broker(agent, &main.backend, &main.model, omp_models.as_deref(), &owner_values, &mut job_environment) else {
+        return false;
+    };
     let Ok(run) = ctx
         .store
         .create_run(NewRun {
@@ -876,7 +972,20 @@ async fn compact(
         provider_keys,
         readable_files: Vec::new(),
     };
-    let outcome = tokio::time::timeout(TURN_TIMEOUT, cli::run(&main.backend, opts)).await;
+    let compact_call = async {
+        let fut = cli::run(&main.backend, opts);
+        match vertex_broker.clone() {
+            Some(plan) => crate::vertex_broker::scope_plan(plan, fut).await,
+            None => fut.await,
+        }
+    };
+    let outcome = tokio::time::timeout(TURN_TIMEOUT, compact_call).await;
+    if let Some(broker) = &vertex_broker {
+        for (idx, value) in broker.secret_values().into_iter().enumerate() {
+            environment.insert(format!("__LOKA_VERTEX_SECRET_{idx}"), value);
+        }
+    }
+    drop(vertex_broker);
     drop(run_heartbeat);
     match outcome {
         Ok(Ok(result)) => {
@@ -893,9 +1002,11 @@ async fn compact(
                         output: Some("compacted"),
                         error: None,
                         cost_usd: acc.cost_usd,
-                        input_tokens: acc.usage.input_tokens as i64,
-                        cached_input_tokens: acc.usage.cached_input_tokens as i64,
-                        output_tokens: acc.usage.output_tokens as i64,
+                        input_tokens: runs::token_count(acc.usage.input_tokens),
+                        cached_input_tokens: runs::token_count(acc.usage.cached_input_tokens),
+                        output_tokens: runs::token_count(acc.usage.output_tokens),
+                        cache_write_input_tokens: acc.usage.cache_write_input_tokens.map(runs::token_count),
+                        cache_usage_measured: acc.usage.cache_usage_measured,
                     },
                     result.session_id.as_deref(),
                     Some(&acc.baseline),
@@ -1343,6 +1454,8 @@ async fn finish_failed(ctx: &Ctx, run_id: Uuid, error: &str) {
                 input_tokens: 0,
                 cached_input_tokens: 0,
                 output_tokens: 0,
+                cache_write_input_tokens: None,
+                cache_usage_measured: false,
             },
         )
         .await;
@@ -1363,7 +1476,7 @@ pub(super) async fn ensure_main_session(ctx: &Ctx, agent: &WorldAgent) -> Result
         ctx.store.set_session_status(s.id, "archived", handoff.as_deref()).await?;
         info!(agent = %agent.slug, from = %s.backend, to = %agent.cli, "Moved agent to a new backend");
     }
-    let home = super::agent_home(ctx, &agent.slug).to_string_lossy().to_string();
+    let home = super::ensure_agent_home(ctx, agent).await?.to_string_lossy().to_string();
     let session = ctx
         .store
         .create_session(NewSession {
@@ -1387,11 +1500,13 @@ async fn write_handoff(ctx: &Ctx, agent: &WorldAgent, old: &AgentSession) -> Res
         return Ok("(no earlier memory)".to_string());
     };
     let provider_keys = ctx.store.provider_keys_for_agent(agent.id).await?;
-    let (agent_environment, job_environment) = turn_environment(ctx, agent.id, &old.backend).await?;
+    let (agent_environment, mut job_environment, owner_values) = turn_environment(ctx, agent.id, &old.backend).await?;
     let mut environment = provider_keys.clone();
     environment.extend(agent_environment);
+    let omp_models = ctx.store.resolved_omp_config(agent.id, &old.backend).await.ok().flatten().map(|omp| omp.models_yml);
+    let vertex_broker = prepare_turn_vertex_broker(agent, &old.backend, &old.model, omp_models.as_deref(), &owner_values, &mut job_environment)?;
     let prompt = "[handoff] You are about to move to a new mind and this conversation will end. Write down everything your next self needs to stay you: who you are and how you talk, the people you work with and what they like, every task you worked on with its outcome and files, the decisions made and why, promises you made, and anything you were about to do. The brevity rules do not apply to this one message: be complete, use as many lines as needed. Plain text, no actions block.";
-    let home = super::agent_home(ctx, &agent.slug);
+    let home = super::session_home(ctx, agent, old).await?;
     let run = ctx
         .store
         .create_run(NewRun {
@@ -1429,12 +1544,25 @@ async fn write_handoff(ctx: &Ctx, agent: &WorldAgent, old: &AgentSession) -> Res
         rewind_to: None,
         approval: Default::default(),
         steer: Default::default(),
-        omp_models: ctx.store.resolved_omp_config(agent.id, &old.backend).await.ok().flatten().map(|omp| omp.models_yml),
+        omp_models,
         provider_keys: provider_keys.clone(),
         readable_files: Vec::new(),
     };
     let work = recent_work(ctx, agent).await;
-    let outcome = tokio::time::timeout(TURN_TIMEOUT, cli::run(&old.backend, opts)).await;
+    let handoff_call = async {
+        let fut = cli::run(&old.backend, opts);
+        match vertex_broker.clone() {
+            Some(plan) => crate::vertex_broker::scope_plan(plan, fut).await,
+            None => fut.await,
+        }
+    };
+    let outcome = tokio::time::timeout(TURN_TIMEOUT, handoff_call).await;
+    if let Some(broker) = &vertex_broker {
+        for (idx, value) in broker.secret_values().into_iter().enumerate() {
+            environment.insert(format!("__LOKA_VERTEX_SECRET_{idx}"), value);
+        }
+    }
+    drop(vertex_broker);
     drop(run_heartbeat);
     let narrative = match outcome {
         Ok(Ok(result)) => {
@@ -1452,9 +1580,11 @@ async fn write_handoff(ctx: &Ctx, agent: &WorldAgent, old: &AgentSession) -> Res
                             output: Some(&output),
                             error: None,
                             cost_usd: acc.cost_usd,
-                            input_tokens: acc.usage.input_tokens as i64,
-                            cached_input_tokens: acc.usage.cached_input_tokens as i64,
-                            output_tokens: acc.usage.output_tokens as i64,
+                            input_tokens: runs::token_count(acc.usage.input_tokens),
+                            cached_input_tokens: runs::token_count(acc.usage.cached_input_tokens),
+                            output_tokens: runs::token_count(acc.usage.output_tokens),
+                            cache_write_input_tokens: acc.usage.cache_write_input_tokens.map(runs::token_count),
+                            cache_usage_measured: acc.usage.cache_usage_measured,
                         },
                         None,
                         Some(&acc.baseline),
@@ -1527,6 +1657,7 @@ fn spawn_progress(
     store: loka_shared::world::WorldStore,
     agent_id: Uuid,
     run_id: Uuid,
+    session: AgentSession,
     redactor: cli::Redactor,
 ) -> (cli::EventSender, tokio::task::JoinHandle<()>) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<cli::StreamEvent>();
@@ -1534,6 +1665,7 @@ fn spawn_progress(
         let started = Instant::now();
         let elapsed_ms = |s: Instant| s.elapsed().as_millis() as u64;
         let mut last = Instant::now() - PROGRESS_THROTTLE;
+        let mut usage_throttle = cli::UsageThrottle::new(runs::LIVE_USAGE_EVERY);
         let live_ctx = store
             .run_live_context(run_id)
             .await
@@ -1588,6 +1720,18 @@ fn spawn_progress(
                                 }
                             }
                         }
+                        cli::StreamEvent::Usage(usage) => {
+                            if let Some(usage) = usage_throttle.push(*usage) {
+                                runs::record_live_usage(&store, run_id, &session, usage).await;
+                            }
+                            continue;
+                        }
+                        cli::StreamEvent::SessionStarted { session_id } => {
+                            if let Err(error) = store.set_session_cli_id(session.id, session_id).await {
+                                warn!(%error, session = %session.id, "Could not save CLI session checkpoint");
+                            }
+                            continue;
+                        }
                         _ => {}
                     }
                     let raw_bytes = event.raw_bytes();
@@ -1627,6 +1771,9 @@ fn spawn_progress(
                     }
                 }
             }
+        }
+        if let Some(usage) = usage_throttle.finish() {
+            runs::record_live_usage(&store, run_id, &session, usage).await;
         }
         if let (Some(c), Some(ctx)) = (coalescer.as_mut(), live_ctx.as_ref()) {
             let frames = c.finish(elapsed_ms(started));
@@ -1736,7 +1883,8 @@ mod tests {
                 request: None,
             })
             .await?;
-        let (tx, progress) = spawn_progress(ctx.store.clone(), agent_id, run.id, Redactor::default());
+        let main_session = ctx.store.get_session(session_id).await?.expect("session");
+        let (tx, progress) = spawn_progress(ctx.store.clone(), agent_id, run.id, main_session, Redactor::default());
         tx.send(StreamEvent::ToolResult {
             tool: "Read".into(),
             output: "x".repeat(700_000),
@@ -1860,7 +2008,7 @@ mod tests {
                 session_id: Some("late-cli".into()),
                 cost_usd: 0.1,
                 exit_code: 0,
-                usage: Usage { input_tokens: 100, cached_input_tokens: 0, output_tokens: 50, context_tokens: 42_000 },
+                usage: Usage { input_tokens: 100, cached_input_tokens: 0, output_tokens: 50, context_tokens: 42_000, ..Default::default() },
                 checkpoint: None,
             },
             0,
@@ -1915,7 +2063,7 @@ mod tests {
                 session_id: Some("stolen-cli".into()),
                 cost_usd: 0.1,
                 exit_code: 0,
-                usage: Usage { input_tokens: 100, cached_input_tokens: 0, output_tokens: 50, context_tokens: 50_000 },
+                usage: Usage { input_tokens: 100, cached_input_tokens: 0, output_tokens: 50, context_tokens: 50_000, ..Default::default() },
                 checkpoint: None,
             },
             0,

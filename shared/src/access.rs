@@ -64,18 +64,31 @@ pub fn can_manage(v: &Viewer, agent: &WorldAgent) -> bool {
     same_org(v, agent) && (v.role == Role::Admin || (v.role >= Role::Write && agent.owner_user_id == Some(v.user)))
 }
 
+pub(crate) async fn people_in_on<'e, E: sqlx::PgExecutor<'e>>(exec: E, org: Uuid) -> Result<Vec<Person>> {
+    Ok(sqlx::query_as::<_, Person>(
+        "SELECT u.id, u.name, u.email, world_ladder_role(m.role) AS world_role, av.updated_at AS avatar_at
+         FROM org_members m JOIN users u ON u.id = m.user_id
+         LEFT JOIN user_avatars av ON av.user_id = u.id
+         WHERE m.org_id = $1
+         ORDER BY u.name NULLS LAST, u.email",
+    )
+    .bind(org)
+    .fetch_all(exec)
+    .await?)
+}
+
 impl WorldStore {
     pub async fn people_in(&self, org: Uuid) -> Result<Vec<Person>> {
-        Ok(sqlx::query_as::<_, Person>(
-            "SELECT u.id, u.name, u.email, world_ladder_role(m.role) AS world_role, av.updated_at AS avatar_at
-             FROM org_members m JOIN users u ON u.id = m.user_id
-             LEFT JOIN user_avatars av ON av.user_id = u.id
-             WHERE m.org_id = $1
-             ORDER BY u.name NULLS LAST, u.email",
-        )
-        .bind(org)
-        .fetch_all(self.pool())
-        .await?)
+        people_in_on(self.pool(), org).await
+    }
+    pub async fn resolve_org_person(&self, org: Uuid, wanted: &str) -> Result<Person> {
+        let people = self.people_in(org).await?;
+        let display = wanted.trim().trim_start_matches('@');
+        match crate::channels::resolve_person(&people, wanted) {
+            Ok(person) => Ok(person.clone()),
+            Err(crate::channels::PersonMatchError::NotFound) => anyhow::bail!("nobody called {display} in this organization; use world_agents for exact handles"),
+            Err(crate::channels::PersonMatchError::Ambiguous) => anyhow::bail!("more than one person matches {display}; use their @handle or email from world_agents"),
+        }
     }
 
     pub async fn hidden_agents(&self, v: &Viewer) -> Result<Vec<Uuid>> {

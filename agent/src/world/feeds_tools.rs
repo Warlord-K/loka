@@ -3,6 +3,7 @@ use chrono::Utc;
 use loka_shared::feed_auth::AuthState;
 use loka_shared::feed_intake::{self, IntakeChange, Outcome};
 use loka_shared::feeds::{self, AgentFeed, Fetched, FeedItem, NewFeed};
+use loka_shared::wake_gates::WakeGate;
 use loka_shared::world::{WorldAgent, WorldStore};
 use serde_json::{json, Value};
 
@@ -19,6 +20,9 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
     let title = s("For webhooks: one-line title built from fields, e.g. \"Deploy {status} on {environment}\"; none clears it");
     let link = lines("For webhooks: fields that may hold the link to show, first one present wins");
     let json_only = json!({ "type": "boolean", "description": "For webhooks: true turns away any call whose body is not JSON" });
+    let condition = json!({ "type": "object", "description": "Optional: wake only for items that match, checked with 0 AI turns (same condition syntax as create_schedule). Text rules read the item's title, summary and link; json paths read event, source, feed, title, link, summary, published, text and, for webhooks, body (the call's parsed JSON, e.g. $.body.status). Only matching items reach you. null clears it" });
+    let notify_mode = s("Optional with condition: every_match (default) or on_transition (only when items start matching after ones that did not)");
+    let cooldown = json!({ "type": "integer", "description": "Optional with condition: at most one wake per this many minutes, 1 to 10080" });
     vec![
         tool(
             "add_feed",
@@ -39,6 +43,9 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
                 "title": title.clone(),
                 "link": link.clone(),
                 "json_only": json_only.clone(),
+                "condition": condition.clone(),
+                "notify_mode": notify_mode.clone(),
+                "cooldown_minutes": cooldown.clone(),
                 "agent": agent.clone()
             }),
             &[],
@@ -47,7 +54,7 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
         tool("remove_feed", "Stop watching a feed for good. A removed webhook URL stops working.", json!({ "feed": feed.clone(), "agent": agent.clone() }), &["feed"]),
         tool(
             "update_feed",
-            "Change a feed you (or another agent of your person) watch without losing it: rename it, change or clear its filter, how often an rss feed is checked, a webhook's format, allowed sender addresses, sender, checks and kept fields, or rotate a webhook's secret (the old one stops working at once and your person sees the new one, once, in the app). A webhook keeps its URL. A list you pass replaces the old one.",
+            "Change a feed you (or another agent of your person) watch without losing it: rename it, change or clear its filter or condition, how often an rss feed is checked, a webhook's format, allowed sender addresses, sender, checks and kept fields, or rotate a webhook's secret (the old one stops working at once and your person sees the new one, once, in the app). A webhook keeps its URL. A list you pass replaces the old one.",
             json!({
                 "feed": feed.clone(),
                 "name": s("New name, optional"),
@@ -64,6 +71,9 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
                 "title": title,
                 "link": link,
                 "json_only": json_only,
+                "condition": condition.clone(),
+                "notify_mode": notify_mode,
+                "cooldown_minutes": cooldown,
                 "agent": agent.clone()
             }),
             &["feed"],
@@ -71,27 +81,30 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
         tool("pause_feed", "Pause a feed (no polling, webhook posts are dropped) or resume it with paused false.", json!({ "feed": feed.clone(), "paused": { "type": "boolean", "description": "true to pause (default), false to resume" }, "agent": agent.clone() }), &["feed"]),
         tool(
             "test_feed",
-            "Try a feed without delivering anything. For rss: fetch it now and show its latest items and which the filter would keep; pass a watched feed or a url you are thinking of adding. For a webhook: pass sample (a JSON body like the sender posts) and optionally sample_headers to see whether its checks would turn the call away, drop it, or pass it on, and exactly what would reach you.",
-            json!({ "feed": feed, "url": s("A feed URL to try before adding it"), "limit": { "type": "integer", "description": "How many items to show, default 5, at most 20" }, "sample": s("For a webhook feed: an example body, as JSON text"), "sample_headers": { "type": "object", "description": "For a webhook feed: example headers, like {\"x-github-event\": \"pull_request\"}" }, "agent": agent }),
+            "Try a feed without delivering anything. For rss: fetch it now and show its latest items and which the filter and condition would keep; pass a watched feed or a url you are thinking of adding. For a webhook: pass sample (a JSON body like the sender posts) and optionally sample_headers to see whether its checks would turn the call away, drop it, or pass it on, and exactly what would reach you. Pass condition with feed to try one on a feed you watch before saving it.",
+            json!({ "feed": feed, "condition": condition, "url": s("A feed URL to try before adding it"), "limit": { "type": "integer", "description": "How many items to show, default 5, at most 20" }, "sample": s("For a webhook feed: an example body, as JSON text"), "sample_headers": { "type": "object", "description": "For a webhook feed: example headers, like {\"x-github-event\": \"pull_request\"}" }, "agent": agent }),
             &[],
         ),
     ]
 }
 
-fn item_lines(items: &[FeedItem], filter: Option<&str>, limit: usize) -> String {
+fn item_lines(items: &[FeedItem], filter: Option<&str>, limit: usize, matched: Option<&[bool]>) -> String {
     if items.is_empty() {
         return "(the feed has no items right now)".into();
     }
     items
         .iter()
+        .enumerate()
         .take(limit)
-        .map(|i| {
+        .map(|(n, i)| {
             let mut line = format!("- {}", i.title);
             if let Some(at) = i.published {
                 line.push_str(&format!(" ({})", at.format("%Y-%m-%d %H:%M UTC")));
             }
             if filter.is_some() && !feeds::matches_filter(filter, i) {
                 line.push_str(" [filtered out]");
+            } else if matched.and_then(|m| m.get(n)) == Some(&false) {
+                line.push_str(" [no condition match]");
             }
             if let Some(link) = &i.link {
                 line.push_str(&format!("\n  {link}"));
@@ -162,7 +175,25 @@ fn describe(f: &AgentFeed, owner_name: Option<&str>) -> String {
     if let Some(e) = &f.last_error {
         out.push_str(&format!(", last error: {e}"));
     }
+    if f.gate.condition.is_some() || f.gate.events_received > 0 {
+        out.push_str(&format!("\n  {}", f.gate.label()));
+    }
     out
+}
+
+fn with_condition(f: &AgentFeed, args: &Value) -> Result<AgentFeed> {
+    let mut f = f.clone();
+    if let Some(gate) = WakeGate::from_args(args)? {
+        let (condition, mode, cooldown) = WakeGate::columns(gate.as_ref());
+        f.gate.condition = condition;
+        f.gate.notify_mode = mode.into();
+        f.gate.cooldown_minutes = cooldown;
+    }
+    Ok(f)
+}
+
+fn condition_marks(f: &AgentFeed, items: &[FeedItem], body: Option<&Value>) -> Vec<bool> {
+    feeds::gate_items(f, items, body, Utc::now()).0
 }
 
 const SECRET_PLACEHOLDER: &str = "<webhook secret from Loka>";
@@ -219,16 +250,22 @@ fn try_sample(f: &AgentFeed, args: &Value) -> Result<String> {
         .map(|map| map.iter().filter_map(|(k, v)| Some((k.to_lowercase(), v.as_str()?.to_string()))).collect())
         .unwrap_or_default();
     let header = |name: &str| sample_headers.iter().find(|(k, _)| k == &name.to_lowercase()).map(|(_, v)| v.clone());
+    let f = &with_condition(f, args)?;
+    let parsed = serde_json::from_str::<Value>(&body).ok();
     Ok(match feed_intake::apply(&f.intake(), &f.format, &header, body.as_bytes()) {
         Outcome::Invalid(why) => format!("\"{}\" would turn this call away (HTTP 422): {why}. Nothing would reach you.", f.name),
         Outcome::Skipped(why) => format!("\"{}\" would accept this call and drop it quietly: {why}. Nothing would reach you.", f.name),
         Outcome::Items(items) => {
+            let matched = condition_marks(f, &items, parsed.as_ref());
             let shown: Vec<String> = items
                 .iter()
-                .map(|i| {
+                .zip(matched)
+                .map(|(i, hit)| {
                     let mut line = format!("- {}", i.title);
                     if !feeds::matches_filter(f.filter.as_deref(), i) {
                         line.push_str(" [dropped by the keyword filter]");
+                    } else if !hit {
+                        line.push_str(" [dropped: no condition match]");
                     }
                     if let Some(link) = &i.link {
                         line.push_str(&format!("\n  link: {link}"));
@@ -273,6 +310,7 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, target: &WorldAgent, 
     let whose = if target.id == caller.id { "You".to_string() } else { target.name.clone() };
     match name {
         "add_feed" => {
+            let gate = WakeGate::from_args(args)?.flatten();
             let kind = match (arg("kind"), arg("url")) {
                 (Some(k), _) => k.to_lowercase(),
                 (None, Some(_)) => "rss".into(),
@@ -315,15 +353,20 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, target: &WorldAgent, 
                             intake: feed_intake::Intake::default(),
                         })
                         .await?;
+                    let feed = match &gate {
+                        Some(gate) => store.set_feed_gate(feed.id, Some(gate)).await?.ok_or_else(|| anyhow!("that feed is gone"))?,
+                        None => feed,
+                    };
                     let watcher = if target.id == caller.id { "you".to_string() } else { target.name.clone() };
                     Ok(format!(
-                        "Watching \"{}\" [{}] for {watcher}, checked every {}{}. The {} items in it now count as seen; only new ones arrive, grouped into one feed.item event per check.\nLatest items right now:\n{}",
+                        "Watching \"{}\" [{}] for {watcher}, checked every {}{}{}. The {} items in it now count as seen; only new ones arrive, grouped into one feed.item event per check.\nLatest items right now:\n{}",
                         feed.name,
                         &feed.id.to_string()[..8],
                         every(feed.poll_secs),
                         feed.filter.as_deref().map(|f| format!(" with filter \"{f}\"")).unwrap_or_default(),
+                        gate.as_ref().map(|g| format!(", {}", g.summary())).unwrap_or_default(),
                         items.len(),
-                        item_lines(&items, feed.filter.as_deref(), 3)
+                        item_lines(&items, feed.filter.as_deref(), 3, None)
                     ))
                 }
                 "webhook" => {
@@ -356,13 +399,18 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, target: &WorldAgent, 
                             intake,
                         })
                         .await?;
+                    let feed = match &gate {
+                        Some(gate) => store.set_feed_gate(feed.id, Some(gate)).await?.ok_or_else(|| anyhow!("that feed is gone"))?,
+                        None => feed,
+                    };
                     let mut out = format!(
-                        "Webhook feed \"{}\" [{}] for {} is ready, sent by {}.\nChecks: {}.\n\n",
+                        "Webhook feed \"{}\" [{}] for {} is ready, sent by {}.\nChecks: {}.{}\n\n",
                         feed.name,
                         &feed.id.to_string()[..8],
                         target.name,
                         feed.intake().source,
-                        feed.intake().describe()
+                        feed.intake().describe(),
+                        gate.as_ref().map(|g| format!("\nIt {}.", g.summary())).unwrap_or_default()
                     );
                     if by_address {
                         out.push_str(&format!(
@@ -428,11 +476,12 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, target: &WorldAgent, 
             let rotate = args.get("rotate_secret").and_then(Value::as_bool) == Some(true);
             let change = intake_change(args);
             let by_address = by_address_arg(args)?;
+            let gate = WakeGate::from_args(args)?;
             if (ranges.is_some() || rotate || by_address.is_some() || !change.is_empty()) && feed.kind != "webhook" {
                 bail!("allowed_ips, rotate_secret, auth, source, require, skip, keep, title, link and json_only only apply to webhook feeds");
             }
-            if arg("name").is_none() && filter.is_none() && poll_secs.is_none() && format.is_none() && ranges.is_none() && !rotate && by_address.is_none() && change.is_empty() {
-                bail!("give name, filter, every_minutes, format, allowed_ips, rotate_secret, auth, source, require, skip, keep, title, link or json_only");
+            if arg("name").is_none() && filter.is_none() && poll_secs.is_none() && format.is_none() && ranges.is_none() && !rotate && by_address.is_none() && change.is_empty() && gate.is_none() {
+                bail!("give name, filter, condition, every_minutes, format, allowed_ips, rotate_secret, auth, source, require, skip, keep, title, link or json_only");
             }
             let intake = match change.is_empty() {
                 true => None,
@@ -458,6 +507,9 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, target: &WorldAgent, 
             if by_address == Some(true) {
                 updated = store.set_feed_by_address(feed.id, true).await?.ok_or_else(|| anyhow!("that feed is gone"))?;
             }
+            if let Some(gate) = &gate {
+                updated = store.set_feed_gate(feed.id, gate.as_ref()).await?.ok_or_else(|| anyhow!("that feed is gone"))?;
+            }
             if let Some((intake, preset_format)) = intake {
                 updated = store.set_feed_intake(feed.id, &intake, preset_format).await?.ok_or_else(|| anyhow!("that feed is gone"))?;
             }
@@ -471,9 +523,9 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, target: &WorldAgent, 
         }
         "test_feed" => {
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 20) as usize;
-            let (url, filter, label) = match (arg("feed"), arg("url")) {
+            let (url, filter, label, tried) = match (arg("feed"), arg("url")) {
                 (Some(key), _) => {
-                    let feed = find(store, target, others, key).await?;
+                    let feed = with_condition(&find(store, target, others, key).await?, args)?;
                     if feed.kind == "webhook" && args.get("sample").is_some() {
                         return try_sample(&feed, args);
                     }
@@ -487,19 +539,23 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, target: &WorldAgent, 
                             feed.last_item_at.map(|a| format!(", last at {}", a.format("%Y-%m-%d %H:%M UTC"))).unwrap_or_default()
                         ));
                     }
-                    (feed.url.clone().unwrap_or_default(), feed.filter.clone(), format!("\"{}\"", feed.name))
+                    (feed.url.clone().unwrap_or_default(), feed.filter.clone(), format!("\"{}\"", feed.name), Some(feed))
                 }
-                (None, Some(url)) => (url.to_string(), arg("filter").map(String::from), url.to_string()),
+                (None, Some(_)) if args.get("condition").is_some() => bail!("condition is tried on a feed you watch; add the feed first, then test_feed with feed and condition"),
+                (None, Some(url)) => (url.to_string(), arg("filter").map(String::from), url.to_string(), None),
                 (None, None) => bail!("give a feed or a url"),
             };
             match feeds::fetch(&url, None, None).await? {
-                Fetched::Feed { title, items, .. } => Ok(format!(
-                    "{label}{} has {} items. Latest {}:\n{}",
-                    title.map(|t| format!(" ({t})")).unwrap_or_default(),
-                    items.len(),
-                    limit.min(items.len()),
-                    item_lines(&items, filter.as_deref(), limit)
-                )),
+                Fetched::Feed { title, items, .. } => {
+                    let matched = tried.as_ref().map(|f| condition_marks(f, &items, None));
+                    Ok(format!(
+                        "{label}{} has {} items. Latest {}:\n{}",
+                        title.map(|t| format!(" ({t})")).unwrap_or_default(),
+                        items.len(),
+                        limit.min(items.len()),
+                        item_lines(&items, filter.as_deref(), limit, matched.as_deref())
+                    ))
+                }
                 Fetched::NotModified => Ok(format!("{label} has not changed.")),
             }
         }

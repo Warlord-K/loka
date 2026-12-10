@@ -3,7 +3,7 @@
 import { SOLO } from "@/lib/edition";
 import { AgentFace, PlayerAvatar, usePortrait } from "./channel-ui";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { ArrowsClockwise, Broom, Camera, HandPalm, Buildings, ClockCounterClockwise, Code, Crown, Database, Desktop, DeviceMobile, GithubLogo, LockKey, Star, UserPlus, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SignOut, SlackLogo, SpeakerHigh, TerminalWindow, UserCircle, UsersThree, Check } from "@phosphor-icons/react";
+import { ArrowsClockwise, Broom, Camera, HandPalm, Buildings, ClockCounterClockwise, Code, Crown, Database, Desktop, DeviceMobile, GithubLogo, LockKey, Package, Plugs, Star, UserPlus, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SignOut, SlackLogo, SpeakerHigh, TerminalWindow, UserCircle, UsersThree, Check } from "@phosphor-icons/react";
 import { AvatarPickerModal } from "./avatar-picker-modal";
 import { useAvatar } from "@/lib/avatars";
 import { cn } from "@/lib/utils";
@@ -28,6 +28,7 @@ import { SharedKeysPanel } from "./shared-keys";
 import { SetupChecklist, SetupHint, useFeature } from "./setup-hint";
 import { DevicesPanel } from "./desktop-devices";
 import { GithubSection } from "./github-ui";
+import { ConnectionsSection } from "./connections-ui";
 import { ApiTokensSection } from "./api-tokens";
 import { StorageSection } from "./storage-ui";
 import { useThemeMode, type ThemeMode } from "./theme";
@@ -450,6 +451,7 @@ const FOCUS_PAGES: Record<string, string> = {
   "world-rules": "rules",
   "world-environment": "keys",
   "world-shared-keys": "shared-keys",
+  "world-connections": "connections",
   "world-tokens": "tokens",
   "world-github": "github",
 };
@@ -535,6 +537,7 @@ export function YouPanel({
         canWrite && me && { id: "keys", label: "Keys", group: "Connections", icon: Key, keywords: "environment provider api secrets values" },
         admin && !SOLO && { id: "shared-keys", label: "Shared keys", group: "Connections", icon: ShareNetwork, keywords: "team world admin" },
         canWrite && { id: "github", label: "GitHub", group: "Connections", icon: GithubLogo, keywords: "notifications pull requests reviews ci feed gh" },
+        canWrite && { id: "connections", label: "Connections", group: "Connections", icon: Plugs, keywords: "connections apps integrations linear google calendar gmail notion oauth webhook connect" },
         { id: "tokens", label: SOLO ? "Connect other tools" : "API tokens", group: "Connections", icon: Code, keywords: "mcp claude cursor api tokens" },
         { id: "pro", label: "Loka Pro", group: "Account", icon: Crown, keywords: "pro team organizations iphone ipad watch share waitlist" },
         canWrite && { id: "storage", label: "Storage", group: "Account", icon: Broom, keywords: "space size cleanup clean delete old disk usage tidy" },
@@ -883,6 +886,13 @@ export function YouPanel({
         >
           <GithubSection />
         </SettingsGroup>
+      )}
+
+      {active === "connections" && me && (
+        <ConnectionsSection
+          ownerId={me.id}
+          focusProvider={focusSection?.id === "world-connections" ? focusSection.recordId : undefined}
+        />
       )}
 
       {active === "tokens" && (

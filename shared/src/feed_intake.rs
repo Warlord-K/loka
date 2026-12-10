@@ -96,7 +96,7 @@ fn list(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
-pub const KNOWN_SOURCES: &[&str] = &["github", "gitlab", "alertmanager", "grafana"];
+pub const KNOWN_SOURCES: &[&str] = &["github", "gitlab", "linear", "alertmanager", "grafana"];
 
 pub fn for_source(source: &str) -> Preset {
     let label = clean_source(source);
@@ -168,6 +168,41 @@ pub fn for_source(source: &str) -> Preset {
             format: "json",
             known: true,
             sender_setup: "In the project's Settings > Webhooks: paste the URL and put the secret in Secret token (GitLab sends it as X-Gitlab-Token).",
+        },
+        "linear" => Preset {
+            intake: Intake {
+                source: "Linear".into(),
+                require: list(&["action", "type"]),
+                skip: Vec::new(),
+                keep: list(&[
+                    "action",
+                    "type",
+                    "organizationId",
+                    "url",
+                    "data.id",
+                    "data.identifier",
+                    "data.title",
+                    "data.description",
+                    "data.priority",
+                    "data.state.name",
+                    "data.team.key",
+                    "data.team.name",
+                    "data.assignee.name",
+                    "data.assignee.email",
+                    "data.creator.name",
+                    "data.issue.identifier",
+                    "data.issue.title",
+                    "data.body",
+                    "actor.name",
+                    "actor.email",
+                ]),
+                title: Some("Linear {type} {action}: {data.identifier} {data.title}".into()),
+                link: list(&["url", "data.url"]),
+                json_only: true,
+            },
+            format: "json",
+            known: true,
+            sender_setup: "In Linear Settings > API > Webhooks: paste the URL and set the Signing secret to this webhook secret (Linear signs every call in the Linear-Signature header).",
         },
         "alertmanager" | "grafana" | "prometheus" => Preset {
             intake: Intake {
@@ -710,6 +745,49 @@ mod tests {
         assert_eq!(apply(&intake, "json", &headers(&[]), &pull_request()), Outcome::Invalid("the call did not pass the check \"header:x-github-event\"".into()));
         assert!(matches!(apply(&intake, "json", &headers(&[("x-github-event", "ping")]), br#"{"zen":"hi"}"#), Outcome::Skipped(_)));
         assert_eq!(apply(&intake, "json", &headers(&event), b"not json"), Outcome::Invalid("the body is not a JSON object".into()));
+    }
+    #[test]
+    fn linear_preset_shapes_issues_and_works_with_wake_gates() {
+        let intake = for_source("linear").intake;
+        let payload = serde_json::to_vec(&json!({
+            "action": "create",
+            "type": "Issue",
+            "organizationId": "org-1",
+            "url": "https://linear.app/acme/issue/ENG-42/fix-login",
+            "actor": { "name": "Priya", "email": "priya@acme.dev" },
+            "data": {
+                "id": "issue-1",
+                "identifier": "ENG-42",
+                "title": "Fix OAuth redirect",
+                "priority": 1,
+                "state": { "name": "In Progress" },
+                "team": { "key": "ENG", "name": "Engineering" },
+                "assignee": { "name": "Abhi", "email": "abhi@acme.dev" },
+                "secretInternal": "drop-me"
+            }
+        }))
+        .unwrap();
+        let Outcome::Items(items) = apply(&intake, "json", &headers(&[]), &payload) else { panic!("expected linear item") };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Linear Issue create: ENG-42 Fix OAuth redirect");
+        assert_eq!(items[0].link.as_deref(), Some("https://linear.app/acme/issue/ENG-42/fix-login"));
+        assert!(items[0].summary.contains("data.identifier: ENG-42"));
+        assert!(items[0].summary.contains("data.state.name: In Progress"));
+        assert!(!items[0].summary.contains("drop-me"));
+
+        let gate = crate::wake_gates::WakeGate {
+            condition: crate::conditional_schedules::Condition::Contains {
+                value: "data.priority: 1".into(),
+                case_insensitive: false,
+            },
+            notify_mode: crate::conditional_schedules::NotifyMode::EveryMatch,
+            cooldown_minutes: None,
+        };
+        let state = crate::wake_gates::WakeGateState::default();
+        let matched = crate::wake_gates::outcome_of("feed.item", json!({ "text": items[0].summary }));
+        assert!(gate.decide(&state, &matched, chrono::Utc::now()).action.wakes_agent());
+        let unmatched = crate::wake_gates::outcome_of("feed.item", json!({ "text": items[0].summary.replace("data.priority: 1", "data.priority: 4") }));
+        assert!(!gate.decide(&state, &unmatched, chrono::Utc::now()).action.wakes_agent());
     }
 
     #[test]

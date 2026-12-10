@@ -11,6 +11,7 @@ use crate::world::{NewEvent, WorldStore};
 pub const MAX_BODY: usize = 512 * 1024;
 pub const PAGE_KIT: &str = include_str!("page_kit.css");
 const PAGE_HEIGHT: &str = "(()=>{let t=0;const s=()=>{cancelAnimationFrame(t);t=requestAnimationFrame(()=>parent.postMessage({lokaPageHeight:document.documentElement.scrollHeight},\"*\"))};const o=new ResizeObserver(s);o.observe(document.documentElement);addEventListener(\"DOMContentLoaded\",()=>document.body&&o.observe(document.body));addEventListener(\"load\",s)})()";
+const PAGE_VIDEO: &str = "(()=>{const p=(v)=>{if(v.dataset.lokaVideo||v.poster||v.autoplay)return;v.dataset.lokaVideo=\"1\";v.playsInline=true;if(!v.preload||v.preload===\"none\")v.preload=\"metadata\";const f=(u)=>u&&!/^(?:data|blob):/i.test(u)&&!u.includes(\"#\")?u+\"#t=0.1\":u;let m=false,c=false,h=false;const a=v.getAttribute(\"src\");if(a){h=a.includes(\"#\");const n=f(a);if(n!==a){v.setAttribute(\"src\",n);c=true}else if(!h)m=true}else{for(const s of v.querySelectorAll(\"source[src]\")){const r=s.getAttribute(\"src\");if(!r)continue;if(r.includes(\"#\"))h=true;const n=f(r);if(n!==r){s.setAttribute(\"src\",n);c=true}else if(!r.includes(\"#\"))m=true}}if(h)return;let w=true;const k=()=>{if(!w||!v.paused)return;const d=v.duration;if(m||(Number.isFinite(d)&&d>0&&d<=0.1))try{v.currentTime=Number.isFinite(d)&&d>0?d*0.5:0.1}catch{}};v.addEventListener(\"loadedmetadata\",k,{once:true});v.addEventListener(\"play\",()=>{if(!w)return;w=false;if(v.currentTime>0&&v.currentTime<=0.15)v.currentTime=0},{once:true});if(c)v.load();else if(v.readyState>=1)k()};const scan=(root)=>root&&root.querySelectorAll&&root.querySelectorAll(\"video\").forEach(p);const boot=()=>{scan(document);if(document.body)new MutationObserver((list)=>{for(const r of list)for(const n of r.addedNodes){if(n.nodeName===\"VIDEO\")p(n);else scan(n)}}).observe(document.body,{childList:true,subtree:true})};if(document.readyState===\"loading\")addEventListener(\"DOMContentLoaded\",boot,{once:true});else boot()})()";
 pub const MAX_TAGS: usize = 12;
 const MAX_TITLE: usize = 200;
 const MAX_FOLDER_DEPTH: usize = 6;
@@ -554,7 +555,7 @@ fn open_tag_end(lower: &str, name: &str) -> Option<usize> {
 }
 
 pub fn with_page_kit(html: &str) -> String {
-    let style = format!("<style data-loka-kit>{PAGE_KIT}</style><script data-loka-kit>{PAGE_HEIGHT}</script>");
+    let style = format!("<style data-loka-kit>{PAGE_KIT}</style><script data-loka-kit>{PAGE_HEIGHT};{PAGE_VIDEO}</script>");
     let lower = html.to_ascii_lowercase();
     match open_tag_end(&lower, "<head").or_else(|| open_tag_end(&lower, "<html")) {
         Some(at) => format!("{}{style}{}", &html[..at], &html[at..]),
@@ -565,6 +566,9 @@ pub fn with_page_kit(html: &str) -> String {
 
 pub fn share_url(token: &str) -> String {
     format!("{}/p/{token}", crate::app_links::app_url())
+}
+pub fn valid_share_token(token: &str) -> bool {
+    (32..=64).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 fn prose(body: &str) -> String {
@@ -770,7 +774,7 @@ impl WorldStore {
     }
 
     pub async fn shared_page(&self, token: &str) -> Result<Option<SharedPage>> {
-        if token.len() < 32 || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        if !valid_share_token(token) {
             return Ok(None);
         }
         Ok(sqlx::query_as::<_, SharedPage>(
@@ -787,7 +791,6 @@ impl WorldStore {
         .fetch_optional(self.pool())
         .await?)
     }
-
     async fn insert_report_in(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -1718,6 +1721,7 @@ mod tests {
         let full = with_page_kit("<!doctype html><html><head><title>x</title><style>body{color:red}</style></head><body><header>Hi</header></body></html>");
         let kit = full.find("data-loka-kit").unwrap();
         assert!(kit < full.find("<title>").unwrap() && kit < full.find("color:red").unwrap());
+        assert!(full.contains("lokaVideo") && full.contains("#t=0.1"));
         let headless = with_page_kit("<html><body><header>Hi</header></body></html>");
         assert!(headless.find("data-loka-kit").unwrap() < headless.find("<body>").unwrap());
         let bare = with_page_kit("<h1>Just a fragment</h1>");
@@ -2359,4 +2363,5 @@ mod tests {
         assert!(store.report_backlinks(owner, org, second.id).await?.iter().any(|b| b.id == first.id));
         Ok(())
     }
+
 }

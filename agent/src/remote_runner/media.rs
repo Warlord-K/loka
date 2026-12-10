@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
@@ -117,49 +119,155 @@ pub(super) fn resolve(raw: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
     Ok(real)
 }
 
-async fn upload(api: &RunnerApi, lease_id: Uuid, token: &str, path: &Path) -> Result<String, String> {
-    let bytes = tokio::fs::read(path).await.map_err(|_| format!("{} cannot be read", path.display()))?;
+type LeaseUploads = HashMap<[u8; 32], Uuid>;
+static UPLOAD_CACHE: LazyLock<Mutex<HashMap<Uuid, LeaseUploads>>> = LazyLock::new(Default::default);
+
+pub(super) fn drop_lease_cache(lease_id: Uuid) {
+    if let Ok(mut cache) = UPLOAD_CACHE.lock() {
+        cache.remove(&lease_id);
+    }
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest.as_ref());
+    out
+}
+
+struct PreparedFile {
+    name: String,
+    bytes: Vec<u8>,
+    hash: [u8; 32],
+}
+
+async fn preflight_file(raw: &str, roots: &[PathBuf]) -> Result<PreparedFile, String> {
+    let path = resolve(raw, roots)?;
+    let bytes = tokio::fs::read(&path).await.map_err(|_| format!("{} cannot be read", path.display()))?;
     loka_shared::media::checked(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let body = gzip(&bytes).map_err(|e| e.to_string())?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+    let hash = sha256(&bytes);
+    Ok(PreparedFile { name, bytes, hash })
+}
+
+fn cached_upload(lease_id: Uuid, hash: &[u8; 32]) -> Option<Uuid> {
+    UPLOAD_CACHE.lock().ok()?.get(&lease_id)?.get(hash).copied()
+}
+
+fn remember_upload(lease_id: Uuid, hash: [u8; 32], id: Uuid) {
+    if let Ok(mut cache) = UPLOAD_CACHE.lock() {
+        cache.entry(lease_id).or_default().insert(hash, id);
+    }
+}
+
+fn evict_uploads(lease_id: Uuid, entries: &[([u8; 32], Uuid)]) {
+    if let Ok(mut cache) = UPLOAD_CACHE.lock() {
+        if let Some(map) = cache.get_mut(&lease_id) {
+            for (hash, id) in entries {
+                if map.get(hash) == Some(id) {
+                    map.remove(hash);
+                }
+            }
+        }
+    }
+}
+
+async fn upload_prepared(api: &RunnerApi, lease_id: Uuid, token: &str, file: &PreparedFile) -> Result<(Uuid, bool), String> {
+    if let Some(existing) = cached_upload(lease_id, &file.hash) {
+        return Ok((existing, false));
+    }
+    let body = gzip(&file.bytes).map_err(|e| e.to_string())?;
     let response = api
         .client
         .post(api.lease_url(lease_id, "/media"))
-        .query(&[("name", name)])
+        .query(&[("name", file.name.as_str())])
         .header("Authorization", format!("RunnerMcp {token}"))
         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
         .header(reqwest::header::CONTENT_ENCODING, "gzip")
         .body(body)
         .send()
         .await
-        .map_err(|e| format!("could not upload {name}: {e}"))?;
+        .map_err(|e| format!("could not upload {}: {e}", file.name))?;
     let status = response.status();
     let answer: Value = response.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
         let why = answer.get("message").and_then(Value::as_str).unwrap_or("the upload was refused");
-        return Err(format!("{name}: {why}"));
+        return Err(format!("{}: {why}", file.name));
     }
-    answer.get("id").and_then(Value::as_str).map(String::from).ok_or_else(|| format!("{name}: the upload gave no id"))
+    let raw_id = answer.get("id").and_then(Value::as_str).ok_or_else(|| format!("{}: the upload gave no id", file.name))?;
+    let id: Uuid = raw_id.parse().map_err(|_| format!("{}: the upload gave an unreadable id", file.name))?;
+    remember_upload(lease_id, file.hash, id);
+    Ok((id, true))
 }
 
-async fn upload_item_files(api: &RunnerApi, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &mut Value) -> Result<(), String> {
-    let Some(items) = request.pointer_mut("/params/arguments/items").and_then(Value::as_array_mut) else {
-        return Ok(());
+pub(super) async fn rollback_fresh(api: &RunnerApi, lease_id: Uuid, token: &str, fresh: &[([u8; 32], Uuid)]) {
+    if fresh.is_empty() {
+        return;
+    }
+    let ids: Vec<Uuid> = fresh.iter().map(|(_, id)| *id).collect();
+    let ok = api
+        .client
+        .post(api.lease_url(lease_id, "/media/rollback"))
+        .header("Authorization", format!("RunnerMcp {token}"))
+        .json(&json!({ "ids": ids }))
+        .send()
+        .await
+        .is_ok_and(|resp| resp.status().is_success());
+    if ok {
+        evict_uploads(lease_id, fresh);
+    }
+}
+
+pub(super) fn mcp_call_failed(body: &[u8]) -> bool {
+    let Ok(parsed) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    parsed.get("error").is_some_and(|e| !e.is_null())
+        || parsed.pointer("/result/isError").and_then(Value::as_bool) == Some(true)
+}
+
+async fn upload_item_files(api: &RunnerApi, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &mut Value) -> Result<Vec<([u8; 32], Uuid)>, String> {
+    let Some(items) = request.pointer("/params/arguments/items").and_then(Value::as_array) else {
+        return Ok(Vec::new());
     };
     if items.iter().filter(|item| item.get("file").is_some()).count() > MAX_CANVAS_FILES {
         return Err(format!("place at most {MAX_CANVAS_FILES} files at a time"));
     }
-    for item in items.iter_mut() {
-        let Some(fields) = item.as_object_mut() else { continue };
-        let Some(file) = fields.remove("file") else { continue };
-        let file = file.as_str().ok_or_else(|| "file is a path".to_string())?.to_string();
-        let path = resolve(&file, roots)?;
-        fields.insert("upload_id".into(), Value::String(upload(api, lease_id, token, &path).await?));
+    let mut prepared: Vec<(usize, PreparedFile)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let Some(fields) = item.as_object() else { continue };
+        let Some(file) = fields.get("file") else { continue };
+        let file = file.as_str().ok_or_else(|| "file is a path".to_string())?;
+        prepared.push((index, preflight_file(file, roots).await?));
     }
-    Ok(())
+    let mut fresh = Vec::new();
+    let mut resolved_ids: Vec<(usize, Uuid)> = Vec::with_capacity(prepared.len());
+    for (index, file) in &prepared {
+        match upload_prepared(api, lease_id, token, file).await {
+            Ok((id, created)) => {
+                if created {
+                    fresh.push((file.hash, id));
+                }
+                resolved_ids.push((*index, id));
+            }
+            Err(err) => {
+                rollback_fresh(api, lease_id, token, &fresh).await;
+                return Err(err);
+            }
+        }
+    }
+    if let Some(items) = request.pointer_mut("/params/arguments/items").and_then(Value::as_array_mut) {
+        for (index, id) in resolved_ids {
+            if let Some(fields) = items.get_mut(index).and_then(Value::as_object_mut) {
+                fields.remove("file");
+                fields.insert("upload_id".into(), Value::String(id.to_string()));
+            }
+        }
+    }
+    Ok(fresh)
 }
 
-pub(super) async fn upload_files(api: &RunnerApi, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &mut Value) -> Result<(), String> {
+pub(super) async fn upload_files(api: &RunnerApi, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &mut Value) -> Result<Vec<([u8; 32], Uuid)>, String> {
     if request.pointer("/params/name").and_then(Value::as_str) != Some("show_media") {
         return upload_item_files(api, lease_id, token, roots, request).await;
     }
@@ -171,19 +279,35 @@ pub(super) async fn upload_files(api: &RunnerApi, lease_id: Uuid, token: &str, r
     if files.len() > loka_shared::media::MAX_PER_CALL {
         return Err(format!("show at most {} at a time", loka_shared::media::MAX_PER_CALL));
     }
-    let mut ids = Vec::new();
+    let mut prepared = Vec::with_capacity(files.len());
     for file in &files {
-        let path = resolve(file, roots)?;
-        ids.push(Value::String(upload(api, lease_id, token, &path).await?));
+        prepared.push(preflight_file(file, roots).await?);
+    }
+    let mut fresh = Vec::new();
+    let mut ids = Vec::with_capacity(prepared.len());
+    for file in &prepared {
+        match upload_prepared(api, lease_id, token, file).await {
+            Ok((id, created)) => {
+                if created {
+                    fresh.push((file.hash, id));
+                }
+                ids.push(Value::String(id.to_string()));
+            }
+            Err(err) => {
+                rollback_fresh(api, lease_id, token, &fresh).await;
+                return Err(err);
+            }
+        }
     }
     let Some(args) = request.pointer_mut("/params/arguments").and_then(Value::as_object_mut) else {
+        rollback_fresh(api, lease_id, token, &fresh).await;
         return Err("show_media needs arguments".into());
     };
     args.remove("files");
     let mut all = args.get("upload_ids").and_then(Value::as_array).cloned().unwrap_or_default();
     all.extend(ids);
     args.insert("upload_ids".into(), Value::Array(all));
-    Ok(())
+    Ok(fresh)
 }
 
 #[cfg(test)]
@@ -235,5 +359,126 @@ mod tests {
         assert!(wants_files(&canvas("create_canvas", json!([{ "kind": "note", "text": "x" }, { "kind": "model", "file": "m.glb" }]))));
         assert!(!wants_files(&canvas("canvas_add_items", json!([{ "kind": "note", "text": "x" }]))));
         assert!(!wants_files(&canvas("canvas_update_items", json!([{ "id": "a", "file": "a.png" }]))));
+    }
+
+    #[test]
+    fn detects_mcp_error_and_manages_lease_upload_cache() {
+        assert!(mcp_call_failed(br#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad"}}"#));
+        assert!(mcp_call_failed(br#"{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"bad"}]}}"#));
+        assert!(!mcp_call_failed(br#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}]}}"#));
+        assert!(!mcp_call_failed(b"not-json"));
+
+        let lease = Uuid::new_v4();
+        let hash = sha256(b"fake-png");
+        let id = Uuid::new_v4();
+        assert_eq!(cached_upload(lease, &hash), None);
+        remember_upload(lease, hash, id);
+        assert_eq!(cached_upload(lease, &hash), Some(id));
+        evict_uploads(lease, &[(hash, id)]);
+        assert_eq!(cached_upload(lease, &hash), None);
+        remember_upload(lease, hash, id);
+        drop_lease_cache(lease);
+        assert_eq!(cached_upload(lease, &hash), None);
+    }
+
+    #[tokio::test]
+    async fn preflight_dedup_and_partial_rollback_avoid_quota_burn() {
+        use axum::{routing::post, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let uploads = Arc::new(AtomicUsize::new(0));
+        let rollbacks = Arc::new(Mutex::new(Vec::<Uuid>::new()));
+        let fail_on = Arc::new(AtomicUsize::new(0));
+
+        let up_count = uploads.clone();
+        let fail_at = fail_on.clone();
+        let rb_ids = rollbacks.clone();
+        let app = Router::new()
+            .route(
+                "/api/runner/leases/{lease_id}/media",
+                post(move || {
+                    let up_count = up_count.clone();
+                    let fail_at = fail_at.clone();
+                    async move {
+                        let n = up_count.fetch_add(1, Ordering::SeqCst) + 1;
+                        if fail_at.load(Ordering::SeqCst) == n {
+                            return (axum::http::StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "message": "boom" })));
+                        }
+                        (axum::http::StatusCode::CREATED, Json(json!({ "id": Uuid::new_v4(), "mime": "image/png", "name": "a.png" })))
+                    }
+                }),
+            )
+            .route(
+                "/api/runner/leases/{lease_id}/media/rollback",
+                post(move |Json(body): Json<Value>| {
+                    let rb_ids = rb_ids.clone();
+                    async move {
+                        let ids: Vec<Uuid> = body["ids"].as_array().unwrap().iter().filter_map(|v| v.as_str()?.parse().ok()).collect();
+                        rb_ids.lock().unwrap().extend(ids);
+                        (axum::http::StatusCode::OK, Json(json!({ "rolled_back": 1 })))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let api = RunnerApi {
+            client: reqwest::Client::new(),
+            stream_client: reqwest::Client::new(),
+            base_url: format!("http://{addr}"),
+            runner_id: Uuid::new_v4(),
+            token: "runner-tok".into(),
+        };
+        let dir = std::env::temp_dir().join(format!("loka-media-preflight-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ok1.png"), b"\x89PNG\r\n\x1a\nfirst").unwrap();
+        std::fs::write(dir.join("ok1_copy.png"), b"\x89PNG\r\n\x1a\nfirst").unwrap();
+        std::fs::write(dir.join("ok2.png"), b"\x89PNG\r\n\x1a\nsecond").unwrap();
+        std::fs::write(dir.join("bad.txt"), b"not an image").unwrap();
+        let roots = vec![dir.clone()];
+        let lease = Uuid::new_v4();
+
+        let mut bad_req = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "create_canvas", "arguments": { "title": "T", "items": [
+                { "kind": "image", "file": "ok1.png" },
+                { "kind": "image", "file": "bad.txt" }
+            ] } }
+        });
+        assert!(upload_files(&api, lease, "mcp", &roots, &mut bad_req).await.is_err());
+        assert_eq!(uploads.load(Ordering::SeqCst), 0, "preflight must reject before uploading any file");
+
+        let mut dup_req = json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "create_canvas", "arguments": { "title": "T", "items": [
+                { "kind": "image", "file": "ok1.png" },
+                { "kind": "image", "file": "ok1_copy.png" }
+            ] } }
+        });
+        let fresh = upload_files(&api, lease, "mcp", &roots, &mut dup_req).await.unwrap();
+        assert_eq!(uploads.load(Ordering::SeqCst), 1, "identical content must upload once per lease");
+        assert_eq!(fresh.len(), 1);
+        let items = dup_req["params"]["arguments"]["items"].as_array().unwrap();
+        assert_eq!(items[0]["upload_id"], items[1]["upload_id"]);
+
+        rollback_fresh(&api, lease, "mcp", &fresh).await;
+        assert_eq!(rollbacks.lock().unwrap().len(), 1);
+
+        fail_on.store(3, Ordering::SeqCst);
+        let mut partial_req = json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "create_canvas", "arguments": { "title": "T", "items": [
+                { "kind": "image", "file": "ok1.png" },
+                { "kind": "image", "file": "ok2.png" }
+            ] } }
+        });
+        assert!(upload_files(&api, lease, "mcp", &roots, &mut partial_req).await.is_err());
+        assert_eq!(rollbacks.lock().unwrap().len(), 2, "partial upload failure must roll back first upload");
+
+        drop_lease_cache(lease);
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

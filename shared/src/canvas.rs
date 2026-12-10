@@ -79,16 +79,24 @@ pub fn browser_target(target: &str) -> Option<(Uuid, Option<&str>)> {
     }
 }
 
-pub fn terminal_target(target: &str) -> Option<(Uuid, Option<&str>)> {
+pub fn terminal_target_parts(target: &str) -> Option<(&str, Option<&str>)> {
     let (device, shell) = match target.split_once('/') {
         Some((device, shell)) => (device, Some(shell)),
         None => (target, None),
     };
-    let device = Uuid::parse_str(device).ok()?;
+    if !quest_target_ok(device) {
+        return None;
+    }
     match shell {
         Some(s) if s.is_empty() || s.len() > 64 || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => None,
         _ => Some((device, shell)),
     }
+}
+
+pub fn terminal_target(target: &str) -> Option<(Uuid, Option<&str>)> {
+    let (device, shell) = terminal_target_parts(target)?;
+    let device = Uuid::parse_str(device).ok()?;
+    Some((device, shell))
 }
 
 fn quest_target_ok(target: &str) -> bool {
@@ -105,12 +113,12 @@ pub fn embed_problem(embed: &Embed) -> Option<String> {
         return Some(refused.to_string());
     }
     let fits = match kind.kind {
-        "terminal" => terminal_target(&embed.target).is_some(),
+        "terminal" => terminal_target_parts(&embed.target).is_some(),
         "browser" => browser_target(&embed.target).is_some(),
         _ => quest_target_ok(&embed.target),
     };
     (!fits).then(|| match kind.kind {
-        "terminal" => "a terminal embed's target is one of your person's device ids, optionally followed by /<shell id>".to_string(),
+        "terminal" => "a terminal embed's target is one of your person's device ids (or its first 8 or more characters), optionally followed by /<shell id>".to_string(),
         "browser" => "a browser embed's target is the id of one of your person's agents, optionally followed by /<quest id> of a quest that agent works on".to_string(),
         _ => "a quest embed's target is the quest id or its first 8 or more characters".to_string(),
     })
@@ -447,7 +455,7 @@ fn default_size(kind: &str) -> (f64, f64) {
         "video" => (360.0, 240.0),
         "model" => (320.0, 320.0),
         "sticky" => (220.0, 200.0),
-        "ref" => (300.0, 96.0),
+        "ref" => (320.0, 150.0),
         "run" => (380.0, 150.0),
         "frame" => (720.0, 420.0),
         "ui" => (360.0, 280.0),
@@ -1183,15 +1191,40 @@ impl WorldStore {
             }
             match embed.kind.as_str() {
                 "terminal" => {
-                    let (device, _) = terminal_target(&embed.target).ok_or_else(|| anyhow!("embed item {} has an unreadable terminal target", item.id))?;
-                    let own: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM world_runners WHERE id = $1 AND owner_user_id = $2)")
-                        .bind(device)
+                    let (raw_device, shell) = {
+                        let (d, s) = terminal_target_parts(&embed.target)
+                            .ok_or_else(|| anyhow!("embed item {} has an unreadable terminal target", item.id))?;
+                        (d.to_string(), s.map(str::to_string))
+                    };
+                    let resolved = if let Ok(device) = Uuid::parse_str(&raw_device) {
+                        let own: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM world_runners WHERE id = $1 AND owner_user_id = $2)")
+                            .bind(device)
+                            .bind(owner)
+                            .fetch_one(&mut *conn)
+                            .await?;
+                        if !own {
+                            bail!("device {device} is not one of your person's devices, so its terminal cannot go in this workspace");
+                        }
+                        device
+                    } else {
+                        let hex: String = raw_device.chars().filter(|c| *c != '-').collect::<String>().to_lowercase();
+                        let found: Vec<Uuid> = sqlx::query_scalar(
+                            "SELECT id FROM world_runners WHERE owner_user_id = $1 AND replace(id::text, '-', '') LIKE $2 LIMIT 2",
+                        )
                         .bind(owner)
-                        .fetch_one(&mut *conn)
+                        .bind(format!("{hex}%"))
+                        .fetch_all(&mut *conn)
                         .await?;
-                    if !own {
-                        bail!("device {device} is not one of your person's devices, so its terminal cannot go in this workspace");
-                    }
+                        match found.as_slice() {
+                            [one] => *one,
+                            [] => bail!("device {raw_device} is not one of your person's devices, so its terminal cannot go in this workspace"),
+                            _ => bail!("device {raw_device} matches more than one of your person's devices; use more of its id"),
+                        }
+                    };
+                    embed.target = match shell {
+                        Some(s) => format!("{resolved}/{s}"),
+                        None => resolved.to_string(),
+                    };
                 }
                 "quest" => {
                     let hex: String = embed.target.chars().filter(|c| *c != '-').collect::<String>().to_lowercase();
@@ -1359,7 +1392,7 @@ impl WorldStore {
             let (sql, alias) = match *kind {
                 "quest" => (
                     "SELECT t.id, t.title AS a, t.status AS b, CASE WHEN {plan_waiting} THEN 'plan_waiting' ELSE '' END AS c FROM agent_tasks t LEFT JOIN agent_profiles x ON x.id = t.assigned_agent_id
-                     WHERE t.org_id = $1 AND (t.user_id = $2 OR x.owner_user_id = $2 OR x.visibility = 'public') AND {match}
+                     WHERE t.org_id = $1 AND (t.user_id = $2 OR t.assignee_user_id = $2 OR x.owner_user_id = $2 OR x.visibility = 'public') AND {match}
                      ORDER BY t.created_at DESC LIMIT 200",
                     "t",
                 ),
@@ -2458,5 +2491,86 @@ mod tests {
         let many: Vec<ItemInput> = (0..MAX_ITEMS + 1).map(|i| note(&format!("n{i}"))).collect();
         big.apply_ops(vec![Op::Add { items: many, edges: vec![] }], "agent").unwrap();
         assert!(big.validate().is_err());
+    }
+
+    #[test]
+    fn terminal_embeds_accept_full_uuids_and_hex_prefixes() {
+        let full = Uuid::new_v4().to_string();
+        let prefix = &full[..8];
+        assert_eq!(terminal_target_parts(&full), Some((full.as_str(), None)));
+        assert_eq!(terminal_target_parts(&format!("{full}/shell-1")), Some((full.as_str(), Some("shell-1"))));
+        assert_eq!(terminal_target_parts(prefix), Some((prefix, None)));
+        assert_eq!(terminal_target_parts(&format!("{prefix}/dev")), Some((prefix, Some("dev"))));
+        assert_eq!(terminal_target_parts("1234567"), None);
+        assert_eq!(terminal_target_parts("zzzzzzzz"), None);
+        assert_eq!(terminal_target_parts(&format!("{prefix}/bad/shell")), None);
+        assert!(embed_problem(&Embed { kind: "terminal".into(), target: prefix.into() }).is_none());
+        assert!(embed_problem(&Embed { kind: "terminal".into(), target: format!("{prefix}/dev") }).is_none());
+        assert!(embed_problem(&Embed { kind: "terminal".into(), target: "short".into() }).is_some());
+    }
+
+    #[tokio::test]
+    async fn terminal_embed_prefixes_resolve_and_reject_foreign_or_ambiguous_devices() -> Result<()> {
+        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL").or_else(|_| std::env::var("STEER_TEST_DATABASE_URL")) else {
+            return Ok(());
+        };
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
+        let tag = Uuid::new_v4().simple().to_string();
+        let org = crate::orgs::DEFAULT_ORG;
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, active_org_id) VALUES ($1, 'Dev Owner', $2) RETURNING id")
+            .bind(format!("term-owner-{tag}@example.com"))
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+        let other: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, active_org_id) VALUES ($1, 'Other Owner', $2) RETURNING id")
+            .bind(format!("term-other-{tag}@example.com"))
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+        let dev_a = Uuid::parse_str("aaaaaaaa-1111-4000-8000-000000000001").unwrap();
+        let dev_b = Uuid::parse_str("aaaaaaaa-1111-4000-8000-000000000002").unwrap();
+        let foreign = Uuid::new_v4();
+        for (id, who, name) in [(dev_a, owner, "mac-a"), (dev_b, owner, "mac-b"), (foreign, other, "other-mac")] {
+            sqlx::query("INSERT INTO world_runners (id, owner_user_id, name, platform, token_hash) VALUES ($1, $2, $3, 'macos', sha256(convert_to($4, 'UTF8'))) ON CONFLICT (id) DO UPDATE SET owner_user_id = $2")
+                .bind(id)
+                .bind(who)
+                .bind(name)
+                .bind(format!("{name}-{tag}"))
+                .execute(&pool)
+                .await?;
+        }
+
+        let mut conn = pool.acquire().await?;
+        let before = Canvas::default();
+        let mut resolved = Canvas::default();
+        resolved.apply_ops(parse_ops(&json!({ "op": "add", "items": [{ "kind": "embed", "embed": { "kind": "terminal", "target": "aaaaaaaa-1111-4000-8000-000000000001/dev" } }] }))?, "agent")?;
+        WorldStore::check_canvas_embeds(&mut conn, owner, Some(org), &mut resolved, &before).await?;
+        assert_eq!(resolved.items[0].embed.as_ref().unwrap().target, format!("{dev_a}/dev"));
+
+        let mut unique_prefix = Canvas::default();
+        let uniq = Uuid::new_v4();
+        sqlx::query("INSERT INTO world_runners (id, owner_user_id, name, platform, token_hash) VALUES ($1, $2, 'uniq-mac', 'macos', sha256(convert_to($3, 'UTF8')))")
+            .bind(uniq)
+            .bind(owner)
+            .bind(format!("uniq-{tag}"))
+            .execute(&mut *conn)
+            .await?;
+        let prefix = &uniq.to_string()[..8];
+        unique_prefix.apply_ops(parse_ops(&json!({ "op": "add", "items": [{ "kind": "embed", "embed": { "kind": "terminal", "target": format!("{prefix}/shell-1") } }] }))?, "agent")?;
+        WorldStore::check_canvas_embeds(&mut conn, owner, Some(org), &mut unique_prefix, &before).await?;
+        assert_eq!(unique_prefix.items[0].embed.as_ref().unwrap().target, format!("{uniq}/shell-1"));
+
+        let mut ambiguous = Canvas::default();
+        ambiguous.apply_ops(parse_ops(&json!({ "op": "add", "items": [{ "kind": "embed", "embed": { "kind": "terminal", "target": "aaaaaaaa" } }] }))?, "agent")?;
+        assert!(WorldStore::check_canvas_embeds(&mut conn, owner, Some(org), &mut ambiguous, &before).await.is_err());
+
+        let mut theirs = Canvas::default();
+        let foreign_prefix = &foreign.to_string()[..8];
+        theirs.apply_ops(parse_ops(&json!({ "op": "add", "items": [{ "kind": "embed", "embed": { "kind": "terminal", "target": foreign_prefix } }] }))?, "agent")?;
+        assert!(WorldStore::check_canvas_embeds(&mut conn, owner, Some(org), &mut theirs, &before).await.is_err());
+
+        sqlx::query("DELETE FROM world_runners WHERE id = ANY($1)").bind(vec![dev_a, dev_b, foreign, uniq]).execute(&mut *conn).await?;
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)").bind(vec![owner, other]).execute(&mut *conn).await?;
+        Ok(())
     }
 }

@@ -510,30 +510,27 @@ impl Server {
                 if run.kind == "turn" {
                     bail!("main turns cannot be stopped");
                 }
-                if run.status == "queued" {
-                    if stepping {
-                        bail!("a queued run has no current step to stop");
-                    }
-                    let coordinator = loka_agent::runner_server::RunnerCoordinator::new(self.db.clone(), self.store.clone());
-                    if !coordinator.withdraw_queued_run(run.id, &self.caller.name).await? {
-                        bail!("that run could not be withdrawn; it may have just started");
-                    }
-                    return Ok(format!("Withdrew queued {} run {} of {}. It will not start.", run.kind, &run.id.to_string()[..8], agent.name));
-                }
-                if run.status != "running" {
+                if !matches!(run.status.as_str(), "queued" | "running") {
                     bail!("that run is {}, not running or queued", run.status);
                 }
                 if stepping {
-                    let session = self.store.get_session(run.session_id).await?.ok_or_else(|| anyhow!("that session is gone"))?;
+                    if run.status == "queued" {
+                        bail!("a queued run has no current step to stop");
+                    }
                     let text = format!("{} stopped the step you were running. Do not run it again the same way; carry on with the rest of the task, and say if you are blocked.", self.caller.name);
-                    self.store.start_followup(&session, &text, &self.caller.name, true).await?;
+                    self.store.request_step_stop(run.id, &self.caller.name, &text).await?;
                     return Ok(format!("Stopping the current step of {} ({}); the work carries on.", &run.id.to_string()[..8], agent.name));
                 }
+                let was_queued = run.status == "queued";
                 let coordinator = loka_agent::runner_server::RunnerCoordinator::new(self.db.clone(), self.store.clone());
                 if !coordinator.stop_run(run.id, &self.caller.name).await? {
                     bail!("that run could not be stopped; it may have just finished");
                 }
-                Ok(format!("Stopping {} run {} of {}.", run.kind, &run.id.to_string()[..8], agent.name))
+                if was_queued {
+                    Ok(format!("Withdrew queued {} run {} of {}. It will not start.", run.kind, &run.id.to_string()[..8], agent.name))
+                } else {
+                    Ok(format!("Stopping {} run {} of {}.", run.kind, &run.id.to_string()[..8], agent.name))
+                }
             }
             "retry_run" => {
                 let (run, agent) = self.owner_run(need("run")?).await?;
@@ -1489,7 +1486,10 @@ mod tests {
             cost_usd: 1.234,
             input_tokens: 0,
             cached_input_tokens: 0,
+            cache_usage_measured: false,
+            cache_write_input_tokens: None,
             output_tokens: 0,
+            stable_head_fingerprint: None,
             created_at: now,
             started_at: Some(now - Duration::seconds(125)),
             finished_at: Some(now),
@@ -1630,7 +1630,7 @@ mod tests {
             state: TranscriptState::Ok,
             device: Some(loka_shared::transcripts::TranscriptDevice {
                 id: Uuid::new_v4(),
-                name: "Yatharth's Mac".into(),
+                name: "Ana's Mac".into(),
                 platform: "macos".into(),
             }),
             items: vec![

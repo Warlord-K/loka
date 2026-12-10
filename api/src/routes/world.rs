@@ -38,6 +38,10 @@ pub struct AgentView {
     agent: WorldAgent,
     cost_usd: f64,
     tokens: i64,
+    #[serde(rename = "input_tokens")]
+    measured_input_tokens: Option<i64>,
+    #[serde(rename = "cached_input_tokens")]
+    measured_cached_input_tokens: Option<i64>,
     pending_switch: Option<Value>,
 }
 
@@ -79,9 +83,13 @@ async fn view(state: &AppState, agent: WorldAgent) -> Result<AgentView, StatusCo
     Ok(agent_view(agent, cost, switch))
 }
 
-fn agent_view(agent: WorldAgent, (cost_usd, tokens): (f64, i64), switch: Option<(String, String)>) -> AgentView {
+fn agent_view(
+    agent: WorldAgent,
+    (cost_usd, tokens, measured_input_tokens, measured_cached_input_tokens): (f64, i64, Option<i64>, Option<i64>),
+    switch: Option<(String, String)>,
+) -> AgentView {
     let pending_switch = switch.map(|(cli, model)| json!({ "cli": cli, "model": model }));
-    AgentView { agent, cost_usd, tokens, pending_switch }
+    AgentView { agent, cost_usd, tokens, measured_input_tokens, measured_cached_input_tokens, pending_switch }
 }
 
 pub(crate) async fn load(state: &AppState, id: Uuid) -> Result<WorldAgent, StatusCode> {
@@ -108,9 +116,9 @@ pub async fn list_agents(
         agents
             .into_iter()
             .map(|agent| {
-                let (cost_usd, tokens) = costs.get(&agent.id).copied().unwrap_or((0.0, 0));
+                let (cost_usd, tokens, measured_input_tokens, measured_cached_input_tokens) = costs.get(&agent.id).copied().unwrap_or((0.0, 0, None, None));
                 let pending_switch = switches.remove(&agent.id);
-                AgentView { agent, cost_usd, tokens, pending_switch }
+                AgentView { agent, cost_usd, tokens, measured_input_tokens, measured_cached_input_tokens, pending_switch }
             })
             .collect(),
     ))
@@ -176,6 +184,7 @@ async fn insert_agent(state: AppState, user: UserId, body: CreateAgent) -> Resul
     if name.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let viewer = crate::access::viewer_for(&state, user.0).await?;
     let visibility = body.visibility.as_deref().unwrap_or("private");
     if !matches!(visibility, "public" | "private") {
         return Err(StatusCode::BAD_REQUEST);
@@ -183,7 +192,7 @@ async fn insert_agent(state: AppState, user: UserId, body: CreateAgent) -> Resul
     let base = slugify(name);
     let mut slug = base.clone();
     let mut n = 2;
-    while state.world.slug_taken(&slug).await.map_err(internal)? {
+    while state.world.slug_taken(viewer.org, &slug).await.map_err(internal)? {
         slug = format!("{base}-{n}");
         n += 1;
     }
@@ -213,7 +222,7 @@ async fn insert_agent(state: AppState, user: UserId, body: CreateAgent) -> Resul
             gear: body.gear.unwrap_or_else(|| json!({})),
             visibility,
             owner_user_id: Some(user.0),
-            org_id: None,
+            org_id: viewer.org,
         })
         .await
         .map_err(internal)?;
@@ -1776,6 +1785,89 @@ pub async fn edit_message(
         .map_err(internal)?;
     Ok(Json(msg))
 }
+#[derive(Deserialize)]
+pub struct AnswerRuleOffer {
+    action: String,
+    body: Option<String>,
+    scope: Option<String>,
+    target: Option<String>,
+}
+
+pub async fn answer_rule_offer(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Extension(role): Extension<Role>,
+    Extension(viewer): Extension<Viewer>,
+    Path((id, message_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<AnswerRuleOffer>,
+) -> Result<Json<loka_shared::onboarding_guide::RuleOfferOutcome>, (StatusCode, Json<Value>)> {
+    let refuse = |status: StatusCode, error: &str| (status, Json(json!({ "error": error })));
+    if role < Role::Write {
+        return Err(refuse(StatusCode::FORBIDDEN, "Write access is needed."));
+    }
+    let agent = load(&state, id).await.map_err(|s| refuse(s, "Agent not found."))?;
+    if agent.owner_user_id != Some(user.0) || !viewer.in_org(agent.org_id) {
+        return Err(refuse(StatusCode::FORBIDDEN, "Only this agent's owner can act on a rule suggestion."));
+    }
+    match state
+        .world
+        .answer_rule_offer(
+            &agent,
+            user.0,
+            viewer.org,
+            role == Role::Admin,
+            message_id,
+            body.action.trim(),
+            body.body.as_deref(),
+            body.scope.as_deref(),
+            body.target.as_deref(),
+        )
+        .await
+    {
+        Ok(Some(outcome)) => Ok(Json(outcome)),
+        Ok(None) => Err(refuse(StatusCode::CONFLICT, "That rule suggestion was already handled.")),
+        Err(err) => Err(refuse(StatusCode::BAD_REQUEST, &err.to_string())),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AnswerOutcomeOffer {
+    action: String,
+}
+
+pub async fn answer_outcome_offer(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Extension(role): Extension<Role>,
+    Extension(viewer): Extension<Viewer>,
+    Path((id, message_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<AnswerOutcomeOffer>,
+) -> Result<Json<loka_shared::onboarding_guide::OutcomeOfferOutcome>, (StatusCode, Json<Value>)> {
+    let refuse = |status: StatusCode, error: &str| (status, Json(json!({ "error": error })));
+    if role < Role::Write {
+        return Err(refuse(StatusCode::FORBIDDEN, "Write access is needed."));
+    }
+    let agent = load(&state, id).await.map_err(|s| refuse(s, "Agent not found."))?;
+    if agent.owner_user_id != Some(user.0) || !viewer.in_org(agent.org_id) {
+        return Err(refuse(StatusCode::FORBIDDEN, "Only this agent's owner can answer an offer."));
+    }
+    let author = state
+        .world
+        .user_display_name(user.0)
+        .await
+        .map_err(|e| (internal(e), Json(json!({}))))?
+        .unwrap_or_else(|| "Owner".to_string());
+    match state
+        .world
+        .answer_outcome_offer(&agent, user.0, &author, message_id, body.action.trim())
+        .await
+    {
+        Ok(Some(outcome)) => Ok(Json(outcome)),
+        Ok(None) => Err(refuse(StatusCode::CONFLICT, "That offer was already handled.")),
+        Err(err) => Err(refuse(StatusCode::BAD_REQUEST, &err.to_string())),
+    }
+}
+
 
 #[derive(Deserialize)]
 pub struct RewindMessage {
@@ -1978,6 +2070,28 @@ pub struct CreateSchedule {
     cwd: Option<String>,
     #[serde(default)]
     timeout_secs: Option<u64>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    headers: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    tool_name: Option<String>,
+    #[serde(default)]
+    tool_args: Option<Value>,
+    #[serde(default)]
+    mcp_server: Option<String>,
+    #[serde(default)]
+    condition: Option<Value>,
+    #[serde(default)]
+    notify_mode: Option<String>,
+    #[serde(default)]
+    notify_recovery: Option<bool>,
+    #[serde(default)]
+    cooldown_minutes: Option<i32>,
 }
 
 pub async fn create_schedule(
@@ -1986,7 +2100,7 @@ pub async fn create_schedule(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateSchedule>,
 ) -> Result<(StatusCode, Json<AgentSchedule>), StatusCode> {
-    load(&state, id).await?;
+    let agent = load(&state, id).await?;
     if body.name.trim().is_empty() || body.prompt.trim().is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -2000,31 +2114,100 @@ pub async fn create_schedule(
     let kind = match body.kind.as_deref() {
         None | Some("routine") => "routine",
         Some("heartbeat") if body.cron_expression.is_some() => "heartbeat",
-        Some("script") => "script",
+        Some("script") => loka_shared::conditional_schedules::KIND_SCRIPT,
+        Some("http") => loka_shared::conditional_schedules::KIND_HTTP,
+        Some("tool") => loka_shared::conditional_schedules::KIND_TOOL,
         _ => return Err(StatusCode::BAD_REQUEST),
     };
-    if kind == loka_shared::script_schedules::KIND {
-        let Some(command) = body.command.as_deref() else {
-            return Err(StatusCode::BAD_REQUEST);
+    if matches!(
+        kind,
+        loka_shared::conditional_schedules::KIND_SCRIPT
+            | loka_shared::conditional_schedules::KIND_HTTP
+            | loka_shared::conditional_schedules::KIND_TOOL
+    ) {
+        let condition = loka_shared::conditional_schedules::parse_condition(body.condition.as_ref())
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let notify_mode = match body.notify_mode.as_deref() {
+            None => loka_shared::conditional_schedules::NotifyMode::OnTransition,
+            Some(raw) => loka_shared::conditional_schedules::NotifyMode::parse(raw)
+                .map_err(|_| StatusCode::BAD_REQUEST)?,
         };
-        let spec = loka_shared::script_schedules::ScriptSpec::validated(
-            command,
-            body.cwd.as_deref(),
-            body.timeout_secs,
-            Some(body.name.trim()),
-        )
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let notify_recovery = body.notify_recovery.unwrap_or(false);
+        let cooldown_minutes = loka_shared::conditional_schedules::validate_cooldown(body.cooldown_minutes)
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let mut script_spec = None;
+        let mut check_config = None;
+        match kind {
+            loka_shared::conditional_schedules::KIND_SCRIPT => {
+                let Some(command) = body.command.as_deref() else {
+                    return Err(StatusCode::BAD_REQUEST);
+                };
+                script_spec = Some(
+                    loka_shared::script_schedules::ScriptSpec::validated(
+                        command,
+                        body.cwd.as_deref(),
+                        body.timeout_secs,
+                        Some(body.name.trim()),
+                    )
+                    .map_err(|_| StatusCode::BAD_REQUEST)?,
+                );
+            }
+            loka_shared::conditional_schedules::KIND_HTTP => {
+                let Some(url) = body.url.as_deref() else {
+                    return Err(StatusCode::BAD_REQUEST);
+                };
+                let cloud_only = state
+                    .world
+                    .agent_is_cloud_http(agent.runner_id)
+                    .await
+                    .map_err(internal)?;
+                let spec = loka_shared::conditional_schedules::HttpSpec::validated(
+                    url,
+                    body.method.as_deref(),
+                    body.headers.unwrap_or_default(),
+                    body.body.as_deref(),
+                    body.timeout_secs,
+                    Some(body.name.trim()),
+                    cloud_only,
+                )
+                .map_err(|_| StatusCode::BAD_REQUEST)?;
+                check_config = Some(loka_shared::conditional_schedules::CheckConfig::Http(spec));
+            }
+            loka_shared::conditional_schedules::KIND_TOOL => {
+                let Some(tool_name) = body.tool_name.as_deref() else {
+                    return Err(StatusCode::BAD_REQUEST);
+                };
+                let spec = loka_shared::conditional_schedules::ToolSpec::validated(
+                    tool_name,
+                    body.tool_args,
+                    body.mcp_server.as_deref(),
+                    body.timeout_secs,
+                    Some(body.name.trim()),
+                )
+                .map_err(|_| StatusCode::BAD_REQUEST)?;
+                loka_shared::conditional_schedules::check_tool_approval(&agent.approval_mode, &spec)
+                    .map_err(|_| StatusCode::FORBIDDEN)?;
+                check_config = Some(loka_shared::conditional_schedules::CheckConfig::Tool(spec));
+            }
+            _ => {}
+        }
         let schedule = state
             .world
-            .create_script_schedule(
-                user.0,
-                id,
-                body.name.trim(),
-                body.prompt.trim(),
-                body.cron_expression.as_deref(),
-                body.run_at,
-                &spec,
-            )
+            .create_conditional_schedule(loka_shared::conditional_schedules::NewConditionalSchedule {
+                user_id: user.0,
+                agent_id: id,
+                name: body.name.trim(),
+                prompt: body.prompt.trim(),
+                cron_expression: body.cron_expression.as_deref(),
+                run_at: body.run_at,
+                kind,
+                script: script_spec.as_ref(),
+                check_config: check_config.as_ref(),
+                condition: condition.as_ref(),
+                notify_mode,
+                notify_recovery,
+                cooldown_minutes,
+            })
             .await
             .map_err(internal)?;
         return Ok((StatusCode::CREATED, Json(schedule)));
@@ -2073,6 +2256,36 @@ pub struct ScheduleToggle {
     enabled: Option<bool>,
     prompt: Option<String>,
     cron_expression: Option<String>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    headers: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    tool_name: Option<String>,
+    #[serde(default)]
+    tool_args: Option<Value>,
+    #[serde(default)]
+    mcp_server: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+    #[serde(default)]
+    condition: Option<Value>,
+    #[serde(default)]
+    clear_condition: Option<bool>,
+    #[serde(default)]
+    notify_mode: Option<String>,
+    #[serde(default)]
+    notify_recovery: Option<bool>,
+    #[serde(default)]
+    cooldown_minutes: Option<i32>,
 }
 
 pub async fn toggle_schedule(
@@ -2087,8 +2300,159 @@ pub async fn toggle_schedule(
     if let Some(expr) = &body.cron_expression {
         loka_shared::cron_util::validate(expr).map_err(|_| StatusCode::BAD_REQUEST)?;
     }
+    let has_conditional_patch = body.condition.is_some()
+        || body.clear_condition == Some(true)
+        || body.notify_mode.is_some()
+        || body.notify_recovery.is_some()
+        || body.cooldown_minutes.is_some()
+        || body.command.is_some()
+        || body.cwd.is_some()
+        || body.url.is_some()
+        || body.method.is_some()
+        || body.headers.is_some()
+        || body.body.is_some()
+        || body.tool_name.is_some()
+        || body.tool_args.is_some()
+        || body.mcp_server.is_some()
+        || body.timeout_secs.is_some();
     let mut found = true;
-    if prompt.is_some() || body.cron_expression.is_some() {
+    if has_conditional_patch {
+        let existing = state
+            .world
+            .schedule_by_id(schedule_id)
+            .await
+            .map_err(internal)?
+            .filter(|s| s.agent_id == id)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let agent = load(&state, id).await?;
+        let parsed_cond = if body.clear_condition == Some(true) {
+            None
+        } else {
+            loka_shared::conditional_schedules::parse_condition(body.condition.as_ref())
+                .map_err(|_| StatusCode::BAD_REQUEST)?
+        };
+        let cond_patch = if body.clear_condition == Some(true) {
+            Some(None)
+        } else if body.condition.is_some() {
+            Some(parsed_cond.as_ref())
+        } else {
+            None
+        };
+        let notify_mode = match body.notify_mode.as_deref() {
+            None => None,
+            Some(raw) => Some(
+                loka_shared::conditional_schedules::NotifyMode::parse(raw)
+                    .map_err(|_| StatusCode::BAD_REQUEST)?,
+            ),
+        };
+        let cooldown_patch = match body.cooldown_minutes {
+            None => None,
+            Some(0) => Some(None),
+            Some(m) => Some(
+                loka_shared::conditional_schedules::validate_cooldown(Some(m))
+                    .map_err(|_| StatusCode::BAD_REQUEST)?,
+            ),
+        };
+        let mut next_script = None;
+        let mut next_config = None;
+        if existing.is_script() && (body.command.is_some() || body.cwd.is_some() || body.timeout_secs.is_some()) {
+            let prev: Option<loka_shared::script_schedules::ScriptSpec> =
+                existing.script.as_ref().and_then(|v| serde_json::from_value(v.clone()).ok());
+            let cmd = body
+                .command
+                .as_deref()
+                .or_else(|| prev.as_ref().map(|p| p.command.as_str()))
+                .ok_or(StatusCode::BAD_REQUEST)?;
+            let cwd = body.cwd.as_deref().or_else(|| prev.as_ref().and_then(|p| p.cwd.as_deref()));
+            let timeout = body.timeout_secs.or_else(|| prev.as_ref().map(|p| p.timeout_secs));
+            next_script = Some(
+                loka_shared::script_schedules::ScriptSpec::validated(cmd, cwd, timeout, Some(&existing.name))
+                    .map_err(|_| StatusCode::BAD_REQUEST)?,
+            );
+        } else if existing.is_http()
+            && (body.url.is_some() || body.method.is_some() || body.headers.is_some() || body.body.is_some() || body.timeout_secs.is_some())
+        {
+            let prev = existing
+                .check_config
+                .as_ref()
+                .and_then(|v| serde_json::from_value::<loka_shared::conditional_schedules::CheckConfig>(v.clone()).ok())
+                .and_then(|c| match c {
+                    loka_shared::conditional_schedules::CheckConfig::Http(s) => Some(s),
+                    _ => None,
+                });
+            let url = body
+                .url
+                .as_deref()
+                .or_else(|| prev.as_ref().map(|p| p.url.as_str()))
+                .ok_or(StatusCode::BAD_REQUEST)?;
+            let method = body.method.as_deref().or_else(|| prev.as_ref().map(|p| p.method.as_str()));
+            let headers = body.headers.or_else(|| prev.as_ref().map(|p| p.headers.clone())).unwrap_or_default();
+            let req_body = body.body.as_deref().or_else(|| prev.as_ref().and_then(|p| p.body.as_deref()));
+            let timeout = body.timeout_secs.or_else(|| prev.as_ref().map(|p| p.timeout_secs));
+            let cloud_only = state
+                .world
+                .agent_is_cloud_http(agent.runner_id)
+                .await
+                .map_err(internal)?;
+            let spec = loka_shared::conditional_schedules::HttpSpec::validated(
+                url,
+                method,
+                headers,
+                req_body,
+                timeout,
+                Some(&existing.name),
+                cloud_only,
+            )
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+            next_config = Some(loka_shared::conditional_schedules::CheckConfig::Http(spec));
+        } else if existing.is_tool()
+            && (body.tool_name.is_some() || body.tool_args.is_some() || body.mcp_server.is_some() || body.timeout_secs.is_some())
+        {
+            let prev = existing
+                .check_config
+                .as_ref()
+                .and_then(|v| serde_json::from_value::<loka_shared::conditional_schedules::CheckConfig>(v.clone()).ok())
+                .and_then(|c| match c {
+                    loka_shared::conditional_schedules::CheckConfig::Tool(s) => Some(s),
+                    _ => None,
+                });
+            let tool_name = body
+                .tool_name
+                .as_deref()
+                .or_else(|| prev.as_ref().map(|p| p.tool_name.as_str()))
+                .ok_or(StatusCode::BAD_REQUEST)?;
+            let tool_args = body.tool_args.or_else(|| prev.as_ref().map(|p| p.tool_args.clone()));
+            let mcp_server = match body.mcp_server.as_deref() {
+                Some(s) if s.trim().is_empty() => None,
+                Some(s) => Some(s),
+                None => prev.as_ref().and_then(|p| p.mcp_server.as_deref()),
+            };
+            let timeout = body.timeout_secs.or_else(|| prev.as_ref().map(|p| p.timeout_secs));
+            let spec = loka_shared::conditional_schedules::ToolSpec::validated(tool_name, tool_args, mcp_server, timeout, Some(&existing.name))
+                .map_err(|_| StatusCode::BAD_REQUEST)?;
+            loka_shared::conditional_schedules::check_tool_approval(&agent.approval_mode, &spec)
+                .map_err(|_| StatusCode::FORBIDDEN)?;
+            next_config = Some(loka_shared::conditional_schedules::CheckConfig::Tool(spec));
+        }
+        found = state
+            .world
+            .update_conditional_schedule(
+                id,
+                schedule_id,
+                loka_shared::conditional_schedules::ConditionalSchedulePatch {
+                    prompt,
+                    cron_expression: body.cron_expression.as_deref(),
+                    condition: cond_patch,
+                    notify_mode,
+                    notify_recovery: body.notify_recovery,
+                    cooldown_minutes: cooldown_patch,
+                    check_config: next_config.as_ref(),
+                    script: next_script.as_ref(),
+                },
+            )
+            .await
+            .map_err(internal)?;
+    } else if prompt.is_some() || body.cron_expression.is_some() {
         found = state
             .world
             .update_agent_schedule(id, schedule_id, prompt, body.cron_expression.as_deref())
@@ -2669,12 +3033,13 @@ pub async fn ensure_assistant(
     if let Some(existing) = state.world.main_agent_for(user.0).await.map_err(internal)? {
         return Ok(Json(view(&state, existing).await?));
     }
+    let viewer = crate::access::viewer_for(&state, user.0).await?;
     let body = body.map(|b| b.0).unwrap_or_default();
     let name = body.name.as_deref().unwrap_or("Priya");
     let base = slugify(name);
     let mut slug = base.clone();
     let mut n = 2;
-    while state.world.slug_taken(&slug).await.map_err(internal)? {
+    while state.world.slug_taken(viewer.org, &slug).await.map_err(internal)? {
         slug = format!("{base}-{n}");
         n += 1;
     }
@@ -2701,7 +3066,7 @@ pub async fn ensure_assistant(
             gear: json!({ "quest": "a lantern and a rolled-up map" }),
             visibility: "private",
             owner_user_id: Some(user.0),
-            org_id: None,
+            org_id: viewer.org,
         })
         .await
         .map_err(internal)?;
@@ -2730,8 +3095,9 @@ pub struct AskAside {
     cli: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
-
 pub async fn ask_aside(
     State(state): State<AppState>,
     Extension(user): Extension<UserId>,
@@ -2743,6 +3109,7 @@ pub async fn ask_aside(
         return Err(StatusCode::BAD_REQUEST);
     }
     let choice = loka_shared::world::AsideChoice::parse(body.cli.as_deref(), body.model.as_deref())
+        .and_then(|choice| choice.with_effort(body.effort.as_deref()))
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     let agent = load(&state, id).await?;
     if choice.cli.as_deref() == Some(loka_shared::backends::OPENCODE) && agent.cli != loka_shared::backends::OPENCODE && !opencode_allowed_for(&state, &agent).await? {
@@ -3552,38 +3919,38 @@ pub async fn stop_run(
 ) -> Result<(StatusCode, Json<Value>), StatusCode> {
     let run = state.world.get_run(id).await.map_err(internal)?.ok_or(StatusCode::NOT_FOUND)?;
     let stepping = body.mode.as_deref() == Some("step");
-    let withdrawing = body.mode.as_deref() == Some("withdraw") || run.status == "queued" && !stepping;
-    if run.kind == "turn" || (withdrawing && run.status != "queued") || (!withdrawing && run.status != "running") {
+    let withdraw_only = body.mode.as_deref() == Some("withdraw");
+    if run.kind == "turn"
+        || (withdraw_only && run.status != "queued")
+        || (stepping && run.status != "running")
+        || (!withdraw_only && !stepping && !matches!(run.status.as_str(), "queued" | "running"))
+    {
         return Err(StatusCode::CONFLICT);
     }
     let name = state.world.user_display_name(user.0).await.map_err(internal)?.unwrap_or_else(|| "someone".into());
-    if withdrawing {
-        let withdrawn = loka_agent::runner_server::RunnerCoordinator::new(state.db.clone(), state.world.clone())
-            .withdraw_queued_run(id, &name)
-            .await
-            .map_err(internal)?;
+    let coordinator = loka_agent::runner_server::RunnerCoordinator::new(state.db.clone(), state.world.clone());
+    if withdraw_only {
+        let withdrawn = coordinator.withdraw_queued_run(id, &name).await.map_err(internal)?;
         if !withdrawn {
             return Err(StatusCode::CONFLICT);
         }
         return Ok((StatusCode::ACCEPTED, Json(json!({ "mode": "withdraw", "withdrawn": true }))));
     }
     if stepping {
-        let session = state.world.get_session(run.session_id).await.map_err(internal)?.ok_or(StatusCode::NOT_FOUND)?;
         let text = "I pressed Stop on the step you were running. Do not run it again the same way; carry on with the rest of the task, and tell me if you are blocked.";
-        let followup = state.world.start_followup(&session, text, &name, true).await.map_err(|e| {
+        let followup = state.world.request_step_stop(id, &name, text).await.map_err(|e| {
             warn!(error = %e, "stop step refused");
             StatusCode::CONFLICT
         })?;
         return Ok((StatusCode::ACCEPTED, Json(json!({ "mode": "step", "followup": followup }))));
     }
-    let stopped = loka_agent::runner_server::RunnerCoordinator::new(state.db.clone(), state.world.clone())
-        .stop_run(id, &name)
-        .await
-        .map_err(internal)?;
+    let was_queued = run.status == "queued";
+    let stopped = coordinator.stop_run(id, &name).await.map_err(internal)?;
     if !stopped {
         return Err(StatusCode::CONFLICT);
     }
-    Ok((StatusCode::ACCEPTED, Json(json!({ "mode": "run", "withdrawn": false }))))
+    let mode = if was_queued { "withdraw" } else { "run" };
+    Ok((StatusCode::ACCEPTED, Json(json!({ "mode": mode, "withdrawn": was_queued }))))
 }
 
 pub async fn retry_run(
@@ -4053,6 +4420,7 @@ pub struct Me {
     onboarding: bool,
     org: Option<MeOrg>,
     avatar: Option<String>,
+    progress: loka_shared::onboarding_guide::UserProgress,
 }
 
 #[derive(Serialize)]
@@ -4082,6 +4450,7 @@ fn me_view((id, name, email, main_agent_id, status_emoji, status_text, before_bi
         onboarding: false,
         org: None,
         avatar: None,
+        progress: loka_shared::onboarding_guide::UserProgress::default(),
     }
 }
 
@@ -4110,6 +4479,7 @@ pub async fn get_me(
     me.new_art = state.world.new_art(user.0).await.map_err(internal)?;
     me.onboarding = role >= Role::Write && state.world.onboarding_pending(user.0).await.map_err(internal)?;
     me.avatar = loka_shared::avatars::avatar_url(user.0, state.world.avatar_at(user.0).await.map_err(internal)?);
+    me.progress = state.world.user_progress(user.0, viewer.org).await.map_err(internal)?;
     Ok(Json(me))
 }
 
@@ -4169,6 +4539,7 @@ pub struct SetMe {
     mention_wakes_main: Option<bool>,
     before_big_work: Option<loka_shared::world::BeforeBigWork>,
     new_art: Option<bool>,
+    teach_me_dismissed: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -4217,6 +4588,9 @@ pub async fn set_me(
     if let Some(on) = body.new_art {
         state.world.set_new_art(user.0, on).await.map_err(internal)?;
     }
+    if let Some(dismissed) = body.teach_me_dismissed {
+        state.world.set_teach_me_dismissed(user.0, dismissed).await.map_err(internal)?;
+    }
     let row = state.world.me(user.0).await.map_err(internal)?.ok_or(StatusCode::NOT_FOUND)?;
     let mut me = me_view(row, role);
     with_org(&state, &mut me, &viewer).await?;
@@ -4224,6 +4598,7 @@ pub async fn set_me(
     me.new_art = state.world.new_art(user.0).await.map_err(internal)?;
     me.onboarding = role >= Role::Write && state.world.onboarding_pending(user.0).await.map_err(internal)?;
     me.avatar = loka_shared::avatars::avatar_url(user.0, state.world.avatar_at(user.0).await.map_err(internal)?);
+    me.progress = state.world.user_progress(user.0, viewer.org).await.map_err(internal)?;
     Ok(Json(me))
 }
 
@@ -4266,7 +4641,7 @@ pub(crate) async fn quest_task(state: &AppState, viewer: &Viewer, task_id: Uuid)
     if !viewer.in_org(task.org_id) {
         return Err(StatusCode::NOT_FOUND);
     }
-    if viewer.role == Role::Admin || task.user_id == viewer.user {
+    if viewer.role == Role::Admin || task.user_id == viewer.user || task.assignee_user_id == Some(viewer.user) {
         return Ok(task);
     }
     let agent = match task.assigned_agent_id {
@@ -4423,6 +4798,8 @@ pub async fn quest_room(
             "pr_url": task.pr_url,
             "past_prs": task.past_prs.unwrap_or_else(|| json!([])),
             "assigned_agent_id": task.assigned_agent_id,
+            "assignee_user_id": task.assignee_user_id,
+            "handoff_note": task.handoff_note,
             "user_id": task.user_id,
             "result_content": task.result_content,
             "error_message": task.error_message,
@@ -4677,7 +5054,7 @@ pub async fn fork_agent(
     let base = slugify(&name);
     let mut slug = base.clone();
     let mut n = 2;
-    while state.world.slug_taken(&slug).await.map_err(internal)? {
+    while state.world.slug_taken(source.org_id, &slug).await.map_err(internal)? {
         slug = format!("{base}-{n}");
         n += 1;
     }

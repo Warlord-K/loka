@@ -12,6 +12,7 @@ import { RelativeTime } from "./relative-time";
 import { pollWhileVisible } from "@/lib/visible-poll";
 import { clearRefusals, installRefusalBackoff } from "@/lib/refusals";
 import { createAgentMessageCache, createAgentProgressStore, latestMessageCreatedAt, mergeMessageDelta, type AgentProgressStore } from "@/lib/agent-chat";
+import { dedupeAgentJobs } from "@/lib/world-jobs";
 import {
   formatUsage,
   residentFor,
@@ -111,13 +112,14 @@ import { playSound, unlockSounds, type SoundKind } from "./sounds";
 import { SETUP_EVENT, useFeature } from "./setup-hint";
 import { ME_AVATAR_EVENT, rememberAvatars } from "@/lib/avatars";
 import { isViewTab, readViewTabs, viewTabsKey, type ViewTab } from "@/lib/view-tabs";
-import { OPEN_TERMINAL_EVENT, runCommandFor, setTerminalShown, useAppRunner, useRunCommand, type OpenTerminal } from "./run-command";
+import { OPEN_TERMINAL_EVENT, openInTerminal, runCommandFor, setTerminalShown, useAppRunner, useRunCommand, type OpenTerminal } from "./run-command";
 import { ChannelThreadTab, ChatPanel } from "./chat";
 import { engineChoice, VoiceMode } from "./voice-mode";
 import { primeLiveAudio } from "./live-voice";
 import { callReducer, isCallOf, NO_CALL } from "@/lib/call-state";
 import { CALL_ABOUT_EVENT, readAbout } from "@/lib/canvas-quote";
 import { EquipCard, OmpModelsSection } from "./omp-models";
+import { OutcomeOfferCard, RuleOfferCard } from "./offer-cards";
 import { ContextButton, QuestContextPicker, useAgentContext } from "./context-control";
 import { CliMark, CliPicker, ModelPicker, cliModelsFor, useOmpAgentModels } from "./runtime-controls";
 import { ApprovalRow, AskingRow, QuestContextRow, ReviewerRow, KitSection, MainAgentRow, PowersSection, ResetContextRow, TidyHistoryRow, UsageSection, RemoveAgentButton, ArchiveAgentRow, SchedulesSection, SubscriptionsSection, FeedsSection, TagChips } from "./agent-manage";
@@ -171,7 +173,7 @@ import { channelLabel, channelSide, reachableSideChannels, sideQuoteTarget, side
 import { MAIN_TARGET, QUOTE_EVENT, QuoteSelection, QuotedBlock, QuotePreview, quoteProps, sendQuote, useQuote, type MessageQuote } from "./quote";
 import { RepliesButton, ThreadPanel, type ThreadItem } from "./thread-panel";
 import { RUN_END_EVENTS } from "@/lib/thread-wait";
-import { MSG_IN, MSG_OUT, MSG_SEND, MessageAuthor, MessageRow, MessageToolbar, useFreshMessages, type MessageActions } from "./message-row";
+import { MESSAGE_BODY_INDENT, MSG_IN, MSG_OUT, MSG_SEND, MessageAuthor, MessageRow, MessageToolbar, useFreshMessages, type MessageActions } from "./message-row";
 import { AgentStatus, JobList, LiveJobLine, Shimmer, STATUS_LABEL, StatusMark } from "./work-ui";
 import { applyLiveEvent, clearLiveRun, markRunCompleted, settleCompletedRuns, stableMessageKey, useLiveChatDraft, wasRunStreamed } from "@/lib/live-stream";
 import { LiveThinkingBlock, SettledThinkingDisclosure, useChatThinkingPref } from "./live-thinking";
@@ -394,6 +396,14 @@ function bellWorthy(ev: WorldEvent, me: string | undefined): boolean {
       return !!me && p.user_id === me;
     case "task.finished":
       return typeof p.error === "string" && p.error !== "";
+    case "task.assigned":
+    case "task.updated":
+      return (
+        !!me &&
+        p.assignee_user_id === me &&
+        p.from_user_id !== me &&
+        (p.by_kind === "agent" || p.by_user_id !== me)
+      );
     case "agent.budget":
       return p.paused === true;
     case "agent.status":
@@ -413,7 +423,7 @@ function budgetPaused(agent: WorldAgent): boolean {
 }
 
 function jobKinds(agent: WorldAgent): string[] {
-  return (agent.jobs ?? []).map((j) => j.kind);
+  return dedupeAgentJobs(agent.jobs).map((j) => j.kind);
 }
 
 function AgentRelay({
@@ -1309,7 +1319,14 @@ function AgentDialog({
     refreshMessages();
   }, [follow, refreshMessages]);
   const runCommand = useRunCommand(agent, meId, { onRan: afterRun });
-  const usage = formatUsage(agent.cost_usd, agent.tokens);
+  const usage = formatUsage(
+    agent.cost_usd,
+    agent.tokens,
+    false,
+    agent.input_tokens != null && agent.cached_input_tokens != null
+      ? { inputTokens: agent.input_tokens, cachedInputTokens: agent.cached_input_tokens }
+      : undefined,
+  );
   const { context, loading: contextLoading, refresh: refreshContext } = useAgentContext(agent.id, access.use, agent.status);
   const lastVisible = visible[visible.length - 1];
   const lastAgentId = [...messages].reverse().find((m) => m.agent_id === agent.id && m.author_kind === "agent")?.id;
@@ -1366,6 +1383,17 @@ function AgentDialog({
         />
       )}
       {ownsAgent && !agent.archived_at && browserFeature?.state === "ready" && <WatchBrowserButton agentId={agent.id} iconOnly className={cn(GHOST_ICON_BTN, compact && "h-8! w-8!")} />}
+      {access.use && !agent.archived_at && (ownsAgent || agent.runner_id) && (
+        <button
+          type="button"
+          onClick={() => openInTerminal({ runnerId: agent.runner_id, agentId: agent.id })}
+          aria-label="Open in terminal"
+          title="Open in terminal"
+          className={cn(GHOST_ICON_BTN, compact && "h-8! w-8!")}
+        >
+          <TerminalWindow size={18} />
+        </button>
+      )}
       {access.manage && !compact && !agent.archived_at && (
         <button
           type="button"
@@ -1760,7 +1788,7 @@ function AgentDialog({
                 return (
                   <Fragment key={m.id}>
                   {divider}
-                  <div data-message-id={m.id} className={cn("group my-2 max-w-240 rounded-lg @lg:ml-12", highlighted === m.id && HIGHLIGHT)}>
+                  <div data-message-id={m.id} className={cn("group my-2 max-w-240 rounded-lg", MESSAGE_BODY_INDENT, highlighted === m.id && HIGHLIGHT)}>
                     <QuestCard
                       meta={m.meta}
                       body={m.body}
@@ -1769,7 +1797,7 @@ function AgentDialog({
                       onOpenSession={(sessionId) => onHistory({ sessionId, taskId: m.meta?.task_id ?? null })}
                       live={(() => {
                         if (m.meta.status !== "started") return null;
-                        const job = agent.jobs?.find((j) => j.task_id === m.meta?.task_id);
+                        const job = dedupeAgentJobs(agent.jobs).find((j) => j.task_id === m.meta?.task_id);
                         return job ? <LiveJobLine job={job} /> : null;
                       })()}
                     />
@@ -1785,7 +1813,7 @@ function AgentDialog({
                 return (
                   <Fragment key={m.id}>
                   {divider}
-                  <div data-message-id={m.id} className={cn("group my-2 max-w-240 rounded-lg @lg:ml-12", highlighted === m.id && HIGHLIGHT)}>
+                  <div data-message-id={m.id} className={cn("group my-2 max-w-240 rounded-lg", MESSAGE_BODY_INDENT, highlighted === m.id && HIGHLIGHT)}>
                     <ShellRunCard meta={m.meta} body={m.body} agentName={agent.name} canRun={!!meId && agent.owner_user_id === meId} />
                     <div className="mt-0.5 flex items-center gap-1">
                       <MessageStamp createdAt={m.created_at} />
@@ -1814,7 +1842,7 @@ function AgentDialog({
                 return (
                   <Fragment key={m.id}>
                   {divider}
-                  <div className={cn("my-1 @lg:ml-12", fresh(m.id) && MSG_IN)}>
+                  <div className={cn("my-1", MESSAGE_BODY_INDENT, fresh(m.id) && MSG_IN)}>
                   <AgentRelay
                     direction={sent ? "to" : "from"}
                     other={agents.find((a) => a.id === otherId) ?? null}
@@ -1945,6 +1973,34 @@ function AgentDialog({
                   )}
                   {editing === m.id ? (
                     <MessageEditor rewind initial={m.body} onSave={(text) => saveEdit(m, text)} onCancel={() => setEditing(null)} />
+                  ) : m.meta?.kind === "rule_offer" && m.meta.rule_offer ? (
+                    <RuleOfferCard
+                      agentId={agent.id}
+                      agentName={m.meta.rule_offer.agent_name || agent.name}
+                      messageId={m.id}
+                      offer={m.meta.rule_offer}
+                      answered={m.meta.rule_offer_answered ?? null}
+                      canAct={ownsAgent && access.use}
+                      isAdmin={canInstall}
+                      onUpdated={(updated) => {
+                        setMessages((cur) => cur.map((item) => (item.id === updated.id ? updated : item)));
+                      }}
+                    />
+                  ) : m.meta?.kind === "outcome_offer" && m.meta.outcome_offer ? (
+                    <OutcomeOfferCard
+                      agentId={agent.id}
+                      messageId={m.id}
+                      offer={m.meta.outcome_offer}
+                      answered={m.meta.outcome_offer_answered ?? null}
+                      canAct={ownsAgent && access.use}
+                      onUpdated={(updated, reply) => {
+                        setMessages((cur) => {
+                          const next = cur.map((item) => (item.id === updated.id ? updated : item));
+                          if (reply && !next.some((item) => item.id === reply.id)) next.push(reply);
+                          return next;
+                        });
+                      }}
+                    />
                   ) : m.meta?.drafts?.length ? (
                     <RichText text={m.body.split("\n\n**Draft 1**")[0]} handles={handles} onOpenAgent={onOpenAgent} className="text-w-text" />
                   ) : (
@@ -2636,7 +2692,18 @@ function Board({
   const total = agents.reduce((s, a) => s + a.cost_usd, 0);
   const tokens = agents.reduce((sum, agent) => sum + agent.tokens, 0);
   const partialCost = agents.some((a) => !(a.cost_usd > 0));
-  const usage = formatUsage(total, tokens, partialCost);
+  const measured = agents.filter((agent) => agent.input_tokens != null && agent.cached_input_tokens != null);
+  const usage = formatUsage(
+    total,
+    tokens,
+    partialCost,
+    measured.length > 0
+      ? {
+          inputTokens: measured.reduce((sum, agent) => sum + (agent.input_tokens ?? 0), 0),
+          cachedInputTokens: measured.reduce((sum, agent) => sum + (agent.cached_input_tokens ?? 0), 0),
+        }
+      : undefined,
+  );
   return (
     <div role="dialog" aria-modal="true" aria-label="Quest board" className={cn(WINDOW, "@container pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
@@ -2749,17 +2816,20 @@ function Board({
                           </p>
                           <p className="mt-0.5 truncate text-w-xs text-w-muted">{runtimeName(a.cli, a.model)}</p>
                           <p className="mt-1 truncate text-w-sm text-w-text2">
-                            {a.jobs?.length && a.status === "idle" ? (
-                              <Shimmer className="truncate">
-                                {TRADES.find((t) => t.id === tradeFor(a))?.verb}: {a.jobs[0].title ?? "a quest"}
-                                {a.jobs.length > 1 ? ` +${a.jobs.length - 1}` : ""}
-                              </Shimmer>
-                            ) : (
-                              <span title={a.status_detail ?? undefined}>
-                                {STATUS_LABEL[a.status]}
-                                {a.status_detail ? `: ${a.status_detail}` : ""}
-                              </span>
-                            )}
+                            {(() => {
+                              const agentJobs = dedupeAgentJobs(a.jobs);
+                              return agentJobs.length && a.status === "idle" ? (
+                                <Shimmer className="truncate">
+                                  {TRADES.find((t) => t.id === tradeFor(a))?.verb}: {agentJobs[0].title ?? "a quest"}
+                                  {agentJobs.length > 1 ? ` +${agentJobs.length - 1}` : ""}
+                                </Shimmer>
+                              ) : (
+                                <span title={a.status_detail ?? undefined}>
+                                  {STATUS_LABEL[a.status]}
+                                  {a.status_detail ? `: ${a.status_detail}` : ""}
+                                </span>
+                              );
+                            })()}
                           </p>
                         </div>
                       </div>
@@ -3400,17 +3470,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   const [terminalRequest, setTerminalRequest] = useState<TerminalRequest | null>(null);
   const [terminalTalk, setTerminalTalk] = useState<string | null>(null);
   const terminalQuote = useRef<{ id: number; writer: string; quote: MessageQuote } | null>(null);
-  useEffect(() => {
-    setTerminalShown(terminalOpen);
-    return () => setTerminalShown(false);
-  }, [terminalOpen]);
-  useEffect(() => {
-    if (terminalOpen) return;
-    terminalQuote.current = null;
-    setTerminalCommand(null);
-    setTerminalRequest(null);
-    setTerminalTalk(null);
-  }, [terminalOpen]);
   const onTerminalTyped = useCallback((id: number, report: TypedReport | null) => {
     setTerminalRequest((asked) => (asked?.id === id ? null : asked));
     const pending = terminalQuote.current;
@@ -3463,6 +3522,8 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   }, []);
   const terminalSplitRef = useRef<(side: Beside, then?: () => void) => boolean>(() => false);
   const terminalTabShown = useRef(false);
+  const terminalHasTabRef = useRef(false);
+  const tabbedTerminalHostRef = useRef(false);
   const sideRef = useRef(sideId);
   sideRef.current = sideId;
   const [changelogOpen, setChangelogOpen] = useForegroundState(false);
@@ -4035,6 +4096,22 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     if (!res.ok) return false;
     setMe((await res.json()) as Me);
     return true;
+  }, []);
+  const dismissTeachMe = useCallback(() => {
+    setMe((current) =>
+      current
+        ? {
+            ...current,
+            progress: {
+              tried: current.progress?.tried ?? [],
+              untried: current.progress?.untried ?? [],
+              offers_seen: current.progress?.offers_seen ?? [],
+              teach_me_dismissed: true,
+            },
+          }
+        : current,
+    );
+    void worldApi.setTeachMeDismissed(true).catch(() => {});
   }, []);
   const [chatUnread, setChatUnread] = useState(0);
   const [channelList, setChannelList] = useState<ChannelSummary[]>([]);
@@ -5031,7 +5108,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         if (!agentsRef.current.find((a) => a.id === ev.agent_id)?.jobs?.some((j) => j.run_id === runId)) refreshAgents();
         return;
       }
-      if (["run.completed", "run.failed", "run.timed_out", "task.started", "task.finished", "session.replied", "review.finished"].includes(ev.type)) refreshAgents();
+      if (["run.completed", "run.failed", "run.timed_out", "task.started", "task.finished", "session.replied", "review.started", "review.finished"].includes(ev.type)) refreshAgents();
       if (ev.type === "aside.answered") {
         const sid = ev.payload.aside_session_id as string | undefined;
         if (sid) setAsides((prev) => new Set(prev).add(sid));
@@ -5676,38 +5753,79 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   const openDevices = useCallback(() => openSection("world-devices"), [openSection]);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const connected = params.get("connected");
+    const connectError = params.get("connect_error");
+    if (!connected && !connectError) return;
+    params.delete("connected");
+    params.delete("connect_error");
+    window.history.replaceState(null, "", `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`);
+    const names: Record<string, string> = {
+      google_calendar: "Google Calendar",
+      gmail: "Gmail",
+      linear: "Linear",
+      notion: "Notion",
+    };
+    if (connected) {
+      pushToast({ id: Date.now(), kind: "connection.ok", text: `Connected ${names[connected] ?? connected}.` });
+    } else if (connectError) {
+      pushToast({ id: Date.now(), kind: "connection.err", text: `Could not finish connecting: ${connectError}` });
+      openSection("page:connections");
+    }
+  }, [openSection, pushToast]);
+
+  useEffect(() => {
     const onSetup = (event: Event) => {
       const action = (event as CustomEvent<SetupAction | string>).detail;
       if (typeof action === "string" && action.startsWith("page:")) openSection(action);
       else if (action === "github") openSection("page:github");
       else if (action === "storage") openSection("page:storage");
+      else if (action === "connections") openSection("page:connections");
       else openSection(action === "keys" ? "world-environment" : "world-devices");
     };
     const onTerminal = (event: Event) => {
       const asked = (event as CustomEvent<OpenTerminal | undefined>).detail;
-      if ((terminalBesideRef.current || terminalTabShown.current) && terminalSplitRef.current("down", () => {
-          if (!asked?.command) {
+      const workingDir = asked?.workingDir?.trim() ?? "";
+      const cdCommand = !asked?.command && (/^(\/|~\/)/.test(workingDir))
+        ? `cd '${workingDir.replace(/'/g, "'\\''")}'`
+        : undefined;
+      const command = asked?.command || cdCommand;
+      const apply = () => {
+        if (!command) {
+          if (asked?.runnerId && !terminalHasTabRef.current) {
+            setTerminalCommand({ id: Date.now(), action: "new_tab", device: asked.runnerId });
+          } else {
             setTerminalCommand({ id: Date.now(), action: "focus" });
-            return;
           }
-          const writer = asked.agentId ?? null;
-          const id = Date.now();
-          terminalQuote.current = writer && asked.quote ? { id, writer, quote: asked.quote } : null;
-          setTerminalTalk(null);
-          setTerminalRequest({ id, command: asked.command, shell: asked.shell ?? null, runnerId: asked.runnerId });
-        })) return;
+          return;
+        }
+        const writer = asked?.agentId ?? null;
+        const id = Date.now();
+        terminalQuote.current = writer && asked?.quote ? { id, writer, quote: asked.quote } : null;
+        setTerminalTalk(null);
+        setTerminalRequest({ id, command, shell: asked?.shell ?? null, runnerId: asked?.runnerId ?? null });
+      };
+      if ((terminalBesideRef.current || terminalTabShown.current || tabbedTerminalHostRef.current) && terminalSplitRef.current(asked?.beside ?? "down", apply)) return;
       const request = cancelPendingNavigation();
-      if (!asked?.command) {
-        void navigateRef.current({ kind: "surface", show: () => showTerminal() }, request);
+      if (!command) {
+        void navigateRef.current({
+          kind: "surface",
+          show: () => {
+            showTerminal();
+            if (asked?.runnerId && !terminalHasTabRef.current) {
+              setTerminalCommand({ id: Date.now(), action: "new_tab", device: asked.runnerId });
+            }
+          },
+        }, request);
         return;
       }
-      const writer = asked.agentId ?? null;
+      const writer = asked?.agentId ?? null;
       const id = Date.now();
       void navigateRef.current({ kind: "surface", show: () => {
-        terminalQuote.current = writer && asked.quote ? { id, writer, quote: asked.quote } : null;
+        terminalQuote.current = writer && asked?.quote ? { id, writer, quote: asked.quote } : null;
         setTerminalTalk(null);
         showTerminal();
-        setTerminalRequest({ id, command: asked.command, shell: asked.shell ?? null, runnerId: asked.runnerId });
+        setTerminalRequest({ id, command, shell: asked?.shell ?? null, runnerId: asked?.runnerId ?? null });
       } }, request);
     };
     window.addEventListener(SETUP_EVENT, onSetup);
@@ -5972,8 +6090,23 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
   }, [openSlug]);
   const terminalFront = windowKey === "terminal";
+  const terminalHasTab = tabbed && !benchOver && paneOf(companion, "terminal") >= 0;
   const terminalInPane = tabbed && tabShown(companion, "terminal") && presenceMounted(terminalPresence);
+  const terminalActive = terminalOpen || (terminalHasTab && presenceMounted(terminalPresence));
   terminalTabShown.current = terminalInPane && !terminalFront;
+  terminalHasTabRef.current = terminalHasTab && presenceMounted(terminalPresence);
+  tabbedTerminalHostRef.current = tabbed && !benchOver;
+  useEffect(() => {
+    setTerminalShown(terminalOpen || terminalInPane);
+    return () => setTerminalShown(false);
+  }, [terminalOpen, terminalInPane]);
+  useEffect(() => {
+    if (terminalActive) return;
+    terminalQuote.current = null;
+    setTerminalCommand(null);
+    setTerminalRequest(null);
+    setTerminalTalk(null);
+  }, [terminalActive]);
   terminalSplitRef.current = (side, then) => {
     if (!tabbed || benchOver) return false;
     const tab = makeTab("terminal", null, "Terminal")!;
@@ -6169,8 +6302,11 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       }
       if (detail.type === "drag") {
         sourceDrag.current = prepared;
-        setDraggingTab(prepared.tab.key);
-        setDropHint(null);
+        window.requestAnimationFrame(() => {
+          if (sourceDrag.current !== prepared) return;
+          setDraggingTab(prepared.tab.key);
+          setDropHint(null);
+        });
         return;
       }
       const holder = detail.trigger.closest<HTMLElement>("[data-companion-pane]");
@@ -6551,6 +6687,12 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   };
 
   const focusAgent = focus?.kind === "resident" ? agents.find((a) => a.id === focus.id) : null;
+  const terminalAttach = {
+    on: "Sends your terminal selection, or its last lines",
+    off: "Terminal not sent",
+    read: () => terminalReader.current?.() ?? null,
+  };
+  const activeTerminalAttach = terminalActive ? terminalAttach : undefined;
 
   const renderAgentDialog = (
     agent: WorldAgent,
@@ -6562,6 +6704,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         <QuickChatWindow
           embedded
           active={dialogActive}
+          attach={opts.attach ?? activeTerminalAttach}
           key={`quick:${agentId}`}
           agents={myAgents.filter((a) => a.id === agentId)}
           mentionAgents={agents}
@@ -6578,7 +6721,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
           onCallSlot={onCallSlot}
         />
       )}
-      attach={opts.attach}
+      attach={opts.attach ?? activeTerminalAttach}
       embedded={opts.embedded}
       compact={opts.compact}
       companionTabKey={opts.companionTabKey}
@@ -6826,11 +6969,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       </button>
     </>
   ) : undefined;
-  const terminalAttach = {
-    on: "Sends your terminal selection, or its last lines",
-    off: "Terminal not sent",
-    read: () => terminalReader.current?.() ?? null,
-  };
   const conversationUncovered = !proOpen && !paletteOpen && !shortcutsOpen && !notesOpen;
   const conversationTop = !conversationUncovered ? "covered" : workbench ? "workbench" : windowKey;
   const conversationForeground: ConversationForeground = { documentVisible, top: conversationTop, wide };
@@ -7364,6 +7502,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       notes={notes}
       away={awayDigest}
       recent={homeRecent()}
+      progress={me?.progress ?? null}
       canWrite={canWrite}
       active={active}
       onSend={async (agentId, text) => {
@@ -7375,6 +7514,8 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       onSeeAllNotes={openNotes}
       onSeeAway={() => setAwayRequest((n) => n + 1)}
       onDismissAway={() => setAwayDigest(null)}
+      onDismissTeachMe={dismissTeachMe}
+      onRefreshProgress={() => void reloadMe()}
       onVisitTown={() => {
         shellHome(false);
         begin();
@@ -7587,6 +7728,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
             key="view:quick"
             pane
             active={isFocusedPane}
+            attach={activeTerminalAttach}
             agents={myAgents}
             mentionAgents={agents}
             mainAgentId={assistant?.id ?? null}
@@ -8169,7 +8311,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   };
   const completeTabDrop = (e: React.DragEvent, move: (state: Companion, key: string) => Companion | null) => {
     const key = e.dataTransfer.getData(TAB_DRAG);
-    const prepared = e.dataTransfer.types.includes(COMPANION_SOURCE_DRAG) ? sourceDrag.current : null;
+    const prepared = (e.dataTransfer.types.includes(COMPANION_SOURCE_DRAG) || !key) ? sourceDrag.current : null;
     setGroupHint(null);
     setDraggingTab(null);
     setDropHint(null);
@@ -8193,7 +8335,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   };
   const allowTabDrop = (e: React.DragEvent) => {
     const tab = e.dataTransfer.types.includes(TAB_DRAG);
-    const source = e.dataTransfer.types.includes(COMPANION_SOURCE_DRAG) && sourceDrag.current !== null;
+    const source = sourceDrag.current !== null && (e.dataTransfer.types.includes(COMPANION_SOURCE_DRAG) || !tab);
     if (!tab && !source) return false;
     e.preventDefault();
     e.dataTransfer.dropEffect = source ? "copy" : "move";
@@ -8590,7 +8732,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     const at = i.fires_at ? Date.parse(i.fires_at) : NaN;
     return Number.isFinite(at) && (!best || at < best.at) ? { label: i.name, at } : best;
   }, null);
-  const runCount = agents.reduce((n, a) => n + (a.jobs?.length ?? 0), 0);
+  const runCount = agents.reduce((n, a) => n + dedupeAgentJobs(a.jobs).length, 0);
   const reading = agents.some((a) => a.jobs?.some((j) => j.kind === "review"));
   const signsKey = JSON.stringify([nextTimer, notes.unread + chatUnread, runCount, devices, sightingAt, reading]);
   useEffect(() => {
@@ -8967,7 +9109,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     { key: "C", label: "Chat", group: 0, icon: SLOT_ICONS.Chat, badge: chatUnread, onClick: () => navigateSurface(() => { raiseLayer("chat"); setChatOpen(true); }, undefined, false) },
     ...(canWrite ? [{ key: "P", label: assistant ? assistant.name : "Main agent", hint: assistant ? `${assistant.name}, your main agent` : "Summon your main agent", group: 0, icon: SLOT_ICONS.Main, image: assistant ? assistantPortrait : undefined, tone: "gold" as const, onClick: () => void summonAssistant(undefined, false) }] : []),
     ...(canWrite ? [{ key: "K", label: "Quick chat", hint: "A side chat with an agent's memory", group: 0, icon: SLOT_ICONS.Quick, onClick: () => navigateSurface(() => setQuick({}), undefined, false) }] : []),
-    { key: "Q", label: "Quests", group: 1, icon: SLOT_ICONS.Quests, badge: agents.reduce((n, a) => n + (a.jobs?.length ?? 0), 0), onClick: () => navigateSurface(() => setBoard("quests"), undefined, false) },
+    { key: "Q", label: "Quests", group: 1, icon: SLOT_ICONS.Quests, badge: agents.reduce((n, a) => n + dedupeAgentJobs(a.jobs).length, 0), onClick: () => navigateSurface(() => setBoard("quests"), undefined, false) },
     ...(canWrite
       ? [{ key: "L", label: "Lists", group: 1, icon: SLOT_ICONS.Lists, badge: items.filter((i) => i.kind === "timer" && i.status === "active").length, onClick: () => navigateSurface(() => setListsOpen(true), undefined, false) }]
       : []),
@@ -9750,6 +9892,7 @@ workbench && tabbed ? benchView(true) : <FolderWorkshop
               withSide(
 <QuickChatWindow
                 key={`${quick.agentId ?? ""}:${quick.sessionId ?? ""}`}
+                attach={activeTerminalAttach}
                 agents={myAgents}
                 mentionAgents={agents}
                 mainAgentId={assistant?.id ?? null}
@@ -10037,6 +10180,7 @@ workbench && tabbed ? benchView(true) : <FolderWorkshop
         }}
         onBeginNavigation={cancelPendingNavigation}
         onOpenAgent={openAgent}
+        onOpenHome={() => navigateSurface(() => setHomeOpen(true))}
         onOpenQuests={() => navigateSurface(() => setBoard("quests"))}
         onOpenChat={() => navigateSurface(() => { raiseLayer("chat"); setChatOpen(true); })}
         onOpenHistory={() => navigateSurface(() => setHistory(null))}

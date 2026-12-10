@@ -87,6 +87,8 @@ Everything has a working default.
 | `WORLD_STREAM_STALL_LIMIT` | 3 | Stalls in a row (omp retries the same request) before Loka stops it and fails the run as `stream_stalled`; 0 turns it off |
 | `WORLD_HANDOFF_MAX_TURNS` | 6 | Turns a quest may take before it hands off to a fresh session; 0 turns it off, and a quest's own limit wins |
 | `WORLD_HANDOFF_SPEND_USD` | half the quest's spend cap | Spend in USD before a quest hands off to a fresh session; 0 turns it off, and a quest's own limit wins |
+| `LOKA_GOOGLE_OAUTH_CLIENT_ID`, `LOKA_GOOGLE_OAUTH_CLIENT_SECRET` | unset | Your own Google OAuth client. Gmail and Google Calendar show up under Settings > Connections only when both are set; Linear and Notion need nothing |
+| `LOKA_GOOGLE_OAUTH_REDIRECT_URI` | `<app url>/api/world/connections/oauth/callback` | Redirect URI registered on that Google client |
 | `WORLD_MERGE_CHECK_SECS` | 1800 | How often open pull requests are checked for merges and feedback |
 | `WORLD_CI_FEEDBACK` | off | `on` sends failing CI back to every quest, not only those that ask |
 | `WORLD_SILENT_SECS` | 600 | A Cursor run that prints nothing for this long is retried once (0 turns it off) |

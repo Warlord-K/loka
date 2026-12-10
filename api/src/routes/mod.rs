@@ -1,4 +1,5 @@
 pub mod config;
+pub mod connections;
 pub mod environment;
 pub mod move_out;
 pub mod feeds;

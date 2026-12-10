@@ -46,6 +46,7 @@ pub struct Setup {
     pub mode: Option<String>,
     pub model: Option<String>,
     pub mcp_servers: Value,
+    pub initial_prompt: Option<String>,
     pub keep: Vec<Box<dyn Send>>,
 }
 
@@ -58,6 +59,7 @@ pub struct AcpProc {
     session: String,
     cost_seen: f64,
     lean: bool,
+    initial_prompt: Option<String>,
     _keep: Vec<Box<dyn Send>>,
 }
 
@@ -159,7 +161,7 @@ fn permission_answer(request: &Value, lean: bool) -> Value {
 
 impl AcpProc {
     pub async fn spawn(setup: Setup, opts: &CliOptions<'_>) -> Result<Self> {
-        let Setup { mut command, mode, model, mcp_servers, keep } = setup;
+        let Setup { mut command, mode, model, mcp_servers, initial_prompt, keep } = setup;
         command
             .current_dir(opts.working_dir)
             .stdin(std::process::Stdio::piped())
@@ -171,20 +173,21 @@ impl AcpProc {
         let stdin = child.stdin.take().context("ACP stdin missing")?;
         let stdout = BufReader::new(child.stdout.take().context("ACP stdout missing")?).lines();
         let stderr = stderr_tail(child.stderr.take(), opts.redactor());
-        let mut proc = Self { child, stdin, stdout, stderr, next_id: 0, session: String::new(), cost_seen: 0.0, lean: opts.lean, _keep: keep };
+        let mut proc = Self { child, stdin, stdout, stderr, next_id: 0, session: String::new(), cost_seen: 0.0, lean: opts.lean, initial_prompt: None, _keep: keep };
         proc.request("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), &mut TurnState::default(), None).await?;
         let cwd = opts.working_dir.display().to_string();
-        let opened = match opts.session_id.filter(|_| opts.resume) {
+        let (opened, fresh) = match opts.session_id.filter(|_| opts.resume) {
             Some(sid) => {
                 let mut loaded = proc.request("session/load", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": mcp_servers }), &mut TurnState::default(), None).await?;
                 if !loaded.is_object() {
                     loaded = json!({});
                 }
                 loaded["sessionId"] = json!(sid);
-                loaded
+                (loaded, false)
             }
-            None => proc.request("session/new", json!({ "cwd": cwd, "mcpServers": mcp_servers }), &mut TurnState::default(), None).await?,
+            None => (proc.request("session/new", json!({ "cwd": cwd, "mcpServers": mcp_servers }), &mut TurnState::default(), None).await?, true),
         };
+        proc.initial_prompt = if fresh { initial_prompt } else { None };
         proc.session = opened.get("sessionId").and_then(Value::as_str).context("ACP server returned no session id")?.to_string();
         if let Some(tx) = &opts.event_tx {
             let _ = tx.send(StreamEvent::SessionStarted { session_id: proc.session.clone() });
@@ -283,7 +286,8 @@ impl AcpProc {
     }
 
     pub async fn ask(&mut self, opts: &CliOptions<'_>, started: Instant) -> Result<(CliResult, Timing)> {
-        let mut prompt = vec![json!({ "type": "text", "text": opts.prompt })];
+        let text = first_prompt(&mut self.initial_prompt, opts.prompt);
+        let mut prompt = vec![json!({ "type": "text", "text": text })];
         for path in &opts.image_paths {
             let bytes = tokio::fs::read(path).await.with_context(|| format!("Failed to read image {}", path.display()))?;
             let mime = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
@@ -312,16 +316,13 @@ impl AcpProc {
             anyhow::bail!("the model refused to answer");
         }
         let output = turn.output();
-        let n = |key: &str| result.pointer(&format!("/usage/{key}")).and_then(Value::as_u64).unwrap_or(0);
-        let mut usage = Usage {
-            input_tokens: n("inputTokens") + n("cachedWriteTokens"),
-            cached_input_tokens: n("cachedReadTokens"),
-            output_tokens: n("outputTokens") + n("thoughtTokens"),
-            context_tokens: turn.context,
-        };
-        if usage.input_tokens + usage.cached_input_tokens + usage.output_tokens == 0 {
-            usage = estimated_usage(opts.system_prompt.unwrap_or_default(), opts.prompt, &output, turn.context);
-        }
+        let usage = usage_with_fallback(
+            &result,
+            opts.system_prompt.unwrap_or_default(),
+            opts.prompt,
+            &output,
+            turn.context,
+        );
         let cost_usd = match turn.cost {
             Some(total) => {
                 let spent = if total >= self.cost_seen { total - self.cost_seen } else { total };
@@ -475,14 +476,45 @@ fn observe(update: &Value, turn: &mut TurnState, events: Option<(&crate::cli::Ev
     }
 }
 
+fn reported_usage(result: &Value, context: u64) -> Usage {
+    let n = |key: &str| result.pointer(&format!("/usage/{key}")).and_then(Value::as_u64).unwrap_or(0);
+    Usage {
+        input_tokens: n("inputTokens") + n("cachedWriteTokens"),
+        cached_input_tokens: n("cachedReadTokens"),
+        cache_usage_measured: result.pointer("/usage/inputTokens").and_then(Value::as_u64).is_some()
+            && result.pointer("/usage/cachedReadTokens").and_then(Value::as_u64).is_some(),
+        cache_write_input_tokens: result.pointer("/usage/cachedWriteTokens").and_then(Value::as_u64),
+        output_tokens: n("outputTokens") + n("thoughtTokens"),
+        context_tokens: context,
+    }
+}
+
+fn usage_with_fallback(result: &Value, system: &str, prompt: &str, output: &str, context: u64) -> Usage {
+    let usage = reported_usage(result, context);
+    if usage.cache_usage_measured || usage.input_tokens + usage.cached_input_tokens + usage.output_tokens > 0 {
+        usage
+    } else {
+        estimated_usage(system, prompt, output, context)
+    }
+}
+
 fn estimated_usage(system: &str, prompt: &str, output: &str, context: u64) -> Usage {
     let tokens = |text: &str| (text.chars().count() as u64).div_ceil(4);
     let fresh = tokens(system) + tokens(prompt);
     Usage {
         input_tokens: fresh,
         cached_input_tokens: context.saturating_sub(fresh),
+        cache_usage_measured: false,
+        cache_write_input_tokens: None,
         output_tokens: tokens(output),
         context_tokens: context,
+    }
+}
+
+fn first_prompt(initial: &mut Option<String>, prompt: &str) -> String {
+    match initial.take() {
+        Some(initial) if !initial.is_empty() => format!("{initial}\n\n{prompt}"),
+        _ => prompt.to_string(),
     }
 }
 
@@ -499,7 +531,7 @@ mod tests {
             );
             let mut command = Command::new("/bin/sh");
             command.arg("-c").arg(script);
-            let setup = Setup { command, mode: None, model: None, mcp_servers: json!([]), keep: Vec::new() };
+            let setup = Setup { command, mode: None, model: None, mcp_servers: json!([]), initial_prompt: None, keep: Vec::new() };
             let dir = std::env::temp_dir();
             let opts = crate::omp::tests::options(&dir, "go", "", Some(id), false);
             let Err(error) = AcpProc::spawn(setup, &opts).await else {
@@ -516,10 +548,39 @@ mod tests {
     fn estimates_usage_when_the_server_reports_none() {
         let usage = estimated_usage("abcd", "abcdefgh", "ok", 0);
         assert_eq!((usage.input_tokens, usage.cached_input_tokens, usage.output_tokens), (3, 0, 1));
+        assert_eq!(usage.cache_write_input_tokens, None);
+        assert!(!usage.cache_usage_measured);
         let usage = estimated_usage("abcd", "abcd", "", 100);
         assert_eq!((usage.input_tokens, usage.cached_input_tokens), (2, 98));
     }
 
+    #[test]
+    fn explicit_zero_usage_is_measured() {
+        let usage = usage_with_fallback(
+            &json!({
+                "usage": {
+                    "inputTokens": 0,
+                    "cachedReadTokens": 0,
+                    "outputTokens": 0
+                }
+            }),
+            "system",
+            "prompt",
+            "output",
+            0,
+        );
+        assert!(usage.cache_usage_measured);
+        assert_eq!(usage.input_tokens + usage.cached_input_tokens + usage.output_tokens, 0);
+    }
+
+    #[test]
+    fn initial_instructions_only_enter_a_new_session_once() {
+        let mut fresh = Some("agent preamble\n\npersona".to_string());
+        assert_eq!(first_prompt(&mut fresh, "first turn"), "agent preamble\n\npersona\n\nfirst turn");
+        assert_eq!(first_prompt(&mut fresh, "second warm turn"), "second warm turn");
+        let mut resumed = None;
+        assert_eq!(first_prompt(&mut resumed, "resumed turn"), "resumed turn");
+    }
     #[test]
     fn converts_mcp_servers_to_acp() {
         let list = mcp_servers(Some(r#"{"mcpServers":{"world":{"command":"/bin/k","args":["mcp"],"env":{"A":"1"}},"docs":{"type":"http","url":"https://d","headers":{"H":"v"}}}}"#));

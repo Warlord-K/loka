@@ -1,3 +1,5 @@
+import { termsScore, words } from "./palette-search.ts";
+
 export interface NewTabChoiceEntry {
   key: string;
   group: string;
@@ -11,11 +13,19 @@ export const SUGGESTED_TAB_VIEWS = new Set(["view:chat", "view:pages", "view:wor
 
 export function matchNewTabScore(label: string, group: string, detail: string | null | undefined, query: string): number {
   const text = label.toLowerCase();
-  if (text.startsWith(query)) return 0;
-  if (text.split(/[\s@#'-]+/).some((word) => word.startsWith(query))) return 1;
-  if (text.includes(query)) return 2;
-  if (detail && detail.toLowerCase().includes(query)) return 3;
-  if (group.toLowerCase().includes(query)) return 4;
+  if (text === query) return 0;
+  if (text.startsWith(query)) return 1;
+  if (text.split(/[\s@#'-]+/).some((word) => word.startsWith(query))) return 2;
+  if (text.includes(query)) return 3;
+  if (detail && detail.toLowerCase().includes(query)) return 4;
+  if (group.toLowerCase().includes(query)) return 5;
+  const terms = words(query);
+  if (!terms.length) return -1;
+  const labelFuzzy = termsScore(terms, words(label));
+  if (labelFuzzy > 0) return 6 + (1 - labelFuzzy);
+  const extra = `${detail ?? ""} ${group}`;
+  const extraFuzzy = termsScore(terms, words(extra));
+  if (extraFuzzy > 0) return 7 + (1 - extraFuzzy);
   return -1;
 }
 

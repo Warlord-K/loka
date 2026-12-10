@@ -58,7 +58,7 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, name: &str, args: &Va
             .find_agent_in(caller.org_id, wanted)
             .await?
             .filter(|a| a.owner_user_id == Some(owner))
-            .ok_or_else(|| anyhow!("no agent called {wanted} works for your person; use world_agents for exact handles"))?;
+            .ok_or_else(|| anyhow!("no agent called {wanted} works for your person; use world_agents for exact agent and people handles"))?;
         names.push(agent.name.clone());
         panes.push(json!({ "agent": agent.id, "title": clean_title(page.get("title").and_then(Value::as_str)) }));
     }

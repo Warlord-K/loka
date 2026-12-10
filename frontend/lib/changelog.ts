@@ -7,9 +7,16 @@ export type ChangelogEntry = {
 export const CHANGELOG: ChangelogEntry[] = [
   {
     date: "2026-12-10",
-    title: "Allowed commands run again in Claude quests",
+    title: "One-click connections, schedules that check first, and quieter watches",
     items: [
-      "Commands you allow to run on your Mac work again in quests that use a recent Claude Code, instead of being refused as not in a plain form.",
+      "**One-click connections**: connect Linear, Notion, Gmail and Google Calendar from chat or Settings, so agents can check your calendar, search mail, draft replies and work with your issues and docs.",
+      "**Schedules that check before waking AI**: a schedule can run a script, a web request or a tool on your Mac and wake your agent only when the result matches, so quiet checks cost nothing.",
+      "**Watches and feeds that wake only for what matters**: give one a condition, like only failed CI, and every other event costs no AI turn.",
+      "**New task on the quest board**: hand work straight to an agent with an optional handoff note.",
+      "Agents can offer to save a rule or suggest a next step as a card you accept in one click, and Home has a Teach me card with features to try next.",
+      "Search forgives typos, quick chats let you pick the tool, model and thinking effort, and you can open any agent in a terminal from its chat.",
+      "Your Google login stays hidden from quest tools while omp agents keep using Vertex models, and long tool results no longer flood an agent's memory.",
+      "Follow-up messages merge instead of piling up waiting quests, stopping a stuck run frees the next one right away, and videos show a real first frame. Commands you allow on your Mac work again in quests on a recent Claude Code. Minor fixes for speed, the Mac app and terminals.",
     ],
   },
   {

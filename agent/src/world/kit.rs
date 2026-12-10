@@ -282,7 +282,7 @@ async fn skills_index(ctx: &Ctx, agent_id: Uuid) -> (String, Vec<PathBuf>) {
     if skills.is_empty() {
         return (String::new(), Vec::new());
     }
-    let root = ctx.config.workspaces_dir.join("skills");
+    let root = agent_skills_dir(&ctx.config.workspaces_dir, agent_id);
     let mut lines = Vec::new();
     let mut files = Vec::new();
     for (name, description, body) in skills {
@@ -330,7 +330,9 @@ async fn skills_index(ctx: &Ctx, agent_id: Uuid) -> (String, Vec<PathBuf>) {
     );
     (index, files)
 }
-
+pub fn agent_skills_dir(workspaces_dir: &Path, agent_id: Uuid) -> PathBuf {
+    workspaces_dir.join("skills").join(agent_id.to_string())
+}
 #[cfg(test)]
 mod tests {
     use super::resolve_definition;
@@ -358,5 +360,14 @@ mod tests {
     fn rejects_missing_and_unsupported_references() {
         let mut definition = json!({ "command": "server", "env": { "TOKEN": "${secret:TOKEN}" } });
         assert!(resolve_definition("test", &mut definition, &BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn skills_dirs_are_isolated_by_agent_id() {
+        let root = std::path::Path::new("/workspaces");
+        let a = uuid::Uuid::new_v4();
+        let b = uuid::Uuid::new_v4();
+        assert_ne!(super::agent_skills_dir(root, a), super::agent_skills_dir(root, b));
+        assert_eq!(super::agent_skills_dir(root, a), root.join("skills").join(a.to_string()));
     }
 }

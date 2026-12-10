@@ -1793,6 +1793,7 @@ dependencies = [
  "futures-util",
  "libc",
  "loro",
+ "regex-lite",
  "reqwest",
  "ring",
  "serde",
