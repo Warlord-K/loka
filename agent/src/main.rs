@@ -14,6 +14,7 @@ mod codex;
 mod config;
 mod cursor;
 mod db;
+mod efforts;
 mod git;
 mod github_gate;
 mod grok;

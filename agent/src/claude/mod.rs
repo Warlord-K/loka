@@ -2164,6 +2164,34 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_agent_effort_reaches_the_cli_flag_for_every_kind_of_run() {
+        let launch = Launch::assume("claude");
+        let saved = loka_shared::effort::first_set(None, Some("xhigh"), || None);
+        for lean in [true, false] {
+            let mut opts = options(lean, Vec::new(), false, Approval::Full, "opus");
+            opts.effort = saved.as_deref();
+            assert_eq!(after(&args(&opts, &launch), "--effort"), Some("xhigh"), "lean {lean}");
+        }
+        let mut chat = options(true, Vec::new(), false, Approval::Full, "opus");
+        chat.effort = None;
+        let mut work = options(false, Vec::new(), false, Approval::Full, "opus");
+        work.effort = None;
+        if std::env::var("WORLD_CLAUDE_EFFORT").is_err() {
+            assert_eq!(after(&args(&chat, &launch), "--effort"), Some("medium"));
+            assert_eq!(after(&args(&work, &launch), "--effort"), Some("high"));
+        }
+    }
+
+    #[test]
+    fn a_saved_agent_effort_the_installed_cli_lacks_is_lowered_to_the_closest_one() {
+        let help = "  -p, --print x\n  --output-format <f> x\n  --effort <level>  Effort (low, medium, high)";
+        let launch = Launch { caps: Arc::new(Caps::parse(Some("2.1.0".into()), help)), ..Launch::assume("claude") };
+        let mut opts = options(false, Vec::new(), false, Approval::Full, "opus");
+        opts.effort = Some("max");
+        assert_eq!(after(&args(&opts, &launch), "--effort"), Some("high"));
+    }
+
+    #[test]
     fn room_answers_require_safe_mode_and_keep_normal_auth() {
         let help = "--print --output-format --system-prompt --tools --setting-sources --strict-mcp-config --fork-session --safe-mode --permission-mode <mode>";
         let launch = Launch { caps: Arc::new(Caps::parse(Some("2.1.330".into()), help)), ..Launch::assume("claude") };

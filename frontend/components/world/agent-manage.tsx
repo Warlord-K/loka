@@ -5,9 +5,9 @@ import { parseTokens, tokenText } from "@/lib/budgets";
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
-import { Archive, ArrowCounterClockwise, Broom, Stack, Star, Globe, HandArrowUp, Heartbeat, LockSimple, MagnifyingGlass, PencilSimple, Plus, ShieldCheck, Terminal, Trash, X, Rss, CalendarBlank, Plugs, BookOpen, ChartBar, GithubLogo, UsersThree } from "@phosphor-icons/react";
+import { Archive, ArrowCounterClockwise, Broom, Stack, Star, Globe, HandArrowUp, Brain, Heartbeat, LockSimple, MagnifyingGlass, PencilSimple, Plus, ShieldCheck, Terminal, Trash, X, Rss, CalendarBlank, Plugs, BookOpen, ChartBar, GithubLogo, UsersThree } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { APPROVAL_MODES, approvalHint, cacheHitLabel, compactNumber, formatUsage, reviewerLabel, scheduleKindLabel, scheduleTargetText, summarizeCondition, wakeGateLine, type WakeGateChange, type WakeGateFields, type AgentUsageRow, POWERS, SUBSCRIPTION_EVENTS, worldApi, WorldApiError, type AgentFeed, type FeedSecret, type AgentSchedule, prActionState, type AgentWatch, type WorldEvent, type AgentUsage, type ApprovalMode, type QuestContext, type McpServer, type Person, type ScheduleCompareOp, type ScheduleCondition, type ScheduleJsonOp, type ScheduleNotifyMode, type Skill, type WorldAgent } from "@/lib/world";
+import { APPROVAL_MODES, EFFORT_LABELS, approvalHint, cacheHitLabel, compactNumber, formatUsage, reviewerLabel, scheduleKindLabel, scheduleTargetText, summarizeCondition, wakeGateLine, type WakeGateChange, type WakeGateFields, type AgentUsageRow, POWERS, SUBSCRIPTION_EVENTS, worldApi, WorldApiError, type AgentFeed, type FeedSecret, type AgentSchedule, prActionState, type AgentWatch, type WorldEvent, type AgentUsage, type ApprovalMode, type QuestContext, type McpServer, type Person, type ScheduleCompareOp, type ScheduleCondition, type ScheduleJsonOp, type ScheduleNotifyMode, type Skill, type WorldAgent } from "@/lib/world";
 import { BTN, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, PILL_DANGER, PILL_INFO, PILL_NEUTRAL, PILL_OK, PILL_WARN } from "./styles";
 import { ConfirmDelete, WSelect } from "./controls";
 import { CliPicker, ModelPicker, cliModelsFor, useBackendCatalog } from "./runtime-controls";
@@ -187,6 +187,48 @@ export function ApprovalRow({ agent, canChange, onUpdated }: { agent: WorldAgent
         onChange={(v) => void pick(v as ApprovalMode)}
         options={APPROVAL_MODES.map((m) => ({ value: m.value, label: m.label, hint: approvalHint(m, agent.cli) }))}
       />
+    </section>
+  );
+}
+
+export function EffortRow({ agent, canChange, onUpdated }: { agent: WorldAgent; canChange: boolean; onUpdated: (agent: WorldAgent) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const { data } = useQuery({
+    queryKey: qk.agent.efforts(agent.id, agent.cli, agent.model),
+    queryFn: () => worldApi.agentEfforts(agent.id),
+    enabled: canChange,
+  });
+  if (!canChange || !data) return null;
+  const saved = agent.effort ?? null;
+  const levels = data.efforts;
+  if (!levels.length && !saved) return null;
+  const unavailable = saved !== null && !levels.includes(saved);
+  const pick = async (next: string) => {
+    if (!next) return;
+    const effort = next === "default" ? null : next;
+    if (effort === saved) return;
+    setBusy(true);
+    setFailed(null);
+    try {
+      onUpdated(await worldApi.update(agent.id, { effort }));
+    } catch (error) {
+      setFailed(error instanceof WorldApiError ? error.message : "Could not change the effort.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const options = [{ value: "default", label: "Default", hint: "The CLI's own setting" }, ...levels.map((value) => ({ value, label: EFFORT_LABELS[value] ?? value }))];
+  return (
+    <section className={cn(SECTION, "flex flex-wrap items-center gap-3 space-y-0")}>
+      <span aria-hidden className={cn(ROW_ICON, "text-w-link")}>
+        <Brain size={17} weight="duotone" />
+      </span>
+      <span className="min-w-0 flex-1 text-w-sm text-w-text2">
+        <span className="block font-semibold text-w-strong">Reasoning effort</span>
+        {failed ? <span className="text-w-danger">{failed}</span> : `How hard ${agent.name} thinks. Only the levels ${agent.cli} supports for ${agent.model} are listed.`}
+      </span>
+      <WSelect ariaLabel="Reasoning effort" className="w-full max-w-48 @md:w-44" value={unavailable ? "" : saved ?? "default"} placeholder="Using default" disabled={busy} onChange={(v) => void pick(v)} options={options} />
     </section>
   );
 }

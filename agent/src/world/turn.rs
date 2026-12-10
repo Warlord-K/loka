@@ -447,9 +447,11 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
         prompt = format!("{prompt}\n\n{note}");
     }
     let mut options = TurnOptions::from_items(items);
-    if main.backend == "omp" && options.effort.is_none() {
-        options.effort = loka_shared::backends::omp_chat_thinking();
-    }
+    let device = serde_json::json!({ "efforts": crate::model_catalog::efforts_snapshot() });
+    let saved_effort = crate::efforts::applicable(&ctx.store, agent, &main.backend, options.model.as_deref().unwrap_or(&main.model), Some(&device)).await;
+    options.effort = loka_shared::effort::first_set(options.effort.take(), saved_effort.as_deref(), || {
+        (main.backend == "omp").then(loka_shared::backends::omp_chat_thinking).flatten()
+    });
     if main.backend == "claude" && !options.fast {
         options.fast = ctx.store.any_urgent(&loka_shared::quests::inbox_task_ids(items)).await.unwrap_or(false);
     }

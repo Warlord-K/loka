@@ -12,6 +12,7 @@ pub mod app_links;
 pub mod access;
 pub mod orgs;
 pub mod backends;
+pub mod effort;
 pub mod cli_errors;
 pub mod cron_util;
 pub mod db;

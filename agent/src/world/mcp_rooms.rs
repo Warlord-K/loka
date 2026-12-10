@@ -279,6 +279,79 @@ mod tests {
         assert!(!plain.question_led().await.unwrap(), "other asides keep their usual rules");
     }
 
+    #[test]
+    fn update_agent_checks_saves_clears_and_drops_the_effort_with_the_cli() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(update_agent_effort_flow());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    async fn update_agent_effort_flow() {
+        let Some((pool, store, caller, _task, _session)) = setup().await else { return };
+        let seq: i64 = sqlx::query_scalar("INSERT INTO world_events (type, agent_id, actor_user_id, payload) VALUES ('message.created', $1, $2, '{}') RETURNING seq")
+            .bind(caller.id)
+            .bind(caller.owner_user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO agent_inbox (agent_id, kind, event_seq, payload, status) VALUES ($1, 'message', $2, '{\"from_owner\": true}', 'processing')")
+            .bind(caller.id)
+            .bind(seq)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let device = format!("Mac-{}", Uuid::new_v4().simple());
+        let capabilities = json!({
+            "backends": { "claude": true, "cursor": true },
+            "efforts": { "claude": {
+                "opus": ["low", "medium", "high", "xhigh", "max"],
+                "haiku": ["low"],
+                "*": ["low"]
+            } }
+        });
+        let runner: Uuid = sqlx::query_scalar("INSERT INTO world_runners (owner_user_id, name, platform, token_hash, capabilities) VALUES ($1, $2, 'macos', $3, $4) RETURNING id")
+            .bind(caller.owner_user_id)
+            .bind(&device)
+            .bind(Uuid::new_v4().simple().to_string().into_bytes())
+            .bind(&capabilities)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE agent_profiles SET runner_id = $2 WHERE id = $1").bind(caller.id).bind(runner).execute(&pool).await.unwrap();
+        let server = Server::new(store.clone(), Database::from_pool(pool.clone()), caller.clone());
+        let effort = || async { store.get_agent(caller.id).await.unwrap().unwrap().effort };
+
+        let refused = server.call("update_agent", &json!({ "agent": caller.slug, "effort": "turbo" })).await.unwrap_err().to_string();
+        assert!(refused.contains("Use one of: low, medium, high, xhigh, max"), "{refused}");
+        assert_eq!(effort().await, None);
+        server.call("update_agent", &json!({ "agent": caller.slug, "effort": "MAX" })).await.unwrap();
+        assert_eq!(effort().await.as_deref(), Some("max"));
+        let agent = store.get_agent(caller.id).await.unwrap().unwrap();
+        let device_caps = Some(&capabilities);
+        assert_eq!(crate::efforts::applicable(&store, &agent, "claude", "opus", device_caps).await.as_deref(), Some("max"));
+        assert_eq!(crate::efforts::applicable(&store, &agent, "claude", "haiku", device_caps).await, None, "a run on a model that lacks the level keeps its old default");
+        assert_eq!(crate::efforts::applicable(&store, &agent, "codex", "gpt-5", device_caps).await, None, "a run on another CLI keeps its old default");
+        server.call("update_agent", &json!({ "agent": caller.slug, "name": "Abhi 2" })).await.unwrap();
+        assert_eq!(effort().await.as_deref(), Some("max"), "other changes keep the effort");
+        server.call("update_agent", &json!({ "agent": caller.slug, "effort": "default" })).await.unwrap();
+        assert_eq!(effort().await, None);
+
+        server.call("update_agent", &json!({ "agent": caller.slug, "effort": "max" })).await.unwrap();
+        server.call("move_to_device", &json!({ "agent": caller.slug, "device": device, "model": "haiku" })).await.unwrap();
+        assert_eq!(effort().await, None, "an in-place model change through move_to_device drops a level the model lacks");
+
+        server.call("update_agent", &json!({ "agent": caller.slug, "effort": "low" })).await.unwrap();
+        server.call("update_agent", &json!({ "agent": caller.slug, "cli": "cursor", "model": "auto" })).await.unwrap();
+        assert_eq!(effort().await, None, "a CLI without efforts drops the saved one");
+        let refused = server.call("update_agent", &json!({ "agent": caller.slug, "effort": "low" })).await.unwrap_err().to_string();
+        assert!(refused.contains("cursor has no effort setting for auto"), "{refused}");
+    }
+
     #[tokio::test]
     async fn guest_and_shared_device_sessions_cannot_ask() {
         let Some((pool, store, caller, task, session)) = setup().await else { return };

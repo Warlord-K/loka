@@ -604,11 +604,18 @@ impl RunnerCoordinator {
             self.runners.live_cli_sessions(claimed.runner_id),
             self.store.key_version(claimed.agent_id),
         )?;
+        let saved_effort = crate::efforts::applicable(&self.store, &agent, &claimed.backend, options.model.as_deref().unwrap_or(&claimed.model), Some(&runner.capabilities)).await;
+        let saved_effort = saved_effort.as_deref();
         if claimed.kind == "quick" {
-            options.effort = loka_shared::quick::session_effort(&session.backend, session.asked_by.as_ref());
+            options.effort = loka_shared::quick::session_effort(&session.backend, session.asked_by.as_ref(), saved_effort);
         } else if claimed.kind == "aside" {
-            options.effort = loka_shared::quick::asked_effort(session.asked_by.as_ref())
-                .or_else(|| (claimed.backend == "omp").then(loka_shared::backends::omp_chat_thinking).flatten());
+            options.effort = loka_shared::effort::first_set(loka_shared::quick::asked_effort(session.asked_by.as_ref()), saved_effort, || {
+                (claimed.backend == "omp").then(loka_shared::backends::omp_chat_thinking).flatten()
+            });
+        } else if matches!(claimed.kind.as_str(), "turn" | "task" | "followup") {
+            options.effort = loka_shared::effort::first_set(options.effort.take(), saved_effort, || {
+                (claimed.kind == "turn" && claimed.backend == "omp").then(loka_shared::backends::omp_chat_thinking).flatten()
+            });
         }
         let room_answer = loka_shared::world::room_answer_aside(session.asked_by.as_ref());
         if agent.owner_user_id != Some(claimed.owner_user_id) {
@@ -3844,9 +3851,6 @@ impl RunnerCoordinator {
             .find_map(|payload| payload.get("options").filter(|value| value.is_object()))
             .map(TurnOptions::from_value)
             .unwrap_or_default();
-        if backend == "omp" && options.effort.is_none() {
-            options.effort = loka_shared::backends::omp_chat_thinking();
-        }
         if backend == "claude" && !options.fast {
             let items = self.run_inbox_items(run_id).await?;
             options.fast = self.store.any_urgent(&loka_shared::quests::inbox_task_ids(&items)).await?;

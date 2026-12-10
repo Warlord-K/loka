@@ -1041,7 +1041,8 @@ impl Server {
                 "expertise": s("One or two sentences on what they are good at"),
                 "quest_context": { "type": "string", "enum": ["lean", "auto", "full"], "description": "How much of their main conversation their quests start with: lean (default, fresh session with notes, persona, rules, repo notes and recent quests), auto (carries the chat while it is under half the model window) or full (always carries the whole chat). Change it only when the owner asks" },
                 "asking": { "type": "string", "enum": ["off", "ask_agent", "crew"], "description": "Whether their quest sessions may ask them questions: off (default), ask_agent (helpers ask instead of guessing) or crew (they also split quests into 2 to 4 parts run by helpers). Change it only when the owner asks" },
-                "crew_variants": { "type": "array", "items": { "type": "object", "properties": { "cli": { "type": "string" }, "model": { "type": "string" } } }, "description": "Default CLI and model per crew helper, in order, up to 4; an empty entry lets Loka pick a mix" }
+                "crew_variants": { "type": "array", "items": { "type": "object", "properties": { "cli": { "type": "string" }, "model": { "type": "string" } } }, "description": "Default CLI and model per crew helper, in order, up to 4; an empty entry lets Loka pick a mix" },
+                "effort": { "type": "string", "description": "Reasoning effort their runs use: low, medium, high, xhigh or max for Claude Code, minimal to xhigh for Codex and omp depending on the model, none for Cursor and OpenCode. Only the levels their CLI and model support are accepted, and the error lists them. default clears it so the CLI's own setting is used. A CLI or model change drops an effort the new one does not support. A quest's own pace or a per-message choice still wins. Change it only when the owner asks" }
             }), &["agent"]));
         }
         if self.can(powers::MANAGE_AGENTS) {
@@ -1507,6 +1508,7 @@ impl Server {
         cli: String,
         model: String,
         memory: Option<&str>,
+        effort: Option<Value>,
     ) -> Result<String> {
         let runners = RunnerStore::new(self.store.pool().clone());
         let moving_self = a.id == self.caller.id;
@@ -1515,7 +1517,7 @@ impl Server {
             None if moving_self => bail!("memory is required when you switch yourself: write everything your next self needs to stay you"),
             None => self.store.handoff_memory(a.id, &format!("{} moved you to {place} with {cli} {model}.", self.caller.name)).await?,
         };
-        let target_move = AgentMove { runner_id: target_id, cli: cli.clone(), model: model.clone(), summary, by: Some(self.caller.name.clone()) };
+        let target_move = AgentMove { runner_id: target_id, cli: cli.clone(), model: model.clone(), summary, by: Some(self.caller.name.clone()), effort };
         runners.queue_move(a.id, &target_move).await?;
         if !moving_self {
             runners.apply_pending_move(a.id).await?;
@@ -1531,6 +1533,11 @@ impl Server {
         } else {
             Ok(format!("{} is busy; they switch to {cli} {model} on {place} as soon as their current work finishes.", a.name))
         }
+    }
+
+    async fn effort_after_move(&self, a: &WorldAgent, cli: &str, model: &str, capabilities: Option<&Value>) -> Result<Option<Value>> {
+        let reported = crate::efforts::catalog_for(&self.store, a, capabilities).await?;
+        crate::efforts::change(a.effort.as_deref(), None, cli, model, cli != a.cli || model != a.model, &reported).map_err(|e| anyhow!(e))
     }
 
     async fn ensure_cli_allowed(&self, cli: Option<&str>, agent: &WorldAgent) -> Result<()> {
@@ -4192,10 +4199,12 @@ impl Server {
                         bail!("a move to {queued} is queued; cancel it or change the CLI there");
                     }
                     if runners.backend_change_requires_handoff(a.id, &cli).await? {
-                        return self.hand_off(&a, owner, target_id, &place, cli, model, arg("memory")).await;
+                        return self.hand_off(&a, owner, target_id, &place, cli, model, arg("memory"), None).await;
                     }
                     runners.drop_in_place_move(a.id).await?;
-                    let update = AgentUpdate { cli: Some(cli.clone()), model: Some(model.clone()), ..Default::default() };
+                    let capabilities = runners.agent_capabilities(&a).await?;
+                    let effort = self.effort_after_move(&a, &cli, &model, capabilities.as_ref()).await?;
+                    let update = AgentUpdate { cli: Some(cli.clone()), model: Some(model.clone()), effort, ..Default::default() };
                     self.store.update_agent(a.id, &update).await?;
                     self.store
                         .emit(
@@ -4213,7 +4222,8 @@ impl Server {
                 match runners.assign_agent(owner, a.id, target_id).await {
                     Ok(()) => {
                         if cli != a.cli || model != a.model {
-                            let update = AgentUpdate { cli: Some(cli.clone()), model: Some(model.clone()), ..Default::default() };
+                            let effort = self.effort_after_move(&a, &cli, &model, target.as_ref().map(|r| &r.capabilities)).await?;
+                            let update = AgentUpdate { cli: Some(cli.clone()), model: Some(model.clone()), effort, ..Default::default() };
                             self.store.update_agent(a.id, &update).await?;
                         }
                         self.store
@@ -4229,7 +4239,7 @@ impl Server {
                     Err(AssignRunnerError::ActiveHistory) => {}
                     Err(_) => bail!("could not find that agent or device"),
                 }
-                self.hand_off(&a, owner, target_id, &place, cli, model, arg("memory")).await
+                self.hand_off(&a, owner, target_id, &place, cli, model, arg("memory"), None).await
             }
             "remove_agent" => {
                 self.require(powers::MANAGE_AGENTS)?;
@@ -4300,6 +4310,11 @@ impl Server {
                 if !handoff && (cli.is_some() || arg("model").is_some()) {
                     runners.drop_in_place_move(a.id).await?;
                 }
+                let target_cli = cli.unwrap_or(&a.cli);
+                let target_changed = cli.is_some_and(|c| c != a.cli) || arg("model").is_some_and(|m| m.trim() != a.model);
+                let capabilities = runners.agent_capabilities(&a).await?;
+                let reported = crate::efforts::catalog_for(&self.store, &a, capabilities.as_ref()).await?;
+                let effort = crate::efforts::change(a.effort.as_deref(), args.get("effort"), target_cli, next_model, target_changed, &reported).map_err(|e| anyhow!(e))?;
                 let update = AgentUpdate {
                     handle: None,
                     name: arg("name").map(String::from),
@@ -4339,6 +4354,7 @@ impl Server {
                         }
                         None => None,
                     },
+                    effort: effort.clone().filter(|_| !handoff),
                 };
                 let updated = self.store.update_agent(a.id, &update).await?.ok_or_else(|| anyhow!("agent vanished"))?;
                 let new_tags: Option<Vec<String>> = args
@@ -4355,7 +4371,7 @@ impl Server {
                 };
                 if let (Some((owner, runner)), Some(cli)) = (switch_on, cli) {
                     let model = arg("model").unwrap_or(&a.model).to_string();
-                    let handed = self.hand_off(&updated, owner, Some(runner.id), &runner.name, cli.to_string(), model, arg("memory")).await?;
+                    let handed = self.hand_off(&updated, owner, Some(runner.id), &runner.name, cli.to_string(), model, arg("memory"), effort).await?;
                     return Ok(format!("{handed}{vertex_note}"));
                 }
                 let mut payload = json!({

@@ -122,7 +122,7 @@ import { EquipCard, OmpModelsSection } from "./omp-models";
 import { OutcomeOfferCard, RuleOfferCard } from "./offer-cards";
 import { ContextButton, QuestContextPicker, useAgentContext } from "./context-control";
 import { CliMark, CliPicker, ModelPicker, cliModelsFor, useOmpAgentModels } from "./runtime-controls";
-import { ApprovalRow, AskingRow, QuestContextRow, ReviewerRow, KitSection, MainAgentRow, PowersSection, ResetContextRow, TidyHistoryRow, UsageSection, RemoveAgentButton, ArchiveAgentRow, SchedulesSection, SubscriptionsSection, FeedsSection, TagChips } from "./agent-manage";
+import { ApprovalRow, AskingRow, EffortRow, QuestContextRow, ReviewerRow, KitSection, MainAgentRow, PowersSection, ResetContextRow, TidyHistoryRow, UsageSection, RemoveAgentButton, ArchiveAgentRow, SchedulesSection, SubscriptionsSection, FeedsSection, TagChips } from "./agent-manage";
 import { isDesktopApp } from "@/lib/desktop";
 import { AgentRunnerSelector, DesktopStatusButton } from "./desktop-devices";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
@@ -1639,6 +1639,7 @@ function AgentDialog({
                   <div className="space-y-4">
                     <MainAgentRow agent={agent} isMain={isMain} canMakeMain={!!meId && agent.owner_user_id === meId} onMakeMain={onMakeMain} />
                     <AgentSettings key={`${agent.cli}:${agent.model}:${agent.pending_switch ? `${agent.pending_switch.cli}:${agent.pending_switch.model}` : ""}:${(agent.tags ?? []).join(",")}`} agent={agent} onUpdated={onAgentUpdated} />
+                    <EffortRow agent={agent} canChange={access.manage} onUpdated={onAgentUpdated} />
                   </div>
                 </SettingsGroup>
               )}

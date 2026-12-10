@@ -1119,6 +1119,15 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_agent_effort_becomes_the_reasoning_effort_for_lean_and_work_runs() {
+        let saved = loka_shared::effort::first_set(None, Some("minimal"), || None);
+        assert_eq!(work_effort(saved.as_deref(), true).as_deref(), Some("minimal"));
+        assert_eq!(work_effort(saved.as_deref(), false).as_deref(), Some("minimal"));
+        let unset = loka_shared::effort::first_set(None, None, || None);
+        assert_eq!(work_effort(unset.as_deref(), true), None);
+    }
+
+    #[test]
     fn translates_mcp_json_to_config_overrides() {
         let json = r#"{"mcpServers":{"mac-linear":{"command":"/bin/linear","args":["serve"]},"remote":{"url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer credential \"quoted\"","X-API-Key":"secret-key"}},"slack":{"command":"/usr/bin/python3","args":["slack_mcp.py"],"default_tools_approval_mode":"approve"},"explicit_writes":{"url":"https://mcp.example.com/writes","default_tools_approval_mode":"writes"},"world":{"command":"/bin/loka","args":["mcp"],"env":{"WORLD_AGENT_ID":"abc"}}}}"#;
         let (restricted, child_env) = mcp_overrides(json, &Default::default(), false).unwrap();

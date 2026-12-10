@@ -31,8 +31,8 @@ pub fn asked_effort(asked_by: Option<&serde_json::Value>) -> Option<String> {
         .map(String::from)
 }
 
-pub fn session_effort(backend: &str, asked_by: Option<&serde_json::Value>) -> Option<String> {
-    asked_effort(asked_by).or_else(|| effort_for(backend))
+pub fn session_effort(backend: &str, asked_by: Option<&serde_json::Value>, saved: Option<&str>) -> Option<String> {
+    crate::effort::first_set(asked_effort(asked_by), saved, || effort_for(backend))
 }
 const MEMORY_SECTION: &str = "## Remembered from quick chats";
 const THREAD_CONTEXT: i64 = 16;
@@ -977,9 +977,12 @@ mod tests {
         let parsed = AsideChoice::parse(Some("codex"), Some("o3")).unwrap().with_effort(Some("high")).unwrap();
         assert_eq!(parsed.effort.as_deref(), Some("high"));
         assert!(AsideChoice::parse(None, None).unwrap().with_effort(Some("turbo")).is_err());
-        assert_eq!(session_effort("claude", Some(&json!({ "effort": "xhigh" }))).as_deref(), Some("xhigh"));
-        assert_eq!(session_effort("claude", Some(&json!({ "effort": "invalid" }))).as_deref(), Some("medium"));
-        assert_eq!(session_effort("claude", None).as_deref(), Some("medium"));
+        assert_eq!(session_effort("claude", Some(&json!({ "effort": "xhigh" })), None).as_deref(), Some("xhigh"));
+        assert_eq!(session_effort("claude", Some(&json!({ "effort": "invalid" })), None).as_deref(), Some("medium"));
+        assert_eq!(session_effort("claude", None, None).as_deref(), Some("medium"));
+        assert_eq!(session_effort("claude", None, Some("max")).as_deref(), Some("max"));
+        assert_eq!(session_effort("claude", Some(&json!({ "effort": "low" })), Some("max")).as_deref(), Some("low"));
+        assert_eq!(session_effort("cursor", None, None), None);
         assert_eq!(asked_effort(Some(&json!({ "effort": "low" }))).as_deref(), Some("low"));
     }
 }

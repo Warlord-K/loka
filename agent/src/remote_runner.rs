@@ -4219,6 +4219,7 @@ fn capabilities() -> Value {
         "folders": shared_folders_view(),
         "slack_capture": slack_capture_view(),
         "models": crate::model_catalog::snapshot(),
+        "efforts": crate::model_catalog::efforts_snapshot(),
         "tools": crate::tools_check::snapshot(),
         "signing": crate::git::workspace::signing_view(),
         "workspaces": workspaces::view()
