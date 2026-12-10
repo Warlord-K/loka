@@ -254,7 +254,6 @@ fn plain_chain(text: &str) -> Option<Plan> {
 struct Segment {
     text: String,
     first: String,
-    block: bool,
 }
 
 #[derive(Default)]
@@ -293,7 +292,7 @@ impl Splitter {
             if self.nested && !block {
                 return None;
             }
-            self.segments.push(Segment { text, first, block });
+            self.segments.push(Segment { text, first });
         }
         self.nested = false;
         Some(())
