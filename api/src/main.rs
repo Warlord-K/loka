@@ -172,6 +172,7 @@ async fn main() -> anyhow::Result<()> {
                 .patch(routes::world::update_agent)
                 .delete(routes::world::delete_agent),
         )
+        .route("/world/agents/{id}/efforts", get(routes::world::agent_efforts))
         .route("/world/agents/{id}/tidy", post(routes::world::tidy_agent))
         .route("/world/agents/{id}/reset-context", post(routes::world::reset_context))
         .route("/world/agents/{id}/context", get(routes::world::agent_context).patch(routes::world::update_context))

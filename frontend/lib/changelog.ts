@@ -12,6 +12,7 @@ export const CHANGELOG: ChangelogEntry[] = [
       "**One-click connections**: connect Linear, Notion, Gmail and Google Calendar from chat or Settings, so agents can check your calendar, search mail, draft replies and work with your issues and docs.",
       "**Schedules that check before waking AI**: a schedule can run a script, a web request or a tool on your Mac and wake your agent only when the result matches, so quiet checks cost nothing.",
       "**Watches and feeds that wake only for what matters**: give one a condition, like only failed CI, and every other event costs no AI turn.",
+      "**Reasoning effort per agent**: set how hard an agent thinks in its settings or by asking it. The list shows only what that agent's tool and model support, and switching the tool or model drops a level the new one cannot run.",
       "**New task on the quest board**: hand work straight to an agent with an optional handoff note.",
       "Agents can offer to save a rule or suggest a next step as a card you accept in one click, and Home has a Teach me card with features to try next.",
       "Search forgives typos, quick chats let you pick the tool, model and thinking effort, and you can open any agent in a terminal from its chat.",

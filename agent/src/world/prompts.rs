@@ -3882,6 +3882,7 @@ report -->"#;
             quest_context: "lean".into(),
             asking: "off".into(),
             crew_variants: Value::Array(vec![]),
+            effort: None,
             is_main,
             jobs: Value::Array(vec![]),
         }

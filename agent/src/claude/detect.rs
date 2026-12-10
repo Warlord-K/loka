@@ -389,6 +389,10 @@ impl Caps {
         EFFORT_ORDER[..rank].iter().rev().find(|e| self.efforts.iter().any(|known| known == *e)).copied()
     }
 
+    pub(crate) fn effort_levels(&self) -> Vec<loka_shared::effort::Effort> {
+        loka_shared::effort::Effort::parse_all(self.efforts.iter().map(String::as_str))
+    }
+
     pub(crate) fn outdated(&self) -> Option<String> {
         let missing: Vec<&str> = REQUIRED_FLAGS.iter().copied().filter(|flag| !self.has(flag)).collect();
         if missing.is_empty() {

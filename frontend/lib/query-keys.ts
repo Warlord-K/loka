@@ -22,6 +22,7 @@ export const qk = {
     usage: (id: string) => ["world", "agent", id, "usage"] as const,
     crewPreview: (id: string, runnerId: string | null, cli: string, model: string) => ["world", "agent", id, "crew-preview", runnerId, cli, model] as const,
     kit: (id: string) => ["world", "agent", id, "kit"] as const,
+    efforts: (id: string, cli: string, model: string) => ["world", "agent", id, "efforts", cli, model] as const,
     context: (id: string) => ["world", "agent", id, "context"] as const,
   },
 };

@@ -826,13 +826,20 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
         Some(id) if matches!(run.kind.as_str(), "task" | "followup" | "review") => ctx.store.quest_options(id).await.ok(),
         _ => None,
     };
+    let device = serde_json::json!({ "efforts": crate::model_catalog::efforts_snapshot() });
+    let saved_effort = crate::efforts::applicable(&ctx.store, &agent, &session.backend, &session.model, Some(&device)).await;
+    let saved_effort = saved_effort.as_deref();
     let effort = if run.kind == "quick" {
-        loka_shared::quick::session_effort(&session.backend, session.asked_by.as_ref())
+        loka_shared::quick::session_effort(&session.backend, session.asked_by.as_ref(), saved_effort)
     } else if run.kind == "aside" {
-        loka_shared::quick::asked_effort(session.asked_by.as_ref())
-            .or_else(|| (session.backend == "omp").then(loka_shared::backends::omp_chat_thinking).flatten())
+        loka_shared::effort::first_set(loka_shared::quick::asked_effort(session.asked_by.as_ref()), saved_effort, || {
+            (session.backend == "omp").then(loka_shared::backends::omp_chat_thinking).flatten()
+        })
+    } else if run.kind == "review" {
+        None
     } else {
-        quest.as_ref().filter(|_| run.kind != "review").and_then(|q| q.effort_for(&session.backend))
+        let quest_effort = quest.as_ref().and_then(|q| q.effort_for(&session.backend));
+        loka_shared::effort::first_set(quest_effort, saved_effort, || None)
     };
     let fast = quest.as_ref().is_some_and(|q| q.fast_for(&session.backend));
     let answer_payloads = ctx.store.run_answer_payloads(run.id).await?;

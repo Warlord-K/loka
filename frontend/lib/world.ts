@@ -33,6 +33,10 @@ function withAvatars<T extends { id: string; avatar?: string | null }>(people: T
 export { lookFor };
 export type { AwaySummary };
 
+export type AgentEfforts = { cli: string; model: string; efforts: string[]; saved: string | null };
+
+export const EFFORT_LABELS: Record<string, string> = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+
 export type BackendModels = { models: string[]; default_model: string; labels?: Record<string, string>; default?: boolean };
 
 export const RUN_PAGE = 60;
@@ -125,6 +129,7 @@ export interface WorldAgent {
   approval_mode?: ApprovalMode;
   quest_context?: QuestContext;
   asking?: Asking;
+  effort?: string | null;
   crew_variants?: MixSlot[] | null;
   reviewer?: ReviewerChoice | null;
   paused_reason?: string | null;
@@ -1871,7 +1876,7 @@ export const worldApi = {
     fetch("/api/world/assistant", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).then((r) =>
       json<WorldAgent>(r),
     ),
-  update: (id: string, patch: Partial<Pick<WorldAgent, "name" | "persona" | "cli" | "model" | "avatar_emoji" | "look" | "gear" | "tags" | "expertise" | "revoked_powers" | "visibility" | "approval_mode" | "quest_context" | "asking" | "crew_variants" | "reviewer" | "daily_budget_usd" | "daily_token_budget">> & { handle?: string; paused?: boolean; archived?: boolean; delete_after_days?: number | null }) =>
+  update: (id: string, patch: Partial<Pick<WorldAgent, "name" | "persona" | "cli" | "model" | "avatar_emoji" | "look" | "gear" | "tags" | "expertise" | "revoked_powers" | "visibility" | "approval_mode" | "quest_context" | "asking" | "crew_variants" | "reviewer" | "daily_budget_usd" | "daily_token_budget">> & { handle?: string; paused?: boolean; archived?: boolean; delete_after_days?: number | null; effort?: string | null }) =>
     fetch(`/api/world/agents/${id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
@@ -2040,6 +2045,13 @@ export const worldApi = {
     fetch(`/api/world/sessions/${id}/runs?limit=${RUN_PAGE}${before ? `&before=${encodeURIComponent(before)}` : ""}${light ? "&light=true" : ""}`, { cache: "no-store" }).then((r) => json<SessionRun[]>(r)),
   runText: (id: string) => fetch(`/api/world/runs/${id}/text`, { cache: "no-store" }).then((r) => json<{ prompt: string; output: string | null }>(r)),
   tidyHistory: (id: string) => fetch(`/api/world/agents/${id}/tidy`, { method: "POST" }).then((r) => json<{ removed: number }>(r)),
+  agentEfforts: (id: string, cli?: string, model?: string) => {
+    const params = new URLSearchParams();
+    if (cli) params.set("cli", cli);
+    if (model) params.set("model", model);
+    const query = params.size ? `?${params}` : "";
+    return fetch(`/api/world/agents/${id}/efforts${query}`, { cache: "no-store" }).then((r) => json<AgentEfforts>(r));
+  },
   resetContext: (id: string) => fetch(`/api/world/agents/${id}/reset-context`, { method: "POST" }).then((r) => json<{ queued: boolean }>(r)),
   runEvents: (id: string, after?: number, complete = false) =>
     collectRunEventPages(

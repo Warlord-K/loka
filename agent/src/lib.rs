@@ -7,6 +7,8 @@ fn passed_on_to_clis(_: &str) -> bool {
     false
 }
 
+#[path = "efforts/mod.rs"]
+pub mod efforts;
 #[path = "world/prompts.rs"]
 mod prompts;
 

@@ -159,6 +159,9 @@ pub struct WorldAgent {
     #[sqlx(default)]
     #[serde(default)]
     pub crew_variants: Value,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub effort: Option<String>,
     pub is_main: bool,
     pub jobs: Value,
 }
@@ -2513,6 +2516,8 @@ pub struct AgentUpdate {
     pub asking: Option<String>,
     #[serde(default)]
     pub crew_variants: Option<Vec<Value>>,
+    #[serde(default, deserialize_with = "explicit_null")]
+    pub effort: Option<Value>,
 }
 
 pub const MAX_RULE_TARGETS: usize = 50;
@@ -2524,6 +2529,14 @@ pub const FRESH_START_RECENT_QUESTS: i64 = 3;
 pub const MAX_DAILY_TOKEN_BUDGET: f64 = 10_000_000_000.0;
 
 impl AgentUpdate {
+    pub fn effort_change(&self) -> Option<Value> {
+        match self.effort.as_ref()? {
+            Value::String(raw) => crate::effort::Effort::parse(raw).map(|effort| Value::String(effort.as_str().to_string())),
+            Value::Null => Some(Value::Null),
+            _ => None,
+        }
+    }
+
     pub fn budget_valid(&self) -> bool {
         let money = match &self.daily_budget_usd {
             None | Some(Value::Null) => true,
@@ -2648,7 +2661,7 @@ pub struct RunOutcome<'a> {
     pub cache_usage_measured: bool,
 }
 
-const AGENT_COLUMNS: &str = "id, slug, name, avatar_emoji, cli, model, system_prompt_addendum, persona, role, look, gear, status, status_detail, owner_user_id, visibility, paused_reason, archived_at, archive_delete_at, tags, expertise, created_at, revoked_powers, approval_mode, reviewer, daily_budget_usd, daily_token_budget, agent_profiles.org_id, agent_profiles.quest_context, agent_profiles.asking, agent_profiles.crew_variants,
+const AGENT_COLUMNS: &str = "id, slug, name, avatar_emoji, cli, model, system_prompt_addendum, persona, role, look, gear, status, status_detail, owner_user_id, visibility, paused_reason, archived_at, archive_delete_at, tags, expertise, created_at, revoked_powers, approval_mode, reviewer, daily_budget_usd, daily_token_budget, agent_profiles.org_id, agent_profiles.quest_context, agent_profiles.asking, agent_profiles.crew_variants, agent_profiles.effort,
     (EXISTS (SELECT 1 FROM users u WHERE u.main_agent_id = agent_profiles.id) OR EXISTS (SELECT 1 FROM org_members om WHERE om.main_agent_id = agent_profiles.id)) AS is_main,
     agent_profiles.runner_id,
     (SELECT r.name FROM world_runners r WHERE r.id = agent_profiles.runner_id) AS runner_name,
@@ -4472,6 +4485,7 @@ impl WorldStore {
                quest_context = COALESCE($17, quest_context),
                asking = COALESCE($18, asking),
                crew_variants = COALESCE($19, crew_variants),
+               effort = CASE WHEN $20::jsonb IS NULL THEN effort WHEN $20::jsonb = 'null'::jsonb THEN NULL ELSE $20::jsonb #>> '{{}}' END,
                updated_at = NOW()
              WHERE id = $1 RETURNING {AGENT_COLUMNS}"
         );
@@ -4498,6 +4512,7 @@ impl WorldStore {
                 .bind(u.quest_context.as_deref().and_then(|c| crate::context::QuestContext::parse(c).ok()).map(|c| c.as_str()))
                 .bind(u.asking.as_deref().and_then(|a| crate::quest_questions::Asking::parse(a).ok()).map(|a| a.as_str()))
                 .bind(u.crew_variants.as_deref().and_then(|v| crate::quest_questions::clean_crew_variants(v, None).ok()))
+                .bind(u.effort_change())
         };
         if visibility.is_none() {
             return Ok(save().fetch_optional(&self.pool).await?);
@@ -11998,6 +12013,54 @@ pub(crate) mod tests {
         sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent_id).execute(&pool).await?;
         sqlx::query("DELETE FROM users WHERE id = ANY($1)").bind(&people).execute(&pool).await?;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_agent_saves_clears_and_ignores_effort_levels() -> anyhow::Result<()> {
+        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        let _db = steer_db().read().await;
+        let pool = PgPoolOptions::new().max_connections(test_connections()).connect(&url).await?;
+        let store = WorldStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("effort-{tag}@example.test"))
+            .fetch_one(&pool)
+            .await?;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Effort', 'claude', 'sonnet', $2) RETURNING id",
+        )
+        .bind(format!("effort-{tag}"))
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+        let agent = store.get_agent(agent_id).await?.expect("agent");
+        assert_eq!(agent.effort, None, "agents start with the CLI's own setting");
+        let change = |value: Value| AgentUpdate { effort: Some(value), ..Default::default() };
+        let saved = store.update_agent(agent_id, &change(json!("XHigh"))).await?.expect("agent");
+        assert_eq!(saved.effort.as_deref(), Some("xhigh"));
+        let renamed = store.update_agent(agent_id, &AgentUpdate { name: Some("Renamed".into()), ..Default::default() }).await?.expect("agent");
+        assert_eq!(renamed.effort.as_deref(), Some("xhigh"), "an update that does not mention effort keeps it");
+        let ignored = store.update_agent(agent_id, &change(json!("turbo"))).await?.expect("agent");
+        assert_eq!(ignored.effort.as_deref(), Some("xhigh"), "an unknown level never reaches the row");
+        let cleared = store.update_agent(agent_id, &change(Value::Null)).await?.expect("agent");
+        assert_eq!(cleared.effort, None);
+        let refused = sqlx::query("UPDATE agent_profiles SET effort = 'turbo' WHERE id = $1").bind(agent_id).execute(&pool).await;
+        assert!(refused.is_err(), "the check constraint refuses unknown levels");
+        Ok(())
+    }
+
+    #[test]
+    fn effort_updates_read_null_as_clear_and_absent_as_keep() {
+        let update: AgentUpdate = serde_json::from_value(json!({ "effort": null })).unwrap();
+        assert_eq!(update.effort_change(), Some(Value::Null));
+        let update: AgentUpdate = serde_json::from_value(json!({ "effort": "High" })).unwrap();
+        assert_eq!(update.effort_change(), Some(json!("high")));
+        let update: AgentUpdate = serde_json::from_value(json!({ "effort": "turbo" })).unwrap();
+        assert_eq!(update.effort_change(), None);
+        let update: AgentUpdate = serde_json::from_value(json!({ "name": "x" })).unwrap();
+        assert_eq!(update.effort_change(), None);
     }
 
     #[tokio::test]

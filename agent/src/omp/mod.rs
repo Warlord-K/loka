@@ -2072,6 +2072,26 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_saved_agent_effort_becomes_the_thinking_level_unless_a_message_picked_one() {
+        let dir = std::env::temp_dir().join(format!("loka-omp-saved-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        async fn thinking(dir: &std::path::Path, effort: Option<&str>) -> Option<String> {
+            let mut opts = options(dir, "hi", "anthropic/claude-sonnet-4-5", None, false);
+            opts.effort = effort;
+            opts.lean = true;
+            let (cmd, _run_dir, _) = build_command_in(&opts, false, dir.join("sessions")).await.unwrap();
+            let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            args.iter().position(|a| a == "--thinking").and_then(|at| args.get(at + 1).cloned())
+        }
+        let saved = loka_shared::effort::first_set(None, Some("max"), || Some("low".into()));
+        assert_eq!(thinking(&dir, saved.as_deref()).await.as_deref(), Some("max"));
+        let message = loka_shared::effort::first_set(Some("minimal".into()), Some("max"), || None);
+        assert_eq!(thinking(&dir, message.as_deref()).await.as_deref(), Some("minimal"));
+        assert_eq!(thinking(&dir, None).await, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn build_command_applies_explicit_thinking_and_writes_mcp_startup_timeout() {
         let dir = std::env::temp_dir().join(format!("loka-omp-build-{}", uuid::Uuid::new_v4()));
         let sessions = dir.join("sessions");

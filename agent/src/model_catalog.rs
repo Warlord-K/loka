@@ -7,6 +7,7 @@ use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
+use loka_shared::effort::{Effort, EffortCatalog};
 use tracing::{debug, info, warn};
 
 const REFRESH_EVERY: Duration = Duration::from_secs(30 * 60);
@@ -24,6 +25,17 @@ const BACKENDS: &[(&str, &str)] = &[
 pub struct ModelOption {
     pub id: String,
     pub label: String,
+    pub efforts: Option<Vec<Effort>>,
+    pub aliases: Vec<String>,
+}
+
+impl ModelOption {
+    fn new(backend: &str, id: &str, label: &str, raw: Option<&Value>) -> Self {
+        let driver = crate::efforts::driver(backend);
+        let efforts = raw.and_then(|raw| driver?.reported_by_cli(raw));
+        let aliases = raw.zip(driver).map(|(raw, driver)| driver.aliases(raw)).unwrap_or_default();
+        Self { id: id.to_string(), label: label.to_string(), efforts, aliases }
+    }
 }
 
 fn cache() -> &'static Mutex<Map<String, Value>> {
@@ -31,8 +43,45 @@ fn cache() -> &'static Mutex<Map<String, Value>> {
     CACHE.get_or_init(|| Mutex::new(Map::new()))
 }
 
+fn efforts_cache() -> &'static Mutex<EffortCatalog> {
+    static CACHE: OnceLock<Mutex<EffortCatalog>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(EffortCatalog::default()))
+}
+
 pub fn snapshot() -> Value {
     Value::Object(cache().lock().unwrap().clone())
+}
+
+pub fn efforts_snapshot() -> Value {
+    efforts_cache().lock().unwrap().to_value()
+}
+
+async fn reported_efforts(backend: &str, models: &[ModelOption]) -> EffortCatalog {
+    let mut reported = EffortCatalog::default();
+    let mut shared: Option<Vec<Effort>> = None;
+    for model in models {
+        let Some(efforts) = &model.efforts else {
+            continue;
+        };
+        reported.insert(backend, &model.id, efforts);
+        for alias in &model.aliases {
+            reported.insert_missing(backend, alias, efforts);
+        }
+        shared = Some(match shared {
+            Some(common) => common.into_iter().filter(|level| efforts.contains(level)).collect(),
+            None => efforts.clone(),
+        });
+    }
+    if let (Some(common), "claude") = (shared.as_mut(), backend) {
+        let levels = crate::claude::detect::detected().await.map(|launch| launch.caps.effort_levels()).unwrap_or_default();
+        if !levels.is_empty() {
+            common.retain(|level| levels.contains(level));
+        }
+    }
+    if let Some(shared) = shared {
+        reported.insert(backend, loka_shared::effort::ANY_MODEL, &shared);
+    }
+    reported
 }
 
 pub fn spawn_refresh() {
@@ -46,12 +95,25 @@ pub fn spawn_refresh() {
 
 async fn refresh() {
     let mut found = Map::new();
+    let mut efforts = Vec::new();
     for (backend, bin) in BACKENDS {
         if !loka_shared::backends::enabled_here(backend) || !installed(backend, bin) {
             continue;
         }
         match tokio::time::timeout(DISCOVERY_TIMEOUT, discover(backend)).await {
             Ok(Ok(models)) if !models.is_empty() => {
+                let reported = reported_efforts(backend, &models).await;
+                for model in &models {
+                    let Some(levels) = &model.efforts else {
+                        continue;
+                    };
+                    for name in std::iter::once(&model.id).chain(&model.aliases) {
+                        efforts.push((*backend, name.clone(), levels.clone()));
+                    }
+                }
+                if let Some(any) = reported.get(backend, loka_shared::effort::ANY_MODEL) {
+                    efforts.push((*backend, loka_shared::effort::ANY_MODEL.to_string(), any));
+                }
                 found.insert(
                     backend.to_string(),
                     Value::Array(models.into_iter().map(|m| json!([m.id, m.label])).collect()),
@@ -66,6 +128,11 @@ async fn refresh() {
             Err(_) => debug!(backend, "Model discovery timed out"),
         }
     }
+    let mut published = efforts_cache().lock().unwrap();
+    for (backend, model, levels) in efforts {
+        published.insert(backend, &model, &levels);
+    }
+    drop(published);
     let mut current = cache().lock().unwrap();
     for (backend, models) in found {
         if current.get(&backend) != Some(&models) {
@@ -176,10 +243,7 @@ fn parse_claude(response: &Value) -> Vec<ModelOption> {
         .flatten()
         .filter_map(|m| {
             let id = m.get("value")?.as_str()?;
-            (id != "default").then(|| ModelOption {
-                id: id.to_string(),
-                label: m.get("displayName").and_then(Value::as_str).unwrap_or(id).to_string(),
-            })
+            (id != "default").then(|| ModelOption::new("claude", id, m.get("displayName").and_then(Value::as_str).unwrap_or(id), Some(m)))
         })
         .collect()
 }
@@ -205,10 +269,7 @@ fn parse_codex(response: &Value) -> Vec<ModelOption> {
         .filter(|m| !m.get("hidden").and_then(Value::as_bool).unwrap_or(false))
         .filter_map(|m| {
             let id = m.get("model").or_else(|| m.get("id"))?.as_str()?;
-            Some(ModelOption {
-                id: id.to_string(),
-                label: m.get("displayName").and_then(Value::as_str).unwrap_or(id).to_string(),
-            })
+            Some(ModelOption::new("codex", id, m.get("displayName").and_then(Value::as_str).unwrap_or(id), Some(m)))
         })
         .collect()
 }
@@ -248,10 +309,7 @@ fn parse_omp(listing: &Value, models_yml: Option<&str>) -> Vec<ModelOption> {
         })
         .filter_map(|m| {
             let id = m.get("selector")?.as_str()?;
-            Some(ModelOption {
-                id: id.to_string(),
-                label: m.get("name").and_then(Value::as_str).unwrap_or(id).to_string(),
-            })
+            Some(ModelOption::new("omp", id, m.get("name").and_then(Value::as_str).unwrap_or(id), Some(m)))
         })
         .collect()
 }
@@ -274,7 +332,7 @@ fn parse_cursor(text: &str) -> Vec<ModelOption> {
         .filter_map(|line| line.trim().split_once(" - "))
         .map(|(id, label)| (id.trim(), label.trim().trim_end_matches("(current)").trim_end_matches("(default)").trim()))
         .filter(|(id, _)| !id.is_empty() && !id.contains(' ') && *id != "auto" && seen.insert(id.to_string()))
-        .map(|(id, label)| ModelOption { id: id.to_string(), label: label.to_string() })
+        .map(|(id, label)| ModelOption::new("cursor", id, label, None))
         .collect()
 }
 
@@ -291,7 +349,7 @@ fn parse_lines(text: &str, keep: impl Fn(&str) -> bool) -> Vec<ModelOption> {
     text.lines()
         .filter_map(|line| line.trim().trim_start_matches("* ").split_whitespace().next())
         .filter(|id| keep(id) && seen.insert(id.to_string()))
-        .map(|id| ModelOption { id: id.to_string(), label: id.to_string() })
+        .map(|id| ModelOption::new("", id, id, None))
         .collect()
 }
 
@@ -318,7 +376,7 @@ mod tests {
         ]}});
         assert_eq!(
             parse_codex(&response),
-            [ModelOption { id: "gpt-6.1-sol".into(), label: "GPT-6.1-Sol".into() }]
+            [ModelOption { id: "gpt-6.1-sol".into(), label: "GPT-6.1-Sol".into(), efforts: None, aliases: Vec::new() }]
         );
     }
 
@@ -336,12 +394,60 @@ mod tests {
     }
 
     #[test]
+    fn discovery_keeps_the_efforts_each_cli_reports_per_model() {
+        let claude = json!({"response": {"response": {"models": [
+            {"value": "opus", "displayName": "Opus", "supportsEffort": true, "supportedEffortLevels": ["low", "high", "max"]},
+            {"value": "haiku", "displayName": "Haiku", "supportsEffort": false}
+        ]}}});
+        let found: Vec<_> = parse_claude(&claude).into_iter().map(|m| (m.id, m.efforts)).collect();
+        assert_eq!(found, [("opus".into(), Some(vec![Effort::Low, Effort::High, Effort::Max])), ("haiku".into(), Some(vec![]))]);
+
+        let codex = json!({"result": {"data": [
+            {"model": "gpt-6.1-sol", "supportedReasoningEfforts": [{"reasoningEffort": "minimal"}, {"reasoningEffort": "high"}]},
+            {"model": "gpt-old"}
+        ]}});
+        let found: Vec<_> = parse_codex(&codex).into_iter().map(|m| m.efforts).collect();
+        assert_eq!(found, [Some(vec![Effort::Minimal, Effort::High]), None]);
+
+        let omp = json!({"models": [
+            {"provider": "fal", "kind": "chat", "selector": "fal/glm-5.3", "reasoning": true, "thinking": ["low", "high", "max"]},
+            {"provider": "fal", "kind": "chat", "selector": "fal/kimi-k3", "reasoning": true}
+        ]});
+        let found: Vec<_> = parse_omp(&omp, None).into_iter().map(|m| m.efforts).collect();
+        assert_eq!(found, [Some(vec![Effort::Low, Effort::High, Effort::Max]), None]);
+        assert!(parse_cursor("composer-2.5 - Composer 2.5\n").iter().all(|m| m.efforts.is_none()));
+    }
+
+    #[tokio::test]
+    async fn models_the_cli_did_not_describe_get_only_what_every_described_model_shares() {
+        let models = vec![
+            ModelOption::new("omp", "fal/glm-5.3", "GLM", Some(&json!({"thinking": ["low", "high", "max"]}))),
+            ModelOption::new("omp", "fal/kimi", "Kimi", Some(&json!({"thinking": ["low", "medium", "high"]}))),
+            ModelOption::new("omp", "fal/other", "Other", Some(&json!({"reasoning": true}))),
+        ];
+        let reported = reported_efforts("omp", &models).await;
+        assert_eq!(crate::efforts::available_efforts("omp", "fal/glm-5.3", &reported), [Effort::Low, Effort::High, Effort::Max]);
+        assert_eq!(crate::efforts::available_efforts("omp", "fal/other", &reported), [Effort::Low, Effort::High]);
+        assert_eq!(crate::efforts::available_efforts("omp", "fal/never-listed", &reported), [Effort::Low, Effort::High]);
+        assert!(crate::efforts::available_efforts("codex", "gpt-5", &reported).is_empty());
+    }
+
+    #[tokio::test]
+    async fn claude_aliases_share_the_levels_of_their_model() {
+        let opus = json!({"value": "opus", "resolvedModel": "claude-opus-5-5", "supportsEffort": true, "supportedEffortLevels": ["low", "high"]});
+        let models = vec![ModelOption::new("claude", "opus", "Opus", Some(&opus))];
+        assert_eq!(models[0].aliases, ["claude-opus-5-5"]);
+        let reported = reported_efforts("claude", &models).await;
+        assert_eq!(crate::efforts::available_efforts("claude", "claude-opus-5-5", &reported), [Effort::Low, Effort::High]);
+    }
+
+    #[test]
     fn cursor_listing_keeps_ids_and_labels() {
         let text = "Available models\n\nauto - Auto (default)\ncomposer-2.5 - Composer 2.5 (current)\ngpt-5.2 - GPT-5.2\nTip: use --model\n";
         let models = parse_cursor(text);
         assert_eq!(models, vec![
-            ModelOption { id: "composer-2.5".into(), label: "Composer 2.5".into() },
-            ModelOption { id: "gpt-5.2".into(), label: "GPT-5.2".into() },
+            ModelOption { id: "composer-2.5".into(), label: "Composer 2.5".into(), efforts: None, aliases: Vec::new() },
+            ModelOption { id: "gpt-5.2".into(), label: "GPT-5.2".into(), efforts: None, aliases: Vec::new() },
         ]);
     }
 

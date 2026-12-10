@@ -368,6 +368,15 @@ pub(crate) async fn apply_agent_update(
         return Err(reject(StatusCode::BAD_REQUEST, "invalid_handle", Some("Handles use lowercase letters, digits and dashes")));
     }
     let before = load(&state, id).await.map_err(|status| reject(status, "internal", None))?;
+    {
+        let model = body.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).unwrap_or(&before.model);
+        let cli = body.cli.as_deref().map(str::trim).unwrap_or(&before.cli);
+        let target_changed = cli != before.cli || model != before.model;
+        let capabilities = state.runners.agent_capabilities(&before).await.map_err(|e| reject(internal(e), "internal", None))?;
+        let reported = loka_agent::efforts::catalog_for(&state.world, &before, capabilities.as_ref()).await.map_err(|e| reject(internal(e), "internal", None))?;
+        body.effort = loka_agent::efforts::change(before.effort.as_deref(), body.effort.as_ref(), cli, model, target_changed, &reported)
+            .map_err(|message| reject(StatusCode::BAD_REQUEST, "invalid_effort", Some(&message)))?;
+    }
     let mut switch = None;
     if let Some(cli) = body.cli.clone() {
         if state
@@ -378,7 +387,7 @@ pub(crate) async fn apply_agent_update(
         {
             let model = body.model.take().unwrap_or_else(|| before.model.clone());
             body.cli = None;
-            switch = Some((cli, model));
+            switch = Some((cli, model, body.effort.take()));
         }
     }
     if switch.is_none() && (body.cli.is_some() || body.model.is_some()) {
@@ -390,7 +399,7 @@ pub(crate) async fn apply_agent_update(
         .await
         .map_err(|e| reject(internal(e), "internal", None))?
         .ok_or_else(|| reject(StatusCode::NOT_FOUND, "not_found", None))?;
-    if let Some((cli, model)) = switch {
+    if let Some((cli, model, effort)) = switch {
         let owner = before.owner_user_id.ok_or_else(|| reject(StatusCode::CONFLICT, "no_owner", None))?;
         let runner = state
             .runners
@@ -401,7 +410,7 @@ pub(crate) async fn apply_agent_update(
         let by = state.world.user_display_name(user.0).await.map_err(|e| reject(internal(e), "internal", None))?;
         let intro = format!("{} switched you to {cli} {model}.", by.as_deref().unwrap_or("Your owner"));
         let summary = state.world.handoff_memory(id, &intro).await.map_err(|e| reject(internal(e), "internal", None))?;
-        let target = AgentMove { runner_id: Some(runner.id), cli, model, summary, by };
+        let target = AgentMove { runner_id: Some(runner.id), cli, model, summary, by, effort };
         match state.runners.move_agent(owner, id, &target, false).await {
             Ok(_) => {}
             Err(HandoffRunnerError::Busy) => state.runners.queue_move(id, &target).await.map_err(|e| reject(internal(e), "internal", None))?,
@@ -3590,6 +3599,31 @@ pub async fn agent_context(
 ) -> Result<Json<loka_shared::context::ContextView>, StatusCode> {
     let agent = load(&state, id).await?;
     Ok(Json(state.world.context_view(&agent).await.map_err(internal)?))
+}
+
+#[derive(serde::Deserialize)]
+pub struct EffortsQuery {
+    cli: Option<String>,
+    model: Option<String>,
+}
+
+pub async fn agent_efforts(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    axum::extract::Query(query): axum::extract::Query<EffortsQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    let agent = load(&state, id).await?;
+    let cli = query.cli.as_deref().map(str::trim).filter(|c| !c.is_empty()).unwrap_or(&agent.cli);
+    let model = query.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).unwrap_or(&agent.model);
+    let capabilities = state.runners.agent_capabilities(&agent).await.map_err(internal)?;
+    let reported = loka_agent::efforts::catalog_for(&state.world, &agent, capabilities.as_ref()).await.map_err(internal)?;
+    let efforts = loka_agent::efforts::available_efforts(cli, model, &reported);
+    Ok(Json(json!({
+        "cli": cli,
+        "model": model,
+        "efforts": efforts.iter().map(|effort| effort.as_str()).collect::<Vec<_>>(),
+        "saved": agent.effort,
+    })))
 }
 
 pub async fn update_context(
