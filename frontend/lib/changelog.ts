@@ -6,6 +6,13 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-12-10",
+    title: "Allowed commands run again in Claude quests",
+    items: [
+      "Commands you allow to run on your Mac work again in quests that use a recent Claude Code, instead of being refused as not in a plain form.",
+    ],
+  },
+  {
     date: "2026-11-29",
     title: "A guided start, quests that find their repo, and rules that apply right away",
     items: [
