@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use super::Server;
 
-pub(super) const QUEST_TOOLS: &[&str] = &["features", "my_quest", "attach_repo", "wait_for_condition", "submit_report", "submit_verdict", "report_harness_issue"];
+pub(super) const QUEST_TOOLS: &[&str] = &["features", "my_quest", "attach_repo", "wait_for_condition", "reasoning_checkpoint", "read_reasoning_state", "submit_report", "submit_verdict", "report_harness_issue"];
 pub(super) const REVIEW_TOOLS: &[&str] = &["submit_verdict", "report_harness_issue"];
 
 const HARNESS_ISSUE_CATEGORIES: &[&str] = &["sandbox", "runner", "tool", "git", "environment", "prompt", "other"];
@@ -294,7 +294,7 @@ impl Server {
                             "interval_secs": { "type": "integer", "description": format!("Check interval in seconds ({MIN_WAIT_INTERVAL_SECS}-{MAX_WAIT_INTERVAL_SECS}, default {DEFAULT_WAIT_INTERVAL_SECS})") },
                             "interval_minutes": { "type": "number", "description": "Check interval in minutes (alternative to interval_secs, e.g. 1, 2, 5)" },
                             "max_wait_minutes": { "type": "integer", "description": format!("Maximum wait before auto-resuming with a timeout payload ({MIN_WAIT_MAX_MINUTES}-{MAX_WAIT_MAX_MINUTES}, default {DEFAULT_WAIT_MAX_MINUTES})") },
-                            "working_dir": s("Optional absolute working directory for check_command"),
+                            "working_dir": s("Optional working directory inside the runner workspaces folder (relative or absolute path inside it)"),
                             "timeout_secs": { "type": "integer", "description": "Optional per-check timeout in seconds for check_command (5-180, default 60)" }
                         }),
                         &["reason", "match"],
@@ -338,6 +338,49 @@ impl Server {
                         "proceed_without_plan": { "type": "boolean", "description": "Set true only during automatic prework when no plan is needed" }
                     }),
                     &["status", "summary"],
+                ));
+                tools.push(tool(
+                    "reasoning_checkpoint",
+                    "Update the quest Reasoning Ledger after an experiment, or set clock_only to read its clock and budget. Record enough evidence for another model to continue.",
+                    json!({
+                        "clock_only": { "type": "boolean", "description": "Read clock and budget only" },
+                        "hypothesis": s("Working theory"),
+                        "approach": s("Experiment"),
+                        "outcome": { "type": "string", "enum": ["improved", "regressed", "blocked", "inconclusive"], "description": "Result" },
+                        "score": { "type": "number", "description": "Verification score" },
+                        "git_sha": s("Attempt commit"),
+                        "dead_ends": { "type": "array", "items": { "type": "string" }, "description": "Do not retry" },
+                        "open_questions": { "type": "array", "items": { "type": "string" }, "description": "Still unknown" },
+                        "constraints_status": {
+                            "type": "array",
+                            "description": "Current checks",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": s("Check"),
+                                    "status": { "type": "string", "enum": ["pass", "fail", "pending", "unknown"] },
+                                    "detail": s("Evidence")
+                                },
+                                "required": ["name", "status"]
+                            }
+                        },
+                        "checks_summary": {
+                            "type": "array",
+                            "description": "Attempt checks",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": s("Check"),
+                                    "status": { "type": "string", "enum": ["pass", "fail", "pending", "unknown"] },
+                                    "detail": s("Evidence")
+                                },
+                                "required": ["name", "status"]
+                            }
+                        },
+                        "next_plan": s("Next step"),
+                        "key_learning": s("Durable lesson")
+                    }),
+                    &[],
                 ));
             }
         }
@@ -568,7 +611,7 @@ impl Server {
                     .get_session(session_id)
                     .await?
                     .and_then(|s| s.working_dir)
-                    .filter(|d| d.starts_with('/')),
+                    .filter(|d| !d.trim().is_empty()),
             };
             let spec = ScriptSpec::validated(cmd, cwd.as_deref(), timeout_secs, Some(reason))?;
             (KIND_SCRIPT, Some(spec), None)
@@ -694,6 +737,40 @@ impl Server {
             Some(seq) => Ok(format!("Logged harness issue ({}, event #{seq}). Continue your work using an allowed path or record any blocker in your final report.", input.category)),
             None => Ok(format!("Already logged this harness issue ({}). Continue your work using an allowed path or record any blocker in your final report.", input.category)),
         }
+    }
+
+    pub(super) async fn reasoning_checkpoint(&self, args: &Value) -> Result<String> {
+        if !self.read_only || self.review {
+            bail!("reasoning_checkpoint is only available inside a task session");
+        }
+        let Some(task_id) = self.quest else {
+            bail!("reasoning_checkpoint only works inside a quest");
+        };
+        let input: loka_shared::persistent_reasoning::ReasoningCheckpointInput =
+            serde_json::from_value(args.clone()).map_err(|e| anyhow!("invalid reasoning_checkpoint arguments: {e}"))?;
+        let (cli, model) = match self.session {
+            Some(sid) => match self.store.get_session(sid).await? {
+                Some(s) => (s.backend, s.model),
+                None => (self.caller.cli.clone(), self.caller.model.clone()),
+            },
+            None => (self.caller.cli.clone(), self.caller.model.clone()),
+        };
+        let readout = self
+            .store
+            .record_reasoning_checkpoint(task_id, self.session, self.run, &cli, &model, input)
+            .await?;
+        Ok(serde_json::to_string(&readout)?)
+    }
+
+    pub(super) async fn read_reasoning_state(&self, args: &Value) -> Result<String> {
+        let task_id = match args.get("task").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            Some(prefix) => self.reachable_quest(prefix, "read reasoning state for").await?.id,
+            None => self.quest.ok_or_else(|| anyhow!("task is required outside a quest"))?,
+        };
+        let Some(ledger) = self.store.reasoning_ledger(task_id).await? else {
+            bail!("quest not found");
+        };
+        Ok(serde_json::to_string(&ledger)?)
     }
 }
 

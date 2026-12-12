@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import type { AgentMessage, LiveChatSurface, LiveKind, WorldEvent } from "./world";
 
 export type { LiveChatSurface, LiveKind };
@@ -44,7 +44,8 @@ export interface LiveChatDraftOptions {
   quickSessionId?: string | null;
   persistedRunIds: ReadonlySet<string>;
 }
-const MAX_LIVE_RUNS = 64;
+export const MAX_COMPLETED_RUNS = 16;
+const MAX_COMPLETED_THINKING_CHARS = 16_000;
 const MAX_STREAMED_IDS = 128;
 const COMPLETED_TTL_MS = 4000;
 const CONTROL_OPEN = /<!--\s*(?:actions|report|verdict|clarify)\b[\s\S]*?(?:-->|$)/gi;
@@ -53,10 +54,89 @@ const runs = new Map<string, LiveRunState>();
 const streamedRunIds = new Set<string>();
 const completedTimers = new Map<string, () => void>();
 const listeners = new Set<() => void>();
+const agentListeners = new Map<string, Set<() => void>>();
+const runListeners = new Map<string, Set<() => void>>();
+const agentVersions = new Map<string, number>();
+const runVersions = new Map<string, number>();
 let version = 0;
-function emit() {
+const pendingAgents = new Set<string>();
+const pendingRuns = new Set<string>();
+let flushFrame: number | null = null;
+
+function notifyBucket(
+  map: Map<string, Set<() => void>>,
+  versions: Map<string, number>,
+  ids: Iterable<string>,
+) {
+  for (const id of ids) {
+    if (!id) continue;
+    versions.set(id, (versions.get(id) ?? 0) + 1);
+    const bucket = map.get(id);
+    if (bucket) {
+      for (const listener of bucket) listener();
+    }
+  }
+}
+
+function flushPending() {
+  if (flushFrame !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(flushFrame);
+  }
+  flushFrame = null;
+  if (pendingAgents.size === 0 && pendingRuns.size === 0) return;
+  const agents = [...pendingAgents];
+  const runIds = [...pendingRuns];
+  pendingAgents.clear();
+  pendingRuns.clear();
   version += 1;
   for (const listener of listeners) listener();
+  notifyBucket(agentListeners, agentVersions, agents);
+  notifyBucket(runListeners, runVersions, runIds);
+}
+
+function emitScoped(agentIds: Iterable<string>, runIds: Iterable<string>, immediate = false) {
+  for (const id of agentIds) if (id) pendingAgents.add(id);
+  for (const id of runIds) if (id) pendingRuns.add(id);
+  if (immediate || typeof requestAnimationFrame !== "function") {
+    flushPending();
+    return;
+  }
+  if (flushFrame === null) {
+    flushFrame = requestAnimationFrame(flushPending);
+  }
+}
+
+function emitAll() {
+  if (flushFrame !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(flushFrame);
+  }
+  flushFrame = null;
+  pendingAgents.clear();
+  pendingRuns.clear();
+  version += 1;
+  for (const listener of listeners) listener();
+  notifyBucket(agentListeners, agentVersions, [...agentListeners.keys()]);
+  notifyBucket(runListeners, runVersions, [...runListeners.keys()]);
+}
+
+function subscribeBucket(
+  map: Map<string, Set<() => void>>,
+  id: string,
+  listener: () => void,
+): () => void {
+  if (!id) return () => {};
+  let bucket = map.get(id);
+  if (!bucket) {
+    bucket = new Set();
+    map.set(id, bucket);
+  }
+  bucket.add(listener);
+  return () => {
+    const current = map.get(id);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) map.delete(id);
+  };
 }
 
 export function subscribeLive(listener: () => void): () => void {
@@ -66,10 +146,25 @@ export function subscribeLive(listener: () => void): () => void {
   };
 }
 
+export function subscribeLiveAgent(agentId: string, listener: () => void): () => void {
+  return subscribeBucket(agentListeners, agentId, listener);
+}
+
+export function subscribeLiveRun(runId: string, listener: () => void): () => void {
+  return subscribeBucket(runListeners, runId, listener);
+}
+
 export function getLiveVersion(): number {
   return version;
 }
 
+export function getLiveAgentVersion(agentId: string): number {
+  return agentId ? (agentVersions.get(agentId) ?? 0) : 0;
+}
+
+export function getLiveRunVersion(runId: string): number {
+  return runId ? (runVersions.get(runId) ?? 0) : 0;
+}
 export function stripControlBlocks(text: string): string {
   if (!text) return "";
   const cleaned = text.replace(CONTROL_OPEN, "");
@@ -102,6 +197,40 @@ function clearCompletedTimer(runId: string) {
   }
 }
 
+function pruneCompletedBlocks(blocks: LiveBlock[]): LiveBlock[] {
+  const textBlocks: LiveBlock[] = [];
+  let latestThinking: LiveBlock | null = null;
+  for (const b of blocks) {
+    const closed = b.done ? b : { ...b, done: true };
+    if (closed.kind === "text") {
+      textBlocks.push(closed);
+    } else if (closed.kind === "thinking" && closed.text.trim().length > 0) {
+      latestThinking =
+        closed.text.length > MAX_COMPLETED_THINKING_CHARS
+          ? { ...closed, text: closed.text.slice(-MAX_COMPLETED_THINKING_CHARS) }
+          : closed;
+    }
+  }
+  if (latestThinking) textBlocks.push(latestThinking);
+  return textBlocks.sort((a, b) => a.id - b.id);
+}
+
+function pruneCompletedRuns(affectedAgents: Set<string>, affectedRuns: Set<string>): void {
+  const completedIds: string[] = [];
+  for (const [id, state] of runs.entries()) {
+    if (state.completedAt !== null) completedIds.push(id);
+  }
+  const overflow = completedIds.length - MAX_COMPLETED_RUNS;
+  if (overflow <= 0) return;
+  for (let i = 0; i < overflow; i += 1) {
+    const id = completedIds[i];
+    const evicted = runs.get(id);
+    if (evicted) affectedAgents.add(evicted.agentId);
+    affectedRuns.add(id);
+    clearCompletedTimer(id);
+    runs.delete(id);
+  }
+}
 export function applyLiveEvent(ev: WorldEvent): void {
   if (ev.type !== "run.live" || !ev.run_id || !ev.agent_id) return;
   const p = ev.payload ?? {};
@@ -173,16 +302,11 @@ export function applyLiveEvent(ev: WorldEvent): void {
     completedAt: existing?.completedAt ?? null,
   };
 
+  const affectedAgents = new Set<string>([ev.agent_id]);
+  const affectedRuns = new Set<string>([ev.run_id]);
   runs.delete(ev.run_id);
   runs.set(ev.run_id, nextState);
-  if (runs.size > MAX_LIVE_RUNS) {
-    const oldest = runs.keys().next().value;
-    if (oldest) {
-      clearCompletedTimer(oldest);
-      runs.delete(oldest);
-    }
-  }
-
+  pruneCompletedRuns(affectedAgents, affectedRuns);
   if (nextState.chat && nextBlocks.some((b) => b.kind === "text" && stripControlBlocks(b.text).trim().length > 0)) {
     streamedRunIds.add(ev.run_id);
     if (streamedRunIds.size > MAX_STREAMED_IDS) {
@@ -190,7 +314,7 @@ export function applyLiveEvent(ev: WorldEvent): void {
       if (oldest) streamedRunIds.delete(oldest);
     }
   }
-  emit();
+  emitScoped(affectedAgents, affectedRuns, done);
 }
 
 export function markRunCompleted(runId: string | null | undefined, now = Date.now()): void {
@@ -198,41 +322,84 @@ export function markRunCompleted(runId: string | null | undefined, now = Date.no
   const existing = runs.get(runId);
   if (!existing) return;
   if (existing.completedAt !== null) return;
-  const nextBlocks = existing.blocks.map((b) => (b.done ? b : { ...b, done: true }));
+  const nextBlocks = pruneCompletedBlocks(existing.blocks);
+  runs.delete(runId);
   runs.set(runId, { ...existing, blocks: nextBlocks, completedAt: now });
   clearCompletedTimer(runId);
+  const agentId = existing.agentId;
   const timer = setTimeout(() => {
     completedTimers.delete(runId);
-    if (runs.delete(runId)) emit();
+    if (runs.delete(runId)) emitScoped([agentId], [runId], true);
   }, COMPLETED_TTL_MS);
   if (typeof timer === "object" && timer !== null && "unref" in timer && typeof timer.unref === "function") {
     timer.unref();
   }
   completedTimers.set(runId, () => clearTimeout(timer));
-  emit();
+  const affectedAgents = new Set<string>([agentId]);
+  const affectedRuns = new Set<string>([runId]);
+  pruneCompletedRuns(affectedAgents, affectedRuns);
+  emitScoped(affectedAgents, affectedRuns, true);
 }
 
+export function settleCompletedRun(
+  runId: string | null | undefined,
+  options?: { agentId?: string | null; quickSessionId?: string | null; surface?: LiveChatSurface },
+): boolean {
+  if (!runId) return false;
+  const state = runs.get(runId);
+  if (!state || state.completedAt === null) return false;
+  if (options?.agentId && state.agentId !== options.agentId) return false;
+  if (options?.surface && state.chatSurface !== options.surface) return false;
+  if (options?.quickSessionId && state.quickSessionId !== options.quickSessionId) return false;
+  clearCompletedTimer(runId);
+  runs.delete(runId);
+  emitScoped([state.agentId], [runId], true);
+  return true;
+}
+
+export function settleCompletedRunsByIds(
+  runIds: Iterable<string>,
+  options?: { agentId?: string | null; quickSessionId?: string | null; surface?: LiveChatSurface },
+): number {
+  const affectedAgents = new Set<string>();
+  const removedRunIds: string[] = [];
+  for (const runId of runIds) {
+    if (!runId) continue;
+    const state = runs.get(runId);
+    if (!state || state.completedAt === null) continue;
+    if (options?.agentId && state.agentId !== options.agentId) continue;
+    if (options?.surface && state.chatSurface !== options.surface) continue;
+    if (options?.quickSessionId && state.quickSessionId !== options.quickSessionId) continue;
+    clearCompletedTimer(runId);
+    runs.delete(runId);
+    affectedAgents.add(state.agentId);
+    removedRunIds.push(runId);
+  }
+  if (removedRunIds.length > 0) emitScoped(affectedAgents, removedRunIds, true);
+  return removedRunIds.length;
+}
 export function settleCompletedRuns(
   agentId: string | null | undefined,
   options?: { quickSessionId?: string | null; surface?: LiveChatSurface },
 ): void {
   if (!agentId) return;
-  let changed = false;
+  const removedRunIds: string[] = [];
   for (const [runId, state] of runs.entries()) {
     if (state.agentId !== agentId || state.completedAt === null) continue;
     if (options?.surface && state.chatSurface !== options.surface) continue;
     if (options?.quickSessionId && state.quickSessionId !== options.quickSessionId) continue;
     clearCompletedTimer(runId);
     runs.delete(runId);
-    changed = true;
+    removedRunIds.push(runId);
   }
-  if (changed) emit();
+  if (removedRunIds.length > 0) emitScoped([agentId], removedRunIds, true);
 }
 
 export function clearLiveRun(runId: string | null | undefined): void {
   if (!runId) return;
+  const existing = runs.get(runId);
   clearCompletedTimer(runId);
-  if (runs.delete(runId)) emit();
+  if (runs.delete(runId)) emitScoped(existing ? [existing.agentId] : [], [runId], true);
 }
 
 export function resetLiveStore(): void {
@@ -240,9 +407,8 @@ export function resetLiveStore(): void {
   completedTimers.clear();
   runs.clear();
   streamedRunIds.clear();
-  emit();
+  emitAll();
 }
-
 export function wasRunStreamed(runId: string | null | undefined): boolean {
   return !!runId && streamedRunIds.has(runId);
 }
@@ -252,6 +418,15 @@ export function getLiveRun(runId: string | null | undefined): LiveRunState | nul
   return runs.get(runId) ?? null;
 }
 
+export function getLiveRunCounts(): { active: number; completed: number } {
+  let active = 0;
+  let completed = 0;
+  for (const state of runs.values()) {
+    if (state.completedAt === null) active += 1;
+    else completed += 1;
+  }
+  return { active, completed };
+}
 export function getLiveChatDraft(
   agentId: string,
   options: LiveChatDraftOptions,
@@ -303,7 +478,13 @@ export function formatThoughtDuration(block: Pick<LiveBlock, "durationMs">): str
 }
 
 export function useLiveRun(runId: string | null | undefined): LiveRunState | null {
-  useSyncExternalStore(subscribeLive, getLiveVersion, () => 0);
+  const key = runId ?? "";
+  const subscribe = useCallback(
+    (listener: () => void) => (key ? subscribeLiveRun(key, listener) : () => {}),
+    [key],
+  );
+  const getSnapshot = useCallback(() => getLiveRunVersion(key), [key]);
+  useSyncExternalStore(subscribe, getSnapshot, () => 0);
   return getLiveRun(runId);
 }
 
@@ -311,6 +492,27 @@ export function useLiveChatDraft(
   agentId: string,
   options: LiveChatDraftOptions,
 ): LiveChatDraft | null {
-  useSyncExternalStore(subscribeLive, getLiveVersion, () => 0);
+  const subscribe = useCallback(
+    (listener: () => void) => (agentId ? subscribeLiveAgent(agentId, listener) : () => {}),
+    [agentId],
+  );
+  const getSnapshot = useCallback(() => getLiveAgentVersion(agentId), [agentId]);
+  useSyncExternalStore(subscribe, getSnapshot, () => 0);
   return getLiveChatDraft(agentId, options);
+}
+
+export function useLiveChatDraftRunId(
+  agentId: string,
+  options: LiveChatDraftOptions,
+): string | null {
+  const { surface, quickSessionId, persistedRunIds } = options;
+  const subscribe = useCallback(
+    (listener: () => void) => (agentId ? subscribeLiveAgent(agentId, listener) : () => {}),
+    [agentId],
+  );
+  const getSnapshot = useCallback(
+    () => getLiveChatDraft(agentId, { surface, quickSessionId, persistedRunIds })?.runId ?? null,
+    [agentId, surface, quickSessionId, persistedRunIds],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, () => null);
 }

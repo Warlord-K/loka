@@ -185,4 +185,8 @@ test("optimistic message send reconciliation and rollback preserve ordering and 
 
   const merged = mergeReportCandidates([{ id: "r1", v: 1 }], [{ id: "r1", v: 2 }, { id: "r2", v: 1 }]);
   assert.deepEqual(merged, [{ id: "r1", v: 2 }, { id: "r2", v: 1 }]);
+  assert.ok(paletteScore("catalog:sentry", "snetry", ["Sentry", "sentry", "error logs", "monitoring"]) > 0, "catalog search tolerates transposition typos");
+  assert.ok(paletteScore("catalog:figma", "fimga", ["Figma", "figma", "design files"]) > 0, "catalog search matches Figma with typo");
+  assert.ok(paletteScore("catalog:linear", "lnear", ["Linear", "linear", "issues"]) > 0, "catalog search matches Linear with typo");
+  assert.equal(paletteScore("catalog:sentry", "zzzz", ["Sentry", "sentry", "error logs"]), 0);
 });

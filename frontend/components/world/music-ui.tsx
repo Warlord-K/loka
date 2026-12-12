@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import type { WorldEvent } from "@/lib/world";
 import { useWorldEvent } from "./loka-client";
 import { attachMusicHost, DEFAULT_TRACKS, musicCommand, playTrack, setMusicOn, setMusicShuffle, setMusicVolume, skipMusic, toggleMusicPause, useMusic, type Track } from "./music";
+import { CollapsibleDisclosure } from "./controls";
 import { CHUNKY, PANEL } from "./styles";
 
 function isTrack(v: unknown): v is Track {
@@ -97,8 +98,12 @@ export function MusicDock({ open, meId, onClose }: { open: boolean; meId: string
             Back to the default playlist
           </button>
         )}
-        <details className="text-w-sm">
-          <summary className="cursor-pointer text-w-muted">Playlist ({DEFAULT_TRACKS.length} songs)</summary>
+        <CollapsibleDisclosure
+          className="text-w-sm"
+          summary={`Playlist (${DEFAULT_TRACKS.length} songs)`}
+          summaryClassName="text-w-muted hover:text-w-strong"
+          caretSize={10}
+        >
           <ul className="mt-1.5 max-h-48 space-y-0.5 overflow-y-auto pr-1">
             {DEFAULT_TRACKS.map((t) => (
               <li key={t.id}>
@@ -112,7 +117,7 @@ export function MusicDock({ open, meId, onClose }: { open: boolean; meId: string
               </li>
             ))}
           </ul>
-        </details>
+        </CollapsibleDisclosure>
         <p className="text-w-xs text-w-muted">Ask any of your agents to play something, like &quot;play some Ghibli&quot; or a YouTube link. Music plays through YouTube.</p>
       </div>
     </div>

@@ -1394,12 +1394,39 @@ pub fn build_quest_wait_resume_prompt(
     checks_run: i32,
     outcome: Option<&CheckOutcome>,
 ) -> (String, Value) {
+    build_quest_wait_resume_prompt_with_last(
+        reason,
+        condition_summary,
+        matched,
+        elapsed_secs,
+        checks_run,
+        outcome,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_quest_wait_resume_prompt_with_last(
+    reason: &str,
+    condition_summary: &str,
+    matched: bool,
+    elapsed_secs: i64,
+    checks_run: i32,
+    outcome: Option<&CheckOutcome>,
+    last_signal_state: Option<&str>,
+    last_signal_summary: Option<&str>,
+) -> (String, Value) {
     let status = if matched { "matched" } else { "timed_out" };
     let elapsed = format_wait_duration(elapsed_secs);
     let snippet = outcome.map(|o| clip_snippet(&o.output, MAX_WAIT_SNIPPET_CHARS)).filter(|s| !s.is_empty());
     let error = outcome.and_then(|o| o.error.as_deref()).map(|e| clip_snippet(e, 500)).filter(|s| !s.is_empty());
     let exit_code = outcome.and_then(|o| o.exit_code);
     let status_code = outcome.and_then(|o| o.status_code);
+    let last_state = last_signal_state.map(str::trim).filter(|s| !s.is_empty());
+    let last_summary = last_signal_summary
+        .map(|s| clip_snippet(s, MAX_WAIT_SNIPPET_CHARS))
+        .filter(|s| !s.is_empty());
     let payload = json!({
         "status": status,
         "matched": matched,
@@ -1413,6 +1440,8 @@ pub fn build_quest_wait_resume_prompt(
         "status_code": status_code,
         "output_snippet": snippet,
         "error": error,
+        "last_signal_state": last_state,
+        "last_summary": last_summary,
     });
     let header = if matched {
         format!("[condition met: {reason}]")
@@ -1431,11 +1460,24 @@ pub fn build_quest_wait_resume_prompt(
     if let Some(code) = exit_code {
         lines.push(format!("Exit code: {code}"));
     }
-    if let Some(err) = error {
+    if let Some(err) = &error {
         lines.push(format!("Last check error: {err}"));
     }
     if let Some(out) = snippet {
         lines.push(format!("Latest output:\n{out}"));
+    } else if let Some(code) = exit_code.filter(|&c| c != 0) {
+        if error.is_none() {
+            lines.push(format!("Last check exited with code {code} and produced no stdout/stderr output."));
+        }
+    } else if outcome.is_none() {
+        if let Some(state) = last_state {
+            lines.push(format!("Last check state: {state}"));
+        }
+        if let Some(summary) = last_summary {
+            lines.push(format!("Last check summary: {summary}"));
+        } else if checks_run == 0 {
+            lines.push("No checks completed before the wait timed out (runner may have been offline or busy).".to_string());
+        }
     }
     if matched {
         lines.push("The condition you waited for is now met. Continue the quest and end with the report block when finished (or call wait_for_condition again if you need another wait).".to_string());
@@ -1596,8 +1638,8 @@ impl WorldStore {
 
     pub async fn queue_conditional_schedule(&self, schedule: &AgentSchedule) -> Result<Option<Uuid>> {
         let mut tx = self.pool().begin().await?;
-        let row = sqlx::query_as::<_, (Uuid, String, Value)>(
-            "SELECT agent_id, kind, check_config FROM schedules
+        let row = sqlx::query_as::<_, (Uuid, String, Value, Option<Uuid>)>(
+            "SELECT agent_id, kind, check_config, task_id FROM schedules
              WHERE id = $1 AND kind IN ('http', 'tool') AND enabled = TRUE AND run_id IS NULL AND check_config IS NOT NULL
                AND (target_session_id IS NULL OR (wait_state = 'waiting' AND (expires_at IS NULL OR expires_at > NOW())))
              FOR UPDATE",
@@ -1605,7 +1647,7 @@ impl WorldStore {
         .bind(schedule.id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((agent_id, kind, raw_config)) = row else {
+        let Some((agent_id, kind, raw_config, task_id)) = row else {
             return Ok(None);
         };
         let cfg: CheckConfig = serde_json::from_value(raw_config)?;
@@ -1620,11 +1662,12 @@ impl WorldStore {
         let label = cfg.display_label();
         let run_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt, timeout_secs, activity)
-             VALUES ($1, $2, NULL, 'check', 'queued', $3, $4, $5)
+             VALUES ($1, $2, $3, 'check', 'queued', $4, $5, $6)
              RETURNING id",
         )
         .bind(session_id)
         .bind(agent_id)
+        .bind(task_id)
         .bind(format!("{kind}: {label}"))
         .bind(cfg.timeout_secs() as i32)
         .bind(format!("Checking {kind}: {label}"))
@@ -1824,7 +1867,7 @@ impl WorldStore {
         let cond_json = serde_json::to_value(input.condition)?;
         let mut tx = self.pool().begin().await?;
         let task_status: Option<(String, Option<Uuid>)> = sqlx::query_as(
-            "SELECT status, assigned_agent_id FROM agent_tasks WHERE id = $1 FOR SHARE",
+            "SELECT status, assigned_agent_id FROM agent_tasks WHERE id = $1 FOR UPDATE",
         )
         .bind(input.task_id)
         .fetch_optional(&mut *tx)
@@ -1896,6 +1939,21 @@ impl WorldStore {
         .bind(input.interval_secs)
         .fetch_one(&mut *tx)
         .await?;
+        let paused_secs = crate::persistent_reasoning::pause_persistent_deadline_in(&mut tx, input.task_id, now).await?;
+        if let Some(secs) = paused_secs {
+            let deadline_event = NewEvent::new("deadline.updated")
+                .agent(input.agent_id)
+                .session(input.session_id)
+                .task(Some(input.task_id))
+                .payload(json!({
+                    "task_id": input.task_id,
+                    "deadline_at": Value::Null,
+                    "paused_remaining_secs": secs,
+                    "reason": "wait_for_condition",
+                    "quiet": true,
+                }));
+            crate::world::emit_in(&mut tx, &deadline_event, None).await?;
+        }
         let mut event = NewEvent::new("quest.waiting")
             .agent(input.agent_id)
             .session(input.session_id)
@@ -2098,6 +2156,21 @@ pub(crate) async fn cancel_quest_waits_in(
     .fetch_all(&mut **tx)
     .await?;
     let count = rows.len() as u64;
+    if count > 0 {
+        let resumed_deadline = crate::persistent_reasoning::resume_persistent_deadline_in(tx, task_id, Utc::now()).await?;
+        if let Some(deadline_at) = resumed_deadline {
+            let deadline_event = NewEvent::new("deadline.updated")
+                .task(Some(task_id))
+                .payload(json!({
+                    "task_id": task_id,
+                    "deadline_at": deadline_at,
+                    "paused_remaining_secs": Value::Null,
+                    "reason": "wait_cancelled",
+                    "quiet": true,
+                }));
+            crate::world::emit_in(tx, &deadline_event, None).await?;
+        }
+    }
     for (schedule_id, agent_id, target_session, check_run_id, wait_reason) in rows {
         if let Some(run_id) = check_run_id {
             cancel_wait_check_run_in(tx, run_id, reason).await?;
@@ -2312,13 +2385,15 @@ async fn fire_quest_wait_resume_in(
         .map(|created| (now - created).num_seconds().max(0))
         .unwrap_or(0);
     let reason = schedule.wait_reason.as_deref().unwrap_or(&schedule.name);
-    let (prompt, wake_payload) = build_quest_wait_resume_prompt(
+    let (prompt, wake_payload) = build_quest_wait_resume_prompt_with_last(
         reason,
         &condition.summary(),
         matched,
         elapsed_secs,
         checks_run,
         outcome,
+        Some(schedule.last_signal_state.as_str()),
+        schedule.last_signal_summary.as_deref(),
     );
     let activity = if matched {
         format!("Condition met: {reason}")
@@ -2334,6 +2409,21 @@ async fn fire_quest_wait_resume_in(
         .bind(session_id)
         .execute(&mut **tx)
         .await?;
+    let resumed_deadline = crate::persistent_reasoning::resume_persistent_deadline_in(tx, task_id, now).await?;
+    if let Some(deadline_at) = resumed_deadline {
+        let deadline_event = NewEvent::new("deadline.updated")
+            .agent(schedule.agent_id)
+            .session(session_id)
+            .task(Some(task_id))
+            .payload(json!({
+                "task_id": task_id,
+                "deadline_at": deadline_at,
+                "paused_remaining_secs": Value::Null,
+                "reason": "wait_resumed",
+                "quiet": true,
+            }));
+        crate::world::emit_in(tx, &deadline_event, None).await?;
+    }
     let resume_run_id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt, timeout_secs, activity, request)
          VALUES ($1, $2, $3, 'followup', 'queued', $4, $5, $6, $7)
@@ -2987,5 +3077,177 @@ mod tests {
         let stopped = store.request_stop(running_id, "Owner").await.unwrap();
         assert!(stopped.is_some());
         assert!(store.active_quest_wait_for_task(task_id).await.unwrap().is_none(), "request_stop must cancel active wait");
+    }
+
+    #[test]
+    fn wait_timeout_surfaces_last_check_diagnostics_and_silent_exit_note() {
+        let (prompt, meta) = build_quest_wait_resume_prompt_with_last(
+            "Waiting for fleet check",
+            "exit code == 0",
+            false,
+            6600,
+            18,
+            None,
+            Some("error"),
+            Some("exit 1: no matching rows yet"),
+        );
+        assert!(prompt.contains("Last check state: error"), "{prompt}");
+        assert!(prompt.contains("Last check summary: exit 1: no matching rows yet"), "{prompt}");
+        assert_eq!(meta["last_signal_state"], "error");
+        assert_eq!(meta["last_summary"], "exit 1: no matching rows yet");
+
+        let silent_fail = CheckOutcome::ok(String::new(), None, Some(2), false);
+        let (silent_prompt, _) = build_quest_wait_resume_prompt(
+            "Waiting for script",
+            "exit code == 0",
+            false,
+            300,
+            5,
+            Some(&silent_fail),
+        );
+        assert!(
+            silent_prompt.contains("exited with code 2 and produced no stdout/stderr output"),
+            "{silent_prompt}"
+        );
+    }
+
+    #[tokio::test]
+    async fn active_quest_wait_preserves_session_and_workspace_across_long_wait() {
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(4).await.unwrap() else {
+            return;
+        };
+        let pool = db.pool().clone();
+        let store = WorldStore::new(pool.clone());
+        let runners = crate::runners::RunnerStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let user_id: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("wait-preserve-{tag}@example.test"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let org_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO orgs (id, name, slug) VALUES ($1, 'Wait Preserve Org', $2)")
+            .bind(org_id)
+            .bind(format!("wait-preserve-{}", &tag[..8]))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let runner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO world_runners (owner_user_id, name, token_hash, status, last_seen_at)
+             VALUES ($1, 'mac-preserve', $2, 'online', NOW()) RETURNING id",
+        )
+        .bind(user_id)
+        .bind(tag.as_bytes()[..32].to_vec())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id, runner_id)
+             VALUES ($1, 'Forge Wait', 'omp', 'gemini-4', $2, $3, $4) RETURNING id",
+        )
+        .bind(format!("forge-wait-{tag}"))
+        .bind(user_id)
+        .bind(org_id)
+        .bind(runner_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO agent_tasks (id, title, status, assigned_agent_id, user_id, org_id, updated_at)
+             VALUES ($1, 'Long condition wait', 'failed', $2, $3, $4, NOW() - INTERVAL '3 days')",
+        )
+        .bind(task_id)
+        .bind(agent_id)
+        .bind(user_id)
+        .bind(org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let cli_sid = format!("exec-journal-{tag}");
+        let session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, task_id, status, cli_session_id, working_dir, runner_id, updated_at)
+             VALUES ($1, 'task', 'omp', 'gemini-4', $2, 'active', $3, $4, $5, NOW() - INTERVAL '3 days') RETURNING id",
+        )
+        .bind(agent_id)
+        .bind(task_id)
+        .bind(&cli_sid)
+        .bind(format!("tasks/{task_id}/repo"))
+        .bind(runner_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt, created_at, finished_at)
+             VALUES ($1, $2, $3, 'task', 'completed', 'initial run', NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')",
+        )
+        .bind(session_id)
+        .bind(agent_id)
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let script = ScriptSpec::validated("echo waiting", Some(&format!("tasks/{task_id}/repo")), Some(30), None).unwrap();
+        let cond = Condition::Contains { value: "READY".into(), case_insensitive: false };
+        let wait = store
+            .create_quest_wait(NewQuestWait {
+                user_id,
+                agent_id,
+                task_id,
+                session_id,
+                source_run_id: None,
+                reason: "Waiting 110 minutes for rollout",
+                interval_secs: 300,
+                max_wait_minutes: 120,
+                kind: KIND_SCRIPT,
+                script: Some(&script),
+                check_config: None,
+                condition: &cond,
+            })
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE schedules SET last_signal_state = 'error', last_signal_summary = 'exit 1: still draining', checks_run = 12 WHERE id = $1",
+        )
+        .bind(wait.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(
+            runners.closed_tasks(runner_id, &[task_id], true).await.unwrap().is_empty(),
+            "waiting quest must never be treated as closed even under pressure"
+        );
+        assert!(
+            runners.idle_tasks(runner_id, &[task_id]).await.unwrap().is_empty(),
+            "waiting quest must never be treated as idle"
+        );
+        let live = runners.live_cli_sessions(runner_id).await.unwrap();
+        assert!(
+            live.contains(&cli_sid),
+            "waiting quest CLI session journal must remain live across long waits"
+        );
+
+        sqlx::query("UPDATE schedules SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1")
+            .bind(wait.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(store.expire_due_quest_waits(true).await.unwrap() >= 1);
+
+        let resumed_session = store.get_session(session_id).await.unwrap().unwrap();
+        assert_eq!(resumed_session.cli_session_id.as_deref(), Some(cli_sid.as_str()));
+        assert_eq!(resumed_session.status, "active");
+        let (resumed_sid, prompt): (Uuid, String) = sqlx::query_as(
+            "SELECT session_id, prompt FROM session_runs WHERE task_id = $1 AND kind = 'followup' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(resumed_sid, session_id);
+        assert!(prompt.contains("Last check state: error"), "{prompt}");
+        assert!(prompt.contains("Last check summary: exit 1: still draining"), "{prompt}");
     }
 }

@@ -844,3 +844,447 @@ async fn rule_domain_round_trips_and_clears_in_db() -> Result<()> {
     sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(&pool).await?;
     Ok(())
 }
+
+#[test]
+fn chat_input_label_cleaning_and_derivation() {
+    assert_eq!(clean_input_label("  Approve \u{2014} staging   deploy "), Some("Approve - staging deploy".into()));
+    assert_eq!(clean_input_label("   "), None);
+    assert_eq!(derive_input_label("Ignored", &json!({ "kind": "ask", "drafts": [{"to": "Sam", "body": "Hi"}] })), "Approve draft");
+    assert_eq!(derive_input_label("Ignored", &json!({ "kind": "ask", "drafts": [{"to": "A"}, {"to": "B"}] })), "Approve 2 drafts");
+    assert_eq!(derive_input_label("Should we ship to staging first?\nMore details here", &json!({ "kind": "ask" })), "Should we ship to staging first?");
+}
+
+#[tokio::test]
+async fn chat_needs_input_anchors_auto_mark_resolve_dismiss_reopen_and_search() -> Result<()> {
+    let Some(pool) = crate::test_db::connect_with_max(4).await? else {
+        return Ok(());
+    };
+    let store = WorldStore::new(pool.clone());
+    let tag = Uuid::new_v4().simple().to_string();
+    let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Anchor Owner', 'admin') RETURNING id")
+        .bind(format!("anchor-owner-{tag}@example.test"))
+        .fetch_one(&pool)
+        .await?;
+    let org: Uuid = sqlx::query_scalar("INSERT INTO orgs (slug, name, created_by) VALUES ($1, 'Anchor Org', $2) RETURNING id")
+        .bind(format!("anchor-org-{}", &tag[..8]))
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+    sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'owner')")
+        .bind(org)
+        .bind(owner)
+        .execute(&pool)
+        .await?;
+    let agent: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id) VALUES ($1, 'AnchorAgent', 'claude', 'sonnet', $2, $3) RETURNING id",
+    )
+    .bind(format!("anchor-agent-{}", &tag[..8]))
+    .bind(owner)
+    .bind(org)
+    .fetch_one(&pool)
+    .await?;
+
+    let ask_msg = store
+        .insert_message(NewMessage {
+            agent_id: agent,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent),
+            body: "Should we deploy to staging first?",
+            session_id: None,
+            run_id: None,
+            meta: json!({ "kind": "ask", "choices": ["Yes, staging", "Go prod"] }),
+        })
+        .await?;
+    assert!(ask_msg.needs_input);
+    assert_eq!(ask_msg.input_label.as_deref(), Some("Should we deploy to staging first?"));
+    assert!(ask_msg.input_resolved_at.is_none());
+
+    let drafts_msg = store
+        .insert_message(NewMessage {
+            agent_id: agent,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent),
+            body: "Drafted two emails for your review.",
+            session_id: None,
+            run_id: None,
+            meta: json!({ "kind": "ask", "drafts": [{"to": "a@example.com", "body": "1"}, {"to": "b@example.com", "body": "2"}] }),
+        })
+        .await?;
+    assert!(drafts_msg.needs_input);
+    assert_eq!(drafts_msg.input_label.as_deref(), Some("Approve 2 drafts"));
+    assert_eq!(drafts_msg.input_tag.as_deref(), Some("draft"));
+    assert_eq!(ask_msg.input_tag.as_deref(), Some("decision"));
+
+    let starter_tags = store.list_input_tags(owner, Some(org)).await?;
+    assert_eq!(starter_tags.len(), 5);
+    assert_eq!(starter_tags[0].slug, "decision");
+    assert_eq!(starter_tags[1].slug, "draft");
+    let created_tag = store.create_input_tag(owner, Some(org), "Slack reply", None, Some("green")).await?;
+    assert_eq!(created_tag.slug, "slack-reply");
+    assert_eq!(created_tag.tone, "green");
+    let renamed = store.update_input_tag(owner, created_tag.id, Some("Slack DM"), Some("blue"), None).await?.expect("updated tag");
+    assert_eq!(renamed.label, "Slack DM");
+    assert_eq!(renamed.tone, "blue");
+    let reordered = store.reorder_input_tags(owner, &[created_tag.id, starter_tags[0].id]).await?;
+    assert_eq!(reordered[0].id, created_tag.id);
+    assert_eq!(store.resolve_owner_input_tag(owner, Some(org), Some("slack-reply")).await?, Ok(Some("slack-reply".into())));
+    assert!(store.resolve_owner_input_tag(owner, Some(org), Some("invented-spam")).await?.is_err());
+
+    let plain_msg = store
+        .insert_message(NewMessage {
+            agent_id: agent,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent),
+            body: "Please pick the OAuth callback domain before I wire login.",
+            session_id: None,
+            run_id: None,
+            meta: Value::Null,
+        })
+        .await?;
+    assert!(!plain_msg.needs_input);
+
+    let marked = store
+        .mark_message_needs_input(agent, Some(plain_msg.id), "Pick OAuth callback domain", Some("slack-reply"))
+        .await?
+        .expect("marked message");
+    assert!(marked.needs_input);
+    assert_eq!(marked.input_label.as_deref(), Some("Pick OAuth callback domain"));
+    assert_eq!(marked.input_tag.as_deref(), Some("slack-reply"));
+    assert!(marked.input_resolved_at.is_none());
+
+    let open = store.list_open_input_anchors(agent, owner, 50).await?;
+    assert_eq!(open.len(), 3);
+    assert_eq!(open.iter().map(|a| a.id).collect::<Vec<_>>(), vec![ask_msg.id, drafts_msg.id, plain_msg.id]);
+    assert_eq!(open[2].input_tag.as_deref(), Some("slack-reply"));
+
+    let viewer = crate::access::Viewer {
+        user: owner,
+        org: Some(org),
+        role: crate::access::Role::Admin,
+        org_role: Some(crate::orgs::OrgRole::Owner),
+        instance_admin: true,
+    };
+    let viewer_open = store.list_viewer_open_input_anchors(&viewer, 50).await?;
+    assert!(viewer_open.iter().any(|a| a.id == plain_msg.id && a.input_label == "Pick OAuth callback domain" && a.input_tag.as_deref() == Some("slack-reply")));
+
+    let found_needs_you = store.find_messages_of(agent, "OAuth", Some("needs_you"), 20).await?;
+    assert!(found_needs_you.iter().any(|m| m.reference == crate::links::short_ref(plain_msg.id)));
+
+    let search = store.search(owner, crate::access::Role::Admin, org, "slack-reply", 20).await?;
+    assert!(search.messages.iter().any(|m| m.reference == plain_msg.id.to_string() && m.needs_input && m.input_tag.as_deref() == Some("slack-reply") && m.input_resolved_at.is_none()));
+
+    assert!(store.delete_input_tag(owner, created_tag.id).await?);
+    assert!(store.list_input_tags(owner, Some(org)).await?.iter().all(|t| t.id != created_tag.id));
+    store
+        .insert_message(NewMessage {
+            agent_id: agent,
+            author_kind: "user",
+            author_user_id: Some(owner),
+            author_agent_id: None,
+            body: "Yes, staging",
+            session_id: None,
+            run_id: None,
+            meta: json!({ "answers": ask_msg.id }),
+        })
+        .await?;
+    let ask_after: (Option<DateTime<Utc>>, Option<String>) =
+        sqlx::query_as("SELECT input_resolved_at, input_resolution FROM agent_messages WHERE id = $1")
+            .bind(ask_msg.id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(ask_after.0.is_some());
+    assert_eq!(ask_after.1.as_deref(), Some(INPUT_RESOLUTION_ANSWERED));
+
+    let resolved_quote = store
+        .auto_resolve_referenced_inputs(agent, owner, &[plain_msg.id], INPUT_RESOLUTION_QUOTED_REPLY)
+        .await?;
+    assert_eq!(resolved_quote.iter().map(|m| m.id).collect::<Vec<_>>(), vec![plain_msg.id]);
+
+    let dismissed = store
+        .resolve_message_input(drafts_msg.id, Some(agent), INPUT_RESOLUTION_DISMISSED, Some(owner))
+        .await?
+        .expect("dismissed");
+    assert_eq!(dismissed.input_resolution.as_deref(), Some(INPUT_RESOLUTION_DISMISSED));
+    assert!(store.list_open_input_anchors(agent, owner, 50).await?.is_empty());
+
+    let reopened = store.reopen_message_input(drafts_msg.id, Some(owner)).await?.expect("reopened");
+    assert!(reopened.needs_input);
+    assert!(reopened.input_resolved_at.is_none());
+    assert_eq!(store.list_open_input_anchors(agent, owner, 50).await?.len(), 1);
+
+    sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent).execute(&pool).await?;
+    sqlx::query("DELETE FROM orgs WHERE id = $1").bind(org).execute(&pool).await?;
+    sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(&pool).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn centered_message_window_and_bulk_dismiss_sync_bell_agent_and_home() -> Result<()> {
+    let Some(pool) = crate::test_db::connect_with_max(4).await? else { return Ok(()); };
+    let store = WorldStore::new(pool.clone());
+    let tag = Uuid::new_v4().simple().to_string();
+    let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, world_role) VALUES ($1, 'admin') RETURNING id")
+        .bind(format!("sync-{tag}@test.dev"))
+        .fetch_one(&pool)
+        .await?;
+    let other_user: Uuid = sqlx::query_scalar("INSERT INTO users (email, world_role) VALUES ($1, 'write') RETURNING id")
+        .bind(format!("sync-other-{tag}@test.dev"))
+        .fetch_one(&pool)
+        .await?;
+    let short = &tag[..8];
+    let org: Uuid = sqlx::query_scalar("INSERT INTO orgs (slug, name, created_by) VALUES ($1, $2, $3) RETURNING id")
+        .bind(format!("sync-org-{short}"))
+        .bind("Sync Org")
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+    sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'owner')")
+        .bind(org)
+        .bind(owner)
+        .execute(&pool)
+        .await?;
+    let agent_a: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id, status) VALUES ($1, 'Agent A', 'claude', 'haiku', $2, $3, 'waiting') RETURNING id",
+    )
+    .bind(format!("sync-a-{short}"))
+    .bind(owner)
+    .bind(org)
+    .fetch_one(&pool)
+    .await?;
+    let agent_b: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id, status) VALUES ($1, 'Agent B', 'claude', 'haiku', $2, $3, 'waiting') RETURNING id",
+    )
+    .bind(format!("sync-b-{short}"))
+    .bind(owner)
+    .bind(org)
+    .fetch_one(&pool)
+    .await?;
+    let viewer = crate::access::Viewer {
+        user: owner,
+        org: Some(org),
+        role: crate::access::Role::Admin,
+        org_role: Some(crate::orgs::OrgRole::Owner),
+        instance_admin: true,
+    };
+
+    let mut inserted_ids = Vec::new();
+    for idx in 0..10 {
+        let msg = store
+            .insert_message(NewMessage {
+                agent_id: agent_a,
+                author_kind: "agent",
+                author_user_id: None,
+                author_agent_id: Some(agent_a),
+                body: &format!("History message {idx}"),
+                session_id: None,
+                run_id: None,
+                meta: json!({}),
+            })
+            .await?;
+        inserted_ids.push(msg.id);
+    }
+
+    let (mid, mid_owner) = store
+        .messages_around_with_owner(agent_a, owner, inserted_ids[5], 5)
+        .await?
+        .expect("middle window");
+    assert_eq!(mid_owner, Some(owner));
+    assert_eq!(mid.anchor_id, inserted_ids[5]);
+    assert_eq!(mid.messages.len(), 5);
+    assert!(mid.has_older);
+    assert!(mid.has_newer);
+    assert_eq!(
+        mid.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        inserted_ids[3..8].to_vec()
+    );
+
+    let (start, _) = store
+        .messages_around_with_owner(agent_a, owner, inserted_ids[0], 4)
+        .await?
+        .expect("start window");
+    assert!(!start.has_older);
+    assert!(start.has_newer);
+    assert_eq!(
+        start.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        inserted_ids[0..4].to_vec()
+    );
+
+    let (end, _) = store
+        .messages_around_with_owner(agent_a, owner, inserted_ids[9], 4)
+        .await?
+        .expect("end window");
+    assert!(end.has_older);
+    assert!(!end.has_newer);
+    assert_eq!(
+        end.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        inserted_ids[6..10].to_vec()
+    );
+    assert!(store.messages_around_with_owner(agent_b, owner, inserted_ids[5], 5).await?.is_none());
+    assert!(store.messages_around_with_owner(agent_a, other_user, inserted_ids[5], 5).await?.is_none());
+
+    let a_dec = store
+        .insert_message(NewMessage {
+            agent_id: agent_a,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent_a),
+            body: "Ship release now?",
+            session_id: None,
+            run_id: None,
+            meta: json!({ "kind": "ask", "choices": ["Yes", "No"] }),
+        })
+        .await?;
+    let a_draft = store
+        .insert_message(NewMessage {
+            agent_id: agent_a,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent_a),
+            body: "Review blog draft",
+            session_id: None,
+            run_id: None,
+            meta: json!({ "drafts": [{ "to": "Team", "body": "Ready" }] }),
+        })
+        .await?;
+    let b_ask = store
+        .insert_message(NewMessage {
+            agent_id: agent_b,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent_b),
+            body: "Approve deploy window?",
+            session_id: None,
+            run_id: None,
+            meta: json!({ "kind": "ask", "choices": ["Approve", "Hold"] }),
+        })
+        .await?;
+
+    for (agent_id, msg_id) in [(agent_a, a_dec.id), (agent_a, a_draft.id), (agent_b, b_ask.id)] {
+        store
+            .emit(
+                NewEvent::new("attention.requested")
+                    .agent(agent_id)
+                    .payload(json!({ "message_id": msg_id, "question": "Needs your input" })),
+                None,
+            )
+            .await?;
+    }
+
+    let notes_before = store.notifications(owner, Some(org), 50, false).await?;
+    assert_eq!(notes_before.items.len(), 3);
+    assert_eq!(store.list_viewer_open_input_anchors(&viewer, 50).await?.len(), 3);
+
+    let dismissed_draft = store
+        .dismiss_all_agent_inputs(agent_a, owner, Some("draft"))
+        .await?;
+    assert_eq!(dismissed_draft.dismissed, 1);
+    assert_eq!(dismissed_draft.message_ids, vec![a_draft.id]);
+    assert_eq!(dismissed_draft.tag.as_deref(), Some("draft"));
+    assert_eq!(store.list_open_input_anchors(agent_a, owner, 50).await?.len(), 1);
+    assert_eq!(store.notifications(owner, Some(org), 50, false).await?.items.len(), 2);
+
+    let a_extra = store
+        .insert_message(NewMessage {
+            agent_id: agent_a,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent_a),
+            body: "Confirm billing cap?",
+            session_id: None,
+            run_id: None,
+            meta: json!({ "kind": "ask", "choices": ["Confirm", "Cancel"] }),
+        })
+        .await?;
+    store
+        .emit(
+            NewEvent::new("attention.requested")
+                .agent(agent_a)
+                .payload(json!({ "message_id": a_extra.id, "question": "Confirm billing cap?" })),
+            None,
+        )
+        .await?;
+    let notes_mid = store.notifications(owner, Some(org), 50, false).await?;
+    let extra_bell_id = notes_mid
+        .items
+        .iter()
+        .find(|item| {
+            notes_mid
+                .events
+                .iter()
+                .any(|e| e.seq == item.seq && e.payload.get("message_id").and_then(|v| v.as_str()) == Some(&a_extra.id.to_string()))
+        })
+        .expect("extra bell item")
+        .id;
+    assert_eq!(store.clear_notifications(owner, Some(org), BellClear::Items(vec![extra_bell_id])).await?, 1);
+    let extra_after: (Option<DateTime<Utc>>, Option<String>) =
+        sqlx::query_as("SELECT input_resolved_at, input_resolution FROM agent_messages WHERE id = $1")
+            .bind(a_extra.id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(extra_after.0.is_some());
+    assert_eq!(extra_after.1.as_deref(), Some(INPUT_RESOLUTION_DISMISSED));
+    assert_eq!(store.list_open_input_anchors(agent_a, owner, 50).await?.len(), 1);
+
+    let cleared_all = store.clear_notifications(owner, Some(org), BellClear::All).await?;
+    assert!(cleared_all >= 2);
+    assert!(store.notifications(owner, Some(org), 50, false).await?.items.is_empty());
+    assert!(store.list_open_input_anchors(agent_a, owner, 50).await?.is_empty());
+    assert!(store.list_open_input_anchors(agent_b, owner, 50).await?.is_empty());
+    assert!(store.list_viewer_open_input_anchors(&viewer, 50).await?.is_empty());
+
+    let statuses: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, status FROM agent_profiles WHERE id = ANY($1) ORDER BY slug")
+            .bind(vec![agent_a, agent_b])
+            .fetch_all(&pool)
+            .await?;
+    assert!(statuses.iter().all(|(_, status)| status == "idle"));
+
+    let cleared_events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM world_events WHERE type = 'messages.input_cleared' AND agent_id = ANY($1)",
+    )
+    .bind(vec![agent_a, agent_b])
+    .fetch_one(&pool)
+    .await?;
+    assert!(cleared_events >= 2);
+
+    let b_second = store
+        .insert_message(NewMessage {
+            agent_id: agent_b,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent_b),
+            body: "Second approval?",
+            session_id: None,
+            run_id: None,
+            meta: json!({ "kind": "ask", "choices": ["Yes", "No"] }),
+        })
+        .await?;
+    store
+        .emit(
+            NewEvent::new("attention.requested")
+                .agent(agent_b)
+                .payload(json!({ "message_id": b_second.id, "question": "Second approval?" })),
+            None,
+        )
+        .await?;
+    assert!(store
+        .resolve_message_input(b_second.id, Some(agent_b), INPUT_RESOLUTION_DISMISSED, Some(owner))
+        .await?
+        .is_some());
+    assert!(store.notifications(owner, Some(org), 50, false).await?.items.is_empty());
+    assert!(store.list_viewer_open_input_anchors(&viewer, 50).await?.is_empty());
+
+    sqlx::query("DELETE FROM agent_profiles WHERE id = ANY($1)")
+        .bind(vec![agent_a, agent_b])
+        .execute(&pool)
+        .await?;
+    sqlx::query("DELETE FROM orgs WHERE id = $1").bind(org).execute(&pool).await?;
+    sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+        .bind(vec![owner, other_user])
+        .execute(&pool)
+        .await?;
+    Ok(())
+}

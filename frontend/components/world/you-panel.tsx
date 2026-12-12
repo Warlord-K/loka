@@ -3,7 +3,8 @@
 import { SOLO } from "@/lib/edition";
 import { AgentFace, PlayerAvatar, usePortrait } from "./channel-ui";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { ArrowsClockwise, Broom, Camera, HandPalm, Buildings, ClockCounterClockwise, Code, Crown, Database, Desktop, DeviceMobile, GithubLogo, LockKey, Package, Plugs, Star, UserPlus, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SignOut, SlackLogo, SpeakerHigh, TerminalWindow, UserCircle, UsersThree, Check } from "@phosphor-icons/react";
+import { ArrowsClockwise, Broom, Camera, HandPalm, Buildings, ClockCounterClockwise, Code, Crown, Database, Desktop, DeviceMobile, LockKey, Package, Plugs, Star, UserPlus, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SignOut, SpeakerHigh, TerminalWindow, UserCircle, UsersThree, Check } from "@phosphor-icons/react";
+import { GitHubMark, SlackMark } from "../brand-marks";
 import { AvatarPickerModal } from "./avatar-picker-modal";
 import { useAvatar } from "@/lib/avatars";
 import { cn } from "@/lib/utils";
@@ -14,7 +15,7 @@ import { AgentGrants } from "./agent-grants";
 import { HostPermissionsPanel } from "./host-permissions-ui";
 import { useQuery } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
-import { ConfirmDelete, WSelect, Segmented } from "./controls";
+import { CollapsibleSwap, ConfirmDelete, WSelect, Segmented } from "./controls";
 import { PLAYER_LOOK } from "./engine";
 import type { BeforeBigWork, Me } from "./hud";
 import { BTN, BTN_DANGER, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, BTN_SM, INPUT, PILL_NEUTRAL } from "./styles";
@@ -30,6 +31,7 @@ import { DevicesPanel } from "./desktop-devices";
 import { GithubSection } from "./github-ui";
 import { ConnectionsSection } from "./connections-ui";
 import { ApiTokensSection } from "./api-tokens";
+import { InputTagsSettingsSection } from "./chat-input-anchors";
 import { StorageSection } from "./storage-ui";
 import { useThemeMode, type ThemeMode } from "./theme";
 import { previewSound, SOUND_KINDS, useSoundPrefs } from "./sounds";
@@ -357,27 +359,31 @@ function RuleRow({ rule, editable, onChanged, focused, reach }: { rule: WorldRul
     <li {...(focused ? SEARCH_ROW_FOCUS : {})} className={cn("group/rule px-4 py-3", SEARCH_ROW_RING)}>
       <div className="flex items-start gap-3">
         <div className={cn("min-w-0 flex-1 transition-opacity duration-200", !rule.enabled && "opacity-55")}>
-          {editing && rule.scope === "care" ? (
-            <WSelect size="sm" className="w-52" ariaLabel="How careful" value={body} onChange={setBody} options={CARE_LEVELS} />
-          ) : editing ? (
-            <VoiceField multiline value={body} onChange={setBody} ariaLabel="Rule" />
-          ) : editable ? (
-            <button type="button" onClick={() => setEditing(true)} title="Edit this rule" className="-mx-1.5 -my-0.5 block w-[calc(100%+0.75rem)] rounded-md px-1.5 py-0.5 text-left text-w-sm leading-relaxed text-w-text outline-hidden transition-[background-color,color] duration-150 ease-w-out hover:bg-w-sand/60 hover:text-w-strong active:bg-w-sand focus-visible:ring-2 focus-visible:ring-w-teal">
-              {rule.body}
-            </button>
-          ) : (
-            <p className="text-w-sm leading-relaxed text-w-text">{rule.body}</p>
-          )}
-          {!editing && (
-            <p className="mt-1 flex flex-wrap items-center gap-1.5 text-w-xs text-w-muted">
-              <span className={PILL_NEUTRAL}>{rule.scope === "care" ? CARE_LEVELS.find((c) => c.value === rule.body)?.label ?? rule.body : scopeLabel}</span>
-              {rule.domain && <span className={cn(PILL_NEUTRAL, "font-mono")}>{rule.domain}</span>}
-              {rule.default_key && <span className={PILL_NEUTRAL}>{rule.stock ? "Loka default" : "Changed Loka default"}</span>}
-              {!rule.enabled && <span className={PILL_NEUTRAL}>Off</span>}
-              {reachesEveryQuest(rule) && <span title="Roughly what this rule adds to every task's prompt">~{promptTokens(rule)} tokens per task</span>}
-              {only && <span className="truncate">Only for {only}</span>}
-            </p>
-          )}
+          <CollapsibleSwap activeKey={editing ? "edit" : "view"}>
+            {editing && rule.scope === "care" ? (
+              <WSelect size="sm" className="w-52" ariaLabel="How careful" value={body} onChange={setBody} options={CARE_LEVELS} />
+            ) : editing ? (
+              <VoiceField multiline value={body} onChange={setBody} ariaLabel="Rule" />
+            ) : (
+              <>
+                {editable ? (
+                  <button type="button" onClick={() => setEditing(true)} title="Edit this rule" className="-mx-1.5 -my-0.5 block w-[calc(100%+0.75rem)] rounded-md px-1.5 py-0.5 text-left text-w-sm leading-relaxed text-w-text outline-hidden transition-[background-color,color] duration-150 ease-w-out hover:bg-w-sand/60 hover:text-w-strong active:bg-w-sand focus-visible:ring-2 focus-visible:ring-w-teal">
+                    {rule.body}
+                  </button>
+                ) : (
+                  <p className="text-w-sm leading-relaxed text-w-text">{rule.body}</p>
+                )}
+                <p className="mt-1 flex flex-wrap items-center gap-1.5 text-w-xs text-w-muted">
+                  <span className={PILL_NEUTRAL}>{rule.scope === "care" ? CARE_LEVELS.find((c) => c.value === rule.body)?.label ?? rule.body : scopeLabel}</span>
+                  {rule.domain && <span className={cn(PILL_NEUTRAL, "font-mono")}>{rule.domain}</span>}
+                  {rule.default_key && <span className={PILL_NEUTRAL}>{rule.stock ? "Loka default" : "Changed Loka default"}</span>}
+                  {!rule.enabled && <span className={PILL_NEUTRAL}>Off</span>}
+                  {reachesEveryQuest(rule) && <span title="Roughly what this rule adds to every task's prompt">~{promptTokens(rule)} tokens per task</span>}
+                  {only && <span className="truncate">Only for {only}</span>}
+                </p>
+              </>
+            )}
+          </CollapsibleSwap>
         </div>
         {editable && !editing && (
           <span className="flex shrink-0 items-center gap-1.5">
@@ -467,6 +473,7 @@ const PAGE_KEY = "world.you.page";
 const FOCUS_PAGES: Record<string, string> = {
   "world-devices": "devices",
   "world-rules": "rules",
+  "world-input-tags": "main-agent",
   "world-environment": "keys",
   "world-shared-keys": "shared-keys",
   "world-connections": "connections",
@@ -553,7 +560,7 @@ export function YouPanel({
         canWrite && { id: "devices", label: "Devices", group: "Connections", icon: Desktop, keywords: "runner mac computer execution" },
         canWrite && me && { id: "keys", label: "Keys", group: "Connections", icon: Key, keywords: "environment provider api secrets values" },
         admin && !SOLO && { id: "shared-keys", label: "Shared keys", group: "Connections", icon: ShareNetwork, keywords: "team world admin" },
-        canWrite && { id: "github", label: "GitHub", group: "Connections", icon: GithubLogo, keywords: "notifications pull requests reviews ci feed gh" },
+        canWrite && { id: "github", label: "GitHub", group: "Connections", icon: GitHubMark as never, keywords: "notifications pull requests reviews ci feed gh" },
         canWrite && { id: "connections", label: "Connections", group: "Connections", icon: Plugs, keywords: "connections apps integrations linear google calendar gmail notion oauth webhook connect" },
         { id: "tokens", label: SOLO ? "Connect other tools" : "API tokens", group: "Connections", icon: Code, keywords: "mcp claude cursor api tokens" },
         { id: "pro", label: "Loka Pro", group: "Account", icon: Crown, keywords: "pro team organizations iphone ipad watch share waitlist" },
@@ -782,6 +789,7 @@ export function YouPanel({
               />
             </SettingsCard>
           </SettingsGroup>
+          <InputTagsSettingsSection canWrite={canWrite} />
         </>
       )}
 
@@ -931,7 +939,7 @@ export function YouPanel({
           description="Let agents hear about your GitHub notifications as they happen."
           action={
             <span className="grid h-10 w-10 place-items-center rounded-xl border-2 border-w-line bg-w-card">
-              <GithubLogo size={22} weight="duotone" className="text-w-text" />
+              <GitHubMark size={20} className="text-w-strong" />
             </span>
           }
         >

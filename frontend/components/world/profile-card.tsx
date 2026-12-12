@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { useCopy } from "@/lib/copy";
 import { runtimeName } from "@/lib/model-names";
 import { deviceLabel, type Person, type WorldAgent } from "@/lib/world";
-import { AgentAvatar, PersonAvatar, portraitOf, useArtVersion, type Portrait } from "./channel-ui";
+import { AgentAvatar, AgentFace, PersonAvatar, portraitOf, useArtVersion, type Portrait } from "./channel-ui";
 import { POPOVER_MOTION } from "./motion";
 import { BTN_PRIMARY_SM, PIXEL } from "./styles";
 import { AgentStatus } from "./work-ui";
@@ -224,5 +224,42 @@ export function AuthorProfilePopover({
         </AnimatePresence>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>
+  );
+}
+
+export function AgentProfileAvatar({
+  agent,
+  size = 20,
+  onOpen,
+  rounded = "rounded-[0.3125rem]",
+  showName = false,
+  align = "start",
+  side = "bottom",
+  className,
+}: {
+  agent: WorldAgent;
+  size?: number;
+  onOpen?: () => void;
+  rounded?: string;
+  showName?: boolean;
+  align?: "start" | "center" | "end";
+  side?: "top" | "bottom" | "left" | "right";
+  className?: string;
+}) {
+  return (
+    <AuthorProfilePopover subject={{ kind: "agent", agent, onOpen }} align={align} side={side}>
+      <button
+        type="button"
+        onClick={(e) => e.stopPropagation()}
+        aria-label={`About ${agent.name}`}
+        className={cn(
+          "inline-flex shrink-0 items-center gap-1.5 rounded-[0.375rem] align-middle outline-hidden transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-w-teal",
+          className,
+        )}
+      >
+        <AgentFace agent={agent} size={size} rounded={rounded} />
+        {showName && <span className="truncate font-semibold text-w-strong">{agent.name}</span>}
+      </button>
+    </AuthorProfilePopover>
   );
 }

@@ -109,6 +109,9 @@ pub struct TaskBrief {
     #[sqlx(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_wait: Option<crate::conditional_schedules::QuestWaitView>,
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_summary: Option<crate::persistent_reasoning::PersistentSummary>,
 }
 
 pub(crate) fn task_time_limit_secs(minutes: Option<i64>) -> Result<Option<i32>> {
@@ -379,7 +382,22 @@ impl WorldStore {
                 .execute(&mut *tx)
                 .await?;
         }
-        crate::milestones::complete_work_in(&mut tx, task_id, milestone_positions, milestone_titles, status == "done").await?;
+        let explicit_tracking = !milestone_positions.is_empty()
+            || !milestone_titles.is_empty()
+            || sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM task_milestones WHERE task_id = $1 AND kind = 'work' AND status = 'done')",
+            )
+            .bind(task_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        crate::milestones::complete_work_in(
+            &mut tx,
+            task_id,
+            milestone_positions,
+            milestone_titles,
+            status == "done" && !explicit_tracking,
+        )
+        .await?;
         let watching = if error.is_none() || pr_url.is_some() {
             crate::milestones::arm_merge_in(&mut tx, task_id).await?
         } else {
@@ -1260,6 +1278,13 @@ impl WorldStore {
                    AND card.author_kind <> 'user'
                    AND card.meta->'clarification'->>'task_id' = ids.task_id::text
                )
+              UNION ALL
+              SELECT current_run.request, 0 AS lineage, 2 AS source, current_run.id::text AS resource_id,
+                     NULL::bigint AS inbox_order, current_run.id AS message_order
+              FROM session_runs current_run
+              WHERE current_run.id = $1
+                AND current_run.kind = 'quick'
+                AND current_run.request ? 'attachments'
              ), unique_resources AS (
                SELECT DISTINCT ON (source, resource_id)
                       payload, lineage, source, inbox_order, message_order

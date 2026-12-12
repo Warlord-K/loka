@@ -133,9 +133,9 @@ pub fn delivery_for(cli: &str, model: &str, claude: &ClaudeFacts) -> Delivery {
 pub fn core(role: Role) -> &'static [&'static str] {
     match role {
         Role::Main => &[
-            "world_agents", "list_tasks", "create_task", "start_task", "message_agent", "my_sessions", "message_session", "find_messages", "list_reports", "get_report", "write_report", "read_my_notes", "read_skill", "features",
+            "world_agents", "list_tasks", "create_task", "start_task", "message_agent", "my_sessions", "message_session", "find_messages", "require_user_input", "resolve_user_input", "list_reports", "get_report", "write_report", "read_my_notes", "read_skill", "features",
         ],
-        Role::Quest => &["my_quest", "attach_repo", "wait_for_condition", "submit_report", "report_harness_issue", "ask_agent", "message_agent", "get_report", "write_report", "read_rules", "show_media", "features"],
+        Role::Quest => &["my_quest", "attach_repo", "wait_for_condition", "reasoning_checkpoint", "read_reasoning_state", "submit_report", "report_harness_issue", "ask_agent", "message_agent", "get_report", "write_report", "read_rules", "show_media", "features"],
         Role::Review => &["submit_verdict", "report_harness_issue"],
         Role::Quick => &["world_agents", "list_tasks", "create_task", "message_agent", "find_messages", "list_reports", "get_report", "write_report", "features"],
         Role::Aside => &["world_agents", "list_tasks", "agent_activity", "find_messages", "list_reports", "get_report", "features"],

@@ -420,6 +420,21 @@ pub struct QuestOptions {
     #[serde(default)]
     #[sqlx(default)]
     pub continue_from_task_id: Option<Uuid>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub persistent_mode: bool,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub persistent_deadline_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub persistent_paused_remaining_secs: Option<i32>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub verify_command: Option<String>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub persistent_config: Value,
 }
 
 impl QuestOptions {
@@ -435,7 +450,14 @@ impl QuestOptions {
         true
     }
 
+    pub fn persistent_config_parsed(&self) -> crate::persistent_reasoning::PersistentConfig {
+        crate::persistent_reasoning::PersistentConfig::from_value(&self.persistent_config)
+    }
+
     pub fn effort_for(&self, backend: &str) -> Option<String> {
+        if let Some(effort) = self.persistent_config_parsed().reasoning_effort {
+            return Some(effort);
+        }
         (backend == "claude" && self.quick()).then(|| "medium".to_string())
     }
 
@@ -542,6 +564,26 @@ pub struct QuestChoice {
     pub handoff_spend_usd: Option<f64>,
     #[serde(default)]
     pub capability_grant: Option<Value>,
+    #[serde(default)]
+    pub persistent: Option<bool>,
+    #[serde(default)]
+    pub deadline_minutes: Option<i64>,
+    #[serde(default)]
+    pub verify_command: Option<String>,
+    #[serde(default)]
+    pub persistent_config: Option<Value>,
+    #[serde(default)]
+    pub min_attempts: Option<i64>,
+    #[serde(default)]
+    pub max_attempts: Option<i64>,
+    #[serde(default)]
+    pub checkpoint_interval_mins: Option<i64>,
+    #[serde(default)]
+    pub target_score: Option<f64>,
+    #[serde(default)]
+    pub escalation_chain: Option<Vec<Value>>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 pub const EXECUTOR_ALONE: &str = "executor runs the quest once on that CLI and model; for several tries use attempts with attempt_variants instead";
@@ -562,6 +604,10 @@ pub struct ValidChoice {
     pub handoff_max_turns: Option<i32>,
     pub handoff_spend_usd: Option<f64>,
     pub capability_grant: Option<crate::parts::CapabilityGrant>,
+    pub persistent_mode: Option<bool>,
+    pub deadline_minutes: Option<u32>,
+    pub verify_command: Option<String>,
+    pub persistent_config: Option<crate::persistent_reasoning::PersistentConfig>,
 }
 
 impl ValidChoice {
@@ -580,6 +626,10 @@ impl ValidChoice {
             && self.handoff_max_turns.is_none()
             && self.handoff_spend_usd.is_none()
             && self.capability_grant.is_none()
+            && self.persistent_mode.is_none()
+            && self.deadline_minutes.is_none()
+            && self.verify_command.is_none()
+            && self.persistent_config.is_none()
     }
 }
 
@@ -676,6 +726,63 @@ impl QuestChoice {
             ),
         };
         let capability_grant = args.get("capability_grant").filter(|v| !v.is_null()).cloned();
+        let persistent = flag("persistent")?;
+        let deadline_minutes = match args.get("deadline_minutes") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                    .ok_or("deadline_minutes must be a whole number from 5 to 1440")?,
+            ),
+        };
+        let verify_command = match args.get("verify_command") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(cmd)) => Some(cmd.clone()),
+            Some(_) => return Err("verify_command must be a command string".into()),
+        };
+        let persistent_config = args.get("persistent_config").filter(|v| !v.is_null()).cloned();
+        let min_attempts = match args.get("min_attempts") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                    .ok_or("min_attempts must be a whole number from 1 to 50")?,
+            ),
+        };
+        let max_attempts = match args.get("max_attempts") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                    .ok_or("max_attempts must be a whole number from 1 to 100")?,
+            ),
+        };
+        let checkpoint_interval_mins = match args.get("checkpoint_interval_mins") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                    .ok_or("checkpoint_interval_mins must be a whole number from 1 to 240")?,
+            ),
+        };
+        let target_score = match args.get("target_score") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                    .ok_or("target_score must be a finite number")?,
+            ),
+        };
+        let escalation_chain = match args.get("escalation_chain") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(items)) => Some(items.clone()),
+            Some(_) => return Err("escalation_chain must be a list of {\"cli\", \"model\"}".into()),
+        };
+        let reasoning_effort = match args.get("reasoning_effort") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(e)) => Some(e.clone()),
+            Some(_) => return Err("reasoning_effort must be low, medium, high, max or xhigh".into()),
+        };
         Ok(Self {
             plan_first,
             attempts,
@@ -692,6 +799,16 @@ impl QuestChoice {
             handoff_max_turns,
             handoff_spend_usd,
             capability_grant,
+            persistent,
+            deadline_minutes,
+            verify_command,
+            persistent_config,
+            min_attempts,
+            max_attempts,
+            checkpoint_interval_mins,
+            target_score,
+            escalation_chain,
+            reasoning_effort,
         })
     }
     pub fn validate(&self) -> std::result::Result<ValidChoice, String> {
@@ -777,6 +894,87 @@ impl QuestChoice {
             .as_ref()
             .map(crate::parts::CapabilityGrant::from_value)
             .transpose()?;
+        let deadline_minutes = match self.deadline_minutes {
+            None => None,
+            Some(m)
+                if (i64::from(crate::persistent_reasoning::MIN_DEADLINE_MINUTES)
+                    ..=i64::from(crate::persistent_reasoning::MAX_DEADLINE_MINUTES))
+                    .contains(&m) =>
+            {
+                Some(m as u32)
+            }
+            Some(_) => {
+                return Err(format!(
+                    "deadline_minutes must be between {} and {}",
+                    crate::persistent_reasoning::MIN_DEADLINE_MINUTES,
+                    crate::persistent_reasoning::MAX_DEADLINE_MINUTES
+                ))
+            }
+        };
+        let verify_command = self
+            .verify_command
+            .as_deref()
+            .map(crate::persistent_reasoning::validate_verify_command)
+            .transpose()?;
+        let has_config_fields = self.persistent_config.is_some()
+            || self.min_attempts.is_some()
+            || self.max_attempts.is_some()
+            || self.checkpoint_interval_mins.is_some()
+            || self.target_score.is_some()
+            || self.escalation_chain.is_some()
+            || self.reasoning_effort.is_some()
+            || deadline_minutes.is_some();
+        let persistent_config = if has_config_fields {
+            let mut cfg = match self.persistent_config.as_ref() {
+                Some(raw) => serde_json::from_value::<crate::persistent_reasoning::PersistentConfig>(raw.clone())
+                    .map_err(|_| "persistent_config must be a valid persistent configuration object".to_string())?,
+                None => crate::persistent_reasoning::PersistentConfig::default(),
+            };
+            if let Some(min) = self.min_attempts {
+                cfg.min_attempts = Some(i32::try_from(min).map_err(|_| "min_attempts out of range".to_string())?);
+            }
+            if let Some(max) = self.max_attempts {
+                cfg.max_attempts = Some(i32::try_from(max).map_err(|_| "max_attempts out of range".to_string())?);
+            }
+            if let Some(interval) = self.checkpoint_interval_mins {
+                cfg.checkpoint_interval_mins =
+                    Some(i32::try_from(interval).map_err(|_| "checkpoint_interval_mins out of range".to_string())?);
+            }
+            if let Some(score) = self.target_score {
+                cfg.target_score = Some(score);
+            }
+            if let Some(chain) = self.escalation_chain.as_ref() {
+                let mut steps = Vec::new();
+                for item in chain {
+                    let choice = match item {
+                        Value::String(model) => ReviewerChoice::new(None, model),
+                        Value::Object(o) => ReviewerChoice::new(
+                            o.get("cli").and_then(Value::as_str),
+                            o.get("model").and_then(Value::as_str).unwrap_or(""),
+                        ),
+                        _ => Err("each escalation_chain entry must be {\"cli\", \"model\"}".into()),
+                    }
+                    .map_err(|e| e.replace("a reviewer", "an escalation step").replace("reviewer CLI", "CLI"))?;
+                    steps.push(choice);
+                }
+                cfg.escalation_chain = steps;
+            }
+            if let Some(effort) = self.reasoning_effort.as_deref() {
+                cfg.reasoning_effort = Some(effort.trim().to_lowercase());
+            }
+            if let Some(mins) = deadline_minutes {
+                cfg.deadline_minutes = Some(mins);
+            }
+            cfg.validate()?;
+            Some(cfg)
+        } else {
+            None
+        };
+        let persistent_mode = match self.persistent {
+            Some(flag) => Some(flag),
+            None if deadline_minutes.is_some() => Some(true),
+            None => None,
+        };
         Ok(ValidChoice {
             plan_first: self.plan_first,
             attempts,
@@ -792,6 +990,10 @@ impl QuestChoice {
             handoff_max_turns,
             handoff_spend_usd,
             capability_grant,
+            persistent_mode,
+            deadline_minutes,
+            verify_command,
+            persistent_config,
         })
     }
 }
@@ -1222,7 +1424,8 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
         .map(|v| Value::Array(v.iter().map(ReviewerChoice::to_value).collect()));
     let current = sqlx::query_as::<_, QuestOptions>(
         "SELECT plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants,
-                max_wakes, max_spend_usd, handoff_max_turns, handoff_spend_usd, capability_grant, continue_from_task_id
+                max_wakes, max_spend_usd, handoff_max_turns, handoff_spend_usd, capability_grant, continue_from_task_id,
+                persistent_mode, persistent_deadline_at, persistent_paused_remaining_secs, verify_command, persistent_config
          FROM agent_tasks WHERE id = $1 FOR UPDATE",
     )
     .bind(task_id)
@@ -1243,6 +1446,61 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
         .as_ref()
         .map(serde_json::to_value)
         .transpose()?;
+    let next_persistent_mode = choice.persistent_mode.unwrap_or(current.persistent_mode);
+    let (next_deadline_at, next_paused_secs) = if choice.persistent_mode == Some(false) {
+        (None, None)
+    } else if let Some(mins) = choice.deadline_minutes {
+        (Some(Utc::now() + chrono::Duration::minutes(i64::from(mins))), None)
+    } else if next_persistent_mode
+        && current.persistent_deadline_at.is_none()
+        && current.persistent_paused_remaining_secs.is_none()
+    {
+        let default_mins = choice
+            .persistent_config
+            .as_ref()
+            .and_then(|c| c.deadline_minutes)
+            .unwrap_or(crate::persistent_reasoning::DEFAULT_DEADLINE_MINUTES);
+        (Some(Utc::now() + chrono::Duration::minutes(i64::from(default_mins))), None)
+    } else {
+        (current.persistent_deadline_at, current.persistent_paused_remaining_secs)
+    };
+    let merged_persistent_config = if let Some(incoming) = choice.persistent_config.as_ref() {
+        let mut merged = current.persistent_config_parsed();
+        if incoming.min_attempts.is_some() {
+            merged.min_attempts = incoming.min_attempts;
+        }
+        if incoming.max_attempts.is_some() {
+            merged.max_attempts = incoming.max_attempts;
+        }
+        if incoming.checkpoint_interval_mins.is_some() {
+            merged.checkpoint_interval_mins = incoming.checkpoint_interval_mins;
+        }
+        if incoming.target_score.is_some() {
+            merged.target_score = incoming.target_score;
+        }
+        if !incoming.escalation_chain.is_empty() {
+            merged.escalation_chain = incoming.escalation_chain.clone();
+        }
+        if incoming.reasoning_effort.is_some() {
+            merged.reasoning_effort = incoming.reasoning_effort.clone();
+        }
+        if incoming.deadline_minutes.is_some() {
+            merged.deadline_minutes = incoming.deadline_minutes;
+        }
+        Some(serde_json::to_value(merged)?)
+    } else if next_persistent_mode && current.persistent_config.as_object().is_none_or(|m| m.is_empty()) {
+        let mut cfg = current.persistent_config_parsed();
+        if cfg.deadline_minutes.is_none() {
+            cfg.deadline_minutes = Some(
+                choice
+                    .deadline_minutes
+                    .unwrap_or(crate::persistent_reasoning::DEFAULT_DEADLINE_MINUTES),
+            );
+        }
+        Some(serde_json::to_value(cfg)?)
+    } else {
+        None
+    };
     sqlx::query(
         "UPDATE agent_tasks
          SET plan_first = COALESCE($2, plan_first), attempts = COALESCE($3, attempts),
@@ -1252,6 +1510,8 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
              crew_variants = COALESCE($10, crew_variants), max_wakes = COALESCE($11, max_wakes),
              max_spend_usd = COALESCE($12, max_spend_usd), handoff_max_turns = COALESCE($13, handoff_max_turns),
              handoff_spend_usd = COALESCE($14, handoff_spend_usd), capability_grant = COALESCE($15, capability_grant),
+             persistent_mode = $16, persistent_deadline_at = $17, persistent_paused_remaining_secs = $18,
+             verify_command = COALESCE($19, verify_command), persistent_config = COALESCE($20, persistent_config),
              updated_at = NOW()
          WHERE id = $1",
     )
@@ -1270,8 +1530,16 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
     .bind(choice.handoff_max_turns)
     .bind(choice.handoff_spend_usd)
     .bind(grant_json)
+    .bind(next_persistent_mode)
+    .bind(next_deadline_at)
+    .bind(next_paused_secs)
+    .bind(choice.verify_command.as_deref())
+    .bind(merged_persistent_config)
     .execute(&mut **tx)
     .await?;
+    if next_persistent_mode {
+        let _ = crate::persistent_reasoning::ensure_reasoning_state_in(tx, task_id, None).await?;
+    }
     if choice.plan_first == Some(false) {
         let agents = sqlx::query_scalar::<_, Vec<Uuid>>(
             "WITH released AS (
@@ -1843,7 +2111,8 @@ impl WorldStore {
     pub async fn quest_options(&self, task_id: Uuid) -> Result<QuestOptions> {
         Ok(sqlx::query_as::<_, QuestOptions>(
             "SELECT plan_first, attempts, attempt_variants, ci_feedback, pace, context, asking, crew_size, crew_variants,
-                    max_wakes, max_spend_usd, handoff_max_turns, handoff_spend_usd, capability_grant, continue_from_task_id
+                    max_wakes, max_spend_usd, handoff_max_turns, handoff_spend_usd, capability_grant, continue_from_task_id,
+                    persistent_mode, persistent_deadline_at, persistent_paused_remaining_secs, verify_command, persistent_config
              FROM agent_tasks WHERE id = $1",
         )
         .bind(task_id)
@@ -1853,6 +2122,7 @@ impl WorldStore {
             attempts: 1,
             attempt_variants: json!([]),
             pace: "normal".into(),
+            persistent_config: json!({}),
             ..Default::default()
         }))
     }

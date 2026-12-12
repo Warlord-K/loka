@@ -255,26 +255,53 @@ function contextExplain(
   };
 }
 
+const CONTEXT_CELLS = 60;
+
 function ContextBar({ context, className }: { context: AgentContext; className?: string }) {
   const ratio = contextRatio(context);
   if (ratio === null || !context.max_tokens) return null;
-  const pct = Math.min(100, Math.max(context.used_tokens > 0 ? 2 : 0, Math.round(ratio * 100)));
-  const barColor =
-    1 - ratio < 0.2 ? "bg-w-danger" : 1 - ratio < 0.45 ? "bg-w-gold2 in-data-[theme=dark]:bg-w-warn" : "bg-w-ok";
-  const autoMark = context.auto_context_tokens ? Math.min(96, Math.max(4, Math.round((context.auto_context_tokens / context.max_tokens) * 100))) : null;
+  const filled = context.used_tokens > 0 ? Math.min(CONTEXT_CELLS, Math.max(1, Math.round(ratio * CONTEXT_CELLS))) : 0;
+  const remaining = Math.max(0, 1 - ratio);
+  const cellColor =
+    remaining < 0.2 ? "bg-w-danger" : remaining < 0.45 ? "bg-w-gold2 in-data-[theme=dark]:bg-w-warn" : "bg-w-teal";
+  const freeTokens = Math.max(0, context.max_tokens - context.used_tokens);
+  const autoPct = context.auto_context_tokens
+    ? Math.min(96, Math.max(4, Math.round((context.auto_context_tokens / context.max_tokens) * 100)))
+    : null;
+
   return (
-    <div className={cn("relative h-3 w-full overflow-hidden rounded-md border-2 border-w-ink bg-w-sand/70 shadow-[0_1px_0_rgb(var(--w-ink)/0.45)]", className)} aria-hidden>
-      <div
-        className={cn("h-full transition-[width,background-color] duration-300 ease-w-out motion-reduce:transition-none", pct < 98 && "border-r-2 border-w-ink/35", barColor)}
-        style={{ width: `${pct}%` }}
-      />
-      {autoMark !== null && (
-        <span
-          title={`Auto ${context.auto_context_action} at ${short(context.auto_context_tokens!)}`}
-          className="absolute inset-y-0 w-0.5 bg-w-ink/80"
-          style={{ left: `${autoMark}%` }}
-        />
-      )}
+    <div className={cn("space-y-1.5", className)}>
+      <div className="relative rounded-lg border border-w-line bg-w-field/80 p-1.5" aria-hidden>
+        <div className="grid grid-flow-col grid-rows-3 gap-[0.1875rem]">
+          {Array.from({ length: CONTEXT_CELLS }, (_, idx) => {
+            const on = idx < filled;
+            return (
+              <span
+                key={idx}
+                className={cn(
+                  "h-1.5 rounded-[0.125rem] transition-colors duration-200 motion-reduce:transition-none",
+                  on ? cellColor : "bg-w-sand/85",
+                )}
+              />
+            );
+          })}
+        </div>
+        {autoPct !== null && (
+          <span
+            title={`Auto ${context.auto_context_action} at ${short(context.auto_context_tokens!)}`}
+            className="pointer-events-none absolute inset-y-1 w-0.5 rounded-full bg-w-warn/85"
+            style={{ left: `calc(${autoPct}% - 0.0625rem)` }}
+          />
+        )}
+      </div>
+      <div className="flex items-center justify-between gap-2 text-w-2xs tabular-nums text-w-muted">
+        <span>{short(freeTokens)} free</span>
+        {context.auto_context_tokens && (
+          <span>
+            Auto {context.auto_context_action} at {short(context.auto_context_tokens)}
+          </span>
+        )}
+      </div>
     </div>
   );
 }
@@ -608,28 +635,28 @@ export function ContextButton({
             aria-label={label}
             className={cn(
               context || loading
-                ? cn("inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border-2 border-transparent px-2 text-w-xs font-semibold tabular-nums transition-colors duration-150 hover:bg-w-sand hover:text-w-strong data-[state=open]:border-w-line data-[state=open]:bg-w-sand data-[state=open]:text-w-strong pointer-coarse:h-10", ratio !== null && ratio >= CONTEXT_WARN_RATIO && tone.text)
+                ? cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-w-line/80 bg-w-card/70 px-2 text-w-xs font-semibold tabular-nums transition-[background-color,border-color,color] duration-150 hover:border-w-line2 hover:bg-w-sand hover:text-w-strong data-[state=open]:border-w-ink data-[state=open]:bg-w-sand data-[state=open]:text-w-strong pointer-coarse:h-10", ratio !== null && ratio >= CONTEXT_WARN_RATIO && tone.text)
                 : cn(GHOST_ICON_BTN, "data-[state=open]:bg-w-sand data-[state=open]:text-w-strong"),
             )}
           >
             {loading && !context ? (
               <>
-                <ProgressCircle value={0.22} size={18} />
+                <ProgressCircle value={0.22} size={16} />
                 <span className="hidden whitespace-nowrap text-w-muted @md:inline"><Shimmer>Context</Shimmer></span>
               </>
             ) : context ? (
               <>
-                <ContextPie ratio={ratio} busy={!!statusBusy} size={18} />
+                <ContextPie ratio={ratio} busy={!!statusBusy} size={16} />
                 {statusBusy ? (
                   <span className="hidden whitespace-nowrap @md:inline"><Shimmer>{statusBusy}</Shimmer></span>
                 ) : context.used_tokens > 0 ? (
-                  <span className="hidden whitespace-nowrap @md:inline">{short(context.used_tokens)}</span>
+                  <span className="hidden whitespace-nowrap text-w-text @md:inline">{short(context.used_tokens)}</span>
                 ) : (
                   <span className="hidden whitespace-nowrap text-w-muted @md:inline">Fresh</span>
                 )}
               </>
             ) : (
-              canCompact ? <ArrowsInSimple size={18} /> : <ArrowCounterClockwise size={18} />
+              canCompact ? <ArrowsInSimple size={16} /> : <ArrowCounterClockwise size={16} />
             )}
           </button>
         </PopoverPrimitive.Trigger>
@@ -639,27 +666,27 @@ export function ContextButton({
               key="context-hover"
               role="tooltip"
               {...POPOVER_MOTION}
-              className={cn(MENU, "pointer-events-none absolute right-0 top-full z-30 mt-2 w-[min(19.5rem,calc(100vw-1rem))] origin-top-right space-y-2 p-3 text-left")}
+              className={cn(MENU, "pointer-events-none absolute right-0 top-full z-30 mt-2 w-[min(20.5rem,calc(100vw-1rem))] origin-top-right space-y-2.5 p-3.5 text-left")}
             >
               <div className="flex items-center justify-between gap-2">
+                <span className="text-w-xs font-semibold text-w-muted">Context window</span>
                 <span className={explain.pill}>
-                  <ContextPie ratio={ratio} busy={!!statusBusy} size={12} />
+                  <ContextPie ratio={ratio} busy={!!statusBusy} size={11} />
                   {statusBusy ? <Shimmer>{explain.badge}</Shimmer> : explain.badge}
                 </span>
-                {context?.max_tokens && (
-                  <span className="shrink-0 whitespace-nowrap text-w-xs font-semibold tabular-nums text-w-strong">
-                    {short(context.used_tokens)} / {windowLabel(context.max_tokens)}
-                  </span>
-                )}
               </div>
+              {context?.max_tokens ? (
+                <div className="flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-w-lg font-semibold leading-none text-w-strong">{short(context.used_tokens)}</span>
+                  <span className="text-w-xs text-w-muted">of {windowLabel(context.max_tokens)} tokens</span>
+                </div>
+              ) : null}
               {context && <ContextBar context={context} />}
               {explain.body && <p className="text-w-xs leading-snug text-w-text2">{explain.body}</p>}
-              {(context?.auto_context_tokens || usage) && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-dashed border-w-line2 pt-1.5 text-w-2xs tabular-nums text-w-muted">
-                  {context?.auto_context_tokens && (
-                    <span>Auto {context.auto_context_action} at {short(context.auto_context_tokens)}</span>
-                  )}
-                  {usage && <span className="ml-auto">Spent: {usage}</span>}
+              {usage && (
+                <div className="flex items-center justify-between gap-2 border-t border-w-line pt-2 text-w-2xs tabular-nums text-w-muted">
+                  <span>Session spend</span>
+                  <span className="font-mono font-semibold text-w-text2">{usage}</span>
                 </div>
               )}
             </motion.div>
@@ -677,16 +704,25 @@ export function ContextButton({
             aria-label={label}
             className={cn(
               MENU,
-              "w-[min(21.5rem,calc(100vw-1rem),var(--radix-popover-content-available-width))] max-h-[min(32rem,var(--radix-popover-content-available-height))] overflow-y-auto overscroll-contain space-y-2.5 p-3.5",
+              "w-[min(22rem,calc(100vw-1rem),var(--radix-popover-content-available-width))] max-h-[min(34rem,var(--radix-popover-content-available-height))] overflow-y-auto overscroll-contain space-y-3 p-3.5",
             )}
           >
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
+                <span className="text-w-xs font-semibold text-w-muted">Context window</span>
                 <span className={explain.pill}>
+                  <ContextPie ratio={ratio} busy={!!statusBusy} size={11} />
                   {statusBusy ? <Shimmer>{explain.badge}</Shimmer> : explain.badge}
                 </span>
-                <ContextMeter context={context} loading={loading} />
               </div>
+              {context?.max_tokens ? (
+                <div className="flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-w-lg font-semibold leading-none text-w-strong">{short(context.used_tokens)}</span>
+                  <span className="text-w-xs text-w-muted">of {windowLabel(context.max_tokens)} tokens</span>
+                </div>
+              ) : (
+                <ContextMeter context={context} loading={loading} />
+              )}
               {context && <ContextBar context={context} />}
               {explain.body && <p className="text-w-xs leading-snug text-w-text2">{explain.body}</p>}
             </div>
@@ -839,6 +875,121 @@ export function QuestContextPill({
         >
           <p className="text-w-xs font-semibold text-w-strong">Task context: {meta.label}</p>
           <p className="mt-0.5 text-w-xs leading-snug text-w-muted">{meta.hint}.</p>
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
+  );
+}
+
+export function TaskContextSummary({
+  level,
+  inherited = false,
+  context,
+  loading = false,
+  className,
+}: {
+  level: QuestContext;
+  inherited?: boolean;
+  context: AgentContext | null;
+  loading?: boolean;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  const meta = QUEST_CONTEXTS.find((c) => c.value === level) ?? QUEST_CONTEXTS[0];
+  const Icon = CONTEXT_ICONS[level] ?? Stack;
+  const ratio = context ? contextRatio(context) : null;
+  const busy = context ? pendingText(context) : null;
+  const explain = contextExplain(context, loading, busy);
+  const tone = ratio !== null ? contextTone(ratio) : null;
+
+  const scheduleClose = () => {
+    if (closeTimer.current) window.clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => setOpen(false), 130);
+  };
+  const cancelClose = () => {
+    if (closeTimer.current) {
+      window.clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  };
+  useEffect(() => () => cancelClose(), []);
+
+  return (
+    <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
+      <PopoverPrimitive.Trigger asChild>
+        <button
+          type="button"
+          onMouseEnter={() => {
+            cancelClose();
+            setOpen(true);
+          }}
+          onMouseLeave={scheduleClose}
+          className={cn(
+            "inline-flex max-w-full items-center gap-1.5 rounded-lg border border-w-line2 bg-w-paper/75 px-2 py-1 text-w-xs font-medium text-w-text transition-colors hover:border-w-ink/50 hover:bg-w-sand/60 hover:text-w-strong",
+            className,
+          )}
+        >
+          {context && ratio !== null && context.max_tokens ? (
+            <>
+              <ContextPie ratio={ratio} busy={!!busy} size={14} />
+              <span className={cn("tabular-nums", ratio >= CONTEXT_WARN_RATIO && tone?.text)}>
+                {short(context.used_tokens)}
+              </span>
+              <span aria-hidden className="text-w-faint">·</span>
+              <span className="text-w-muted">{meta.label}</span>
+            </>
+          ) : loading ? (
+            <>
+              <ContextPie ratio={null} busy size={14} />
+              <span className="text-w-muted">{meta.label}</span>
+            </>
+          ) : (
+            <>
+              <Icon size={12} weight="bold" className="shrink-0 text-w-teal" aria-hidden />
+              <span>{meta.label}</span>
+            </>
+          )}
+        </button>
+      </PopoverPrimitive.Trigger>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          collisionPadding={10}
+          onMouseEnter={cancelClose}
+          onMouseLeave={scheduleClose}
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => {
+            takeEscape(event);
+            setOpen(false);
+          }}
+          className={cn(MENU, "w-[min(18rem,calc(100vw-1rem),var(--radix-popover-content-available-width))] space-y-2.5 p-3 text-left")}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-w-xs font-semibold text-w-strong">Context window</span>
+            <span className={explain.pill}>{explain.badge}</span>
+          </div>
+          {context && context.max_tokens ? (
+            <div className="space-y-2">
+              <div className="flex items-baseline gap-1.5 tabular-nums">
+                <span className="text-w-base font-semibold leading-none text-w-strong">{short(context.used_tokens)}</span>
+                <span className="text-w-xs text-w-muted">of {windowLabel(context.max_tokens)} tokens</span>
+              </div>
+              <ContextBar context={context} />
+            </div>
+          ) : (
+            <p className="text-w-xs text-w-muted">{explain.body ?? "Starts measuring after a turn runs."}</p>
+          )}
+          <div className="border-t border-dashed border-w-line2 pt-2">
+            <p className="flex items-center gap-1.5 text-w-xs font-semibold text-w-strong">
+              <Icon size={12} weight="bold" className="text-w-teal" aria-hidden />
+              Carryover: {meta.label}
+              {inherited && <span className="font-normal text-w-muted">(from agent)</span>}
+            </p>
+            <p className="mt-0.5 text-w-xs leading-snug text-w-muted">{meta.hint}.</p>
+          </div>
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>

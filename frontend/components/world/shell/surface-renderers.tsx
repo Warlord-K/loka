@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import {
   Browser as BrowserIcon,
   CalendarDots,
@@ -19,7 +19,7 @@ import {
   Rss,
   ShieldCheck,
   SquareSplitHorizontal,
-  Sword,
+  Scroll,
   TerminalWindow,
   User as UserIcon,
   type Icon as PhosphorIcon,
@@ -90,7 +90,15 @@ import { DockedAgentThread } from "./agent-dialog-parts";
 import { Board, TerminalSlot } from "./board-view";
 import { blurOnEscape, stageInset } from "./helpers";
 import { NOOP } from "./types";
-import { useWorldShell } from "./world-shell-provider";
+import {
+  useWorldChromeSlice,
+  useWorldCompanionSlice,
+  useWorldDataSlice,
+  useWorldEngineSlice,
+  useWorldNavSlice,
+  useWorldSurfaceSlice,
+  useWorldVoiceSlice,
+} from "./world-shell-provider";
 
 const Workbench = dynamic(() => loadWorkbench().then((m) => m.Workbench), {
   ssr: false,
@@ -111,6 +119,7 @@ const VIEW_ICON: Record<string, PhosphorIcon> = {
   terminal: SLOT_ICONS.Terminal,
   academy: GraduationCap,
   quests: SLOT_ICONS.Quests,
+  agents: SLOT_ICONS.Agents,
   settings: GearSix,
   quick: SLOT_ICONS.Quick,
   workshop: SLOT_ICONS.Workshop,
@@ -129,15 +138,13 @@ export function paneFromEvent(e?: React.MouseEvent<HTMLElement>): number | undef
 }
 
 export function useSurfaceRenderers() {
-  const shell = useWorldShell();
+  const data = useWorldDataSlice();
+  const nav = useWorldNavSlice();
+  const companionStore = useWorldCompanionSlice();
+  const engine = useWorldEngineSlice();
+  const voice = useWorldVoiceSlice();
+  const { wide, tabbed, bare } = useWorldChromeSlice();
   const {
-    data,
-    nav,
-    companionStore,
-    engine,
-    voice,
-    wide,
-    tabbed,
     agentAccess,
     chatAgents,
     chatInitialTitle,
@@ -161,9 +168,7 @@ export function useSurfaceRenderers() {
     openBenchSession,
     showWorkspaceRoom,
     terminalDevices,
-    bare,
-  } = shell;
-
+  } = useWorldSurfaceSlice();
   const {
     me,
     agents,
@@ -214,9 +219,9 @@ export function useSurfaceRenderers() {
   const tabIconOf = (tab: CompanionTab): PhosphorIcon => {
     const viewIcon = tab.kind === "view" && tab.id ? VIEW_ICON[tab.id] : undefined;
     if (viewIcon) return viewIcon;
-    if (tab.kind === "main") return nav.windowKey === "history" ? Sword : Globe;
+    if (tab.kind === "main") return nav.windowKey === "history" ? Scroll : Globe;
     if (tab.kind === "report") return tab.target === "canvas" ? SLOT_ICONS.Workspace : FileText;
-    if (tab.kind === "quest") return Sword;
+    if (tab.kind === "quest") return Scroll;
     if (tab.kind === "terminal") return TerminalWindow;
     if (tab.kind === "patch") return FileCode;
     if (tab.kind === "channel" || tab.kind === "room") return SLOT_ICONS.Chat;
@@ -322,9 +327,9 @@ export function useSurfaceRenderers() {
       aria-pressed={besideShown}
       aria-label={besideShown ? "Hide agent chat" : "Talk to an agent here"}
       title={besideShown ? "Hide agent chat" : "Open a chat beside this"}
-      className={cn(CHUNKY, "inline-flex h-10 items-center gap-1.5 px-3 text-w-sm font-semibold sm:px-3.5", besideShown ? "bg-w-lemon" : "bg-w-card hover:bg-w-sand")}
+      className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 px-0 text-w-sm font-semibold @lg:w-auto @lg:px-3 pointer-coarse:h-10", besideShown ? "bg-w-lemon" : "bg-w-card hover:bg-w-sand")}
     >
-      <ChatCircleDots size={14} weight="bold" /> <span className="max-sm:sr-only">Chat</span>
+      <ChatCircleDots size={14} weight="bold" /> <span className="sr-only @lg:not-sr-only">Chat</span>
     </button>
   ) : null;
 
@@ -338,12 +343,145 @@ export function useSurfaceRenderers() {
       aria-pressed={roomShown}
       aria-label={roomShown ? "Hide the chat" : "Show the chat"}
       title={roomShown ? "Hide the chat" : "Open the room and your agents beside the board"}
-      className={cn(CHUNKY, "inline-flex h-10 items-center gap-1.5 px-3.5 text-w-sm font-semibold", roomShown ? "bg-w-lemon" : "bg-w-card hover:bg-w-sand")}
+      className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 px-0 text-w-sm font-semibold @lg:w-auto @lg:px-3 pointer-coarse:h-10", roomShown ? "bg-w-lemon" : "bg-w-card hover:bg-w-sand")}
     >
-      <ChatCircleDots size={14} weight="bold" /> Chat
+      <ChatCircleDots size={14} weight="bold" /> <span className="sr-only @lg:not-sr-only">Chat</span>
     </button>
   ) : null;
 
+  const viewer = useMemo(() => (me ? { id: me.id, role: me.role } : null), [me?.id, me?.role]);
+  const agentRenderRef = useRef({
+    makeMain,
+    refreshSnapshot,
+    setAsides,
+    nav,
+    voice,
+    storeAgent,
+    canWrite,
+    engine,
+    agents,
+    me,
+    activeTerminalAttach,
+  });
+  agentRenderRef.current = {
+    makeMain,
+    refreshSnapshot,
+    setAsides,
+    nav,
+    voice,
+    storeAgent,
+    canWrite,
+    engine,
+    agents,
+    me,
+    activeTerminalAttach,
+  };
+  const onAsideStable = useCallback((sid: string) => {
+    agentRenderRef.current.setAsides((prev) => new Set(prev).add(sid));
+  }, []);
+  const onNavigateStable = useCallback((select: () => void) => {
+    agentRenderRef.current.nav.commitForeground(() => select());
+  }, []);
+  const onForkedStable = useCallback((copy: WorldAgent, request?: Parameters<typeof nav.navigate>[1]) => {
+    void agentRenderRef.current.nav.navigate({ kind: "agent", id: copy.id, agent: copy }, request);
+  }, []);
+  const onAgentUpdatedStable = useCallback((updated: WorldAgent) => {
+    agentRenderRef.current.storeAgent(updated);
+    void agentRenderRef.current.refreshSnapshot();
+  }, []);
+  const onRequestedTabAppliedStable = useCallback((nonce: number) => {
+    agentRenderRef.current.nav.setAgentTabRequest((current) => (current?.nonce === nonce ? null : current));
+  }, []);
+  const onVoiceSentStable = useCallback((id: string) => {
+    expectSpokenReply(`agent:${id}`);
+  }, []);
+  const perAgentHandlersRef = useRef(
+    new Map<
+      string,
+      {
+        onMakeMain: () => Promise<void>;
+        onVoice: () => void;
+        onHistory: (focus?: { sessionId?: string | null; taskId?: string | null; runId?: string | null }) => void;
+      }
+    >(),
+  );
+  const handlersForAgent = useCallback((agentId: string) => {
+    let entry = perAgentHandlersRef.current.get(agentId);
+    if (!entry) {
+      entry = {
+        onMakeMain: async () => {
+          await agentRenderRef.current.makeMain(agentId);
+          void agentRenderRef.current.refreshSnapshot();
+        },
+        onVoice: () => agentRenderRef.current.voice.openVoice(agentId, true),
+        onHistory: (focus) => {
+          const cur = agentRenderRef.current;
+          if (focus?.taskId && !focus.sessionId) {
+            void cur.nav.navigate({ kind: "quest", id: focus.taskId, agentId, loaded: cur.canWrite });
+          } else {
+            cur.nav.openHistorySurface(agentId, focus ?? null);
+          }
+        },
+      };
+      perAgentHandlersRef.current.set(agentId, entry);
+    }
+    return entry;
+  }, []);
+  const quickRendererCacheRef = useRef(new Map<string, (agentId: string, dialogActive?: boolean) => React.ReactNode>());
+  const quickRendererFor = useCallback((attachKey: string, attachOverride?: { on: string; off: string; read: () => MessageQuote | null }) => {
+    let fn = quickRendererCacheRef.current.get(attachKey);
+    if (!fn) {
+      fn = (agentId: string, dialogActive = true) => {
+        const cur = agentRenderRef.current;
+        return (
+          <QuickChatWindow
+            embedded
+            active={dialogActive}
+            attach={attachOverride ?? cur.activeTerminalAttach}
+            key={`quick:${agentId}`}
+            agents={cur.engine.myAgents.filter((a) => a.id === agentId)}
+            mentionAgents={cur.agents}
+            mainAgentId={agentId}
+            meId={cur.me?.id ?? null}
+            initialAgentId={agentId}
+            onOpenAgent={cur.nav.openAgent}
+            onClose={NOOP}
+            onBeginNavigation={cur.nav.cancelPendingNavigation}
+            onNavigate={(show) => show()}
+            call={{ quickId: cur.voice.call.quickId, minimised: cur.voice.call.minimised }}
+            onCall={cur.voice.openQuickCall}
+            onHangUp={cur.voice.hangUpCall}
+            onCallSlot={cur.voice.onCallSlot}
+          />
+        );
+      };
+      quickRendererCacheRef.current.set(attachKey, fn);
+    }
+    return fn;
+  }, []);
+  const closeTabCacheRef = useRef(new Map<string, () => void>());
+  const closeTabFor = useCallback((tabKey: string) => {
+    let fn = closeTabCacheRef.current.get(tabKey);
+    if (!fn) {
+      fn = () => closeCompanionTab(tabKey);
+      closeTabCacheRef.current.set(tabKey, fn);
+    }
+    return fn;
+  }, [closeCompanionTab]);
+  const fgCacheRef = useRef(new Map<string, ConversationForeground>());
+  const foregroundFor = useCallback(
+    (top: string) => {
+      const cacheKey = `${conversationForeground.documentVisible ? 1 : 0}:${conversationForeground.wide ? 1 : 0}:${top}`;
+      let cached = fgCacheRef.current.get(cacheKey);
+      if (!cached) {
+        cached = { documentVisible: conversationForeground.documentVisible, wide: conversationForeground.wide, top };
+        if (fgCacheRef.current.size > 64) fgCacheRef.current.clear();
+        fgCacheRef.current.set(cacheKey, cached);
+      }
+      return cached;
+    },
+    [conversationForeground.documentVisible, conversationForeground.wide],
+  );
   const renderAgentDialog = (
     agent: WorldAgent,
     opts: {
@@ -357,77 +495,47 @@ export function useSurfaceRenderers() {
       companionTabKey?: string;
       attach?: { on: string; off: string; read: () => MessageQuote | null };
     },
-  ) => (
-    <AgentDialog
-      key={opts.key}
-      renderQuick={(agentId, dialogActive = true) => (
-        <QuickChatWindow
-          embedded
-          active={dialogActive}
-          attach={opts.attach ?? activeTerminalAttach}
-          key={`quick:${agentId}`}
-          agents={engine.myAgents.filter((a) => a.id === agentId)}
-          mentionAgents={agents}
-          mainAgentId={agentId}
-          meId={me?.id ?? null}
-          initialAgentId={agentId}
-          onOpenAgent={nav.openAgent}
-          onClose={NOOP}
-          onBeginNavigation={nav.cancelPendingNavigation}
-          onNavigate={(show) => show()}
-          call={{ quickId: voice.call.quickId, minimised: voice.call.minimised }}
-          onCall={voice.openQuickCall}
-          onHangUp={voice.hangUpCall}
-          onCallSlot={voice.onCallSlot}
-        />
-      )}
-      attach={opts.attach ?? activeTerminalAttach}
-      embedded={opts.embedded}
-      compact={opts.compact}
-      companionTabKey={opts.companionTabKey}
-      foreground={opts.foreground}
-      surface={opts.surface}
-      onClearMessageFocus={nav.agentMessageFocus?.surface === opts.surface && nav.agentMessageFocus.agentId === agent.id ? nav.dismissMessageFocus : undefined}
-      progress={progress}
-      meId={me?.id ?? null}
-      viewer={me ? { id: me.id, role: me.role } : null}
-      isMain={agent.id === mainId}
-      onMakeMain={async () => {
-        await makeMain(agent.id);
-        void refreshSnapshot();
-      }}
-      agent={agent}
-      asides={asides}
-      onAside={(sid) => setAsides((prev) => new Set(prev).add(sid))}
-      agents={agents}
-      onOpenAgent={opts.onOpenAgent}
-      onNavigate={(select) => nav.commitForeground(() => select())}
-      onBeginNavigation={nav.cancelPendingNavigation}
-      onForked={(copy, request) => void nav.navigate({ kind: "agent", id: copy.id, agent: copy }, request)}
-      canInstall={isAdmin}
-      onVoice={() => voice.openVoice(agent.id, true)}
-      onCallSlot={conversationIsForeground(opts.foreground, opts.surface) && agent.id === voice.call.agentId && !voice.call.quickId && !voice.call.minimised && (!opts.compact || wide) ? voice.onCallSlot : undefined}
-      onAgentUpdated={(updated) => {
-        storeAgent(updated);
-        void refreshSnapshot();
-      }}
-      onHistory={(focus) => {
-        if (focus?.taskId && !focus.sessionId) {
-          void nav.navigate({ kind: "quest", id: focus.taskId, agentId: agent.id, loaded: canWrite });
-        } else {
-          nav.openHistorySurface(agent.id, focus ?? null);
-        }
-      }}
-      injected={voice.injected}
-      messageFocus={opts.surface === nav.agentMessageFocus?.surface && nav.agentMessageFocus.agentId === agent.id ? nav.agentMessageFocus : undefined}
-      requestedTab={opts.surface === "agent" && nav.agentTabRequest?.agentId === agent.id ? nav.agentTabRequest : undefined}
-      onRequestedTabApplied={(nonce) => nav.setAgentTabRequest((current) => (current?.nonce === nonce ? null : current))}
-      onVoiceSent={(id) => expectSpokenReply(`agent:${id}`)}
-      access={agentAccess(agent)}
-      onClose={opts.onClose}
-    />
-  );
-
+  ) => {
+    const perAgent = handlersForAgent(agent.id);
+    return (
+      <AgentDialog
+        key={opts.key}
+        renderQuick={opts.attach ? quickRendererFor(`custom:${opts.key}`, opts.attach) : quickRendererFor("default")}
+        attach={opts.attach ?? activeTerminalAttach}
+        embedded={opts.embedded}
+        compact={opts.compact}
+        companionTabKey={opts.companionTabKey}
+        foreground={opts.foreground}
+        surface={opts.surface}
+        onClearMessageFocus={nav.agentMessageFocus?.surface === opts.surface && nav.agentMessageFocus.agentId === agent.id ? nav.dismissMessageFocus : undefined}
+        progress={progress}
+        meId={me?.id ?? null}
+        viewer={viewer}
+        isMain={agent.id === mainId}
+        onMakeMain={perAgent.onMakeMain}
+        agent={agent}
+        asides={asides}
+        onAside={onAsideStable}
+        agents={agents}
+        onOpenAgent={opts.onOpenAgent}
+        onNavigate={onNavigateStable}
+        onBeginNavigation={nav.cancelPendingNavigation}
+        onForked={onForkedStable}
+        canInstall={isAdmin}
+        onVoice={perAgent.onVoice}
+        onCallSlot={conversationIsForeground(opts.foreground, opts.surface) && agent.id === voice.call.agentId && !voice.call.quickId && !voice.call.minimised && (!opts.compact || wide) ? voice.onCallSlot : undefined}
+        onAgentUpdated={onAgentUpdatedStable}
+        onHistory={perAgent.onHistory}
+        injected={voice.injected}
+        messageFocus={opts.surface === nav.agentMessageFocus?.surface && nav.agentMessageFocus.agentId === agent.id ? nav.agentMessageFocus : undefined}
+        requestedTab={opts.surface === "agent" && nav.agentTabRequest?.agentId === agent.id ? nav.agentTabRequest : undefined}
+        onRequestedTabApplied={onRequestedTabAppliedStable}
+        onVoiceSent={onVoiceSentStable}
+        access={agentAccess(agent)}
+        onClose={opts.onClose}
+      />
+    );
+  };
   const benchView = (inline: boolean) =>
     nav.workbench ? (
       <Workbench
@@ -528,6 +636,7 @@ export function useSurfaceRenderers() {
           detail={reportId === nav.boardId ? nav.railDetail : null}
           agents={agents}
           meId={me?.id ?? null}
+          viewerRole={me?.role ?? null}
           renderChannel={(channelId, readOnly) => renderRailChannel(channelId, readOnly, tab.key)}
           onOpenAgent={nav.openAgent}
           onOpenSession={(sessionId, agentId) => nav.openHistorySession(agentId, { sessionId })}
@@ -577,15 +686,27 @@ export function useSurfaceRenderers() {
     return list.slice(0, 10);
   };
 
-  const openHomeNote = (e: WorldEvent) => {
-    if (!openNotification(e, nav.openAgent)) nav.openNotes();
-  };
+  const openHomeNote = useCallback((e: WorldEvent) => {
+    if (!openNotification(e, agentRenderRef.current.nav.openAgent)) agentRenderRef.current.nav.openNotes();
+  }, []);
+  const onHomeSend = useCallback(async (agentId: string, text: string) => {
+    await worldApi.send(agentId, text);
+    agentRenderRef.current.nav.openAgent(agentId);
+  }, []);
+  const onSeeAway = useCallback(() => agentRenderRef.current.nav.setAwayRequest((n) => n + 1), []);
+  const onDismissAway = useCallback(() => agentRenderRef.current.nav.setAwayDigest(null), []);
+  const onRefreshProgress = useCallback(() => void reloadMe(), [reloadMe]);
+  const onVisitTown = useCallback(() => {
+    agentRenderRef.current.nav.shellHome(false);
+    agentRenderRef.current.engine.begin();
+  }, []);
+  const homeAgents = useMemo(() => chatAgents.filter((a) => a.owner_user_id === me?.id || a.id === mainId), [chatAgents, me?.id, mainId]);
 
   const renderHome = (active: boolean, key = "home") => (
     <HomeView
       key={key}
       meName={me?.name ?? null}
-      agents={chatAgents.filter((a) => a.owner_user_id === me?.id || a.id === mainId)}
+      agents={homeAgents}
       mainId={mainId}
       notes={notes}
       away={nav.awayDigest}
@@ -593,27 +714,21 @@ export function useSurfaceRenderers() {
       progress={me?.progress ?? null}
       canWrite={canWrite}
       active={active}
-      onSend={async (agentId, text) => {
-        await worldApi.send(agentId, text);
-        nav.openAgent(agentId);
-      }}
+      onSend={onHomeSend}
       onOpenAgent={nav.openAgent}
       onOpenNote={openHomeNote}
       onSeeAllNotes={nav.openNotes}
-      onSeeAway={() => nav.setAwayRequest((n) => n + 1)}
-      onDismissAway={() => nav.setAwayDigest(null)}
+      onSeeAway={onSeeAway}
+      onDismissAway={onDismissAway}
       onDismissTeachMe={dismissTeachMe}
-      onRefreshProgress={() => void reloadMe()}
-      onVisitTown={() => {
-        nav.shellHome(false);
-        engine.begin();
-      }}
+      onRefreshProgress={onRefreshProgress}
+      onVisitTown={onVisitTown}
     />
   );
 
   const renderCompanionTabBody = (tab: CompanionTab, paneIndex = 0) => {
     const isFocusedPane = companion.focus === paneIndex && tabShown(companion, tab.key);
-    const closeThis = isFocusedPane ? () => closeCompanionTab(tab.key) : NOOP;
+    const closeThis = isFocusedPane ? closeTabFor(tab.key) : NOOP;
     if (tab.kind === "view" && isViewId(tab.id)) {
       const v = tab.id;
       if (v === "chat")
@@ -642,6 +757,7 @@ export function useSurfaceRenderers() {
             onClose={closeThis}
             onClearMessageFocus={nav.dismissMessageFocus}
             onOpenAgent={nav.openAgent}
+            onCreateAgent={canWrite ? nav.openCreateAgent : undefined}
             onUnreadChange={() => {
               loadChatUnread();
               loadNotes();
@@ -712,6 +828,7 @@ export function useSurfaceRenderers() {
                   detail={nav.railDetail}
                   agents={agents}
                   meId={me?.id ?? null}
+                  viewerRole={me?.role ?? null}
                   onOpenAgent={nav.openAgent}
                   onOpenSession={(sessionId, agentId) => nav.openHistorySession(agentId, { sessionId })}
                   onOpenQuest={(id) => void nav.navigate({ kind: "quest", id })}
@@ -739,7 +856,36 @@ export function useSurfaceRenderers() {
           <Board
             key="view:quests"
             active={isFocusedPane}
-            view={nav.board || nav.lastBoardView}
+            view="quests"
+            onViewChange={(view) => nav.selectBoardView(view)}
+            teamFocus={null}
+            focusedTeam={null}
+            teams={worldTeams}
+            agents={agents}
+            archived={archivedAgents}
+            viewer={me ? { id: me.id, role: me.role } : null}
+            places={[]}
+            onVisitPlace={() => {}}
+            onClose={closeThis}
+            canCreate={canWrite}
+            onCreate={nav.openCreateAgent}
+            onNewQuest={assistant ? () => nav.openAgent(assistant.id, undefined, "work") : undefined}
+            onOpen={nav.openAgent}
+            onOpenQuest={(task) => void nav.navigate({ kind: "quest", id: task.id, agentId: task.assigned_agent_id, loaded: canWrite })}
+            onVisit={(id) => {
+              nav.navigateSurface(() => {
+                engine.engineRef.current?.walkTo({ kind: "resident", id });
+                engine.canvasRef.current?.focus();
+              });
+            }}
+          />
+        );
+      if (v === "agents")
+        return (
+          <Board
+            key="view:agents"
+            active={isFocusedPane}
+            view={nav.board === "residents" || nav.board === "teams" ? nav.board : nav.lastAgentsView}
             onViewChange={(view) => nav.selectBoardView(view)}
             teamFocus={nav.worldLink?.kind === "team" ? nav.worldLink.id : null}
             focusedTeam={nav.focusedTeamRecord}
@@ -954,6 +1100,7 @@ export function useSurfaceRenderers() {
           onTitle={(title) => changeCompanion((current) => titleTab(current, tab.key, title))}
           agents={agents}
           meId={me?.id ?? null}
+          viewerRole={me?.role ?? null}
           onOpenAgent={nav.openAgent}
           onOpenSession={(sessionId, agentId) => nav.openHistorySession(agentId, { sessionId })}
           onClose={() => closeCompanionTab(tab.key)}
@@ -992,7 +1139,7 @@ export function useSurfaceRenderers() {
         companionTabKey: tab.key,
         onClose: closeThis,
         onOpenAgent: nav.openAgent,
-        foreground: { ...conversationForeground, top: isFocusedPane ? `agent:${agent.id}` : "covered" },
+        foreground: foregroundFor(isFocusedPane ? `agent:${agent.id}` : "covered"),
         surface: "agent",
       });
     }
@@ -1065,6 +1212,7 @@ export function useSurfaceRenderers() {
     const views: NewTabChoice[] = [
       ...(canWrite ? [{ key: "view:home", group: "Views", label: "Home", icon: <House size={14} weight="bold" />, run: into(makeViewTab("home")) }] : []),
       ...(canRead ? [{ key: "view:quests", group: "Views", label: "Tasks", icon: <SLOT_ICONS.Quests size={14} weight="bold" />, run: into(makeViewTab("quests")) }] : []),
+      ...(canRead ? [{ key: "view:agents", group: "Views", label: "Agents", icon: <SLOT_ICONS.Agents size={14} weight="bold" />, run: into(makeViewTab("agents")) }] : []),
       ...(canRead ? [{ key: "view:chat", group: "Views", label: "Chat", icon: <SLOT_ICONS.Chat size={14} weight="bold" />, run: into(makeViewTab("chat", chatInitialTitle)) }] : []),
       ...(canWrite ? [{ key: "view:lists", group: "Views", label: "Lists", icon: <SLOT_ICONS.Lists size={14} weight="bold" />, run: into(makeViewTab("lists")) }] : []),
       ...(canRead ? [{ key: "view:pages", group: "Views", label: "Pages", icon: <SLOT_ICONS.Reports size={14} weight="bold" />, run: into(makeViewTab("pages", nav.pagesReport.id ? (nav.pagesReport.detail?.report.title ?? nav.pagesReport.title ?? tabLibrary.find((r) => r.id === nav.pagesReport.id)?.title ?? null) : null)) }] : []),

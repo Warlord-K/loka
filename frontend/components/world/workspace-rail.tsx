@@ -88,6 +88,7 @@ export function WorkspaceSummary({
   detail,
   agents,
   meId,
+  viewerRole,
   onOpenAgent,
   onOpenSession,
   onOpenQuest,
@@ -96,6 +97,7 @@ export function WorkspaceSummary({
   detail: ReportDetail | null;
   agents: WorldAgent[];
   meId: string | null;
+  viewerRole: "view" | "read" | "write" | "admin" | null;
   onOpenAgent: (id: string) => void;
   onOpenSession: (sessionId: string, agentId: string) => void;
   onOpenQuest: (taskId: string) => void;
@@ -113,6 +115,7 @@ export function WorkspaceSummary({
         taskId={conversation.taskId}
         agents={agents}
         meId={meId}
+        viewerRole={viewerRole}
         onClose={onShowRoom}
         onOpenAgent={onOpenAgent}
         onOpenSession={onOpenSession}
@@ -185,6 +188,7 @@ export function WorkspaceRail({
   detail,
   agents,
   meId,
+  viewerRole,
   renderChannel,
   onOpenAgent,
   onOpenSession,
@@ -194,6 +198,7 @@ export function WorkspaceRail({
   detail: ReportDetail | null;
   agents: WorldAgent[];
   meId: string | null;
+  viewerRole: "view" | "read" | "write" | "admin" | null;
   renderChannel: (channelId: string, readOnly: boolean) => React.ReactNode;
   onOpenAgent: (id: string) => void;
   onOpenSession: (sessionId: string, agentId: string) => void;
@@ -225,6 +230,7 @@ export function WorkspaceRail({
             taskId={conversation.taskId}
             agents={agents}
             meId={meId}
+            viewerRole={viewerRole}
             onClose={onClose}
             onOpenAgent={onOpenAgent}
             onOpenSession={onOpenSession}

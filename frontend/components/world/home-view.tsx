@@ -1,12 +1,22 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowRight, ArrowSquareOut, ArrowUp, Check, CalendarCheck, CaretDown, CaretRight, ChatCircleDots, CheckCircle, Clock, ClockCounterClockwise, Eye, FileText, Lightbulb, ListChecks, MapTrifold, Question, Scroll, Sword, TerminalWindow, UsersThree, Wrench, X, type Icon } from "@phosphor-icons/react";
+import { ArrowRight, ArrowSquareOut, ArrowUp, Check, CalendarCheck, CaretDown, CaretRight, ChatCircleDots, CheckCircle, Clock, ClockCounterClockwise, Eye, FileText, Lightbulb, ListChecks, MapTrifold, Question, Scroll, TerminalWindow, UsersThree, Wrench, X, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { worldApi, type AgentSchedule, type Notifications, type WorldAgent, type WorldEvent } from "@/lib/world";
-import { openReport, reportsApi, type ReportBrief } from "@/lib/reports";
+import { worldApi, type ChatInputAnchor, type Notifications, type WorldAgent, type WorldEvent } from "@/lib/world";
+import { INPUTS_CLEARED_EVENT, INPUT_TAG_TONE_STYLES, cleanAnchorLabel, resolveInputTag, type InputsClearedDetail } from "@/lib/chat-input-anchors";
+import { openReport, type ReportBrief } from "@/lib/reports";
 import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
+import {
+  beginOptimisticInputClear,
+  getWorldScopeTag,
+  useHomeReportsQuery,
+  useNeedsInputQuery,
+  useUpcomingSchedulesQuery,
+  useWorldPrefetchers,
+} from "@/lib/world-queries";
 import { awayFor, AWAY_AFTER_MS } from "@/lib/away";
 import { homeComposerLayout } from "@/lib/home-composer";
 import { canAutoFocusComposer } from "@/lib/focus-guard";
@@ -16,22 +26,29 @@ import { AgentFace } from "./channel-ui";
 import { WSelect } from "./controls";
 import Glide from "./glide";
 import { Shimmer } from "./shimmer";
-import { KeyHints } from "./keycap";
+import { useInputTags } from "./chat-input-anchors";
+import { openMessage, plainExcerpt } from "./message-links";
 import { describeNotification } from "./panels";
 import { RelativeTime } from "./relative-time";
 import { SLOT_ICONS } from "./hud";
 import type { UserProgress } from "./hud";
 import { TodoNudgeActions, focusTodo } from "./todos-ui";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, PIXEL } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, LIFT } from "./styles";
 import { EASE_SMOOTH } from "./motion";
+import { shortTodoAction } from "@/lib/away";
 import { AWAY_DECIDED, type AwayState } from "./away-card";
 
 export type HomeRecent = { key: string; label: string; detail?: string | null; icon?: ReactNode; agent?: WorldAgent; run: () => void };
 
-type Lists = { pages: ReportBrief[]; workspaces: ReportBrief[] };
-type RecentRow = { key: string; title: string; icon?: ReactNode; agent?: WorldAgent; meta: ReactNode; run: () => void };
-type Upcoming = AgentSchedule & { at: string };
-
+type RecentRow = {
+  key: string;
+  title: string;
+  icon?: ReactNode;
+  agent?: WorldAgent;
+  reportId?: string;
+  meta: ReactNode;
+  run: () => void;
+};
 const AGENT_KEY = "world.home.agent";
 const SEASONED_KEY = "world.home.seasoned";
 const ROWS = 10;
@@ -41,28 +58,28 @@ const LINK = cn("rounded-md font-semibold underline underline-offset-4 transitio
 const STARTERS = [
   { label: "Catch me up", icon: ClockCounterClockwise, text: "Catch me up on what happened since I was last here, and tell me what needs me first." },
   { label: "Plan my day", icon: CalendarCheck, text: "Look at my open to-dos, tasks and reminders and suggest a plan for today." },
-  { label: "Start a task", icon: Sword, text: "Start a task to " },
+  { label: "Start a task", icon: Scroll, text: "Start a task to " },
 ] as const;
 
 const FIRST_STARTERS = [
   { label: "What can you do?", icon: Question, text: "What can you do for me? Give me a few ideas that fit my work." },
   { label: "Set me up", icon: Wrench, text: "Help me set up Loka for my work. Ask me what I do first." },
-  { label: "Start a task", icon: Sword, text: "Start a task to " },
+  { label: "Start a task", icon: Scroll, text: "Start a task to " },
 ] as const;
 
 type Try = { key: string; title: string; line: string; icon: Icon; text?: string; town?: boolean };
 
 const TRIES: Try[] = [
-  { key: "quest", title: "Start a task", line: "An agent takes a task and opens a pull request.", icon: Sword, text: "Start a task to " },
+  { key: "quest", title: "Start a task", line: "An agent takes a task and opens a pull request.", icon: Scroll, text: "Start a task to " },
   { key: "page", title: "Write a page", line: "Ask for a plan, a write-up or notes.", icon: FileText, text: "Write a page about " },
   { key: "workspace", title: "Open a workspace", line: "A shared board for notes and tasks.", icon: SLOT_ICONS.Workspace, text: "Make a workspace for " },
-  { key: "routine", title: "Set up a routine", line: "Have an agent check in on a schedule.", icon: Clock, text: "Every weekday at 9am, " },
+  { key: "routine", title: "Set up a schedule", line: "Have an agent check in on a schedule.", icon: Clock, text: "Every weekday at 9am, " },
   { key: "team", title: "Grow your team", line: "Add agents with their own skills.", icon: UsersThree, text: "Bring in a teammate who " },
   { key: "town", title: "Explore the town", line: "See your agents at work in Loka.", icon: MapTrifold, town: true },
 ];
 
 const TEACH_ME_ICONS: Record<TeachMeKey, Icon> = {
-  quest: Sword,
+  quest: Scroll,
   rules: Scroll,
   schedules: Clock,
   pages: FileText,
@@ -152,21 +169,59 @@ export function HomeView({
   onVisitTown: () => void;
 }) {
   useTabTitle("Home");
+  const queryClient = useQueryClient();
+  const prefetchers = useWorldPrefetchers();
   const [text, setText] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState(false);
   const [startingFlow, setStartingFlow] = useState<string | null>(null);
-  const [lists, setLists] = useState<Lists | null>(null);
-  const [upcoming, setUpcoming] = useState<Upcoming[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const [boxHeight, setBoxHeight] = useState(0);
   const [gone, setGone] = useState<Set<number>>(() => new Set());
+  const inputTags = useInputTags(canWrite);
+  const inputAnchors = useNeedsInputQuery(canWrite);
+  const [dismissedInputs, setDismissedInputs] = useState<Set<string>>(() => new Set());
   const [decided, setDecided] = useState<Set<string>>(() => new Set());
   const [busyTodo, setBusyTodo] = useState<string | null>(null);
   const [failedTodo, setFailedTodo] = useState<string | null>(null);
-
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
+  useEffect(() => {
+    if (!canWrite) return;
+    const onCleared = (e: Event) => {
+      const detail = (e as CustomEvent<InputsClearedDetail>).detail;
+      if (!detail) return;
+      if (detail.all) {
+        setDismissedInputs(new Set());
+        setGone((prev) => {
+          const next = new Set(prev);
+          for (const ev of notesRef.current.events) next.add(ev.seq);
+          return next;
+        });
+        return;
+      }
+      const idSet = detail.messageIds?.length ? new Set(detail.messageIds) : null;
+      if (idSet) {
+        setDismissedInputs((prev) => {
+          const next = new Set(prev);
+          for (const id of idSet) next.add(id);
+          return next;
+        });
+        setGone((prev) => {
+          const next = new Set(prev);
+          for (const ev of notesRef.current.events) {
+            const msgId = typeof ev.payload.message_id === "string" ? ev.payload.message_id : null;
+            if (ev.type === "attention.requested" && msgId && idSet.has(msgId)) next.add(ev.seq);
+          }
+          return next;
+        });
+      }
+    };
+    window.addEventListener(INPUTS_CLEARED_EVENT, onCleared);
+    return () => window.removeEventListener(INPUTS_CLEARED_EVENT, onCleared);
+  }, [canWrite]);
   useEffect(() => {
     const onDecided = (e: Event) => {
       const id = (e as CustomEvent<{ id?: string }>).detail?.id;
@@ -183,37 +238,10 @@ export function HomeView({
     } catch {}
   }, []);
 
-  useEffect(() => {
-    let live = true;
-    const newest = (list: ReportBrief[]) => [...list].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-    Promise.all([reportsApi.list({ kind: "doc", limit: 12 }).catch(() => []), reportsApi.list({ kind: "canvas", limit: 12 }).catch(() => [])]).then(([pages, boards]) => {
-      if (!live) return;
-      setLists({ pages: newest(pages).slice(0, 5), workspaces: newest(boards.filter((b) => !b.practice)).slice(0, 6) });
-    });
-    return () => {
-      live = false;
-    };
-  }, []);
-
-  const agentKey = agents.slice(0, 8).map((a) => a.id).join(",");
-  useEffect(() => {
-    if (!agentKey) return;
-    let live = true;
-    Promise.all(agentKey.split(",").map((id) => worldApi.schedules(id).catch(() => [] as AgentSchedule[]))).then((all) => {
-      if (!live) return;
-      const now = Date.now();
-      const next = all
-        .flat()
-        .filter((s): s is Upcoming => s.enabled && s.kind !== "action" && !!s.next_run_at && Date.parse(s.next_run_at) > now - 60_000)
-        .map((s) => ({ ...s, at: s.next_run_at as string }))
-        .sort((a, b) => a.at.localeCompare(b.at));
-      setUpcoming(next.slice(0, 4));
-    });
-    return () => {
-      live = false;
-    };
-  }, [agentKey]);
-
+  const homeReports = useHomeReportsQuery(true);
+  const lists = homeReports.ready ? homeReports : null;
+  const scheduleAgentIds = useMemo(() => agents.slice(0, 8).map((a) => a.id), [agents]);
+  const upcoming = useUpcomingSchedulesQuery(scheduleAgentIds, scheduleAgentIds.length > 0);
   useEffect(() => {
     if (!active || !canWrite) return;
     if (window.matchMedia("(pointer: coarse)").matches) return;
@@ -278,22 +306,83 @@ export function HomeView({
     };
   }, [agentId, canWrite, syncComposer]);
 
+  const openInputAnchors = useMemo(
+    () => inputAnchors.filter((anchor) => !dismissedInputs.has(anchor.id)),
+    [inputAnchors, dismissedInputs],
+  );
+  const anchoredMessageIds = useMemo(() => new Set(openInputAnchors.map((a) => a.id)), [openInputAnchors]);
+  const dismissInput = (anchor: ChatInputAnchor) => {
+    setDismissedInputs((prev) => new Set(prev).add(anchor.id));
+    const op = beginOptimisticInputClear(queryClient, getWorldScopeTag(), {
+      agentId: anchor.agent_id,
+      messageIds: [anchor.id],
+    });
+    void worldApi
+      .dismissMessageInput(anchor.id)
+      .then(() => {
+        op.acknowledge();
+        window.dispatchEvent(new Event("world:notes-stale"));
+      })
+      .catch(() => {
+        op.rollback();
+        setDismissedInputs((prev) => {
+          const next = new Set(prev);
+          next.delete(anchor.id);
+          return next;
+        });
+      });
+  };
+  const openInputAnchor = (anchor: ChatInputAnchor) => {
+    const who = byId.get(anchor.agent_id);
+    openMessage({
+      ref: anchor.id,
+      kind: "agent",
+      agent_id: anchor.agent_id,
+      channel_id: null,
+      channel_name: null,
+      channel_kind: null,
+      author: who?.name ?? anchor.agent_name ?? "",
+      author_kind: anchor.author_kind,
+      author_emoji: who?.avatar_emoji ?? "",
+      excerpt: anchor.excerpt,
+      created_at: anchor.created_at,
+    });
+  };
   const asks = useMemo(() => {
     const open = new Map((notes.items ?? []).filter((i) => !i.cleared_at).map((i) => [i.seq, i.kind]));
-    const events = notes.events.filter((e) => open.has(e.seq) && !gone.has(e.seq));
+    const events = notes.events.filter((e) => {
+      if (!open.has(e.seq) || gone.has(e.seq)) return false;
+      const msgId = typeof e.payload.message_id === "string" ? e.payload.message_id : null;
+      if (e.type === "attention.requested" && msgId && (anchoredMessageIds.has(msgId) || dismissedInputs.has(msgId))) return false;
+      return true;
+    });
     const rank = (e: WorldEvent) => (open.get(e.seq) === "ask" ? 0 : 1);
     return [...events].sort((a, b) => rank(a) - rank(b) || b.seq - a.seq);
-  }, [notes, gone]);
+  }, [notes, gone, anchoredMessageIds, dismissedInputs]);
   const itemOf = useMemo(() => new Map((notes.items ?? []).map((i) => [i.seq, i] as const)), [notes]);
   const clearNote = (seq: number) => {
     const item = itemOf.get(seq);
     if (!item) return;
+    const ev = notes.events.find((e) => e.seq === seq);
+    const msgId = ev && ev.type === "attention.requested" && typeof ev.payload.message_id === "string" ? ev.payload.message_id : null;
     setGone((prev) => new Set(prev).add(seq));
-    void worldApi.clearNotes({ ids: [item.id] }).catch(() => setGone((prev) => {
-      const next = new Set(prev);
-      next.delete(seq);
-      return next;
-    }));
+    const op = msgId
+      ? beginOptimisticInputClear(queryClient, getWorldScopeTag(), { agentId: ev?.agent_id ?? undefined, messageIds: [msgId] })
+      : null;
+    void worldApi
+      .clearNotes({ ids: [item.id] })
+      .then(() => {
+        op?.acknowledge();
+        window.dispatchEvent(new Event("world:notes-stale"));
+      })
+      .catch(() => {
+        op?.rollback();
+        setGone((prev) => {
+          const next = new Set(prev);
+          next.delete(seq);
+          return next;
+        });
+      });
   };
   const approve = async (id: string) => {
     setBusyTodo(id);
@@ -379,11 +468,12 @@ export function HomeView({
   const doneTodos = (away?.todos ?? []).filter((t) => decided.has(t.id));
   const showAway = !!away && awayStats.length > 0;
 
-  const needsTotal = todos.length + asks.length;
-  const todoRows = todos.slice(0, NEEDS_ROWS);
-  const askRows = asks.slice(0, Math.max(0, NEEDS_ROWS - todoRows.length));
-  const needsMore = needsTotal - todoRows.length - askRows.length;
-
+  const needsTotal = openInputAnchors.length + todos.length + asks.length;
+  const inputRows = openInputAnchors.slice(0, NEEDS_ROWS);
+  const todoRows = (away?.todos ?? []).slice(0, Math.max(0, NEEDS_ROWS - inputRows.length));
+  const askRows = asks.slice(0, Math.max(0, NEEDS_ROWS - inputRows.length - todoRows.length));
+  const visibleTodos = todoRows.filter((todo) => !decided.has(todo.id)).length;
+  const needsMore = Math.max(0, needsTotal - inputRows.length - visibleTodos - askRows.length);
   const recentRows = useMemo(() => {
     const seen = new Set<string>();
     const rows: RecentRow[] = [];
@@ -399,6 +489,7 @@ export function HomeView({
         key: `lib:${r.id}`,
         title: r.title,
         icon: canvas ? <SLOT_ICONS.Workspace size={15} weight="duotone" /> : <FileText size={15} weight="duotone" />,
+        reportId: r.id,
         meta: canvas ? "Workspace" : "Page",
         run: () => (canvas ? openWorkspace(r.id) : openReport(r.id, null, true)),
       });
@@ -420,8 +511,8 @@ export function HomeView({
       <div className={cn("mx-auto flex w-full max-w-216 min-w-0 flex-1 flex-col px-3.5 @sm/home:px-4 @lg/home:px-6", fitViewport && "@2xl/home:h-full @2xl/home:min-h-0", short ? "pb-4 pt-3.5" : "pb-5 pt-5 @lg/home:pt-6 @2xl/home:pt-[clamp(1.25rem,4vh,2.75rem)]")}>
         <div className="w-full min-w-0 shrink-0">
           <motion.header {...fade(0)} className="@2xl/home:text-center">
-            <h1 className={cn(PIXEL, "text-balance text-w-xl leading-tight text-w-strong @2xl/home:text-[1.75rem]")}>{greeting(meName, fresh)}</h1>
-            <p className="mt-2 flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 text-w-sm text-w-text2 @2xl/home:justify-center">
+            <h1 className="text-balance text-w-xl font-semibold leading-tight tracking-[-0.025em] text-w-strong @2xl/home:text-[1.75rem]">{greeting(meName, fresh)}</h1>
+            <p className="mt-1.5 flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 text-w-sm text-w-muted @2xl/home:justify-center">
               {fresh ? (
                 <span>{agent ? `${agent.name} is ready. Ask for anything, or pick something to try.` : "Your agents are ready. Pick something to try."}</span>
               ) : working.length > 0 ? (
@@ -456,7 +547,7 @@ export function HomeView({
                 e.preventDefault();
                 void send();
               }}
-              className={cn("@container/composer rounded-xl border-2 border-w-line2 bg-w-field shadow-[0_2px_0_rgb(var(--w-line2))] transition-[border-color,box-shadow] duration-150 ease-w-out focus-within:border-w-ink focus-within:shadow-[0_3px_0_rgb(var(--w-ink))] hover:border-w-ink/50 focus-within:hover:border-w-ink", short ? "mt-4" : "mt-5 @lg/home:mt-6")}
+              className={cn("@container/composer rounded-xl bg-w-paper has-[textarea:focus]:border-w-teal has-[textarea:focus]:shadow-[0_3px_0_rgb(var(--w-teal))] has-[textarea:focus]:ring-1 has-[textarea:focus]:ring-w-teal/20", LIFT, short ? "mt-4" : "mt-5 @lg/home:mt-6")}
             >
               <label htmlFor="home-prompt" className="sr-only">
                 Ask {agent.name}
@@ -486,7 +577,7 @@ export function HomeView({
                   value={agent.id}
                   onChange={pick}
                   options={agents.map((a) => ({ value: a.id, label: a.name, hint: a.id === mainId ? "Main" : undefined, icon: <AgentFace agent={a} size="1.125rem" rounded="rounded-md" /> }))}
-                  className="w-auto min-w-0 max-w-[min(12rem,100%)] gap-1.5! rounded-lg! border-transparent! bg-transparent! px-2! font-medium text-w-strong! shadow-none! hover:bg-w-sand! data-[state=open]:bg-w-sand!"
+                  className="w-auto min-w-0 max-w-[min(12rem,100%)] gap-2! bg-w-card! px-2.5! font-semibold text-w-strong! hover:bg-w-sand! data-[state=open]:bg-w-sand!"
                 />
                 <AnimatePresence initial={false}>
                   {failed && (
@@ -495,12 +586,11 @@ export function HomeView({
                     </motion.span>
                   )}
                 </AnimatePresence>
-                <KeyHints hints={[{ keys: ["Shift", "Enter"], label: "New line" }]} className="ml-auto hidden! @md/composer:inline-flex!" />
                 <button
                   type="submit"
                   disabled={!text.trim() || sending}
                   aria-label={sending ? "Sending" : `Send to ${agent.name}`}
-                  className={cn(CHUNKY, "ml-auto inline-flex h-8 shrink-0 items-center justify-center gap-1.5 bg-w-teal px-3 text-w-sm font-semibold text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] hover:bg-w-teal2 active:translate-y-0.5 @md/composer:ml-2 pointer-coarse:h-10")}
+                  className={cn(CHUNKY, "ml-auto inline-flex h-8 shrink-0 items-center justify-center gap-1.5 bg-w-teal px-3 text-w-sm font-semibold text-w-strong hover:bg-w-teal2 pointer-coarse:h-10")}
                 >
                   {sending ? <Shimmer>Sending</Shimmer> : <><ArrowUp size={14} weight="bold" />Send</>}
                 </button>
@@ -523,7 +613,7 @@ export function HomeView({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1, transition: { duration: 0.2, ease: EASE_SMOOTH, delay: 0.1 } }}
               exit={{ opacity: 0, transition: { duration: 0.12 } }}
-              className="mt-5 flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border-2 border-w-line bg-w-card/70 py-1.5 pl-3.5 pr-1.5"
+              className={cn("mt-5 flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-w-card/55 py-1.5 pl-3.5 pr-1.5", LIFT)}
             >
               <Eye size={16} weight="duotone" className="shrink-0 text-w-muted" />
               <span className="text-w-sm font-semibold text-w-strong">
@@ -557,7 +647,7 @@ export function HomeView({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1, transition: { duration: 0.2, ease: EASE_SMOOTH, delay: 0.08 } }}
               exit={{ opacity: 0, transition: { duration: 0.12 } }}
-              className="mt-5 shrink-0 rounded-xl border-2 border-w-line bg-w-card/70 p-3.5"
+              className={cn("mt-5 shrink-0 rounded-xl bg-w-card/55 p-3.5", LIFT)}
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2">
@@ -635,8 +725,8 @@ export function HomeView({
           </div>
         )}
 
-        <div className={cn("grid min-h-0 flex-1 content-start grid-cols-1 gap-x-10 gap-y-6 @2xl/home:grid-cols-2", fitViewport && "@2xl/home:content-stretch @2xl/home:grid-rows-[minmax(0,1fr)]", fresh && "hidden", short ? "mt-5" : showAway ? "mt-6" : "mt-8")}>
-          <motion.section {...fade(3)} aria-labelledby="home-needs" className={cn("flex min-h-0 flex-col", fitViewport ? "max-h-72 @2xl/home:max-h-none" : "max-h-72")}>
+        <div className={cn("grid min-h-0 flex-1 content-start grid-cols-1 gap-x-8 gap-y-6 @2xl/home:grid-cols-2", fitViewport && "@2xl/home:content-stretch @2xl/home:grid-rows-[minmax(0,1fr)]", fresh && "hidden", short ? "mt-5" : showAway ? "mt-6" : "mt-8")}>
+          <motion.section {...fade(3)} aria-labelledby="home-needs" className={cn("flex min-h-0 flex-col rounded-xl bg-w-card/45 p-3", LIFT, fitViewport ? "max-h-72 @2xl/home:max-h-none" : "max-h-72")}>
             <SectionHead
               id="home-needs"
               title="Needs you"
@@ -655,12 +745,59 @@ export function HomeView({
               </div>
             ) : (
               <ScrollDeck>
-                <ul className="space-y-0.5">
+                <ul className="divide-y divide-w-line/60">
                   <AnimatePresence initial={false}>
-                    {[...todoRows, ...doneTodos.filter((t) => !todoRows.includes(t))].slice(0, NEEDS_ROWS).map((todo) => {
-                      const done = decided.has(todo.id);
+                    {inputRows.map((anchor) => {
+                      const who = byId.get(anchor.agent_id);
+                      const agentLabel = who?.name ?? anchor.agent_name ?? "Agent";
+                      const tag = resolveInputTag(anchor.input_tag, inputTags);
+                      const tone = tag ? INPUT_TAG_TONE_STYLES[tag.tone] : INPUT_TAG_TONE_STYLES.amber;
                       return (
-                        <motion.li key={`todo:${todo.id}`} data-home-row="" layout="position" exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } }} className="relative z-1 flex items-start gap-3 rounded-lg px-2.5 py-2">
+                        <motion.li
+                          key={`input:${anchor.id}`}
+                          data-home-row=""
+                          exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } }}
+                          className="group relative z-1 flex min-h-14 items-start gap-3 px-2.5 py-2 hover:bg-w-sand/55"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => openInputAnchor(anchor)}
+                            {...prefetchers.agentProps(who)}
+                            className={cn("flex min-w-0 flex-1 items-start gap-3 rounded-md text-left", FOCUS, "focus-visible:ring-offset-0")}
+                          >
+                            <span className="mt-0.5 flex shrink-0">
+                              {who ? <AgentFace agent={who} size="1.75rem" rounded="rounded-lg" /> : <LeadIcon tone="warn"><ChatCircleDots size={15} weight="duotone" /></LeadIcon>}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-baseline gap-1.5">
+                                <span className="line-clamp-2 text-w-sm font-medium leading-snug text-w-strong">{cleanAnchorLabel(anchor.input_label)}</span>
+                                <span className="shrink-0 text-w-2xs text-w-muted">{agentLabel}</span>
+                              </span>
+                              <span className="mt-1 flex items-center gap-1.5 text-w-2xs font-medium leading-none">
+                                <span className={cn("font-mono", tone.text)}>{tag ? tag.label : "Needs your input"}</span>
+                                <span aria-hidden="true" className="text-w-faint">&middot;</span>
+                                <RelativeTime at={anchor.created_at} className="text-w-muted" />
+                              </span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Dismiss ${cleanAnchorLabel(anchor.input_label)}`}
+                            title="Dismiss"
+                            onClick={() => dismissInput(anchor)}
+                            className={cn("mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-w-muted opacity-0 transition-opacity duration-150 ease-w-out hover:bg-w-card hover:text-w-strong group-hover:opacity-100 focus-visible:opacity-100 motion-reduce:transition-none", FOCUS)}
+                          >
+                            <X size={13} weight="bold" />
+                          </button>
+                        </motion.li>
+                      );
+                    })}
+                    {todoRows.map((todo) => {
+                      const done = decided.has(todo.id);
+                      const shortAction = shortTodoAction(todo.action);
+                      const detail = shortAction !== todo.action ? todo.action : null;
+                      return (
+                        <motion.li key={`todo:${todo.id}`} data-home-row="" exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } }} className="relative z-1 flex min-h-14 items-start gap-3 px-2.5 py-2">
                           <span className="mt-0.5 flex shrink-0">
                             <LeadIcon tone="warn">
                               <ListChecks size={15} weight="duotone" />
@@ -668,17 +805,25 @@ export function HomeView({
                           </span>
                           <span className="min-w-0 flex-1">
                             <span className={cn("line-clamp-2 text-w-sm font-medium leading-snug", done ? "text-w-text2" : "text-w-text")}>{todo.text}</span>
-                            <span className="mt-1 block text-w-2xs font-medium leading-none text-w-warn">Waiting for your okay</span>
+                            <span className="mt-1 flex min-w-0 items-center gap-1.5 text-w-2xs font-medium leading-none">
+                              <span className={cn("shrink-0", done ? "text-w-ok" : "text-w-warn")}>{done ? "Done" : "Waiting for your okay"}</span>
+                              {detail && (
+                                <>
+                                  <span aria-hidden className="text-w-faint">&middot;</span>
+                                  <span className="min-w-0 truncate text-w-muted">{detail}</span>
+                                </>
+                              )}
+                            </span>
                           </span>
-                          <AnimatePresence mode="popLayout" initial={false}>
+                          <AnimatePresence initial={false}>
                             {done ? (
-                              <motion.span key="done" initial={{ opacity: 0, transform: "scale(0.8)" }} animate={{ opacity: 1, transform: "scale(1)" }} transition={{ type: "spring", duration: 0.3, bounce: 0.3 }} className="mt-0.5 inline-flex max-w-[40%] shrink-0 items-center gap-1 text-w-xs font-semibold text-w-ok">
+                              <motion.span key="done" initial={{ opacity: 0, transform: "scale(0.96)" }} animate={{ opacity: 1, transform: "scale(1)" }} transition={{ duration: 0.15, ease: EASE_SMOOTH }} title={todo.action} className="mt-0.5 inline-flex shrink-0 items-center justify-end gap-1 text-w-xs font-semibold text-w-ok">
                                 <Check size={13} weight="bold" className="shrink-0" />
-                                <span className="truncate">{todo.action}</span>
+                                <span>{shortAction}</span>
                               </motion.span>
                             ) : (
-                              <motion.button key="act" exit={{ opacity: 0, transform: "scale(0.9)", transition: { duration: 0.1 } }} type="button" disabled={busyTodo === todo.id} onClick={() => void approve(todo.id)} className={cn(BTN_SECONDARY_SM, "mt-0.5 h-7! max-w-[40%] shrink-0 px-2!")}>
-                                <span className="truncate">{busyTodo === todo.id ? <Shimmer>Sending</Shimmer> : failedTodo === todo.id ? "Try again" : todo.action}</span>
+                              <motion.button key="act" exit={{ opacity: 0, transform: "scale(0.96)", transition: { duration: 0.1 } }} type="button" disabled={busyTodo === todo.id} title={todo.action} onClick={() => void approve(todo.id)} className={cn(BTN_SECONDARY_SM, "mt-0.5 h-7! max-w-32 shrink-0 px-2.5!")}>
+                                <span className="truncate">{busyTodo === todo.id ? <Shimmer>Sending</Shimmer> : failedTodo === todo.id ? "Try again" : shortAction}</span>
                               </motion.button>
                             )}
                           </AnimatePresence>
@@ -720,6 +865,13 @@ export function HomeView({
                       lead={row.agent ? <AgentFace agent={row.agent} size="1.75rem" rounded="rounded-lg" /> : <LeadIcon className="group-hover/row:text-w-strong">{row.icon}</LeadIcon>}
                       title={row.title}
                       meta={row.meta ?? undefined}
+                      prefetchProps={
+                        row.agent
+                          ? prefetchers.agentProps(row.agent)
+                          : row.reportId
+                            ? prefetchers.reportProps(row.reportId)
+                            : undefined
+                      }
                       onClick={row.run}
                     />
                   ))}
@@ -740,7 +892,7 @@ function LeadIcon({ children, tone = "plain", className }: { children: ReactNode
   return (
     <span
       className={cn(
-        "grid size-7 shrink-0 place-items-center rounded-lg ring-1 ring-inset ring-w-line2 transition-colors duration-150",
+        "grid size-7 shrink-0 place-items-center rounded-md ring-1 ring-inset ring-w-line2",
         tone === "warn" ? "bg-w-lemon/80 text-w-warn" : tone === "ok" ? "bg-w-mint text-w-ok" : "bg-w-sand/90 text-w-text2",
         className,
       )}
@@ -888,7 +1040,7 @@ function TryRow({ item, onClick }: { item: Try; onClick: () => void }) {
 
 function Chip({ icon: Glyph, label, onClick }: { icon: Icon; label: string; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className={cn("inline-flex h-8 items-center gap-1.5 rounded-lg border-2 border-w-line bg-w-card px-2.5 text-w-xs font-semibold text-w-text2 transition-[background-color,border-color,color] duration-150 hover:border-w-line2 hover:bg-w-sand hover:text-w-strong active:scale-[0.97] motion-reduce:active:scale-100", FOCUS, "focus-visible:ring-offset-0")}>
+    <button type="button" onClick={onClick} className={cn("inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-w-xs font-medium text-w-muted hover:bg-w-sand hover:text-w-strong active:scale-[0.98] motion-reduce:active:scale-100", FOCUS, "focus-visible:ring-offset-0")}>
       <Glyph size={14} weight="duotone" />
       {label}
     </button>
@@ -926,7 +1078,7 @@ function NoteRow({ event, lead, title, ask, className, onOpen, onClear }: { even
   const pr = typeof event.payload.pr_url === "string" ? event.payload.pr_url : null;
   const todo = event.type === "todo.nudge" && typeof event.payload.todo_id === "string" ? event.payload.todo_id : null;
   return (
-    <motion.li data-home-row="" layout="position" exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } }} className={cn("group/note relative z-1 flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg px-2.5 py-2 transition-colors duration-150", className)}>
+    <motion.li data-home-row="" exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } }} className={cn("group/note relative z-1 flex min-h-14 flex-wrap items-start gap-x-3 gap-y-2 px-2.5 py-2", className)}>
       <span className="mt-0.5 flex shrink-0">{lead}</span>
       <button type="button" onClick={onOpen} className={cn("min-w-0 flex-1 rounded-md text-left", FOCUS, "focus-visible:ring-offset-0")}>
         <span className="line-clamp-2 wrap-break-word text-w-sm font-medium leading-snug text-w-text group-hover/note:text-w-strong">{title}</span>
@@ -939,7 +1091,7 @@ function NoteRow({ event, lead, title, ask, className, onOpen, onClear }: { even
         <div className="mt-0.5 flex shrink-0 items-center gap-1">
           {pr && <PrLink href={pr} />}
           {onClear && (
-            <button type="button" onClick={onClear} aria-label="Clear" className={cn("grid size-7 place-items-center rounded-md text-w-muted opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-w-mint hover:text-w-ok focus-visible:opacity-100 group-hover/note:opacity-100 active:bg-w-ok/20 pointer-coarse:opacity-100", FOCUS, "focus-visible:ring-offset-0")}>
+            <button type="button" onClick={onClear} aria-label="Clear" className={cn("grid size-7 place-items-center rounded-md text-w-muted hover:bg-w-mint hover:text-w-ok active:bg-w-ok/20", FOCUS, "focus-visible:ring-offset-0")}>
               <Check size={14} weight="bold" />
             </button>
           )}
@@ -954,9 +1106,9 @@ function NoteRow({ event, lead, title, ask, className, onOpen, onClear }: { even
   );
 }
 
-function Row({ lead, title, sub, meta, action, wrap, className, onClick }: { lead: ReactNode; title: string; sub?: ReactNode; meta?: ReactNode; action?: ReactNode; wrap?: boolean; className?: string; onClick: () => void }) {
+function Row({ lead, title, sub, meta, action, wrap, className, prefetchProps, onClick }: { lead: ReactNode; title: string; sub?: ReactNode; meta?: ReactNode; action?: ReactNode; wrap?: boolean; className?: string; prefetchProps?: { onPointerEnter?: () => void; onPointerLeave?: () => void; onFocus?: () => void; onBlur?: () => void }; onClick: () => void }) {
   const button = (
-    <button type="button" data-home-row="" onClick={onClick} title={wrap ? undefined : title} className={cn("group/row relative z-1 flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors duration-150", FOCUS, "focus-visible:ring-offset-0")}>
+    <button type="button" data-home-row="" onClick={onClick} {...prefetchProps} title={wrap ? undefined : title} className={cn("group/row relative z-1 flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors duration-150", FOCUS, "focus-visible:ring-offset-0")}>
       <span className="flex shrink-0">{lead}</span>
       <span className="min-w-0 flex-1">
         <span className={cn("text-w-sm font-medium leading-snug text-w-text group-hover/row:text-w-strong", wrap ? "line-clamp-2" : "block truncate")}>{title}</span>

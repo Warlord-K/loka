@@ -838,8 +838,20 @@ pub async fn lease_heartbeat(
             }
         })
     };
-    let (steers, keys, apps, host_grants, (repo, base_branch), command_rules) =
-        tokio::try_join!(steering, keys, apps, grants, repo, command_rules)?;
+    let persistent_deadline_at = async {
+        if !matches!(lease.kind.as_str(), "task" | "followup") {
+            return Ok(None);
+        }
+        Ok::<_, ApiError>(match state.world.task_persistent_deadline_for_run(lease.run_id).await {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                tracing::warn!(error = %error, "Could not load persistent deadline for a lease heartbeat");
+                None
+            }
+        })
+    };
+    let (steers, keys, apps, host_grants, (repo, base_branch), command_rules, persistent_deadline_at) =
+        tokio::try_join!(steering, keys, apps, grants, repo, command_rules, persistent_deadline_at)?;
     Ok(Json(LeaseSteers {
         steers,
         timeout_secs,
@@ -849,6 +861,7 @@ pub async fn lease_heartbeat(
         repo,
         base_branch,
         command_rules,
+        persistent_deadline_at,
     })
     .into_response())
 }
@@ -1113,7 +1126,7 @@ pub async fn media(
         .lease_for_mcp(token)
         .await
         .map_err(internal)?
-        .filter(|lease| lease.lease_id == lease_id && matches!(lease.kind.as_str(), "task" | "followup"))
+        .filter(|lease| lease.lease_id == lease_id && matches!(lease.kind.as_str(), "task" | "followup" | "turn" | "direct" | "quick"))
         .ok_or_else(|| problem(StatusCode::UNAUTHORIZED, "invalid_mcp_lease", "MCP lease is invalid"))?;
     let agent = state
         .world
@@ -1146,7 +1159,7 @@ pub async fn media_rollback(
         .lease_for_mcp(token)
         .await
         .map_err(internal)?
-        .filter(|lease| lease.lease_id == lease_id && matches!(lease.kind.as_str(), "task" | "followup"))
+        .filter(|lease| lease.lease_id == lease_id && matches!(lease.kind.as_str(), "task" | "followup" | "turn" | "direct" | "quick"))
         .ok_or_else(|| problem(StatusCode::UNAUTHORIZED, "invalid_mcp_lease", "MCP lease is invalid"))?;
     let agent = state
         .world
@@ -1588,6 +1601,7 @@ mod runner_lease_route_tests {
             context_sent: None,
             published_head: None,
             transcript_span: None,
+            verify_result: None,
         }
     }
 
@@ -1956,6 +1970,7 @@ mod runner_lease_route_tests {
             context_sent: None,
             published_head: None,
             transcript_span: None,
+            verify_result: None,
         };
         let first_done = client
             .post(format!("{base}/runners/leases/{}/complete", job.lease_id))
@@ -2180,6 +2195,7 @@ mod runner_lease_route_tests {
                 context_sent: None,
                 published_head: None,
                 transcript_span: None,
+            verify_result: None,
             };
             let done = client
                 .post(format!("{base}/runners/leases/{}/complete", job.lease_id))

@@ -116,27 +116,63 @@ pub fn attachment_file_name(id: Uuid, raw: &str, mime: &str) -> String {
     format!("{id}-{named}")
 }
 
-pub fn fits_caps(total: &mut usize, size: usize) -> bool {
-    if size > MAX_ATTACHED_FILE || *total + size > MAX_ATTACHED_TOTAL {
-        return false;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    FileTooLarge,
+    TotalTooLarge,
+}
+
+pub fn check_caps(total: &mut usize, size: usize) -> std::result::Result<(), SkipReason> {
+    if size > MAX_ATTACHED_FILE {
+        return Err(SkipReason::FileTooLarge);
+    }
+    if *total + size > MAX_ATTACHED_TOTAL {
+        return Err(SkipReason::TotalTooLarge);
     }
     *total += size;
-    true
+    Ok(())
+}
+
+pub fn fits_caps(total: &mut usize, size: usize) -> bool {
+    check_caps(total, size).is_ok()
 }
 
 pub fn attached_files_note(saved: &[(String, String)], skipped: &[String]) -> Option<String> {
+    attached_files_note_for(saved, skipped, false)
+}
+
+pub fn attached_files_note_for(saved: &[(String, String)], skipped: &[String], readable: bool) -> Option<String> {
+    let detailed: Vec<(String, SkipReason)> = skipped.iter().cloned().map(|name| (name, SkipReason::FileTooLarge)).collect();
+    attached_files_note_detailed(saved, &detailed, readable)
+}
+
+pub fn attached_files_note_detailed(saved: &[(String, String)], skipped: &[(String, SkipReason)], readable: bool) -> Option<String> {
     if saved.is_empty() && skipped.is_empty() {
         return None;
     }
     let mut note = String::new();
     if !saved.is_empty() {
-        note.push_str("[attached files saved on disk] Your own tools cannot open them. A quest session can: hand the work to a quest and give it the upload id, which is the first 36 characters of each file name below, to fetch with get_upload.");
+        if readable {
+            note.push_str("[attached files saved on disk] Open them directly with your file tools.");
+        } else {
+            note.push_str("[attached files saved on disk] Your own tools cannot open them. A quest session can: hand the work to a quest and give it the upload id, which is the first 36 characters of each file name below, to fetch with get_upload.");
+        }
         for (path, mime) in saved {
             note.push_str(&format!("\n- {path} ({mime})"));
         }
     }
-    for name in skipped {
-        note.push_str(&format!("\n(attached file {name} was too large to save here, over {} MB)", MAX_ATTACHED_FILE / (1024 * 1024)));
+    for (name, reason) in skipped {
+        match reason {
+            SkipReason::FileTooLarge => {
+                note.push_str(&format!("\n(attached file {name} was too large to save here, over {} MB)", MAX_ATTACHED_FILE / (1024 * 1024)));
+            }
+            SkipReason::TotalTooLarge => {
+                note.push_str(&format!(
+                    "\n(attached file {name} was skipped because the {} MB total run attachment limit was reached)",
+                    MAX_ATTACHED_TOTAL / (1024 * 1024)
+                ));
+            }
+        }
     }
     Some(note.trim_start().to_string())
 }
@@ -335,6 +371,9 @@ mod tests {
         assert!(note.contains("- /w/.uploads/a.m4a (audio/x-m4a)"));
         assert!(note.contains("big.mov was too large"));
         assert!(attached_files_note(&[], &["big.mov".into()]).unwrap().starts_with("(attached file big.mov"));
+        let readable = attached_files_note_for(&[("/w/.uploads/a.pdf".into(), "application/pdf".into())], &[], true).unwrap();
+        assert!(readable.starts_with("[attached files saved on disk] Open them directly with your file tools."));
+        assert!(readable.contains("- /w/.uploads/a.pdf (application/pdf)"));
     }
 
     #[test]
@@ -401,5 +440,28 @@ mod tests {
         sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent_id).execute(&pool).await?;
         sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(&pool).await?;
         Ok(())
+    }
+
+    #[test]
+    fn check_caps_and_note_distinguish_24_mb_total_limit_from_10_mb_file_limit() {
+        let nine_mb = 9 * 1024 * 1024;
+        let mut total = 0usize;
+        assert_eq!(check_caps(&mut total, nine_mb), Ok(()));
+        assert_eq!(check_caps(&mut total, nine_mb), Ok(()));
+        assert_eq!(check_caps(&mut total, nine_mb), Err(SkipReason::TotalTooLarge));
+        assert_eq!(check_caps(&mut total, 11 * 1024 * 1024), Err(SkipReason::FileTooLarge));
+
+        let note = attached_files_note_detailed(
+            &[],
+            &[
+                ("c.pdf".to_string(), SkipReason::TotalTooLarge),
+                ("huge.pdf".to_string(), SkipReason::FileTooLarge),
+            ],
+            false,
+        )
+        .expect("note");
+        assert!(note.contains("24 MB total run attachment limit"), "{note}");
+        assert!(!note.contains("c.pdf was too large to save here, over 10 MB"), "{note}");
+        assert!(note.contains("huge.pdf was too large to save here, over 10 MB"), "{note}");
     }
 }

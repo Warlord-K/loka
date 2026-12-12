@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{bail, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::feeds;
 
@@ -43,7 +43,143 @@ fn content_type(resp: &reqwest::Response) -> String {
         .unwrap_or_default()
 }
 
+fn x_status_parts(url: &reqwest::Url) -> Option<(String, String)> {
+    let host = url.host_str()?.trim_start_matches("www.").trim_start_matches("mobile.").to_ascii_lowercase();
+    if host != "x.com" && host != "twitter.com" {
+        return None;
+    }
+    let segs: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    if segs.len() < 3 || (!segs[1].eq_ignore_ascii_case("status") && !segs[1].eq_ignore_ascii_case("statuses")) {
+        return None;
+    }
+    let user = segs[0];
+    let id = segs[2];
+    if user.is_empty() || user.len() > 20 || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    if id.is_empty() || id.len() > 24 || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some((user.to_string(), id.to_string()))
+}
+
+#[derive(Deserialize)]
+struct FxResponse {
+    tweet: Option<FxTweet>,
+}
+
+#[derive(Deserialize)]
+struct FxTweet {
+    text: Option<String>,
+    author: Option<FxAuthor>,
+    media: Option<FxMedia>,
+}
+
+#[derive(Deserialize)]
+struct FxAuthor {
+    name: Option<String>,
+    screen_name: Option<String>,
+    avatar_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FxMedia {
+    photos: Option<Vec<FxPhoto>>,
+    videos: Option<Vec<FxVideo>>,
+}
+
+#[derive(Deserialize)]
+struct FxPhoto {
+    url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FxVideo {
+    thumbnail_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct XoEmbed {
+    author_name: Option<String>,
+    html: Option<String>,
+}
+
+fn strip_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn parse_fx_tweet(canonical_url: &str, fallback_user: &str, body: &[u8]) -> Option<LinkPreview> {
+    let parsed: FxResponse = serde_json::from_slice(body).ok()?;
+    let tweet = parsed.tweet?;
+    let handle = tweet.author.as_ref().and_then(|a| a.screen_name.as_deref()).unwrap_or(fallback_user);
+    let author_name = tweet.author.as_ref().and_then(|a| a.name.as_deref()).map(|s| clean(s, 80)).filter(|s| !s.is_empty());
+    let title = Some(match author_name {
+        Some(name) => format!("{name} (@{handle})"),
+        None => format!("@{handle}"),
+    });
+    let description = tweet.text.as_deref().map(|t| clean(t, DESCRIPTION_MAX)).filter(|t| !t.is_empty());
+    let photo = tweet.media.as_ref().and_then(|m| m.photos.as_ref()).and_then(|p| p.first()).and_then(|p| p.url.clone());
+    let video = tweet.media.as_ref().and_then(|m| m.videos.as_ref()).and_then(|v| v.first()).and_then(|v| v.thumbnail_url.clone());
+    let avatar = tweet.author.as_ref().and_then(|a| a.avatar_url.clone());
+    let image = photo.or(video).or(avatar).filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+    Some(LinkPreview { url: canonical_url.to_string(), site: "X".to_string(), title, description, image })
+}
+
+fn parse_x_oembed(canonical_url: &str, fallback_user: &str, body: &[u8]) -> Option<LinkPreview> {
+    let parsed: XoEmbed = serde_json::from_slice(body).ok()?;
+    let author = parsed.author_name.as_deref().map(|s| clean(s, 80)).filter(|s| !s.is_empty());
+    let title = Some(match author {
+        Some(name) => format!("{name} (@{fallback_user})"),
+        None => format!("@{fallback_user}"),
+    });
+    let description = parsed.html.as_deref().map(|h| clean(&strip_html(h), DESCRIPTION_MAX)).filter(|t| !t.is_empty());
+    Some(LinkPreview { url: canonical_url.to_string(), site: "X".to_string(), title, description, image: None })
+}
+
+async fn preview_x(url: &reqwest::Url, user: &str, id: &str) -> Result<LinkPreview> {
+    let canonical = format!("https://x.com/{user}/status/{id}");
+    let fx_url = format!("https://api.fxtwitter.com/{user}/status/{id}");
+    if let Ok(resp) = feeds::get_public_quick(&fx_url, Duration::from_secs(5), "application/json").await {
+        if let Ok(body) = read_limited(resp, PAGE_LIMIT, true).await {
+            if let Some(found) = parse_fx_tweet(&canonical, user, &body) {
+                return Ok(found);
+            }
+        }
+    }
+    let mut oembed = reqwest::Url::parse("https://publish.twitter.com/oembed")?;
+    oembed.query_pairs_mut().append_pair("url", &canonical).append_pair("omit_script", "true");
+    if let Ok(resp) = feeds::get_public_quick(oembed.as_str(), Duration::from_secs(5), "application/json").await {
+        if let Ok(body) = read_limited(resp, PAGE_LIMIT, true).await {
+            if let Some(found) = parse_x_oembed(&canonical, user, &body) {
+                return Ok(found);
+            }
+        }
+    }
+    let _ = url;
+    bail!("could not load X post preview")
+}
+
 pub async fn preview(url: &str) -> Result<LinkPreview> {
+    if let Ok(parsed_url) = reqwest::Url::parse(url) {
+        if let Some((user, id)) = x_status_parts(&parsed_url) {
+            if let Ok(found) = preview_x(&parsed_url, &user, &id).await {
+                return Ok(found);
+            }
+        }
+    }
     let resp = feeds::get_public_quick(url, Duration::from_secs(6), "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5").await?;
     let base = resp.url().clone();
     if !content_type(&resp).contains("html") {
@@ -99,16 +235,22 @@ pub fn parse(base: &reqwest::Url, html: &str) -> LinkPreview {
     let lower = html.to_ascii_lowercase();
     let head_end = lower.find("</head>").unwrap_or(html.len());
     let head = &html[..head_end];
-    let metas = tags(head, "meta");
-    let meta = |keys: &[&str]| {
+    let head_metas = tags(head, "meta");
+    let body_metas = if head_end < html.len() { tags(&html[head_end..], "meta") } else { Vec::new() };
+    let find_meta = |list: &[Vec<(String, String)>], keys: &[&str]| {
         keys.iter().find_map(|key| {
-            metas.iter().find_map(|attrs| {
+            list.iter().find_map(|attrs| {
                 let named = attr(attrs, "property").or_else(|| attr(attrs, "name"))?;
                 if named.eq_ignore_ascii_case(key) { attr(attrs, "content").map(str::to_string) } else { None }
             })
         })
     };
-    let title = meta(&["og:title", "twitter:title"]).or_else(|| title_tag(head)).map(|t| clean(&t, TITLE_MAX)).filter(|t| !t.is_empty());
+    let meta = |keys: &[&str]| find_meta(&head_metas, keys).or_else(|| find_meta(&body_metas, keys));
+    let title = find_meta(&head_metas, &["og:title", "twitter:title"])
+        .or_else(|| title_tag(head))
+        .or_else(|| find_meta(&body_metas, &["og:title", "twitter:title"]))
+        .map(|t| clean(&t, TITLE_MAX))
+        .filter(|t| !t.is_empty());
     let description = meta(&["og:description", "twitter:description", "description"]).map(|t| clean(&t, DESCRIPTION_MAX)).filter(|t| !t.is_empty());
     let host = base.host_str().unwrap_or_default().trim_start_matches("www.").to_string();
     let site = meta(&["og:site_name"]).map(|t| clean(&t, 80)).filter(|t| !t.is_empty()).unwrap_or(host);
@@ -290,6 +432,26 @@ mod tests {
         let text = p.description.unwrap();
         assert!(text.chars().count() <= DESCRIPTION_MAX);
         assert!(text.ends_with('…'));
+    }
+
+    #[test]
+    fn parses_x_status_url_and_fx_payload() {
+        let u = reqwest::Url::parse("https://x.com/aadichowdhury7/status/2130505215350849861?s=46").unwrap();
+        assert_eq!(x_status_parts(&u), Some(("aadichowdhury7".to_string(), "2130505215350849861".to_string())));
+        let json = br#"{"tweet":{"text":"Shipping agent UI components today","author":{"name":"Aadi","screen_name":"aadichowdhury7","avatar_url":"https://pbs.twimg.com/a.jpg"},"media":{"photos":[{"url":"https://pbs.twimg.com/media/hero.jpg"}]}}}"#;
+        let preview = parse_fx_tweet("https://x.com/aadichowdhury7/status/2130505215350849861", "aadichowdhury7", json).unwrap();
+        assert_eq!(preview.site, "X");
+        assert_eq!(preview.title.as_deref(), Some("Aadi (@aadichowdhury7)"));
+        assert_eq!(preview.description.as_deref(), Some("Shipping agent UI components today"));
+        assert_eq!(preview.image.as_deref(), Some("https://pbs.twimg.com/media/hero.jpg"));
+    }
+
+    #[test]
+    fn falls_back_to_streaming_body_og_tags_when_head_is_empty() {
+        let html = r#"<html><head></head><body><meta property="og:title" content="Affect UI Components"><meta property="og:image" content="/og.png"></body></html>"#;
+        let p = parse(&base(), html);
+        assert_eq!(p.title.as_deref(), Some("Affect UI Components"));
+        assert_eq!(p.image.as_deref(), Some("https://www.example.com/og.png"));
     }
 }
 

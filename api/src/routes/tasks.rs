@@ -348,7 +348,12 @@ pub async fn update(
     } else {
         None
     };
-    let options = ["plan_first", "attempts", "attempt_variants", "ci_feedback", "pace", "context", "max_wakes", "max_spend_usd", "handoff_max_turns", "handoff_spend_usd", "capability_grant"];
+    let options = [
+        "plan_first", "attempts", "attempt_variants", "ci_feedback", "pace", "context",
+        "max_wakes", "max_spend_usd", "handoff_max_turns", "handoff_spend_usd", "capability_grant",
+        "persistent", "deadline_minutes", "verify_command", "persistent_config", "reasoning_effort",
+        "min_attempts", "max_attempts", "checkpoint_interval_mins", "target_score", "escalation_chain",
+    ];
     let quest = if options.iter().any(|k| body.contains_key(*k)) {
         let args = Value::Object(options.iter().filter_map(|k| body.remove(*k).map(|v| (k.to_string(), v))).collect());
         Some(loka_shared::quests::QuestChoice::from_args(&args)

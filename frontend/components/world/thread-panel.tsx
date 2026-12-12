@@ -16,6 +16,7 @@ export { ReplyButton } from "./message-row";
 import { useDraft } from "./drafts";
 import { useMentionPicker, type MentionCandidate } from "./mention-picker";
 import { CloseButton } from "./settings-shell";
+import { CollapsibleSwap } from "./controls";
 import { SpokenMark, VoiceField } from "./voice-ui";
 import { Shimmer } from "./work-ui";
 import { MemoryOffer } from "./quick-chat";
@@ -516,7 +517,7 @@ export function ThreadPanel({
       )}
       {canPost && (
         <div className="shrink-0 px-3 pb-3 pt-1 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:pt-0.5" {...files.dropProps}>
-          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] transition-[border-color,box-shadow] duration-150 ease-w-out focus-within:border-w-ink focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]">
+          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] transition-[border-color,box-shadow] duration-150 ease-w-out has-[textarea:focus]:border-w-ink has-[textarea:focus]:shadow-[0_2px_0_rgb(var(--w-ink))]">
             {picker.popover}
             {quote && <QuotePreview quote={quote} onClear={() => setQuote(null)} />}
             <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />
@@ -616,39 +617,41 @@ function Row({
       }
       actions={{ copy: item.body, onEdit: item.onEdit && item.body ? () => setEditing(true) : undefined, onDelete: onRemove }}
     >
-      {editing && item.onEdit ? (
-        <MessageEditor
-          initial={item.body}
-          onSave={async (text) => {
-            await item.onEdit?.(text);
-            setEditing(false);
-            onSaved?.();
-          }}
-          onCancel={() => setEditing(false)}
-        />
-      ) : memory ? (
-        <MemoryOffer
-          line={memory.line}
-          answered={memory.answered}
-          busy={answering}
-          onAnswer={(choice) => {
-            setAnswering(true);
-            void memory
-              .onAnswer(choice)
-              .then(() => onSaved?.())
-              .finally(() => setAnswering(false));
-          }}
-        />
-      ) : (
-        <>
-          {item.quote && <QuotedBlock quote={item.quote} />}
-          <div {...(quoteTarget && item.quoteSource ? quoteProps(item.quoteSource, `${item.name}'s message`, quoteTarget) : {})}>
-            <RunCommandContext.Provider value={item.runner ?? null}>
-              <RichText text={item.body} handles={handles} people={people} onOpenAgent={onOpenAgent} onOpenPerson={onOpenPerson} className="select-text text-w-text" />
-            </RunCommandContext.Provider>
-          </div>
-        </>
-      )}
+      <CollapsibleSwap activeKey={editing && item.onEdit ? "edit" : "view"}>
+        {editing && item.onEdit ? (
+          <MessageEditor
+            initial={item.body}
+            onSave={async (text) => {
+              await item.onEdit?.(text);
+              setEditing(false);
+              onSaved?.();
+            }}
+            onCancel={() => setEditing(false)}
+          />
+        ) : memory ? (
+          <MemoryOffer
+            line={memory.line}
+            answered={memory.answered}
+            busy={answering}
+            onAnswer={(choice) => {
+              setAnswering(true);
+              void memory
+                .onAnswer(choice)
+                .then(() => onSaved?.())
+                .finally(() => setAnswering(false));
+            }}
+          />
+        ) : (
+          <>
+            {item.quote && <QuotedBlock quote={item.quote} />}
+            <div {...(quoteTarget && item.quoteSource ? quoteProps(item.quoteSource, `${item.name}'s message`, quoteTarget) : {})}>
+              <RunCommandContext.Provider value={item.runner ?? null}>
+                <RichText text={item.body} handles={handles} people={people} onOpenAgent={onOpenAgent} onOpenPerson={onOpenPerson} className="select-text text-w-text" />
+              </RunCommandContext.Provider>
+            </div>
+          </>
+        )}
+      </CollapsibleSwap>
       <AttachmentGrid items={item.attachments ?? []} />
     </MessageRow>
   );

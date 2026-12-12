@@ -93,7 +93,7 @@ export function HereNow({ reportId, meId, agents }: { reportId: string; meId: st
         aria-expanded={open}
         aria-label={label}
         title={label}
-        className={cn("flex h-10 items-center gap-1.5 rounded-lg border-2 border-w-ink bg-w-paper/95 px-1.5 shadow-[0_3px_0_rgb(var(--w-ink))] transition-colors hover:bg-w-sand", EASE, FOCUS)}
+        className={cn("flex h-8 items-center gap-1.5 rounded-lg border-2 border-w-ink bg-w-paper/95 px-1.5 shadow-[0_3px_0_rgb(var(--w-ink))] transition-colors hover:bg-w-sand pointer-coarse:h-10", EASE, FOCUS)}
       >
         {people.length > 0 && (
           <span className="flex items-center -space-x-1.5">

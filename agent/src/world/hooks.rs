@@ -62,6 +62,19 @@ pub trait PostToolHook: Send + Sync {
 }
 
 #[derive(Debug, Clone)]
+pub struct PersistentStopState<'a> {
+    pub attempt_num: i32,
+    pub min_attempts: i32,
+    pub max_attempts: i32,
+    pub deadline_remaining_secs: Option<i64>,
+    pub paused: bool,
+    pub cap_breached: bool,
+    pub verify_passed: Option<bool>,
+    pub verify_detail: Option<&'a str>,
+    pub consecutive_non_improving: usize,
+}
+
+#[derive(Debug, Clone)]
 pub struct StopCtx<'a> {
     pub kind: &'a str,
     pub session: &'a AgentSession,
@@ -70,6 +83,7 @@ pub struct StopCtx<'a> {
     pub submitted_verdict: Option<&'a Value>,
     pub yielded_to_wait: bool,
     pub pr_merged: bool,
+    pub persistent: Option<PersistentStopState<'a>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,13 +100,16 @@ pub enum StopDecision {
     Complete(StopReason),
     PreworkPending,
     NeedsFeedback { required: Required, feedback: String },
+    ContinuePersistent { feedback: String, challenge_assumptions: bool },
 }
 
 impl StopDecision {
     pub fn contract_open(&self) -> bool {
-        matches!(self, Self::NeedsFeedback { .. } | Self::PreworkPending)
+        matches!(
+            self,
+            Self::NeedsFeedback { .. } | Self::PreworkPending | Self::ContinuePersistent { .. }
+        )
     }
-
     #[allow(dead_code)]
     pub fn skips_completion_check(&self) -> bool {
         matches!(
@@ -140,6 +157,7 @@ impl HookPipeline {
             .with_pre(Box::new(StructuralArgsGuard))
             .with_post(Box::new(OutputBoundHook::default()))
             .with_post(Box::new(RepeatFailureHook::new(tracker, REPEAT_FAILURE_THRESHOLD)))
+            .with_stop(Box::new(PersistentVerifyStopHook))
             .with_stop(Box::new(NativeCompletionStopHook))
             .with_stop(Box::new(ContractStopHook))
     }
@@ -456,6 +474,84 @@ fn hash_value(state: &mut u64, value: &Value) {
     }
 }
 
+pub struct PersistentVerifyStopHook;
+
+impl StopHook for PersistentVerifyStopHook {
+    fn name(&self) -> &'static str {
+        "persistent_verify_stop"
+    }
+
+    fn evaluate(&self, ctx: &StopCtx<'_>, merged_output: &str) -> Option<StopDecision> {
+        if !matches!(ctx.kind, "task" | "followup") {
+            return None;
+        }
+        let p = ctx.persistent.as_ref()?;
+        if ctx.yielded_to_wait || p.paused {
+            return Some(StopDecision::Complete(StopReason::YieldedToWait));
+        }
+        if p.cap_breached {
+            return None;
+        }
+        if p.deadline_remaining_secs.is_some_and(|secs| secs <= 0) {
+            return None;
+        }
+        if p.attempt_num >= p.max_attempts {
+            return None;
+        }
+        let challenge_assumptions =
+            p.consecutive_non_improving >= loka_shared::persistent_reasoning::ASSUMPTION_CHALLENGE_STREAK;
+        let parsed = prompts::parse_report(merged_output);
+        match parsed.as_ref().and_then(|r| r.status.as_deref()) {
+            Some("blocked") => None,
+            Some("done") => {
+                let verify_ok = p.verify_passed.unwrap_or(true);
+                let min_ok = p.attempt_num >= p.min_attempts;
+                if verify_ok && min_ok {
+                    return None;
+                }
+                let mut reasons = Vec::new();
+                if !verify_ok {
+                    let detail = p
+                        .verify_detail
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("verify_command exited non-zero");
+                    reasons.push(format!("Deterministic verification failed: {detail}"));
+                }
+                if !min_ok {
+                    reasons.push(format!(
+                        "Only {} of {} required persistent reasoning attempts recorded so far; inspect edge cases, record another attempt via reasoning_checkpoint, and re-verify.",
+                        p.attempt_num, p.min_attempts
+                    ));
+                }
+                Some(StopDecision::ContinuePersistent {
+                    feedback: reasons.join("\n"),
+                    challenge_assumptions,
+                })
+            }
+            _ => {
+                let remaining = p
+                    .deadline_remaining_secs
+                    .map(|s| format!(" ({} remaining before deadline)", loka_shared::persistent_reasoning::format_duration_compact(s)))
+                    .unwrap_or_default();
+                let detail = match p.verify_passed {
+                    Some(false) => format!(
+                        "\nLatest verify_command check failed: {}",
+                        p.verify_detail.unwrap_or("non-zero exit")
+                    ),
+                    _ => String::new(),
+                };
+                Some(StopDecision::ContinuePersistent {
+                    feedback: format!(
+                        "[persistent reasoning slice continuation]{remaining}\nContinue from your Reasoning Ledger and current worktree state. Test your next plan, record progress with reasoning_checkpoint, and call submit_report with status done only once every check passes.{detail}"
+                    ),
+                    challenge_assumptions,
+                })
+            }
+        }
+    }
+}
+
 pub struct NativeCompletionStopHook;
 
 impl StopHook for NativeCompletionStopHook {
@@ -710,6 +806,7 @@ mod tests {
             submitted_verdict: None,
             yielded_to_wait: false,
             pr_merged: false,
+            persistent: None,
         });
         assert_eq!(report_stop.decision, StopDecision::Complete(StopReason::SubmittedReport));
         assert!(!report_stop.decision.contract_open());
@@ -724,6 +821,7 @@ mod tests {
             submitted_verdict: None,
             yielded_to_wait: true,
             pr_merged: false,
+            persistent: None,
         });
         assert_eq!(wait_stop.decision, StopDecision::Complete(StopReason::YieldedToWait));
         assert!(!wait_stop.decision.contract_open());
@@ -737,6 +835,7 @@ mod tests {
             submitted_verdict: None,
             yielded_to_wait: false,
             pr_merged: false,
+            persistent: None,
         });
         assert_eq!(missing_report.decision.required(), Some(Required::Report));
         assert!(missing_report.decision.contract_open());
@@ -756,6 +855,7 @@ mod tests {
             submitted_verdict: Some(&verdict_val),
             yielded_to_wait: false,
             pr_merged: false,
+            persistent: None,
         });
         assert_eq!(verdict_stop.decision, StopDecision::Complete(StopReason::SubmittedVerdict));
         assert!(!verdict_stop.decision.contract_open());
@@ -770,6 +870,7 @@ mod tests {
             submitted_verdict: None,
             yielded_to_wait: false,
             pr_merged: false,
+            persistent: None,
         });
         assert_eq!(missing_verdict.decision.required(), Some(Required::Verdict));
         assert!(missing_verdict.decision.contract_open());
@@ -786,6 +887,7 @@ mod tests {
             submitted_verdict: None,
             yielded_to_wait: false,
             pr_merged: false,
+            persistent: None,
         });
         assert_eq!(legacy_block.decision, StopDecision::Complete(StopReason::ParsedContract));
         assert!(!legacy_block.decision.contract_open());
@@ -823,7 +925,7 @@ mod tests {
 
         assert_eq!(pipeline.pre_hook_names(), vec!["structural_args_guard", "block_tool"]);
         assert_eq!(pipeline.post_hook_names(), vec!["output_bound", "repeat_failure_detector", "tag_post"]);
-        assert_eq!(pipeline.stop_hook_names(), vec!["native_completion_stop", "contract_stop"]);
+        assert_eq!(pipeline.stop_hook_names(), vec!["persistent_verify_stop", "native_completion_stop", "contract_stop"]);
 
         let scope = Uuid::new_v4();
         assert!(matches!(
@@ -835,5 +937,105 @@ mod tests {
             "ok".into(),
         );
         assert_eq!(post.text, "ok [tagged]");
+    }
+
+    #[test]
+    fn persistent_verify_stop_hook_gates_completion_and_challenges_assumptions() {
+        let pipeline = HookPipeline::default_loka(Arc::new(RepeatFailureTracker::new()));
+        let task_session = sample_session("task", "active", None);
+        let done_report = json!({ "status": "done", "summary": "Fixed it." });
+
+        let failed_verify = pipeline.run_stop(&StopCtx {
+            kind: "task",
+            session: &task_session,
+            output: "Done.",
+            submitted_report: Some(&done_report),
+            submitted_verdict: None,
+            yielded_to_wait: false,
+            pr_merged: false,
+            persistent: Some(PersistentStopState {
+                attempt_num: 2,
+                min_attempts: 1,
+                max_attempts: 10,
+                deadline_remaining_secs: Some(3600),
+                paused: false,
+                cap_breached: false,
+                verify_passed: Some(false),
+                verify_detail: Some("test_foo failed"),
+                consecutive_non_improving: 2,
+            }),
+        });
+        assert!(matches!(
+            failed_verify.decision,
+            StopDecision::ContinuePersistent { ref feedback, challenge_assumptions: true }
+                if feedback.contains("test_foo failed")
+        ));
+        assert!(failed_verify.decision.contract_open());
+
+        let verified_done = pipeline.run_stop(&StopCtx {
+            kind: "task",
+            session: &task_session,
+            output: "Done.",
+            submitted_report: Some(&done_report),
+            submitted_verdict: None,
+            yielded_to_wait: false,
+            pr_merged: false,
+            persistent: Some(PersistentStopState {
+                attempt_num: 2,
+                min_attempts: 2,
+                max_attempts: 10,
+                deadline_remaining_secs: Some(3600),
+                paused: false,
+                cap_breached: false,
+                verify_passed: Some(true),
+                verify_detail: Some("all tests passed"),
+                consecutive_non_improving: 0,
+            }),
+        });
+        assert_eq!(verified_done.decision, StopDecision::Complete(StopReason::SubmittedReport));
+
+        let cap_hit = pipeline.run_stop(&StopCtx {
+            kind: "task",
+            session: &task_session,
+            output: "Done.",
+            submitted_report: Some(&done_report),
+            submitted_verdict: None,
+            yielded_to_wait: false,
+            pr_merged: false,
+            persistent: Some(PersistentStopState {
+                attempt_num: 1,
+                min_attempts: 3,
+                max_attempts: 10,
+                deadline_remaining_secs: Some(3600),
+                paused: false,
+                cap_breached: true,
+                verify_passed: Some(false),
+                verify_detail: Some("failing"),
+                consecutive_non_improving: 2,
+            }),
+        });
+        assert_eq!(cap_hit.decision, StopDecision::Complete(StopReason::SubmittedReport));
+
+        let paused_wait = pipeline.run_stop(&StopCtx {
+            kind: "task",
+            session: &task_session,
+            output: "Waiting.",
+            submitted_report: None,
+            submitted_verdict: None,
+            yielded_to_wait: true,
+            pr_merged: false,
+            persistent: Some(PersistentStopState {
+                attempt_num: 1,
+                min_attempts: 2,
+                max_attempts: 10,
+                deadline_remaining_secs: Some(3600),
+                paused: true,
+                cap_breached: false,
+                verify_passed: None,
+                verify_detail: None,
+                consecutive_non_improving: 0,
+            }),
+        });
+        assert_eq!(paused_wait.decision, StopDecision::Complete(StopReason::YieldedToWait));
     }
 }

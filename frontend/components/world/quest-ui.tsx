@@ -7,6 +7,7 @@ import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { MagnifyingGlass, Robot, User, UserCircleDashed, WarningCircle, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, WorldApiError, type Person, type QuestPatch, type QuestTiming, type TaskBrief, type WorldAgent } from "@/lib/world";
+import { usePeopleQuery } from "@/lib/world-queries";
 import { SOLO } from "@/lib/edition";
 import type { Role } from "./hud";
 import { BOTTOM_TOAST_MOTION } from "./motion";
@@ -14,6 +15,8 @@ import { BTN, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, MODAL,
 import { Keycap } from "./keycap";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
+import { Switch } from "./settings-shell";
+import { WSelect } from "./controls";
 
 export interface QuestViewer {
   id: string | null;
@@ -281,7 +284,7 @@ export function useQuestControls({
   order: string[];
 }) {
   const byId = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
-  const [people, setPeople] = useState<Person[]>([]);
+  const people = usePeopleQuery(Boolean(viewer && (viewer.role === "write" || viewer.role === "admin")));
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [picker, setPicker] = useState<PickerState>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -290,12 +293,6 @@ export function useQuestControls({
   const anchorId = useRef<string | null>(null);
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
-
-  useEffect(() => {
-    if (!viewer || (viewer.role !== "write" && viewer.role !== "admin")) return;
-    worldApi.people().then(setPeople).catch(() => {});
-  }, [viewer]);
-
   useEffect(() => {
     if (!notice) return;
     const id = window.setTimeout(() => setNotice(null), 5000);
@@ -557,7 +554,17 @@ export interface NewTaskDraft {
   assigned_agent_id: string | null;
   assignee_user_id: string | null;
   handoff_note: string | null;
+  persistent?: boolean;
+  deadline_minutes?: number;
+  verify_command?: string | null;
 }
+
+const PERSISTENT_DEADLINES = [
+  { value: "120", label: "2 hours" },
+  { value: "360", label: "6 hours" },
+  { value: "720", label: "12 hours" },
+  { value: "1440", label: "24 hours" },
+];
 
 export function NewTaskDialog(props: {
   open: boolean;
@@ -604,6 +611,9 @@ function NewTaskDialogBody({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [handoffNote, setHandoffNote] = useState("");
+  const [persistent, setPersistent] = useState(false);
+  const [deadlineMinutes, setDeadlineMinutes] = useState("360");
+  const [verifyCommand, setVerifyCommand] = useState("");
   const [error, setError] = useState<string | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
 
@@ -645,6 +655,9 @@ function NewTaskDialogBody({
       assigned_agent_id: resolvedAgent,
       assignee_user_id: resolvedPerson,
       handoff_note: handoffNote.trim() || null,
+      persistent: kind === "agent" && persistent,
+      deadline_minutes: kind === "agent" && persistent ? Number(deadlineMinutes) : undefined,
+      verify_command: kind === "agent" && persistent ? verifyCommand.trim() || null : null,
     };
     onClose();
     void Promise.resolve(onCreate(draft)).catch(() => {});
@@ -657,7 +670,7 @@ function NewTaskDialogBody({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div role="dialog" aria-modal="true" aria-label="New task" className={cn(MODAL, "max-w-[32rem] p-5")}>
+      <div role="dialog" aria-modal="true" aria-label="New task" className={cn(MODAL, "max-h-[calc(100svh-2rem)] max-w-[32rem] p-5")}>
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-w-lg font-semibold leading-tight text-w-strong">New task</h2>
@@ -786,6 +799,45 @@ function NewTaskDialogBody({
               className={cn(INPUT, "w-full resize-none")}
             />
           </div>
+
+          {kind === "agent" && (
+            <div className="rounded-lg border border-w-line2 bg-w-card/55 p-3">
+              <div className="flex items-center justify-between gap-3">
+                <span>
+                  <span className="block text-w-sm font-semibold text-w-strong">Persistent reasoning</span>
+                  <span className="mt-0.5 block text-w-xs text-w-muted">Keep trying and verifying until the deadline.</span>
+                </span>
+                <Switch checked={persistent} onChange={setPersistent} label="Persistent reasoning" />
+              </div>
+              {persistent && (
+                <div className="mt-3 grid gap-3 border-t border-w-line pt-3 @md:grid-cols-[8rem_minmax(0,1fr)]">
+                  <label className="block">
+                    <span className="mb-1 block text-w-xs font-semibold text-w-text2">Deadline</span>
+                    <WSelect
+                      size="sm"
+                      ariaLabel="Persistent reasoning deadline"
+                      value={deadlineMinutes}
+                      onChange={setDeadlineMinutes}
+                      options={PERSISTENT_DEADLINES}
+                      className="w-full"
+                    />
+                  </label>
+                  <label htmlFor="new-task-verify" className="block">
+                    <span className="mb-1 block text-w-xs font-semibold text-w-text2">Verify command <span className="font-normal text-w-muted">(optional)</span></span>
+                    <input
+                      id="new-task-verify"
+                      type="text"
+                      maxLength={1000}
+                      value={verifyCommand}
+                      onChange={(e) => setVerifyCommand(e.target.value)}
+                      placeholder="npm test"
+                      className={cn(INPUT, "h-8! w-full py-1! font-mono text-w-xs!")}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
 
           <div>
             <label htmlFor="new-task-handoff" className="mb-1 block text-w-xs font-semibold text-w-text2">Handoff note <span className="font-normal text-w-muted">(optional)</span></label>

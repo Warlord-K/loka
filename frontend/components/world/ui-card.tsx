@@ -9,7 +9,7 @@ import { checkUiSpec, uiCatalog } from "@/lib/ui-catalog";
 import type { WorldAgent } from "@/lib/world";
 import { RichText } from "./chat-kit";
 import { EmbedView, embedFromHref } from "./embeds";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, INPUT, PILL, PILL_DANGER, PILL_NEUTRAL, PILL_OK, PILL_WARN, PIXEL } from "./styles";
+import { FOCUS, INPUT, PILL, PILL_DANGER, PILL_NEUTRAL, PILL_OK, PILL_WARN, PIXEL } from "./styles";
 import { WSelect } from "./controls";
 import { ChartView } from "./ui-chart";
 import { DiffView } from "./diff-view";
@@ -46,10 +46,15 @@ const BADGE_TONE: Record<string, string> = {
 
 const GAP: Record<string, string> = { sm: "gap-1.5", md: "gap-3", lg: "gap-5" };
 
+const UI_BTN_BASE = cn(
+  "inline-flex h-8 items-center justify-center gap-1.5 rounded-[0.375rem] border px-3 text-w-xs font-semibold transition-colors disabled:pointer-events-none disabled:opacity-50",
+  FOCUS,
+);
+
 const BUTTON: Record<string, string> = {
-  primary: BTN_PRIMARY_SM,
-  secondary: BTN_SECONDARY_SM,
-  danger: `${BTN_SECONDARY_SM} text-w-danger! hover:bg-w-rose!`,
+  primary: cn(UI_BTN_BASE, "border-w-teal bg-w-teal text-w-paper shadow-[0_1px_0_rgb(var(--w-ink)/0.18)] hover:bg-w-teal/90"),
+  secondary: cn(UI_BTN_BASE, "border-w-line2 bg-w-paper text-w-strong shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] hover:border-w-ink/55 hover:bg-w-sand/70"),
+  danger: cn(UI_BTN_BASE, "border-w-danger/45 bg-w-rose/65 text-w-danger hover:border-w-danger hover:bg-w-rose"),
 };
 
 function Bar({ value, label }: { value: number; label?: string }) {
@@ -90,14 +95,14 @@ function safeHref(href: string): string | null {
 const { registry } = defineRegistry(uiCatalog, {
   components: {
     Card: ({ props, children }) => (
-      <div className="overflow-hidden rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_2px_0_rgb(var(--w-line2))]">
+      <div className="max-w-full overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)]">
         {(props.title || props.subtitle) && (
-          <div className="border-b-2 border-w-line bg-w-paper/45 px-4 py-3.5">
-            {props.title && <p className={cn(PIXEL, "text-w-lg leading-tight text-w-strong")}>{props.title}</p>}
-            {props.subtitle && <p className="mt-1 max-w-208 text-w-sm leading-relaxed text-w-text2">{props.subtitle}</p>}
+          <div className="border-b border-w-line/80 bg-w-paper/55 px-3.5 py-2.5">
+            {props.title && <p className={cn(PIXEL, "text-w-base leading-tight text-w-strong")}>{props.title}</p>}
+            {props.subtitle && <p className="mt-0.5 max-w-208 text-w-xs leading-relaxed text-w-text2">{props.subtitle}</p>}
           </div>
         )}
-        <div className="flex flex-col gap-4 p-4">{children}</div>
+        <div className="flex flex-col gap-3 p-3.5">{children}</div>
       </div>
     ),
     Stack: ({ props, children }) => (
@@ -106,10 +111,10 @@ const { registry } = defineRegistry(uiCatalog, {
     Heading: ({ props }) => <p className="text-w-md font-semibold leading-snug text-w-strong">{props.text}</p>,
     Text: ({ props }) => <Md text={props.text} className={TONE[props.tone ?? "normal"]} />,
     Metric: ({ props }) => (
-      <div className="@container/metric flex min-w-36 flex-1 flex-col rounded-xl border-2 border-w-line bg-w-paper px-4 py-3.5 shadow-[0_1px_0_rgb(var(--w-line))]">
-        <p className="truncate text-w-sm font-semibold text-w-text2">{props.label}</p>
-        <p className="mt-2 flex items-end gap-2">
-          <span className="text-w-2xl font-bold leading-none tracking-tight tabular-nums text-w-strong @[13rem]/metric:text-w-3xl">{cell(props.value)}</span>
+      <div className="@container/metric flex min-w-30 flex-1 flex-col rounded-xl border border-w-line bg-w-paper/80 px-3.5 py-2.5">
+        <p className="truncate text-w-xs font-semibold text-w-text2">{props.label}</p>
+        <p className="mt-1.5 flex items-end gap-1.5">
+          <span className="text-w-xl font-bold leading-none tracking-tight tabular-nums text-w-strong @[12rem]/metric:text-w-2xl">{cell(props.value)}</span>
           {props.trend === "up" && (
             <span className={cn(PILL_OK, "mb-0.5")} aria-label="Up">
               <ArrowUpRight size={12} weight="bold" />
@@ -126,7 +131,7 @@ const { registry } = defineRegistry(uiCatalog, {
             </span>
           )}
         </p>
-        {props.hint && <p className="mt-auto pt-2 text-w-sm text-w-muted">{props.hint}</p>}
+        {props.hint && <p className="mt-auto pt-1 text-w-xs text-w-muted">{props.hint}</p>}
       </div>
     ),
     Progress: ({ props }) => (
@@ -204,7 +209,7 @@ const { registry } = defineRegistry(uiCatalog, {
         maxLength: 4000,
       };
       return (
-        <label className="flex flex-col gap-1 text-w-xs font-semibold">
+        <label className="flex max-w-xl flex-col gap-1 text-w-xs font-semibold text-w-text2">
           {props.label}
           {props.multiline ? (
             <textarea {...shared} rows={3} onChange={(e) => setValue(e.target.value)} className={cn(INPUT, "resize-y font-normal")} />
@@ -218,9 +223,9 @@ const { registry } = defineRegistry(uiCatalog, {
       const { locked } = useContext(UiContext);
       const [value, setValue] = useBoundProp<string>(typeof props.value === "string" ? props.value : undefined, bindings?.value);
       return (
-        <label className="flex flex-col gap-1 text-w-xs font-semibold">
+        <label className="flex max-w-sm flex-col gap-1 text-w-xs font-semibold text-w-text2">
           {props.label}
-          <WSelect ariaLabel={props.label} disabled={locked} value={value ?? ""} onChange={setValue} placeholder="Choose" className="w-full font-normal" options={props.options.map((o) => ({ value: o, label: o }))} />
+          <WSelect size="sm" ariaLabel={props.label} disabled={locked} value={value ?? ""} onChange={setValue} placeholder="Choose" className="w-full font-normal" options={props.options.map((o) => ({ value: o, label: o }))} />
         </label>
       );
     },

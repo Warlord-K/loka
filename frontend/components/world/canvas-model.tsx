@@ -1,7 +1,34 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { BufferGeometry, Material, Object3D, Texture } from "three";
 import { Shimmer } from "./work-ui";
+function disposeObject3D(root: Object3D): void {
+  const geometries = new Set<BufferGeometry>();
+  const materials = new Set<Material>();
+  const textures = new Set<Texture>();
+  root.traverse((obj) => {
+    if ("geometry" in obj && obj.geometry && typeof (obj.geometry as BufferGeometry).dispose === "function") {
+      geometries.add(obj.geometry as BufferGeometry);
+    }
+    if ("material" in obj && obj.material) {
+      const raw = obj.material as Material | Material[];
+      const mats = Array.isArray(raw) ? raw : [raw];
+      for (const mat of mats) {
+        if (!mat || typeof mat.dispose !== "function") continue;
+        materials.add(mat);
+        for (const val of Object.values(mat)) {
+          if (val && typeof val === "object" && "isTexture" in val && typeof (val as Texture).dispose === "function") {
+            textures.add(val as Texture);
+          }
+        }
+      }
+    }
+  });
+  for (const t of textures) t.dispose();
+  for (const m of materials) m.dispose();
+  for (const g of geometries) g.dispose();
+}
 
 export default function CanvasModel({ src, label }: { src: string; label: string }) {
   const host = useRef<HTMLDivElement>(null);
@@ -37,6 +64,8 @@ export default function CanvasModel({ src, label }: { src: string; label: string
       controls.autoRotateSpeed = 1.2;
       let frame: number | null = null;
       let loaded = false;
+      let loadedRoot: Object3D | null = null;
+      let disposed = false;
       let onScreen = typeof IntersectionObserver === "undefined";
       const active = () => loaded && onScreen && document.visibilityState === "visible";
       const render = () => {
@@ -87,11 +116,18 @@ export default function CanvasModel({ src, label }: { src: string; label: string
       });
       resize.observe(el);
       cleanup = () => {
+        if (disposed) return;
+        disposed = true;
         stop();
         document.removeEventListener("visibilitychange", onVisibility);
         visibility?.disconnect();
         resize.disconnect();
         controls.removeEventListener("change", onControlsChange);
+        if (loadedRoot) {
+          scene.remove(loadedRoot);
+          disposeObject3D(loadedRoot);
+          loadedRoot = null;
+        }
         controls.dispose();
         renderer.dispose();
         renderer.domElement.remove();
@@ -99,7 +135,11 @@ export default function CanvasModel({ src, label }: { src: string; label: string
       new GLTFLoader().load(
         src,
         (gltf) => {
-          if (stopped) return;
+          if (stopped || disposed) {
+            disposeObject3D(gltf.scene);
+            return;
+          }
+          loadedRoot = gltf.scene;
           const box = new THREE.Box3().setFromObject(gltf.scene);
           const size = box.getSize(new THREE.Vector3()).length() || 1;
           const center = box.getCenter(new THREE.Vector3());
@@ -116,9 +156,15 @@ export default function CanvasModel({ src, label }: { src: string; label: string
           start();
         },
         undefined,
-        () => !stopped && setState("failed"),
+        () => {
+          cleanup();
+          if (!stopped) setState("failed");
+        },
       );
-    })().catch(() => !stopped && setState("failed"));
+    })().catch(() => {
+      cleanup();
+      if (!stopped) setState("failed");
+    });
     return () => {
       stopped = true;
       cleanup();

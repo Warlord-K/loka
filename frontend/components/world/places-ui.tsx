@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import {
   ArrowLeft,
   BookOpen,
@@ -12,15 +13,19 @@ import {
 } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { qk } from "@/lib/query-keys";
-import { formatUsage, worldApi, type FeatureKey, type Skill, type WorldAgent } from "@/lib/world";
+import { formatUsage, matchesQuery, worldApi, type FeatureKey, type Skill, type WorldAgent } from "@/lib/world";
+import { runtimeName } from "@/lib/model-names";
 import { FeedsSection, KitSection, SchedulesSection, UsageSection } from "./agent-manage";
 import { RichText, useAgentHandles } from "./chat-kit";
 import { AgentFace } from "./channel-ui";
-import { TabUnderline } from "./glide";
+import { WSelect } from "./controls";
+import { FilterField } from "./filter-field";
+import Glide from "./glide";
+import { EASE_SMOOTH, SEGMENT_SPRING } from "./motion";
 import { Shimmer } from "./shimmer";
 import { SetupHint, useFeature } from "./setup-hint";
-import { BTN_GHOST, ITEM_CARD, PILL_WARN, TAB, TAB_OFF, TAB_ON, VIEW_TABS, WINDOW } from "./styles";
-import { EmptyState, InfoNote, Loaded, SettingsCard, WindowHeader } from "./settings-shell";
+import { BTN_GHOST, COUNT, EASE, FOCUS, ITEM_CARD, PILL_NEUTRAL, PILL_WARN, SIDEBAR, WINDOW } from "./styles";
+import { EmptyStage, EmptyState, InfoNote, ListEmpty, Loaded, SettingsCard, WindowHeader } from "./settings-shell";
 import { useTabTitle } from "./tab-title";
 import { escapeTaken } from "@/lib/escape";
 
@@ -30,7 +35,7 @@ export type PlaceSheet =
   | { kind: "skills"; agentId: string }
   | { kind: "notes"; agentId: string }
   | { kind: "notes-all" }
-  | { kind: "kit"; agentId: string; focus?: { id: string; kind: "skill" | "mcp" } };
+  | { kind: "kit"; agentId: string; focus?: { id?: string; kind?: "skill" | "mcp"; catalogSlug?: string } };
 
 const AGENT_META = {
   schedules: { title: "Schedules", subtitle: "Heartbeats, routines and pull request actions", icon: CalendarBlank },
@@ -106,43 +111,6 @@ export function Shell({
         }
       />
       {children}
-    </div>
-  );
-}
-
-function AgentTabs({
-  agents,
-  value,
-  onChange,
-  sideToggle,
-}: {
-  agents: WorldAgent[];
-  value: string;
-  onChange: (id: string) => void;
-  sideToggle?: ReactNode;
-}) {
-  return (
-    <div className="flex shrink-0 items-stretch border-b border-dashed border-w-line px-3 @md:px-5">
-      <div className={cn(VIEW_TABS, "min-w-0 flex-1 border-b-0 px-0")} role="tablist" aria-label="Agent">
-        <TabUnderline />
-        {agents.map((a) => {
-          const selected = a.id === value;
-          return (
-            <button
-              key={a.id}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              onClick={() => onChange(a.id)}
-              className={cn(TAB, selected ? TAB_ON : TAB_OFF)}
-            >
-              <AgentFace agent={a} size={16} rounded="rounded-[0.3rem]" />
-              <span>{a.name}</span>
-            </button>
-          );
-        })}
-      </div>
-      {sideToggle && <div className="ml-2 hidden shrink-0 items-center self-center group-data-tabs/app:flex">{sideToggle}</div>}
     </div>
   );
 }
@@ -271,6 +239,8 @@ function AgentsSheet({
   const queryClient = useQueryClient();
   const mine = useMemo(() => agents.filter((a) => isAdmin || a.owner_user_id === meId), [agents, isAdmin, meId]);
   const [picked, setPicked] = useState<string | null>(initialAgent ?? null);
+  const [filter, setFilter] = useState("");
+  const railLayoutId = useId();
   useEffect(() => {
     if (initialAgent) setPicked(initialAgent);
   }, [initialAgent]);
@@ -287,6 +257,10 @@ function AgentsSheet({
   }, [mine, surface, queryClient]);
 
   const agent = picked ? mine.find((a) => a.id === picked) : mine[0];
+  const filteredAgents = useMemo(
+    () => (filter.trim() ? mine.filter((a) => matchesQuery(filter, a.name, a.slug, runtimeName(a.cli, a.model))) : mine),
+    [mine, filter],
+  );
   const recordId = agent?.id === initialAgent ? focusId : undefined;
   const total = mine.reduce((n, a) => n + (a.cost_usd ?? 0), 0);
   const tokens = mine.reduce((n, a) => n + (a.tokens ?? 0), 0);
@@ -304,50 +278,159 @@ function AgentsSheet({
   );
   const paused = mine.filter((a) => (a.paused_reason ?? "").startsWith("Daily budget of"));
   const meta = AGENT_META[surface];
-  const hasTabs = mine.length > 0;
+  const MetaIcon = meta.icon;
+  const hasAgents = mine.length > 0;
   return (
     <Shell
       title={meta.title}
       subtitle={meta.subtitle}
       pane={pane}
       sideToggle={sideToggle}
-      hideHeaderInTabs={hasTabs}
+      hideHeaderInTabs={hasAgents}
       onClose={onClose}
     >
-      {hasTabs && agent && (
-        <AgentTabs agents={mine} value={agent.id} onChange={setPicked} sideToggle={sideToggle} />
-      )}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 @lg:px-6">
-        <div className="mx-auto w-full max-w-4xl space-y-6">
-          {surface === "usage" && mine.length > 0 && (
-            <SettingsCard className="space-y-2.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <p className="text-w-base font-medium text-w-strong">
-                  Total API list spend: <span className="font-semibold tabular-nums">{usage || "$0.00"}</span>
-                </p>
-                {paused.length > 0 && (
-                  <span className={PILL_WARN}>Paused by budget: {paused.map((a) => a.name).join(", ")}</span>
+      <div className="flex min-h-0 flex-1 flex-col @3xl:flex-row">
+        {hasAgents && (
+          <>
+            <aside aria-label="Agents" className={cn(SIDEBAR, "hidden w-60 shrink-0 flex-col border-r-2 border-w-line @3xl:flex @5xl:w-64")}>
+              <div className="shrink-0 space-y-2.5 border-b border-w-line/70 px-3 py-3">
+                <div className="flex items-center gap-2 px-0.5">
+                  <span className="grid size-6 shrink-0 place-items-center rounded-md bg-w-aqua text-w-link">
+                    <MetaIcon size={14} weight="duotone" />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-w-sm font-semibold text-w-strong">{meta.title}</span>
+                  <span className={COUNT}>{mine.length}</span>
+                </div>
+                {mine.length > 4 && (
+                  <FilterField value={filter} onChange={setFilter} placeholder="Filter agents" className="w-full" />
                 )}
               </div>
-              <InfoNote>
-                This is what the same tokens would cost on a pay as you go API key. When Claude Code or Codex is signed in with a plan, the plan is what you pay, not this amount.
-              </InfoNote>
-            </SettingsCard>
+              <div className="relative min-h-0 flex-1 overflow-y-auto px-2 py-2">
+                <Glide hover=".nav-off" className="rounded-lg bg-w-paper/70" />
+                {filteredAgents.length === 0 ? (
+                  <ListEmpty search className="m-1">No agents match.</ListEmpty>
+                ) : (
+                  <LayoutGroup id={railLayoutId}>
+                    <ul className="space-y-0.5">
+                      {filteredAgents.map((a) => {
+                        const selected = a.id === agent?.id;
+                        return (
+                          <li key={a.id}>
+                            <button
+                              type="button"
+                              aria-current={selected ? "page" : undefined}
+                              onClick={() => setPicked(a.id)}
+                              className={cn(
+                                "relative isolate flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors",
+                                EASE,
+                                FOCUS,
+                                "focus-visible:ring-offset-0",
+                                selected ? "font-semibold text-w-strong" : "nav-off font-medium text-w-text2 hover:text-w-text",
+                              )}
+                            >
+                              {selected && (
+                                <motion.span
+                                  layoutId="agents-sheet-pill"
+                                  transition={SEGMENT_SPRING}
+                                  aria-hidden
+                                  className="pointer-events-none absolute inset-0 -z-10 rounded-lg bg-w-paper ring-2 ring-inset ring-w-line2"
+                                />
+                              )}
+                              <AgentFace agent={a} size={24} rounded="rounded-md" />
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-w-sm leading-tight">{a.name}</span>
+                                <span className="mt-0.5 block truncate text-w-2xs font-normal text-w-muted">{runtimeName(a.cli, a.model)}</span>
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </LayoutGroup>
+                )}
+              </div>
+            </aside>
+            <div className="flex min-h-15 shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 bg-w-sand/30 px-4 py-2 @3xl:hidden">
+              <span className="grid size-7 shrink-0 place-items-center rounded-md bg-w-aqua text-w-link">
+                <MetaIcon size={15} weight="duotone" />
+              </span>
+              <WSelect
+                ariaLabel="Choose agent"
+                size="sm"
+                className="min-w-0 flex-1"
+                value={agent?.id ?? ""}
+                onChange={setPicked}
+                options={mine.map((a) => ({
+                  value: a.id,
+                  label: a.name,
+                  hint: runtimeName(a.cli, a.model),
+                  icon: <AgentFace agent={a} size={16} rounded="rounded-[0.25rem]" />,
+                }))}
+              />
+              {sideToggle && <div className="shrink-0">{sideToggle}</div>}
+            </div>
+          </>
+        )}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {agent && (
+            <div className="hidden h-15 shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2 bg-w-paper/80 px-5 @3xl:flex">
+              <AgentFace agent={agent} size={32} rounded="rounded-lg" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <h3 className="truncate text-w-base font-semibold text-w-strong">{agent.name}</h3>
+                  <span className={PILL_NEUTRAL}>{runtimeName(agent.cli, agent.model)}</span>
+                </div>
+                <p className="mt-0.5 truncate text-w-xs text-w-muted">{meta.subtitle}</p>
+              </div>
+              {sideToggle && <div className="shrink-0">{sideToggle}</div>}
+            </div>
           )}
-          {!agent ? (
-            <EmptyState
-              size="lg"
-              icon={meta.icon}
-              title={picked ? "This agent is not around any more" : "You have no agents of your own yet"}
-              description={picked ? "Pick another agent to continue." : "Create an agent in Loka to set up schedules, usage and feeds."}
-            />
-          ) : surface === "schedules" ? (
-            <SchedulesSection key={agent.id} agentId={agent.id} agentName={agent.name} focusId={recordId} />
-          ) : surface === "feeds" ? (
-            <FeedsSection key={agent.id} agentId={agent.id} agentName={agent.name} focusId={recordId} canChange />
-          ) : (
-            <UsageSection key={agent.id} agent={agent} canChange onUpdated={onUpdated} />
-          )}
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 @lg:px-6">
+            <div className="mx-auto w-full max-w-4xl space-y-6">
+              {surface === "usage" && mine.length > 0 && (
+                <SettingsCard className="space-y-2.5">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <p className="text-w-base font-medium text-w-strong">
+                      Total API list spend: <span className="font-semibold tabular-nums">{usage || "$0.00"}</span>
+                    </p>
+                    {paused.length > 0 && (
+                      <span className={PILL_WARN}>Paused by budget: {paused.map((a) => a.name).join(", ")}</span>
+                    )}
+                  </div>
+                  <InfoNote>
+                    This is what the same tokens would cost on a pay as you go API key. When Claude Code or Codex is signed in with a plan, the plan is what you pay, not this amount.
+                  </InfoNote>
+                </SettingsCard>
+              )}
+              {!agent ? (
+                <EmptyStage className="min-h-72">
+                  <EmptyState
+                    size="lg"
+                    icon={meta.icon}
+                    title={picked ? "This agent is not around any more" : "You have no agents of your own yet"}
+                    description={picked ? "Pick another agent to continue." : "Create an agent in Agents to set up schedules, usage, and feeds."}
+                  />
+                </EmptyStage>
+              ) : (
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.div
+                    key={`${surface}:${agent.id}`}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1, transition: { duration: 0.16, ease: EASE_SMOOTH } }}
+                    exit={{ opacity: 0, transition: { duration: 0.1, ease: EASE_SMOOTH } }}
+                  >
+                    {surface === "schedules" ? (
+                      <SchedulesSection key={agent.id} agentId={agent.id} agentName={agent.name} focusId={recordId} />
+                    ) : surface === "feeds" ? (
+                      <FeedsSection key={agent.id} agentId={agent.id} agentName={agent.name} focusId={recordId} canChange />
+                    ) : (
+                      <UsageSection key={agent.id} agent={agent} canChange onUpdated={onUpdated} />
+                    )}
+                  </motion.div>
+                </AnimatePresence>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     </Shell>

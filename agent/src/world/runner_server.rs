@@ -521,11 +521,21 @@ impl RunnerCoordinator {
         let before_big_work_text = prompts::before_big_work(before_big_work);
         let teams_text = prompts::teams(&teams, agent.id, "talk");
         let system = prompts::persona_with_shared_rules(agent, &self.owner_name, &shared_bd.text);
+        let input_tags_text = match agent.owner_user_id {
+            Some(owner_id) => self
+                .store
+                .list_input_tags(owner_id, agent.org_id)
+                .await
+                .map(|tags| loka_shared::world::format_input_tags_for_prompt(&tags))
+                .unwrap_or_default(),
+            None => String::new(),
+        };
         let stable_rules = prompts::main_stable_rules(&targeted_bd.text, before_big_work_text, &teams_text, &stable_skills);
         let rules_text = [
             targeted_bd.text,
             before_big_work_text.to_string(),
             teams_text,
+            input_tags_text,
             skills_index,
         ]
         .into_iter()
@@ -611,7 +621,7 @@ impl RunnerCoordinator {
                 )
             },
             async {
-                if matches!(claimed.kind.as_str(), "turn" | "task" | "followup") {
+                if matches!(claimed.kind.as_str(), "turn" | "task" | "followup" | "quick") {
                     self.run_uploads(claimed.run_id).await
                 } else {
                     Ok((Vec::new(), Vec::new(), None))
@@ -813,7 +823,12 @@ impl RunnerCoordinator {
                 }
             },
         )?;
-        let narrowed_caps = match claimed.task_id.filter(|_| matches!(claimed.kind.as_str(), "task" | "followup" | "review")) {
+        let narrowed_caps = match claimed.task_id.filter(|_| {
+            matches!(
+                claimed.kind.as_str(),
+                "task" | "followup" | "review" | loka_shared::script_schedules::KIND | loka_shared::conditional_schedules::CHECK_RUN_KIND
+            )
+        }) {
             Some(task_id) => {
                 let child_mcps: std::collections::BTreeSet<String> = self
                     .store
@@ -830,12 +845,22 @@ impl RunnerCoordinator {
             Some(caps) => caps.filter_agent_keys(agent_keys),
             None => agent_keys,
         };
+        let keys_kind = if claimed.kind == loka_shared::script_schedules::KIND {
+            "turn"
+        } else {
+            claimed.kind.as_str()
+        };
+        let keys_backend = if claimed.kind == loka_shared::script_schedules::KIND {
+            "omp"
+        } else {
+            claimed.backend.as_str()
+        };
         let job_keys = self
             .store
             .job_keys(
                 agent.id,
-                &claimed.backend,
-                &claimed.kind,
+                keys_backend,
+                keys_kind,
                 session.asked_by.as_ref(),
                 false,
                 agent_keys.clone(),
@@ -843,7 +868,16 @@ impl RunnerCoordinator {
             .await?;
         let all_environment = agent_keys.values;
         let all_vault_refs = agent_keys.vault_refs;
-        let environment = job_keys.values;
+        let environment = if claimed.kind == loka_shared::script_schedules::KIND {
+            let provider_names: Vec<&str> = loka_shared::providers::env_names().collect();
+            job_keys
+                .values
+                .into_iter()
+                .filter(|(name, _)| !provider_names.contains(&name.as_str()))
+                .collect()
+        } else {
+            job_keys.values
+        };
         let vault_refs = job_keys.vault_refs;
         let owner_values = job_keys.owner_values;
         if let Some(name) = vault_refs.keys().next() {
@@ -885,6 +919,11 @@ impl RunnerCoordinator {
                         (std::collections::BTreeMap::new(), None, Vec::new())
                     } else {
                         let server_name = spec.mcp_server.as_deref().unwrap_or("");
+                        if let Some(allowed) = allowed_mcps {
+                            if !allowed.contains(server_name) {
+                                bail!("MCP server '{server_name}' is not allowed for this child task");
+                            }
+                        }
                         let mut allow_one = std::collections::BTreeSet::new();
                         allow_one.insert(server_name.to_string());
                         let servers = self
@@ -963,7 +1002,10 @@ impl RunnerCoordinator {
         };
         let live_sessions = Some(live_sessions);
         let keys_version = Some(keys_version);
-        let command_rules = if matches!(claimed.kind.as_str(), "task" | "followup" | "direct" | "review" | "quick") {
+        let command_rules = if matches!(
+            claimed.kind.as_str(),
+            "task" | "followup" | "direct" | "review" | "quick" | loka_shared::script_schedules::KIND
+        ) {
             Some(self.store.command_policy_for_agent(agent.id).await?).filter(|policy| !policy.is_empty())
         } else {
             None
@@ -1238,6 +1280,15 @@ impl RunnerCoordinator {
             compact_first: prepared.compact_first(),
             tool_timing: true,
             prior_workspace,
+            persistent_mode: task.as_ref().is_some_and(|t| t.persistent_mode),
+            persistent_deadline_at: task.as_ref().filter(|t| t.persistent_mode && t.persistent_paused_remaining_secs.is_none()).and_then(|t| t.persistent_deadline_at),
+            persistent_deadline_total_secs: task.as_ref().filter(|t| t.persistent_mode).and_then(|t| {
+                let dl = t.persistent_deadline_at?;
+                let created = t.created_at?;
+                let secs = (dl - created).num_seconds();
+                (secs > 0).then_some(secs as u64)
+            }),
+            verify_command: task.as_ref().filter(|t| t.persistent_mode).and_then(|t| t.verify_command.clone()),
         })
     }
 
@@ -1291,6 +1342,76 @@ impl RunnerCoordinator {
         } else {
             false
         };
+        let redacted_verify = completion.verify_result.as_ref().map(|verify| {
+            let output = redactor.redact(&verify.output);
+            (verify.passed, output)
+        });
+        if let (Some((passed, ref output)), Some(task_id)) = (redacted_verify.as_ref(), session.task_id) {
+            if matches!(lease.kind.as_str(), "task" | "followup") {
+                let check = loka_shared::persistent_reasoning::ConstraintCheck {
+                    name: "verify_command".into(),
+                    status: if *passed { "pass" } else { "fail" }.into(),
+                    detail: (!output.trim().is_empty()).then(|| output.clone()),
+                };
+                if let Err(err) = self
+                    .store
+                    .attach_verify_check_to_latest_attempt(
+                        task_id,
+                        session.id,
+                        lease.run_id,
+                        &session.backend,
+                        &session.model,
+                        check,
+                    )
+                    .await
+                {
+                    tracing::warn!(%err, task = %task_id, "Could not attach verify_command check to reasoning ledger");
+                }
+            }
+        }
+        let persistent_ctx_data = if matches!(lease.kind.as_str(), "task" | "followup") {
+            if let Some(task_id) = session.task_id {
+                match self.store.reasoning_ledger(task_id).await {
+                    Ok(Some(ledger)) if ledger.persistent_mode => {
+                        let cap_breached = self.store.quest_cap_breached(task_id).await?.is_some();
+                        let consecutive = loka_shared::persistent_reasoning::consecutive_non_improving(&ledger.attempts);
+                        let min_attempts = ledger.persistent_config.effective_min_attempts();
+                        let max_attempts = ledger.persistent_config.effective_max_attempts();
+                        let verify_passed = redacted_verify.as_ref().map(|(passed, _)| *passed);
+                        let verify_detail = redacted_verify
+                            .as_ref()
+                            .map(|(_, output)| output.clone())
+                            .filter(|s| !s.trim().is_empty());
+                        Some((ledger, cap_breached, consecutive, min_attempts, max_attempts, verify_passed, verify_detail))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let persistent_stop = persistent_ctx_data.as_ref().map(
+            |(ledger, cap_breached, consecutive, min_attempts, max_attempts, verify_passed, verify_detail)| {
+                let (deadline_remaining_secs, paused) = loka_shared::persistent_reasoning::remaining_deadline_secs(
+                    ledger.state.deadline_at,
+                    ledger.state.paused_remaining_secs,
+                    chrono::Utc::now(),
+                );
+                crate::hooks::PersistentStopState {
+                    attempt_num: ledger.attempts.last().map(|a| a.attempt_num).unwrap_or(0),
+                    min_attempts: *min_attempts,
+                    max_attempts: *max_attempts,
+                    deadline_remaining_secs,
+                    paused,
+                    cap_breached: *cap_breached,
+                    verify_passed: *verify_passed,
+                    verify_detail: verify_detail.as_deref(),
+                    consecutive_non_improving: *consecutive,
+                }
+            },
+        );
         let stop = crate::hooks::default_pipeline().run_stop(&crate::hooks::StopCtx {
             kind: &lease.kind,
             session: &session,
@@ -1299,6 +1420,7 @@ impl RunnerCoordinator {
             submitted_verdict: submitted_verdict.as_ref(),
             yielded_to_wait,
             pr_merged: false,
+            persistent: persistent_stop,
         });
         let output = stop.merged_output;
         let error = completion
@@ -1437,6 +1559,75 @@ impl RunnerCoordinator {
                             tracing::warn!(agent = %agent.slug, error = %e, "Automatic context cleanup check failed");
                         }
                     }
+                }
+                "task" | "followup" if matches!(stop.decision, crate::hooks::StopDecision::ContinuePersistent { .. }) => {
+                    if let (
+                        crate::hooks::StopDecision::ContinuePersistent { feedback, challenge_assumptions },
+                        Some(task_id),
+                    ) = (&stop.decision, session.task_id)
+                    {
+                        let mut prompt = feedback.clone();
+                        let mut escalated = false;
+                        if *challenge_assumptions {
+                            if let Some((ledger, _, consecutive, _, _, _, _)) = persistent_ctx_data.as_ref() {
+                                let challenge = loka_shared::persistent_reasoning::assumption_challenge_nudge(
+                                    &ledger.attempts,
+                                    &ledger.state.dead_ends,
+                                );
+                                prompt = format!("{challenge}\n\n{prompt}");
+                                if let Some(next_step) = loka_shared::persistent_reasoning::next_escalation_step(
+                                    &ledger.persistent_config.escalation_chain,
+                                    &session.backend,
+                                    &session.model,
+                                ) {
+                                    let next_cli = next_step.cli.as_deref().unwrap_or(&session.backend);
+                                    let note = format!(
+                                        "Automatic escalation after {consecutive} non-improving attempts.\n\n{prompt}"
+                                    );
+                                    match self
+                                        .store
+                                        .switch_quest_executor(task_id, next_cli, &next_step.model, Some(&note), "system")
+                                        .await
+                                    {
+                                        Ok(_) => {
+                                            escalated = true;
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(%err, task = %task_id, "Persistent escalation model switch failed, continuing on current executor");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !escalated {
+                            let queued = self
+                                .store
+                                .queue_persistent_continuation(task_id, session.id, agent.id, &prompt)
+                                .await?;
+                            if queued.is_none() {
+                                if lease.kind == "task" {
+                                    self.after_task(&agent, &session, lease.run_id, &output, completion.work_summary.as_deref())
+                                        .await?;
+                                } else {
+                                    let task = self.db.get_task(task_id).await?;
+                                    self.after_followup(
+                                        &agent,
+                                        &session,
+                                        lease.run_id,
+                                        &output,
+                                        completion.work_summary.as_deref(),
+                                        verified_followup_sync(
+                                            completion,
+                                            task.as_ref().and_then(|task| task.pr_url.as_deref()),
+                                            task.as_ref().and_then(|task| task.repo.as_deref()),
+                                        ),
+                                    )
+                                    .await?;
+                                }
+                            }
+                        }
+                    }
+                    let _ = self.store.finish_wake_from_run(lease.run_id, loka_shared::ledgers::WakeOutcome::WorkDone).await;
                 }
                 "task" => {
                     self.after_task(&agent, &session, lease.run_id, &output, completion.work_summary.as_deref())
@@ -1790,8 +1981,11 @@ impl RunnerCoordinator {
         let single_start = actions.iter().filter(|action| matches!(action, Action::StartTask { .. })).count() == 1;
         for action in actions {
             match action {
-                Action::Reply { text, next } if !text.trim().is_empty() => {
-                    self.reply(agent, main, run_id, &text, &next, thread, root).await?;
+                Action::Reply { text, next, needs_input, input_label, input_tag } if !text.trim().is_empty() => {
+                    let flag = needs_input
+                        || input_label.as_deref().is_some_and(|s| !s.trim().is_empty())
+                        || input_tag.as_deref().is_some_and(|s| !s.trim().is_empty());
+                    self.reply_with_input(agent, main, run_id, &text, &next, thread, root, flag, input_label.as_deref(), input_tag.as_deref()).await?;
                     replied = true;
                 }
                 Action::StartTask { task_id, brief, clarification_source, review, reviewer, time_limit_minutes, milestones, quest } => {
@@ -1935,6 +2129,12 @@ impl RunnerCoordinator {
         if had_message && !replied && !text.trim().is_empty() {
             self.reply(agent, main, run_id, &text, &[], thread, root).await?;
             replied = true;
+        }
+        if let Ok(Some((pending_label, pending_tag))) = self.store.take_run_pending_input_label(run_id).await {
+            let _ = self
+                .store
+                .mark_message_needs_input(agent.id, None, &pending_label, pending_tag.as_deref())
+                .await;
         }
         for item in items.iter().filter(|item| {
             item.kind == "task.assigned"
@@ -3664,11 +3864,28 @@ impl RunnerCoordinator {
         thread: Option<Uuid>,
         root: Option<Uuid>,
     ) -> Result<()> {
+        self.reply_with_input(agent, main, run_id, text, next, thread, root, false, None, None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn reply_with_input(
+        &self,
+        agent: &WorldAgent,
+        main: &AgentSession,
+        run_id: Uuid,
+        text: &str,
+        next: &[String],
+        thread: Option<Uuid>,
+        root: Option<Uuid>,
+        needs_input: bool,
+        input_label: Option<&str>,
+        input_tag: Option<&str>,
+    ) -> Result<()> {
         let text = self.store.expand_message_links(&prompts::plain_dashes(text), agent.id).await;
         let exists = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(
-               SELECT 1 FROM agent_messages
-               WHERE agent_id = $1 AND run_id = $2 AND author_kind = 'agent' AND body = $3)",
+              SELECT 1 FROM agent_messages
+              WHERE agent_id = $1 AND run_id = $2 AND author_kind = 'agent' AND body = $3)",
         )
         .bind(agent.id)
         .bind(run_id)
@@ -3710,6 +3927,38 @@ impl RunnerCoordinator {
                 None,
             )
             .await?;
+        let pending = self.store.take_run_pending_input_label(run_id).await.ok().flatten();
+        let (pending_label, pending_tag) = match pending {
+            Some((l, t)) => (Some(l), t),
+            None => (None, None),
+        };
+        let effective_label = input_label
+            .and_then(loka_shared::world::clean_input_label)
+            .or(pending_label);
+        let requested_tag = input_tag.map(str::to_string).or(pending_tag);
+        if needs_input || effective_label.is_some() || requested_tag.is_some() {
+            let resolved_tag = match agent.owner_user_id {
+                Some(owner_id) => match self
+                    .store
+                    .resolve_owner_input_tag(owner_id, agent.org_id, requested_tag.as_deref())
+                    .await
+                {
+                    Ok(Ok(tag)) => tag,
+                    Ok(Err(valid)) => valid.into_iter().next(),
+                    Err(_) => requested_tag.as_deref().and_then(loka_shared::world::clean_input_tag_slug),
+                },
+                None => requested_tag.as_deref().and_then(loka_shared::world::clean_input_tag_slug),
+            };
+            let _ = self
+                .store
+                .mark_message_needs_input(
+                    agent.id,
+                    Some(message.id),
+                    effective_label.as_deref().unwrap_or(""),
+                    resolved_tag.as_deref(),
+                )
+                .await;
+        }
         Ok(())
     }
 
@@ -3960,16 +4209,15 @@ impl RunnerCoordinator {
         let infos = self.store.upload_infos(&file_ids).await?;
         let mut total = 0usize;
         let mut wanted = Vec::new();
-        let mut skipped = Vec::new();
+        let mut skipped: Vec<(String, loka_shared::media::SkipReason)> = Vec::new();
         for (id, name) in attached.files {
             let Some((_, mime, size)) = infos.iter().find(|(known, _, _)| *known == id) else {
                 continue;
             };
             let file_name = loka_shared::media::attachment_file_name(id, &name, mime);
-            if loka_shared::media::fits_caps(&mut total, usize::try_from(*size).unwrap_or(usize::MAX)) {
-                wanted.push((id, file_name, mime.clone()));
-            } else {
-                skipped.push(file_name);
+            match loka_shared::media::check_caps(&mut total, usize::try_from(*size).unwrap_or(usize::MAX)) {
+                Ok(()) => wanted.push((id, file_name, mime.clone())),
+                Err(reason) => skipped.push((file_name, reason)),
             }
         }
         let (image_uploads, file_uploads) = tokio::try_join!(
@@ -3998,7 +4246,7 @@ impl RunnerCoordinator {
                 Some(RunnerFile { id, name, mime_type, data_base64: STANDARD.encode(bytes) })
             })
             .collect();
-        Ok((images, files, loka_shared::media::attached_files_note(&[], &skipped)))
+        Ok((images, files, loka_shared::media::attached_files_note_detailed(&[], &skipped, false)))
     }
 
     async fn turn_options(&self, run_id: Uuid, backend: &str) -> Result<TurnOptions> {
@@ -6778,6 +7026,7 @@ mod tests {
             context_sent: None,
             published_head: None,
             transcript_span: None,
+            verify_result: None,
         };
         coordinator.after_publish(&quest.agent, &session(&harness).await?, &published).await?;
         let (status, error, pr): (String, Option<String>, Option<String>) =
@@ -7792,6 +8041,7 @@ mod tests {
                     context_sent: Some(sent),
                     published_head: None,
                     transcript_span: None,
+                    verify_result: None,
                 };
                 harness.coordinator.record_sent_context(&lease, &completion).await?;
                 harness.store.set_session_cli_id(main, &format!("cli-{tag}")).await?;
@@ -7992,6 +8242,320 @@ mod tests {
         assert_eq!(fix_runs, 0, "an automatic review finishing after quest moves to todo must not queue a fix run");
 
         sqlx::query("DELETE FROM agent_tasks WHERE id = $1").bind(task).execute(pool).await?;
+        sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent_id).execute(pool).await?;
+        sqlx::query("DELETE FROM world_runners WHERE id = $1").bind(device).execute(pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(pool).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn quick_chat_build_job_forwards_attached_images_and_files() -> anyhow::Result<()> {
+        use serde_json::json;
+        use uuid::Uuid;
+        let Some(harness) = harness().await? else {
+            return Ok(());
+        };
+        let pool = &harness.pool;
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Sam', 'write') RETURNING id")
+            .bind(format!("quick-job-{tag}@example.test"))
+            .fetch_one(pool)
+            .await?;
+        let runners = loka_shared::runners::RunnerStore::new(pool.clone());
+        let device = runners
+            .register(owner, &loka_shared::runners::CreateRunner { name: format!("Quick Mac {tag}"), platform: "macos".into() })
+            .await?
+            .runner
+            .id;
+        runners.heartbeat(device, &json!({ "tools": ["claude"], "quick": true })).await?;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, runner_id)
+             VALUES ($1, 'Quill', 'claude', 'sonnet', $2, $3) RETURNING id",
+        )
+        .bind(format!("quick-job-{tag}"))
+        .bind(owner)
+        .bind(device)
+        .fetch_one(pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, status)
+             VALUES ($1, 'main', 'claude', 'sonnet', $2, 'active')",
+        )
+        .bind(agent_id)
+        .bind(format!("main-cli-{tag}"))
+        .execute(pool)
+        .await?;
+        let session = harness
+            .store
+            .open_quick(loka_shared::quick::Opening {
+                agent_id,
+                user_id: owner,
+                asker: "Sam",
+                text: "Check these",
+                choice: &loka_shared::world::AsideChoice::default(),
+                thread_root: None,
+            })
+            .await?;
+        let png_bytes = b"\x89PNG\r\n\x1a\nfake-png";
+        let pdf_bytes = b"%PDF-1.7\nhello";
+        let png = harness.store.insert_upload("image/png", "shot.png", png_bytes, Some(owner)).await?;
+        let pdf = harness.store.insert_upload("application/pdf", "spec.pdf", pdf_bytes, Some(owner)).await?;
+        let attachments = json!([
+            { "id": png.id, "mime": "image/png", "name": "shot.png", "url": format!("/api/world/uploads/{}", png.id) },
+            { "id": pdf.id, "mime": "application/pdf", "name": "spec.pdf", "url": format!("/api/world/uploads/{}", pdf.id) }
+        ]);
+        let run = harness
+            .store
+            .queue_quick_with_attachments(&session, "[quick chat] Sam: Check these\n[attached: shot.png, spec.pdf]", &attachments)
+            .await?;
+        let claimed = harness
+            .coordinator
+            .runners
+            .claim_kinds(device, &format!("quick-claim-{tag}"), &["quick".to_string()])
+            .await?
+            .expect("quick run claimed");
+        assert_eq!(claimed.run_id, run.id);
+        let job = harness.coordinator.build_job(claimed, "mcp-tok".into()).await?;
+        assert_eq!(job.images.len(), 1);
+        assert_eq!(job.images[0].id, png.id);
+        assert_eq!(job.images[0].data_base64, base64::Engine::encode(&super::STANDARD, png_bytes));
+        assert_eq!(job.files.len(), 1);
+        assert_eq!(job.files[0].id, pdf.id);
+        assert_eq!(job.files[0].data_base64, base64::Engine::encode(&super::STANDARD, pdf_bytes));
+        sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent_id).execute(pool).await?;
+        sqlx::query("DELETE FROM world_runners WHERE id = $1").bind(device).execute(pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(pool).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn quest_wait_script_run_enforces_child_key_narrowing_and_command_rules() -> anyhow::Result<()> {
+        use serde_json::json;
+        use uuid::Uuid;
+        let Some(harness) = harness().await? else {
+            return Ok(());
+        };
+        let pool = &harness.pool;
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Sam', 'write') RETURNING id")
+            .bind(format!("wait-cap-{tag}@example.test"))
+            .fetch_one(pool)
+            .await?;
+        let runners = loka_shared::runners::RunnerStore::new(pool.clone());
+        let device = runners
+            .register(owner, &loka_shared::runners::CreateRunner { name: format!("Wait Mac {tag}"), platform: "macos".into() })
+            .await?
+            .runner
+            .id;
+        runners.heartbeat(device, &json!({ "tools": ["claude"], "script_schedules": true })).await?;
+        let parent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, runner_id)
+             VALUES ($1, 'Parent', 'claude', 'sonnet', $2, $3) RETURNING id",
+        )
+        .bind(format!("wait-parent-{tag}"))
+        .bind(owner)
+        .bind(device)
+        .fetch_one(pool)
+        .await?;
+        let child_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, runner_id)
+             VALUES ($1, 'Child', 'claude', 'sonnet', $2, $3) RETURNING id",
+        )
+        .bind(format!("wait-child-{tag}"))
+        .bind(owner)
+        .bind(device)
+        .fetch_one(pool)
+        .await?;
+        if !loka_shared::environment::configured() {
+            std::env::set_var("WORLD_SECRETS_KEY", base64::Engine::encode(&super::STANDARD, [7u8; 32]));
+            loka_shared::environment::initialize();
+        }
+        harness.store.save_environment(owner, "SHARED_WAIT_KEY", "shared-ok").await?;
+        harness.store.set_environment_agents(owner, "SHARED_WAIT_KEY", &[parent_id, child_id]).await?;
+        harness.store.save_environment(owner, "RESTRICTED_WAIT_KEY", "top-secret-value").await?;
+        harness.store.set_environment_agents(owner, "RESTRICTED_WAIT_KEY", &[child_id]).await?;
+        harness
+            .store
+            .add_command_rule(owner, Some(child_id), "deny", "rm", "owner")
+            .await?
+            .expect("add deny rule");
+        let parent_task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, assigned_agent_id, title, description, status)
+             VALUES ($1, $2, 'Parent quest', 'parent', 'in_progress') RETURNING id",
+        )
+        .bind(owner)
+        .bind(parent_id)
+        .fetch_one(pool)
+        .await?;
+        let child_task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, assigned_agent_id, parent_task_id, title, description, status)
+             VALUES ($1, $2, $3, 'Child quest', 'child', 'in_progress') RETURNING id",
+        )
+        .bind(owner)
+        .bind(child_id)
+        .bind(parent_task_id)
+        .fetch_one(pool)
+        .await?;
+        let session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, task_id, backend, model, status)
+             VALUES ($1, 'task', $2, 'claude', 'sonnet', 'active') RETURNING id",
+        )
+        .bind(child_id)
+        .bind(child_task_id)
+        .fetch_one(pool)
+        .await?;
+        let script = loka_shared::script_schedules::ScriptSpec::validated("echo ready", None, Some(30), None)?;
+        let cond = loka_shared::conditional_schedules::Condition::Contains { value: "ready".into(), case_insensitive: false };
+        let wait = harness
+            .store
+            .create_quest_wait(loka_shared::conditional_schedules::NewQuestWait {
+                user_id: owner,
+                agent_id: child_id,
+                task_id: child_task_id,
+                session_id,
+                source_run_id: None,
+                reason: "Wait for test",
+                interval_secs: 60,
+                max_wait_minutes: 30,
+                kind: loka_shared::conditional_schedules::KIND_SCRIPT,
+                script: Some(&script),
+                check_config: None,
+                condition: &cond,
+            })
+            .await?;
+        let run_id = harness.store.queue_script_schedule(&wait).await?.expect("script run queued");
+        let stored_task_id: Option<Uuid> = sqlx::query_scalar("SELECT task_id FROM session_runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(pool)
+            .await?;
+        assert_eq!(stored_task_id, Some(child_task_id), "queued wait script run must carry task_id");
+        let claimed = harness
+            .coordinator
+            .runners
+            .claim_kinds(device, &format!("wait-claim-{tag}"), &[loka_shared::script_schedules::KIND.to_string()])
+            .await?
+            .expect("script run claimed");
+        assert_eq!(claimed.run_id, run_id);
+        assert_eq!(claimed.task_id, Some(child_task_id));
+        let job = harness.coordinator.build_job(claimed, "mcp-tok".into()).await?;
+        assert_eq!(
+            job.environment.get("SHARED_WAIT_KEY").map(String::as_str),
+            Some("shared-ok"),
+            "shared parent+child key must remain available to child wait script: {:?}",
+            job.environment
+        );
+        assert!(
+            !job.environment.contains_key("RESTRICTED_WAIT_KEY"),
+            "child task wait script must not inherit unshared child keys: {:?}",
+            job.environment
+        );
+        let rules = job.command_rules.expect("script job must receive command_rules");
+        assert!(
+            loka_shared::command_rules::check(&rules, "rm -rf /tmp/x").is_err(),
+            "script job command_rules must deny rm"
+        );
+        sqlx::query("DELETE FROM agent_profiles WHERE id IN ($1, $2)").bind(parent_id).bind(child_id).execute(pool).await?;
+        sqlx::query("DELETE FROM world_runners WHERE id = $1").bind(device).execute(pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(pool).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn quick_chat_three_nine_mb_pdfs_reports_24_mb_total_limit_not_10_mb() -> anyhow::Result<()> {
+        use serde_json::json;
+        use uuid::Uuid;
+        let Some(harness) = harness().await? else {
+            return Ok(());
+        };
+        let pool = &harness.pool;
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Sam', 'write') RETURNING id")
+            .bind(format!("quick-cap-{tag}@example.test"))
+            .fetch_one(pool)
+            .await?;
+        let runners = loka_shared::runners::RunnerStore::new(pool.clone());
+        let device = runners
+            .register(owner, &loka_shared::runners::CreateRunner { name: format!("Cap Mac {tag}"), platform: "macos".into() })
+            .await?
+            .runner
+            .id;
+        runners.heartbeat(device, &json!({ "tools": ["claude"], "quick": true })).await?;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, runner_id)
+             VALUES ($1, 'Quill', 'claude', 'sonnet', $2, $3) RETURNING id",
+        )
+        .bind(format!("quick-cap-{tag}"))
+        .bind(owner)
+        .bind(device)
+        .fetch_one(pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, status)
+             VALUES ($1, 'main', 'claude', 'sonnet', $2, 'active')",
+        )
+        .bind(agent_id)
+        .bind(format!("main-cli-{tag}"))
+        .execute(pool)
+        .await?;
+        let session = harness
+            .store
+            .open_quick(loka_shared::quick::Opening {
+                agent_id,
+                user_id: owner,
+                asker: "Sam",
+                text: "Check three PDFs",
+                choice: &loka_shared::world::AsideChoice::default(),
+                thread_root: None,
+            })
+            .await?;
+        let nine_mb: i32 = 9 * 1024 * 1024;
+        let mut pdf_ids = Vec::new();
+        for name in ["a.pdf", "b.pdf", "c.pdf"] {
+            let upload = harness.store.insert_upload("application/pdf", name, b"%PDF-1.7\nbody", Some(owner)).await?;
+            sqlx::query("UPDATE world_uploads SET size = $1 WHERE id = $2").bind(nine_mb).bind(upload.id).execute(pool).await?;
+            pdf_ids.push((upload.id, name));
+        }
+        let attachments = json!(pdf_ids
+            .iter()
+            .map(|(id, name)| json!({
+                "id": id,
+                "mime": "application/pdf",
+                "name": name,
+                "size": nine_mb,
+                "url": format!("/api/world/uploads/{id}")
+            }))
+            .collect::<Vec<_>>());
+        let prompt = format!(
+            "[quick chat] Sam: Check three PDFs{}",
+            loka_shared::quick::attachment_note(&attachments, &attachments)
+        );
+        let run = harness.store.queue_quick_with_attachments(&session, &prompt, &attachments).await?;
+        let claimed = harness
+            .coordinator
+            .runners
+            .claim_kinds(device, &format!("quick-cap-claim-{tag}"), &["quick".to_string()])
+            .await?
+            .expect("quick run claimed");
+        assert_eq!(claimed.run_id, run.id);
+        let job = harness.coordinator.build_job(claimed, "mcp-tok".into()).await?;
+        assert_eq!(job.files.len(), 2, "only the first two 9 MiB PDFs fit inside 24 MiB");
+        assert_eq!(job.files[0].id, pdf_ids[0].0);
+        assert_eq!(job.files[1].id, pdf_ids[1].0);
+        assert!(
+            job.prompt.contains("24 MB total run attachment limit"),
+            "prompt must explain the 24 MB total limit: {}",
+            job.prompt
+        );
+        assert!(
+            !job.prompt.contains("over 10 MB"),
+            "prompt must never mislabel a 9 MiB file as over 10 MB: {}",
+            job.prompt
+        );
+        assert!(
+            !job.prompt.contains(&format!("c.pdf, application/pdf, upload {}: saved on disk below", pdf_ids[2].0)),
+            "prompt must not claim the skipped 3rd PDF was saved on disk: {}",
+            job.prompt
+        );
         sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent_id).execute(pool).await?;
         sqlx::query("DELETE FROM world_runners WHERE id = $1").bind(device).execute(pool).await?;
         sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(pool).await?;

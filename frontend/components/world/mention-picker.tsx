@@ -181,12 +181,17 @@ export function useMentionPicker({
   const [index, setIndex] = useState(0);
   const [dismissed, setDismissed] = useState<number | null>(null);
   const [editorRange, setEditorRange] = useState<MentionRange | null>(null);
+  const activeQueryRef = useRef<boolean>(false);
 
   useEffect(() => {
     const el = inputRef.current;
     if (!isTextInput(el)) return;
     let frame = 0;
     const later = () => {
+      const current = el.value;
+      const pos = el.selectionStart ?? current.length;
+      const query = mentionQuery(current, Math.min(pos, current.length));
+      if (!query && !activeQueryRef.current) return;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => setMoved((n) => n + 1));
     };
@@ -200,7 +205,6 @@ export function useMentionPicker({
       el.removeEventListener("focus", later);
     };
   }, [inputRef]);
-
   const placeCaret = useRef<number | null>(null);
   useLayoutEffect(() => {
     const at = placeCaret.current;
@@ -223,6 +227,7 @@ export function useMentionPicker({
     : textActive
       ? { start: textActive.start, end: textActive.start + 1 + textActive.query.length, query: textActive.query, trigger: textActive.trigger }
       : null;
+  activeQueryRef.current = Boolean(active);
   const matches = useMemo(() => {
     if (!active) return [];
     const q = active.query;

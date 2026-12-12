@@ -1156,8 +1156,20 @@ impl RunnerTransport for DirectRunnerTransport {
                     }
                 })
             };
-            let (steers, keys, apps, host_grants, (repo, base_branch), command_rules) =
-                tokio::try_join!(steering, keys, apps, grants, repo, command_rules)?;
+            let persistent_deadline_at = async {
+                if !matches!(lease.kind.as_str(), "task" | "followup") {
+                    return Ok::<_, anyhow::Error>(None);
+                }
+                Ok(match self.store.task_persistent_deadline_for_run(lease.run_id).await {
+                    Ok(deadline) => deadline,
+                    Err(error) => {
+                        warn!(%error, "Could not load persistent deadline for a cloud lease heartbeat");
+                        None
+                    }
+                })
+            };
+            let (steers, keys, apps, host_grants, (repo, base_branch), command_rules, persistent_deadline_at) =
+                tokio::try_join!(steering, keys, apps, grants, repo, command_rules, persistent_deadline_at)?;
             Ok(Some(LeaseSteers {
                 steers,
                 timeout_secs,
@@ -1167,6 +1179,7 @@ impl RunnerTransport for DirectRunnerTransport {
                 repo,
                 base_branch,
                 command_rules,
+                persistent_deadline_at,
             }))
         })
     }
@@ -1334,7 +1347,7 @@ impl RunnerTransport for DirectRunnerTransport {
                 .active_mcp_lease(lease_id, token)
                 .await
                 .map_err(|e| format!("{name}: {e}"))?
-                .filter(|lease| matches!(lease.kind.as_str(), "task" | "followup"))
+                .filter(|lease| matches!(lease.kind.as_str(), "task" | "followup" | "turn" | "direct" | "quick"))
                 .ok_or_else(|| format!("{name}: MCP lease is invalid"))?;
             let agent = self
                 .store
@@ -1361,7 +1374,7 @@ impl RunnerTransport for DirectRunnerTransport {
             let Ok(Some(lease)) = self.active_mcp_lease(lease_id, token).await else {
                 return false;
             };
-            if !matches!(lease.kind.as_str(), "task" | "followup") {
+            if !matches!(lease.kind.as_str(), "task" | "followup" | "turn" | "direct" | "quick") {
                 return false;
             }
             let Ok(Some(agent)) = self.store.get_agent(lease.agent_id).await else {

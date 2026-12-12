@@ -4,10 +4,60 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject, type P
 import { CornersIn, CornersOut, FastForward, Pause, PictureInPicture, Play, Rewind, SpeakerHigh, SpeakerLow, SpeakerX } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { hasMediaFragment, needsManualPreviewSeek, previewSeekTime, VIDEO_PREVIEW_SECONDS, videoPreviewSrc } from "@/lib/video-preview";
-import { FOCUS } from "./styles";
+import { FOCUS, MEDIA_FRAME } from "./styles";
 
 const SPEEDS = [1, 1.25, 1.5, 2, 0.5];
 const IDLE_MS = 2200;
+const NEAR_VIEWPORT_MARGIN = "900px 0px";
+const viewportCallbacks = new WeakMap<Element, (near: boolean) => void>();
+let sharedViewportObserver: IntersectionObserver | null = null;
+
+function nearViewportObserver(): IntersectionObserver | null {
+  if (typeof window === "undefined" || typeof IntersectionObserver === "undefined") return null;
+  if (!sharedViewportObserver) {
+    sharedViewportObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          viewportCallbacks.get(entry.target)?.(entry.isIntersecting);
+        }
+      },
+      { root: null, rootMargin: NEAR_VIEWPORT_MARGIN },
+    );
+  }
+  return sharedViewportObserver;
+}
+
+export function useNearViewport(ref: React.RefObject<Element | null>, disabled = false): boolean {
+  const [near, setNear] = useState(true);
+  useEffect(() => {
+    if (disabled) {
+      setNear(true);
+      return;
+    }
+    const el = ref.current;
+    const observer = nearViewportObserver();
+    if (!el || !observer) {
+      setNear(true);
+      return;
+    }
+    viewportCallbacks.set(el, setNear);
+    observer.observe(el);
+    return () => {
+      viewportCallbacks.delete(el);
+      observer.unobserve(el);
+    };
+  }, [ref, disabled]);
+  return disabled ? true : near;
+}
+
+function releaseVideoElement(el: HTMLVideoElement | null): void {
+  if (!el) return;
+  try {
+    el.pause();
+    el.removeAttribute("src");
+    el.load();
+  } catch {}
+}
 
 export function clock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
@@ -24,14 +74,18 @@ export function PreviewVideo({
   src,
   className,
   onDuration,
+  onRatio,
   onReady,
 }: {
   src: string;
   className?: string;
   onDuration?: (duration: number) => void;
+  onRatio?: (ratio: number) => void;
   onReady?: () => void;
 }) {
+  const host = useRef<HTMLSpanElement>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const near = useNearViewport(host);
   const onReadyRef = useRef(onReady);
   useEffect(() => {
     onReadyRef.current = onReady;
@@ -45,6 +99,10 @@ export function PreviewVideo({
   }, []);
 
   useEffect(() => {
+    if (!near) {
+      setReady(false);
+      return;
+    }
     const el = video.current;
     if (el && el.readyState >= 2) {
       setReady(true);
@@ -52,32 +110,40 @@ export function PreviewVideo({
     } else {
       setReady(false);
     }
-  }, [mediaSrc]);
+    return () => {
+      releaseVideoElement(el);
+    };
+  }, [mediaSrc, near]);
 
   return (
-    <video
-      ref={video}
-      src={mediaSrc}
-      preload="metadata"
-      muted
-      playsInline
-      tabIndex={-1}
-      aria-hidden
-      onLoadedMetadata={(e) => {
-        const el = e.currentTarget;
-        if (Number.isFinite(el.duration) && el.duration > 0) onDuration?.(el.duration);
-        if (needsManualPreviewSeek(src, el.duration)) {
-          try {
-            el.currentTime = previewSeekTime(el.duration);
-          } catch {}
-        }
-      }}
-      onLoadedData={markReady}
-      onSeeked={markReady}
-      onCanPlay={markReady}
-      onError={markReady}
-      className={cn("transition-opacity duration-300 ease-w-out", ready ? "opacity-100" : "opacity-0", className)}
-    />
+    <span ref={host} className="block h-full w-full">
+      {near && (
+        <video
+          ref={video}
+          src={mediaSrc}
+          preload="metadata"
+          muted
+          playsInline
+          tabIndex={-1}
+          aria-hidden
+          onLoadedMetadata={(e) => {
+            const el = e.currentTarget;
+            if (Number.isFinite(el.duration) && el.duration > 0) onDuration?.(el.duration);
+            if (el.videoWidth && el.videoHeight) onRatio?.(el.videoWidth / el.videoHeight);
+            if (needsManualPreviewSeek(src, el.duration)) {
+              try {
+                el.currentTime = previewSeekTime(el.duration);
+              } catch {}
+            }
+          }}
+          onLoadedData={markReady}
+          onSeeked={markReady}
+          onCanPlay={markReady}
+          onError={markReady}
+          className={cn("transition-opacity duration-300 ease-w-out", ready ? "opacity-100" : "opacity-0", className)}
+        />
+      )}
+    </span>
   );
 }
 
@@ -102,9 +168,18 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, cla
   const [full, setFull] = useState(false);
   const [hover, setHover] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [inPip, setInPip] = useState(false);
+  const [detachedHeight, setDetachedHeight] = useState<number | null>(null);
+  const savedTimeRef = useRef(0);
+  const restoreTimeRef = useRef<number | null>(null);
+  const near = useNearViewport(box, full || fit);
+  const attached = near || full || fit || inPip;
 
   useEffect(() => {
     atPreview.current = previewable;
+    savedTimeRef.current = 0;
+    restoreTimeRef.current = null;
+    setDetachedHeight(null);
     setPlaying(false);
     setTime(0);
     setDuration(0);
@@ -112,6 +187,40 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, cla
     setReady(Boolean(video.current && video.current.readyState >= 2));
   }, [mediaSrc, previewable]);
 
+  useEffect(() => {
+    if (!attached) {
+      if (!atPreview.current && savedTimeRef.current > 0) {
+        restoreTimeRef.current = savedTimeRef.current;
+      }
+      setPlaying(false);
+      setReady(false);
+      return;
+    }
+    if (!atPreview.current && savedTimeRef.current > 0) {
+      restoreTimeRef.current = savedTimeRef.current;
+    }
+    const el = video.current;
+    const onEnterPip = () => setInPip(true);
+    const onLeavePip = () => setInPip(false);
+    if (el) {
+      el.addEventListener("enterpictureinpicture", onEnterPip);
+      el.addEventListener("leavepictureinpicture", onLeavePip);
+    }
+    return () => {
+      if (el) {
+        el.removeEventListener("enterpictureinpicture", onEnterPip);
+        el.removeEventListener("leavepictureinpicture", onLeavePip);
+        const current = el.currentTime;
+        if (!atPreview.current && Number.isFinite(current) && current > 0) {
+          savedTimeRef.current = current;
+          restoreTimeRef.current = current;
+        }
+        const rect = el.getBoundingClientRect();
+        if (rect.height > 8) setDetachedHeight(rect.height);
+        releaseVideoElement(el);
+      }
+    };
+  }, [attached, mediaSrc]);
   const wake = useCallback(() => {
     setShown(true);
     window.clearTimeout(idle.current);
@@ -217,13 +326,20 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, cla
       ref={box}
       onPointerMove={wake}
       onPointerLeave={() => (playing || time > 0) && setShown(false)}
-      style={fit && !full ? { width: `min(100cqw, calc(100cqh * ${ratio}))`, aspectRatio: String(ratio) } : undefined}
-      className={cn("@container/video group/video relative grid max-h-full max-w-full place-items-center overflow-hidden bg-w-ink", full ? "h-full w-full" : "rounded-xl border-2 border-w-ink shadow-[0_3px_0_rgb(var(--w-ink))]", !barShown && "cursor-none", !full && className)}
+      style={
+        fit && !full
+          ? { width: `min(100cqw, calc(100cqh * ${ratio}))`, aspectRatio: String(ratio) }
+          : !attached && !full
+            ? { aspectRatio: String(ratio), ...(detachedHeight ? { minHeight: `${detachedHeight}px` } : {}) }
+            : undefined
+      }
+      className={cn("@container/video group/video relative grid max-h-full max-w-full place-items-center overflow-hidden bg-w-ink", full ? "h-full w-full" : MEDIA_FRAME, !barShown && "cursor-none", !full && className)}
     >
+      {attached ? (
       <video
         ref={video}
-        src={mediaSrc}
-        autoPlay={autoPlay}
+        src={restoreTimeRef.current !== null ? src : mediaSrc}
+        autoPlay={autoPlay && restoreTimeRef.current === null}
         preload="metadata"
         playsInline
         aria-label={name}
@@ -248,13 +364,21 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, cla
         onTimeUpdate={(e) => {
           if (dragging) return;
           if (atPreview.current && e.currentTarget.paused) return;
+          savedTimeRef.current = e.currentTarget.currentTime;
           setTime(e.currentTarget.currentTime);
         }}
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;
           setDuration(el.duration);
           if (el.videoWidth && el.videoHeight) setRatio(el.videoWidth / el.videoHeight);
-          if (previewable && needsManualPreviewSeek(src, el.duration)) {
+          const restore = restoreTimeRef.current;
+          if (restore !== null && Number.isFinite(restore) && restore > 0) {
+            restoreTimeRef.current = null;
+            try {
+              el.currentTime = el.duration ? Math.min(restore, el.duration) : restore;
+              setTime(el.currentTime);
+            } catch {}
+          } else if (previewable && needsManualPreviewSeek(src, el.duration)) {
             try {
               el.currentTime = previewSeekTime(el.duration);
             } catch {}
@@ -276,6 +400,9 @@ export function VideoPlayer({ src, name, keys, autoPlay = true, fit = false, cla
         onRateChange={(e) => setSpeed(e.currentTarget.playbackRate)}
         className={cn("block max-h-full max-w-full transition-opacity duration-200 ease-w-out", ready ? "opacity-100" : "opacity-0", full || fit ? "h-full w-full object-contain" : (videoClassName ?? "max-h-[calc(100dvh-6rem)]"))}
       />
+      ) : (
+        <div aria-hidden className={cn("h-full w-full", videoClassName)} />
+      )}
       <div
         className={cn(
           "absolute inset-x-1.5 bottom-1.5 rounded-lg border-2 border-w-ink bg-w-paper/95 px-1.5 pb-0.5 pt-1.5 text-w-text shadow-[0_3px_0_rgb(var(--w-ink))] transition-[opacity,transform,translate,scale,rotate] duration-200 ease-w-out motion-reduce:transition-none @md/video:inset-x-3 @md/video:bottom-3 @md/video:px-2.5 @md/video:pb-1 @md/video:pt-2 @3xl/video:inset-x-auto @3xl/video:left-1/2 @3xl/video:bottom-5 @3xl/video:w-[min(44rem,calc(100%-3rem))] @3xl/video:-translate-x-1/2",

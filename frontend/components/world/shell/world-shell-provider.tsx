@@ -26,6 +26,7 @@ import {
   splitLabel,
   tabLabel,
   tabShown,
+  type Companion,
   type CompanionTab,
 } from "@/lib/companion";
 import { markChangelogSeen, takeChangelogToast } from "@/lib/changelog";
@@ -60,6 +61,11 @@ import { WELCOMED_KEY, WINDOW_NAMES } from "./types";
 import { useWorldData } from "./use-world-data";
 import { useWorldEngine } from "./use-world-engine";
 import { useWorldVoice } from "./use-world-voice";
+const ACCESS_TABLE = Array.from({ length: 8 }, (_, mask) => ({
+  read: Boolean(mask & 1),
+  use: Boolean(mask & 2),
+  manage: Boolean(mask & 4),
+}));
 
 function useWorldShellValue({
   initialMe,
@@ -131,17 +137,25 @@ function useWorldShellValue({
     onClearInjected: useCallback(() => clearInjectedBridge.current(), []),
   });
 
-  const agentAccess = (agent: WorldAgent) => ({
-    read: canRead,
-    use: canWrite && (isAdmin || agent.visibility === "public" || agent.owner_user_id === me?.id),
-    manage: isAdmin || (canWrite && agent.owner_user_id === me?.id),
-  });
-  const chatAgents = agents
-    .filter((a) => agentAccess(a).use)
-    .sort((a, b) => {
-      const rank = (x: WorldAgent) => (x.id === mainId ? 0 : x.status === "waiting" || x.status === "error" ? 1 : x.owner_user_id === me?.id ? 2 : 3);
-      return rank(a) - rank(b) || a.name.localeCompare(b.name);
-    });
+  const agentAccess = useCallback(
+    (agent: WorldAgent) => {
+      const read = canRead;
+      const use = canWrite && (isAdmin || agent.visibility === "public" || agent.owner_user_id === me?.id);
+      const manage = isAdmin || (canWrite && agent.owner_user_id === me?.id);
+      return ACCESS_TABLE[(read ? 1 : 0) | (use ? 2 : 0) | (manage ? 4 : 0)];
+    },
+    [canRead, canWrite, isAdmin, me?.id],
+  );
+  const chatAgents = useMemo(
+    () =>
+      agents
+        .filter((a) => agentAccess(a).use)
+        .sort((a, b) => {
+          const rank = (x: WorldAgent) => (x.id === mainId ? 0 : x.status === "waiting" || x.status === "error" ? 1 : x.owner_user_id === me?.id ? 2 : 3);
+          return rank(a) - rank(b) || a.name.localeCompare(b.name);
+        }),
+    [agents, agentAccess, mainId, me?.id],
+  );
   nav.chatAgentsRef.current = chatAgents;
 
   const companionStore = useCompanionStore({
@@ -382,7 +396,7 @@ function useWorldShellValue({
                 : nav.windowKey === "loka:academy"
                   ? makeViewTab("academy")
                   : nav.windowKey === "board"
-                    ? makeViewTab("quests")
+                    ? makeViewTab(nav.board === "quests" ? "quests" : "agents")
                     : nav.windowKey === "home"
                         ? makeViewTab("home")
                           : nav.windowKey === "you" && !!me
@@ -447,18 +461,68 @@ function useWorldShellValue({
     changeCompanion((c) => allTabs(c).filter((t) => t.kind === "session").reduce((state, t) => closeTab(state, t.key), c));
   }, [strayBenchSession, changeCompanion]);
 
+  const mainQuestTaskId = nav.questRoomInMain ? nav.historyFocus?.taskId ?? null : null;
+  useEffect(() => {
+    if (mainQuestTaskId) return;
+    const pending = titleClears.current.get(MAIN_TAB);
+    if (pending) {
+      window.clearTimeout(pending);
+      titleClears.current.delete(MAIN_TAB);
+    }
+    setLiveTitles((current) => {
+      if (!(MAIN_TAB in current)) return current;
+      const next = { ...current };
+      delete next[MAIN_TAB];
+      return next;
+    });
+  }, [mainQuestTaskId, setLiveTitles, titleClears]);
+
+  const sheetName = (() => {
+    if (!nav.sheet) return null;
+    if (nav.sheet.kind === "agents") {
+      return nav.sheet.surface === "schedules" ? "Schedules" : nav.sheet.surface === "usage" ? "Usage" : "Feeds";
+    }
+    if (nav.sheet.kind === "setup") return nav.sheet.title;
+    if (nav.sheet.kind === "skills") return "Skills";
+    if (nav.sheet.kind === "notes" || nav.sheet.kind === "notes-all") return "Notes";
+    if (nav.sheet.kind === "kit") return "Setup";
+    return null;
+  })();
+
   const windowName = nav.workbench
     ? "Folders"
-    : nav.windowKey.startsWith("agent:")
-      ? nav.dialogAgent?.name ?? null
-      : nav.windowKey === "chat"
-        ? allAgents.find((a) => a.id === nav.chatAgent)?.name ??
-          (() => {
-            const channel = nav.chatChannel ? channelList.find((c) => c.id === nav.chatChannel) : null;
-            return channel ? channelLabel(channel) : "Chat";
-          })()
-        : WINDOW_NAMES[nav.windowKey] ?? null;
-  const tabName = focusedCenterTab && focusedCenterTab.kind !== "main" ? liveTitles[focusedCenterTab.key] ?? tabLabel(focusedCenterTab) : null;
+    : nav.questRoomInMain
+      ? liveTitles[MAIN_TAB] ?? "Task"
+      : nav.windowKey.startsWith("agent:")
+        ? liveTitles[windowTitleKey] ?? nav.dialogAgent?.name ?? null
+        : nav.windowKey === "chat"
+          ? liveTitles["view:chat"] ??
+            allAgents.find((a) => a.id === nav.chatAgent)?.name ??
+            (() => {
+              const channel = nav.chatChannel ? channelList.find((c) => c.id === nav.chatChannel) : null;
+              return channel ? channelLabel(channel) : "Chat";
+            })()
+          : nav.windowKey === "board"
+            ? nav.board === "quests"
+              ? "Tasks"
+              : nav.board === "teams"
+                ? "Teams"
+                : "Agents"
+            : nav.windowKey === "reports"
+              ? liveTitles[windowTitleKey] ??
+                reportInitialTitle ??
+                (nav.reports?.collection === "workspaces" || nav.reports?.workspace ? "Workspaces" : "Pages")
+              : nav.windowKey === "sheet"
+                ? sheetName
+                : nav.windowKey === "plot"
+                  ? "Plot"
+                  : liveTitles[windowTitleKey] ?? WINDOW_NAMES[nav.windowKey] ?? null;
+  const tabName = (() => {
+    if (!focusedCenterTab) return null;
+    if (focusedCenterTab.kind === "main") return liveTitles[MAIN_TAB] ?? (nav.questRoomInMain ? "Task" : null);
+    if (focusedCenterTab.kind === "terminal" && nav.terminalCount > 1) return `${nav.terminalCount} terminals`;
+    return liveTitles[focusedCenterTab.key] ?? tabLabel(focusedCenterTab);
+  })();
   const titleName = !nav.windowOpen && !nav.workbench && !tabName ? null : tabName ?? windowName;
   useEffect(() => {
     const base = titleName ? `${titleName} - Loka` : "Loka";
@@ -493,17 +557,16 @@ function useWorldShellValue({
     const inPlace = nav.railNavigation.current;
     nav.railNavigation.current = false;
     if (inPlace) stashSplit();
-    if (!inPlace) {
-      const prev = companionRef.current;
-      const existing = paneOf(prev, viewTabForWindow.key);
-      if (existing >= 0 && (centerColumns(prev).flat().length > 1 || prev.panes[existing]?.active === viewTabForWindow.key)) {
-        hintPane(existing);
+    const prev = companionRef.current;
+    const existing = paneOf(prev, viewTabForWindow.key);
+    const apply = (c: Companion) => rehomeHiddenMain(inPlace ? openInPlace(c, viewTabForWindow) : openTab(c, viewTabForWindow, centerIndex(c)));
+    if (existing >= 0) {
+      const landed = paneOf(apply(prev), viewTabForWindow.key);
+      if (landed >= 0 && (centerColumns(prev).flat().length > 1 || prev.panes[existing]?.active === viewTabForWindow.key)) {
+        hintPane(landed);
       }
     }
-    changeCompanion((c) => {
-      if (inPlace) return rehomeHiddenMain(openInPlace(c, viewTabForWindow));
-      return rehomeHiddenMain(openTab(c, viewTabForWindow, centerIndex(c)));
-    });
+    changeCompanion(apply);
   }, [nav.questRoomInMain, nav.historyFocus?.taskId, viewTabForWindow, nav.windowSyncNonce, changeCompanion, hintPane, stashSplit]);
 
   const openTargets = useMemo(() => {
@@ -820,8 +883,12 @@ function useWorldShellValue({
               : null
             : VIEW_SLOT[focusedView] ?? null
           : null
-      : nav.windowKey === "board" || nav.windowKey === "history"
-        ? "Q"
+      : nav.windowKey === "board"
+        ? nav.board === "quests"
+          ? "Q"
+          : "G"
+        : nav.windowKey === "history"
+          ? "Q"
         : nav.windowKey === "chat"
           ? "C"
           : nav.windowKey === "lists"
@@ -844,79 +911,148 @@ function useWorldShellValue({
                               ? "H"
                               : null;
 
-  const dockSlots: Slot[] = [
-    { key: "C", label: "Chat", group: 0, icon: SLOT_ICONS.Chat, badge: chatUnread, onClick: nav.openChatSurface },
-    ...(canWrite ? [{ key: "P", label: assistant ? assistant.name : "Main agent", hint: assistant ? `${assistant.name}, your main agent` : "Summon your main agent", group: 0, icon: SLOT_ICONS.Main, image: assistant ? assistantPortrait : undefined, tone: "gold" as const, onClick: () => void nav.summonAssistant(undefined, false) }] : []),
-    ...(canWrite ? [{ key: "K", label: "Quick chat", hint: "A side chat with an agent's memory", group: 0, icon: SLOT_ICONS.Quick, onClick: nav.openQuickSurface }] : []),
-    { key: "Q", label: "Tasks", group: 1, icon: SLOT_ICONS.Quests, badge: agents.reduce((n, a) => n + dedupeAgentJobs(a.jobs).length, 0), onClick: nav.openBoardQuestsSurface },
-    ...(canWrite ? [{ key: "L", label: "Lists", group: 1, icon: SLOT_ICONS.Lists, badge: items.filter((i) => i.kind === "timer" && i.status === "active").length, onClick: nav.openListsKeepSurface }] : []),
-    { key: "B", label: "Workspaces", hint: SOLO ? "Boards with a room for your agents" : "Shared boards with a room for your people and agents", group: 4, icon: SLOT_ICONS.Workspace, onClick: () => window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE, { detail: { keepConversations: false } })) },
-    { key: "R", label: "Pages", group: 4, icon: SLOT_ICONS.Reports, onClick: () => void nav.navigate({ kind: "report", id: null, loaded: true, keepConversations: false }) },
-    ...(canWrite ? [{ key: "O", label: "Folders", group: 2, icon: SLOT_ICONS.Workshop, onClick: nav.openFolderShopSurface }] : []),
-    ...(canRead && isDesktopApp() ? [{ key: "I", label: "Browser", hint: "Browse the web with your agents beside you", group: 2, icon: SLOT_ICONS.Browser, onClick: () => window.dispatchEvent(new CustomEvent(OPEN_BROWSER, { detail: { keepConversations: false } })) }] : []),
-    ...(canWrite && nav.terminalFeature?.state !== "unavailable" ? [{ key: "T", label: "Terminal", hint: !nav.terminalOpen && nav.terminalsRunning ? `Terminal, ${nav.terminalsRunning} still running` : undefined, group: 2, icon: SLOT_ICONS.Terminal, badge: nav.terminalOpen ? 0 : nav.terminalsRunning, badgeLabel: "running", onClick: () => nav.openTerminal() }] : []),
-    ...(canWrite
-      ? [
-          {
-            key: "V",
-            label: callReady ? "Call" : voice.talk.state === "listening" ? "Listening" : "Talk",
-            hint: callReady ? "Call your agent" : "Hold to talk, tap for voice chat",
-            group: 3,
-            icon: SLOT_ICONS.Talk,
-            tone: voice.talk.state === "listening" ? ("live" as const) : ("plain" as const),
-            onClick: () => voice.openVoice(),
-            ...(callReady
-              ? {}
-              : {
-                  onPress: () => {
-                    voice.talkPressedAt.current = Date.now();
-                    voice.talkNavigation.current = nav.cancelPendingNavigation();
-                    voice.talk.start();
-                  },
-                  onRelease: () => {
-                    const pressedAt = voice.talkPressedAt.current;
-                    voice.talkPressedAt.current = 0;
-                    const tap = pressedAt > 0 && Date.now() - pressedAt < 300;
-                    void voice.talk.stop();
-                    if (tap) voice.openVoice();
-                  },
-                  onCancel: () => {
-                    voice.talkPressedAt.current = 0;
-                    voice.talkNavigation.current = null;
-                    voice.talk.cancel();
-                  },
-                }),
-          },
-        ]
-      : []),
-  ];
+  const taskBadgeCount = useMemo(() => agents.reduce((n, a) => n + dedupeAgentJobs(a.jobs).length, 0), [agents]);
+  const activeTimerCount = useMemo(() => items.filter((i) => i.kind === "timer" && i.status === "active").length, [items]);
+  const navRefForSlots = useRef(nav);
+  navRefForSlots.current = nav;
+  const voiceRefForSlots = useRef(voice);
+  voiceRefForSlots.current = voice;
+  const dockSlots: Slot[] = useMemo(
+    () => [
+      { key: "C", label: "Chat", group: 0, icon: SLOT_ICONS.Chat, badge: chatUnread, onClick: () => navRefForSlots.current.openChatSurface() },
+      ...(canWrite
+        ? [
+            {
+              key: "P",
+              label: assistant ? assistant.name : "Main agent",
+              hint: assistant ? `${assistant.name}, your main agent` : "Summon your main agent",
+              group: 0,
+              icon: SLOT_ICONS.Main,
+              image: assistant ? assistantPortrait : undefined,
+              tone: "gold" as const,
+              onClick: () => void navRefForSlots.current.summonAssistant(undefined, false),
+            },
+          ]
+        : []),
+      ...(canWrite ? [{ key: "K", label: "Quick chat", hint: "A side chat with an agent's memory", group: 0, icon: SLOT_ICONS.Quick, onClick: () => navRefForSlots.current.openQuickSurface() }] : []),
+      { key: "Q", label: "Tasks", group: 1, icon: SLOT_ICONS.Quests, badge: taskBadgeCount, onClick: () => navRefForSlots.current.openBoardQuestsSurface() },
+      { key: "G", label: "Agents", group: 1, icon: SLOT_ICONS.Agents, onClick: () => navRefForSlots.current.openBoardAgentsSurface() },
+      ...(canWrite ? [{ key: "L", label: "Lists", group: 1, icon: SLOT_ICONS.Lists, badge: activeTimerCount, onClick: () => navRefForSlots.current.openListsKeepSurface() }] : []),
+      { key: "B", label: "Workspaces", hint: SOLO ? "Boards with a room for your agents" : "Shared boards with a room for your people and agents", group: 4, icon: SLOT_ICONS.Workspace, onClick: () => window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE, { detail: { keepConversations: false } })) },
+      { key: "R", label: "Pages", group: 4, icon: SLOT_ICONS.Reports, onClick: () => void navRefForSlots.current.navigate({ kind: "report", id: null, loaded: true, keepConversations: false }) },
+      ...(canWrite ? [{ key: "O", label: "Folders", group: 2, icon: SLOT_ICONS.Workshop, onClick: () => navRefForSlots.current.openFolderShopSurface() }] : []),
+      ...(canRead && isDesktopApp() ? [{ key: "I", label: "Browser", hint: "Browse the web with your agents beside you", group: 2, icon: SLOT_ICONS.Browser, onClick: () => window.dispatchEvent(new CustomEvent(OPEN_BROWSER, { detail: { keepConversations: false } })) }] : []),
+      ...(canWrite && nav.terminalFeature?.state !== "unavailable"
+        ? [
+            {
+              key: "T",
+              label: "Terminal",
+              hint: !nav.terminalOpen && nav.terminalsRunning ? `Terminal, ${nav.terminalsRunning} still running` : undefined,
+              group: 2,
+              icon: SLOT_ICONS.Terminal,
+              badge: nav.terminalOpen ? 0 : nav.terminalsRunning,
+              badgeLabel: "running",
+              onClick: () => navRefForSlots.current.openTerminal(),
+            },
+          ]
+        : []),
+      ...(canWrite
+        ? [
+            {
+              key: "V",
+              label: callReady ? "Call" : voice.talk.state === "listening" ? "Listening" : "Talk",
+              hint: callReady ? "Call your agent" : "Hold to talk, tap for voice chat",
+              group: 3,
+              icon: SLOT_ICONS.Talk,
+              tone: voice.talk.state === "listening" ? ("live" as const) : ("plain" as const),
+              onClick: () => voiceRefForSlots.current.openVoice(),
+              ...(callReady
+                ? {}
+                : {
+                    onPress: () => {
+                      voiceRefForSlots.current.talkPressedAt.current = Date.now();
+                      voiceRefForSlots.current.talkNavigation.current = navRefForSlots.current.cancelPendingNavigation();
+                      voiceRefForSlots.current.talk.start();
+                    },
+                    onRelease: () => {
+                      const pressedAt = voiceRefForSlots.current.talkPressedAt.current;
+                      voiceRefForSlots.current.talkPressedAt.current = 0;
+                      const tap = pressedAt > 0 && Date.now() - pressedAt < 300;
+                      void voiceRefForSlots.current.talk.stop();
+                      if (tap) voiceRefForSlots.current.openVoice();
+                    },
+                    onCancel: () => {
+                      voiceRefForSlots.current.talkPressedAt.current = 0;
+                      voiceRefForSlots.current.talkNavigation.current = null;
+                      voiceRefForSlots.current.talk.cancel();
+                    },
+                  }),
+            },
+          ]
+        : []),
+    ],
+    [
+      chatUnread,
+      canWrite,
+      canRead,
+      isAdmin,
+      assistant,
+      assistantPortrait,
+      taskBadgeCount,
+      activeTimerCount,
+      nav.terminalFeature?.state,
+      nav.terminalOpen,
+      nav.terminalsRunning,
+      callReady,
+      voice.talk.state,
+    ],
+  );
   openSlotsRef.current = dockSlots;
 
   const workspaceDetailOpen = nav.inWorkspace || (focusedView === "workspaces" && Boolean(nav.workspacesReport.id));
-  const talkSlot = dockSlots.find((slot) => slot.group === 3) ?? null;
-  const shellSlots = dockSlots
-    .filter((slot) => slot.group !== 3)
-    .map((slot) => ({
-      ...slot,
-      onClick: () => {
-        if (nav.windowOpen && railActive === slot.key && !(slot.key === "B" && workspaceDetailOpen)) return;
-        slot.onClick?.();
-      },
-    }));
+  const talkSlot = useMemo(() => dockSlots.find((slot) => slot.group === 3) ?? null, [dockSlots]);
+  const railStateRef = useRef({ windowOpen: nav.windowOpen, railActive, workspaceDetailOpen, companionHost });
+  railStateRef.current = { windowOpen: nav.windowOpen, railActive, workspaceDetailOpen, companionHost };
+  const shellSlots = useMemo(
+    () =>
+      dockSlots
+        .filter((slot) => slot.group !== 3)
+        .map((slot) => ({
+          ...slot,
+          onClick: () => {
+            const state = railStateRef.current;
+            if (state.windowOpen && state.railActive === slot.key && !(slot.key === "B" && state.workspaceDetailOpen)) {
+              navRefForSlots.current.railNavigation.current = false;
+              if (state.companionHost) {
+                const current = companionRef.current;
+                const pane = current.panes[current.focus]?.region === "center" ? current.focus : centerIndex(current);
+                if (pane >= 0) hintPane(pane);
+              }
+              return;
+            }
+            slot.onClick?.();
+          },
+        })),
+    [dockSlots, companionRef, hintPane],
+  );
   shellSlotsRef.current = shellSlots;
 
-  const railSlots = shellSlots
-    .filter((slot) => slot.key !== "P" && slot.key !== "U")
-    .map((slot) => ({
-      ...slot,
-      onClick: () => {
-        nav.railNavigation.current = true;
-        window.setTimeout(() => {
-          nav.railNavigation.current = false;
-        }, 600);
-        slot.onClick?.();
-      },
-    }));
+  const railSlots = useMemo(
+    () =>
+      shellSlots
+        .filter((slot) => slot.key !== "P" && slot.key !== "U")
+        .map((slot) => ({
+          ...slot,
+          onClick: () => {
+            navRefForSlots.current.railNavigation.current = true;
+            window.setTimeout(() => {
+              navRefForSlots.current.railNavigation.current = false;
+            }, 600);
+            slot.onClick?.();
+          },
+        })),
+    [shellSlots],
+  );
 
   const homeFront = !nav.benchOver && nav.windowOpen && railActive === "H";
   const homeInFront = useRef(false);
@@ -929,112 +1065,68 @@ function useWorldShellValue({
   const questIdentity = me?.id ?? null;
   const conversationUncovered = !nav.proOpen && !nav.paletteOpen && !nav.shortcutsOpen && !nav.notesOpen;
   const conversationTop = !conversationUncovered ? "covered" : nav.workbench ? "workbench" : nav.windowKey;
-  const conversationForeground: ConversationForeground = { documentVisible, top: conversationTop, wide };
-  const activeTerminalAttach = terminalActive
-    ? {
-        on: "Sends your terminal selection, or its last lines",
-        off: "Terminal not sent",
-        read: () => nav.terminalReader.current?.() ?? null,
-      }
-    : undefined;
-  const besideChat = chatTabFor(nav.sideId);
+  const conversationForeground: ConversationForeground = useMemo(
+    () => ({ documentVisible, top: conversationTop, wide }),
+    [documentVisible, conversationTop, wide],
+  );
+  const activeTerminalAttach = useMemo(
+    () =>
+      terminalActive
+        ? {
+            on: "Sends your terminal selection, or its last lines",
+            off: "Terminal not sent",
+            read: () => navRefForSlots.current.terminalReader.current?.() ?? null,
+          }
+        : undefined,
+    [terminalActive],
+  );
+  const besideChat = useMemo(() => chatTabFor(nav.sideId), [nav.sideId, channelList, chatAgents, mainId]);
   const besideShown = tabbed && !!besideChat && tabShown(companion, besideChat.key);
-  const roomTab = nav.boardId ? roomTabFor(nav.boardId) : null;
+  const roomTab = useMemo(() => (nav.boardId ? roomTabFor(nav.boardId) : null), [nav.boardId, nav.railDetail?.report.title, nav.boardSelection.title, tabLibrary]);
   const roomShown = !!roomTab && tabShown(companion, roomTab.key);
   const ownWorkspace = Boolean(nav.railDetail && me?.id && nav.railDetail.report.owner_user_id === me.id);
-  const callAboutWorkspace =
-    nav.inWorkspace && ownWorkspace && mainId && nav.boardId
-      ? () => {
-          openChatBeside(mainId);
-          window.dispatchEvent(new CustomEvent(CALL_ABOUT_EVENT, { detail: { about: `report:${nav.boardId}` } }));
-        }
-      : null;
+  const canCallAboutWorkspace = Boolean(nav.inWorkspace && ownWorkspace && mainId && nav.boardId);
+  const callAboutRef = useRef({ mainId, boardId: nav.boardId, openChatBeside });
+  callAboutRef.current = { mainId, boardId: nav.boardId, openChatBeside };
+  const callAboutWorkspace = useMemo(
+    () =>
+      canCallAboutWorkspace
+        ? () => {
+            const current = callAboutRef.current;
+            if (!current.mainId || !current.boardId) return;
+            current.openChatBeside(current.mainId);
+            window.dispatchEvent(new CustomEvent(CALL_ABOUT_EVENT, { detail: { about: `report:${current.boardId}` } }));
+          }
+        : null,
+    [canCallAboutWorkspace],
+  );
 
-  const welcomeMain = mainId ? agents.find((a) => a.id === mainId) ?? null : null;
-  const openWelcomeMain = () => engine.enterLoka(welcomeMain ? () => nav.openAgent(welcomeMain.id) : undefined);
-  const startNamed = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const name = callMe.trim();
-    if (!name) return;
-    setNaming(true);
-    const ok = await rename(name);
-    setNaming(false);
-    if (!ok) {
-      setNameProblem("Use letters or numbers, up to 40 characters.");
-      return;
-    }
-    openWelcomeMain();
-  };
-
-  return {
-    data,
-    nav,
-    companionStore,
-    engine,
-    voice,
-    documentVisible,
-    wide,
-    tabbed,
-    phoneScreen,
-    desktopApp,
-    returning,
-    callMe,
-    setCallMe,
-    naming,
-    nameProblem,
-    setNameProblem,
-    startNamed,
-    openWelcomeMain,
-    welcomeMain,
-    agentAccess,
-    chatAgents,
-    chatInitialTitle,
-    viewTabForWindow,
-    companionHost,
-    showMainTab,
-    focusedCenterTab,
-    focusedView,
-    windowTitleKey,
-    terminalInPane,
-    terminalActive,
-    activeTerminalAttach,
-    conversationForeground,
-    besideChat,
-    besideShown,
-    roomTab,
-    roomShown,
-    callAboutWorkspace,
-    assistantLook,
-    onboardingStarted,
-    openTabHere,
-    openWithPaneHint,
+  const surfaceActionsRef = useRef({
     chatTabFor,
     roomTabFor,
-    closeCompanionTab,
-    closeCompanionTabs: companionStore.closeCompanionTabs,
-    homeInFront,
     openChatBeside,
     openTerminalTab,
     openWebBeside,
     watchAgentBrowser,
-    benchSessionKey,
     openBenchSession,
     showWorkspaceRoom,
-    terminalDevices,
-    callReady,
-    playerPortrait,
-    railActive,
-    dockSlots,
-    talkSlot,
-    shellSlots,
-    railSlots,
-    homeFront,
-    bare,
-    chromeHidden,
-    stageFull,
-    viewMotion,
-    hudHide,
-    questIdentity,
+    restoreSavedSplit: (id: string) => {
+      const split = companionStore.savedSplits.find((x) => x.id === id);
+      if (!split) return;
+      companionStore.writeSplits((all) => all.filter((x) => x.id !== split.id));
+      setCenterHosted(true);
+      changeCompanion((c) => rehomeHiddenMain(restoreSplit(c, split)));
+    },
+  });
+  surfaceActionsRef.current = {
+    chatTabFor,
+    roomTabFor,
+    openChatBeside,
+    openTerminalTab,
+    openWebBeside,
+    watchAgentBrowser,
+    openBenchSession,
+    showWorkspaceRoom,
     restoreSavedSplit: (id: string) => {
       const split = companionStore.savedSplits.find((x) => x.id === id);
       if (!split) return;
@@ -1043,11 +1135,194 @@ function useWorldShellValue({
       changeCompanion((c) => rehomeHiddenMain(restoreSplit(c, split)));
     },
   };
+  const stableSurfaceActions = useMemo(
+    () => ({
+      chatTabFor: (target: string | null) => surfaceActionsRef.current.chatTabFor(target),
+      roomTabFor: (reportId: string) => surfaceActionsRef.current.roomTabFor(reportId),
+      openChatBeside: (target: string | null, anchor?: number) => surfaceActionsRef.current.openChatBeside(target, anchor),
+      openTerminalTab: (device: string | null, pane?: number) => surfaceActionsRef.current.openTerminalTab(device, pane),
+      openWebBeside: () => surfaceActionsRef.current.openWebBeside(),
+      watchAgentBrowser: (agentId: string) => surfaceActionsRef.current.watchAgentBrowser(agentId),
+      openBenchSession: (sessionId: string, agentId: string | null, title: string, show: boolean) => surfaceActionsRef.current.openBenchSession(sessionId, agentId, title, show),
+      showWorkspaceRoom: (anchor?: number) => surfaceActionsRef.current.showWorkspaceRoom(anchor),
+      restoreSavedSplit: (id: string) => surfaceActionsRef.current.restoreSavedSplit(id),
+    }),
+    [],
+  );
+
+  const welcomeMain = useMemo(() => (mainId ? agents.find((a) => a.id === mainId) ?? null : null), [agents, mainId]);
+  const welcomeRef = useRef({ welcomeMain, callMe, enterLoka: engine.enterLoka, openAgent: nav.openAgent, rename });
+  welcomeRef.current = { welcomeMain, callMe, enterLoka: engine.enterLoka, openAgent: nav.openAgent, rename };
+  const openWelcomeMain = useCallback(() => {
+    const current = welcomeRef.current;
+    current.enterLoka(current.welcomeMain ? () => current.openAgent(current.welcomeMain!.id) : undefined);
+  }, []);
+  const startNamed = useCallback(async (event: React.FormEvent) => {
+    event.preventDefault();
+    const name = welcomeRef.current.callMe.trim();
+    if (!name) return;
+    setNaming(true);
+    const ok = await welcomeRef.current.rename(name);
+    setNaming(false);
+    if (!ok) {
+      setNameProblem("Use letters or numbers, up to 40 characters.");
+      return;
+    }
+    openWelcomeMain();
+  }, [openWelcomeMain]);
+
+  const chrome = useMemo(
+    () => ({
+      documentVisible,
+      wide,
+      tabbed,
+      phoneScreen,
+      desktopApp,
+      railActive,
+      dockSlots,
+      talkSlot,
+      shellSlots,
+      railSlots,
+      homeFront,
+      bare,
+      chromeHidden,
+      stageFull,
+      viewMotion,
+      hudHide,
+      questIdentity,
+    }),
+    [
+      documentVisible,
+      wide,
+      tabbed,
+      phoneScreen,
+      desktopApp,
+      railActive,
+      dockSlots,
+      talkSlot,
+      shellSlots,
+      railSlots,
+      homeFront,
+      bare,
+      chromeHidden,
+      stageFull,
+      viewMotion,
+      hudHide,
+      questIdentity,
+    ],
+  );
+
+  const welcome = useMemo(
+    () => ({
+      returning,
+      callMe,
+      setCallMe,
+      naming,
+      nameProblem,
+      setNameProblem,
+      startNamed,
+      openWelcomeMain,
+      welcomeMain,
+      assistantLook,
+      onboardingStarted,
+      playerPortrait,
+    }),
+    [
+      returning,
+      callMe,
+      naming,
+      nameProblem,
+      startNamed,
+      openWelcomeMain,
+      welcomeMain,
+      assistantLook,
+      playerPortrait,
+    ],
+  );
+
+  const surface = useMemo(
+    () => ({
+      agentAccess,
+      chatAgents,
+      chatInitialTitle,
+      viewTabForWindow,
+      companionHost,
+      showMainTab,
+      focusedCenterTab,
+      focusedView,
+      windowTitleKey,
+      terminalInPane,
+      terminalActive,
+      activeTerminalAttach,
+      conversationForeground,
+      besideChat,
+      besideShown,
+      roomTab,
+      roomShown,
+      callAboutWorkspace,
+      openTabHere,
+      openWithPaneHint,
+      closeCompanionTab,
+      closeCompanionTabs: companionStore.closeCompanionTabs,
+      homeInFront,
+      benchSessionKey,
+      terminalDevices,
+      callReady,
+      ...stableSurfaceActions,
+    }),
+    [
+      agentAccess,
+      chatAgents,
+      chatInitialTitle,
+      viewTabForWindow,
+      companionHost,
+      showMainTab,
+      focusedCenterTab,
+      focusedView,
+      windowTitleKey,
+      terminalInPane,
+      terminalActive,
+      activeTerminalAttach,
+      conversationForeground,
+      besideChat,
+      besideShown,
+      roomTab,
+      roomShown,
+      callAboutWorkspace,
+      openTabHere,
+      openWithPaneHint,
+      closeCompanionTab,
+      companionStore.closeCompanionTabs,
+      benchSessionKey,
+      terminalDevices,
+      callReady,
+      stableSurfaceActions,
+    ],
+  );
+
+  return { data, nav, companionStore, engine, voice, chrome, welcome, surface };
 }
 
-export type WorldShellContextValue = ReturnType<typeof useWorldShellValue>;
+type WorldShellSlices = ReturnType<typeof useWorldShellValue>;
+export type WorldChromeSlice = WorldShellSlices["chrome"];
+export type WorldWelcomeSlice = WorldShellSlices["welcome"];
+export type WorldSurfaceSlice = WorldShellSlices["surface"];
+export type WorldShellContextValue = {
+  data: WorldShellSlices["data"];
+  nav: WorldShellSlices["nav"];
+  companionStore: WorldShellSlices["companionStore"];
+  engine: WorldShellSlices["engine"];
+  voice: WorldShellSlices["voice"];
+} & WorldChromeSlice & WorldWelcomeSlice & WorldSurfaceSlice;
 
-const WorldShellContext = createContext<WorldShellContextValue | null>(null);
+const WorldDataContext = createContext<WorldShellSlices["data"] | null>(null);
+const WorldNavContext = createContext<WorldShellSlices["nav"] | null>(null);
+const WorldCompanionContext = createContext<WorldShellSlices["companionStore"] | null>(null);
+const WorldEngineContext = createContext<WorldShellSlices["engine"] | null>(null);
+const WorldVoiceContext = createContext<WorldShellSlices["voice"] | null>(null);
+const WorldChromeContext = createContext<WorldChromeSlice | null>(null);
+const WorldWelcomeContext = createContext<WorldWelcomeSlice | null>(null);
+const WorldSurfaceContext = createContext<WorldSurfaceSlice | null>(null);
 
 export function WorldShellProvider({
   initialMe,
@@ -1058,12 +1333,85 @@ export function WorldShellProvider({
   initialWorld?: Promise<WorldStartupSnapshot | null>;
   children: ReactNode;
 }) {
-  const value = useWorldShellValue({ initialMe, initialWorld });
-  return <WorldShellContext.Provider value={value}>{children}</WorldShellContext.Provider>;
+  const slices = useWorldShellValue({ initialMe, initialWorld });
+  return (
+    <WorldDataContext.Provider value={slices.data}>
+      <WorldNavContext.Provider value={slices.nav}>
+        <WorldCompanionContext.Provider value={slices.companionStore}>
+          <WorldEngineContext.Provider value={slices.engine}>
+            <WorldVoiceContext.Provider value={slices.voice}>
+              <WorldChromeContext.Provider value={slices.chrome}>
+                <WorldWelcomeContext.Provider value={slices.welcome}>
+                  <WorldSurfaceContext.Provider value={slices.surface}>{children}</WorldSurfaceContext.Provider>
+                </WorldWelcomeContext.Provider>
+              </WorldChromeContext.Provider>
+            </WorldVoiceContext.Provider>
+          </WorldEngineContext.Provider>
+        </WorldCompanionContext.Provider>
+      </WorldNavContext.Provider>
+    </WorldDataContext.Provider>
+  );
+}
+
+export function useWorldDataSlice(): WorldShellSlices["data"] {
+  const value = useContext(WorldDataContext);
+  if (!value) throw new Error("useWorldDataSlice must be used inside WorldShellProvider");
+  return value;
+}
+
+export function useWorldNavSlice(): WorldShellSlices["nav"] {
+  const value = useContext(WorldNavContext);
+  if (!value) throw new Error("useWorldNavSlice must be used inside WorldShellProvider");
+  return value;
+}
+
+export function useWorldCompanionSlice(): WorldShellSlices["companionStore"] {
+  const value = useContext(WorldCompanionContext);
+  if (!value) throw new Error("useWorldCompanionSlice must be used inside WorldShellProvider");
+  return value;
+}
+
+export function useWorldEngineSlice(): WorldShellSlices["engine"] {
+  const value = useContext(WorldEngineContext);
+  if (!value) throw new Error("useWorldEngineSlice must be used inside WorldShellProvider");
+  return value;
+}
+
+export function useWorldVoiceSlice(): WorldShellSlices["voice"] {
+  const value = useContext(WorldVoiceContext);
+  if (!value) throw new Error("useWorldVoiceSlice must be used inside WorldShellProvider");
+  return value;
+}
+
+export function useWorldChromeSlice(): WorldChromeSlice {
+  const value = useContext(WorldChromeContext);
+  if (!value) throw new Error("useWorldChromeSlice must be used inside WorldShellProvider");
+  return value;
+}
+
+export function useWorldWelcomeSlice(): WorldWelcomeSlice {
+  const value = useContext(WorldWelcomeContext);
+  if (!value) throw new Error("useWorldWelcomeSlice must be used inside WorldShellProvider");
+  return value;
+}
+
+export function useWorldSurfaceSlice(): WorldSurfaceSlice {
+  const value = useContext(WorldSurfaceContext);
+  if (!value) throw new Error("useWorldSurfaceSlice must be used inside WorldShellProvider");
+  return value;
 }
 
 export function useWorldShell(): WorldShellContextValue {
-  const value = useContext(WorldShellContext);
-  if (!value) throw new Error("useWorldShell must be used inside WorldShellProvider");
-  return value;
+  const data = useWorldDataSlice();
+  const nav = useWorldNavSlice();
+  const companionStore = useWorldCompanionSlice();
+  const engine = useWorldEngineSlice();
+  const voice = useWorldVoiceSlice();
+  const chrome = useWorldChromeSlice();
+  const welcome = useWorldWelcomeSlice();
+  const surface = useWorldSurfaceSlice();
+  return useMemo(
+    () => ({ data, nav, companionStore, engine, voice, ...chrome, ...welcome, ...surface }),
+    [data, nav, companionStore, engine, voice, chrome, welcome, surface],
+  );
 }

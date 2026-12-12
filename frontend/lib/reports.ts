@@ -186,21 +186,21 @@ export function secureRequestId(randomValues: (bytes: Uint8Array) => void = (byt
 }
 
 export const reportsApi = {
-  list: (filter: ReportListFilter = {}) => {
+  list: (filter: ReportListFilter = {}, signal?: AbortSignal) => {
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(filter)) if (v !== undefined && v !== "") q.set(k, String(v));
-    return fetch(`/api/world/reports?${q}`, { cache: "no-store" }).then((r) => json<ReportBrief[]>(r));
+    return fetch(`/api/world/reports?${q}`, { cache: "no-store", signal }).then((r) => json<ReportBrief[]>(r));
   },
-  find: (key: string) => fetch(`/api/world/reports/find?key=${encodeURIComponent(key)}`, { cache: "no-store" }).then((r) => json<ReportBrief>(r)),
-  get: (id: string) => fetch(`/api/world/reports/${id}`, { cache: "no-store" }).then((r) => json<ReportDetail>(r)),
+  find: (key: string, signal?: AbortSignal) => fetch(`/api/world/reports/find?key=${encodeURIComponent(key)}`, { cache: "no-store", signal }).then((r) => json<ReportBrief>(r)),
+  get: (id: string, signal?: AbortSignal) => fetch(`/api/world/reports/${id}`, { cache: "no-store", signal }).then((r) => json<ReportDetail>(r)),
   create: (body: { title: string; body: string; folder?: string; tags?: string[]; canvas?: CanvasDoc; request_id?: string }) => send("/api/world/reports", "POST", body).then((r) => json<Report>(r)),
   changeCanvas: (id: string, ops: CanvasOp[], opts?: SendOptions) => send(`/api/world/reports/${id}/canvas`, "POST", { ops }, opts).then((r) => json<Report>(r)),
   addMark: (id: string, mark: { item_id?: string | null; x: number; y: number; kind: "pin" | "sticky"; body: string }) =>
     send(`/api/world/reports/${id}/marks`, "POST", mark).then((r) => json<CanvasMark>(r)),
   presence: (id: string, at: { x?: number; y?: number; item?: string | null; leaving?: boolean; here?: boolean; tab?: string }, opts?: SendOptions) =>
     send(`/api/world/reports/${id}/presence`, "POST", at, opts).then(() => undefined, () => undefined),
-  here: (id: string) => fetch(`/api/world/reports/${id}/presence`, { cache: "no-store" }).then((r) => json<{ here: HereRow[] }>(r)),
-  members: (id: string) => fetch(`/api/world/reports/${id}/members`, { cache: "no-store" }).then((r) => json<ReportMembers>(r)),
+  here: (id: string, signal?: AbortSignal) => fetch(`/api/world/reports/${id}/presence`, { cache: "no-store", signal }).then((r) => json<{ here: HereRow[] }>(r)),
+  members: (id: string, signal?: AbortSignal) => fetch(`/api/world/reports/${id}/members`, { cache: "no-store", signal }).then((r) => json<ReportMembers>(r)),
   room: (id: string) => send(`/api/world/reports/${id}/room`, "POST", {}).then((r) => json<{ channel_id: string | null }>(r)),
   setMember: (id: string, userId: string, role: MemberRole) => send(`/api/world/reports/${id}/members/${userId}`, "PUT", { role }).then((r) => json<ReportMember>(r)),
   removeMember: async (id: string, userId: string) => {
@@ -219,8 +219,8 @@ export const reportsApi = {
     const res = await send(`/api/world/reports/${id}`, "DELETE");
     if (!res.ok) throw new ReportError(res.status, res.statusText);
   },
-  revisions: (id: string) => fetch(`/api/world/reports/${id}/revisions`, { cache: "no-store" }).then((r) => json<RevisionBrief[]>(r)),
-  revision: (id: string, n: number) => fetch(`/api/world/reports/${id}/revisions/${n}`, { cache: "no-store" }).then((r) => json<Revision>(r)),
+  revisions: (id: string, signal?: AbortSignal) => fetch(`/api/world/reports/${id}/revisions`, { cache: "no-store", signal }).then((r) => json<RevisionBrief[]>(r)),
+  revision: (id: string, n: number, signal?: AbortSignal) => fetch(`/api/world/reports/${id}/revisions/${n}`, { cache: "no-store", signal }).then((r) => json<Revision>(r)),
   restore: (id: string, n: number) => send(`/api/world/reports/${id}/revisions/${n}/restore`, "POST").then((r) => json<Report>(r)),
 };
 

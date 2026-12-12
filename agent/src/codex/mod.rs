@@ -263,6 +263,21 @@ pub(crate) fn shell_environment_overrides(granted: &BTreeMap<String, String>) ->
     ])
 }
 
+pub(crate) fn sandbox_spec(opts: &CliOptions<'_>, cmd: &tokio::process::Command, chatgpt_login: bool) -> crate::sandbox_wrap::Spec {
+    let mut readable = opts.readable_files.clone();
+    readable.extend(opts.image_paths.iter().cloned());
+    let state: Vec<PathBuf> = child_codex_home(cmd).into_iter().collect();
+    crate::sandbox_wrap::Spec {
+        working_dir: opts.working_dir.to_path_buf(),
+        read_only: opts.lean || opts.approval == crate::cli::Approval::ReadOnly,
+        readable,
+        hidden: Vec::new(),
+        hide_github_logins: opts.environment.contains_key(crate::github_gate::SOCKET_ENV),
+        state,
+        allow_codex_auth: chatgpt_login,
+    }
+}
+
 async fn run_exec(opts: CliOptions<'_>) -> Result<CliResult> {
     let mut cmd = job_command("codex");
     cmd.current_dir(opts.working_dir);
@@ -271,6 +286,7 @@ async fn run_exec(opts: CliOptions<'_>) -> Result<CliResult> {
     opts.sign_commits(&mut cmd);
     let chatgpt_login = exec_uses_chatgpt_login(&cmd);
     let shielded = crate::key_proxy::shield_codex(&mut cmd, chatgpt_login);
+    let outer_sandbox = app_server::uses_outer_sandbox(&opts);
 
     let resuming = opts.session_id.is_some();
     cmd.arg("exec");
@@ -284,20 +300,24 @@ async fn run_exec(opts: CliOptions<'_>) -> Result<CliResult> {
         cmd.arg("-c").arg(value);
     }
     cmd.arg("--skip-git-repo-check");
-    match app_server::sandbox_of(&opts) {
-        "read-only" => {
-            cmd.arg("--sandbox").arg("read-only");
-        }
-        "workspace-write" => {
-            cmd.arg("--approve-for-me");
-            cmd.arg("-c").arg("sandbox_workspace_write.network_access=true");
-            let roots = writable_roots(opts.working_dir, &crate::cli::extra_writable(&opts.environment)).await;
-            if !roots.is_empty() {
-                cmd.arg("-c").arg(format!("sandbox_workspace_write.writable_roots={}", serde_json::to_string(&roots)?));
+    if outer_sandbox {
+        cmd.arg("--dangerously-bypass-approvals-and-sandbox");
+    } else {
+        match app_server::sandbox_of(&opts) {
+            "read-only" => {
+                cmd.arg("--sandbox").arg("read-only");
             }
-        }
-        _ => {
-            cmd.arg("--dangerously-bypass-approvals-and-sandbox");
+            "workspace-write" => {
+                cmd.arg("--approve-for-me");
+                cmd.arg("-c").arg("sandbox_workspace_write.network_access=true");
+                let roots = writable_roots(opts.working_dir, &crate::cli::extra_writable(&opts.environment)).await;
+                if !roots.is_empty() {
+                    cmd.arg("-c").arg(format!("sandbox_workspace_write.writable_roots={}", serde_json::to_string(&roots)?));
+                }
+            }
+            _ => {
+                cmd.arg("--dangerously-bypass-approvals-and-sandbox");
+            }
         }
     }
     cmd.arg("--json");
@@ -318,6 +338,13 @@ async fn run_exec(opts: CliOptions<'_>) -> Result<CliResult> {
 
     let full_prompt = full_prompt(&opts);
 
+    let (mut cmd, _sandbox_temp) = if outer_sandbox {
+        let spec = sandbox_spec(&opts, &cmd, chatgpt_login);
+        crate::sandbox_wrap::wrap("codex", cmd, &spec, &opts.environment)?
+    } else {
+        (cmd, None)
+    };
+
     cmd.stdin(std::process::Stdio::piped());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
@@ -326,6 +353,7 @@ async fn run_exec(opts: CliOptions<'_>) -> Result<CliResult> {
         dir = %opts.working_dir.display(),
         model = opts.model,
         resuming,
+        outer_sandbox,
         "Invoking Codex CLI"
     );
 
@@ -1308,6 +1336,88 @@ mod lean_tests {
         assert_eq!(sandbox_for(false, Approval::Auto, Mode::Auto), "workspace-write");
         assert_eq!(sandbox_for(false, Approval::ReadOnly, Mode::Off), "read-only");
         assert_eq!(sandbox_for(false, Approval::Full, Mode::Auto), "danger-full-access");
+    }
+
+    #[test]
+    fn codex_outer_sandbox_spec_enforces_adc_boundary_mach_parity_and_codex_auth_only_for_owner_chatgpt() {
+        use crate::cli::Approval;
+        let base = std::env::temp_dir().join(format!("loka-codex-sb-{}", uuid::Uuid::new_v4().simple()));
+        let work = base.join("work");
+        let codex_dir = base.join(".codex");
+        let approved_dir = base.join(".config/vertex-login");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        std::fs::create_dir_all(&approved_dir).unwrap();
+        let approved_adc = approved_dir.join("application_default_credentials.json");
+        std::fs::write(&approved_adc, "{}").unwrap();
+
+        let rule = "Vertex login file: quests may read the dedicated Google login file ~/.config/vertex-login/application_default_credentials.json. Limits: never read ~/.config/gcloud/application_default_credentials.json";
+        let mut env = std::collections::BTreeMap::new();
+        env.insert(loka_shared::approvals::ENV.to_string(), serde_json::json!([rule]).to_string());
+        env.insert("GOOGLE_APPLICATION_CREDENTIALS".to_string(), approved_adc.display().to_string());
+
+        let mut opts = CliOptions {
+            working_dir: &work,
+            prompt: "hi",
+            system_prompt: None,
+            allowed_tools: None,
+            max_turns: 1,
+            model: "gpt-5",
+            mcp_config_json: None,
+            session_id: None,
+            resume: false,
+            event_tx: None,
+            image_paths: Vec::new(),
+            fork: false,
+            lean: false,
+            effort: None,
+            fast: false,
+            environment: env.clone(),
+            mcp_has_secrets: false,
+            sensitive: false,
+            rewind_to: None,
+            approval: Approval::Auto,
+            steer: Default::default(),
+            omp_models: None,
+            provider_keys: Default::default(),
+            readable_files: Vec::new(),
+        };
+        let mut cmd = tokio::process::Command::new("codex");
+        cmd.env("CODEX_HOME", &codex_dir);
+
+        let owner_chatgpt = super::sandbox_spec(&opts, &cmd, true);
+        assert!(owner_chatgpt.allow_codex_auth);
+        assert!(!owner_chatgpt.read_only);
+        assert!(owner_chatgpt.state.contains(&codex_dir));
+        let owner_paths = crate::sandbox_wrap::paths_for_test_home(&owner_chatgpt, &env, None, base.clone());
+        assert!(
+            !owner_paths.hidden.iter().any(|p| p.ends_with(".codex/auth.json")),
+            "owner ChatGPT Codex login must be able to read ~/.codex/auth.json"
+        );
+        assert!(
+            owner_paths.approved_read_files.contains(&approved_adc.canonicalize().unwrap()),
+            "owner Codex must receive approved ADC read-only file"
+        );
+        let profile = crate::sandbox_wrap::seatbelt_profile(&owner_paths);
+        assert!(profile.contains("(allow default)"), "owner macOS Seatbelt allows GUI/Metal Mach services");
+        assert!(!profile.contains("deny mach-lookup"), "owner macOS Seatbelt must not deny Mach services");
+        assert!(profile.contains("application_default_credentials.json"), "Seatbelt must deny unapproved ADC files");
+
+        let owner_api_key = super::sandbox_spec(&opts, &cmd, false);
+        assert!(!owner_api_key.allow_codex_auth);
+        let api_paths = crate::sandbox_wrap::paths_for_test_home(&owner_api_key, &env, None, base.clone());
+        assert!(
+            api_paths.hidden.iter().any(|p| p.ends_with(".codex/auth.json")),
+            "API-key Codex runs must keep ~/.codex/auth.json hidden"
+        );
+
+        opts.lean = true;
+        assert!(super::sandbox_spec(&opts, &cmd, true).read_only);
+        opts.lean = false;
+        opts.approval = Approval::ReadOnly;
+        assert!(super::sandbox_spec(&opts, &cmd, true).read_only);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

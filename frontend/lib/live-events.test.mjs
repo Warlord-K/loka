@@ -7,15 +7,35 @@ import {
   applyLiveEvent,
   clearLiveRun,
   formatThoughtDuration,
+  getLiveAgentVersion,
   getLiveChatDraft,
   getLiveRun,
+  getLiveRunVersion,
   markRunCompleted,
   resetLiveStore,
   settleCompletedRuns,
   stableMessageKey,
   stripControlBlocks,
+  subscribeLiveAgent,
+  subscribeLiveRun,
   wasRunStreamed,
 } from "./live-stream.ts";
+import {
+  DRAFT_EVENT,
+  flushDrafts,
+  readDraft,
+  resetDraftsForTests,
+  saveDraft,
+} from "../components/world/drafts.ts";
+import {
+  dayLabel,
+  formatDateTime,
+  formatMediumDateTime,
+  formatMonthDay,
+  messageStamp,
+  messageTime,
+  sameDay,
+} from "./date-format.ts";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (path) => readFileSync(join(root, path), "utf8");
 
@@ -176,4 +196,232 @@ test("stableMessageKey matches live run key for primary agent message only", () 
   assert.equal(stableMessageKey({ id: "a3", author_kind: "agent", run_id: null }, seen), "a3");
   assert.equal(formatThoughtDuration({ durationMs: 420 }), "Thought for a moment");
   assert.equal(formatThoughtDuration({ durationMs: 4200 }), "Thought for 4s");
+});
+
+test("live-stream per-agent and per-run subscriptions isolate Agent A from Agent B tokens", () => {
+  resetLiveStore();
+  let agentACalls = 0;
+  let agentBCalls = 0;
+  let runACalls = 0;
+  let runBCalls = 0;
+  const unsubA = subscribeLiveAgent("agent-a", () => {
+    agentACalls += 1;
+  });
+  const unsubB = subscribeLiveAgent("agent-b", () => {
+    agentBCalls += 1;
+  });
+  const unsubRunA = subscribeLiveRun("run-a", () => {
+    runACalls += 1;
+  });
+  const unsubRunB = subscribeLiveRun("run-b", () => {
+    runBCalls += 1;
+  });
+  const startAgentAVer = getLiveAgentVersion("agent-a");
+  const startRunAVer = getLiveRunVersion("run-a");
+
+  try {
+    for (let i = 1; i <= 5; i += 1) {
+      applyLiveEvent(
+        liveFrame({
+          agent_id: "agent-b",
+          session_id: "sess-b",
+          run_id: "run-b",
+          payload: {
+            ...liveFrame().payload,
+            seq: i,
+            delta: `chunk-${i}`,
+            done: false,
+            chat: true,
+            chat_surface: "main",
+          },
+        }),
+      );
+    }
+    assert.equal(agentACalls, 0);
+    assert.equal(runACalls, 0);
+    assert.equal(getLiveAgentVersion("agent-a"), startAgentAVer);
+    assert.equal(getLiveRunVersion("run-a"), startRunAVer);
+    assert.equal(agentBCalls, 5);
+    assert.equal(runBCalls, 5);
+    assert.equal(getLiveChatDraft("agent-b", { surface: "main", persistedRunIds: new Set() })?.text, "chunk-1chunk-2chunk-3chunk-4chunk-5");
+    assert.equal(getLiveChatDraft("agent-a", { surface: "main", persistedRunIds: new Set() }), null);
+
+    markRunCompleted("run-b");
+    assert.equal(agentACalls, 0);
+    assert.equal(runACalls, 0);
+    assert.equal(agentBCalls, 6);
+    assert.equal(runBCalls, 6);
+  } finally {
+    unsubA();
+    unsubB();
+    unsubRunA();
+    unsubRunB();
+    resetLiveStore();
+  }
+});
+
+test("drafts debounce localStorage writes, flush immediately on flushDrafts, and emit world:drafts only on empty flip", () => {
+  const prevWindow = globalThis.window;
+  const stored = new Map();
+  let setCalls = 0;
+  let removeCalls = 0;
+  const draftEvents = [];
+  const listeners = new Map();
+
+  globalThis.window = {
+    localStorage: {
+      getItem: (k) => (stored.has(k) ? stored.get(k) : null),
+      setItem: (k, v) => {
+        setCalls += 1;
+        stored.set(k, v);
+      },
+      removeItem: (k) => {
+        removeCalls += 1;
+        stored.delete(k);
+      },
+    },
+    addEventListener: (type, fn) => {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    removeEventListener: () => {},
+    dispatchEvent: (ev) => {
+      if (ev.type === DRAFT_EVENT) draftEvents.push(ev.detail);
+      return true;
+    },
+  };
+
+  try {
+    resetDraftsForTests();
+    saveDraft("agent:a1", "h");
+    saveDraft("agent:a1", "he");
+    saveDraft("agent:a1", "hello");
+    assert.equal(readDraft("agent:a1"), "hello");
+    assert.equal(setCalls, 0);
+    assert.deepEqual(draftEvents, ["agent:a1"]);
+
+    flushDrafts("agent:a1");
+    assert.equal(setCalls, 1);
+    assert.equal(stored.get("world.draft.agent:a1"), "hello");
+
+    saveDraft("agent:a1", "hello!");
+    assert.deepEqual(draftEvents, ["agent:a1"]);
+
+    saveDraft("agent:a1", "   ");
+    assert.deepEqual(draftEvents, ["agent:a1", "agent:a1"]);
+    flushDrafts();
+    assert.equal(removeCalls, 1);
+    assert.equal(stored.has("world.draft.agent:a1"), false);
+  } finally {
+    resetDraftsForTests();
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
+});
+
+test("performance guards: refetchOnWindowFocus is false and world Shimmer/SkeletonBar use GPU-composited transform", () => {
+  const providers = read("frontend/app/providers.tsx");
+  assert.match(providers, /refetchOnWindowFocus:\s*false/);
+  const shimmer = read("frontend/components/world/shimmer.tsx");
+  assert.doesNotMatch(shimmer, /animate-text-shimmer/);
+  assert.match(shimmer, /animate-w-shimmer/);
+  const skeleton = read("frontend/components/world/skeleton.tsx");
+  assert.doesNotMatch(skeleton, /animate-text-shimmer/);
+  assert.match(skeleton, /animate-w-shimmer/);
+});
+
+test("live-stream coalesces run.live token notifications to one rAF frame and flushes completion immediately", () => {
+  resetLiveStore();
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancel = globalThis.cancelAnimationFrame;
+  const frames = new Map();
+  let nextFrameId = 1;
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextFrameId++;
+    frames.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    frames.delete(id);
+  };
+
+  let calls = 0;
+  const unsub = subscribeLiveAgent("agent-raf", () => {
+    calls += 1;
+  });
+  try {
+    for (let i = 1; i <= 5; i += 1) {
+      applyLiveEvent(
+        liveFrame({
+          agent_id: "agent-raf",
+          session_id: "sess-raf",
+          run_id: "run-raf",
+          payload: { ...liveFrame().payload, seq: i, delta: `t${i}`, done: false, chat: true, chat_surface: "main" },
+        }),
+      );
+    }
+    assert.equal(calls, 0);
+    assert.equal(frames.size, 1);
+
+    const [frameId, runFrame] = [...frames.entries()][0];
+    frames.delete(frameId);
+    runFrame(16);
+    assert.equal(calls, 1);
+    assert.equal(getLiveChatDraft("agent-raf", { surface: "main", persistedRunIds: new Set() })?.text, "t1t2t3t4t5");
+
+    applyLiveEvent(
+      liveFrame({
+        agent_id: "agent-raf",
+        session_id: "sess-raf",
+        run_id: "run-raf",
+        payload: { ...liveFrame().payload, seq: 6, delta: "!", done: false, chat: true, chat_surface: "main" },
+      }),
+    );
+    assert.equal(calls, 1);
+    assert.equal(frames.size, 1);
+
+    markRunCompleted("run-raf");
+    assert.equal(calls, 2);
+    assert.equal(frames.size, 0);
+  } finally {
+    unsub();
+    resetLiveStore();
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCancel === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = prevCancel;
+  }
+});
+
+test("cached Intl.DateTimeFormat helpers match direct Date toLocale* formatting across sample timestamps", () => {
+  const now = new Date(2026, 11, 12, 18, 30, 0);
+  const samples = [
+    new Date(2026, 11, 12, 9, 5, 12).toISOString(),
+    new Date(2026, 11, 11, 16, 45, 0).toISOString(),
+    new Date(2026, 11, 9, 14, 15, 30).toISOString(),
+    new Date(2026, 6, 4, 12, 0, 0).toISOString(),
+    new Date(2024, 0, 15, 15, 30, 59).toISOString(),
+  ];
+  for (const iso of samples) {
+    const d = new Date(iso);
+    assert.equal(messageTime(iso), d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
+    assert.equal(formatDateTime(iso), d.toLocaleString());
+    assert.equal(formatMonthDay(d, false), d.toLocaleDateString(undefined, { month: "short", day: "numeric" }));
+    assert.equal(formatMonthDay(d, true), d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }));
+    assert.equal(formatMediumDateTime(d), d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }));
+  }
+  assert.equal(messageStamp(samples[0], now), new Date(samples[0]).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
+  assert.equal(messageStamp(samples[1], now), `Yesterday at ${new Date(samples[1]).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`);
+  assert.equal(
+    messageStamp(samples[3], now),
+    `${new Date(samples[3]).toLocaleDateString(undefined, { day: "numeric", month: "numeric", year: "2-digit" })}, ${new Date(samples[3]).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`,
+  );
+  assert.equal(dayLabel(samples[0], now), "Today");
+  assert.equal(dayLabel(samples[1], now), "Yesterday");
+  assert.equal(dayLabel(samples[2], now), new Date(samples[2]).toLocaleDateString(undefined, { weekday: "long" }));
+  assert.equal(dayLabel(samples[3], now), new Date(samples[3]).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }));
+  assert.equal(dayLabel(samples[4], now), new Date(samples[4]).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }));
+  assert.equal(sameDay(new Date(2026, 11, 12, 8, 0, 0).toISOString(), new Date(2026, 11, 12, 17, 0, 0).toISOString()), true);
+  assert.equal(sameDay(new Date(2026, 11, 11, 12, 0, 0).toISOString(), new Date(2026, 11, 12, 12, 0, 0).toISOString()), false);
 });

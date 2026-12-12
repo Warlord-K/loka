@@ -29,6 +29,7 @@ import {
   SquaresFour,
   ArrowsOut,
   ArrowUpRight,
+  Broom,
   Cards,
   ChatCircleDots,
   Check,
@@ -52,6 +53,7 @@ import {
   Layout,
   UsersThree,
   Quotes,
+  Scroll,
   GraduationCap,
   FolderSimple,
   PushPinSimple,
@@ -73,7 +75,7 @@ import { Lightbox } from "./media-view";
 import { UiCard } from "./lazy";
 import { MAIN_TARGET, sendQuote } from "./quote";
 import { openInTerminal, RunCommandContext, useRunCommand, type RunCommand } from "./run-command";
-import { BTN_PRIMARY, BTN_SECONDARY_SM, BTN_GHOST, BTN_DANGER_GHOST, BTN_SM, EASE, FOCUS } from "./styles";
+import { BTN_PRIMARY, BTN_SECONDARY_SM, BTN_GHOST, BTN_DANGER_GHOST, BTN_SM, EASE, FOCUS, LIFT, MEDIA_FRAME } from "./styles";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
 import { BOTTOM_TOAST_MOTION, NOTICE_MOTION, POPOVER_MOTION } from "./motion";
 import { useCopy } from "@/lib/copy";
@@ -208,7 +210,7 @@ function ItemCard({ item }: { item: CanvasItem }) {
     }
   };
   return (
-    <div className="nowheel nodrag h-full w-full overflow-auto rounded-lg border-2 border-w-line2 bg-w-card p-2 text-w-sm leading-normal shadow-[0_2px_0_rgb(var(--w-line))]">
+    <div className="nowheel nodrag h-full w-full overflow-auto rounded-lg border border-w-line2 bg-w-card p-2 text-w-sm leading-normal">
       <UiCard
         spec={item.spec}
         stateKey={`canvas:${report.id}:${item.id}`}
@@ -238,7 +240,7 @@ function ImageItem({ item }: { item: CanvasItem }) {
     img.addEventListener("dblclick", onDouble);
     return () => img.removeEventListener("dblclick", onDouble);
   }, [item, openMedia]);
-  return <img ref={ref} src={upload(item.upload_id)} alt={item.caption ?? "Image"} draggable={false} className="h-full w-full cursor-zoom-in rounded-md bg-w-sand object-cover" />;
+  return <img ref={ref} src={upload(item.upload_id)} alt={item.caption ?? "Image"} draggable={false} className="block h-full w-full cursor-zoom-in object-cover" />;
 }
 
 function ItemBody({ item }: { item: CanvasItem }) {
@@ -256,13 +258,13 @@ function ItemBody({ item }: { item: CanvasItem }) {
       );
     case "model":
       return (
-        <div className="h-full w-full overflow-hidden rounded-md border-2 border-w-line bg-w-card">
+        <div className="h-full w-full overflow-hidden rounded-md bg-w-card">
           <CanvasModel src={upload(item.upload_id)} label={item.caption ?? "3D model"} />
         </div>
       );
     case "note":
       return (
-        <div className="nowheel relative h-full w-full overflow-y-auto rounded-lg border-2 border-w-line2 bg-w-card px-3.5 py-3 text-w-sm leading-relaxed text-w-text shadow-[0_2px_0_rgb(var(--w-line))]">
+        <div className={cn("nowheel relative h-full w-full overflow-y-auto rounded-lg bg-w-card px-3.5 py-3 text-w-sm leading-relaxed text-w-text", LIFT)}>
           {item.by !== "person" && <MeaningIcon.agent size={12} weight="fill" className="absolute right-2.5 top-2.5 text-[rgb(var(--w-chart-3))]" aria-label="Written by the agent" />}
           <RichText text={wikify(item.text ?? "", known)} handles={handles} onOpenAgent={onOpenAgent} onWiki={onWiki} />
         </div>
@@ -271,7 +273,7 @@ function ItemBody({ item }: { item: CanvasItem }) {
       return (
         <div
           className={cn(
-            "nowheel h-full w-full -rotate-1 overflow-y-auto rounded-md border-2 border-w-ink/70 px-3.5 py-3 text-w-base italic leading-snug text-w-strong shadow-[0_3px_0_rgb(var(--w-ink)/0.6)] motion-reduce:rotate-0",
+            "nowheel h-full w-full -rotate-1 overflow-y-auto rounded-md border-2 border-w-ink px-3.5 py-3 text-w-base italic leading-snug text-w-strong shadow-[0_3px_0_rgb(var(--w-ink))] ring-1 ring-inset ring-w-line2/45 motion-reduce:rotate-0",
             STICKY[item.color ?? "rose"],
           )}
         >
@@ -282,13 +284,13 @@ function ItemBody({ item }: { item: CanvasItem }) {
       return <ItemCard item={item} />;
     case "ref":
       return (
-        <div className="nowheel h-full w-full overflow-y-auto overflow-x-hidden rounded-lg *:my-0! *:min-h-full *:max-w-none! [&>span>*]:my-0! [&>span>*]:min-h-full [&>span>*]:max-w-none! [&_.line-clamp-3]:min-h-0 [&_.line-clamp-3]:[-webkit-line-clamp:unset]">
+        <div className="nowheel h-full w-full overflow-y-auto overflow-x-hidden rounded-lg shadow-[0_3px_0_rgb(var(--w-ink))] *:my-0! *:min-h-full *:max-w-none! [&>span>*]:my-0! [&>span>*]:min-h-full [&>span>*]:max-w-none! [&_.line-clamp-3]:min-h-0 [&_.line-clamp-3]:[-webkit-line-clamp:unset]">
           <RefCard target={item.target ?? ""} />
         </div>
       );
     case "run":
       return (
-        <div className="nowheel nodrag h-full w-full overflow-y-auto rounded-lg border-2 border-w-line2 bg-w-card p-2 text-w-sm">
+        <div className={cn("nowheel nodrag h-full w-full overflow-y-auto rounded-lg bg-w-card p-2 text-w-sm", LIFT)}>
           <RunCommandContext.Provider value={runner}>
             <RichText text={`\`\`\`bash\n${item.command ?? ""}\n\`\`\``} handles={handles} onOpenAgent={onOpenAgent} />
           </RunCommandContext.Provider>
@@ -296,7 +298,7 @@ function ItemBody({ item }: { item: CanvasItem }) {
       );
     case "frame":
       return (
-        <div className="h-full w-full rounded-xl border-2 border-dashed border-w-line2 bg-w-sand/30">
+        <div className="h-full w-full rounded-xl border-2 border-w-line2 bg-w-sand/30 shadow-[0_3px_0_rgb(var(--w-line2))] ring-1 ring-inset ring-w-paper/60">
           {item.caption && <p className="absolute -top-7 left-1 truncate text-w-sm font-semibold text-w-text2">{item.caption}</p>}
         </div>
       );
@@ -317,9 +319,9 @@ function ItemView({ data, selected }: NodeProps<ItemNode>) {
   const folded = item.kind === "embed" && embedHost.collapsed.has(item.id);
   const media = item.kind === "image" || item.kind === "video" || item.kind === "model";
   return (
-    <div className={cn("relative h-full w-full", media && selected && "rounded-md ring-2 ring-w-ink ring-offset-2 ring-offset-w-paper")}>
+    <div className={cn("relative h-full w-full", media && MEDIA_FRAME, media && selected && "ring-2 ring-w-teal ring-offset-2 ring-offset-w-paper")}>
       <NodeToolbar isVisible={single === item.id && item.kind !== "ink"} position={Position.Top} offset={item.kind === "frame" ? 34 : 10}>
-        <div className="flex items-center gap-0.5 rounded-lg border-2 border-w-ink bg-w-paper p-0.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
+        <div className={cn("flex items-center gap-0.5 rounded-md bg-w-paper p-0.5", LIFT)}>
           <span className="px-1.5 text-w-2xs font-semibold text-w-muted">{canvasItemKind(item)}</span>
           {isPreviewable(item) && <ClusterButton icon={ArrowsOut} label="Open larger" onClick={() => openMedia(item)} />}
           <ClusterButton icon={Quotes} label="Quote in chat" onClick={() => quoteItem(item)} />
@@ -331,7 +333,7 @@ function ItemView({ data, selected }: NodeProps<ItemNode>) {
         minWidth={40}
         minHeight={32}
         lineClassName="border-w-teal!"
-        handleClassName="h-2.5! w-2.5! rounded-sm! border-2! border-w-ink! bg-w-paper!"
+        handleClassName="h-2.5! w-2.5! rounded-sm! border! border-w-teal! bg-w-paper!"
         onResizeEnd={(_, box) => resize(item, box)}
       />
       {SIDES.map(([side, position]) => (
@@ -352,7 +354,7 @@ function MarkPopover({ marks }: { marks: CanvasMark[] }) {
   const zoom = useViewportStore((state) => state.transform[2]);
   return (
     <div className="absolute left-0 top-1 z-10 origin-top-left" style={{ transform: `scale(${1 / zoom})` }}>
-      <motion.div {...POPOVER_MOTION} className="nowheel w-72 origin-top-left space-y-2 rounded-lg border-2 border-w-ink bg-w-paper p-3 shadow-[0_3px_0_rgb(var(--w-ink))]">
+      <motion.div {...POPOVER_MOTION} className={cn("nowheel w-72 origin-top-left space-y-2 rounded-lg bg-w-paper p-3", LIFT)}>
         {marks.map((m) => (
           <div key={m.id} className="space-y-1 border-b border-w-line pb-2 last:border-0 last:pb-0">
             <p className={cn("whitespace-pre-wrap text-w-sm leading-snug", m.status === "open" ? "text-w-strong" : "text-w-muted line-through")}>{m.body}</p>
@@ -393,7 +395,7 @@ function MarkView({ data }: NodeProps<MarkNode>) {
         onClick={() => setOpenMark(shown ? null : marks[0].id)}
         aria-label={`${open.length} open marks`}
         className={cn(
-          "grid h-7 w-7 -translate-x-1/2 -translate-y-full place-items-center rounded-md border-2 border-w-ink shadow-[0_2px_0_rgb(var(--w-ink))]",
+          "grid h-7 w-7 -translate-x-1/2 -translate-y-full place-items-center rounded-md border-2 border-w-ink shadow-[0_3px_0_rgb(var(--w-ink))] ring-1 ring-inset ring-w-line2/45",
           EASE,
           FOCUS,
           open.length ? "bg-w-alert text-w-onalert" : "bg-w-paper text-w-faint",
@@ -495,7 +497,9 @@ interface BoardProps {
 
 function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgent, onChanged, onHistory, onRename, folders, onMoveFolder, onWorkspace, inWorkspace = false, workspaceChannel = null, onShowChannel, onBack, backLabel = "Back", onAllWorkspaces, allWorkspacesOn = false, chatToggle }: BoardProps) {
   const [moreOpen, setMoreOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const moreBox = useRef<HTMLDivElement>(null);
+  const toolBox = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!moreOpen) return;
     const away = (e: PointerEvent) => {
@@ -504,6 +508,14 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
     document.addEventListener("pointerdown", away, true);
     return () => document.removeEventListener("pointerdown", away, true);
   }, [moreOpen]);
+  useEffect(() => {
+    if (!toolsOpen) return;
+    const away = (e: PointerEvent) => {
+      if (!toolBox.current?.contains(e.target as globalThis.Node)) setToolsOpen(false);
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, [toolsOpen]);
   const report = detail.report;
   const canEdit = detail.can_edit;
   const flow = useReactFlow<CanvasNode, Edge>();
@@ -608,9 +620,11 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
           }
           countSteps();
         }
+        return true;
       } catch (e) {
         setError(e instanceof Error && e.message ? e.message : "That change did not save. Try again.");
         if (!adopt(savedCanvas(sync.current, null, dragging.current)) && sync.current.pending === 0) setDoc({ ...serverDoc.current });
+        return false;
       }
     },
     [report.id, adopt, countSteps],
@@ -897,6 +911,28 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
   };
 
   const chosen = picked.map((id) => doc.items.find((i) => i.id === id)).filter((i): i is CanvasItem => Boolean(i));
+  const frameItems = chosen.length > 1 ? doc.items.filter((item) => item.kind === "frame") : [];
+  const framedItems = new Set(insideFrames(chosen, frameItems, new Set()).map((item) => item.id));
+  const tidyItems = chosen.filter((item) => item.kind !== "frame" && item.kind !== "ink" && !item.locked && !framedItems.has(item.id));
+  const tidySelection = () => {
+    if (tidyItems.length < 2) return;
+    const arranged = [...tidyItems].sort((a, b) => a.y - b.y || a.x - b.x);
+    const columns = Math.ceil(Math.sqrt(arranged.length));
+    const widths = Array.from({ length: columns }, () => 0);
+    const heights = Array.from({ length: Math.ceil(arranged.length / columns) }, () => 0);
+    arranged.forEach((item, index) => {
+      widths[index % columns] = Math.max(widths[index % columns], item.w);
+      heights[Math.floor(index / columns)] = Math.max(heights[Math.floor(index / columns)], item.h);
+    });
+    const originX = Math.min(...arranged.map((item) => item.x));
+    const originY = Math.min(...arranged.map((item) => item.y));
+    const lefts = widths.map((_, index) => originX + widths.slice(0, index).reduce((sum, width) => sum + width + 48, 0));
+    const tops = heights.map((_, index) => originY + heights.slice(0, index).reduce((sum, height) => sum + height + 48, 0));
+    const items = arranged.map((item, index) => ({ id: item.id, x: lefts[index % columns], y: tops[Math.floor(index / columns)] }));
+    void change([{ op: "update", items }]).then((saved) => {
+      if (saved) flash("Selection tidied");
+    });
+  };
   const pickedQuote = () => quoteItems(report, chosen.map((i) => ({ id: i.id, kind: canvasItemKind(i), label: canvasItemLabel(i) })));
   const guide: GuideActions = {
     toChat: () => {
@@ -925,6 +961,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
         onOpenAgent(agent.id);
       }
     },
+    tidy: canEdit && tidyItems.length > 1 ? tidySelection : undefined,
   };
 
   const callAbout = () => window.dispatchEvent(new CustomEvent(CALL_ABOUT_EVENT, { detail: { about: `report:${report.id}` } }));
@@ -1117,6 +1154,8 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
     { label: "Links to", list: detail.outlinks },
   ];
   const tools = canEdit ? TOOLS : TOOLS.filter((t) => t.tool === "select" || t.tool === "hand");
+  const keyTools = tools.filter((item) => item.tool === "select" || item.tool === "hand" || item.tool === "sticky" || item.tool === "pin");
+  const advancedTools = tools.filter((item) => !keyTools.includes(item));
   const extraActions: { icon: PhosphorIcon; label: string; menu?: string; active?: boolean; onClick: () => void }[] = [
     {
       icon: TreeStructure,
@@ -1235,7 +1274,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
               bgColor="rgb(var(--w-card))"
               maskColor="rgb(var(--w-scrim) / 0.12)"
               style={{ width: Math.round(MINIMAP_REM.w * remPx), height: Math.round(MINIMAP_REM.h * remPx) }}
-              className="bottom-28! right-3! m-0! overflow-hidden rounded-lg border-2 border-w-ink @3xl/board:bottom-14!"
+              className="bottom-28! right-3! m-0! overflow-hidden rounded-lg border border-w-line2 @3xl/board:bottom-14!"
               nodeClassName={(n) => ((n as CanvasNode).type === "mark" ? "fill-w-alert" : "fill-w-line2")}
               nodeBorderRadius={4}
             />
@@ -1249,13 +1288,13 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
         )}
 
         <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
-          <div className={cn("pointer-events-auto relative flex h-10 min-w-0 items-center gap-2 whitespace-nowrap rounded-lg border-2 border-w-ink bg-w-paper/95 shadow-[0_3px_0_rgb(var(--w-ink))]", onBack ? (canEdit ? "pl-0.5 pr-3" : "px-0.5 @lg/board:pr-3") : "px-3")}>
+          <div className={cn("pointer-events-auto relative flex h-9 min-w-0 items-center gap-2 whitespace-nowrap rounded-lg bg-w-paper", LIFT, onBack ? (canEdit ? "pl-0.5 pr-3" : "px-0.5 @lg/board:pr-3") : "px-3")}>
             {onBack && (
               <>
-                <button type="button" onClick={onBack} aria-label={backLabel} className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong", EASE, FOCUS)}>
+                <button type="button" onClick={onBack} aria-label={backLabel} className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-text2 hover:bg-w-sand hover:text-w-strong", FOCUS)}>
                   <ArrowLeft size={16} weight="bold" />
                 </button>
-                <span aria-hidden className={cn("h-5 w-0.5 shrink-0 rounded-sm bg-w-line2", !canEdit && "hidden @lg/board:block")} />
+                <span aria-hidden className={cn("h-5 w-px shrink-0 bg-w-line", !canEdit && "hidden @lg/board:block")} />
               </>
             )}
             {naming !== null ? (
@@ -1282,7 +1321,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                       setNaming(null);
                     }
                   }}
-                  className="h-7 w-[min(18rem,50vw)] rounded-md border-2 border-w-ink bg-w-field px-1.5 text-w-base font-bold text-w-strong outline-hidden focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+                  className="h-7 w-[min(18rem,50vw)] rounded-md border border-w-line2 bg-w-field px-1.5 text-w-base font-bold text-w-strong outline-hidden focus:border-w-teal focus:ring-1 focus:ring-w-teal/20"
                 />
               </form>
             ) : canEdit ? (
@@ -1330,7 +1369,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                       closeFolder();
                     }
                   }}
-                  className="absolute left-0 top-full z-30 mt-2 w-72 max-w-[calc(100vw-1.5rem)] space-y-2 rounded-lg border-2 border-w-ink bg-w-paper p-3 shadow-[0_3px_0_rgb(var(--w-ink))]"
+                  className="absolute left-0 top-full z-30 mt-2 w-72 max-w-[calc(100vw-1.5rem)] space-y-2 rounded-lg border border-w-line2 bg-w-paper p-3 shadow-[0_16px_32px_-22px_rgb(var(--w-ink)/0.5)]"
                 >
                   <label htmlFor={`workspace-folder-${report.id}`} className="block text-w-xs font-semibold text-w-text2">Move workspace to folder</label>
                   <input
@@ -1341,7 +1380,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                     onChange={(e) => setFoldering(e.target.value)}
                     placeholder="Top level"
                     aria-describedby={`workspace-folder-help-${report.id}`}
-                    className="h-9 w-full rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm text-w-text outline-hidden placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+                    className="h-8 w-full rounded-md border border-w-line2 bg-w-field px-2 text-w-sm text-w-text outline-hidden placeholder:text-w-faint focus:border-w-teal focus:ring-1 focus:ring-w-teal/20"
                   />
                   <datalist id={`workspace-folders-${report.id}`}>
                     {folders.map((folder) => <option key={folder} value={folder} />)}
@@ -1357,19 +1396,29 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
             </AnimatePresence>
           </div>
           <div className="pointer-events-auto flex shrink-0 items-center gap-2">
+          {report.task_id && (
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: report.task_id, agentId: report.author_agent_id, primary: true } }))}
+              className={cn("pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-lg bg-w-card px-3 text-w-sm font-semibold text-w-strong transition-transform active:translate-y-0.5 active:shadow-none hover:bg-w-sand", LIFT, FOCUS)}
+            >
+              <Scroll size={16} weight="bold" />
+              <span>Open task</span>
+            </button>
+          )}
           {!SOLO && <span className="hidden @3xl/board:contents"><HereNow reportId={report.id} meId={meId} agents={agents} /></span>}
           {!SOLO && (
             <button
               type="button"
               onClick={() => setSharing(true)}
               aria-label={detail.can_manage ? "Share" : "Shared with"}
-              className={cn("pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-lg border-2 border-w-ink bg-w-teal px-2.5 text-w-sm font-semibold text-w-strong shadow-[0_3px_0_rgb(var(--w-ink))] transition-colors hover:bg-w-teal2 @2xl/board:px-3", EASE, FOCUS)}
+              className={cn("pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-lg bg-w-teal px-2.5 text-w-sm font-semibold text-w-strong transition-transform active:translate-y-0.5 active:shadow-none hover:bg-w-teal2 @2xl/board:px-3", LIFT, FOCUS)}
             >
               <UsersThree size={16} weight="bold" />
               <span className="hidden @2xl/board:inline">Share</span>
             </button>
           )}
-          <div ref={moreBox} className="pointer-events-auto relative flex h-10 shrink-0 items-center gap-0.5 rounded-lg border-2 border-w-ink bg-w-paper/95 p-0.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
+          <div ref={moreBox} className={cn("pointer-events-auto relative flex h-9 shrink-0 items-center gap-0.5 rounded-lg bg-w-paper p-0.5", LIFT)}>
             {onAllWorkspaces && <ClusterButton icon={SquaresFour} label={allWorkspacesOn ? "Back to this workspace's side" : "All workspaces"} active={allWorkspacesOn} onClick={onAllWorkspaces} />}
             <ClusterButton icon={ChatCircleDots} label="Marks" active={marksOpen} onClick={() => setMarksOpen((v) => !v)} />
             <span className="hidden @4xl/board:contents">
@@ -1390,7 +1439,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                       setMoreOpen(false);
                     }
                   }}
-                  className="absolute right-0 top-full z-30 mt-2 w-60 origin-top-right rounded-lg border-2 border-w-ink bg-w-paper p-1 shadow-[0_3px_0_rgb(var(--w-ink))]"
+                  className="absolute right-0 top-full z-30 mt-2 w-60 origin-top-right rounded-lg border border-w-line2 bg-w-paper p-1 shadow-[0_16px_32px_-22px_rgb(var(--w-ink)/0.5)]"
                 >
                   {extraActions.map((a) => (
                     <button
@@ -1421,8 +1470,8 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
 
         <AnimatePresence>
           {marksOpen && (
-            <motion.aside {...POPOVER_MOTION} className="absolute right-3 top-16 z-20 flex max-h-[60%] w-80 flex-col rounded-lg border-2 border-w-ink bg-w-paper shadow-[0_3px_0_rgb(var(--w-ink))]">
-              <div className="flex items-center justify-between border-b-2 border-w-line px-3 py-2">
+            <motion.aside {...POPOVER_MOTION} className="absolute right-3 top-16 z-20 flex max-h-[60%] w-80 flex-col rounded-lg border border-w-line2 bg-w-paper shadow-[0_16px_32px_-22px_rgb(var(--w-ink)/0.5)]">
+              <div className="flex items-center justify-between border-b border-w-line px-3 py-2">
                 <h3 className="text-w-sm font-semibold text-w-strong">Marks</h3>
                 <button type="button" onClick={() => setMarksOpen(false)} aria-label="Close marks" className="grid h-7 w-7 place-items-center rounded-md text-w-muted hover:bg-w-sand">
                   <X size={14} weight="bold" />
@@ -1438,7 +1487,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                         focusItem(m.item_id);
                         setOpenMark(m.id);
                       }}
-                      className={cn("w-full rounded-md px-2 py-1.5 text-left transition-colors hover:bg-w-sand", EASE)}
+                      className="w-full rounded-md px-2 py-1.5 text-left hover:bg-w-sand"
                     >
                       <span className={cn("line-clamp-2 text-w-sm", m.status === "open" ? "text-w-strong" : "text-w-muted line-through")}>{m.body}</span>
                       {m.reply && <span className="mt-0.5 line-clamp-2 block text-w-xs text-w-text2">{m.reply}</span>}
@@ -1452,8 +1501,8 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
 
         <AnimatePresence>
           {linksOpen && (
-            <motion.aside {...POPOVER_MOTION} className="absolute right-3 top-16 z-20 flex max-h-[60%] w-80 max-w-[calc(100%-1.5rem)] flex-col rounded-lg border-2 border-w-ink bg-w-paper shadow-[0_3px_0_rgb(var(--w-ink))]">
-              <div className="flex items-center justify-between border-b-2 border-w-line px-3 py-2">
+            <motion.aside {...POPOVER_MOTION} className="absolute right-3 top-16 z-20 flex max-h-[60%] w-80 max-w-[calc(100%-1.5rem)] flex-col rounded-lg border border-w-line2 bg-w-paper shadow-[0_16px_32px_-22px_rgb(var(--w-ink)/0.5)]">
+              <div className="flex items-center justify-between border-b border-w-line px-3 py-2">
                 <h3 className="text-w-sm font-semibold text-w-strong">Links</h3>
                 <button type="button" onClick={() => setLinksOpen(false)} aria-label="Close links" className="grid h-7 w-7 place-items-center rounded-md text-w-muted hover:bg-w-sand">
                   <X size={14} weight="bold" />
@@ -1509,7 +1558,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                 void submitComposer();
               }}
               style={{ left: Math.min(composer.screen.x, (wrap.current?.clientWidth ?? 600) - 300), top: Math.min(composer.screen.y + 8, (wrap.current?.clientHeight ?? 400) - 170) }}
-              className={cn("absolute z-30 w-72 space-y-2 rounded-lg border-2 border-w-ink p-2.5 shadow-[0_3px_0_rgb(var(--w-ink))]", composer.kind === "sticky" ? STICKY.rose : "bg-w-paper")}
+              className={cn("absolute z-30 w-72 space-y-2 rounded-lg border border-w-line2 p-2.5 shadow-[0_16px_32px_-22px_rgb(var(--w-ink)/0.5)]", composer.kind === "sticky" ? STICKY.rose : "bg-w-paper")}
             >
               <p className="text-w-xs font-semibold text-w-text2">
                 {composer.kind === "sticky" ? "Sticky note" : composer.item ? `Mark on ${composer.item.caption || composer.item.kind}` : "Mark here"}
@@ -1532,7 +1581,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
                 rows={3}
                 maxLength={2000}
                 placeholder={composer.kind === "sticky" ? "What do you think?" : "What should change here?"}
-                className="w-full resize-none rounded-md border-2 border-w-ink bg-w-field px-2 py-1.5 text-w-sm outline-hidden placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+                className="w-full resize-none rounded-md border border-w-line2 bg-w-field px-2 py-1.5 text-w-sm outline-hidden placeholder:text-w-faint focus:border-w-teal focus:ring-1 focus:ring-w-teal/20"
               />
               <div className="flex items-center justify-end gap-1.5">
                 <button type="button" onClick={() => setComposer(null)} className={cn(BTN_GHOST, "h-8 text-w-xs")}>
@@ -1547,14 +1596,14 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
         </AnimatePresence>
 
         {error && (
-          <p role="alert" className="absolute left-1/2 top-16 z-30 -translate-x-1/2 rounded-lg border-2 border-w-danger/40 bg-w-rose px-3 py-1.5 text-w-sm text-w-danger">
+          <p role="alert" className="absolute left-1/2 top-16 z-30 -translate-x-1/2 rounded-lg border border-w-danger/40 bg-w-rose px-3 py-1.5 text-w-sm text-w-danger">
             {error}
           </p>
         )}
         {doc.items.length === 0 && canEdit && tool === "select" && (
           <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center p-6">
             <div className="flex max-w-md flex-col items-center text-center motion-safe:animate-w-rise">
-              <span className="grid h-14 w-14 -rotate-3 place-items-center rounded-xl border-2 border-w-ink bg-w-card text-w-text2 shadow-[0_3px_0_rgb(var(--w-ink))]">
+              <span className="grid h-14 w-14 -rotate-3 place-items-center rounded-xl border border-w-line2 bg-w-card text-w-text2 shadow-[0_8px_24px_-18px_rgb(var(--w-ink)/0.45)]">
                 <Layout size={26} weight="duotone" />
               </span>
               <p className="mt-5 text-w-base font-semibold text-w-strong">An empty board</p>
@@ -1613,14 +1662,37 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
           )}
         </AnimatePresence>
         {arrowFrom && <p className="absolute left-1/2 top-16 z-20 -translate-x-1/2 rounded-lg bg-w-invert px-3 py-1 text-w-xs text-w-oninvert">Now click the item the arrow points to</p>}
+        {!arrowFrom && !composer && (tool === "pin" || tool === "sticky") && (
+          <p className={cn("absolute left-1/2 top-16 z-20 -translate-x-1/2 rounded-lg bg-w-paper px-3 py-1.5 text-w-xs font-semibold text-w-strong", LIFT)}>
+            {tool === "pin" ? "Click an item or empty space to pin a mark" : "Click anywhere to place a note"}
+          </p>
+        )}
         {chosen.length > 0 && !arrowFrom && (
           <SelectionBar count={chosen.length} agents={agents} actions={guide} channelHint={inWorkspace && workspaceChannel ? "in the open channel" : null} />
         )}
 
-        <div role="toolbar" aria-label="Workspace tools" className="absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-0.5 overflow-x-auto rounded-lg scrollbar-none @3xl/board:left-1/2 @3xl/board:-translate-x-1/2 border-2 border-w-ink bg-w-paper/95 p-0.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
-          {tools.map((t) => (
-            <ClusterButton key={t.tool} icon={t.icon} label={t.label} hint={t.key} active={t.tool === tool} onClick={() => pick(t.tool)} />
+        <div role="toolbar" aria-label="Workspace tools" className={cn("absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-0.5 rounded-lg bg-w-paper p-0.5 @3xl/board:left-1/2 @3xl/board:-translate-x-1/2", LIFT)}>
+          {keyTools.map((t) => (
+            <ClusterButton key={t.tool} icon={t.icon} label={t.tool === "sticky" ? "Note" : t.tool === "pin" ? "Pin" : t.label} hint={t.key} active={t.tool === tool} showLabel onClick={() => pick(t.tool)} />
           ))}
+          {advancedTools.length > 0 && (
+            <div ref={toolBox} className="relative" onKeyDown={(event) => { if (event.key === "Escape") setToolsOpen(false); }}>
+              <ClusterButton icon={DotsThree} label="More tools" active={toolsOpen || advancedTools.some((item) => item.tool === tool)} expanded={toolsOpen} onClick={() => setToolsOpen((open) => !open)} />
+              <AnimatePresence>
+                {toolsOpen && (
+                  <motion.div {...POPOVER_MOTION} className={cn("absolute bottom-full left-0 mb-2 w-56 space-y-0.5 rounded-lg bg-w-paper p-1", LIFT)}>
+                    {advancedTools.map((item) => (
+                      <button key={item.tool} type="button" onClick={() => { setToolsOpen(false); pick(item.tool); }} className={cn("flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-w-sm font-medium hover:bg-w-sand", FOCUS, item.tool === tool && "bg-w-invert text-w-oninvert")}>
+                        <item.icon size={15} weight={item.tool === tool ? "fill" : "bold"} />
+                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        <Keycap>{item.key}</Keycap>
+                      </button>
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          )}
           {canEdit && (
             <>
               <span aria-hidden className="mx-0.5 h-5 w-0.5 rounded-sm bg-w-line2" />
@@ -1631,12 +1703,12 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
           <input ref={fileInput} type="file" accept="image/*,video/mp4,video/webm,video/quicktime,.glb,model/gltf-binary" multiple hidden onChange={(e) => void addFiles(e.target.files)} />
         </div>
 
-        <div className="absolute bottom-16 right-3 z-20 flex items-center gap-0.5 @3xl/board:bottom-3 rounded-lg border-2 border-w-ink bg-w-paper/95 p-0.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
+        <div className={cn("absolute bottom-16 right-3 z-20 flex items-center gap-0.5 rounded-lg bg-w-paper p-0.5 @3xl/board:bottom-3", LIFT)}>
           <ClusterButton icon={MapTrifold} label={minimap ? "Hide minimap" : "Show minimap"} active={minimap} onClick={() => setMinimap((v) => !v)} />
           <ClusterButton icon={Minus} label="Zoom out" onClick={() => void flow.zoomOut({ duration: reduced() ? 0 : 180 })} />
           <ZoomPercent />
           <ClusterButton icon={Plus} label="Zoom in" onClick={() => void flow.zoomIn({ duration: reduced() ? 0 : 180 })} />
-          <ClusterButton icon={CornersOut} label="Fit to view" onClick={fit} />
+          <ClusterButton icon={CornersOut} label="Fit" showLabel onClick={fit} />
         </div>
       </div>
       </EmbedStage>
@@ -1689,7 +1761,7 @@ function ThingPicker({ onPick, onClose }: { onPick: (targets: string[]) => void;
   }, [query]);
   const list: Thing[] = typed ? [{ target: `${typed[1].toLowerCase()}:${typed[2]}`, kind: "Card", title: query.trim() }] : (found ?? []);
   return (
-    <div className="flex max-h-[min(26rem,60vh)] flex-col overflow-hidden rounded-lg border-2 border-w-ink bg-w-paper shadow-[0_3px_0_rgb(var(--w-ink))]">
+    <div className="flex max-h-[min(26rem,60vh)] flex-col overflow-hidden rounded-lg border border-w-line2 bg-w-paper shadow-[0_16px_32px_-22px_rgb(var(--w-ink)/0.5)]">
       <div className="flex items-center gap-2 border-b-2 border-w-line p-2">
         <input
           autoFocus
@@ -1708,7 +1780,7 @@ function ThingPicker({ onPick, onClose }: { onPick: (targets: string[]) => void;
           }}
           aria-label="Find a task, page, to-do, message or agent"
           placeholder="Find a task, page, to-do or message, or paste quest:..."
-          className="h-9 min-w-0 flex-1 rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-hidden placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+          className="h-8 min-w-0 flex-1 rounded-md border border-w-line2 bg-w-field px-2 text-w-sm outline-hidden placeholder:text-w-faint focus:border-w-teal focus:ring-1 focus:ring-w-teal/20"
         />
         <button type="button" onClick={onClose} aria-label="Close" className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-muted hover:bg-w-sand">
           <X size={14} weight="bold" />
@@ -1740,6 +1812,7 @@ interface GuideActions {
   toChat: () => void;
   toChannel: (id: string) => void;
   askAgent: (agent: WorldAgent) => void;
+  tidy?: () => void;
 }
 
 function SelectionBar({ count, agents, actions, channelHint }: { count: number; agents: WorldAgent[]; actions: GuideActions; channelHint: string | null }) {
@@ -1769,26 +1842,32 @@ function SelectionBar({ count, agents, actions, channelHint }: { count: number; 
           close();
         }
       }}
-      className="absolute left-1/2 top-16 z-20 -translate-x-1/2"
+      className="absolute left-1/2 top-16 z-20 w-max max-w-[calc(100%-1rem)] -translate-x-1/2"
     >
-      <div className="flex items-center gap-1 rounded-lg border-2 border-w-ink bg-w-paper/95 p-0.5 pl-2.5 shadow-[0_3px_0_rgb(var(--w-ink))]">
+      <div className={cn("flex flex-wrap items-center justify-center gap-1 rounded-lg bg-w-paper p-0.5 pl-2.5", LIFT)}>
         <span className="whitespace-nowrap text-w-xs font-semibold text-w-text2">{count} selected</span>
-        <button type="button" onClick={actions.toChat} className={cn(BTN_GHOST, BTN_SM, "gap-1.5")}>
+        {actions.tidy && (
+          <button type="button" onClick={actions.tidy} className={cn(BTN_GHOST, BTN_SM, "gap-1.5 whitespace-nowrap")}>
+            <Broom size={14} weight="bold" aria-hidden />
+            Tidy
+          </button>
+        )}
+        <button type="button" onClick={actions.toChat} className={cn(BTN_GHOST, BTN_SM, "gap-1.5 whitespace-nowrap")}>
           <Quotes size={14} weight="bold" aria-hidden />
           {count > MAX_QUOTED ? `Quote the first ${MAX_QUOTED}` : "Quote in chat"}
         </button>
-        <button type="button" aria-expanded={open === "channel"} onClick={() => setOpen(open === "channel" ? null : "channel")} className={cn(BTN_GHOST, BTN_SM, "gap-1.5")}>
+        <button type="button" aria-expanded={open === "channel"} onClick={() => setOpen(open === "channel" ? null : "channel")} className={cn(BTN_GHOST, BTN_SM, "gap-1.5 whitespace-nowrap")}>
           <Hash size={14} weight="bold" aria-hidden />
           Send to a channel
         </button>
-        <button type="button" aria-expanded={open === "agent"} onClick={() => setOpen(open === "agent" ? null : "agent")} className={cn(BTN_GHOST, BTN_SM, "gap-1.5")}>
+        <button type="button" aria-expanded={open === "agent"} onClick={() => setOpen(open === "agent" ? null : "agent")} className={cn(BTN_GHOST, BTN_SM, "gap-1.5 whitespace-nowrap")}>
           <At size={14} weight="bold" aria-hidden />
           Ask an agent
         </button>
       </div>
       <AnimatePresence>
         {open && (
-          <motion.div {...POPOVER_MOTION} className="nowheel absolute left-1/2 top-full mt-2 max-h-[min(20rem,50vh)] w-72 -translate-x-1/2 overflow-y-auto rounded-lg border-2 border-w-ink bg-w-paper p-1 shadow-[0_3px_0_rgb(var(--w-ink))]">
+          <motion.div {...POPOVER_MOTION} className="nowheel absolute left-1/2 top-full mt-2 max-h-[min(20rem,50vh)] w-72 -translate-x-1/2 overflow-y-auto rounded-lg border border-w-line2 bg-w-paper p-1 shadow-[0_16px_32px_-22px_rgb(var(--w-ink)/0.5)]">
             {open === "channel" ? (
               channels === null ? (
                 <p className="px-2 py-2 text-w-sm text-w-muted">{failed ? "Channels did not load. Try again." : "Loading channels"}</p>
@@ -1821,7 +1900,7 @@ function SelectionBar({ count, agents, actions, channelHint }: { count: number; 
   );
 }
 
-function ClusterButton({ icon: Icon, label, hint, active, disabled, onClick }: { icon: PhosphorIcon; label: string; hint?: string; active?: boolean; disabled?: boolean; onClick: () => void }) {
+function ClusterButton({ icon: Icon, label, hint, active, disabled, expanded, showLabel = false, onClick }: { icon: PhosphorIcon; label: string; hint?: string; active?: boolean; disabled?: boolean; expanded?: boolean; showLabel?: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
@@ -1829,10 +1908,12 @@ function ClusterButton({ icon: Icon, label, hint, active, disabled, onClick }: {
       onClick={onClick}
       aria-label={label}
       aria-pressed={active}
+      aria-expanded={expanded}
       title={hint ? `${label} (${hint})` : label}
-      className={cn("grid h-8 w-8 place-items-center rounded-md transition-colors disabled:pointer-events-none disabled:opacity-35", EASE, FOCUS, active ? "bg-w-invert text-w-oninvert" : "text-w-text2 hover:bg-w-sand hover:text-w-strong")}
+      className={cn("flex h-8 items-center justify-center gap-1.5 rounded-md px-2 transition-opacity duration-150 disabled:pointer-events-none disabled:opacity-35", !showLabel && "w-8 px-0", FOCUS, active ? "bg-w-invert text-w-oninvert" : "text-w-text2 hover:bg-w-sand hover:text-w-strong")}
     >
       <Icon size={16} weight={active ? "fill" : "bold"} />
+      {showLabel && <span className="hidden text-w-xs font-semibold @xl/board:inline">{label}</span>}
     </button>
   );
 }

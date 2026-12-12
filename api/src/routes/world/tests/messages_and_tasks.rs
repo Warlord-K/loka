@@ -1476,4 +1476,145 @@ mod message_route_tests {
          }
          Ok(())
      }
+
+    #[tokio::test]
+    async fn quick_start_and_send_accept_persist_return_and_forward_attachments() -> anyhow::Result<()> {
+        let Some(url) = loka_shared::test_db::url().await? else {
+            return Ok(());
+        };
+        let state = message_task_tests::state(&url).await?;
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email, name, world_role, active_org_id) VALUES ($1, 'Ana', 'write', $2) RETURNING id",
+        )
+        .bind(format!("quick-att-owner-{tag}@example.test"))
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(state.db.pool())
+        .await?;
+        let stranger: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email, name, world_role, active_org_id) VALUES ($1, 'Bo', 'write', $2) RETURNING id",
+        )
+        .bind(format!("quick-att-stranger-{tag}@example.test"))
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(state.db.pool())
+        .await?;
+        for uid in [owner, stranger] {
+            sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING")
+                .bind(loka_shared::orgs::DEFAULT_ORG)
+                .bind(uid)
+                .execute(state.db.pool())
+                .await?;
+        }
+        let runner_id = state
+            .runners
+            .register(owner, &loka_shared::runners::CreateRunner { name: format!("Mac {tag}"), platform: "macos".into() })
+            .await?
+            .runner
+            .id;
+        state.runners.heartbeat(runner_id, &json!({ "tools": ["claude"], "quick": true })).await?;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id, runner_id)
+             VALUES ($1, 'Pri', 'claude', 'sonnet', $2, $3, $4) RETURNING id",
+        )
+        .bind(format!("quick-att-agent-{tag}"))
+        .bind(owner)
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .bind(runner_id)
+        .fetch_one(state.db.pool())
+        .await?;
+        sqlx::query(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, status)
+             VALUES ($1, 'main', 'claude', 'sonnet', $2, 'active')",
+        )
+        .bind(agent_id)
+        .bind(format!("main-cli-{tag}"))
+        .execute(state.db.pool())
+        .await?;
+        let viewer = Viewer {
+            user: owner,
+            org: Some(loka_shared::orgs::DEFAULT_ORG),
+            role: Role::Write,
+            org_role: Some(loka_shared::orgs::OrgRole::Member),
+            instance_admin: false,
+        };
+        let png = state.world.insert_upload("image/png", "screen.png", b"\x89PNG\r\n\x1a\n", Some(owner)).await?;
+        let csv = state.world.insert_upload("text/csv", "sales.csv", b"day,total\nmon,99\n", Some(owner)).await?;
+        let pdf = state.world.insert_upload("application/pdf", "brief.pdf", b"%PDF-1.7\n", Some(owner)).await?;
+        let foreign = state.world.insert_upload("image/png", "foreign.png", b"\x89PNG\r\n\x1a\n", Some(stranger)).await?;
+
+        let bad_body: crate::routes::quick::StartQuick = serde_json::from_value(json!({
+            "text": "",
+            "attachments": [foreign.id]
+        }))?;
+        let refused = crate::routes::quick::start(
+            State(state.clone()),
+            Extension(viewer.clone()),
+            Path(agent_id),
+            Json(bad_body),
+        )
+        .await
+        .expect_err("foreign upload must be rejected");
+        assert_eq!(refused.0, StatusCode::BAD_REQUEST);
+
+        let start_body: crate::routes::quick::StartQuick = serde_json::from_value(json!({
+            "text": "",
+            "attachments": [png.id, csv.id]
+        }))?;
+        let (start_status, Json(started)) = crate::routes::quick::start(
+            State(state.clone()),
+            Extension(viewer.clone()),
+            Path(agent_id),
+            Json(start_body),
+        )
+        .await
+        .expect("attachment-only quick start succeeds");
+        assert_eq!(start_status, StatusCode::CREATED);
+        let session_id: Uuid = started["session_id"].as_str().unwrap().parse()?;
+        let start_run_id: Uuid = started["run_id"].as_str().unwrap().parse()?;
+        assert_eq!(started["message"]["body"], "");
+        assert_eq!(started["message"]["meta"]["attachments"].as_array().unwrap().len(), 2);
+
+        let (start_prompt, start_request): (String, Option<Value>) = sqlx::query_as(
+            "SELECT prompt, request FROM session_runs WHERE id = $1",
+        )
+        .bind(start_run_id)
+        .fetch_one(state.db.pool())
+        .await?;
+        assert!(start_prompt.contains("(1 image attached, you can see it)"));
+        assert!(start_prompt.contains("[attached file sales.csv]\n```\nday,total\nmon,99\n\n```"));
+        assert_eq!(start_request.as_ref().and_then(|r| r["attachments"].as_array()).map(Vec::len), Some(2));
+
+        let send_body: crate::routes::quick::QuickPost = serde_json::from_value(json!({
+            "text": "",
+            "attachments": [pdf.id]
+        }))?;
+        let (send_status, Json(sent)) = crate::routes::quick::send(
+            State(state.clone()),
+            Extension(viewer.clone()),
+            Path(session_id),
+            Json(send_body),
+        )
+        .await
+        .expect("attachment-only quick send succeeds");
+        assert_eq!(send_status, StatusCode::CREATED);
+        let send_run_id: Uuid = sent["run_id"].as_str().unwrap().parse()?;
+        assert_eq!(sent["message"]["meta"]["attachments"][0]["id"], json!(pdf.id));
+        let send_payloads = state.world.run_answer_payloads(send_run_id).await?;
+        assert_eq!(send_payloads.len(), 1);
+        assert_eq!(send_payloads[0]["attachments"][0]["id"], json!(pdf.id));
+
+        let Json(history) = crate::routes::quick::read(
+            State(state.clone()),
+            Extension(viewer.clone()),
+            Path(session_id),
+        )
+        .await
+        .expect("quick read returns persisted attachments");
+        let messages = history["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["meta"]["attachments"].as_array().unwrap().len(), 2);
+        assert_eq!(messages[1]["meta"]["attachments"][0]["id"], json!(pdf.id));
+        assert_eq!(history["title"], "screen.png");
+        Ok(())
+    }
  }

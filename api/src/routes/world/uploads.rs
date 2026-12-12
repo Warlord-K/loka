@@ -28,7 +28,7 @@ pub(super) fn readable_as_text(mime: &str, name: &str) -> bool {
     mime.starts_with("text/") || TEXT_TYPES.contains(&mime) || TEXT_EXTENSIONS.contains(&ext.as_str())
 }
 
-pub(super) async fn inline_files(state: &AppState, org: Option<Uuid>, attachments: &Value) -> Result<Value, StatusCode> {
+pub(crate) async fn inline_files(state: &AppState, org: Option<Uuid>, attachments: &Value) -> Result<Value, StatusCode> {
     let mut files = Vec::new();
     let mut budget = INLINE_TOTAL_CHARS;
     for attachment in attachments.as_array().into_iter().flatten() {
@@ -38,7 +38,7 @@ pub(super) async fn inline_files(state: &AppState, org: Option<Uuid>, attachment
         }
         let name = attachment.get("name").and_then(Value::as_str).unwrap_or("file");
         let id = attachment.get("id").and_then(Value::as_str).and_then(|id| id.parse::<Uuid>().ok());
-        let mut file = json!({ "name": name, "mime": mime, "id": id });
+        let mut file = json!({ "name": name, "mime": mime, "id": id, "size": attachment.get("size") });
         if let (true, Some(id)) = (readable_as_text(mime, name) && budget > 0, id) {
             if let Some((_, bytes)) = state.world.get_upload(id, org).await.map_err(internal)? {
                 if let Ok(text) = String::from_utf8(bytes) {

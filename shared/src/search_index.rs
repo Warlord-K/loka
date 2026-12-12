@@ -11,6 +11,8 @@ pub const INDEXES: &[(&str, &str, &str)] = &[
     ("idx_search_reports_body", "world_reports", "body"),
     ("idx_search_tasks_title", "agent_tasks", "title"),
     ("idx_search_tasks_description", "agent_tasks", "description"),
+    ("idx_search_reasoning_state_hypothesis", "quest_reasoning_state", "hypothesis"),
+    ("idx_search_reasoning_attempts_learning", "quest_reasoning_attempts", "key_learning"),
 ];
 
 pub fn enabled() -> bool {

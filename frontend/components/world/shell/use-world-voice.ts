@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { CALL_ABOUT_EVENT, readAbout } from "@/lib/canvas-quote";
 import { callReducer, isCallOf, NO_CALL } from "@/lib/call-state";
 import { escapeTaken, takeEscape } from "@/lib/escape";
@@ -187,28 +187,46 @@ export function useWorldVoice(deps: WorldVoiceDeps) {
 
   const speechStatus = useSpeechStatus();
 
-  return {
-    call,
-    callDispatch,
-    voiceAgentId,
-    voiceAgent,
-    callSlot,
-    onCallSlot,
-    callPill,
-    setCallPill,
-    inCallRef,
-    talkPressedAt,
-    talkNavigation,
-    injected,
-    setInjected,
-    talk,
-    speechStatus,
-    minimiseCall,
-    hangUpCall,
-    openQuickCall,
-    restoreCall,
-    openVoice,
-  };
+  return useMemo(
+    () => ({
+      call,
+      callDispatch,
+      voiceAgentId,
+      voiceAgent,
+      callSlot,
+      onCallSlot,
+      callPill,
+      setCallPill,
+      inCallRef,
+      talkPressedAt,
+      talkNavigation,
+      injected,
+      setInjected,
+      talk,
+      speechStatus,
+      minimiseCall,
+      hangUpCall,
+      openQuickCall,
+      restoreCall,
+      openVoice,
+    }),
+    [
+      call,
+      voiceAgentId,
+      voiceAgent,
+      callSlot,
+      onCallSlot,
+      callPill,
+      injected,
+      talk,
+      speechStatus,
+      minimiseCall,
+      hangUpCall,
+      openQuickCall,
+      restoreCall,
+      openVoice,
+    ],
+  );
 }
 
 export type WorldVoice = ReturnType<typeof useWorldVoice>;

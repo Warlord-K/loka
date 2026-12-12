@@ -45,6 +45,7 @@ export interface EngineOptions {
   onLeave: (placeId: string) => void;
   onExit?: (to: string) => void;
   fadeIn?: boolean;
+  hidden?: boolean;
   playerLook?: LokaLook;
 }
 
@@ -363,16 +364,30 @@ export class LokaEngine {
     this.weather = world.weather ?? weatherAt();
     this.weatherAmount = opts.reducedMotion || this.weather === "clear" ? 0 : 1;
     if (opts.fadeIn && !opts.reducedMotion) this.fade = { t: 0.2, dur: 0.4, mid: null };
+    this.hidden = Boolean(opts.hidden);
     this.bind();
-    this.resize();
-    this.last = performance.now();
-    this.raf = requestAnimationFrame(this.loop);
+    if (this.hidden) {
+      this.releaseBackings();
+    } else {
+      this.resize();
+      this.render();
+      this.last = performance.now();
+      this.raf = requestAnimationFrame(this.loop);
+    }
+  }
+
+  private releaseBackings(): void {
+    if (this.canvas.width !== 0) this.canvas.width = 0;
+    if (this.canvas.height !== 0) this.canvas.height = 0;
+    if (this.light.width !== 0) this.light.width = 0;
+    if (this.light.height !== 0) this.light.height = 0;
   }
 
   destroy(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.raf);
     for (const fn of this.cleanup) fn();
+    this.releaseBackings();
   }
 
   setPlayerLook(look: LokaLook): void {
@@ -451,7 +466,12 @@ export class LokaEngine {
     if (hidden === this.hidden || this.destroyed) return;
     this.hidden = hidden;
     cancelAnimationFrame(this.raf);
-    if (hidden) return;
+    if (hidden) {
+      this.releaseBackings();
+      return;
+    }
+    this.resize();
+    this.render();
     this.last = performance.now();
     this.due = 0;
     this.raf = requestAnimationFrame(this.loop);
@@ -729,6 +749,10 @@ export class LokaEngine {
   }
 
   resize(): void {
+    if (this.hidden) {
+      this.releaseBackings();
+      return;
+    }
     const box = this.canvas.getBoundingClientRect();
     const newArt = newArtOn();
     const dpr = newArt ? Math.min(Math.max(window.devicePixelRatio || 1, 1), MAX_DPR) : Math.min(window.devicePixelRatio || 1, 2);
@@ -803,13 +827,16 @@ export class LokaEngine {
     this.canvas.addEventListener("pointerdown", onPointerDown);
     this.canvas.addEventListener("pointermove", onPointerMove);
     const ro = new ResizeObserver(() => {
+      if (this.hidden) return;
       const w = this.w;
       const h = this.h;
       this.resize();
-      if ((w !== this.w || h !== this.h) && this.last > 0) this.render();
+      if (!this.hidden && (w !== this.w || h !== this.h) && this.last > 0) this.render();
     });
     ro.observe(this.canvas);
-    const onTextScale = () => this.resize();
+    const onTextScale = () => {
+      if (!this.hidden) this.resize();
+    };
     window.addEventListener(TEXT_SCALE_EVENT, onTextScale);
     this.cleanup.push(
       () => window.removeEventListener(TEXT_SCALE_EVENT, onTextScale),

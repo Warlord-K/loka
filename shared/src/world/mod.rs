@@ -26,9 +26,9 @@ mod tasks;
 mod pr_settlement;
 mod clarifications;
 mod messages;
+mod input_tags;
 mod notifications;
 mod usage;
-
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
@@ -50,9 +50,9 @@ pub use tasks::*;
 pub use pr_settlement::*;
 pub use clarifications::*;
 pub use messages::*;
+pub use input_tags::*;
 pub use notifications::*;
 pub use usage::*;
-
 pub const CHANNEL_EVENTS: &str = "world_events";
 
 pub const CHANNEL_INBOX: &str = "agent_inbox";

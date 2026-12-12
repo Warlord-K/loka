@@ -36,7 +36,7 @@ import {
   type PaneHistory,
 } from "@/lib/in-app-browser";
 import { EMBED_DRAG, embedDragData, parseWebTarget, pinTargetId, pinToWorkspace, watchPinTargets } from "@/lib/canvas-embeds";
-import { CloseButton, EmptyState, GHOST_ICON_BTN, WindowHeader } from "./settings-shell";
+import { CloseButton, EmptyStage, EmptyState, GHOST_ICON_BTN, WindowHeader } from "./settings-shell";
 import { AgentFace } from "./channel-ui";
 import { BrowserTile } from "./browser-view";
 import { saveDraft } from "./drafts";
@@ -317,9 +317,9 @@ export function InAppBrowser({
     return (
       <section className="flex h-full min-h-0 w-full flex-col">
         <WindowHeader title="Browser" onClose={inTab ? undefined : onClose} />
-        <div className="grid flex-1 place-items-center p-6">
-          <EmptyState icon={Globe} title="The browser lives in the Loka Mac app" description="Open Loka on your Mac to browse here with your agents and channels beside you." />
-        </div>
+        <EmptyStage>
+          <EmptyState size="lg" icon={Globe} title="The browser lives in the Loka Mac app" description="Open Loka on your Mac to browse here with your agents and channels beside you." />
+        </EmptyStage>
       </section>
     );
   }
@@ -1126,9 +1126,9 @@ function AgentPane(props: PaneProps & { agent: WorldAgent | null; visible: boole
         {agent ? (
           <BrowserTile key={agent.id} agentId={agent.id} questId={null} name={agent.name} hidden={!visible} />
         ) : (
-          <div className="grid h-full place-items-center p-6">
-            <EmptyState icon={UsersThree} title="Pick an agent to watch" description="Its browser shows here while it works, and you can take control when it needs you." />
-          </div>
+          <EmptyStage className="h-full">
+            <EmptyState size="lg" icon={UsersThree} title="Pick an agent to watch" description="Its browser shows here while it works, and you can take control when it needs you." />
+          </EmptyStage>
         )}
       </div>
     </>

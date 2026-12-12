@@ -4,10 +4,11 @@ import { useState, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
 import { useAvatar } from "@/lib/avatars";
 import { declaredAccessories, lookFor } from "@/lib/looks";
+import { ByteBudgetLru, dataUrlBytes } from "@/lib/portrait-cache";
 import { residentFor, type WorldAgent } from "@/lib/world";
 import { portraitUrl } from "./characters";
 import { context, makeCanvas } from "./pixels";
-import { artVersion, figurePortrait, onNewArtStatus } from "./sprites";
+import { artVersion, figurePortrait, newArtOn, onNewArtStatus } from "./sprites";
 import type { LokaLook } from "./types";
 
 const PALETTE = ["#0fa3a3", "#e0663d", "#7b5cc4", "#3f8f4f", "#c99a1a", "#c4507a", "#3a6fb5", "#8a5a3b"];
@@ -86,15 +87,35 @@ export interface Portrait {
 }
 
 const CLASSIC_ROWS = 17;
+const PORTRAIT_URL_CACHE_BYTES = 2 * 1024 * 1024;
+const PORTRAIT_URL_CACHE_MAX = 128;
 const LOADING: Portrait = { url: null, smooth: true };
-const classicPortraits = new Map<string, Portrait>();
-const newArtPortraits = new WeakMap<HTMLCanvasElement, Map<number, Portrait>>();
+const classicPortraits = new ByteBudgetLru<Portrait>({
+  maxBytes: PORTRAIT_URL_CACHE_BYTES,
+  maxEntries: PORTRAIT_URL_CACHE_MAX,
+});
+const newArtPortraits = new ByteBudgetLru<Portrait>({
+  maxBytes: PORTRAIT_URL_CACHE_BYTES,
+  maxEntries: PORTRAIT_URL_CACHE_MAX,
+});
+
+let newArtCacheVersion = -1;
+
+function syncNewArtPortraitCache(): void {
+  const current = artVersion();
+  if (current === newArtCacheVersion) return;
+  newArtCacheVersion = current;
+  if (!newArtOn()) newArtPortraits.clear();
+}
 
 function scaledUrl(src: HTMLCanvasElement, scale: number): string {
   const k = Math.max(1, Math.ceil((2 * CLASSIC_ROWS * scale) / src.height));
   const out = makeCanvas(src.width * k, src.height * k);
   context(out).drawImage(src, 0, 0, out.width, out.height);
-  return out.toDataURL("image/png");
+  const url = out.toDataURL("image/png");
+  out.width = 0;
+  out.height = 0;
+  return url;
 }
 
 function validLook(look: LokaLook): LokaLook {
@@ -116,21 +137,26 @@ function validLook(look: LokaLook): LokaLook {
 
 export function lookPortrait(look: LokaLook, scale = 3): Portrait | null {
   if (typeof document === "undefined" || !look || typeof look !== "object") return null;
+  syncNewArtPortraitCache();
   const resolved = validLook(look);
-  const figure = figurePortrait(resolved);
-  if (figure === undefined) return LOADING;
-  if (figure) {
-    const sizes = newArtPortraits.get(figure) ?? new Map<number, Portrait>();
-    newArtPortraits.set(figure, sizes);
-    const made = sizes.get(scale) ?? { url: scaledUrl(figure, scale), smooth: true };
-    sizes.set(scale, made);
-    return made;
-  }
   const key = `${scale}:${JSON.stringify(resolved)}`;
+  if (newArtOn()) {
+    const cached = newArtPortraits.get(key);
+    if (cached) return cached;
+    const figure = figurePortrait(resolved);
+    if (figure === undefined) return LOADING;
+    if (figure) {
+      const url = scaledUrl(figure, scale);
+      const made: Portrait = { url, smooth: true };
+      newArtPortraits.set(key, made, dataUrlBytes(url));
+      return made;
+    }
+  }
   let classic = classicPortraits.get(key);
   if (!classic) {
-    classic = { url: portraitUrl(resolved, scale), smooth: false };
-    classicPortraits.set(key, classic);
+    const url = portraitUrl(resolved, scale);
+    classic = { url, smooth: false };
+    classicPortraits.set(key, classic, dataUrlBytes(url));
   }
   return classic;
 }

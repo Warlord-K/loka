@@ -1,4 +1,5 @@
 import { canonicalBody, speciesFor, withoutHeadwear } from "@/lib/looks";
+import { ByteBudgetLru, canvasRgbaBytes } from "@/lib/portrait-cache";
 import {
   accessoryView,
   bodyFor,
@@ -27,6 +28,8 @@ export const LOAD_TIMEOUT_MS = 8000;
 export const RETRY_MS = 30_000;
 export const RETRY_MAX_MS = 5 * 60_000;
 export const FIGURE_CACHE = 48;
+export const PORTRAIT_CACHE_BYTES = 4 * 1024 * 1024;
+export const PORTRAIT_CACHE_MAX = 128;
 
 export interface Pose {
   idle: HTMLCanvasElement[];
@@ -78,6 +81,62 @@ const things = new WeakMap<object, ThingRef>();
 const figureBySheet = new WeakMap<object, { version: number; look: LokaLook; key: string | null }>();
 const figureByLook = new Map<string, Figure | null>();
 const thingCache = new Map<string, ThingImage>();
+function releaseCanvas(canvas: HTMLCanvasElement): void {
+  if (canvas.width !== 0) canvas.width = 0;
+  if (canvas.height !== 0) canvas.height = 0;
+}
+
+function releaseFigure(figure: Figure | null | undefined): void {
+  if (!figure) return;
+  const seen = new Set<HTMLCanvasElement>();
+  for (const pose of Object.values(figure.poses)) {
+    for (const c of pose.idle) {
+      if (!seen.has(c)) {
+        seen.add(c);
+        releaseCanvas(c);
+      }
+    }
+    for (const c of pose.walk) {
+      if (!seen.has(c)) {
+        seen.add(c);
+        releaseCanvas(c);
+      }
+    }
+  }
+}
+
+const portraitByLook = new ByteBudgetLru<HTMLCanvasElement | null>({
+  maxBytes: PORTRAIT_CACHE_BYTES,
+  maxEntries: PORTRAIT_CACHE_MAX,
+  onEvict: (_key, canvas) => {
+    if (canvas) releaseCanvas(canvas);
+  },
+});
+
+function clearSpriteCaches(): void {
+  for (const fig of figureByLook.values()) releaseFigure(fig);
+  figureByLook.clear();
+  portraitByLook.clear();
+  for (const thing of thingCache.values()) releaseCanvas(thing.img);
+  thingCache.clear();
+}
+
+function dropSpriteSheets(): void {
+  for (const timer of retryTimers.values()) clearTimeout(timer);
+  retryTimers.clear();
+  inflight.clear();
+  clearSpriteCaches();
+  if (active) {
+    for (const sheet of active.sheets.values()) {
+      if (sheet !== "loading" && sheet !== "failed") sheet.src = "";
+    }
+    active.sheets.clear();
+    active.atlas.src = "";
+    active = null;
+  }
+  loading = null;
+  atlasFailed = false;
+}
 
 export function rememberLook(sheet: object, look: LokaLook): void {
   looks.set(sheet, look);
@@ -130,7 +189,13 @@ let choice = 0;
 export async function chooseNewArt(on: boolean): Promise<boolean> {
   const mine = ++choice;
   wanted = on;
-  if (on) retryFailedSheets();
+  if (on) {
+    retryFailedSheets();
+  } else {
+    enabled = false;
+    dropSpriteSheets();
+    version += 1;
+  }
   announce();
   const ready = on ? await loadSprites() : false;
   if (mine !== choice) return wanted && active !== null;
@@ -141,6 +206,7 @@ export function showNewArt(on: boolean): void {
   const next = on && active !== null;
   if (enabled === next) return;
   enabled = next;
+  if (!next) clearSpriteCaches();
   version += 1;
   announce();
 }
@@ -186,8 +252,7 @@ export function loadSprites(url = STYLE_A): Promise<boolean> {
       const atlas = await loadImage(new URL(manifest.atlas, base).href, LOAD_TIMEOUT_MS);
       active = { manifest, atlas, base, sheets: new Map() };
       version += 1;
-      figureByLook.clear();
-      thingCache.clear();
+      clearSpriteCaches();
       return true;
     } catch (error) {
       console.warn("Sprite atlas failed to load, keeping the drawn art", error);
@@ -231,7 +296,9 @@ function fetchSheet(set: SpriteSet, name: string, tries: number): void {
       const recovered = set.sheets.get(name) === "failed";
       set.sheets.set(name, img);
       if (recovered) {
+        for (const fig of figureByLook.values()) releaseFigure(fig);
         figureByLook.clear();
+        portraitByLook.clear();
         version += 1;
       }
       announce();
@@ -270,11 +337,16 @@ function cachedFigure(key: string): Figure | null | undefined {
 }
 
 function keepFigure(key: string, figure: Figure | null): void {
+  const existing = figureByLook.get(key);
+  if (existing && existing !== figure) releaseFigure(existing);
   figureByLook.delete(key);
   figureByLook.set(key, figure);
   if (figureByLook.size <= FIGURE_CACHE) return;
   const oldest = figureByLook.keys().next().value;
-  if (oldest !== undefined) figureByLook.delete(oldest);
+  if (oldest !== undefined) {
+    releaseFigure(figureByLook.get(oldest));
+    figureByLook.delete(oldest);
+  }
 }
 
 function innate(body: string): string[] {
@@ -444,14 +516,85 @@ function figureFor(set: SpriteSet, look: LokaLook, { body, key: cacheKey }: Figu
   return figure;
 }
 
+function frontIdleFrame(
+  set: SpriteSet,
+  look: LokaLook,
+  { body, key: cacheKey }: FigureId,
+): { canvas: HTMLCanvasElement; anchor: Point; owned: boolean } | null | undefined {
+  const cached = cachedFigure(cacheKey);
+  if (cached === null) return null;
+  if (cached) {
+    return { canvas: cached.poses.down.idle[0], anchor: cached.poses.down.anchor, owned: false };
+  }
+  const spec = set.manifest.bodies[body];
+  const frontFrame = spec.views.front.idle[0];
+  if (!frontFrame) return null;
+  const own = innate(canonicalBody(look.body ?? "human"));
+  const names = (look.accessories ?? []).filter((a) => !spec.features.includes(a) && !own.includes(a));
+  const bodySheet = sheetOf(set, spec.atlas);
+  const frontSpecs = names
+    .map((a) => {
+      const acc = set.manifest.accessories[a];
+      const cutSpec = accessoryView(acc, spec, "front");
+      const slot = frontFrame.slots[acc.slot];
+      const layer = cutSpec ? wornLayer(frontFrame, acc.slot, cutSpec) : "hidden";
+      if (!slot || !cutSpec || layer === "hidden") return null;
+      return { acc, cutSpec, slot, behind: layer === "under" };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+  const sheets = frontSpecs.map((item) => sheetOf(set, item.acc.atlas));
+  if (bodySheet === undefined || sheets.includes(undefined)) return undefined;
+  if (bodySheet === null || sheets.includes(null)) return null;
+  const colours = coloursOf(look);
+  const bodyMap = swapMap(spec.swaps, colours);
+  const layers = frontSpecs.map((item, i) => {
+    const map = swapMap(item.acc.swaps, colours);
+    const img = cut(sheets[i] as HTMLImageElement, item.cutSpec.at, item.cutSpec.size, map, item.cutSpec.mirror);
+    return {
+      img,
+      x: item.slot[0] - item.cutSpec.pivot[0],
+      y: item.slot[1] - item.cutSpec.pivot[1],
+      behind: item.behind,
+    };
+  });
+  const pad = { left: 0, right: 0, top: 0, bottom: 0 };
+  for (const item of layers) {
+    pad.left = Math.max(pad.left, -item.x);
+    pad.top = Math.max(pad.top, -item.y);
+    pad.right = Math.max(pad.right, item.x + item.img.width - spec.size[0]);
+    pad.bottom = Math.max(pad.bottom, item.y + item.img.height - spec.size[1]);
+  }
+  const w = spec.size[0] + pad.left + pad.right;
+  const h = spec.size[1] + pad.top + pad.bottom;
+  const canvas = makeCanvas(w, h);
+  const ctx = context(canvas);
+  for (const item of layers) {
+    if (item.behind) ctx.drawImage(item.img, item.x + pad.left, item.y + pad.top);
+  }
+  const bodyCut = cut(bodySheet, frontFrame.at, spec.size, bodyMap);
+  ctx.drawImage(bodyCut, pad.left, pad.top);
+  releaseCanvas(bodyCut);
+  for (const item of layers) {
+    if (!item.behind) ctx.drawImage(item.img, item.x + pad.left, item.y + pad.top);
+    releaseCanvas(item.img);
+  }
+  const anchor: Point = [spec.anchor[0] + pad.left, spec.anchor[1] + pad.top];
+  return { canvas, anchor, owned: true };
+}
+
 export async function figurePreview(look: LokaLook): Promise<string | null> {
   if (!enabled || !active) return null;
   for (let tries = 0; tries < 80; tries++) {
+    if (!enabled || !active) return null;
     const shown = withArtOnly(active.manifest, withoutHeadwear(look), canonicalBody, innate);
     const id = figureKey(active, shown);
-    const figure = id ? figureFor(active, shown, id) : null;
-    if (figure === null) return null;
-    if (figure) return figure.poses.down.idle[0].toDataURL();
+    const front = id ? frontIdleFrame(active, shown, id) : null;
+    if (front === null) return null;
+    if (front) {
+      const url = front.canvas.toDataURL();
+      if (front.owned) releaseCanvas(front.canvas);
+      return url;
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return null;
@@ -459,26 +602,29 @@ export async function figurePreview(look: LokaLook): Promise<string | null> {
 
 const PORTRAIT_SHARE = 0.62;
 const PORTRAIT_RATIO = 14 / 17;
-const portraits = new WeakMap<Figure, HTMLCanvasElement>();
 
 export function figurePortrait(look: LokaLook): HTMLCanvasElement | null | undefined {
   if (!enabled || !active) return null;
   const shown = withArtOnly(active.manifest, withoutHeadwear(look), canonicalBody, innate);
   const id = figureKey(active, shown);
-  const figure = id ? figureFor(active, shown, id) : null;
-  if (!figure) return figure;
-  const hit = portraits.get(figure);
-  if (hit) return hit;
-  const pose = figure.poses.down;
-  const src = pose.idle[0];
+  if (!id) return null;
+  if (portraitByLook.has(id.key)) return portraitByLook.get(id.key) ?? null;
+  const front = frontIdleFrame(active, shown, id);
+  if (front === undefined) return undefined;
+  if (front === null) {
+    portraitByLook.set(id.key, null, 0);
+    return null;
+  }
+  const src = front.canvas;
   const data = context(src, { willReadFrequently: true }).getImageData(0, 0, src.width, src.height).data;
   let top = 0;
   while (top < src.height && !rowHasInk(data, src.width, top)) top += 1;
-  const h = Math.max(1, Math.round((pose.anchor[1] - top) * PORTRAIT_SHARE));
+  const h = Math.max(1, Math.round((front.anchor[1] - top) * PORTRAIT_SHARE));
   const w = Math.max(1, Math.round(h * PORTRAIT_RATIO));
   const out = makeCanvas(w, h);
-  context(out).drawImage(src, Math.round(pose.anchor[0] - w / 2), top, w, h, 0, 0, w, h);
-  portraits.set(figure, out);
+  context(out).drawImage(src, Math.round(front.anchor[0] - w / 2), top, w, h, 0, 0, w, h);
+  if (front.owned) releaseCanvas(src);
+  portraitByLook.set(id.key, out, canvasRgbaBytes(w, h));
   return out;
 }
 

@@ -248,7 +248,7 @@ export function AwayCard({ meId, agents, ready, hold, onAway, openRequest = 0 }:
               )}
 
               {summary && summary.routines.length > 0 && (
-                <Section index={next()} title="Routines and check-ins" rows>
+                <Section index={next()} title="Schedules and check-ins" rows>
                   {summary.routines.map((r) => (
                     <li key={`${r.agent_id}:${r.name}`} className="flex items-center gap-3 rounded-lg px-2 py-1.5 text-w-sm font-medium text-w-text2">
                       <Tile>{r.heartbeat ? <Heartbeat size={15} weight="duotone" /> : <CalendarDots size={15} weight="duotone" />}</Tile>

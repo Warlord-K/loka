@@ -9,6 +9,8 @@ pub const MAX_DAYS: i32 = 90;
 pub const LEDGER_RETENTION_DAYS: i32 = 90;
 pub const PROMPT_SCAFFOLD_ENV: &str = "WORLD_PROMPT_SCAFFOLD";
 
+type RunMeterPersistentRow = (bool, Option<chrono::DateTime<chrono::Utc>>, Option<i32>, i32);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptScaffold {
@@ -441,6 +443,9 @@ pub struct RunMeter {
     pub timeout_secs: Option<i64>,
     pub budget_left_usd: Option<f64>,
     pub wakes_left: Option<i64>,
+    pub attempt_num: Option<i32>,
+    pub persistent_deadline_remaining_secs: Option<i64>,
+    pub persistent_paused: bool,
 }
 
 fn format_usd(cost: f64) -> String {
@@ -498,7 +503,9 @@ pub fn meter_under_pressure(meter: &RunMeter) -> bool {
     };
     let wake_pressure = meter.wakes_left.is_some_and(|w| w <= 1);
     let context_pressure = !meter.compaction_active && meter.context_pct.is_some_and(|p| p >= 70);
-    time_pressure || spend_pressure || wake_pressure || context_pressure
+    let deadline_pressure = !meter.persistent_paused
+        && meter.persistent_deadline_remaining_secs.is_some_and(|rem| rem <= 600);
+    time_pressure || spend_pressure || wake_pressure || context_pressure || deadline_pressure
 }
 
 pub fn should_emit_meter(meter: &RunMeter, prev_tools: Option<u64>, elapsed_since_last_secs: Option<u64>) -> bool {
@@ -516,6 +523,9 @@ pub fn should_emit_meter(meter: &RunMeter, prev_tools: Option<u64>, elapsed_sinc
 
 pub fn format_meter(meter: &RunMeter) -> Option<String> {
     let mut parts = Vec::new();
+    if let Some(attempt) = meter.attempt_num.filter(|&n| n > 0) {
+        parts.push(format!("attempt #{attempt}"));
+    }
     if let Some(tools) = meter.tool_calls.filter(|&n| n > 0) {
         let unit = if tools == 1 { "tool" } else { "tools" };
         parts.push(format!("{tools} {unit}"));
@@ -533,6 +543,13 @@ pub fn format_meter(meter: &RunMeter) -> Option<String> {
         (None, Some(limit)) => parts.push(format!("0s/{}", format_timeout_limit(limit))),
         (Some(secs), None) => parts.push(format_elapsed(secs)),
         (None, None) => {}
+    }
+    if let Some(rem) = meter.persistent_deadline_remaining_secs {
+        if meter.persistent_paused {
+            parts.push(format!("deadline paused ({} left)", format_elapsed_short(rem.max(0))));
+        } else {
+            parts.push(format!("deadline {} left", format_elapsed_short(rem.max(0))));
+        }
     }
     let left_usd = meter.budget_left_usd.filter(|v| v.is_finite() && *v >= 0.0);
     let left_wakes = meter.wakes_left.filter(|&w| w >= 0);
@@ -956,6 +973,29 @@ impl WorldStore {
         } else {
             budget.as_ref().map_or(0.0, |b| b.spend_usd)
         };
+        let (attempt_num, persistent_deadline_remaining_secs, persistent_paused) = if let Some(tid) = resolved_task {
+            let row: Option<RunMeterPersistentRow> = sqlx::query_as(
+                "SELECT t.persistent_mode, t.persistent_deadline_at, t.persistent_paused_remaining_secs,
+                        COALESCE((SELECT MAX(a.attempt_num) FROM quest_reasoning_attempts a WHERE a.task_id = t.id), 0)
+                 FROM agent_tasks t WHERE t.id = $1",
+            )
+            .bind(tid)
+            .fetch_optional(self.pool())
+            .await?;
+            match row {
+                Some((true, deadline_at, paused_secs, latest_attempt)) => {
+                    let (rem, paused) = crate::persistent_reasoning::remaining_deadline_secs(
+                        deadline_at,
+                        paused_secs,
+                        chrono::Utc::now(),
+                    );
+                    (Some(latest_attempt.max(1)), rem, paused)
+                }
+                _ => (None, None, false),
+            }
+        } else {
+            (None, None, false)
+        };
         Ok(Some(RunMeter {
             tool_calls: (row.tool_calls > 0).then_some(row.tool_calls as u64),
             context_pct,
@@ -965,6 +1005,9 @@ impl WorldStore {
             timeout_secs: (row.timeout_secs > 0).then_some(row.timeout_secs),
             budget_left_usd: budget.as_ref().map(|b| (b.max_spend_usd - b.spend_usd).max(0.0)),
             wakes_left: budget.as_ref().map(|b| (i64::from(b.max_wakes) - b.wakes_used).max(0)),
+            attempt_num,
+            persistent_deadline_remaining_secs,
+            persistent_paused,
         }))
     }
 
@@ -1497,6 +1540,7 @@ mod tests {
             timeout_secs: Some(3600),
             budget_left_usd: Some(4.58),
             wakes_left: Some(6),
+            ..Default::default()
         };
         assert_eq!(
             format_meter(&full).as_deref(),
@@ -1512,6 +1556,7 @@ mod tests {
             timeout_secs: Some(3600),
             budget_left_usd: Some(14.58),
             wakes_left: Some(7),
+            ..Default::default()
         };
         assert_eq!(
             format_meter(&compacted).as_deref(),
@@ -1527,6 +1572,7 @@ mod tests {
             timeout_secs: None,
             budget_left_usd: Some(15.0),
             wakes_left: Some(1),
+            ..Default::default()
         };
         assert_eq!(
             format_meter(&partial).as_deref(),
@@ -1542,6 +1588,7 @@ mod tests {
             timeout_secs: Some(7200),
             budget_left_usd: None,
             wakes_left: None,
+            ..Default::default()
         };
         assert_eq!(
             format_meter(&long).as_deref(),
@@ -1562,6 +1609,7 @@ mod tests {
             timeout_secs: Some(3600),
             budget_left_usd: Some(14.80),
             wakes_left: Some(7),
+            ..Default::default()
         };
         assert!(!meter_under_pressure(&calm));
         assert!(should_emit_meter(&calm, None, None));

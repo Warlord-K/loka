@@ -59,6 +59,10 @@ pub fn set_command_rules(lease_id: Uuid, policy: loka_shared::command_rules::Pol
     }
 }
 
+pub fn policy_for_lease(lease_id: Uuid) -> Option<loka_shared::command_rules::Policy> {
+    RULES_RUNS.lock().unwrap().get(&lease_id).map(|run| run.policy.clone())
+}
+
 fn rules_run_for_process(pid: u32) -> Option<(Uuid, loka_shared::command_rules::Policy, Option<RulesRefresh>)> {
     let runs = RULES_RUNS.lock().unwrap();
     let mut current = pid;

@@ -154,7 +154,7 @@ function Resizer({ axis, onDrag }: { axis: "x" | "y"; onDrag: (delta: number) =>
       aria-orientation={axis === "x" ? "vertical" : "horizontal"}
       onPointerDown={start}
       className={cn(
-        "relative z-10 shrink-0 touch-none bg-w-term-raise transition-colors before:absolute before:content-[''] hover:bg-w-term-cursor/60",
+        "relative z-10 shrink-0 touch-none bg-w-term-raise before:absolute before:content-[''] hover:bg-w-term-cursor/60",
         axis === "x" ? "w-1 cursor-col-resize before:-inset-x-2 before:inset-y-0" : "h-1 cursor-row-resize before:-inset-y-2 before:inset-x-0",
       )}
     />
@@ -228,7 +228,7 @@ function QuickOpen({
 
   return (
     <div className="absolute inset-0 z-30 bg-w-ink/50" onPointerDown={onClose}>
-      <div onPointerDown={(e) => e.stopPropagation()} className="mx-auto mt-[8vh] w-[min(40rem,calc(100%-2rem))] overflow-hidden rounded-lg border-2 border-w-term-line bg-w-term-bar shadow-[0_6px_0_rgb(var(--w-ink))]">
+      <div onPointerDown={(e) => e.stopPropagation()} className="mx-auto mt-[8vh] w-[min(40rem,calc(100%-2rem))] overflow-hidden rounded-lg border-2 border-w-term-line bg-w-term-bar shadow-[0_4px_0_rgb(var(--w-ink)),0_18px_48px_-28px_rgb(var(--w-ink)/0.7)]">
         <div className="flex items-center gap-2 border-b border-w-term-line px-3">
           <MagnifyingGlass size={15} className="text-w-term-dim" />
           <input
@@ -312,14 +312,14 @@ function QuickOpen({
 function Picker({ sessions, agentName, onPick, onClose }: { sessions: SessionBrief[]; agentName: string; onPick: (s: SessionBrief) => void; onClose: () => void }) {
   return (
     <div className="grid h-full place-items-center p-4">
-      <div className="w-[min(30rem,100%)] rounded-lg border-2 border-w-term-line bg-w-term-bar p-4 text-w-term-text">
+      <div className="w-[min(30rem,100%)] rounded-lg border-2 border-w-term-line bg-w-term-bar p-4 text-w-term-text shadow-[0_4px_0_rgb(var(--w-ink))]">
         <p className={cn(PIXEL, "text-w-lg")}>Which folder?</p>
         <p className="mt-1 text-w-xs text-w-term-dim">{agentName} has more than one task going. Pick the one to open.</p>
         <ul className="mt-3 space-y-1.5">
           {sessions.map((s) => (
             <li key={s.id}>
               <button type="button" onClick={() => onPick(s)} className="flex w-full items-center gap-2 rounded-md border border-w-term-line px-3 py-2 text-left text-w-sm hover:border-w-term-cursor hover:bg-w-term-raise">
-                {s.running && <span className="h-2 w-2 shrink-0 rounded-full bg-w-term-green" />}
+                {s.running && <span className="shrink-0 font-mono text-w-3xs font-semibold uppercase text-w-term-green">Live</span>}
                 <span className="min-w-0 flex-1 truncate">{sessionTitle(s, agentName)}</span>
               </button>
             </li>
@@ -832,7 +832,7 @@ export function Workbench({
   const live = !!session?.running || liveJobs.length > 0;
   const dirtyCount = dirty.length;
 
-  const chromeBtn = "grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-term-dim transition-colors duration-150 hover:bg-w-term-raise hover:text-w-term-text motion-reduce:transition-none pointer-coarse:h-9 pointer-coarse:w-9";
+  const chromeBtn = "grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-term-dim transition-opacity duration-150 hover:bg-w-term-raise hover:text-w-term-text pointer-coarse:h-9 pointer-coarse:w-9";
   const header = (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-w-term-line bg-w-term-bar pl-2 pr-1.5 text-w-term-text">
       {inline ? (
@@ -854,7 +854,7 @@ export function Workbench({
       )}
       <span className="flex-1" />
       {wkey && (
-        <button type="button" onClick={() => setQuick("files")} className="hidden h-7 min-w-0 items-center gap-2 rounded-md border border-w-term-line bg-w-term-bg/60 px-2.5 text-w-xs text-w-term-dim transition-colors hover:border-w-term-dim hover:text-w-term-text @2xl/bench:flex">
+        <button type="button" onClick={() => setQuick("files")} className="hidden h-7 min-w-0 items-center gap-2 rounded-md border border-w-term-line bg-w-term-bg/60 px-2.5 text-w-xs text-w-term-dim hover:border-w-term-dim hover:text-w-term-text @2xl/bench:flex">
           <MagnifyingGlass size={12} weight="bold" className="shrink-0" />
           <span className="truncate">Go to file</span>
           <kbd className="ml-3 shrink-0 font-mono text-w-3xs">⌘P</kbd>
@@ -939,7 +939,7 @@ export function Workbench({
         )}
         {layout.left > 0 && (
           <>
-            <div style={compact ? undefined : { width: layout.left }} className={cn(compact ? "absolute inset-y-0 left-0 z-30 w-[min(20rem,85vw)] shadow-[4px_0_0_rgb(var(--w-ink))]" : "min-w-40 shrink-0")}>
+            <div style={compact ? undefined : { width: layout.left }} className={cn(compact ? "absolute inset-y-0 left-0 z-30 w-[min(20rem,85vw)] shadow-[8px_0_24px_-18px_rgb(var(--w-ink)/0.7)]" : "min-w-40 shrink-0")}>
               <FileTree
                 key={session.id}
                 sessionKey={wkey}
@@ -1024,8 +1024,8 @@ export function Workbench({
             <div
               style={compact ? undefined : { width: layout.right }}
               className={cn(
-                "flex flex-col border-l-2 border-w-line bg-w-paper text-w-text",
-                compact ? "absolute inset-y-0 right-0 z-30 w-[min(26rem,92vw)] shadow-[-4px_0_0_rgb(var(--w-ink))]" : "min-w-[18rem] shrink-0",
+                "flex flex-col border-l border-w-line bg-w-paper text-w-text",
+                compact ? "absolute inset-y-0 right-0 z-30 w-[min(26rem,92vw)] shadow-[-8px_0_24px_-18px_rgb(var(--w-ink)/0.7)]" : "min-w-[18rem] shrink-0",
               )}
             >
               <div className={cn(PANE_TAB_STRIP, "relative overflow-visible")}>
@@ -1046,9 +1046,9 @@ export function Workbench({
                     return (
                       <span
                         key={pane}
-                        className={cn("relative isolate flex h-7 max-w-44 shrink-0 items-center rounded-lg text-w-xs font-semibold transition-colors duration-150", layout.pane === pane ? "text-w-strong" : "text-w-text2 hover:bg-w-card/60")}
+                        className={cn("relative isolate flex h-7 max-w-44 shrink-0 items-center rounded-md text-w-xs font-semibold", layout.pane === pane ? "text-w-strong" : "text-w-text2 hover:bg-w-card/60")}
                       >
-                        {layout.pane === pane && <span aria-hidden className="absolute inset-0 -z-10 rounded-lg border-2 border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]" />}
+                        {layout.pane === pane && <span aria-hidden className="absolute inset-0 -z-10 rounded-md border-2 border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]" />}
                         <button type="button" role="tab" aria-selected={layout.pane === pane} onClick={() => patch({ pane })} className={cn("flex h-full min-w-0 items-center gap-1.5", extra ? "pl-2.5 pr-1" : "px-2.5")}>
                           {pane === "agent" && agent ? <AgentFace agent={agent} size={14} /> : <FolderSimple size={12} weight={layout.pane === pane ? "fill" : "bold"} className="shrink-0" />}
                           <span className="truncate">{extra?.running ? <Shimmer>{label}</Shimmer> : label}</span>
@@ -1069,13 +1069,13 @@ export function Workbench({
                     title="Add an agent, or another session of one, to this folder"
                     aria-expanded={adding}
                     onClick={() => setAdding((a) => !a)}
-                    className={cn("grid h-7 w-7 shrink-0 place-items-center rounded-md transition-colors hover:bg-w-card hover:text-w-strong", adding ? "bg-w-card text-w-strong" : "text-w-text2")}
+                    className={cn("grid h-7 w-7 shrink-0 place-items-center rounded-md hover:bg-w-card hover:text-w-strong", adding ? "bg-w-card text-w-strong" : "text-w-text2")}
                   >
                     <Plus size={12} weight="bold" />
                   </button>
                 )}
                 {adding && folderId && (
-                  <div className="absolute right-2 top-full z-40 mt-1 w-64 rounded-lg border-2 border-w-ink bg-w-paper p-1.5 text-w-text shadow-[0_3px_0_rgb(var(--w-ink))]">
+                  <div className="absolute right-2 top-full z-40 mt-1 w-64 rounded-lg border-2 border-w-ink bg-w-paper p-1.5 text-w-text shadow-[0_3px_0_rgb(var(--w-ink)),0_16px_32px_-22px_rgb(var(--w-ink)/0.5)]">
                     <p className="px-2 pb-1 pt-0.5 text-w-2xs text-w-muted">Each pick opens a new session in {session.title ?? "this folder"}.</p>
                     {helpers.length === 0 ? (
                       <p className="px-2 py-1.5 text-w-xs text-w-muted">No agents to add yet.</p>
@@ -1104,7 +1104,7 @@ export function Workbench({
                 type="button"
                 onClick={() => changes[0] && openChange(changes[0])}
                 disabled={!changes.length}
-                className="flex h-9 shrink-0 items-center gap-2 border-b-2 border-w-line px-3 text-left text-w-xs text-w-text transition-colors hover:bg-w-sand disabled:cursor-default disabled:hover:bg-transparent"
+                className="flex h-9 shrink-0 items-center gap-2 border-b border-w-line px-3 text-left text-w-xs text-w-text hover:bg-w-sand disabled:cursor-default disabled:hover:bg-transparent"
               >
                 <span className="font-semibold">
                   {changes.length} {changes.length === 1 ? "file" : "files"} changed
@@ -1120,7 +1120,7 @@ export function Workbench({
                     ) : null;
                   })}
                 </span>
-                {changes.length > 0 && <span className="rounded-md border-2 border-w-ink bg-w-lemon px-1.5 py-px text-w-2xs font-semibold text-w-strong">Review</span>}
+                {changes.length > 0 && <span className="rounded-md border border-w-line2 bg-w-lemon px-1.5 py-px text-w-2xs font-semibold text-w-strong">Review</span>}
               </button>
               <div className="min-h-0 flex-1 overflow-hidden bg-w-paper text-w-text">
                 {layout.pane === "executor" ? (

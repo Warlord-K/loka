@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import type { WorldAgent, WorldEvent } from "@/lib/world";
 import { AgentFace } from "./channel-ui";
 import { EASE_SMOOTH } from "./motion";
+import { ThoughtMatrix } from "./thought-matrix";
 import { Shimmer } from "./work-ui";
 
 export const TYPING_EVENT = "world-typing";
@@ -149,6 +150,7 @@ export function TypingLine({ agentId, channelId, replyTo = null, agents, ownerOf
                 ))}
               </span>
             )}
+            <ThoughtMatrix mode="badge" badgeVariant="wave" className="size-3" />
             <TypingWords names={names} owners={owners} />
           </motion.span>
         )}

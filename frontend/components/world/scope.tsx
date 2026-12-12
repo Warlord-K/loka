@@ -77,7 +77,7 @@ export function ScopeToggle({ others, className, labelClassName }: { others: num
   };
   const segment = (on: boolean) =>
     cn(
-      "relative isolate inline-flex h-full select-none items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-w-xs font-semibold transition-[color,transform,translate,scale,rotate] duration-200 ease-w-out active:scale-[0.96] active:duration-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal motion-reduce:transform-none",
+      "relative isolate inline-flex h-full select-none items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-w-xs font-semibold transition-[color,transform,translate,scale,rotate] duration-200 ease-w-out active:scale-[0.96] active:duration-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal motion-reduce:transform-none @md:px-2.5",
       on ? "text-w-oninvert" : "text-w-text2 hover:text-w-strong",
     );
   const pill = (
@@ -91,7 +91,7 @@ export function ScopeToggle({ others, className, labelClassName }: { others: num
           {...ENTER}
           role="group"
           aria-label="Whose things to show"
-          className={cn("inline-flex h-10 shrink-0 origin-right items-center rounded-lg border-2 border-w-line2 bg-w-card p-[3px]", className)}
+          className={cn("inline-flex h-8 shrink-0 origin-right items-center rounded-lg border-2 border-w-line2 bg-w-card p-0.5 pointer-coarse:h-10", className)}
         >
           <button type="button" aria-pressed={!all} onClick={() => choose(false)} title="Show only yours" className={segment(!all)}>
             {!all && pill}

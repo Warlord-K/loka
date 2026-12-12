@@ -238,6 +238,21 @@ pub struct AgentTask {
     #[sqlx(default)]
     #[serde(default)]
     pub handoff_note: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub persistent_mode: bool,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub persistent_deadline_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub persistent_paused_remaining_secs: Option<i32>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub verify_command: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub persistent_config: Option<serde_json::Value>,
 }
 
 impl AgentTask {

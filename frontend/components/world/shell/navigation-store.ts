@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useReducer, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import type { BrowserShow } from "@/lib/in-app-browser";
 import {
   centerColumns,
+  centerIndex,
   EMPTY_COMPANION,
   makeTab,
   openBeside,
@@ -11,6 +12,7 @@ import {
   placeBeside,
   rehomeHiddenMain,
   type Beside,
+  type Companion,
 } from "@/lib/companion";
 import {
   applyNavigationDestination,
@@ -71,6 +73,7 @@ export const VIEW_SLOT: Record<string, string> = {
   browser: "I",
   terminal: "T",
   quests: "Q",
+  agents: "G",
   quick: "K",
   workshop: "O",
 };
@@ -309,7 +312,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
   const [windowSyncNonce, setWindowSyncNonce] = useState(0);
   const [pagesReport, setPagesReport] = useState<ReportTarget>({ id: null, loaded: true, collection: "reports" });
   const [workspacesReport, setWorkspacesReport] = useState<ReportTarget>({ id: null, loaded: true, collection: "workspaces" });
-  const [lastBoardView, setLastBoardView] = useState<BoardView>("quests");
+  const [lastAgentsView, setLastAgentsView] = useState<"residents" | "teams">("residents");
   const [lastAcademy, setLastAcademy] = useState<{ tab?: "courses" | "progress" } & AcademyTarget>({});
   const openViewRef = useRef<(view: ViewTab) => void>(() => {});
   const lastWindowSync = useRef<string>("");
@@ -712,7 +715,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
   summonRef.current = summonAssistant;
 
   useEffect(() => {
-    if (board) setLastBoardView(board);
+    if (board === "residents" || board === "teams") setLastAgentsView(board);
   }, [board]);
   useEffect(() => {
     if (loka?.kind === "academy") setLastAcademy(loka);
@@ -866,7 +869,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
         setFocusedList(undefined);
       } else if (key === "view:pages" || key === "view:workspaces") {
         setReports(null);
-      } else if (key === "view:quests") {
+      } else if (key === "view:quests" || key === "view:agents") {
         setBoard(false);
         setFocusedTeam(null);
       } else if (key === "view:home") setHomeOpen(false);
@@ -1066,7 +1069,16 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
   openViewRef.current = openView;
 
   const openHome = (homeFront: boolean) => {
-    if (homeFront) return;
+    if (homeFront) {
+      const cs = companionStoreRef.current;
+      if (cs && tabbed && !benchOver) {
+        const current = cs.companionRef.current;
+        const at = paneOf(current, "view:home");
+        const pane = at >= 0 ? at : current.panes[current.focus]?.region === "center" ? current.focus : centerIndex(current);
+        if (pane >= 0) cs.hintPane(pane);
+      }
+      return;
+    }
     railNavigation.current = true;
     window.setTimeout(() => {
       railNavigation.current = false;
@@ -1209,6 +1221,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
         },
       }),
     openBoardFromShortcut: () => navigateSurface(() => setBoard("quests")),
+    openAgentsFromShortcut: () => navigateSurface(() => setBoard("residents")),
     openChatFromShortcut: () => navigateSurface(() => { raiseLayer("chat"); setChatOpen(true); }),
     openHistoryFromShortcut: () => navigateSurface(() => setHistory(null)),
     openQuickFromShortcut: () => navigateSurface(() => setQuick({})),
@@ -1223,7 +1236,8 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
     pushToast,
   });
 
-  const attachCompanion = (cs: CompanionStore) => {
+  const attachCompanionImpl = useRef<(cs: CompanionStore) => void>(() => {});
+  attachCompanionImpl.current = (cs: CompanionStore) => {
     companionStoreRef.current = cs;
     cs.openBesideRef.current = (kind, id, title) => {
       if (!cs.dockHostRef.current || (cs.companionOrigin.current && kind !== "patch") || (kind === "browser" && browserOpen)) return false;
@@ -1255,7 +1269,14 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
         moveTerminal("open");
         moveTerminal("minimize");
         cs.setCenterHosted(true);
-        cs.changeCompanion((c) => rehomeHiddenMain(openBeside(c, tab, side)));
+        const prev = cs.companionRef.current;
+        const existing = paneOf(prev, tab.key);
+        const apply = (c: Companion) => rehomeHiddenMain(openBeside(c, tab, side));
+        cs.changeCompanion(apply);
+        if (existing >= 0) {
+          const landed = paneOf(apply(prev), tab.key);
+          if (landed >= 0 && (centerColumns(prev).flat().length > 1 || prev.panes[existing]?.active === tab.key)) cs.hintPane(landed);
+        }
         then?.();
       }, cancelPendingNavigation());
       return true;
@@ -1280,111 +1301,164 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
       }, cancelPendingNavigation());
     };
   };
+  const attachCompanion = useCallback((cs: CompanionStore) => attachCompanionImpl.current(cs), []);
+  const openUsageSheet = useCallback(() => void navigateRef.current({ kind: "surface", show: () => setSheet({ kind: "agents", surface: "usage" }) }), []);
+  const openListsSurface = useCallback(() => void navigateRef.current({ kind: "surface", show: () => setListsOpen(true) }), []);
+  const openHistoryForAgent = useCallback((agentId: string) => void navigateRef.current({ kind: "surface", show: () => setHistory(agentId) }), []);
+  const openNpc = useCallback((item: { id: string; name: string; data: Record<string, unknown> }, navigation: NavigationRequest) => commitForeground(() => setLoka({ kind: "npc", id: item.id, name: item.name, data: item.data }), navigation), [commitForeground]);
+  const openDialogTarget = useCallback((target: Target, navigation: NavigationRequest) => commitForeground(() => setDialog(target), navigation), [commitForeground]);
+  const injectVoiceToAgent = useCallback((agentId: string, _text: string, request: NavigationRequest) => commitForeground(() => { raiseLayer("agent"); setDialog({ kind: "resident", id: agentId }); }, request), [commitForeground, raiseLayer]);
+  const openVoiceDialog = useCallback((agentId: string, navigation: NavigationRequest) => {
+    closePanelsForNavigation(true, navigation);
+    commitForeground(() => { raiseLayer("agent"); setDialog({ kind: "resident", id: agentId }); }, navigation);
+    setWindowSyncNonce((n) => n + 1);
+  }, [closePanelsForNavigation, commitForeground, raiseLayer]);
+  const openQuickForCall = useCallback((agentId: string, sessionId: string) => commitForeground(() => setQuick({ agentId, sessionId })), [commitForeground]);
+  const openChatSurface = useCallback(() => navigateSurface(() => { raiseLayer("chat"); setChatOpen(true); }, undefined, false), [raiseLayer]);
+  const openQuickSurface = useCallback(() => navigateSurface(() => setQuick({}), undefined, false), []);
+  const openBoardQuestsSurface = useCallback(() => navigateSurface(() => setBoard("quests"), undefined, false), []);
+  const openBoardAgentsSurface = useCallback(() => navigateSurface(() => setBoard("residents"), undefined, false), []);
+  const openListsKeepSurface = useCallback(() => navigateSurface(() => setListsOpen(true), undefined, false), []);
+  const openFolderShopSurface = useCallback(() => navigateSurface(() => setFolderShop(true), undefined, false), []);
+  const openHomeDefault = useCallback(() => commitForeground(() => setHomeOpen(true)), [commitForeground]);
+  const closePalette = useCallback(() => commitForeground(() => setPaletteOpen(false)), [commitForeground]);
+  const closePro = useCallback(() => commitForeground(() => setProOpen(false)), [commitForeground]);
+  const closeNotes = useCallback(() => commitForeground(() => setNotesOpen(false)), [commitForeground]);
+  const closeShortcuts = useCallback(() => commitForeground(() => setShortcutsOpen(false)), [commitForeground]);
+  const closeCreatingAgent = useCallback(() => commitForeground(() => setCreatingAgent(false)), [commitForeground]);
+  const closeYou = useCallback(() => commitForeground(() => setYouOpen(false)), [commitForeground]);
+  const closeFolderShop = useCallback(() => commitForeground(() => setFolderShop(false)), [commitForeground]);
+  const closeChangelog = useCallback(() => commitForeground(() => setChangelogOpen(false)), [commitForeground]);
+  const closeBrowser = useCallback(() => commitForeground(() => setBrowserOpen(false)), [commitForeground]);
+  const closeQuick = useCallback(() => commitForeground(() => setQuick(false)), [commitForeground]);
+  const closeLoka = useCallback(() => commitForeground(() => setLoka(null)), [commitForeground]);
+  const closeSheet = useCallback(() => commitForeground(() => setSheet(null)), [commitForeground]);
+  const closeWorkbenchModal = useCallback((request?: NavigationRequest) => commitForeground(() => { setWorkbench(null); canvasRef.current?.focus(); }, request), [commitForeground, canvasRef]);
+  const openHistorySession = useCallback((agentId: string | null, focus: (SessionFocus & { page?: QuestRoomPage; request?: number }) | null) => commitForeground(() => { setHistory(agentId); setHistoryFocus(focus); }), [commitForeground]);
+  const openHistorySurface = useCallback((agentId: string | null, focus: SessionFocus | null) => navigateSurface(() => { setHistory(agentId); setHistoryFocus(focus); }), []);
+  const closeHistory = useCallback(() => commitForeground(() => { setHistory(false); setHistoryFocus(null); }), [commitForeground]);
+  const selectBoardView = useCallback((view: BoardView) => { if (view === "residents" || view === "teams") setLastAgentsView(view); navigateSurface(() => setBoard(view)); }, []);
+  const selectBoardTeams = useCallback(() => navigateSurface(() => setBoard("teams")), []);
+  const selectReportsTarget = useCallback((target: ReportTarget | null) => commitForeground(() => setReports(target)), [commitForeground]);
+  const selectPagesReport = useCallback((next: ReportTarget, request?: NavigationRequest) => commitForeground(() => { setPagesReport(next); setReports(next); }, request), [commitForeground]);
+  const selectWorkspacesReport = useCallback((next: ReportTarget, request?: NavigationRequest) => commitForeground(() => { setWorkspacesReport(next); setReports(next); }, request), [commitForeground]);
+  const openSheetAgents = useCallback((surface: "schedules" | "usage" | "feeds", agentId?: string) => navigateSurface(() => setSheet({ kind: "agents", surface, agentId })), []);
+  const setSheetForeground = useCallback((next: PlaceSheet | null) => commitForeground(() => setSheet(next)), [commitForeground]);
+  const closeSheetFocus = useCallback(() => commitForeground(() => { setSheet(null); canvasRef.current?.focus(); }), [commitForeground, canvasRef]);
+  const closeLokaFocus = useCallback(() => commitForeground(() => { setLoka(null); setWaitingOn(null); canvasRef.current?.focus(); }), [commitForeground, canvasRef]);
+  const closeYouFull = useCallback(() => commitForeground(() => { setYouOpen(false); setFocusSection(null); }), [commitForeground]);
+  const closeFolderShopToHistory = useCallback(() => navigateSurface(() => { setFolderShop(false); setHistory(null); }), []);
+  const openTravelFromMap = useCallback(() => commitForeground(() => { setMapOpen(false); setLoka({ kind: "travel" }); }), [commitForeground]);
+  const openPaletteState = useCallback((open: boolean, request?: NavigationRequest) => { if (open) showAuxiliary(() => setPaletteOpen(true), request); else commitForeground(() => setPaletteOpen(false), request); }, [showAuxiliary, commitForeground]);
+  const openProAuxiliary = useCallback((request?: NavigationRequest) => showAuxiliary(() => setProOpen(true), request), [showAuxiliary]);
+  const openShortcutsAuxiliary = useCallback((request?: NavigationRequest) => showAuxiliary(() => setShortcutsOpen(true), request), [showAuxiliary]);
+  const openNotesAuxiliary = useCallback((request?: NavigationRequest) => showAuxiliary(() => setNotesOpen(true), request), [showAuxiliary]);
+  const openWorkshopFromPalette = useCallback((target: string | null) => navigateSurface(() => setWorkbench(target ? { agentId: target } : {})), []);
+  const openHomeFromPalette = useCallback(() => navigateSurface(() => setHomeOpen(true)), []);
+  const openQuestsFromPalette = useCallback(() => navigateSurface(() => setBoard("quests")), []);
+  const openChatFromPalette = useCallback(() => navigateSurface(() => { raiseLayer("chat"); setChatOpen(true); }), [raiseLayer]);
+  const openHistoryFromPalette = useCallback(() => navigateSurface(() => setHistory(null)), []);
+  const openFolderShopFromPalette = useCallback(() => navigateSurface(() => setFolderShop(true)), []);
+  const openListsFromPalette = useCallback(() => navigateSurface(() => setListsOpen(true)), []);
+  const openYouPageFromPalette = useCallback((focusId: string, navigation: NavigationRequest) => void navigate({ kind: "surface", show: (accepted) => { setYouOpen(true); setFocusSection({ id: focusId, at: accepted.request }); } }, navigation), [navigate]);
+  const toggleMapFromPalette = useCallback((navigation: NavigationRequest) => commitForeground(() => setMapShown((o) => !o), navigation), [commitForeground]);
+  const openMusicFromPalette = useCallback((navigation: NavigationRequest) => commitForeground(() => setMusicOpen(true), navigation), [commitForeground]);
+  const openPaletteSheetJump = useCallback((apply: () => PlaceSheet | "agents" | "teams" | "travel" | "new-agent", navigation: NavigationRequest) => {
+    navigateSurface(() => {
+      const target = apply();
+      if (target === "agents") setBoard("residents");
+      else if (target === "teams") setBoard("teams");
+      else if (target === "travel") setLoka({ kind: "travel" });
+      else if (target === "new-agent") setCreatingAgent(true);
+      else setSheet(target);
+    }, navigation);
+  }, []);
+  const startTerminalInTab = useCallback((after?: () => void) => commitForeground(() => { moveTerminal("open"); moveTerminal("minimize"); after?.(); }, after ? cancelPendingNavigation() : undefined), [commitForeground, cancelPendingNavigation]);
+  const minimizeTerminalForeground = useCallback(() => commitForeground(() => moveTerminal("minimize")), [commitForeground]);
+  const closeTerminalForeground = useCallback(() => commitForeground(() => moveTerminal("close")), [commitForeground]);
+  const openBoardForInteract = useCallback((navigation: NavigationRequest) => void navigate({ kind: "surface", show: () => setBoard("quests") }, navigation), [navigate]);
+  const showAcademyFromOffer = useCallback((challengeId: string) => navigateSurface(() => setLoka({ kind: "academy", challengeId })), []);
+  const minimizeTerminal = useCallback(() => moveTerminal("minimize"), []);
+  const closeTerminal = useCallback(() => moveTerminal("close"), []);
+  const coverTerminal = useCallback(() => moveTerminal("cover"), []);
 
-  return {
-    dialog, board, creatingAgent, history, quick, historyFocus, setHistoryFocus, questRoomOpen, notesOpen,
-    chatOpen, homeOpen, awayDigest, setAwayDigest, awayRequest, setAwayRequest,
-    proOpen, listsOpen, todoPeek, setTodoPeek, worldLink, linkedPlaceName, linkedMap, setLinkedMap,
-    navigationRequest, worldLinkRequest, linkedTravelPending, traveling, travelRun,
-    reports, focusedList, setFocusedList, reportLeaveRequest, todoFocus, setTodoFocus, reportsVisible,
-    sheet, loka, lokaRef, waitingOn, setWaitingOn, mapOpen, setMapOpen, mapShown, setMapShown, musicOpen, setMusicOpen,
-    updateWorldLink, cancelPendingNavigation, commitForeground, clearWorldLink,
-    terminalPresence, terminalOpen, terminalWindowed, ...terminalHost,
-    browserOpen, browserFrontRef, terminalBesideRef, browserUrl, setBrowserUrl, browserShow, setBrowserShow,
-    sideId, rememberSide, terminalTabShown, terminalHasTabRef, tabbedTerminalHostRef, sideRef,
-    changelogOpen, folderShop, terminalFeature, browserFeature, youOpen, focusSection, setFocusSection,
-    paletteOpen, shortcutsOpen, paletteQuery, setPaletteQuery, workbench, closeWorkbench, workbenchCloseNavigation, benchOver,
-    chatChannel, chatAgent, agentMessageFocus, setAgentMessageFocus, agentTabRequest, setAgentTabRequest,
-    messageJump, setMessageJump, chatFocus, chatChannelFocus, chatLast, rememberChat, chatAgentsRef, recentAgents, recent,
-    windowSyncNonce, setWindowSyncNonce, pagesReport, setPagesReport, workspacesReport, setWorkspacesReport,
-    lastBoardView, setLastBoardView, lastAcademy, lastWindowSync, railNavigation, openViewRef, windowOpenRef, overlayRef,
-    boardSelection, boardId, workspaceDetail, setWorkspaceDetail, railDetail, inWorkspace, focusedTeamRecord,
-    clearMessageFocus, dismissMessageFocus, showAuxiliary, closeChat, closePanelsForNavigation,
-    navigate, navigateRef, navigateSurface, openTerminal, runTerminalCommand, openSettings, openAgent, openSection,
-    openDevices, openCreateAgent, openPalette, openNotes, summonAssistant, summonRef,
-    sideHostRef, chatBesideRef, lastChatTabKeyRef, quoteStateRef, quoteHintRef, quoteTabRef,
-    hasNonTabModal, questRoomInMain, windowOpen, overlay, menu, otherMenu, dialogAgent, lowerWindow, baseWindowKey, windowKey, terminalFront, keyboardOpen,
-    closeDialog, closeReports, closeLists, closeBoard, clearHostedWindowFlags, clearViewFlag,
-    closeAllWindows, clearStage, closeWindow, openWorkshopFor, openSurface, followOpens, runAction,
-    fixRefusal, profileAction, openView, openHome, shellHome, startTerminalTab, openActionRef, attachCompanion,
-    openUsageSheet: useCallback(() => void navigateRef.current({ kind: "surface", show: () => setSheet({ kind: "agents", surface: "usage" }) }), []),
-    openListsSurface: useCallback(() => void navigateRef.current({ kind: "surface", show: () => setListsOpen(true) }), []),
-    openHistoryForAgent: useCallback((agentId: string) => void navigateRef.current({ kind: "surface", show: () => setHistory(agentId) }), []),
-    openNpc: useCallback((item: { id: string; name: string; data: Record<string, unknown> }, navigation: NavigationRequest) => commitForeground(() => setLoka({ kind: "npc", id: item.id, name: item.name, data: item.data }), navigation), [commitForeground]),
-    openDialogTarget: useCallback((target: Target, navigation: NavigationRequest) => commitForeground(() => setDialog(target), navigation), [commitForeground]),
-    injectVoiceToAgent: useCallback((agentId: string, _text: string, request: NavigationRequest) => commitForeground(() => { raiseLayer("agent"); setDialog({ kind: "resident", id: agentId }); }, request), [commitForeground, raiseLayer]),
-    openVoiceDialog: useCallback((agentId: string, navigation: NavigationRequest) => {
-      closePanelsForNavigation(true, navigation);
-      commitForeground(() => { raiseLayer("agent"); setDialog({ kind: "resident", id: agentId }); }, navigation);
-      setWindowSyncNonce((n) => n + 1);
-    }, [closePanelsForNavigation, commitForeground, raiseLayer]),
-    openQuickForCall: useCallback((agentId: string, sessionId: string) => commitForeground(() => setQuick({ agentId, sessionId })), [commitForeground]),
-    openChatSurface: useCallback(() => navigateSurface(() => { raiseLayer("chat"); setChatOpen(true); }, undefined, false), [raiseLayer]),
-    openQuickSurface: useCallback(() => navigateSurface(() => setQuick({}), undefined, false), []),
-    openBoardQuestsSurface: useCallback(() => navigateSurface(() => setBoard("quests"), undefined, false), []),
-    openListsKeepSurface: useCallback(() => navigateSurface(() => setListsOpen(true), undefined, false), []),
-    openFolderShopSurface: useCallback(() => navigateSurface(() => setFolderShop(true), undefined, false), []),
-    openHomeDefault: useCallback(() => commitForeground(() => setHomeOpen(true)), [commitForeground]),
-    closePalette: useCallback(() => commitForeground(() => setPaletteOpen(false)), [commitForeground]),
-    closePro: useCallback(() => commitForeground(() => setProOpen(false)), [commitForeground]),
-    closeNotes: useCallback(() => commitForeground(() => setNotesOpen(false)), [commitForeground]),
-    closeShortcuts: useCallback(() => commitForeground(() => setShortcutsOpen(false)), [commitForeground]),
-    closeCreatingAgent: useCallback(() => commitForeground(() => setCreatingAgent(false)), [commitForeground]),
-    closeYou: useCallback(() => commitForeground(() => setYouOpen(false)), [commitForeground]),
-    closeFolderShop: useCallback(() => commitForeground(() => setFolderShop(false)), [commitForeground]),
-    closeChangelog: useCallback(() => commitForeground(() => setChangelogOpen(false)), [commitForeground]),
-    closeBrowser: useCallback(() => commitForeground(() => setBrowserOpen(false)), [commitForeground]),
-    closeQuick: useCallback(() => commitForeground(() => setQuick(false)), [commitForeground]),
-    closeLoka: useCallback(() => commitForeground(() => setLoka(null)), [commitForeground]),
-    closeSheet: useCallback(() => commitForeground(() => setSheet(null)), [commitForeground]),
-    closeWorkbenchModal: useCallback((request?: NavigationRequest) => commitForeground(() => { setWorkbench(null); canvasRef.current?.focus(); }, request), [commitForeground, canvasRef]),
-    openHistorySession: useCallback((agentId: string | null, focus: (SessionFocus & { page?: QuestRoomPage; request?: number }) | null) => commitForeground(() => { setHistory(agentId); setHistoryFocus(focus); }), [commitForeground]),
-    openHistorySurface: useCallback((agentId: string | null, focus: SessionFocus | null) => navigateSurface(() => { setHistory(agentId); setHistoryFocus(focus); }), []),
-    closeHistory: useCallback(() => commitForeground(() => { setHistory(false); setHistoryFocus(null); }), [commitForeground]),
-    selectBoardView: useCallback((view: BoardView) => { setLastBoardView(view); navigateSurface(() => setBoard(view)); }, []),
-    selectBoardTeams: useCallback(() => navigateSurface(() => setBoard("teams")), []),
-    selectReportsTarget: useCallback((target: ReportTarget | null) => commitForeground(() => setReports(target)), [commitForeground]),
-    selectPagesReport: useCallback((next: ReportTarget, request?: NavigationRequest) => commitForeground(() => { setPagesReport(next); setReports(next); }, request), [commitForeground]),
-    selectWorkspacesReport: useCallback((next: ReportTarget, request?: NavigationRequest) => commitForeground(() => { setWorkspacesReport(next); setReports(next); }, request), [commitForeground]),
-    openSheetAgents: useCallback((surface: "schedules" | "usage" | "feeds", agentId?: string) => navigateSurface(() => setSheet({ kind: "agents", surface, agentId })), []),
-    setSheetForeground: useCallback((next: PlaceSheet | null) => commitForeground(() => setSheet(next)), [commitForeground]),
-    closeSheetFocus: useCallback(() => commitForeground(() => { setSheet(null); canvasRef.current?.focus(); }), [commitForeground, canvasRef]),
-    closeLokaFocus: useCallback(() => commitForeground(() => { setLoka(null); setWaitingOn(null); canvasRef.current?.focus(); }), [commitForeground, canvasRef]),
-    closeYouFull: useCallback(() => commitForeground(() => { setYouOpen(false); setFocusSection(null); }), [commitForeground]),
-    closeFolderShopToHistory: useCallback(() => navigateSurface(() => { setFolderShop(false); setHistory(null); }), []),
-    openTravelFromMap: useCallback(() => commitForeground(() => { setMapOpen(false); setLoka({ kind: "travel" }); }), [commitForeground]),
-    openPaletteState: useCallback((open: boolean, request?: NavigationRequest) => { if (open) showAuxiliary(() => setPaletteOpen(true), request); else commitForeground(() => setPaletteOpen(false), request); }, [showAuxiliary, commitForeground]),
-    openProAuxiliary: useCallback((request?: NavigationRequest) => showAuxiliary(() => setProOpen(true), request), [showAuxiliary]),
-    openShortcutsAuxiliary: useCallback((request?: NavigationRequest) => showAuxiliary(() => setShortcutsOpen(true), request), [showAuxiliary]),
-    openNotesAuxiliary: useCallback((request?: NavigationRequest) => showAuxiliary(() => setNotesOpen(true), request), [showAuxiliary]),
-    openWorkshopFromPalette: useCallback((target: string | null) => navigateSurface(() => setWorkbench(target ? { agentId: target } : {})), []),
-    openHomeFromPalette: useCallback(() => navigateSurface(() => setHomeOpen(true)), []),
-    openQuestsFromPalette: useCallback(() => navigateSurface(() => setBoard("quests")), []),
-    openChatFromPalette: useCallback(() => navigateSurface(() => { raiseLayer("chat"); setChatOpen(true); }), [raiseLayer]),
-    openHistoryFromPalette: useCallback(() => navigateSurface(() => setHistory(null)), []),
-    openFolderShopFromPalette: useCallback(() => navigateSurface(() => setFolderShop(true)), []),
-    openListsFromPalette: useCallback(() => navigateSurface(() => setListsOpen(true)), []),
-    openYouPageFromPalette: useCallback((focusId: string, navigation: NavigationRequest) => void navigate({ kind: "surface", show: (accepted) => { setYouOpen(true); setFocusSection({ id: focusId, at: accepted.request }); } }, navigation), [navigate]),
-    toggleMapFromPalette: useCallback((navigation: NavigationRequest) => commitForeground(() => setMapShown((o) => !o), navigation), [commitForeground]),
-    openMusicFromPalette: useCallback((navigation: NavigationRequest) => commitForeground(() => setMusicOpen(true), navigation), [commitForeground]),
-    openPaletteSheetJump: useCallback((apply: () => PlaceSheet | "teams" | "travel" | "new-agent", navigation: NavigationRequest) => {
-      navigateSurface(() => {
-        const target = apply();
-        if (target === "teams") setBoard("teams");
-        else if (target === "travel") setLoka({ kind: "travel" });
-        else if (target === "new-agent") setCreatingAgent(true);
-        else setSheet(target);
-      }, navigation);
-    }, []),
-    startTerminalInTab: useCallback((after?: () => void) => commitForeground(() => { moveTerminal("open"); moveTerminal("minimize"); after?.(); }, after ? cancelPendingNavigation() : undefined), [commitForeground, cancelPendingNavigation]),
-    minimizeTerminalForeground: useCallback(() => commitForeground(() => moveTerminal("minimize")), [commitForeground]),
-    closeTerminalForeground: useCallback(() => commitForeground(() => moveTerminal("close")), [commitForeground]),
-    openBoardForInteract: useCallback((navigation: NavigationRequest) => void navigate({ kind: "surface", show: () => setBoard("quests") }, navigation), [navigate]),
-    showAcademyFromOffer: useCallback((challengeId: string) => navigateSurface(() => setLoka({ kind: "academy", challengeId })), []),
-    minimizeTerminal: useCallback(() => moveTerminal("minimize"), []),
-    closeTerminal: useCallback(() => moveTerminal("close"), []),
-    coverTerminal: useCallback(() => moveTerminal("cover"), []),
-  };
+  return useMemo(
+    () => ({
+      dialog, board, creatingAgent, history, quick, historyFocus, setHistoryFocus, questRoomOpen, notesOpen,
+      chatOpen, homeOpen, awayDigest, setAwayDigest, awayRequest, setAwayRequest,
+      proOpen, listsOpen, todoPeek, setTodoPeek, worldLink, linkedPlaceName, linkedMap, setLinkedMap,
+      navigationRequest, worldLinkRequest, linkedTravelPending, traveling, travelRun,
+      reports, focusedList, setFocusedList, reportLeaveRequest, todoFocus, setTodoFocus, reportsVisible,
+      sheet, loka, lokaRef, waitingOn, setWaitingOn, mapOpen, setMapOpen, mapShown, setMapShown, musicOpen, setMusicOpen,
+      updateWorldLink, cancelPendingNavigation, commitForeground, clearWorldLink,
+      terminalPresence, terminalOpen, terminalWindowed, ...terminalHost,
+      browserOpen, browserFrontRef, terminalBesideRef, browserUrl, setBrowserUrl, browserShow, setBrowserShow,
+      sideId, rememberSide, terminalTabShown, terminalHasTabRef, tabbedTerminalHostRef, sideRef,
+      changelogOpen, folderShop, terminalFeature, browserFeature, youOpen, focusSection, setFocusSection,
+      paletteOpen, shortcutsOpen, paletteQuery, setPaletteQuery, workbench, closeWorkbench, workbenchCloseNavigation, benchOver,
+      chatChannel, chatAgent, agentMessageFocus, setAgentMessageFocus, agentTabRequest, setAgentTabRequest,
+      messageJump, setMessageJump, chatFocus, chatChannelFocus, chatLast, rememberChat, chatAgentsRef, recentAgents, recent,
+      windowSyncNonce, setWindowSyncNonce, pagesReport, setPagesReport, workspacesReport, setWorkspacesReport,
+      lastAgentsView, setLastAgentsView, lastAcademy, lastWindowSync, railNavigation, openViewRef, windowOpenRef, overlayRef,
+      boardSelection, boardId, workspaceDetail, setWorkspaceDetail, railDetail, inWorkspace, focusedTeamRecord,
+      clearMessageFocus, dismissMessageFocus, showAuxiliary, closeChat, closePanelsForNavigation,
+      navigate, navigateRef, navigateSurface, openTerminal, runTerminalCommand, openSettings, openAgent, openSection,
+      openDevices, openCreateAgent, openPalette, openNotes, summonAssistant, summonRef,
+      sideHostRef, chatBesideRef, lastChatTabKeyRef, quoteStateRef, quoteHintRef, quoteTabRef,
+      hasNonTabModal, questRoomInMain, windowOpen, overlay, menu, otherMenu, dialogAgent, lowerWindow, baseWindowKey, windowKey, terminalFront, keyboardOpen,
+      closeDialog, closeReports, closeLists, closeBoard, clearHostedWindowFlags, clearViewFlag,
+      closeAllWindows, clearStage, closeWindow, openWorkshopFor, openSurface, followOpens, runAction,
+      fixRefusal, profileAction, openView, openHome, shellHome, startTerminalTab, openActionRef, attachCompanion,
+      openUsageSheet, openListsSurface, openHistoryForAgent, openNpc, openDialogTarget, injectVoiceToAgent, openVoiceDialog,
+      openQuickForCall, openChatSurface, openQuickSurface, openBoardQuestsSurface, openBoardAgentsSurface, openListsKeepSurface,
+      openFolderShopSurface, openHomeDefault, closePalette, closePro, closeNotes, closeShortcuts,
+      closeCreatingAgent, closeYou, closeFolderShop, closeChangelog, closeBrowser, closeQuick,
+      closeLoka, closeSheet, closeWorkbenchModal, openHistorySession, openHistorySurface, closeHistory, selectBoardView,
+      selectBoardTeams, selectReportsTarget, selectPagesReport, selectWorkspacesReport, openSheetAgents, setSheetForeground,
+      closeSheetFocus, closeLokaFocus, closeYouFull, closeFolderShopToHistory, openTravelFromMap, openPaletteState,
+      openProAuxiliary, openShortcutsAuxiliary, openNotesAuxiliary, openWorkshopFromPalette, openHomeFromPalette,
+      openQuestsFromPalette, openChatFromPalette, openHistoryFromPalette, openFolderShopFromPalette,
+      openListsFromPalette, openYouPageFromPalette, toggleMapFromPalette, openMusicFromPalette, openPaletteSheetJump,
+      startTerminalInTab, minimizeTerminalForeground, closeTerminalForeground, openBoardForInteract, showAcademyFromOffer,
+      minimizeTerminal, closeTerminal, coverTerminal,
+    }),
+    [
+      dialog, board, creatingAgent, history, quick, historyFocus, questRoomOpen, notesOpen,
+      chatOpen, homeOpen, awayDigest, awayRequest,
+      proOpen, listsOpen, todoPeek, worldLink, linkedPlaceName, linkedMap,
+      reports, focusedList, reportLeaveRequest, todoFocus,
+      sheet, loka, waitingOn, mapOpen, mapShown, musicOpen,
+      updateWorldLink, cancelPendingNavigation, commitForeground, clearWorldLink,
+      terminalPresence, terminalOpen, terminalWindowed, terminalHost,
+      browserOpen, browserUrl, browserShow,
+      sideId, rememberSide,
+      changelogOpen, folderShop, terminalFeature, browserFeature, youOpen, focusSection,
+      paletteOpen, shortcutsOpen, paletteQuery, workbench, closeWorkbench, benchOver,
+      chatChannel, chatAgent, agentMessageFocus, agentTabRequest,
+      messageJump, chatFocus, chatChannelFocus, chatLast, rememberChat, recent,
+      windowSyncNonce, pagesReport, workspacesReport,
+      lastAgentsView, boardSelection, boardId, workspaceDetail, railDetail, inWorkspace, focusedTeamRecord,
+      clearMessageFocus, dismissMessageFocus, showAuxiliary, closeChat, closePanelsForNavigation,
+      navigate, navigateSurface, openTerminal, runTerminalCommand, openSettings, openAgent, openSection,
+      openDevices, openCreateAgent, openPalette, openNotes, summonAssistant,
+      hasNonTabModal, questRoomInMain, windowOpen, overlay, menu, otherMenu, dialogAgent, lowerWindow, baseWindowKey, windowKey, terminalFront,
+      closeDialog, closeReports, closeLists, closeBoard, clearHostedWindowFlags, clearViewFlag,
+      closeAllWindows, clearStage, closeWindow, openWorkshopFor, openSurface, followOpens, runAction,
+      fixRefusal, profileAction, openView, openHome, shellHome, startTerminalTab, attachCompanion,
+      openUsageSheet, openListsSurface, openHistoryForAgent, openNpc, openDialogTarget, injectVoiceToAgent, openVoiceDialog,
+      openQuickForCall, openChatSurface, openQuickSurface, openBoardQuestsSurface, openBoardAgentsSurface, openListsKeepSurface,
+      openFolderShopSurface, openHomeDefault, closePalette, closePro, closeNotes, closeShortcuts,
+      closeCreatingAgent, closeYou, closeFolderShop, closeChangelog, closeBrowser, closeQuick,
+      closeLoka, closeSheet, closeWorkbenchModal, openHistorySession, openHistorySurface, closeHistory, selectBoardView,
+      selectBoardTeams, selectReportsTarget, selectPagesReport, selectWorkspacesReport, openSheetAgents, setSheetForeground,
+      closeSheetFocus, closeLokaFocus, closeYouFull, closeFolderShopToHistory, openTravelFromMap, openPaletteState,
+      openProAuxiliary, openShortcutsAuxiliary, openNotesAuxiliary, openWorkshopFromPalette, openHomeFromPalette,
+      openQuestsFromPalette, openChatFromPalette, openHistoryFromPalette, openFolderShopFromPalette,
+      openListsFromPalette, openYouPageFromPalette, toggleMapFromPalette, openMusicFromPalette, openPaletteSheetJump,
+      startTerminalInTab, minimizeTerminalForeground, closeTerminalForeground, openBoardForInteract, showAcademyFromOffer,
+      minimizeTerminal, closeTerminal, coverTerminal,
+    ],
+  );
 }
 
 export type WorldNavigation = ReturnType<typeof useWorldNavigation>;

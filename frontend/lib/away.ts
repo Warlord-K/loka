@@ -37,6 +37,17 @@ export function awayFor(ms: number): string {
   return days === 1 ? "a day" : `${days} days`;
 }
 
+export function shortTodoAction(label: string): string {
+  const clean = label.trim();
+  if (!clean) return "Approve";
+  if (clean.length <= 12) return clean;
+  const beforePrep = clean.split(/\s+(?:in|to|on|for|with|from|about|the|a|an)\b/i)[0]?.trim();
+  if (beforePrep && beforePrep.length >= 2 && beforePrep.length <= 12) return beforePrep;
+  const first = clean.split(/\s+/)[0]?.replace(/[,:;.]+$/, "");
+  if (first && first.length >= 2 && first.length <= 12) return first;
+  return "Approve";
+}
+
 export function suggestedTodos(todos: { id: string; text: string; status: string; proposals?: { label: string }[]; decision?: unknown }[], limit = 3): SuggestedTodo[] {
   return todos
     .filter((t) => t.status === "open" && !t.decision && (t.proposals?.length ?? 0) > 0)

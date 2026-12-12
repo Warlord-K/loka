@@ -1,15 +1,20 @@
 "use client";
 
-import { Fragment } from "react";
+import { Fragment, memo } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  activeKey,
   allTabs,
   centerIndex,
+  cycleTab,
   dissolveGroup,
   groupTabKeys,
+  MAIN_TAB,
   makeTab,
+  MAX_PANES,
   moveTab,
   newGroup,
+  newWebTab,
   openBeside,
   openTab,
   paneOf,
@@ -43,26 +48,59 @@ import { WorldSplash } from "../world-splash";
 import { focusCompanionTabButton } from "./helpers";
 import { useSurfaceRenderers } from "./surface-renderers";
 import { HUD_FADE } from "./types";
-import { useWorldShell } from "./world-shell-provider";
+import {
+  useWorldChromeSlice,
+  useWorldCompanionSlice,
+  useWorldDataSlice,
+  useWorldEngineSlice,
+  useWorldNavSlice,
+  useWorldSurfaceSlice,
+  useWorldVoiceSlice,
+} from "./world-shell-provider";
 
-export function ShellOverlays() {
-  const {
-    data,
-    nav,
-    companionStore,
-    engine,
-    voice,
-    tabbed,
-    chatTabFor,
-    closeCompanionTab,
-    closeCompanionTabs,
-    terminalDevices,
-    homeInFront,
-    bare,
-    hudHide,
-  } = useWorldShell();
+export const ShellOverlays = memo(function ShellOverlays() {
+  const data = useWorldDataSlice();
+  const nav = useWorldNavSlice();
+  const companionStore = useWorldCompanionSlice();
+  const engine = useWorldEngineSlice();
+  const voice = useWorldVoiceSlice();
+  const { tabbed, bare, hudHide } = useWorldChromeSlice();
+  const { chatTabFor, closeCompanionTab, closeCompanionTabs, terminalDevices, homeInFront } = useWorldSurfaceSlice();
   const { splitTabTo, setGroupCollapsed, newTabChoices } = useSurfaceRenderers();
-  const { me, agents, allAgents, assistant, canRead, canWrite, isAdmin, notes, loadNotes, pushToast } = data;
+  const { me, agents, allAgents, assistant, canRead, canWrite, isAdmin, notes, loadNotes, pushToast, voiceReplies, toggleVoiceReplies } = data;
+  const exploring = engine.immersive || (engine.started && !nav.windowOpen && !nav.benchOver);
+  const activeTabKey = tabbed ? activeKey(companionStore.companion) : null;
+  const activePaneIndex = activeTabKey ? paneOf(companionStore.companion, activeTabKey) : -1;
+  const activePane = activePaneIndex >= 0 ? companionStore.companion.panes[activePaneIndex] : null;
+  const visibleActiveTabs = activePane ? companionStore.visiblePaneTabs(activePane) : [];
+  const activePaneStacked = activePane
+    ? companionStore.companion.panes.some((p, i) => i !== activePaneIndex && p.region === "center" && p.column === activePane.column)
+    : false;
+  const openTabCount = tabbed
+    ? companionStore.companion.panes.reduce((sum, p) => sum + companionStore.visiblePaneTabs(p).length, 0)
+    : 0;
+  const paletteTabActions = {
+    canNewBrowserTab: Boolean(tabbed && canRead && !nav.benchOver && newWebTab(companionStore.companion)),
+    canCloseTab: Boolean(tabbed && activeTabKey && companionStore.canCloseTab(companionStore.companion, activeTabKey)),
+    canReopenTab: Boolean(tabbed && companionStore.closedTabs.current.length > 0),
+    canSplitTab: Boolean(
+      tabbed &&
+        activeTabKey &&
+        activePane &&
+        activeTabKey !== MAIN_TAB &&
+        (companionStore.companion.panes.length < MAX_PANES || visibleActiveTabs.length < 2) &&
+        (visibleActiveTabs.length >= 2 || activePaneStacked),
+    ),
+    canCycleTabs: openTabCount > 1,
+    newBrowserTab: () => companionStore.tabShortcut.current("browserTab", () => {}),
+    closeTab: () => companionStore.tabShortcut.current("closeTab", () => {}),
+    reopenTab: () => companionStore.tabShortcut.current("reopenTab", () => {}),
+    splitTab: (side: "left" | "right" | "down") => {
+      const key = activeKey(companionRef.current);
+      if (key) splitTabTo(key, side);
+    },
+    cycleTab: (step: -1 | 1) => changeCompanion((c) => cycleTab(c, step)),
+  };
   const {
     companionRef,
     changeCompanion,
@@ -189,6 +227,19 @@ export function ShellOverlays() {
         canTerminal={canWrite && nav.terminalFeature?.state !== "unavailable"}
         browserAgents={nav.browserFeature?.state === "ready" ? agents.filter((a) => ownsAgent(a, me?.id)) : []}
         onOpenShortcuts={(request) => nav.openShortcutsAuxiliary(request)}
+        voiceReplies={voiceReplies}
+        onToggleVoice={toggleVoiceReplies}
+        exploring={exploring}
+        onToggleExplore={() => {
+          if (exploring) engine.stopExploring();
+          else {
+            nav.shellHome(false);
+            engine.begin();
+          }
+        }}
+        hasAwayDigest={Boolean(nav.awayDigest)}
+        onOpenAway={() => nav.setAwayRequest((n) => n + 1)}
+        tabActions={paletteTabActions}
         mainAgent={assistant}
         onJump={(to, request) => {
           const navigation = request ?? nav.cancelPendingNavigation();
@@ -201,13 +252,15 @@ export function ShellOverlays() {
           if (to.kind === "academy") return void nav.navigate({ kind: "academy", target: { tab: to.tab, challengeId: to.challengeId ?? null, courseId: to.courseId ?? null } }, navigation);
           if (to.kind === "teams" && to.id) return void nav.navigate({ kind: "team", id: to.id }, navigation);
           if (to.kind === "list" || to.kind === "region" || to.kind === "place") return void nav.navigate({ kind: to.kind, id: to.id }, navigation);
-          if ((to.kind === "schedules" || to.kind === "feeds" || to.kind === "kit") && !data.agentsRef.current.some((a) => a.id === to.agentId)) {
+          if ((to.kind === "schedules" || to.kind === "feeds" || to.kind === "kit" || to.kind === "catalog") && !data.agentsRef.current.some((a) => a.id === to.agentId)) {
             pushToast({ id: Date.now(), text: "Link unavailable" });
             return;
           }
           nav.openPaletteSheetJump(() => {
             if (to.kind === "schedules" || to.kind === "feeds") return { kind: "agents", surface: to.kind, agentId: to.agentId, focusId: to.id };
             if (to.kind === "kit") return { kind: "kit", agentId: to.agentId, focus: { id: to.id, kind: to.itemKind } };
+            if (to.kind === "catalog") return { kind: "kit", agentId: to.agentId, focus: { catalogSlug: to.slug ?? "" } };
+            if (to.kind === "agents") return "agents";
             if (to.kind === "teams") return "teams";
             if (to.kind === "surface") return { kind: "agents", surface: to.surface };
             if (to.kind === "travel") return "travel";
@@ -294,10 +347,14 @@ export function ShellOverlays() {
       <FindBar onNoScope={nav.openPalette} />
     </>
   );
-}
+});
 
-export function ShellGlobalOverlays() {
-  const { data, nav, companionStore, engine, desktopApp } = useWorldShell();
+export const ShellGlobalOverlays = memo(function ShellGlobalOverlays() {
+  const data = useWorldDataSlice();
+  const nav = useWorldNavSlice();
+  const companionStore = useWorldCompanionSlice();
+  const engine = useWorldEngineSlice();
+  const { desktopApp } = useWorldChromeSlice();
   return (
     <>
       <div className="pointer-events-none fixed inset-x-0 top-[max(0.625rem,env(safe-area-inset-top))] z-99 flex justify-center px-3 sm:px-4">
@@ -312,4 +369,4 @@ export function ShellGlobalOverlays() {
       <AnimatePresence>{(engine.engineGen === 0 || !companionStore.restoreSettled || !data.loaded) && <WorldSplash key="splash" exit />}</AnimatePresence>
     </>
   );
-}
+});

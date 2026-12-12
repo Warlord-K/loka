@@ -1,6 +1,7 @@
 "use client";
 
 import { useNow } from "@/lib/clock";
+import { formatMediumDateTime, formatMonthDay } from "@/lib/world";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -20,14 +21,13 @@ export function relativeTime(iso: string, now: number = Date.now()): string {
   if (span < 7 * DAY) return say(Math.round(span / DAY), "d");
   const date = new Date(at);
   const sameYear = date.getFullYear() === new Date(now).getFullYear();
-  return date.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
+  return formatMonthDay(date, !sameYear);
 }
 
 export function fullTime(iso: string): string {
   const at = Date.parse(iso);
-  return Number.isNaN(at) ? "" : new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return Number.isNaN(at) ? "" : formatMediumDateTime(new Date(at));
 }
-
 export function RelativeTime({ at, className, prefix = "" }: { at: string; className?: string; prefix?: string }) {
   const now = useNow(30_000);
   return (

@@ -1,6 +1,7 @@
 "use client";
 
-import { ArrowRight, BellSimple, SignOut, Sword, UsersThree } from "@phosphor-icons/react";
+import { memo } from "react";
+import { ArrowRight, BellSimple, Scroll, SignOut, UsersThree } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { cn } from "@/lib/utils";
 import { PlayerAvatar } from "../channel-ui";
@@ -9,14 +10,14 @@ import { EASE_SMOOTH } from "../motion";
 import { OnboardingFlow } from "../onboarding-flow";
 import { BTN_PRIMARY, BTN_SECONDARY, FOCUS, INPUT, PANEL, PIXEL } from "../styles";
 import { HUD_FADE } from "./types";
-import { useWorldShell } from "./world-shell-provider";
+import { useWorldChromeSlice, useWorldDataSlice, useWorldEngineSlice, useWorldNavSlice, useWorldWelcomeSlice } from "./world-shell-provider";
 
-export function ShellWelcome() {
+export const ShellWelcome = memo(function ShellWelcome() {
+  const data = useWorldDataSlice();
+  const nav = useWorldNavSlice();
+  const engine = useWorldEngineSlice();
+  const { desktopApp, hudHide } = useWorldChromeSlice();
   const {
-    data,
-    nav,
-    engine,
-    desktopApp,
     returning,
     callMe,
     setCallMe,
@@ -29,11 +30,9 @@ export function ShellWelcome() {
     assistantLook,
     onboardingStarted,
     playerPortrait,
-    hudHide,
-  } = useWorldShell();
+  } = useWorldWelcomeSlice();
 
   const { me, agents, allAgents, notes, refreshSnapshot, reloadMe, rename } = data;
-
   return (
     <AnimatePresence>
       {engine.onboardingActive ? (
@@ -120,7 +119,7 @@ export function ShellWelcome() {
                   <div className="mt-5 grid grid-cols-3 gap-2">
                     {([
                       { icon: UsersThree, value: agents.length, label: agents.length === 1 ? "agent" : "agents", warm: false, onClick: undefined },
-                      { icon: Sword, value: agents.filter((a) => a.jobs?.length).length, label: "on tasks", warm: false, onClick: undefined },
+                      { icon: Scroll, value: agents.filter((a) => a.jobs?.length).length, label: "on tasks", warm: false, onClick: undefined },
                       { icon: BellSimple, value: notes.unread, label: "need you", warm: notes.unread > 0, onClick: notes.unread > 0 ? nav.openNotes : undefined },
                     ] as const).map((stat) => {
                       const body = (
@@ -245,4 +244,4 @@ export function ShellWelcome() {
       )}
     </AnimatePresence>
   );
-}
+});

@@ -393,9 +393,10 @@ export const ComposerEditor = forwardRef<
         "data-find-skip": "true",
       },
       handlePaste: (_view, event) => {
-        const files = event.clipboardData?.files;
-        if (files && files.length > 0 && !event.clipboardData?.getData("text/plain")) {
-          return false;
+        const data = event.clipboardData;
+        const hasFiles = !!data && (data.files.length > 0 || Array.from(data.items ?? []).some((i) => i.kind === "file"));
+        if (hasFiles && !data.getData("text/plain")) {
+          return true;
         }
         return false;
       },

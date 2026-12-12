@@ -43,6 +43,18 @@ pub struct MessageHit {
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_kind: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub needs_input: bool,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_label: Option<String>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tag: Option<String>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_resolved_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -307,8 +319,15 @@ impl WorldStore {
         let limit = limit.clamp(1, MAX_PER_GROUP);
         let pattern = like_pattern(query);
         let text = |column: &str| if trigram_indexable(query) { column.to_string() } else { format!("({column} || '')") };
-        let (message_body, report_title, report_body, quest_title, quest_description) =
-            (text("m.body"), text("r.title"), text("r.body"), text("t.title"), text("t.description"));
+        let (message_body, report_title, report_body, quest_title, quest_description, reasoning_hypothesis, attempt_learning) = (
+            text("m.body"),
+            text("r.title"),
+            text("r.body"),
+            text("t.title"),
+            text("t.description"),
+            text("rs.hypothesis"),
+            text("ra.key_learning"),
+        );
         let admin = role == Role::Admin;
         let read = role >= Role::Read;
         let write = role >= Role::Write;
@@ -353,8 +372,9 @@ impl WorldStore {
                           NULL::uuid AS channel_id, NULL::text AS channel_name, NULL::text AS channel_kind,
                           {AUTHOR} AS author, m.author_kind, au.avatar_emoji AS author_emoji,
                           left(m.body, 4000) AS body, m.created_at,
-                          CASE WHEN m.meta ? 'room_only' THEN {canonical} END AS task_id,
-                          CASE WHEN m.meta ? 'room_only' THEN m.kind END AS room_kind
+                         CASE WHEN m.meta ? 'room_only' THEN {canonical} END AS task_id,
+                         CASE WHEN m.meta ? 'room_only' THEN m.kind END AS room_kind,
+                m.needs_input, m.input_label, m.input_tag, m.input_resolved_at
                    FROM agent_messages m
                    JOIN agent_profiles t ON t.id = m.agent_id
                    LEFT JOIN agent_profiles au ON au.id = m.author_agent_id
@@ -379,13 +399,14 @@ impl WorldStore {
                      AND (t.owner_user_id = $1 OR (
                        COALESCE(m.meta->>'kind', '') <> 'shell'
                        AND COALESCE(m.meta->>'shell_share', 'false') <> 'true'
-                       AND COALESCE(m.meta->>'shell_command', 'false') <> 'true'))
-                     AND {message_body} ILIKE $5
-                   UNION ALL
-                   SELECT 'ch' || m.id::text AS reference, 'channel' AS kind, NULL::uuid AS agent_id, NULL::text AS agent_name, NULL::text AS agent_emoji,
-                          c.id AS channel_id, c.name AS channel_name, c.kind AS channel_kind,
-                          {AUTHOR} AS author, m.author_kind, au.avatar_emoji AS author_emoji,
-                          left(m.body, 4000) AS body, m.created_at, NULL::uuid AS task_id, NULL::text AS room_kind
+                      AND COALESCE(m.meta->>'shell_command', 'false') <> 'true'))
+             AND ({message_body} ILIKE $5 OR COALESCE(m.input_label, '') ILIKE $5 OR COALESCE(m.input_tag, '') ILIKE $5)
+                  UNION ALL
+                  SELECT 'ch' || m.id::text AS reference, 'channel' AS kind, NULL::uuid AS agent_id, NULL::text AS agent_name, NULL::text AS agent_emoji,
+                         c.id AS channel_id, c.name AS channel_name, c.kind AS channel_kind,
+                         {AUTHOR} AS author, m.author_kind, au.avatar_emoji AS author_emoji,
+                         left(m.body, 4000) AS body, m.created_at, NULL::uuid AS task_id, NULL::text AS room_kind,
+                FALSE AS needs_input, NULL::text AS input_label, NULL::text AS input_tag, NULL::timestamptz AS input_resolved_at
                    FROM channel_messages m
                    JOIN channels c ON c.id = m.channel_id
                    LEFT JOIN agent_profiles au ON au.id = m.author_agent_id
@@ -446,10 +467,14 @@ impl WorldStore {
                 "SELECT t.id, t.title, t.status, t.assigned_agent_id, t.assignee_user_id, t.updated_at, {plan_waiting} AS plan_waiting
                  FROM agent_tasks t
                  LEFT JOIN agent_profiles a ON a.id = t.assigned_agent_id
+                 LEFT JOIN quest_reasoning_state rs ON rs.task_id = t.id
                  WHERE t.org_id = $5 AND (t.assigned_agent_id IS NOT NULL
                         OR (COALESCE(t.source, '') <> 'chat' AND (t.user_id = $1 OR t.assignee_user_id = $1)))
                    AND ($2 OR t.user_id = $1 OR t.assignee_user_id = $1 OR (a.org_id = $5 AND (a.visibility = 'public' OR a.owner_user_id = $1)))
-                   AND ({quest_title} ILIKE $3 OR {quest_description} ILIKE $3 OR COALESCE(t.handoff_note, '') ILIKE $3 OR t.id::text LIKE $6)
+                   AND ({quest_title} ILIKE $3 OR {quest_description} ILIKE $3 OR COALESCE(t.handoff_note, '') ILIKE $3
+                        OR {reasoning_hypothesis} ILIKE $3
+                        OR EXISTS (SELECT 1 FROM quest_reasoning_attempts ra WHERE ra.task_id = t.id AND {attempt_learning} ILIKE $3)
+                        OR t.id::text LIKE $6)
                  ORDER BY COALESCE(t.id::text LIKE $6, false) DESC, t.updated_at DESC NULLS LAST
                  LIMIT $4",
                 plan_waiting = crate::world::plan_waiting_sql("t")

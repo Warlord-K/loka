@@ -87,7 +87,7 @@ export function scheduleKindLabel(kind?: ScheduleKind): string {
     case "action":
       return "PR action";
     default:
-      return "Routine";
+      return "Schedule";
   }
 }
 

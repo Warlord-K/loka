@@ -24,6 +24,36 @@ test("agent progress only wakes subscribers for that agent", () => {
   assert.equal(store.get("beta"), "Writing");
 });
 
+test("agent progress records bounded step trails with completion timestamps", () => {
+  const store = createAgentProgressStore();
+  assert.deepEqual(store.getSteps("alpha"), []);
+
+  store.set("alpha", "Reading live-thinking.tsx", 1000);
+  store.set("alpha", "Reading live-thinking.tsx", 1500);
+  store.set("alpha", "Running tests", 3200);
+  store.set("alpha", "Drafting reply", 5400);
+
+  const steps = store.getSteps("alpha");
+  assert.equal(steps.length, 3);
+  assert.equal(steps[0].text, "Reading live-thinking.tsx");
+  assert.equal(steps[0].startedAt, 1000);
+  assert.equal(steps[0].finishedAt, 3200);
+  assert.equal(steps[1].text, "Running tests");
+  assert.equal(steps[1].finishedAt, 5400);
+  assert.equal(steps[2].text, "Drafting reply");
+  assert.equal(steps[2].finishedAt, null);
+
+  for (let i = 0; i < 30; i += 1) {
+    store.set("alpha", `Step ${i}`, 6000 + i * 100);
+  }
+  assert.equal(store.getSteps("alpha").length, 24);
+  assert.equal(store.getSteps("alpha").at(-1).text, "Step 29");
+
+  store.clear("alpha");
+  assert.equal(store.get("alpha"), null);
+  assert.deepEqual(store.getSteps("alpha"), []);
+});
+
 test("message deltas retain history, replace edits, and sort ties", () => {
   const first = message("a", "2026-01-01T00:00:00.000Z", "old");
   const second = message("b", "2026-01-01T00:01:00.000Z");

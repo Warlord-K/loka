@@ -381,6 +381,7 @@ impl Rig {
             work_summary,
             context_sent: sent,
             published_head: None,
+            verify_result: None,
         };
         let session_id = outcome.result.session_id.clone();
         let completion = success_completion(outcome, session_id, run.workspace.clone(), Vec::new());
@@ -456,6 +457,7 @@ impl Rig {
             work_summary: None,
             context_sent: None,
             published_head: None,
+            verify_result: None,
         };
         let completion = success_completion(outcome, Some("cs-1".into()), turn.workspace.clone(), Vec::new());
         match self.direct.complete(lease_id, &completion).await? {
@@ -479,7 +481,7 @@ impl Rig {
 
     async fn remotely(&self, run: &Run, events: Vec<StreamEvent>, result: CliResult, secrets: &Redactor) -> anyhow::Result<()> {
         self.show(run, events, secrets).await?;
-        let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None };
+        let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None, verify_result: None };
         let session_id = outcome.result.session_id.clone();
         self.deliver(run, success_completion(outcome, session_id, run.workspace.clone(), Vec::new())).await
     }
@@ -1164,7 +1166,7 @@ async fn a_cli_that_exits_badly_with_nothing_to_say_fails_the_run() -> anyhow::R
     let remote = rig.run("claude", "sonnet", true).await?;
     let (_, mut result) = answered(2);
     result.output = String::new();
-    let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None };
+    let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None, verify_result: None };
     rig.deliver(&remote, success_completion(outcome, None, remote.workspace.clone(), Vec::new())).await?;
     let snapshot = rig.snapshot(&remote).await?;
     assert_eq!(snapshot.status, "failed");
@@ -1232,7 +1234,7 @@ async fn a_completion_after_the_run_was_closed_keeps_its_spend_and_never_touches
         let remote = rig.run(backend, model, true).await?;
         assert!(rig.coordinator.stop_run(remote.run, "Tara").await?);
         let (_, result) = scripted();
-        let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None };
+        let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None, verify_result: None };
         let late = rig.deliver(&remote, success_completion(outcome, Some("cs-1".into()), remote.workspace.clone(), Vec::new())).await;
         assert!(late.is_err(), "{backend}: the runner is told its lease is gone");
 
@@ -1278,7 +1280,7 @@ impl Rig {
     async fn late_with(&self, run: &Run, remote: bool, events: Vec<StreamEvent>, result: CliResult) -> anyhow::Result<()> {
         if remote {
             let session_id = result.session_id.clone();
-            let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None };
+            let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None, verify_result: None };
             let late = self.deliver(run, success_completion(outcome, session_id, run.workspace.clone(), Vec::new())).await;
             anyhow::ensure!(late.is_err(), "the runner is told its lease is gone");
             Ok(())
@@ -1368,7 +1370,7 @@ impl Rig {
     async fn complete_live(&self, run: &Run, remote: bool, result: CliResult) -> anyhow::Result<()> {
         if remote {
             let session_id = result.session_id.clone();
-            let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None };
+            let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None, verify_result: None };
             self.deliver(run, success_completion(outcome, session_id, run.workspace.clone(), Vec::new())).await
         } else {
             self.locally(run, Vec::new(), result, &Redactor::default()).await
@@ -1420,7 +1422,7 @@ async fn a_failure_completion_repeated_for_an_already_failed_lease_keeps_its_spe
     let run = rig.run("claude", "sonnet", true).await?;
     rig.close(&run, true).await?;
     let (_, result) = scripted();
-    let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None };
+    let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None, verify_result: None };
     let mut failed = success_completion(outcome, Some("cs-1".into()), run.workspace.clone(), Vec::new());
     failed.exit_code = 1;
     failed.error = Some("the CLI crashed".into());
@@ -1445,7 +1447,7 @@ async fn a_late_completion_for_a_publish_run_keeps_no_spend_on_both_workers() ->
         rig.close(&run, remote).await?;
         let (events, result) = scripted();
         if remote {
-            let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None };
+            let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None, verify_result: None };
             assert!(rig.deliver(&run, success_completion(outcome, None, run.workspace.clone(), Vec::new())).await.is_err());
         } else {
             rig.locally(&run, without_session_start(events), result, &Redactor::default()).await?;
@@ -1488,7 +1490,7 @@ async fn a_completion_sent_twice_is_applied_once() -> anyhow::Result<()> {
     rig.remotely(&remote, events, result, &secrets).await?;
     let first = rig.snapshot(&remote).await?;
     let (_, again) = answered(0);
-    let outcome = ExecutionOutcome { result: again, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None };
+    let outcome = ExecutionOutcome { result: again, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: None, published_head: None, verify_result: None };
     let second = rig.deliver(&remote, success_completion(outcome, Some("cs-1".into()), remote.workspace.clone(), Vec::new())).await;
     assert!(second.is_ok() || second.is_err(), "the answer to the runner does not matter, the state does");
     let after = rig.snapshot(&remote).await?;
@@ -2020,6 +2022,7 @@ impl Rig {
                 work_summary: work_summary.map(str::to_string),
                 context_sent: None,
                 published_head: None,
+                verify_result: None,
             };
             self.deliver(run, success_completion(outcome, session_id, run.workspace.clone(), Vec::new())).await
         } else {
@@ -2287,7 +2290,7 @@ async fn the_context_a_run_delivered_is_saved_only_when_the_run_completes_live_o
     let remote = rig.run("claude", "sonnet", true).await?;
     let (events, result) = scripted();
     rig.show(&remote, events, &redactor).await?;
-    let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: Some(sent.clone()), published_head: None };
+    let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: Some(sent.clone()), published_head: None, verify_result: None };
     rig.deliver(&remote, success_completion(outcome, Some("cs-1".into()), remote.workspace.clone(), Vec::new())).await?;
     assert_eq!(stored(rig.session(&remote).await?).hash(SKILLS_BLOCK), sent.hash(SKILLS_BLOCK), "remote: a completed run records what it delivered");
 
@@ -2303,7 +2306,7 @@ async fn the_context_a_run_delivered_is_saved_only_when_the_run_completes_live_o
     let stopped = rig.run("claude", "sonnet", true).await?;
     assert!(rig.coordinator.stop_run(stopped.run, "Tara").await?);
     let (_, result) = scripted();
-    let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: Some(sent.clone()), published_head: None };
+    let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: Some(sent.clone()), published_head: None, verify_result: None };
     assert!(rig.deliver(&stopped, success_completion(outcome, Some("cs-1".into()), stopped.workspace.clone(), Vec::new())).await.is_err());
     assert_eq!(stored(rig.session(&stopped).await?), SentContext::default(), "remote: a stopped run leaves the session's record alone");
     Ok(())
@@ -2372,6 +2375,7 @@ async fn mid_turn_steer_delivers_and_settles_identically_on_both_workers() -> an
         work_summary: None,
         context_sent: None,
         published_head: None,
+        verify_result: None,
     };
     rig.deliver(
         &remote,
@@ -2421,6 +2425,7 @@ async fn mid_turn_cancel_stops_the_run_and_fences_late_completion_on_both_worker
         work_summary: None,
         context_sent: None,
         published_head: None,
+        verify_result: None,
     };
     assert!(
         rig.deliver(&remote, success_completion(outcome, Some("cs-1".into()), remote.workspace.clone(), Vec::new()))
@@ -2494,6 +2499,7 @@ async fn pre_post_and_stop_hooks_behave_identically_for_local_and_runner_quests(
             submitted_verdict: None,
             yielded_to_wait: false,
             pr_merged: false,
+            persistent: None,
         });
         let report_val = json!({ "status": "done", "summary": "All checked" });
         let stop_submitted = pipeline.run_stop(&super::hooks::StopCtx {
@@ -2504,6 +2510,7 @@ async fn pre_post_and_stop_hooks_behave_identically_for_local_and_runner_quests(
             submitted_verdict: None,
             yielded_to_wait: false,
             pr_merged: false,
+            persistent: None,
         });
         decisions.push((
             pre_ok == super::hooks::PreToolDecision::Allow,

@@ -185,3 +185,58 @@ pub async fn agent_kit(State(state): State<AppState>, Path(id): Path<Uuid>) -> R
         skills: state.world.skills_for(id).await.map_err(internal)?,
     }))
 }
+#[derive(Deserialize)]
+pub struct CatalogQuery {
+    q: Option<String>,
+    category: Option<String>,
+    kind: Option<String>,
+}
+
+pub async fn list_kit_catalog(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Extension(viewer): Extension<Viewer>,
+    Extension(role): Extension<Role>,
+    Query(query): Query<CatalogQuery>,
+) -> Result<Json<Vec<loka_shared::kit_catalog::CatalogItemView>>, StatusCode> {
+    let category = match query.category.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(raw) => Some(loka_shared::kit_catalog::CatalogCategory::parse(raw).ok_or(StatusCode::BAD_REQUEST)?),
+        None => None,
+    };
+    let kind = match query.kind.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(raw) => Some(loka_shared::kit_catalog::CatalogItemKind::parse(raw).ok_or(StatusCode::BAD_REQUEST)?),
+        None => None,
+    };
+    let items = state
+        .world
+        .kit_catalog_for(Some(user.0), viewer.org, role == Role::Admin, query.q.as_deref(), category, kind)
+        .await
+        .map_err(internal)?;
+    Ok(Json(items))
+}
+
+#[derive(Deserialize, Default)]
+pub struct InstallCatalogBody {
+    agent_id: Option<Uuid>,
+    global: Option<bool>,
+}
+
+pub async fn install_kit_catalog_item(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Extension(viewer): Extension<Viewer>,
+    Extension(role): Extension<Role>,
+    Path(slug): Path<String>,
+    body: Option<Json<InstallCatalogBody>>,
+) -> Result<Json<loka_shared::kit_catalog::CatalogInstallResponse>, StatusCode> {
+    if loka_shared::kit_catalog::find(&slug).is_none() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let body = body.map(|Json(b)| b).unwrap_or_default();
+    let res = state
+        .world
+        .install_catalog_item(user.0, viewer.org, role == Role::Admin, &slug, body.agent_id, body.global.unwrap_or(false), true)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    Ok(Json(res))
+}

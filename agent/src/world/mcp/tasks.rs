@@ -207,10 +207,12 @@ impl Server {
                 let task_ids: Vec<Uuid> = tasks.iter().map(|t| t.id).collect();
                 let waiting = self.store.disk_waiting(loka_shared::world::DiskWaitKey::Quest, &task_ids).await?;
                 let waits = self.store.active_quest_waits_for_tasks(&task_ids).await?;
+                let persistent_summaries = self.store.persistent_summaries_for_tasks(&task_ids).await?;
                 let tasks: Vec<_> = tasks
                     .into_iter()
                     .map(|mut t| {
                         t.active_wait = waits.get(&t.id).cloned();
+                        t.persistent_summary = persistent_summaries.get(&t.id).cloned();
                         t
                     })
                     .collect();

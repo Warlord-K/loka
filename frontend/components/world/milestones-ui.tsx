@@ -5,6 +5,8 @@ import { ArrowsClockwise, Check, GitMerge, Plus, X } from "@phosphor-icons/react
 import { cn } from "@/lib/utils";
 import { messageTime, worldApi, type Milestone, type MilestoneDraft } from "@/lib/world";
 import { INPUT } from "./styles";
+import { Shimmer } from "./shimmer";
+import { ThoughtMatrix } from "./thought-matrix";
 
 const MERGE_TITLE = "Get the PR reviewed and merged";
 
@@ -55,90 +57,146 @@ export function MilestoneList({
   if (!milestones.length && !editable) return null;
   const hasMerge = milestones.some((m) => m.kind === "merge");
   return (
-    <div className={cn("space-y-1.5", className)} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+    <div className={cn("@container/ms min-w-0 space-y-2", className)} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
       {milestones.length > 0 && (
-        <ul className="space-y-0.5">
-          {milestones.map((m) => {
+        <ol className="min-w-0">
+          {milestones.map((m, index) => {
             const done = m.status === "done";
+            const active = m.status === "active";
+            const failed = m.status === "failed";
             const merge = m.kind === "merge";
+            const hasPrev = index > 0;
+            const hasNext = index + 1 < milestones.length;
             return (
               <li
                 key={m.id}
-                aria-current={m.status === "active" ? "step" : undefined}
-                className={cn(
-                  "group/ms flex items-start gap-2 rounded-md px-1.5 py-1 text-w-xs",
-                  m.status === "active" && "bg-w-aqua/50",
-                )}
+                aria-current={active ? "step" : undefined}
+                className="group/ms grid min-w-0 grid-cols-[1.5rem_minmax(0,1fr)] items-stretch gap-x-2 text-w-xs"
               >
-                {merge ? (
-                  <span
-                    className={cn(
-                      "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-md border-2 border-w-ink",
-                      done ? "bg-w-ok text-w-paper" : m.status === "failed" ? "bg-w-alert text-w-onalert" : "bg-w-field",
-                    )}
-                    aria-hidden
-                  >
-                    <GitMerge size={10} weight="bold" />
+                <div className="relative flex justify-center self-stretch">
+                  {hasPrev && (
+                    <span
+                      aria-hidden
+                      className={cn("absolute left-[0.6875rem] top-0 h-3.5 w-0.5", done || active ? "bg-w-ok/50" : "bg-w-line2")}
+                    />
+                  )}
+                  {hasNext && (
+                    <span
+                      aria-hidden
+                      className={cn("absolute bottom-0 left-[0.6875rem] top-3.5 w-0.5", done ? "bg-w-ok/50" : active ? "bg-w-teal/55" : "bg-w-line2")}
+                    />
+                  )}
+                  {merge ? (
+                    <span
+                      className={cn(
+                        "relative z-10 mt-1.5 grid size-5 shrink-0 place-items-center overflow-hidden rounded-[0.375rem] border-2 shadow-[0_1px_0_rgb(var(--w-ink)/0.12)]",
+                        done
+                          ? "border-w-ok bg-w-mint text-w-ok"
+                          : failed
+                            ? "border-w-danger/70 bg-w-rose text-w-danger"
+                            : "border-dashed border-w-warn bg-w-lemon text-w-warn",
+                      )}
+                      aria-hidden
+                    >
+                      <GitMerge size={10} weight="bold" />
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!editable || busy}
+                      onClick={() => void act(() => worldApi.updateMilestone(m.id, { status: done ? "pending" : "done" }))}
+                      aria-label={done ? `Mark "${m.title}" not done` : `Mark "${m.title}" done`}
+                      className={cn(
+                        "relative z-10 mt-1.5 grid size-5 shrink-0 place-items-center overflow-hidden rounded-[0.375rem] border-2 shadow-[0_1px_0_rgb(var(--w-ink)/0.12)] transition-colors",
+                        done
+                          ? "border-w-ok bg-w-mint text-w-ok"
+                          : active
+                            ? "border-w-teal bg-w-aqua/70"
+                            : "border-w-line2 bg-w-card hover:border-w-ink hover:bg-w-sand",
+                      )}
+                    >
+                      {done ? (
+                        <Check size={10} weight="bold" />
+                      ) : active ? (
+                        <ThoughtMatrix mode="badge" badgeVariant="scan" className="size-3" />
+                      ) : null}
+                    </button>
+                  )}
+                </div>
+                <div
+                  className={cn(
+                    "my-0.5 flex min-w-0 items-start gap-2 rounded-lg border px-2.5 py-1.5 transition-colors",
+                    active
+                      ? merge
+                        ? "border-dashed border-w-warn/70 bg-w-lemon/45"
+                        : "border-w-teal/45 bg-w-aqua/25"
+                      : merge && !done
+                        ? "border-dashed border-w-warn/45 bg-w-lemon/20"
+                        : "border-transparent hover:bg-w-sand/35",
+                  )}
+                >
+                  <span className="min-w-0 flex-1">
+                    <span
+                      className={cn(
+                        "block wrap-break-word leading-snug",
+                        done
+                          ? "font-normal text-w-muted line-through decoration-w-muted/60"
+                          : active
+                            ? "font-semibold text-w-strong"
+                            : "font-medium text-w-text",
+                      )}
+                    >
+                      {active ? <Shimmer className="font-semibold text-w-strong">{m.title}</Shimmer> : m.title}
+                    </span>
+                    {merge && <span className="mt-0.5 block text-w-2xs text-w-muted">{mergeLine(m)}</span>}
+                    {!merge && m.status === "skipped" && <span className="mt-0.5 block text-w-2xs text-w-muted">Skipped</span>}
                   </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={!editable || busy}
-                    onClick={() => void act(() => worldApi.updateMilestone(m.id, { status: done ? "pending" : "done" }))}
-                    aria-label={done ? `Mark "${m.title}" not done` : `Mark "${m.title}" done`}
-                    className={cn(
-                      "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-md border-2 border-w-ink transition-colors",
-                      done ? "bg-w-ok text-w-paper" : "bg-w-field hover:bg-w-sand",
-                    )}
-                  >
-                    {done && <Check size={10} weight="bold" />}
-                  </button>
-                )}
-                <span className="min-w-0 flex-1">
-                  <span className={cn("block font-medium leading-snug text-w-text", done && "font-normal text-w-muted line-through")}>{m.title}</span>
-                  {merge && <span className="block text-w-2xs text-w-muted">{mergeLine(m)}</span>}
-                  {!merge && m.status === "skipped" && <span className="block text-w-2xs text-w-muted">Skipped</span>}
-                </span>
-                {merge && retryable && (m.status === "active" || (m.status === "failed" && m.detail === "Closed without merging") || (m.status === "skipped" && m.detail === "No pull request was opened")) && editable && (
-                  <button
-                    type="button"
-                    disabled={checking}
-                    onClick={() => {
-                      setChecking(true);
-                      void worldApi
-                        .checkMilestones(taskId)
-                        .then(({ queued }) => {
-                          onChanged();
-                          if (!queued) {
-                            setChecking(false);
-                            return;
-                          }
-                          window.setTimeout(() => setChecking(false), 60000);
-                        })
-                        .catch(() => setChecking(false));
-                    }}
-                    title="Check the PR on the next sweep, within a minute"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md px-1 text-w-2xs text-w-link hover:bg-w-sand disabled:text-w-muted"
-                  >
-                    <ArrowsClockwise size={11} weight="bold" />
-                    {checking ? "Checking soon" : "Check now"}
-                  </button>
-                )}
-                {editable && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void act(() => worldApi.deleteMilestone(m.id))}
-                    aria-label={`Remove "${m.title}"`}
-                    className="shrink-0 rounded-md p-0.5 text-w-muted opacity-0 hover:bg-w-sand hover:text-w-strong focus-visible:opacity-100 group-hover/ms:opacity-100 [@media(hover:none)]:opacity-100"
-                  >
-                    <X size={11} weight="bold" />
-                  </button>
-                )}
+                  {merge && !done && !failed && (
+                    <span className="hidden shrink-0 rounded-[0.3125rem] border border-w-warn/40 bg-w-paper px-1.5 py-0.5 text-w-3xs font-semibold text-w-warn @xs/ms:inline">
+                      Gate
+                    </span>
+                  )}
+                  {merge && retryable && (active || (failed && m.detail === "Closed without merging") || (m.status === "skipped" && m.detail === "No pull request was opened")) && editable && (
+                    <button
+                      type="button"
+                      disabled={checking}
+                      onClick={() => {
+                        setChecking(true);
+                        void worldApi
+                          .checkMilestones(taskId)
+                          .then(({ queued }) => {
+                            onChanged();
+                            if (!queued) {
+                              setChecking(false);
+                              return;
+                            }
+                            window.setTimeout(() => setChecking(false), 60000);
+                          })
+                          .catch(() => setChecking(false));
+                      }}
+                      title="Check the PR on the next sweep, within a minute"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md px-1 text-w-2xs text-w-link hover:bg-w-sand disabled:text-w-muted"
+                    >
+                      <ArrowsClockwise size={11} weight="bold" />
+                      {checking ? "Checking soon" : "Check now"}
+                    </button>
+                  )}
+                  {editable && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void act(() => worldApi.deleteMilestone(m.id))}
+                      aria-label={`Remove "${m.title}"`}
+                      className="shrink-0 rounded-md p-0.5 text-w-muted opacity-0 hover:bg-w-sand hover:text-w-strong focus-visible:opacity-100 group-hover/ms:opacity-100 [@media(hover:none)]:opacity-100"
+                    >
+                      <X size={11} weight="bold" />
+                    </button>
+                  )}
+                </div>
               </li>
             );
           })}
-        </ul>
+        </ol>
       )}
       {editable && (
         <form

@@ -601,6 +601,7 @@ mod tests {
             context_sent: None,
             published_head: None,
             transcript_span: None,
+            verify_result: None,
         }
     }
 

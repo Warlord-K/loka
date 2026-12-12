@@ -712,6 +712,14 @@ pub struct RunnerJob {
     pub tool_timing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prior_workspace: Option<RunnerPriorWorkspace>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub persistent_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_deadline_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_deadline_total_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -747,6 +755,17 @@ pub struct RunnerCompletion {
     pub published_head: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_span: Option<crate::transcripts::TranscriptSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_result: Option<VerifyResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyResult {
+    pub passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub output: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -863,6 +882,8 @@ pub struct LeaseSteers {
     pub base_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_rules: Option<crate::command_rules::Policy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_deadline_at: Option<DateTime<Utc>>,
 }
 
 pub const USAGE_EVENT: &str = "usage";
@@ -1760,7 +1781,8 @@ impl RunnerStore {
                  JOIN me ON t.id IS NULL
                          OR a.owner_user_id = me.owner_user_id OR a.runner_id = me.id
                          OR (t.assigned_agent_id IS NULL AND t.user_id = me.owner_user_id)
-                WHERE NOT EXISTS (SELECT 1 FROM session_runs r WHERE r.task_id = i.id AND r.status IN ('queued', 'running'))
+               WHERE NOT EXISTS (SELECT 1 FROM session_runs r WHERE r.task_id = i.id AND r.status IN ('queued', 'running'))
+                 AND NOT EXISTS (SELECT 1 FROM schedules ws WHERE ws.task_id = i.id AND ws.target_session_id IS NOT NULL AND ws.wait_state = 'waiting' AND ws.enabled = TRUE)
              )
              SELECT id, status, idle_since FROM state
               WHERE status IN ('deleted', 'cancelled', 'done', 'failed')
@@ -1850,7 +1872,8 @@ impl RunnerStore {
                        OR (t.assigned_agent_id IS NULL AND t.user_id = me.owner_user_id)
               WHERE t.id = ANY($1::uuid[])
                 AND t.status NOT IN ('cancelled', 'done', 'failed')
-                AND NOT EXISTS (SELECT 1 FROM session_runs r WHERE r.task_id = t.id AND r.status IN ('queued', 'running'))
+               AND NOT EXISTS (SELECT 1 FROM session_runs r WHERE r.task_id = t.id AND r.status IN ('queued', 'running'))
+               AND NOT EXISTS (SELECT 1 FROM schedules ws WHERE ws.task_id = t.id AND ws.target_session_id IS NOT NULL AND ws.wait_state = 'waiting' AND ws.enabled = TRUE)
                 AND GREATEST(t.updated_at, (SELECT MAX(COALESCE(r.finished_at, r.created_at)) FROM session_runs r WHERE r.task_id = t.id))
                       < NOW() - make_interval(secs => $3::double precision)",
         )
@@ -3323,7 +3346,8 @@ impl RunnerStore {
                  AND GREATEST(s.updated_at, COALESCE(
                    (SELECT MAX(COALESCE(r.finished_at, r.created_at)) FROM session_runs r WHERE r.session_id = s.id),
                    s.updated_at)) < NOW() - INTERVAL '24 hours'
-                 AND NOT EXISTS (SELECT 1 FROM session_runs r WHERE r.session_id = s.id AND r.status IN ('queued', 'running')))
+                AND NOT EXISTS (SELECT 1 FROM session_runs r WHERE r.session_id = s.id AND r.status IN ('queued', 'running'))
+                AND NOT EXISTS (SELECT 1 FROM schedules ws WHERE ws.target_session_id = s.id AND ws.wait_state = 'waiting' AND ws.enabled = TRUE))
              UNION
              SELECT s.rewind->>'from' FROM agent_sessions s JOIN agent_profiles a ON a.id = s.agent_id
              WHERE (a.owner_user_id = (SELECT owner_user_id FROM world_runners WHERE id = $1) OR a.runner_id = $1)
@@ -3722,7 +3746,7 @@ mod tests {
         assert!(recorded.get("cache_write_input_tokens").is_none());
     }
 
-    const VERTEX_FILE: &str = "/Users/me/.config/neon-usage/application_default_credentials.json";
+    const VERTEX_FILE: &str = "/Users/me/.config/vertex-login/application_default_credentials.json";
     const VERTEX_MODELS: &str = "providers:\n  google-vertex:\n    api: google-vertex\n    headers:\n      x-goog-user-project: demo\n    models:\n      - id: gemini-4-neon\n";
 
     struct VertexAgent {
@@ -4042,6 +4066,7 @@ mod tests {
             context_sent: None,
             published_head: None,
             transcript_span: None,
+            verify_result: None,
         }
     }
 

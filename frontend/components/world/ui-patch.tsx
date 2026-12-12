@@ -6,7 +6,7 @@ import { FileCode, X } from "@phosphor-icons/react";
 import { boundedPatchBytes, fetchPatchUpload, parseGitPatch, type ParsedPatch } from "@/lib/patch-data";
 import { cn } from "@/lib/utils";
 import { DiffView } from "./diff-view";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM } from "./styles";
+import { BTN_SECONDARY_SM } from "./styles";
 import { Shimmer } from "./work-ui";
 import { companionSourceProps } from "./companion-source";
 
@@ -128,14 +128,25 @@ export function PatchCard(props: PatchPresentation) {
   const source = { kind: "patch" as const, id: props.uploadId, title: props.title, summary: props.summary };
   return (
     <>
-      <section {...companionSourceProps(source)} className="overflow-hidden rounded-xl border-2 border-w-line2 bg-w-card" aria-label={props.title}>
-        <div className="flex flex-wrap items-center justify-between gap-3 p-3">
-          <div className="min-w-0">
-            <h3 className="truncate text-w-sm font-semibold text-w-strong" title={props.title}>{props.title}</h3>
-            <p className="mt-0.5 text-w-xs text-w-muted">{props.summary}</p>
+      <section {...companionSourceProps(source)} className="overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)]" aria-label={props.title}>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <span aria-hidden className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-[0.375rem] border border-w-teal/35 bg-w-aqua/55 text-w-link">
+              <FileCode size={15} weight="duotone" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <h3 className="truncate text-w-sm font-semibold text-w-strong" title={props.title}>{props.title}</h3>
+              <p className="mt-0.5 text-w-xs leading-snug text-w-muted">{props.summary}</p>
+            </div>
           </div>
-          <button {...companionSourceProps(source)} ref={triggerRef} type="button" onClick={open} className={BTN_PRIMARY_SM}>
-            <FileCode size={14} weight="bold" aria-hidden />
+          <button
+            {...companionSourceProps(source)}
+            ref={triggerRef}
+            type="button"
+            onClick={open}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[0.375rem] border border-w-teal bg-w-teal px-3 text-w-xs font-semibold text-w-paper shadow-[0_1px_0_rgb(var(--w-ink)/0.18)] transition-colors hover:bg-w-teal/90 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal"
+          >
+            <FileCode size={13} weight="bold" aria-hidden />
             Open patch
           </button>
         </div>

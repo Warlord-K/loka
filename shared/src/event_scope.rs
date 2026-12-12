@@ -28,6 +28,8 @@ pub(crate) const ORG_VISIBLE: &[&str] = &[
     "review.started",
     "review.finished",
     "milestones.updated",
+    "reasoning.",
+    "deadline.",
     "skill.updated",
     "item.",
     "timer.done",

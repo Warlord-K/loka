@@ -1,5 +1,8 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
+import { handleWorldResync, patchWorldQueriesFromEvent } from "@/lib/world-queries";
+
 import { useEffect, useRef, type RefObject } from "react";
 import type { AgentProgressStore } from "@/lib/agent-chat";
 import { applyLiveEvent, clearLiveRun, markRunCompleted } from "@/lib/live-stream";
@@ -10,7 +13,7 @@ import { sharedWithMe } from "@/lib/report-sharing";
 import { REPORTS_STALE } from "@/lib/reports";
 import { newerSeq, resyncHead, streamUrl } from "@/lib/stream-resume";
 import { browserOnline } from "@/lib/use-online";
-import { LIVE_EVENTS, RUN_LIVE_EVENT, SIGNAL_EVENT, type WorldAgent, type WorldEvent } from "@/lib/world";
+import { LIVE_EVENTS, SIGNAL_EVENT, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { shouldRefreshAgentsForEvent, type WorldScopeIdentity } from "@/lib/world-startup";
 import type { LokaEngine } from "../engine";
 import { atLeast, type Me, type Toast } from "../hud";
@@ -96,9 +99,9 @@ export function useWorldEvents(deps: WorldEventsDeps) {
     progress,
   } = deps;
 
+  const queryClient = useQueryClient();
   const actionsRef = useRef({ onOpenUsageSheet, onOpenLists, pushToast, dismissToasts });
   actionsRef.current = { onOpenUsageSheet, onOpenLists, pushToast, dismissToasts };
-
   const lastSeqRef = useRef(0);
   useEffect(() => {
     let source: EventSource | null = null;
@@ -138,6 +141,7 @@ export function useWorldEvents(deps: WorldEventsDeps) {
       const head = resyncHead(msg.data);
       if (head !== null) lastSeqRef.current = head;
       invalidateAgentReads();
+      handleWorldResync(queryClient);
       void refreshSnapshot();
       void refreshItems();
       window.dispatchEvent(new Event("world:todos-stale"));
@@ -154,7 +158,6 @@ export function useWorldEvents(deps: WorldEventsDeps) {
       if (LIVE_EVENTS.has(ev.type)) {
         if (ev.type === "run.live") {
           applyLiveEvent(ev);
-          window.dispatchEvent(new CustomEvent(RUN_LIVE_EVENT, { detail: ev }));
           return;
         }
         window.dispatchEvent(new CustomEvent(ev.type === "agent.typing" ? TYPING_EVENT : SIGNAL_EVENT, { detail: ev }));
@@ -166,6 +169,7 @@ export function useWorldEvents(deps: WorldEventsDeps) {
         markRunCompleted(ev.run_id);
       }
       lastSeqRef.current = newerSeq(lastSeqRef.current, ev.seq);
+      patchWorldQueriesFromEvent(queryClient, ev);
       if (ev.type === "agent.seen") {
         window.dispatchEvent(new CustomEvent(SEEN_EVENT, { detail: ev }));
         return;
@@ -274,11 +278,11 @@ export function useWorldEvents(deps: WorldEventsDeps) {
           actionsRef.current.pushToast({ id: ev.seq, kind: "timer.done", target: "lists", bell: true, text: `Timer done: ${String(ev.payload.label ?? "")}`, onClick: () => (todoId ? focusTodo(todoId) : actionsRef.current.onOpenLists()) });
         }
       }
-      if (bellWorthy(ev, meRef.current?.id)) {
+      if (bellWorthy(ev, meRef.current?.id) || ev.type === "message.input_updated" || ev.type === "messages.input_cleared") {
         if (notesTimer === null) notesTimer = window.setTimeout(() => {
           notesTimer = null;
           loadNotes();
-        }, 1200);
+        }, ev.type === "message.input_updated" || ev.type === "messages.input_cleared" ? 150 : 1200);
       }
       if (ev.type === "channel.message") scheduleChatUnread();
       const spokenFrom =
@@ -337,6 +341,16 @@ export function useWorldEvents(deps: WorldEventsDeps) {
         const card = typeof ev.payload.answer_card === "string" ? ev.payload.answer_card : null;
         actionsRef.current.dismissToasts((t) => t.kind === "attention.requested" && t.target === target && (!t.linkedOnly || (!!card && t.card === card)));
       }
+      if (ev.type === "message.input_updated" && typeof ev.payload.message_id === "string" && ev.payload.input_resolved_at != null) {
+        const card = ev.payload.message_id;
+        actionsRef.current.dismissToasts((t) => t.kind === "attention.requested" && t.card === card);
+      }
+      if (ev.type === "messages.input_cleared" && Array.isArray(ev.payload.message_ids)) {
+        const cleared = new Set(ev.payload.message_ids.filter((id): id is string => typeof id === "string"));
+        if (cleared.size > 0) {
+          actionsRef.current.dismissToasts((t) => t.kind === "attention.requested" && !!t.card && cleared.has(t.card));
+        }
+      }
       if (ev.type === "run.waiting" && ev.agent_id) {
         const runId = ev.run_id ?? (ev.payload.run_id as string | undefined);
         const waiting = ev.payload.waiting === false ? null : "disk";
@@ -389,9 +403,9 @@ export function useWorldEvents(deps: WorldEventsDeps) {
         const sid = ev.payload.aside_session_id as string | undefined;
         if (sid) setAsides((prev) => new Set(prev).add(sid));
       }
+      if (ev.payload.quiet) return;
       const names = new Map(agentsRef.current.map((a) => [a.id, a.name]));
       const text = describe(ev, names);
-      if (ev.payload.quiet) return;
       const fromOthers = !!ev.agent_id && !ownsAgent(agentsRef.current.find((a) => a.id === ev.agent_id), meRef.current?.id);
       if (text && (!fromOthers || everyoneNow()))
         setFeed((prev) => {
@@ -432,7 +446,7 @@ export function useWorldEvents(deps: WorldEventsDeps) {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       source?.close();
     };
-  }, [load, refreshItems, refreshSnapshot, scheduleItems, refreshAgents, invalidateAgentReads, loadNotes, loadChatUnread, scheduleChatUnread, reloadMe, progress]);
+  }, [queryClient, load, refreshItems, refreshSnapshot, scheduleItems, refreshAgents, invalidateAgentReads, loadNotes, loadChatUnread, scheduleChatUnread, reloadMe, progress]);
 }
 
 export function useLokaEvents({

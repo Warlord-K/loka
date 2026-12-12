@@ -185,6 +185,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/agents/{id}/messages/{message_id}", patch(routes::world::edit_message))
         .route("/world/agents/{id}/messages/{message_id}/rewind", post(routes::world::rewind_message))
         .route("/world/agents/{id}/messages/{message_id}/replies", get(routes::world::list_replies))
+        .route("/world/agents/{id}/needs-input", get(routes::world::list_agent_needs_input))
+        .route("/world/agents/{id}/dismiss-all-input", post(routes::world::dismiss_all_agent_input))
+        .route("/world/needs-input", get(routes::world::list_needs_input))
+        .route("/world/input-tags", get(routes::world::list_input_tags).post(routes::world::create_input_tag))
+        .route("/world/input-tags/reorder", post(routes::world::reorder_input_tags))
+        .route(
+            "/world/input-tags/{id}",
+            patch(routes::world::update_input_tag).delete(routes::world::delete_input_tag),
+        )
         .route("/world/agents/{id}/rule-offer/{message_id}", post(routes::world::answer_rule_offer))
         .route("/world/agents/{id}/outcome-offer/{message_id}", post(routes::world::answer_outcome_offer))
         .route("/world/agents/{id}/sessions", get(routes::world::list_sessions))
@@ -257,6 +266,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/world/skills/{id}", delete(routes::world::delete_skill))
         .route("/world/agents/{id}/kit", get(routes::world::agent_kit))
+        .route("/world/kit/catalog", get(routes::world::list_kit_catalog))
+        .route(
+            "/world/kit/catalog/{slug}/install",
+            post(routes::world::install_kit_catalog_item),
+        )
         .route(
             "/world/agents/{id}/omp-config",
             get(routes::omp_config::get)
@@ -370,6 +384,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/teams/{id}/members/{kind}/{member_id}", delete(routes::teams::remove_member))
         .route("/world/dms", post(routes::world::open_dm))
         .route("/world/messages/{reference}", get(routes::world::resolve_message_link))
+        .route("/world/messages/{id}/dismiss-input", post(routes::world::dismiss_message_input))
+        .route("/world/messages/{id}/reopen-input", post(routes::world::reopen_message_input))
         .route("/world/search", get(routes::world::search))
         .route("/world/readiness", get(routes::readiness::get))
         .route("/world/embeds/slack", get(routes::world::slack_embed))
@@ -423,6 +439,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/questions/{id}/park", post(routes::rooms::park))
         .route("/world/tasks/{id}/resume", post(routes::world::quest_resume))
         .route("/world/tasks/{id}/wait/cancel", post(routes::world::quest_cancel_wait))
+        .route("/world/tasks/{id}/reasoning", get(routes::world::quest_reasoning).patch(routes::world::update_quest_reasoning))
+        .route("/world/tasks/{id}/switch-model", post(routes::world::switch_quest_model))
         .route("/world/tasks/{id}/milestones", get(routes::world::list_milestones).post(routes::world::add_milestones))
         .route("/world/tasks/{id}/milestones/check", post(routes::world::check_milestones))
         .route("/world/milestones/{id}", patch(routes::world::update_milestone).delete(routes::world::delete_milestone))

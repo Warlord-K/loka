@@ -76,26 +76,50 @@ export function createAgentMessageCache(options: AgentMessageCacheOptions = {}):
   };
 }
 
+export interface AgentProgressStep {
+  id: number;
+  text: string;
+  startedAt: number;
+  finishedAt: number | null;
+}
+
 export interface AgentProgressStore {
   clear: (agentId: string) => void;
   get: (agentId: string) => string | null;
-  set: (agentId: string, text: string) => void;
+  getSteps: (agentId: string) => readonly AgentProgressStep[];
+  set: (agentId: string, text: string, now?: number) => void;
   subscribe: (agentId: string, listener: () => void) => () => void;
 }
 
+const MAX_PROGRESS_STEPS = 24;
+const EMPTY_PROGRESS_STEPS: readonly AgentProgressStep[] = [];
+
 export function createAgentProgressStore(): AgentProgressStore {
   const values = new Map<string, string>();
+  const trails = new Map<string, AgentProgressStep[]>();
   const listeners = new Map<string, Set<() => void>>();
+  let nextStepId = 1;
   const notify = (agentId: string) => listeners.get(agentId)?.forEach((listener) => listener());
   return {
     clear: (agentId) => {
-      if (!values.delete(agentId)) return;
+      const hadValue = values.delete(agentId);
+      const hadTrail = trails.delete(agentId);
+      if (!hadValue && !hadTrail) return;
       notify(agentId);
     },
     get: (agentId) => values.get(agentId) ?? null,
-    set: (agentId, text) => {
-      if (values.get(agentId) === text) return;
-      values.set(agentId, text);
+    getSteps: (agentId) => trails.get(agentId) ?? EMPTY_PROGRESS_STEPS,
+    set: (agentId, text, now = Date.now()) => {
+      const clean = text.trim();
+      if (!clean) return;
+      if (values.get(agentId) === clean) return;
+      values.set(agentId, clean);
+      const prev = trails.get(agentId) ?? [];
+      const updated = prev.map((step, idx) =>
+        idx === prev.length - 1 && step.finishedAt === null ? { ...step, finishedAt: now } : step,
+      );
+      updated.push({ id: nextStepId++, text: clean, startedAt: now, finishedAt: null });
+      trails.set(agentId, updated.length > MAX_PROGRESS_STEPS ? updated.slice(-MAX_PROGRESS_STEPS) : updated);
       notify(agentId);
     },
     subscribe: (agentId, listener) => {

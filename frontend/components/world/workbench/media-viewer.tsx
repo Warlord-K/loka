@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { BufferGeometry, Group, Material, Object3D, Texture } from "three";
 import { ArrowsClockwise, ArrowsOutSimple, Cube, FileAudio, FilePdf, FilmStrip, GridFour, ImageSquare, MagnifyingGlassMinus, MagnifyingGlassPlus, Polygon, SunDim } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { Shimmer } from "@/components/world/shimmer";
@@ -348,7 +349,9 @@ function ModelViewer({ path, bytes, size }: { path: string; bytes: Uint8Array<Ar
 
         const scene = new THREE.Scene();
         const pmrem = new THREE.PMREMGenerator(renderer);
-        const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        const roomEnv = new RoomEnvironment();
+        const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
+        roomEnv.dispose();
         scene.environment = envTex;
 
         const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
@@ -365,20 +368,83 @@ function ModelViewer({ path, bytes, size }: { path: string; bytes: Uint8Array<Ar
         const gridHelper = new THREE.GridHelper(8, 16, 0x3b3b44, 0x26262c);
         scene.add(gridHelper);
 
+        const disposeObject3D = (object: Object3D) => {
+          const geoSet = new Set<BufferGeometry>();
+          const matSet = new Set<Material>();
+          const texSet = new Set<Texture>();
+          object.traverse((obj) => {
+            if ("geometry" in obj && obj.geometry && typeof (obj.geometry as BufferGeometry).dispose === "function") {
+              geoSet.add(obj.geometry as BufferGeometry);
+            }
+            if ("material" in obj && obj.material) {
+              const raw = obj.material as Material | Material[];
+              const mats = Array.isArray(raw) ? raw : [raw];
+              for (const mat of mats) {
+                if (!mat || typeof mat.dispose !== "function") continue;
+                matSet.add(mat);
+                for (const val of Object.values(mat)) {
+                  if (val && typeof val === "object" && "isTexture" in val && typeof (val as Texture).dispose === "function") {
+                    texSet.add(val as Texture);
+                  }
+                }
+              }
+            }
+          });
+          for (const t of texSet) t.dispose();
+          for (const m of matSet) m.dispose();
+          for (const g of geoSet) g.dispose();
+        };
+
+        let root: Object3D | null = null;
+        let ro: ResizeObserver | null = null;
+        let onControlsStart: (() => void) | null = null;
+        let onControlsChange: (() => void) | null = null;
+        let onControlsEnd: (() => void) | null = null;
+        let onVisibility: (() => void) | null = null;
+        let disposed = false;
+
+        cleanup = () => {
+          if (disposed) return;
+          disposed = true;
+          if (raf) {
+            cancelAnimationFrame(raf);
+            raf = 0;
+          }
+          if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
+          if (onControlsStart) controls.removeEventListener("start", onControlsStart);
+          if (onControlsChange) controls.removeEventListener("change", onControlsChange);
+          if (onControlsEnd) controls.removeEventListener("end", onControlsEnd);
+          ro?.disconnect();
+          resetRef.current = null;
+          applyFlagsRef.current = null;
+          controls.dispose();
+          if (root) {
+            scene.remove(root);
+            disposeObject3D(root);
+            root = null;
+          }
+          gridHelper.geometry.dispose();
+          if (Array.isArray(gridHelper.material)) gridHelper.material.forEach((m) => m.dispose());
+          else gridHelper.material.dispose();
+          envTex.dispose();
+          pmrem.dispose();
+          renderer.dispose();
+          container.innerHTML = "";
+        };
+
         const loader = new GLTFLoader();
         const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 
-        const gltf = await new Promise<{ scene: import("three").Group }>((resolve, reject) => {
+        const gltf = await new Promise<{ scene: Group }>((resolve, reject) => {
           loader.parse(buffer, "", resolve, reject);
         });
-        if (cancelled) {
-          pmrem.dispose();
-          envTex.dispose();
-          renderer.dispose();
+        if (cancelled || disposed) {
+          disposeObject3D(gltf.scene);
+          cleanup();
           return;
         }
 
-        const root = gltf.scene;
+        root = gltf.scene;
         const box = new THREE.Box3().setFromObject(root);
         const center = box.getCenter(new THREE.Vector3());
         const sizeVec = box.getSize(new THREE.Vector3());
@@ -390,28 +456,48 @@ function ModelViewer({ path, bytes, size }: { path: string; bytes: Uint8Array<Ar
 
         let meshes = 0;
         let triangles = 0;
-        const materials: import("three").Material[] = [];
-        const geometries: import("three").BufferGeometry[] = [];
-        const textures: import("three").Texture[] = [];
+        const materials = new Set<Material>();
 
         root.traverse((obj) => {
           if (obj instanceof THREE.Mesh) {
             meshes += 1;
             const geo = obj.geometry;
-            geometries.push(geo);
             if (geo.index) triangles += geo.index.count / 3;
             else if (geo.attributes.position) triangles += geo.attributes.position.count / 3;
             const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
             for (const mat of mats) {
-              if (!mat) continue;
-              materials.push(mat);
-              for (const val of Object.values(mat)) {
-                if (val && typeof val === "object" && "isTexture" in val) textures.push(val as import("three").Texture);
-              }
+              if (mat) materials.add(mat);
             }
           }
         });
         setStats({ meshes, triangles: Math.round(triangles) });
+
+        let interacting = false;
+        const lastCam = new THREE.Vector3();
+        const lastTarget = new THREE.Vector3();
+        const lastQuat = new THREE.Quaternion();
+
+        const tick = () => {
+          raf = 0;
+          if (cancelled || disposed || document.visibilityState !== "visible") return;
+          lastCam.copy(camera.position);
+          lastTarget.copy(controls.target);
+          lastQuat.copy(camera.quaternion);
+          controls.update();
+          renderer.render(scene, camera);
+          const moved =
+            lastCam.distanceToSquared(camera.position) > 1e-8 ||
+            lastTarget.distanceToSquared(controls.target) > 1e-8 ||
+            1 - Math.abs(lastQuat.dot(camera.quaternion)) > 1e-8;
+          if (controlsState.current.spin || interacting || moved) {
+            raf = requestAnimationFrame(tick);
+          }
+        };
+
+        const schedule = () => {
+          if (cancelled || disposed || raf !== 0 || document.visibilityState !== "visible") return;
+          raf = requestAnimationFrame(tick);
+        };
 
         const fittedBox = new THREE.Box3().setFromObject(root);
         const target = fittedBox.getCenter(new THREE.Vector3());
@@ -422,6 +508,7 @@ function ModelViewer({ path, bytes, size }: { path: string; bytes: Uint8Array<Ar
           camera.far = 200;
           camera.updateProjectionMatrix();
           controls.update();
+          schedule();
         };
         fitCamera();
         resetRef.current = fitCamera;
@@ -435,46 +522,49 @@ function ModelViewer({ path, bytes, size }: { path: string; bytes: Uint8Array<Ar
           for (const mat of materials) {
             if ("wireframe" in mat) (mat as { wireframe: boolean }).wireframe = flags.wireframe;
           }
+          schedule();
         };
         applyFlags();
         applyFlagsRef.current = applyFlags;
 
-        const ro = new ResizeObserver(() => {
+        onControlsStart = () => {
+          interacting = true;
+          schedule();
+        };
+        onControlsChange = () => {
+          schedule();
+        };
+        onControlsEnd = () => {
+          interacting = false;
+          schedule();
+        };
+        onVisibility = () => {
+          if (document.visibilityState === "visible") {
+            schedule();
+          } else if (raf) {
+            cancelAnimationFrame(raf);
+            raf = 0;
+          }
+        };
+        controls.addEventListener("start", onControlsStart);
+        controls.addEventListener("change", onControlsChange);
+        controls.addEventListener("end", onControlsEnd);
+        document.addEventListener("visibilitychange", onVisibility);
+
+        ro = new ResizeObserver(() => {
           const w = Math.max(1, container.clientWidth);
           const h = Math.max(1, container.clientHeight);
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
           renderer.setSize(w, h);
+          schedule();
         });
         ro.observe(container);
 
         setLoading(false);
-        const tick = () => {
-          if (cancelled) return;
-          controls.update();
-          renderer.render(scene, camera);
-          raf = requestAnimationFrame(tick);
-        };
-        tick();
-
-        cleanup = () => {
-          cancelAnimationFrame(raf);
-          ro.disconnect();
-          resetRef.current = null;
-          applyFlagsRef.current = null;
-          controls.dispose();
-          for (const g of geometries) g.dispose();
-          for (const m of materials) m.dispose();
-          for (const t of textures) t.dispose();
-          gridHelper.geometry.dispose();
-          if (Array.isArray(gridHelper.material)) gridHelper.material.forEach((m) => m.dispose());
-          else gridHelper.material.dispose();
-          envTex.dispose();
-          pmrem.dispose();
-          renderer.dispose();
-          container.innerHTML = "";
-        };
+        schedule();
       } catch {
+        cleanup();
         if (!cancelled) {
           setLoading(false);
           setError("Could not preview this 3D model. Embedded .glb or self-contained .gltf works best.");

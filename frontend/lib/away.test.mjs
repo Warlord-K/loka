@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AWAY_AFTER_MS, awayFor, awaySince, awayWorthShowing, questLine, routineLine, suggestedTodos } from "./away.ts";
+import { AWAY_AFTER_MS, awayFor, awaySince, awayWorthShowing, questLine, routineLine, shortTodoAction, suggestedTodos } from "./away.ts";
 
 test("the summary waits for a real gap", () => {
   const now = 1_000_000_000_000;
@@ -34,4 +34,12 @@ test("only open, undecided to-dos with a suggestion are offered", () => {
     { id: "4", text: "Decided", status: "open", proposals: [{ label: "y" }], decision: { index: 0 } },
   ]);
   assert.deepEqual(picked, [{ id: "1", text: "Reply to Ana", action: "Send the draft" }]);
+});
+
+test("long suggested action labels shorten cleanly for compact buttons", () => {
+  assert.equal(shortTodoAction("Reply in #design"), "Reply");
+  assert.equal(shortTodoAction("Send the draft"), "Send");
+  assert.equal(shortTodoAction("Post update to #engineering"), "Post update");
+  assert.equal(shortTodoAction("Approve"), "Approve");
+  assert.equal(shortTodoAction("Send email"), "Send email");
 });

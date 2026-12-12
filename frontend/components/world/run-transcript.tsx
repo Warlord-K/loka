@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CaretRight } from "@phosphor-icons/react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CaretRight, Check, Copy, WarningCircle } from "@phosphor-icons/react";
+import { computeActivityLanes, type ActivityLaneMeta } from "@/lib/activity-log";
 import { cn } from "@/lib/utils";
+import { useCopy } from "@/lib/copy";
 import {
   worldApi,
   WorldApiError,
@@ -11,6 +13,8 @@ import {
   type TranscriptState,
 } from "@/lib/world";
 import { ConnectionMark } from "./connection-mark";
+import { CollapsibleContent } from "./controls";
+import { ActivityLaneRail, ActivityPhaseRow, ActivityStepPreview, classifyToolKind, toolActionLabel, ToolKindIcon, ToolKindTile, type ActivityToolKind } from "./agentic-ui";
 import { Shimmer } from "./work-ui";
 
 const PAGE_LIMIT = 40;
@@ -253,7 +257,7 @@ export function TranscriptNotice({
           type="button"
           onClick={onRetry}
           disabled={loading}
-          className="shrink-0 font-medium text-w-link underline decoration-w-link/30 underline-offset-4 transition-[color,text-decoration-color] duration-150 hover:decoration-w-link disabled:opacity-60"
+          className="shrink-0 font-medium text-w-link underline decoration-w-link/30 underline-offset-4 hover:decoration-w-link disabled:opacity-60"
         >
           {loading ? <Shimmer>Retrying</Shimmer> : "Retry"}
         </button>
@@ -336,64 +340,123 @@ function formatMs(ms: number): string {
   return `${Math.floor(secs / 60)}m ${secs % 60}s`;
 }
 
-function TranscriptStepRow({ step }: { step: ToolBlock }) {
+function TranscriptStepRow({
+  step,
+  laneMeta,
+  hasHelperLane,
+}: {
+  step: ToolBlock;
+  laneMeta: ActivityLaneMeta;
+  hasHelperLane: boolean;
+}) {
   const [open, setOpen] = useState(false);
+  const [copiedIn, copyIn] = useCopy();
+  const [copiedOut, copyOut] = useCopy();
+  const kind = useMemo(() => classifyToolKind(step.tool), [step.tool]);
+  const verb = useMemo(() => toolActionLabel(step.tool), [step.tool]);
   const preview = useMemo(() => formatInputPreview(step), [step]);
   const inputDetail = useMemo(() => formatInputDetail(step.input), [step.input]);
   const output = step.output?.trim() ?? "";
   const expandable = Boolean(inputDetail || output);
-  const label = preview ? `${step.tool} ${preview}` : step.tool;
 
   return (
-    <li className="rounded-md px-1.5 py-0.5">
-      <button
-        type="button"
-        onClick={() => expandable && setOpen((o) => !o)}
-        aria-expanded={expandable ? open : undefined}
+    <li
+      className={cn(
+        "grid min-w-0 items-stretch gap-x-1.5",
+        hasHelperLane ? "grid-cols-[2.125rem_minmax(0,1fr)]" : "grid-cols-[1.25rem_minmax(0,1fr)]",
+      )}
+    >
+      <ActivityLaneRail meta={laneMeta} hasHelperLane={hasHelperLane} error={Boolean(step.is_error)} done={Boolean(output)} />
+      <div
         className={cn(
-          "flex w-full min-w-0 items-center gap-1.5 text-left font-mono text-w-2xs text-w-text2",
-          expandable && "hover:text-w-strong",
-          step.is_error && "text-w-danger",
+          "my-0.5 min-w-0 rounded-lg border transition-[border-color,background-color] duration-150",
+          open
+            ? "border-w-line2 bg-w-paper/90 px-2 py-[0.1875rem] pb-2 shadow-[0_1px_0_rgb(var(--w-ink)/0.06)]"
+            : "border-transparent px-2 py-[0.1875rem] hover:border-w-line/70 hover:bg-w-sand/40",
+          step.is_error && "border-w-danger/35 bg-w-rose/25",
         )}
       >
-        <span
+        <button
+          type="button"
+          onClick={() => expandable && setOpen((o) => !o)}
+          aria-expanded={expandable ? open : undefined}
           className={cn(
-            "shrink-0 transition-transform duration-150 motion-reduce:transition-none",
-            open && "rotate-90",
-            !expandable && "opacity-0",
+            "group flex min-h-6 w-full min-w-0 items-center gap-2 text-left text-w-xs text-w-text2",
+            expandable && "hover:text-w-strong",
+            step.is_error && "text-w-danger",
           )}
         >
-          <CaretRight size={9} weight="bold" />
-        </span>
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-        {typeof step.duration_ms === "number" && (
-          <span className="shrink-0 tabular-nums text-w-faint">{formatMs(step.duration_ms)}</span>
-        )}
-      </button>
-      {expandable && open && (
-        <div className="ml-4 mt-1 space-y-1.5">
-          {inputDetail && (
-            <pre className="max-h-60 select-text overflow-auto whitespace-pre-wrap wrap-break-word rounded-md border border-w-line/70 bg-w-card p-2 font-mono text-w-2xs text-w-text2">
-              {inputDetail}
-            </pre>
-          )}
-          {output && (
-            <pre
-              className={cn(
-                "max-h-72 select-text overflow-auto whitespace-pre-wrap wrap-break-word rounded-md border p-2 font-mono text-w-2xs",
-                step.is_error
-                  ? "border-w-danger/35 bg-w-rose/40 text-w-text"
-                  : "border-w-line/70 bg-w-card text-w-text2",
+          <ToolKindIcon kind={kind} size={13} className={step.is_error ? "text-w-danger" : undefined} />
+          <span className="shrink-0 font-medium text-w-strong">{verb}</span>
+          {preview && <ActivityStepPreview kind={kind} preview={preview} />}
+          <span className="ml-auto flex shrink-0 items-center gap-2 pl-2">
+            {typeof step.duration_ms === "number" && (
+              <span className="font-mono text-w-3xs tabular-nums text-w-faint">
+                {formatMs(step.duration_ms)}
+              </span>
+            )}
+            {step.is_error ? (
+              <WarningCircle size={12} weight="fill" aria-hidden className="text-w-danger" />
+            ) : output ? (
+              <Check size={11} weight="bold" aria-hidden className="text-w-ok/85" />
+            ) : null}
+            {expandable && (
+              <span
+                className={cn(
+                  "text-w-faint transition-transform duration-200 ease-w-out group-hover:text-w-strong motion-reduce:transition-none",
+                  open && "rotate-90 text-w-text2",
+                )}
+              >
+                <CaretRight size={10} weight="bold" />
+              </span>
+            )}
+          </span>
+        </button>
+        {expandable && (
+          <CollapsibleContent open={open}>
+            <div className="mt-2 space-y-2 border-t border-w-line/70 pt-2">
+              {inputDetail && (
+                <div className="relative">
+                  <div className="mb-1 flex items-center justify-between text-w-2xs font-medium text-w-muted">
+                    <span>Arguments</span>
+                    <button type="button" onClick={() => void copyIn(inputDetail)} className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-w-2xs font-medium text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong">
+                      {copiedIn ? <Check size={10} weight="bold" className="text-w-ok" /> : <Copy size={10} weight="bold" />}
+                      {copiedIn ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                  <pre className="max-h-60 select-text overflow-auto whitespace-pre-wrap wrap-break-word rounded-lg border border-w-line bg-w-card p-2.5 font-mono text-w-2xs leading-relaxed text-w-text2">
+                    {inputDetail}
+                  </pre>
+                </div>
               )}
-            >
-              {output}
-            </pre>
-          )}
-          {step.truncated && (
-            <p className="text-w-2xs text-w-faint">Clipped to keep the page responsive.</p>
-          )}
-        </div>
-      )}
+              {output && (
+                <div className="relative">
+                  <div className="mb-1 flex items-center justify-between text-w-2xs font-medium text-w-muted">
+                    <span>{step.is_error ? "Error" : "Result"}</span>
+                    <button type="button" onClick={() => void copyOut(output)} className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-w-2xs font-medium text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong">
+                      {copiedOut ? <Check size={10} weight="bold" className="text-w-ok" /> : <Copy size={10} weight="bold" />}
+                      {copiedOut ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                  <pre
+                    className={cn(
+                      "max-h-72 select-text overflow-auto whitespace-pre-wrap wrap-break-word rounded-lg border p-2.5 font-mono text-w-2xs leading-relaxed",
+                      step.is_error
+                        ? "border-w-danger/35 bg-w-rose/35 text-w-text"
+                        : "border-w-line bg-w-card text-w-text2",
+                    )}
+                  >
+                    {output}
+                  </pre>
+                </div>
+              )}
+              {step.truncated && (
+                <p className="text-w-2xs text-w-faint">Clipped to keep the page responsive.</p>
+              )}
+            </div>
+          </CollapsibleContent>
+        )}
+      </div>
     </li>
   );
 }
@@ -401,27 +464,76 @@ function TranscriptStepRow({ step }: { step: ToolBlock }) {
 export function TranscriptToolGroup({ tools }: { tools: ToolBlock[] }) {
   const [open, setOpen] = useState(false);
   const summary = useMemo(() => summarizeTools(tools), [tools]);
+  const kinds = useMemo(() => {
+    const seen = new Set<ActivityToolKind>();
+    for (const call of tools) seen.add(classifyToolKind(call.tool));
+    return [...seen].slice(0, 4);
+  }, [tools]);
+  const errors = useMemo(() => tools.filter((t) => t.is_error).length, [tools]);
+  const totalMs = useMemo(() => tools.reduce((sum, t) => sum + (t.duration_ms ?? 0), 0), [tools]);
+  const lanes = useMemo(
+    () => computeActivityLanes(tools, (t) => classifyToolKind(t.tool), (t) => formatInputPreview(t)),
+    [tools],
+  );
 
   return (
-    <div className="text-w-xs text-w-muted">
+    <div
+      className={cn(
+        "@container/tools min-w-0 max-w-full overflow-hidden rounded-xl border text-w-xs transition-[border-color,background-color,box-shadow] duration-200 ease-w-out",
+        open
+          ? "border-w-line2 bg-w-card shadow-[0_2px_0_rgb(var(--w-ink)/0.08)]"
+          : "border-w-line bg-w-card/85 hover:border-w-line2 hover:bg-w-card",
+      )}
+    >
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-w-sand/70 hover:text-w-text2"
+        className="group flex w-full min-w-0 items-center gap-2 px-3 py-2.5 text-left text-w-text2 hover:text-w-strong"
       >
-        <span className="truncate">{summary}</span>
-        <span className={cn("shrink-0 transition-transform duration-200 motion-reduce:transition-none", open && "rotate-90")}>
-          <CaretRight size={10} weight="bold" />
+        <span className="flex shrink-0 items-center gap-0.5">
+          {kinds.map((kind) => (
+            <ToolKindTile key={kind} kind={kind} size="xs" />
+          ))}
+        </span>
+        <span className="min-w-0 flex-1 truncate font-medium text-w-strong">{summary}</span>
+        {errors > 0 && (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-[0.3125rem] border border-w-danger/45 bg-w-rose/80 px-1.5 py-0.5 text-w-3xs font-semibold text-w-danger">
+            <WarningCircle size={10} weight="fill" aria-hidden />
+            {errors} {errors === 1 ? "error" : "errors"}
+          </span>
+        )}
+        {totalMs > 0 && (
+          <span className="hidden shrink-0 font-mono text-w-2xs tabular-nums text-w-muted @sm/tools:inline">{formatMs(totalMs)}</span>
+        )}
+        <span className="shrink-0 rounded-[0.3125rem] border border-w-line bg-w-paper px-1.5 py-0.5 font-mono text-w-3xs font-semibold tabular-nums text-w-muted">
+          {tools.length} {tools.length === 1 ? "step" : "steps"}
+        </span>
+        <span className={cn("shrink-0 text-w-faint transition-transform duration-200 ease-w-out group-hover:text-w-strong motion-reduce:transition-none", open && "rotate-90 text-w-text2")}>
+          <CaretRight size={11} weight="bold" />
         </span>
       </button>
-      {open && (
-        <ol className="ml-1 mt-1 max-h-96 space-y-0.5 overflow-auto border-l-2 border-w-line pl-2">
-          {tools.map((step) => (
-            <TranscriptStepRow key={`${step.id}:${step.seq}`} step={step} />
-          ))}
-        </ol>
-      )}
+      <CollapsibleContent open={open}>
+        <div className="border-t border-w-line/70 px-2 pb-2 pt-2">
+          <ol className="max-h-96 overflow-y-auto overflow-x-hidden pr-0.5">
+            {tools.map((step, idx) => {
+              const meta = lanes.rows[idx];
+              return (
+                <Fragment key={`${step.id}:${step.seq}`}>
+                  {meta.showPhase && (
+                    <ActivityPhaseRow
+                      phase={meta.phase}
+                      hasHelperLane={lanes.hasHelperLane}
+                      hasPrev={meta.hasPrev}
+                    />
+                  )}
+                  <TranscriptStepRow step={step} laneMeta={meta} hasHelperLane={lanes.hasHelperLane} />
+                </Fragment>
+              );
+            })}
+          </ol>
+        </div>
+      </CollapsibleContent>
     </div>
   );
 }

@@ -303,9 +303,22 @@ export function useWorldEngine(deps: WorldEngineDeps) {
   const travelRef = useRef(travel);
   travelRef.current = travel;
 
+  const townHidden = menu || Boolean(benchOver) || !documentVisible;
+  const townHiddenRef = useRef(townHidden);
+  townHiddenRef.current = townHidden;
+  const [townRevealed, setTownRevealed] = useState(() => !townHidden);
+
+  useEffect(() => {
+    if (!townHidden && !townRevealed) setTownRevealed(true);
+  }, [townHidden, townRevealed]);
+
+  useEffect(() => {
+    showNewArt(art === "new");
+  }, [art]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !loaded) return;
+    if (!canvas || !loaded || !townRevealed) return;
     const district = districtOf(regionId);
     const inRegion = regionId !== HEARTH && !district;
     const detail = regionDetailRef.current;
@@ -332,6 +345,7 @@ export function useWorldEngine(deps: WorldEngineDeps) {
     ambientRef.current = world.ambientTime;
     const engine = new LokaEngine(canvas, world, {
       fadeIn: Boolean(prior) && !sameRegion,
+      hidden: townHiddenRef.current,
       playerLook: playerLookWith(playerLookKey ? playerLookKey.split(",") : []),
       fontFamily: getComputedStyle(canvas).fontFamily || "monospace",
       reducedMotion: isReduced,
@@ -370,7 +384,7 @@ export function useWorldEngine(deps: WorldEngineDeps) {
       engine.destroy();
       if (engineRef.current === engine) engineRef.current = null;
     };
-  }, [loaded, art, roster, mapKey, open, onLeave, mainId, regionId, regionKey, decorKey]);
+  }, [loaded, townRevealed, art, roster, mapKey, open, onLeave, mainId, regionId, regionKey, decorKey]);
 
   useEffect(() => {
     if (!linkedMap || linkedMap.request !== worldLinkRequest.current) return;
@@ -403,7 +417,6 @@ export function useWorldEngine(deps: WorldEngineDeps) {
     engineRef.current?.setPaused(overlay);
   }, [overlay]);
 
-  const townHidden = menu || Boolean(benchOver) || !documentVisible;
   useEffect(() => {
     engineRef.current?.setHidden(townHidden);
   }, [townHidden, engineGen]);
@@ -452,7 +465,8 @@ export function useWorldEngine(deps: WorldEngineDeps) {
     runs: runCount,
   };
 
-  const roomFor = (placeId: string): PlaceRoom | null => {
+  const roomForImpl = useRef<(placeId: string) => PlaceRoom | null>(() => null);
+  roomForImpl.current = (placeId: string): PlaceRoom | null => {
     const place = engineRef.current?.placeOf(placeId);
     if (!place) return null;
     if (place.kind === "civic") return civicRoom(place.ref as CivicId, civicCtx);
@@ -471,7 +485,7 @@ export function useWorldEngine(deps: WorldEngineDeps) {
       busy: Boolean(agent.jobs?.length),
     });
   };
-
+  const roomFor = useCallback((placeId: string) => roomForImpl.current(placeId), []);
   const mentors = useMemo(
     () =>
       [...items, ...(regionDetail?.items ?? [])]
@@ -506,7 +520,7 @@ export function useWorldEngine(deps: WorldEngineDeps) {
     });
   };
 
-  const sceneRoom = scene ? roomFor(scene.placeId) : null;
+  const sceneRoom = useMemo(() => (scene ? roomForImpl.current(scene.placeId) : null), [scene, agents, kits, canWrite, agentAccess, engineGen, signsKey, campusCards, mentors]);
   sceneRoomRef.current = sceneRoom;
   const sceneKey = sceneRoom ? JSON.stringify(sceneRoom.spec) : "";
   useEffect(() => {
@@ -545,76 +559,107 @@ export function useWorldEngine(deps: WorldEngineDeps) {
     if (main) engineRef.current?.hush(main);
   }, []);
 
-  const welcomed = () => {
+  const welcomed = useCallback(() => {
     try {
       window.localStorage.setItem(WELCOMED_KEY, "1");
     } catch {}
-  };
-  const begin = () => {
+  }, []);
+  const begin = useCallback(() => {
     welcomed();
     setImmersive(true);
     engineRef.current?.begin();
     canvasRef.current?.focus();
-  };
-  const enterLoka = (then?: () => void) => {
+  }, [welcomed]);
+  const enterLoka = useCallback((then?: () => void) => {
     welcomed();
     setEntered(true);
     then?.();
-  };
-  const stopExploring = () => {
+  }, [welcomed]);
+  const stopExploring = useCallback(() => {
     setImmersive(false);
     engineRef.current?.rest();
     setStarted(false);
-  };
+  }, []);
 
-  const focusAgent = focus?.kind === "resident" ? agents.find((a) => a.id === focus.id) ?? null : null;
+  const focusAgent = useMemo(() => (focus?.kind === "resident" ? agents.find((a) => a.id === focus.id) ?? null : null), [focus, agents]);
 
-  return {
-    canvasRef,
-    rootRef,
-    engineRef,
-    myAgents,
-    started,
-    setStarted,
-    entered,
-    setEntered,
-    inside,
-    immersive,
-    setImmersive,
-    pinned,
-    setPinned,
-    focus,
-    focusAgent,
-    setFocus,
-    touch,
-    scene,
-    sceneRoom,
-    setScene,
-    engineGen,
-    engineReady,
-    onboardingDone,
-    setOnboardingDone,
-    onboardingRevealing,
-    setOnboardingRevealing,
-    onboardingFinishing,
-    onboardingSyncRef,
-    onboardingActive,
-    onboardingFull,
-    shellBoot,
-    roomActions,
-    interactRef,
-    offer,
-    offerRef,
-    showOffer,
-    dismissOffer,
-    travel,
-    travelRef,
-    roomFor,
-    loadKit,
-    begin,
-    enterLoka,
-    stopExploring,
-  };
+  return useMemo(
+    () => ({
+      canvasRef,
+      rootRef,
+      engineRef,
+      myAgents,
+      started,
+      setStarted,
+      entered,
+      setEntered,
+      inside,
+      immersive,
+      setImmersive,
+      pinned,
+      setPinned,
+      focus,
+      focusAgent,
+      setFocus,
+      touch,
+      scene,
+      sceneRoom,
+      setScene,
+      engineGen,
+      engineReady,
+      onboardingDone,
+      setOnboardingDone,
+      onboardingRevealing,
+      setOnboardingRevealing,
+      onboardingFinishing,
+      onboardingSyncRef,
+      onboardingActive,
+      onboardingFull,
+      shellBoot,
+      roomActions,
+      interactRef,
+      offer,
+      offerRef,
+      showOffer,
+      dismissOffer,
+      travel,
+      travelRef,
+      roomFor,
+      loadKit,
+      begin,
+      enterLoka,
+      stopExploring,
+    }),
+    [
+      myAgents,
+      started,
+      entered,
+      inside,
+      immersive,
+      pinned,
+      focus,
+      focusAgent,
+      touch,
+      scene,
+      sceneRoom,
+      engineGen,
+      engineReady,
+      onboardingDone,
+      onboardingRevealing,
+      onboardingActive,
+      onboardingFull,
+      shellBoot,
+      offer,
+      showOffer,
+      dismissOffer,
+      travel,
+      roomFor,
+      loadKit,
+      begin,
+      enterLoka,
+      stopExploring,
+    ],
+  );
 }
 
 export type WorldEngine = ReturnType<typeof useWorldEngine>;

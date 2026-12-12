@@ -120,6 +120,16 @@ pub enum HandoffReason {
     Context,
     Turns { turns: i64, limit: i64 },
     Spend { spend_usd: f64, limit_usd: f64 },
+    PersistentContext { pct: i64, threshold_pct: i64 },
+}
+
+pub fn persistent_should_rotate(used: i64, model_window: Option<i64>) -> Option<i64> {
+    let win = model_window.filter(|&w| w > 0)?;
+    if used <= 0 {
+        return None;
+    }
+    let pct = (used.saturating_mul(100)) / win;
+    (pct >= crate::persistent_reasoning::PERSISTENT_CONTEXT_ROTATE_PCT).then_some(pct.min(100))
 }
 
 impl BudgetHandoffTrigger {
@@ -276,6 +286,7 @@ pub struct Handoff {
     pub intro: String,
     pub brief: Option<String>,
     pub worktree: Option<String>,
+    pub reasoning_ledger: Option<String>,
     pub last_report: Option<String>,
     pub done_already: Vec<String>,
     pub message_refs: Vec<String>,
@@ -295,6 +306,12 @@ impl Handoff {
         };
         if let Some(worktree) = &self.worktree {
             push("[worktree]", worktree.clone());
+        }
+        if let Some(ledger) = &self.reasoning_ledger {
+            push(
+                "[reasoning ledger]",
+                clip(ledger, crate::persistent_reasoning::LEDGER_MAX_CHARS),
+            );
         }
         if let Some(report) = &self.last_report {
             push("[your last report: decisions, follow-ups and checks]", report.clone());
@@ -354,6 +371,14 @@ pub fn context_line(path: &str, note: &Value) -> Option<String> {
                 let limit = note.get("spend_limit_usd").and_then(Value::as_f64).unwrap_or(0.0);
                 Some(format!("Context: handed off to a fresh session at ${spend:.2} spent since last handoff (threshold ${limit:.2})."))
             }
+            Some("persistent_context") => {
+                let pct = note.get("context_pct").and_then(Value::as_i64).unwrap_or(crate::persistent_reasoning::PERSISTENT_CONTEXT_ROTATE_PCT);
+                Some(format!("Context: rotated persistent reasoning into a fresh session at {pct}% context carrying the Reasoning Ledger."))
+            }
+            Some("model_switch") => {
+                let to_model = note.get("to_model").and_then(Value::as_str).unwrap_or("new model");
+                Some(format!("Context: handed off to {to_model} carrying the Reasoning Ledger."))
+            }
             _ => Some(format!("Context: continued in a fresh session from a checkpoint before this request{sizes}.")),
         },
         "recovery" => Some(match (short("recovers"), note.get("action").and_then(Value::as_str)) {
@@ -384,6 +409,9 @@ pub fn budget_handoff_intro(name: &str, backend: &str, reason: HandoffReason) ->
         ),
         HandoffReason::Spend { spend_usd, limit_usd } => format!(
             "[budget handoff] You are {name}. This quest session spent ${spend_usd:.2} since its last handoff (threshold ${limit_usd:.2}), so Loka rotated it into a fresh {backend} session to avoid compounding prompt cost. What follows is a bounded summary of verified artifacts and where things stand; check the worktree before changing anything."
+        ),
+        HandoffReason::PersistentContext { pct, threshold_pct } => format!(
+            "[persistent reasoning rotation] You are {name}. This persistent quest reached {pct}% of its context window (rotation threshold {threshold_pct}%), so Loka rotated it into a fresh {backend} session carrying the structured Reasoning Ledger below. Preserve working changes in the worktree, do not repeat ruled-out dead ends, and continue iterating."
         ),
         HandoffReason::Context => checkpoint_intro(name, backend, 0, 0),
     }
@@ -447,6 +475,7 @@ struct RunFacts {
     prompt: String,
     fork_from: Option<Uuid>,
     retry_cause: Option<String>,
+    nudge: Option<String>,
     queue_place: chrono::DateTime<chrono::Utc>,
 }
 
@@ -459,13 +488,13 @@ pub struct Measured {
 
 impl WorldStore {
     async fn run_facts(&self, run_id: Uuid) -> Result<Option<RunFacts>> {
-        let row = sqlx::query_as::<_, (Uuid, Uuid, Uuid, Option<Uuid>, String, String, Option<Uuid>, Option<String>, chrono::DateTime<chrono::Utc>)>(
-            "SELECT id, session_id, agent_id, task_id, kind, prompt, fork_from, retry_cause, COALESCE(queue_at, created_at) FROM session_runs WHERE id = $1",
+        let row = sqlx::query_as::<_, (Uuid, Uuid, Uuid, Option<Uuid>, String, String, Option<Uuid>, Option<String>, Option<String>, chrono::DateTime<chrono::Utc>)>(
+            "SELECT id, session_id, agent_id, task_id, kind, prompt, fork_from, retry_cause, nudge, COALESCE(queue_at, created_at) FROM session_runs WHERE id = $1",
         )
         .bind(run_id)
         .fetch_optional(self.pool())
         .await?;
-        Ok(row.map(|(id, session_id, agent_id, task_id, kind, prompt, fork_from, retry_cause, queue_place)| RunFacts {
+        Ok(row.map(|(id, session_id, agent_id, task_id, kind, prompt, fork_from, retry_cause, nudge, queue_place)| RunFacts {
             id,
             session_id,
             agent_id,
@@ -474,6 +503,7 @@ impl WorldStore {
             prompt,
             fork_from,
             retry_cause,
+            nudge,
             queue_place,
         }))
     }
@@ -551,20 +581,38 @@ impl WorldStore {
         }
         let measured = self.measure_session(&session, run.id).await?;
         let need = need(measured.used, run.prompt.len() as i64);
-        let budget = request_budget_with(&run.kind, window(&session.backend, &session.model), fixed_limit());
+        let model_window = window(&session.backend, &session.model);
+        let budget = request_budget_with(&run.kind, model_window, fixed_limit());
         let native = compact_unsupported(&session.backend).is_none();
         let trigger = self.budget_handoff_trigger(&session, &run).await?;
-        let (plan, handoff_reason) = request_plan_with_budget(
-            need,
-            budget,
-            native,
-            measured.compacted_last,
-            trigger.as_ref(),
-        );
+        let is_persistent_attempt = run.nudge.as_deref() == Some(crate::persistent_reasoning::PERSISTENT_ATTEMPT_NUDGE);
+        let (plan, handoff_reason) = if is_persistent_attempt {
+            if let Some(pct) = persistent_should_rotate(measured.used, model_window) {
+                (
+                    RequestPlan::Checkpoint,
+                    Some(HandoffReason::PersistentContext {
+                        pct,
+                        threshold_pct: crate::persistent_reasoning::PERSISTENT_CONTEXT_ROTATE_PCT,
+                    }),
+                )
+            } else if let Some(reason) = trigger.as_ref().and_then(BudgetHandoffTrigger::reason) {
+                (RequestPlan::Checkpoint, Some(reason))
+            } else {
+                (RequestPlan::Send, None)
+            }
+        } else {
+            request_plan_with_budget(
+                need,
+                budget,
+                native,
+                measured.compacted_last,
+                trigger.as_ref(),
+            )
+        };
         let mut note = json!({
             "need": need,
             "budget": budget,
-            "window": window(&session.backend, &session.model),
+            "window": model_window,
             "used": measured.used,
             "reported": measured.reported,
             "compacted_last": measured.compacted_last,
@@ -580,6 +628,11 @@ impl WorldStore {
                     note["handoff_reason"] = json!("spend");
                     note["spend_since_handoff_usd"] = json!(spend_usd);
                     note["spend_limit_usd"] = json!(limit_usd);
+                }
+                HandoffReason::PersistentContext { pct, threshold_pct } => {
+                    note["handoff_reason"] = json!("persistent_context");
+                    note["context_pct"] = json!(pct);
+                    note["threshold_pct"] = json!(threshold_pct);
                 }
                 HandoffReason::Context => {
                     note["handoff_reason"] = json!("context");
@@ -753,6 +806,7 @@ impl WorldStore {
             worktree.push(format!("Repository: {repo}{}", branch.map(|b| format!(", branch {b}")).unwrap_or_default()));
         }
         handoff.worktree = Some(worktree.join("\n"));
+        handoff.reasoning_ledger = self.reasoning_ledger_text(task_id).await?;
         handoff.last_report = sqlx::query_scalar::<_, Option<String>>(
             "SELECT output FROM session_runs WHERE session_id = $1 AND id <> $2 AND status = 'completed'
                AND output LIKE '%<!-- report%'
@@ -771,6 +825,9 @@ impl WorldStore {
 
     async fn fill_already_done(&self, handoff: &mut Handoff, session: &AgentSession, run: &RunFacts, why: Why) -> Result<()> {
         if let Some(task_id) = run.task_id.or(session.task_id) {
+            if handoff.reasoning_ledger.is_none() {
+                handoff.reasoning_ledger = self.reasoning_ledger_text(task_id).await?;
+            }
             let quest = sqlx::query_as::<_, (Option<String>, String, Option<String>)>(
                 "SELECT t.pr_url, t.status,
                         (SELECT m.status FROM task_milestones m WHERE m.task_id = t.id AND m.kind = 'merge' ORDER BY m.updated_at DESC LIMIT 1)
@@ -1253,6 +1310,7 @@ mod tests {
             intro: format!("{}\n{}", checkpoint_intro("Ferris", "claude", 190_000, 170_000), "notes ".repeat(10_000)),
             brief: Some(brief.clone()),
             worktree: Some("The work so far is in this folder.".into()),
+            reasoning_ledger: None,
             last_report: Some("<!-- report {\"status\": \"blocked\"} report -->".into()),
             done_already: vec!["Pull request already open for this quest: https://github.com/o/r/pull/1".into()],
             message_refs: vec!["msg:1234abcd".into()],
@@ -1271,6 +1329,24 @@ mod tests {
         assert!(text.contains(STEPS_INTRO) && text.contains("Bash: git push origin quest-branch --force-with-lease"));
         assert!(text.contains("190 thousand") && text.contains("170 thousand"));
         assert!(!text.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn handoff_renders_4kb_reasoning_ledger_within_24kb_cap_and_rotates_at_65_pct() {
+        let big_ledger = format!("Hypothesis: root cause\n{}", "x".repeat(8_000));
+        let handoff = Handoff {
+            intro: "Continuing persistent quest".into(),
+            brief: Some("Task brief".into()),
+            reasoning_ledger: Some(big_ledger),
+            latest: Some((LATEST_FOLLOWUP.into(), "Keep verifying".into())),
+            ..Handoff::default()
+        };
+        let rendered = handoff.render();
+        assert!(rendered.contains("[reasoning ledger]"));
+        assert!(rendered.chars().count() <= HANDOFF_MAX_CHARS + 200);
+        assert!(!rendered.contains(&"x".repeat(5_000)), "reasoning ledger must be clipped to 4 KB");
+        assert_eq!(persistent_should_rotate(129_999, Some(200_000)), None);
+        assert_eq!(persistent_should_rotate(130_000, Some(200_000)), Some(65));
     }
 
     #[test]

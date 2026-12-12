@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { BookOpenText, ChatsCircle, Quotes } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { messageTime } from "@/lib/world";
@@ -56,7 +56,7 @@ export function ReplyButton({ onClick }: { onClick: () => void }) {
       onClick={onClick}
       aria-label="Reply in thread"
       title="Reply in thread"
-      className="rounded-md p-0.5 text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong"
+      className="rounded-md p-1 text-w-muted hover:bg-w-sand hover:text-w-strong"
     >
       <ChatsCircle size={12} weight="bold" />
     </button>
@@ -70,7 +70,7 @@ export function QuoteButton({ onClick, label = "Quote in chat" }: { onClick: () 
       onClick={onClick}
       aria-label={label}
       title={label}
-      className="rounded-md p-0.5 text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong"
+      className="rounded-md p-1 text-w-muted hover:bg-w-sand hover:text-w-strong"
     >
       <Quotes size={12} weight="bold" />
     </button>
@@ -88,7 +88,7 @@ export interface MessageActions {
   onSaveReport?: () => void;
 }
 
-export function MessageToolbar({ actions, className }: { actions: MessageActions; className?: string }) {
+export const MessageToolbar = memo(function MessageToolbar({ actions, className }: { actions: MessageActions; className?: string }) {
   const { copy, link, onQuote, onReply, onEdit, onRewind, onDelete, onSaveReport } = actions;
   const host = useRef<HTMLDivElement>(null);
   const menu = useMessageMenu();
@@ -114,7 +114,7 @@ export function MessageToolbar({ actions, className }: { actions: MessageActions
     <div
       ref={host}
       className={cn(
-        "pointer-events-none absolute -top-4 right-4 z-10 flex items-center gap-0.5 rounded-lg border-2 border-w-line2 bg-w-paper p-0.5 opacity-0 shadow-[0_4px_12px_rgb(var(--w-ink)/0.18)] transition-opacity duration-100 ease-w-out group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 group-data-[menu=open]:pointer-events-auto group-data-[menu=open]:opacity-100",
+        "pointer-events-none absolute -top-4 right-4 z-10 flex items-center gap-0.5 rounded-lg border border-w-line2 bg-w-paper p-0.5 opacity-0 shadow-[0_6px_18px_rgb(var(--w-ink)/0.1)] transition-opacity duration-100 ease-w-out group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 group-data-[menu=open]:pointer-events-auto group-data-[menu=open]:opacity-100",
         "[&>button]:grid [&>button]:size-7 [&>button]:place-items-center [&>button]:p-0 [&>button]:opacity-100 [&>button]:outline-hidden [&>button]:transition-colors [&>button:focus-visible]:ring-2 [&>button:focus-visible]:ring-w-teal [&_svg]:h-3.75 [&_svg]:w-3.75",
         "pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 pointer-coarse:[&>button]:hidden pointer-coarse:[&>button:last-of-type]:grid pointer-coarse:[&>button:last-of-type]:size-8 pointer-coarse:top-1 pointer-coarse:right-2 pointer-coarse:border-transparent pointer-coarse:bg-transparent pointer-coarse:shadow-none pointer-coarse:group-data-[menu=open]:bg-w-sand",
         className,
@@ -136,9 +136,9 @@ export function MessageToolbar({ actions, className }: { actions: MessageActions
       <MessageMenu at={menu.at} onClose={menu.close} actions={actions} />
     </div>
   );
-}
+});
 
-export function MessageAuthor({
+export const MessageAuthor = memo(function MessageAuthor({
   name,
   onOpen,
   renderName,
@@ -170,16 +170,16 @@ export function MessageAuthor({
       ) : (
         <span className="font-semibold tracking-[-0.015em] text-w-strong">{name}</span>
       )}
-      {agent && <span className="self-center rounded-lg bg-w-sand px-1.5 py-px text-w-3xs font-semibold uppercase tracking-[0.03em] text-w-muted">Agent</span>}
+      {agent && <span className="self-center rounded-lg bg-w-sand px-1.5 py-px text-w-2xs font-medium text-w-muted">Agent</span>}
       {you && <span className="text-w-2xs font-medium text-w-faint">you</span>}
       {badges}
       <MessageStamp createdAt={createdAt} editedAt={editedAt} />
       {children}
     </p>
   );
-}
+});
 
-export function MessageRow({
+export const MessageRow = memo(function MessageRow({
   id,
   first = true,
   createdAt,
@@ -191,6 +191,7 @@ export function MessageRow({
   flat,
   hover = true,
   fresh,
+  settled = false,
   className,
   children,
 }: {
@@ -205,18 +206,23 @@ export function MessageRow({
   flat?: boolean;
   hover?: boolean;
   fresh?: "in" | "out" | false;
+  settled?: boolean;
   className?: string;
   children: ReactNode;
 }) {
+  const [timeShown, setTimeShown] = useState(false);
+  const revealTime = useCallback(() => setTimeShown(true), []);
   return (
     <div
       data-message-id={id}
+      onPointerEnter={!first && !timeShown ? revealTime : undefined}
       className={cn(
-        "group relative flex select-text gap-3.5 px-4 font-normal text-w-md leading-snug tracking-[-0.01em] transition-colors in-data-scrolling:pointer-events-none data-[menu=open]:bg-w-sand/50",
+        "group relative flex select-text gap-3 px-4 font-normal text-w-md leading-[1.55] tracking-[-0.008em] in-data-scrolling:pointer-events-none data-[menu=open]:bg-w-sand/50",
+        settled && "[content-visibility:auto] [contain-intrinsic-size:auto_5.5rem]",
         fresh === "in" && MSG_IN,
         fresh === "out" && MSG_OUT,
         hover && "hover:bg-w-sand/50",
-        flat ? "py-1.5" : first ? "mt-3.5 pb-0.75 pt-1" : "py-0.5",
+        flat ? "py-1.5" : first ? "mt-4 pb-1 pt-1" : "py-0.5",
         highlighted && HIGHLIGHT,
         className,
       )}
@@ -226,7 +232,7 @@ export function MessageRow({
           avatar
         ) : (
           <time dateTime={createdAt} className="invisible absolute right-0 top-0 whitespace-nowrap pt-1 text-right text-w-3xs tabular-nums text-w-faint group-hover:visible">
-            {messageTime(createdAt)}
+            {timeShown ? messageTime(createdAt) : null}
           </time>
         )}
       </div>
@@ -237,4 +243,4 @@ export function MessageRow({
       {!editing && actions && <MessageToolbar actions={actions} />}
     </div>
   );
-}
+});

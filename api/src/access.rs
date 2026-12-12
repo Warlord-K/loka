@@ -46,6 +46,9 @@ pub fn min_role(method: &Method, path: &str) -> Role {
         ["world", "practice", ..] if get => Role::View,
         ["world", "practice", ..] => Role::Write,
         ["world", "search"] => Role::View,
+        ["world", "needs-input"] if get => Role::View,
+        ["world", "input-tags"] if get => Role::View,
+        ["world", "input-tags", ..] => Role::Write,
         ["world", "readiness"] => Role::View,
         ["world", "notifications"] | ["world", "notifications", "seen"] => Role::View,
         ["world", "runners", ..] => Role::Write,
@@ -59,8 +62,10 @@ pub fn min_role(method: &Method, path: &str) -> Role {
         ["world", "rules", ..] if !get => Role::Write,
         ["world", "mcp-servers", ..] if !get => Role::Admin,
         ["world", "skills", ..] if !get => Role::Admin,
+        ["world", "kit", "catalog"] if get => Role::Read,
+        ["world", "kit", "catalog", ..] if !get => Role::Admin,
         ["world", "agents", _] if get => Role::Read,
-        ["world", "agents", _, "messages"] | ["world", "agents", _, "asides"] | ["world", "agents", _, "quick"] => Role::Write,
+        ["world", "agents", _, "messages"] | ["world", "agents", _, "needs-input"] | ["world", "agents", _, "dismiss-all-input"] | ["world", "agents", _, "asides"] | ["world", "agents", _, "quick"] => Role::Write,
         ["world", "quick", ..] => Role::Write,
         ["world", "agents", _, "messages", _, "replies"] => Role::Write,
         ["world", "agents", _, "sessions"] | ["world", "agents", _, "runs"] | ["world", "agents", _, "kit"] => Role::Write,
@@ -184,7 +189,7 @@ fn world_agent_need(tail: &[&str], get: bool) -> Need {
         ["feeds", ..] | ["handoff"] | ["transfer"] | ["tidy"] | ["reset-context"] | ["omp-config", ..] => Need::Manage,
         ["schedules", ..] | ["waits", ..] | ["voice", ..] => Need::Manage,
         ["messages", _, "rewind"] | ["asides"] | ["quick"] => Need::Manage,
-        ["messages", ..] | ["fork"] => Need::Use,
+        ["messages", ..] | ["fork"] | ["dismiss-all-input"] => Need::Use,
         ["sessions" | "runs" | "usage" | "kit", ..] => Need::Manage,
         _ => read_or_manage,
     }
@@ -255,6 +260,8 @@ mod agent_need_tests {
         assert_eq!(world_agent_need(&["skills"], true), Need::Use);
         assert_eq!(world_agent_need(&["skills"], false), Need::Manage);
         assert_eq!(world_agent_need(&["messages", "m", "rewind"], false), Need::Manage);
+        assert_eq!(world_agent_need(&["dismiss-all-input"], false), Need::Use);
+        assert_eq!(min_role(&Method::POST, "/api/world/agents/00000000-0000-0000-0000-000000000001/dismiss-all-input"), Role::Write);
         let owner = Uuid::new_v4();
         let org = Uuid::new_v4();
         let agent: loka_shared::world::WorldAgent = serde_json::from_value(serde_json::json!({
@@ -267,6 +274,9 @@ mod agent_need_tests {
         assert!(agent_allows(&Need::Use, &viewer(owner, Role::Write), &agent));
         assert!(!agent_allows(&Need::Use, &viewer(Uuid::new_v4(), Role::Write), &agent), "someone who cannot use the agent is refused");
         assert!(!agent_allows(&Need::Use, &viewer(owner, Role::Read), &agent), "read-only people cannot compose quests");
+        assert_eq!(min_role(&Method::GET, "/api/world/tasks/00000000-0000-0000-0000-000000000001/reasoning"), Role::Read);
+        assert_eq!(min_role(&Method::PATCH, "/api/world/tasks/00000000-0000-0000-0000-000000000001/reasoning"), Role::Write);
+        assert_eq!(min_role(&Method::POST, "/api/world/tasks/00000000-0000-0000-0000-000000000001/switch-model"), Role::Write);
     }
 }
 
@@ -286,6 +296,8 @@ mod tests {
         assert_eq!(min_role(&Method::GET, "/world/channels/abc/messages/1/replies"), Role::Read);
         assert_eq!(min_role(&Method::POST, "/world/skills"), Role::Admin);
         assert_eq!(min_role(&Method::GET, "/world/skills"), Role::Read);
+        assert_eq!(min_role(&Method::GET, "/world/kit/catalog"), Role::Read);
+        assert_eq!(min_role(&Method::POST, "/world/kit/catalog/sentry/install"), Role::Admin);
         assert_eq!(min_role(&Method::POST, "/world/runs/abc/retry"), Role::Write);
         assert_eq!(min_role(&Method::GET, "/world/environment"), Role::Write);
         assert_eq!(min_role(&Method::PUT, "/world/environment/choices"), Role::Write);

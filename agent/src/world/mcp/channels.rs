@@ -440,6 +440,108 @@ impl Server {
                         .join("\n")
                 })
             }
+            "require_user_input" => {
+                if self.quick.is_some() || self.aside || self.read_only {
+                    bail!("require_user_input only works in main chat");
+                }
+                let raw_label = arg("label").ok_or_else(|| anyhow!("label is required"))?;
+                let label = loka_shared::world::clean_input_label(raw_label)
+                    .ok_or_else(|| anyhow!("label must be a short 4-6 word summary"))?;
+                let tag = if let Some(owner_id) = self.caller.owner_user_id {
+                    match self
+                        .store
+                        .resolve_owner_input_tag(owner_id, self.caller.org_id, arg("tag"))
+                        .await?
+                    {
+                        Ok(resolved) => resolved,
+                        Err(valid) => {
+                            let asked = arg("tag").unwrap_or("");
+                            bail!(
+                                "Unknown tag \"{asked}\". Use one of your owner's configured Needs-you tags: {}.",
+                                valid.join(", ")
+                            );
+                        }
+                    }
+                } else {
+                    arg("tag").and_then(loka_shared::world::clean_input_tag_slug)
+                };
+                if let Some(raw_id) = arg("message_id") {
+                    let target = self
+                        .store
+                        .resolve_agent_message_id(self.caller.id, raw_id)
+                        .await?
+                        .ok_or_else(|| anyhow!("no message matching {raw_id} in this chat"))?;
+                    let marked = self
+                        .store
+                        .mark_message_needs_input(self.caller.id, Some(target), &label, tag.as_deref())
+                        .await?
+                        .ok_or_else(|| anyhow!("message {raw_id} cannot be marked for user input"))?;
+                    return Ok(format!(
+                        "Marked msg:{} as needing your person's input{}: \"{}\".",
+                        loka_shared::links::short_ref(marked.id),
+                        marked.input_tag.as_deref().map(|t| format!(" [{t}]")).unwrap_or_default(),
+                        marked.input_label.as_deref().unwrap_or(&label)
+                    ));
+                }
+                if let Some(run_id) = self.run {
+                    if let Some(existing) = self.store.latest_run_agent_message(self.caller.id, run_id).await? {
+                        let marked = self
+                            .store
+                            .mark_message_needs_input(self.caller.id, Some(existing), &label, tag.as_deref())
+                            .await?
+                            .ok_or_else(|| anyhow!("latest reply cannot be marked for user input"))?;
+                        return Ok(format!(
+                            "Marked msg:{} as needing your person's input{}: \"{}\".",
+                            loka_shared::links::short_ref(marked.id),
+                            marked.input_tag.as_deref().map(|t| format!(" [{t}]")).unwrap_or_default(),
+                            marked.input_label.as_deref().unwrap_or(&label)
+                        ));
+                    }
+                    if self
+                        .store
+                        .set_run_pending_input_label(run_id, &label, tag.as_deref())
+                        .await?
+                    {
+                        return Ok(format!(
+                            "Queued: your reply in this turn will be marked as needing your person's input{} with label \"{label}\".",
+                            tag.as_deref().map(|t| format!(" [{t}]")).unwrap_or_default(),
+                        ));
+                    }
+                }
+                let marked = self
+                    .store
+                    .mark_message_needs_input(self.caller.id, None, &label, tag.as_deref())
+                    .await?
+                    .ok_or_else(|| anyhow!("no reply found in this chat to mark; send your reply with needs_input and input_label instead"))?;
+                Ok(format!(
+                    "Marked msg:{} as needing your person's input{}: \"{}\".",
+                    loka_shared::links::short_ref(marked.id),
+                    marked.input_tag.as_deref().map(|t| format!(" [{t}]")).unwrap_or_default(),
+                    marked.input_label.as_deref().unwrap_or(&label)
+                ))
+            }
+            "resolve_user_input" => {
+                if self.quick.is_some() || self.aside || self.read_only {
+                    bail!("resolve_user_input only works in main chat");
+                }
+                let raw_id = arg("message_id").ok_or_else(|| anyhow!("message_id is required"))?;
+                let target = self
+                    .store
+                    .resolve_agent_message_id(self.caller.id, raw_id)
+                    .await?
+                    .ok_or_else(|| anyhow!("no message matching {raw_id} in this chat"))?;
+                let resolved = self
+                    .store
+                    .resolve_message_input(target, Some(self.caller.id), loka_shared::world::INPUT_RESOLUTION_AGENT_RESOLVED, None)
+                    .await?;
+                match resolved {
+                    Some(msg) => Ok(format!(
+                        "Resolved input anchor on msg:{}.",
+                        loka_shared::links::short_ref(msg.id)
+                    )),
+                    None => Ok(format!("msg:{} was not open for user input.", loka_shared::links::short_ref(target))),
+                }
+            }
             other => bail!("unknown tool {other}"),
         }
     }

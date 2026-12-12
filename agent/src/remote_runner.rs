@@ -244,7 +244,7 @@ fn panic_message(error: tokio::task::JoinError) -> String {
 struct McpLease {
     token: String,
     pids: SpawnedPids,
-    roots: Vec<PathBuf>,
+    roots: media::MediaRoots,
     delivery: crate::world::tool_catalog::Delivery,
 }
 
@@ -261,7 +261,7 @@ static MCP_LEASES: Mutex<BTreeMap<Uuid, McpLease>> = Mutex::new(BTreeMap::new())
 struct OpenMcpLease(Uuid);
 
 impl OpenMcpLease {
-    fn new(job: &RunnerJob, pids: SpawnedPids, roots: Vec<PathBuf>, delivery: crate::world::tool_catalog::Delivery) -> Self {
+    fn new(job: &RunnerJob, pids: SpawnedPids, roots: media::MediaRoots, delivery: crate::world::tool_catalog::Delivery) -> Self {
         MCP_LEASES.lock().unwrap().insert(job.lease_id, McpLease { token: job.mcp_token.clone(), pids, roots, delivery });
         Self(job.lease_id)
     }
@@ -319,10 +319,33 @@ impl Drop for OpenScreenRun {
 
 const HOST_KINDS: &[&str] = &["task", "followup", "direct", "quick", "review"];
 
-fn outputs_dir(job: &RunnerJob) -> Option<PathBuf> {
+fn owner_outputs_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)?;
+    Some(home.join("Loka").join("outputs"))
+}
+
+fn outputs_dir(job: &RunnerJob) -> Option<PathBuf> {
+    let root = owner_outputs_dir()?;
     let handle = job.agent_handle.as_deref().filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))).map(str::to_string).unwrap_or_else(|| job.agent_id.simple().to_string());
-    Some(home.join("Loka").join("outputs").join(handle))
+    Some(root.join(handle))
+}
+
+fn extra_media_roots(job: &RunnerJob, workspace: &Path, storage_enabled: bool) -> Vec<PathBuf> {
+    let mut extra = Vec::new();
+    if let Some(temp) = cli::private_temp_dir(workspace) {
+        extra.push(temp);
+    }
+    if !storage_enabled {
+        let outputs = if job.kind == "turn" {
+            owner_outputs_dir()
+        } else {
+            outputs_dir(job)
+        };
+        if let Some(dir) = outputs {
+            extra.push(dir);
+        }
+    }
+    extra
 }
 
 fn expand_home(path: &str) -> Option<PathBuf> {
@@ -489,6 +512,7 @@ pub(crate) struct ExecutionOutcome {
     pub(crate) work_summary: Option<String>,
     pub(crate) context_sent: Option<SentContext>,
     pub(crate) published_head: Option<String>,
+    pub(crate) verify_result: Option<loka_shared::runners::VerifyResult>,
 }
 
 
@@ -1290,6 +1314,9 @@ async fn runner_loop(
                                 immediate_first_beat: claim_ms >= 5_000,
                                 pids,
                                 progress: work_progress.clone(),
+                                persistent_mode: job.persistent_mode,
+                                persistent_deadline_at: job.persistent_deadline_at,
+                                persistent_deadline_total_secs: job.persistent_deadline_total_secs,
                             },
                             nudge,
                         );
@@ -1694,6 +1721,7 @@ fn failed_completion(workspace_key: String, error: String) -> RunnerCompletion {
         context_sent: None,
         published_head: None,
         transcript_span: None,
+        verify_result: None,
     }
 }
 
@@ -1729,7 +1757,7 @@ fn held_leases(running: &Mutex<BTreeMap<Uuid, String>>, outbox: &Outbox) -> Vec<
 
 
 fn own_temp_session(job: &RunnerJob) -> Option<Uuid> {
-    matches!(job.kind.as_str(), "direct" | "quick").then_some(job.session_id)
+    matches!(job.kind.as_str(), "turn" | "direct" | "quick").then_some(job.session_id)
 }
 
 struct SlotDemand {
@@ -1838,6 +1866,9 @@ struct LeaseKeeperConfig {
     immediate_first_beat: bool,
     pids: SpawnedPids,
     progress: Arc<Mutex<RunProgress>>,
+    persistent_mode: bool,
+    persistent_deadline_at: Option<chrono::DateTime<chrono::Utc>>,
+    persistent_deadline_total_secs: Option<u64>,
 }
 
 struct LeaseKeeper {
@@ -1880,6 +1911,10 @@ impl LeaseKeeper {
             let mut limit_secs = config.timeout_secs;
             let mut inflight: std::collections::HashMap<Uuid, bool> = std::collections::HashMap::new();
             let mut acked: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+            let mut persistent_deadline_at = config.persistent_deadline_at;
+            let persistent_total_secs = config.persistent_deadline_total_secs;
+            let mut sent_slice_steer = false;
+            let mut sent_deadline_steer = false;
             let mut first = config.immediate_first_beat;
             loop {
                 if first {
@@ -1911,7 +1946,7 @@ impl LeaseKeeper {
                     .await
                     .unwrap_or_else(|_| Err(anyhow!("lease heartbeat timed out")));
                 match renewal {
-                    Ok(Some(LeaseSteers { steers, timeout_secs, keys, apps, host_grants, repo, base_branch, command_rules })) => {
+                    Ok(Some(LeaseSteers { steers, timeout_secs, keys, apps, host_grants, repo, base_branch, command_rules, persistent_deadline_at: next_deadline })) => {
                         acked.extend(beat.delivered.iter().copied());
                         if let Some(grants) = host_grants {
                             crate::host_exec::set_grants(config.lease_id, grants);
@@ -1936,6 +1971,16 @@ impl LeaseKeeper {
                             let _ = timeout_tx.send(secs);
                             info!(lease_id = %config.lease_id, secs, "Job time limit changed");
                         }
+                        if next_deadline != persistent_deadline_at {
+                            if let (Some(prev), Some(next)) = (persistent_deadline_at, next_deadline) {
+                                if next > prev {
+                                    sent_deadline_steer = false;
+                                }
+                            } else if next_deadline.is_some() {
+                                sent_deadline_steer = false;
+                            }
+                            persistent_deadline_at = next_deadline;
+                        }
                         if let Some(sender) = sender_now {
                             for steer in steers {
                                 if let Some(sent_interrupt) = inflight.get(&steer.id).copied() {
@@ -1958,6 +2003,34 @@ impl LeaseKeeper {
                                         nudge.notify_waiters();
                                     }
                                 });
+                            }
+                            if config.persistent_mode {
+                                let elapsed_secs = started_wall.elapsed().unwrap_or_default().as_secs();
+                                let slice_threshold = (limit_secs.saturating_mul(85)) / 100;
+                                if !sent_slice_steer && limit_secs >= 60 && elapsed_secs >= slice_threshold {
+                                    sent_slice_steer = true;
+                                    let rem = limit_secs.saturating_sub(elapsed_secs) as i64;
+                                    let msg = loka_shared::persistent_reasoning::soft_deadline_steer_text(true, Some(rem));
+                                    let sender = sender.clone();
+                                    tokio::spawn(async move {
+                                        let _ = cli::deliver(&sender, msg, false).await;
+                                    });
+                                }
+                                if !sent_deadline_steer {
+                                    if let Some(dl) = persistent_deadline_at {
+                                        let rem_secs = (dl - chrono::Utc::now()).num_seconds();
+                                        let total = persistent_total_secs.unwrap_or(3600).max(60);
+                                        let warn_window = ((total / 10).clamp(180, 900)) as i64;
+                                        if rem_secs > 0 && rem_secs <= warn_window {
+                                            sent_deadline_steer = true;
+                                            let msg = loka_shared::persistent_reasoning::soft_deadline_steer_text(false, Some(rem_secs));
+                                            let sender = sender.clone();
+                                            tokio::spawn(async move {
+                                                let _ = cli::deliver(&sender, msg, false).await;
+                                            });
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2203,6 +2276,7 @@ pub(crate) fn errored_completion(
         context_sent: None,
         published_head: None,
         transcript_span: None,
+        verify_result: None,
     }
 }
 
@@ -2239,6 +2313,7 @@ pub(crate) fn success_completion(
         context_sent: outcome.context_sent,
         published_head: outcome.published_head,
         transcript_span: None,
+        verify_result: outcome.verify_result,
     }
 }
 
@@ -2425,7 +2500,7 @@ async fn execute_job_inner(
         return pr_action_job(job).await;
     }
     if job.kind == loka_shared::script_schedules::KIND {
-        return script_schedule_job(job).await;
+        return script_schedule_job(root, job).await;
     }
     if job.kind == loka_shared::conditional_schedules::CHECK_RUN_KIND {
         return conditional_schedule_job(api, root, job).await;
@@ -2521,7 +2596,7 @@ async fn execute_job_inner(
     }
     let skill_paths: Vec<PathBuf> = skills.iter().map(|skill| skill.path.clone()).collect();
     let images = materialize_images(&work_root, job).await?;
-    let files_note = materialize_files(&work_root, job).await?;
+    let (file_paths, files_note) = materialize_files(&work_root, job).await?;
     let mut sent = job.context_sent.clone();
     let prompt = match files_note {
         Some(note) => format!("{}\n\n{note}", job.prompt.as_str()),
@@ -2668,12 +2743,18 @@ async fn execute_job_inner(
         .zip(job.environment.get("GOOGLE_APPLICATION_CREDENTIALS"))
         .filter(|_| vertex_broker.is_none() && local_auth.is_none())
         .map(|(reason, path)| (reason.to_string(), path.clone()));
-    let mut media_roots = vec![workspace.clone()];
-    if storage.is_none() && matches!(job.kind.as_str(), "task" | "followup") {
+    let upload_dir = if storage.is_none() && matches!(job.kind.as_str(), "task" | "followup") {
         let dir = secure_create_dir(root, &Path::new(crate::browser::MEDIA_DIR).join(job.agent_id.to_string()), false).await?;
         media::prune(&dir);
-        media_roots.push(dir);
-    }
+        Some(dir)
+    } else {
+        None
+    };
+    let media_roots = media::MediaRoots {
+        work: workspace.clone(),
+        upload_dir,
+        extra: extra_media_roots(job, &workspace, storage.is_some()),
+    };
     let delivery = crate::world::kit::tool_delivery(&job.cli, &job.model, &environment).await;
     let mcp_lease = exposes_world_tools(job).then(|| OpenMcpLease::new(job, pids.clone(), media_roots, delivery));
     let mut hub_registration = None;
@@ -2775,7 +2856,7 @@ async fn execute_job_inner(
         steer: steer.map(cli::SteerSlot::new).unwrap_or_default(),
         omp_models,
         provider_keys: job.provider_keys.clone(),
-        readable_files: readable_files_for_job(job, &skill_paths),
+        readable_files: readable_files_for_job(job, &skill_paths, &file_paths),
     };
     state_may_change.store(true, Ordering::Release);
     stages.lock().unwrap().prepare_ms = Some(prepare_started.elapsed().as_millis());
@@ -2879,7 +2960,10 @@ async fn execute_job_inner(
     stages.lock().unwrap().run_ms = Some(run_started.elapsed().as_millis());
     if let Some(storage) = storage {
         let checkpoint_started = Instant::now();
-        let session_id = started_session_id.lock().unwrap().clone().filter(|_| storage.keeps_sessions_of(&job.cli));
+        let session_id = final_sid
+            .clone()
+            .or_else(|| started_session_id.lock().unwrap().clone())
+            .filter(|_| storage.keeps_sessions_of(&job.cli));
         storage
             .checkpoint(
                 session_id.as_deref(),
@@ -2934,6 +3018,14 @@ async fn execute_job_inner(
         }
         _ => (None, None, None, None),
     };
+    let verify_result = if job.persistent_mode && matches!(job.kind.as_str(), "task" | "followup") {
+        match job.verify_command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(cmd) => Some(run_verify_command(job, &workspace, cmd, &secrets).await),
+            None => None,
+        }
+    } else {
+        None
+    };
     Ok(ExecutionOutcome {
         result,
         pr_url,
@@ -2944,6 +3036,7 @@ async fn execute_job_inner(
         work_summary,
         context_sent: Some(sent),
         published_head: None,
+        verify_result,
     })
 }
 
@@ -2970,13 +3063,24 @@ async fn pr_action_job(job: &RunnerJob) -> Result<ExecutionOutcome> {
         work_summary: None,
         published_head: None,
         context_sent: None,
+        verify_result: None,
     })
 }
 
-async fn script_schedule_job(job: &RunnerJob) -> Result<ExecutionOutcome> {
+async fn script_schedule_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
     use loka_shared::script_schedules::ScriptResult;
     let outcome = match job.script_schedule.as_ref() {
-        Some(script_job) => crate::script_schedules::run(script_job).await,
+        Some(script_job) => {
+            if let Some(policy) = crate::cmd_hub::policy_for_lease(job.lease_id).or_else(|| job.command_rules.clone()) {
+                if let Err(blocked) = loka_shared::command_rules::check(&policy, &script_job.spec.command) {
+                    ScriptResult::failed(format!("Loka blocked this command: {blocked}"))
+                } else {
+                    crate::script_schedules::run_with(script_job, Some(&root.join("workspaces")), &job.environment).await
+                }
+            } else {
+                crate::script_schedules::run_with(script_job, Some(&root.join("workspaces")), &job.environment).await
+            }
+        }
         None => ScriptResult::failed("this job carried no script schedule"),
     };
     Ok(ExecutionOutcome {
@@ -2996,6 +3100,7 @@ async fn script_schedule_job(job: &RunnerJob) -> Result<ExecutionOutcome> {
         work_summary: None,
         published_head: None,
         context_sent: None,
+        verify_result: None,
     })
 }
 
@@ -3080,6 +3185,7 @@ async fn conditional_schedule_job(api: &dyn RunnerTransport, root: &Path, job: &
         work_summary: None,
         published_head: None,
         context_sent: None,
+        verify_result: None,
     })
 }
 async fn publish_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
@@ -3111,6 +3217,7 @@ async fn publish_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
             work_summary: None,
             context_sent: None,
             published_head: None,
+            verify_result: None,
         });
     }
     let mut recorded_pr_open_at = None;
@@ -3145,6 +3252,7 @@ async fn publish_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
                 work_summary: None,
                 context_sent: None,
                 published_head: None,
+                verify_result: None,
             });
         }
     }
@@ -3186,6 +3294,7 @@ async fn publish_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
                     work_summary: None,
                     context_sent: None,
                     published_head: None,
+                    verify_result: None,
                 });
             }
             crate::git::github::RecordedPr::Final { state, carried: Some(branch) } => {
@@ -3224,6 +3333,7 @@ async fn publish_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
                 work_summary: None,
                 context_sent: None,
                 published_head: None,
+                verify_result: None,
             });
         }
         return Ok(ExecutionOutcome {
@@ -3243,6 +3353,7 @@ async fn publish_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
             work_summary: None,
             context_sent: None,
             published_head: None,
+            verify_result: None,
         });
     }
     if let Some(tracked) = tracked_pr.filter(|_| !ahead) {
@@ -3265,6 +3376,7 @@ async fn publish_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
             work_summary: None,
             context_sent: None,
             published_head: None,
+            verify_result: None,
         });
     }
     let mut publish_pr_state = None;
@@ -3346,7 +3458,209 @@ async fn publish_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
         publish_pr_checked_at,
         work_summary: None,
         context_sent: None,
+        verify_result: None,
     })
+}
+
+const VERIFY_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+const VERIFY_OUTPUT_MAX_CHARS: usize = 4_000;
+const VERIFY_STREAM_MAX_BYTES: usize = 256 * 1024;
+const VERIFY_STRIPPED_ENV: &[&str] = &[
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "LOKA_API_TOKEN",
+    "LOKA_MCP_TOKEN",
+    "KARNA_API_TOKEN",
+    "KARNA_MCP_TOKEN",
+    "RUNNER_TOKEN",
+    "DATABASE_URL",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+];
+
+async fn read_verify_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 2048];
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if out.len() < cap {
+                    let take = (cap - out.len()).min(n);
+                    out.extend_from_slice(&buf[..take]);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+fn redact_and_clip_verify_output(raw: &str, secrets: &crate::cli::Redactor) -> String {
+    let redacted = crate::transcripts::redact::redact_secret_patterns(&secrets.redact(raw));
+    let trimmed = redacted.trim();
+    if trimmed.chars().count() > VERIFY_OUTPUT_MAX_CHARS {
+        let tail: String = trimmed
+            .chars()
+            .rev()
+            .take(VERIFY_OUTPUT_MAX_CHARS)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("...{tail}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+async fn run_verify_command(
+    job: &RunnerJob,
+    workspace: &Path,
+    command: &str,
+    secrets: &crate::cli::Redactor,
+) -> loka_shared::runners::VerifyResult {
+    if cli::Approval::parse(job.approval.as_deref()) == cli::Approval::ReadOnly {
+        return loka_shared::runners::VerifyResult {
+            passed: false,
+            exit_code: None,
+            output: "verify_command is disabled in read-only approval mode".into(),
+        };
+    }
+    if let Some(policy) = crate::cmd_hub::policy_for_lease(job.lease_id).or_else(|| job.command_rules.clone()) {
+        if let Err(blocked) = loka_shared::command_rules::check(&policy, command) {
+            return loka_shared::runners::VerifyResult {
+                passed: false,
+                exit_code: None,
+                output: format!("verify_command blocked by command rules: {blocked}"),
+            };
+        }
+    }
+    let mut cmd = tokio::process::Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(command)
+        .current_dir(workspace)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Err(err) = cli::configure_child_environment(&mut cmd, &BTreeMap::new()) {
+        return loka_shared::runners::VerifyResult {
+            passed: false,
+            exit_code: None,
+            output: format!("verify_command environment setup failed: {}", loka_shared::cli_errors::chain(&err)),
+        };
+    }
+    for name in loka_shared::providers::env_names() {
+        cmd.env_remove(name);
+    }
+    for name in VERIFY_STRIPPED_ENV {
+        cmd.env_remove(name);
+    }
+    for name in job.environment.keys().chain(job.provider_keys.keys()).chain(job.vault_refs.keys()) {
+        cmd.env_remove(name);
+    }
+    let spec = crate::sandbox_wrap::Spec {
+        working_dir: workspace.to_path_buf(),
+        read_only: false,
+        hide_github_logins: true,
+        ..Default::default()
+    };
+    let (mut cmd, _temp) = match crate::sandbox_wrap::wrap("verify", cmd, &spec, &BTreeMap::new()) {
+        Ok(wrapped) => wrapped,
+        Err(err) => {
+            return loka_shared::runners::VerifyResult {
+                passed: false,
+                exit_code: None,
+                output: format!(
+                    "sandbox unavailable for verify_command: {}",
+                    loka_shared::cli_errors::chain(&err)
+                ),
+            };
+        }
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            return loka_shared::runners::VerifyResult {
+                passed: false,
+                exit_code: None,
+                output: format!("Failed to spawn verify_command: {err}"),
+            };
+        }
+    };
+    let child_pid = child.id();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_task = tokio::spawn(async move {
+        match stdout {
+            Some(r) => read_verify_capped(r, VERIFY_STREAM_MAX_BYTES).await,
+            None => Vec::new(),
+        }
+    });
+    let err_task = tokio::spawn(async move {
+        match stderr {
+            Some(r) => read_verify_capped(r, VERIFY_STREAM_MAX_BYTES).await,
+            None => Vec::new(),
+        }
+    });
+    let wait_res = tokio::time::timeout(VERIFY_COMMAND_TIMEOUT, child.wait()).await;
+    let (passed, exit_code, timed_out_msg) = match wait_res {
+        Ok(Ok(status)) => (status.success(), status.code(), None),
+        Ok(Err(err)) => (false, None, Some(format!("verify_command wait failed: {err}"))),
+        Err(_) => {
+            #[cfg(unix)]
+            if let Some(pid) = child_pid {
+                unsafe {
+                    libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                }
+            }
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            (
+                false,
+                None,
+                Some(format!("verify_command timed out after {}s", VERIFY_COMMAND_TIMEOUT.as_secs())),
+            )
+        }
+    };
+    let out_bytes = tokio::time::timeout(Duration::from_secs(2), out_task)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let err_bytes = tokio::time::timeout(Duration::from_secs(2), err_task)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let mut combined = String::from_utf8_lossy(&out_bytes).into_owned();
+    let stderr_text = String::from_utf8_lossy(&err_bytes);
+    if !stderr_text.trim().is_empty() {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&stderr_text);
+    }
+    if let Some(msg) = timed_out_msg {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&msg);
+    }
+    loka_shared::runners::VerifyResult {
+        passed,
+        exit_code,
+        output: redact_and_clip_verify_output(&combined, secrets),
+    }
 }
 
 async fn finish_event_drain(event_drain: &mut Option<tokio::task::JoinHandle<()>>) {
@@ -3755,7 +4069,7 @@ fn offline_reply(request: &Value) -> Option<Value> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": OFFLINE_TOOL_NOTE } }))
 }
 
-async fn lease_for_process(pid: u32) -> Option<(Uuid, String, Vec<PathBuf>, crate::world::tool_catalog::Delivery)> {
+async fn lease_for_process(pid: u32) -> Option<(Uuid, String, media::MediaRoots, crate::world::tool_catalog::Delivery)> {
     let leases = MCP_LEASES.lock().unwrap();
     by_ancestry(pid, |current| {
         leases
@@ -4426,12 +4740,13 @@ async fn materialize_images(root: &Path, job: &RunnerJob) -> Result<Vec<PathBuf>
     Ok(paths)
 }
 
-async fn materialize_files(root: &Path, job: &RunnerJob) -> Result<Option<String>> {
+async fn materialize_files(root: &Path, job: &RunnerJob) -> Result<(Vec<PathBuf>, Option<String>)> {
     if job.files.is_empty() {
-        return Ok(None);
+        return Ok((Vec::new(), None));
     }
     let uploads_root = secure_create_dir(root, Path::new("uploads"), false).await?;
     let dir = secure_create_dir(&uploads_root, Path::new(&job.run_id.to_string()), false).await?;
+    let mut paths = Vec::new();
     let mut saved = Vec::new();
     let mut total = 0usize;
     for file in &job.files {
@@ -4444,8 +4759,9 @@ async fn materialize_files(root: &Path, job: &RunnerJob) -> Result<Option<String
         let path = dir.join(name);
         tokio::fs::write(&path, bytes).await?;
         saved.push((path.display().to_string(), file.mime_type.clone()));
+        paths.push(path);
     }
-    Ok(loka_shared::media::attached_files_note(&saved, &[]))
+    Ok((paths, loka_shared::media::attached_files_note_for(&saved, &[], !job.lean)))
 }
 
 fn prompt_with_skills(prompt: &str, skills: &[MaterializedSkill], storage: Option<&RunnerStorage>, sent: &mut SentContext) -> String {
@@ -4510,8 +4826,8 @@ fn add_gate_environment(
     }
 }
 
-fn readable_files_for_job(job: &RunnerJob, skills: &[PathBuf]) -> Vec<PathBuf> {
-    if (job.lean && job.kind == "turn")
+fn readable_files_for_job(job: &RunnerJob, skills: &[PathBuf], files: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = if (job.lean && job.kind == "turn")
         || cli::registry()
             .for_cli(&job.cli)
             .is_some_and(|adapter| adapter.capabilities().needs_skill_readable_files)
@@ -4519,7 +4835,11 @@ fn readable_files_for_job(job: &RunnerJob, skills: &[PathBuf]) -> Vec<PathBuf> {
         skills.to_vec()
     } else {
         Vec::new()
+    };
+    if !job.lean {
+        out.extend(files.iter().cloned());
     }
+    out
 }
 fn filtered_environment(
     environment: &BTreeMap<String, String>,
@@ -5006,14 +5326,14 @@ mod tests {
         let lease_id = Uuid::new_v4();
         let me = std::process::id();
         let pids = Arc::new(Mutex::new(vec![(me, cli::process_start(me))]));
-        MCP_LEASES.lock().unwrap().insert(lease_id, McpLease { token: "lease-token".into(), pids, roots: vec![PathBuf::from("/work")], delivery: crate::world::tool_catalog::Delivery::Index });
-        assert_eq!(lease_for_process(pid).await, Some((lease_id, "lease-token".to_string(), vec![PathBuf::from("/work")], crate::world::tool_catalog::Delivery::Index)));
+        MCP_LEASES.lock().unwrap().insert(lease_id, McpLease { token: "lease-token".into(), pids, roots: media::MediaRoots::work_only(PathBuf::from("/work")), delivery: crate::world::tool_catalog::Delivery::Index });
+        assert_eq!(lease_for_process(pid).await, Some((lease_id, "lease-token".to_string(), media::MediaRoots::work_only(PathBuf::from("/work")), crate::world::tool_catalog::Delivery::Index)));
         assert_eq!(lease_for_process(1).await, None);
         drop(OpenMcpLease(lease_id));
         assert_eq!(lease_for_process(pid).await, None);
         let reused = Uuid::new_v4();
         let stale = Arc::new(Mutex::new(vec![(me, cli::process_start(me).map(|start| start + 1))]));
-        MCP_LEASES.lock().unwrap().insert(reused, McpLease { token: "old-token".into(), pids: stale.clone(), roots: Vec::new(), delivery: Default::default() });
+        MCP_LEASES.lock().unwrap().insert(reused, McpLease { token: "old-token".into(), pids: stale.clone(), roots: media::MediaRoots::work_only(PathBuf::new()), delivery: Default::default() });
         assert_eq!(lease_for_process(pid).await, None, "a recycled pid never inherits an exited job's lease");
         assert!(live_pids(&stale).is_empty());
         drop(OpenMcpLease(reused));
@@ -5243,6 +5563,7 @@ mod tests {
             context_sent: Default::default(),
             published_head: None,
             transcript_span: None,
+            verify_result: None,
         })
         .await;
         let events = delivered.events.lock().unwrap();
@@ -5296,19 +5617,19 @@ mod tests {
     fn a_login_file_path_is_not_a_secret_but_its_neighbours_are() {
         let mut job = quest_job("task");
         job.environment = BTreeMap::from([
-            ("GOOGLE_APPLICATION_CREDENTIALS".to_string(), "/Users/me/.config/neon-usage/application_default_credentials.json".to_string()),
+            ("GOOGLE_APPLICATION_CREDENTIALS".to_string(), "/Users/me/.config/vertex-login/application_default_credentials.json".to_string()),
             ("AWS_SHARED_CREDENTIALS_FILE".to_string(), "inline-contents-not-a-path".to_string()),
             ("FAL_KEY".to_string(), "fal-secret-value".to_string()),
         ]);
         let redactor = Redactor::new(redaction_values(&job));
-        let failure = "EPERM: operation not permitted, open '/Users/me/.config/neon-usage/application_default_credentials.json'";
+        let failure = "EPERM: operation not permitted, open '/Users/me/.config/vertex-login/application_default_credentials.json'";
         assert_eq!(redactor.redact(failure), failure);
         assert_eq!(redactor.redact("inline-contents-not-a-path fal-secret-value"), "[REDACTED] [REDACTED]");
     }
 
     #[test]
     fn a_failed_run_names_why_its_login_file_was_not_shared() {
-        let path = "/Users/me/.config/neon-usage/application_default_credentials.json";
+        let path = "/Users/me/.config/vertex-login/application_default_credentials.json";
         let denied = Some(("the agent does not live on this device".to_string(), path.to_string()));
         let failure = format!("omp model call failed: EPERM: operation not permitted, open '{path}'");
         let explained = with_vertex_denial(failure.clone(), denied.as_ref());
@@ -5401,14 +5722,30 @@ mod tests {
     }
 
     #[test]
-    fn only_folder_and_quick_jobs_get_a_session_temp_folder() {
-        for kind in ["direct", "quick"] {
+    fn only_turn_folder_and_quick_jobs_get_a_session_temp_folder() {
+        for kind in ["turn", "direct", "quick"] {
             let job = quest_job(kind);
             assert_eq!(own_temp_session(&job), Some(job.session_id), "{kind}");
         }
-        for kind in ["task", "followup", "review", "publish", "turn", "aside"] {
+        for kind in ["task", "followup", "review", "publish", "aside"] {
             assert_eq!(own_temp_session(&quest_job(kind)), None, "{kind}");
         }
+    }
+
+    #[tokio::test]
+    async fn main_turn_extra_media_roots_includes_private_session_tmpdir() {
+        let job = quest_job("turn");
+        let work = PathBuf::from("/tmp/agents/main");
+        let expected = crate::cli::private_temp_root().join(crate::cli::session_temp_name(job.session_id));
+        let roots = crate::cli::scope_session_temp(own_temp_session(&job), async {
+            extra_media_roots(&job, &work, false)
+        })
+        .await;
+        assert!(
+            roots.contains(&expected),
+            "main-desk turn must include private session TMPDIR {} in extra_media_roots: {roots:?}",
+            expected.display()
+        );
     }
 
     #[tokio::test]
@@ -5416,6 +5753,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("loka-files-test-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&root).unwrap();
         let mut job = quest_job("turn");
+        job.lean = true;
         let id = Uuid::new_v4();
         let name = loka_shared::media::attachment_file_name(id, "New Recording.m4a", "audio/x-m4a");
         let audio = b"\0\0\0\x20ftypM4A fake audio bytes";
@@ -5425,11 +5763,21 @@ mod tests {
             mime_type: "audio/x-m4a".into(),
             data_base64: STANDARD.encode(audio),
         }];
-        let note = materialize_files(&root, &job).await.unwrap().unwrap();
+        let (paths, note) = materialize_files(&root, &job).await.unwrap();
+        let note = note.unwrap();
         let path = std::fs::canonicalize(&root).unwrap().join("uploads").join(job.run_id.to_string()).join(&name);
+        assert_eq!(paths, vec![path.clone()]);
         assert_eq!(std::fs::read(&path).unwrap(), audio);
         assert!(note.contains(&format!("- {} (audio/x-m4a)", path.display())), "{note}");
         assert!(note.contains("New Recording.m4a"));
+        assert!(note.contains("hand the work to a quest"));
+
+        job.kind = "quick".into();
+        job.lean = false;
+        let (quick_paths, quick_note) = materialize_files(&root, &job).await.unwrap();
+        let quick_note = quick_note.unwrap();
+        assert_eq!(quick_paths, vec![path.clone()]);
+        assert!(quick_note.contains("Open them directly with your file tools."), "{quick_note}");
 
         job.files[0].name = "../escape.m4a".into();
         assert!(materialize_files(&root, &job).await.is_err());
@@ -5440,7 +5788,7 @@ mod tests {
         assert!(materialize_files(&root, &job).await.is_err());
 
         job.files.clear();
-        assert_eq!(materialize_files(&root, &job).await.unwrap(), None);
+        assert_eq!(materialize_files(&root, &job).await.unwrap(), (Vec::new(), None));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -5699,18 +6047,25 @@ mod tests {
     #[test]
     fn cursor_quests_and_lean_turns_receive_injected_skills_without_adc_files() {
         let skills = vec![PathBuf::from("/runner/skills/s/browser.md"), PathBuf::from("/runner/skills/s/notes.md")];
+        let files = vec![PathBuf::from("/runner/uploads/r/spec.pdf")];
         let mut cursor_task = quest_job("task");
         cursor_task.cli = "cursor".into();
-        assert_eq!(readable_files_for_job(&cursor_task, &skills), skills);
+        assert_eq!(readable_files_for_job(&cursor_task, &skills, &[]), skills);
 
         let mut omp_task = quest_job("task");
         omp_task.cli = "omp".into();
-        assert!(readable_files_for_job(&omp_task, &skills).is_empty());
+        assert!(readable_files_for_job(&omp_task, &skills, &[]).is_empty());
+        assert_eq!(readable_files_for_job(&omp_task, &skills, &files), files);
+
+        let mut quick_omp = quest_job("quick");
+        quick_omp.cli = "omp".into();
+        quick_omp.lean = false;
+        assert_eq!(readable_files_for_job(&quick_omp, &skills, &files), files);
 
         let mut lean_turn = quest_job("turn");
         lean_turn.cli = "claude".into();
         lean_turn.lean = true;
-        assert_eq!(readable_files_for_job(&lean_turn, &skills), skills);
+        assert_eq!(readable_files_for_job(&lean_turn, &skills, &files), skills);
     }
 
     #[test]
@@ -5904,6 +6259,9 @@ providers:
                 immediate_first_beat: true,
                 pids: Arc::new(Mutex::new(Vec::new())),
                 progress: keeper_progress,
+                persistent_mode: false,
+                persistent_deadline_at: None,
+                persistent_deadline_total_secs: None,
             },
             Arc::new(Notify::new()),
         );
@@ -6357,6 +6715,9 @@ providers:
                 immediate_first_beat: true,
                 pids: Arc::new(Mutex::new(Vec::new())),
                 progress: progress.clone(),
+                persistent_mode: false,
+                persistent_deadline_at: None,
+                persistent_deadline_total_secs: None,
             },
             Arc::new(Notify::new()),
         );
@@ -6757,6 +7118,69 @@ providers:
 
         assert_eq!(old_polls_after_drain.load(Ordering::SeqCst), 0);
         assert_eq!(old_recorded.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn verify_command_refuses_read_only_and_blocked_command_rules() {
+        let dir = std::env::temp_dir().join(format!("loka-verify-guard-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = crate::cli::Redactor::new(Vec::<String>::new());
+
+        let mut ro_job = quest_job("task");
+        ro_job.approval = Some("read_only".into());
+        let ro_res = run_verify_command(&ro_job, &dir, "echo hi", &secrets).await;
+        assert!(!ro_res.passed);
+        assert!(ro_res.output.contains("read-only"));
+
+        let mut ruled_job = quest_job("task");
+        ruled_job.command_rules = Some(loka_shared::command_rules::Policy {
+            deny: vec![vec!["rm".into()]],
+            ..Default::default()
+        });
+        let blocked_res = run_verify_command(&ruled_job, &dir, "rm -rf /tmp/nonexistent", &secrets).await;
+        assert!(!blocked_res.passed);
+        assert!(blocked_res.output.contains("blocked by command rules"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_output_redacts_secrets_and_patterns_before_clipping() {
+        let secret = "super-secret-token-xyz-987654321";
+        let secrets = crate::cli::Redactor::new(vec![secret.to_string()]);
+        let pad = "a".repeat(VERIFY_OUTPUT_MAX_CHARS + 50);
+        let raw = format!("{pad}\nleaked={secret}\nBearer sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz");
+        let out = redact_and_clip_verify_output(&raw, &secrets);
+        assert!(!out.contains(secret), "exact secret must be redacted before clipping");
+        assert!(!out.contains("sk-ant-api03-"), "secret pattern must be redacted before clipping");
+        assert!(out.chars().count() <= VERIFY_OUTPUT_MAX_CHARS + 3);
+    }
+
+    #[tokio::test]
+    async fn script_schedule_job_blocks_commands_denied_by_command_rules() {
+        let dir = std::env::temp_dir().join(format!("loka-script-rules-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("workspaces")).unwrap();
+
+        let mut job = quest_job(loka_shared::script_schedules::KIND);
+        job.script_schedule = Some(loka_shared::script_schedules::ScriptJob {
+            schedule_id: Uuid::new_v4(),
+            spec: loka_shared::script_schedules::ScriptSpec::validated("rm -rf /tmp/nonexistent", None, Some(10), None).unwrap(),
+            previous_hash: None,
+        });
+        job.command_rules = Some(loka_shared::command_rules::Policy {
+            deny: vec![vec!["rm".into()]],
+            ..Default::default()
+        });
+
+        let outcome = script_schedule_job(&dir, &job).await.expect("script_schedule_job returns outcome");
+        let result = loka_shared::script_schedules::ScriptResult::from_output(&outcome.result.output).expect("valid ScriptResult");
+        assert_eq!(result.exit_code, -1);
+        assert!(
+            result.error.as_deref().unwrap_or("").contains("Loka blocked this command"),
+            "expected command rule block, got {result:?}"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

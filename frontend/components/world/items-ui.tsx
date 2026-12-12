@@ -11,14 +11,14 @@ import { navigationDetails } from "@/lib/navigation-details";
 import { useNow } from "@/lib/clock";
 import { checklistMarkdown, useCopy } from "@/lib/copy";
 import { matchesQuery, worldApi, type WorldAgent, type WorldItem } from "@/lib/world";
-import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, INPUT, PANEL, TAB, VIEW_TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW, SCRIM_PHONE, SHEET_PHONE } from "./styles";
-import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, PANEL, TAB, VIEW_TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW, SCRIM_PHONE, SHEET_PHONE } from "./styles";
+import { MODAL_MOTION, POPOVER_MOTION, SCRIM_MOTION } from "./motion";
 import { CollapsibleContent } from "./controls";
 import { Keys } from "./keycap";
 import { FilterField } from "./filter-field";
 import { TodoBoard } from "./todos-ui";
 import { ownsItem, ScopeToggle, useEveryone } from "./scope";
-import { EmptyState, WindowHeader, ListEmpty } from "./settings-shell";
+import { EmptyStage, EmptyState, WindowHeader, ListEmpty } from "./settings-shell";
 import { escapeTaken, takeEscape } from "@/lib/escape";
 import { WorldLinkButton, worldUrl } from "./message-links";
 import { quoteProps } from "./quote";
@@ -98,7 +98,7 @@ function ReminderStack({ groups, now, by, canWrite, onArchive }: { groups: Timer
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         title="Agents' own reminders. They never ping you."
-        className={cn(CHUNKY, "relative flex h-10 items-center gap-1.5 bg-w-card px-3 text-w-sm font-medium hover:bg-w-sand")}
+        className={cn(CHUNKY, "relative flex h-8 shrink-0 items-center gap-1.5 bg-w-card px-2 text-w-sm font-medium hover:bg-w-sand @lg:px-2.5 pointer-coarse:h-10")}
       >
         <span className="relative grid h-4 w-4 place-items-center">
           {active.length > 1 && <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-md border border-w-ink bg-w-line" />}
@@ -108,42 +108,44 @@ function ReminderStack({ groups, now, by, canWrite, onArchive }: { groups: Timer
         <span className="hidden @2xl:inline">agent {active.length === 1 ? "reminder" : "reminders"}</span>
         <span className="sr-only @2xl:hidden">agent {active.length === 1 ? "reminder" : "reminders"}</span>
       </button>
-      {open && (
-        <div className="absolute right-0 top-full z-30 mt-2 max-h-[60vh] w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border-2 border-w-ink bg-w-paper p-2 shadow-[0_4px_0_rgb(var(--w-ink))]">
-          <p className="px-1 pb-2 text-w-xs text-w-muted">Agents set these to check back on things themselves. They never ping you.</p>
-          {shown.length === 0 && <EmptyState icon={Alarm} title="Nothing ticking right now" description="When an agent sets a reminder to check back, it waits here." className="border-0 px-1" />}
-          <ul className="space-y-1.5">
-            {shown.map((g, i) => (
-              <li
-                key={g.key}
-                style={{ zIndex: shown.length - i }}
-                className={cn("relative flex items-center gap-2 rounded-lg border-2 border-w-line bg-w-field/80 px-2.5 py-1.5 text-w-sm", !g.active && "opacity-60")}
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{g.name}</span>
-                  {by(g.agentId) && (
-                    <span className="block truncate text-w-2xs text-w-muted">
-                      {by(g.agentId)?.name}
-                    </span>
+      <AnimatePresence>
+        {open && (
+          <motion.div {...POPOVER_MOTION} className="absolute right-0 top-full z-30 mt-2 max-h-[60vh] w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border-2 border-w-ink bg-w-paper p-2 shadow-[0_4px_0_rgb(var(--w-ink))] motion-reduce:transition-none">
+            <p className="px-1 pb-2 text-w-xs text-w-muted">Agents set these to check back on things themselves. They never ping you.</p>
+            {shown.length === 0 && <EmptyState icon={Alarm} title="Nothing ticking right now" description="When an agent sets a reminder to check back, it waits here." className="border-0 px-1" />}
+            <ul className="space-y-1.5">
+              {shown.map((g, i) => (
+                <li
+                  key={g.key}
+                  style={{ zIndex: shown.length - i }}
+                  className={cn("relative flex items-center gap-2 rounded-lg border-2 border-w-line bg-w-field/80 px-2.5 py-1.5 text-w-sm", !g.active && "opacity-60")}
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{g.name}</span>
+                    {by(g.agentId) && (
+                      <span className="block truncate text-w-2xs text-w-muted">
+                        {by(g.agentId)?.name}
+                      </span>
+                    )}
+                  </span>
+                  {g.count > 1 && <span className={TAG_X}>x{g.count}</span>}
+                  <span className="text-w-sm font-semibold tabular-nums text-w-strong">{g.active && g.firesAt !== null ? left(g.firesAt - now) : "done"}</span>
+                  {canWrite && (
+                    <button type="button" onClick={() => onArchive(...g.ids)} aria-label={`Remove ${g.name}`} className="rounded-md p-1 text-w-muted hover:bg-w-sand hover:text-w-danger">
+                      <Trash size={12} weight="bold" />
+                    </button>
                   )}
-                </span>
-                {g.count > 1 && <span className={TAG_X}>x{g.count}</span>}
-                <span className="text-w-sm font-semibold tabular-nums text-w-strong">{g.active && g.firesAt !== null ? left(g.firesAt - now) : "done"}</span>
-                {canWrite && (
-                  <button type="button" onClick={() => onArchive(...g.ids)} aria-label={`Remove ${g.name}`} className="rounded-md p-1 text-w-muted hover:bg-w-sand hover:text-w-danger">
-                    <Trash size={12} weight="bold" />
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-          {finished.length > 0 && (
-            <button type="button" onClick={() => setShowDone((v) => !v)} className="mt-2 px-1 text-w-xs text-w-muted hover:text-w-text">
-              {showDone ? "Hide finished" : `Show ${finished.length} finished`}
-            </button>
-          )}
-        </div>
-      )}
+                </li>
+              ))}
+            </ul>
+            {finished.length > 0 && (
+              <button type="button" onClick={() => setShowDone((v) => !v)} className="mt-2 px-1 text-w-xs text-w-muted hover:text-w-text">
+                {showDone ? "Hide finished" : `Show ${finished.length} finished`}
+              </button>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -716,6 +718,8 @@ export function ListsPanel({
     </ul>
   );
 
+  const listsEmptyHasCreate = shown === "lists" && !focusId && !creating && !filter.trim() && lists.length === 0 && yours.length === 0 && canWrite;
+
   return (
     <div role="dialog" aria-modal="true" aria-label="Your lists" className={cn(WINDOW, "pointer-events-auto relative flex h-full w-full flex-col overflow-hidden @container")}>
       <WindowHeader
@@ -726,26 +730,28 @@ export function ListsPanel({
         actions={
           <>
             {focusId && (
-              <button type="button" onClick={() => { setView("lists"); (onNavigateList ?? onFocusChange)?.(null); }} className={BTN_SECONDARY}>
+              <button type="button" onClick={() => { setView("lists"); (onNavigateList ?? onFocusChange)?.(null); }} aria-label="All lists" title="All lists" className={cn(BTN_SECONDARY, "w-8 px-0 @md:w-auto @md:px-3")}>
                 <ArrowLeft size={14} weight="bold" />
-                All lists
+                <span className="sr-only @md:not-sr-only">All lists</span>
               </button>
             )}
             {focusId && focused?.kind === "timer" && (
-              <button type="button" onClick={() => void copyLink(worldUrl("list", focused.id))} className={BTN_SECONDARY} aria-label={linkCopied ? "Link copied" : `Copy link to ${focused.name}`}>
+              <button type="button" onClick={() => void copyLink(worldUrl("list", focused.id))} title={linkCopied ? "Link copied" : "Copy link"} className={cn(BTN_SECONDARY, "w-8 px-0 @md:w-auto @md:px-3")} aria-label={linkCopied ? "Link copied" : `Copy link to ${focused.name}`}>
                 {linkCopied ? <Check size={14} weight="bold" /> : <LinkSimple size={14} weight="bold" />}
-                {linkCopied ? "Copied" : "Copy link"}
+                <span className="sr-only @md:not-sr-only">{linkCopied ? "Copied" : "Copy link"}</span>
               </button>
             )}
-            {!focusId && canWrite && (
+            {!focusId && canWrite && !listsEmptyHasCreate && (
               <button
                 type="button"
+                aria-label="New list"
+                title="New list"
                 onClick={() => {
                   onBeginNavigation?.();
                   setCreating(true);
                   setView("lists");
                 }}
-                className={BTN_PRIMARY}
+                className={cn(BTN_PRIMARY, "w-8 px-0 @lg:w-auto @lg:px-3")}
               >
                 <Plus size={14} weight="bold" />
                 <span className="sr-only @lg:not-sr-only">New list</span>
@@ -790,15 +796,17 @@ export function ListsPanel({
             <div className="hidden items-center gap-2 group-data-tabs/app:flex">
               <ScopeToggle others={othersCount} className="hidden! @xl:inline-flex!" />
               <ReminderStack groups={reminders} now={now} by={by} canWrite={canWrite} onArchive={(...ids) => void archive(...ids)} />
-              {canWrite && (
+              {canWrite && !listsEmptyHasCreate && (
                 <button
                   type="button"
+                  aria-label="New list"
+                  title="New list"
                   onClick={() => {
                     onBeginNavigation?.();
                     setCreating(true);
                     setView("lists");
                   }}
-                  className={BTN_PRIMARY}
+                  className={cn(BTN_PRIMARY, "w-8 px-0 @lg:w-auto @lg:px-3")}
                 >
                   <Plus size={14} weight="bold" />
                   <span className="sr-only @lg:not-sr-only">New list</span>
@@ -825,7 +833,9 @@ export function ListsPanel({
               <ListSkeleton rows={4} label="Opening list" />
             </div>
           ) : focused === null || (focused.kind !== "list" && focused.kind !== "timer") ? (
-            <EmptyState icon={Notepad} title="List unavailable" description="It may have been removed or shared with someone else." />
+            <EmptyStage className="min-h-72">
+              <EmptyState size="lg" icon={Notepad} title="List unavailable" description="It may have been removed or shared with someone else." />
+            </EmptyStage>
           ) : focused.kind === "list" ? (
             <div className="mx-auto w-full max-w-2xl">
               <StickyNote
@@ -896,11 +906,38 @@ export function ListsPanel({
                   </Fold>
                 </div>
               )}
-              {lists.length === 0 && yours.length === 0 && (filter.trim() ? (
-                <ListEmpty search className="px-0">No lists match.</ListEmpty>
-              ) : (
-                <EmptyState icon={Notepad} title="Your checklists will live here" description="Ask any agent to make one, or start one with New list." />
-              ))}
+              {lists.length === 0 && yours.length === 0 && (
+                <div className="col-span-full grid min-h-72 w-full place-items-center">
+                  {filter.trim() ? (
+                    <EmptyState
+                      size="lg"
+                      icon={Notepad}
+                      title="No lists match your search"
+                      description={`Nothing matched "${filter.trim()}". Try another keyword or clear the filter.`}
+                      action={
+                        <button type="button" onClick={() => setFilter("")} className={BTN_SECONDARY_SM}>
+                          Clear filter
+                        </button>
+                      }
+                    />
+                  ) : (
+                    <EmptyState
+                      size="lg"
+                      icon={Notepad}
+                      title="Your checklists will live here"
+                      description="Ask any agent to keep a list, or create your own sticky checklist here."
+                      action={
+                        canWrite ? (
+                          <button type="button" onClick={() => setCreating(true)} className={BTN_PRIMARY_SM}>
+                            <Plus size={13} weight="bold" />
+                            New list
+                          </button>
+                        ) : undefined
+                      }
+                    />
+                  )}
+                </div>
+              )}
             </div>
             <DragOverlay dropAnimation={null}>
               {draggedList && (

@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { CaretRight, Clock, Lightning, Scroll, ShieldCheck, Sword, TerminalWindow, User as UserIcon, Warning, X } from "@phosphor-icons/react";
-import type { AgentProgressStore } from "@/lib/agent-chat";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowUpRight, CaretRight, Check, Clock, Lightning, Scroll, ShieldCheck, TerminalWindow, User as UserIcon, Warning, X } from "@phosphor-icons/react";
+import type { AgentProgressStep, AgentProgressStore } from "@/lib/agent-chat";
 import { declaredAccessories, unknownAccessories } from "@/lib/looks";
 import { cliName, runtimeName } from "@/lib/model-names";
 import { navigationDetails } from "@/lib/navigation-details";
@@ -30,10 +30,13 @@ import {
   UsageSection,
 } from "../agent-manage";
 import { AgentFace, portraitOf, useArtVersion } from "../channel-ui";
+import { AuthorProfilePopover } from "../profile-card";
+import { ActivityPhasePill, PhaseText, RaySpinner } from "../agentic-ui";
+import { ThoughtMatrix } from "../thought-matrix";
 import { CopyButton, MessageStamp, RichText, useAgentHandles } from "../chat-kit";
 import type { CompanionSource } from "../companion-source";
 import { QuestContextPicker } from "../context-control";
-import { WSelect } from "../controls";
+import { CollapsibleContent, WSelect } from "../controls";
 import { CrewMix } from "../crew-ui";
 import { AgentRunnerSelector } from "../desktop-devices";
 import Glide from "../glide";
@@ -56,50 +59,163 @@ import { VoiceField } from "../voice-ui";
 import { Shimmer } from "../work-ui";
 import { SelfAvatar } from "./board-view";
 import { approachOptions, elapsed, normalizeTag, stepIcon } from "./helpers";
-import { ASKING_APPROACHES, NOOP, QUEST_APPROACHES, QUEST_TIME_LIMITS, STEP_EASE, type AgentMessageFocus } from "./types";
+import { ASKING_APPROACHES, NOOP, QUEST_APPROACHES, QUEST_TIME_LIMITS, type AgentMessageFocus } from "./types";
 
-export function TypingBubble({ agent, text: fallback, progress }: { agent: WorldAgent; text: string; progress?: AgentProgressStore }) {
+const EMPTY_PROGRESS_STEPS: readonly AgentProgressStep[] = [];
+
+function formatStepDuration(step: AgentProgressStep): string | null {
+  if (step.finishedAt === null) return null;
+  const secs = Math.max(0, Math.round((step.finishedAt - step.startedAt) / 1000));
+  return secs > 0 ? elapsed(secs) : null;
+}
+
+export function TypingBubble({
+  agent,
+  text: fallback,
+  progress,
+  onOpenAgent,
+}: {
+  agent: WorldAgent;
+  text: string;
+  progress?: AgentProgressStore;
+  onOpenAgent?: (id: string) => void;
+}) {
   const subscribe = useCallback((listener: () => void) => progress?.subscribe(agent.id, listener) ?? NOOP, [agent.id, progress]);
   const snapshot = useCallback(() => progress?.get(agent.id) ?? null, [agent.id, progress]);
+  const stepsSnapshot = useCallback(() => progress?.getSteps(agent.id) ?? EMPTY_PROGRESS_STEPS, [agent.id, progress]);
   const text = useSyncExternalStore(subscribe, snapshot, () => null) || fallback;
-  const box = useRef<HTMLSpanElement>(null);
-  const inner = useRef<HTMLSpanElement>(null);
-  const width = useRef<number | null>(null);
+  const steps = useSyncExternalStore(subscribe, stepsSnapshot, () => EMPTY_PROGRESS_STEPS);
+  const [open, setOpen] = useState(false);
   const [secs, setSecs] = useState(0);
   useEffect(() => {
-    const start = Date.now();
-    const id = window.setInterval(() => setSecs(Math.floor((Date.now() - start) / 1000)), 1000);
+    const start = steps[0]?.startedAt ?? Date.now();
+    const sync = () => setSecs(Math.max(0, Math.floor((Date.now() - start) / 1000)));
+    sync();
+    const id = window.setInterval(sync, 1000);
     return () => window.clearInterval(id);
-  }, []);
-  useLayoutEffect(() => {
-    const el = box.current;
-    const content = inner.current;
-    if (!el || !content) return;
-    const to = content.offsetWidth;
-    const from = width.current;
-    width.current = to;
-    if (from === null || Math.abs(from - to) < 1 || typeof el.animate !== "function" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    el.animate([{ width: `${from}px` }, { width: `${to}px` }], { duration: 320, easing: STEP_EASE });
-  }, [text]);
+  }, [steps[0]?.startedAt]);
   const Glyph = stepIcon(text);
+  const expandable = steps.length > 1;
   return (
-    <div className={cn("mt-3 flex items-end gap-3", MSG_IN)} role="status" aria-live="polite">
-      <span className="w-9 shrink-0">
-        <AgentFace agent={agent} size={36} />
+    <div className={cn("@container/typing mt-3 flex min-w-0 items-start gap-2.5 @sm/typing:gap-3", MSG_IN)} role="status" aria-live="polite">
+      <span className="w-8 shrink-0 pt-0.5 @sm/typing:w-9">
+        <AuthorProfilePopover subject={{ kind: "agent", agent, onOpen: onOpenAgent ? () => onOpenAgent(agent.id) : undefined }}>
+          <button
+            type="button"
+            aria-label={`About ${agent.name}`}
+            className="block rounded-md outline-hidden transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-w-teal"
+          >
+            <AgentFace agent={agent} size={36} className="h-8 w-8 @sm/typing:h-9 @sm/typing:w-9" />
+          </button>
+        </AuthorProfilePopover>
       </span>
-      <div className="flex min-w-0 max-w-[min(85%,40rem)] items-center gap-2 rounded-2xl rounded-bl-md border-2 border-w-line bg-w-card py-1.5 pl-1.5 pr-3 text-w-sm shadow-[0_1px_0_rgb(var(--w-line2))]">
-        <span ref={box} className="flex min-w-0 overflow-hidden">
-          <span ref={inner} key={text} className="flex min-w-0 shrink-0 items-center gap-2 motion-safe:animate-w-rise">
-            <span aria-hidden className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-w-sand text-w-text2">
-              <Glyph size={13} weight="bold" />
-            </span>
-            <span className="max-w-[min(60vw,30rem)] truncate">
-              <Shimmer>{text}</Shimmer>
-            </span>
+      <div className="min-w-0 max-w-[min(90%,36rem)] flex-1 overflow-hidden rounded-2xl rounded-bl-md border-2 border-w-teal/45 bg-w-card px-2.5 py-2 text-w-sm shadow-[0_2px_0_rgb(var(--w-teal)/0.2)] @sm/typing:px-3">
+        <div className="flex min-w-0 items-center gap-2 @sm/typing:gap-2.5">
+          <ThoughtMatrix mode="badge" badgeVariant="wave" className="size-3.5 shrink-0 @xs/typing:hidden" />
+          <ThoughtMatrix mode="live" seed={agent.id} className="hidden h-5 w-18 shrink-0 @xs/typing:block @md/typing:w-28" />
+          <span aria-hidden className="hidden size-5 shrink-0 place-items-center rounded-[0.375rem] border border-w-line bg-w-field text-w-text2 @md/typing:grid">
+            <Glyph size={11} weight="bold" />
           </span>
-        </span>
-        <span className={cn("shrink-0 text-w-2xs tabular-nums text-w-faint transition-opacity duration-300", secs >= 3 ? "opacity-100" : "opacity-0")}>{elapsed(secs)}</span>
+          <PhaseText text={text} live className="min-w-0 flex-1 text-w-xs font-medium text-w-strong" />
+          <span className={cn("shrink-0 rounded-[0.3125rem] border border-w-line bg-w-field px-1.5 py-0.5 font-mono text-w-2xs tabular-nums text-w-muted transition-opacity duration-300", secs >= 1 ? "opacity-100" : "opacity-0")}>
+            {elapsed(secs)}
+          </span>
+          {expandable && (
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => setOpen((was) => !was)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-[0.3125rem] border border-w-line bg-w-paper px-1.5 py-0.5 text-w-3xs font-semibold text-w-text2 transition-colors hover:border-w-line2 hover:bg-w-sand hover:text-w-strong"
+            >
+              <span className="tabular-nums">{steps.length}</span>
+              <span className="hidden @sm/typing:inline">steps</span>
+              <CaretRight size={10} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", open && "rotate-90")} />
+            </button>
+          )}
+        </div>
+        {expandable && (
+          <CollapsibleContent open={open}>
+            <ol className="mt-2 max-h-48 space-y-1 overflow-y-auto overflow-x-hidden border-t border-w-line/70 pt-2">
+              {steps.map((step, index) => {
+                const active = index === steps.length - 1;
+                const dur = formatStepDuration(step);
+                return (
+                  <li key={step.id} className="flex min-w-0 items-center gap-2 text-w-xs">
+                    <span
+                      className={cn(
+                        "grid size-4 shrink-0 place-items-center overflow-hidden rounded-[0.3125rem] border-[1.5px]",
+                        active ? "border-w-teal bg-w-aqua/75" : "border-w-ok bg-w-mint text-w-ok",
+                      )}
+                    >
+                      {active ? (
+                        <RaySpinner size={10} variant="scan" className="size-2.5" />
+                      ) : (
+                        <Check size={9} weight="bold" />
+                      )}
+                    </span>
+                    <span className={cn("min-w-0 flex-1 truncate", active ? "font-medium text-w-strong" : "text-w-muted")}>
+                      {active ? <Shimmer>{step.text}</Shimmer> : step.text}
+                    </span>
+                    {dur && <span className="shrink-0 font-mono text-w-3xs tabular-nums text-w-faint">{dur}</span>}
+                  </li>
+                );
+              })}
+            </ol>
+          </CollapsibleContent>
+        )}
       </div>
+    </div>
+  );
+}
+
+export function LiveProgressLine({ agentId, progress }: { agentId: string; progress: AgentProgressStore }) {
+  const subscribe = useCallback((listener: () => void) => progress.subscribe(agentId, listener), [agentId, progress]);
+  const snapshot = useCallback(() => progress.get(agentId), [agentId, progress]);
+  const stepsSnapshot = useCallback(() => progress.getSteps(agentId), [agentId, progress]);
+  const text = useSyncExternalStore(subscribe, snapshot, () => null);
+  const steps = useSyncExternalStore(subscribe, stepsSnapshot, () => EMPTY_PROGRESS_STEPS);
+  const [open, setOpen] = useState(false);
+  if (!text) return null;
+  if (steps.length <= 1) return <ActivityPhasePill text={text} className="mb-1.5" />;
+  return (
+    <div className="@container/progress mb-2 min-w-0 max-w-full overflow-hidden rounded-xl border border-w-line bg-w-card/85 px-2.5 py-1.5">
+      <div className="flex min-w-0 items-center gap-2">
+        <ActivityPhasePill text={text} className="min-w-0 flex-1" />
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((was) => !was)}
+          className="inline-flex shrink-0 items-center gap-1 rounded-[0.3125rem] border border-w-line bg-w-paper px-1.5 py-0.5 text-w-3xs font-semibold text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong"
+        >
+          <span className="tabular-nums">{steps.length}</span>
+          <span className="hidden @xs/progress:inline">steps</span>
+          <CaretRight size={10} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", open && "rotate-90")} />
+        </button>
+      </div>
+      <CollapsibleContent open={open}>
+        <ol className="mt-1.5 max-h-44 space-y-1 overflow-y-auto overflow-x-hidden border-t border-w-line/70 pt-1.5">
+          {steps.map((step, index) => {
+            const active = index === steps.length - 1;
+            const dur = formatStepDuration(step);
+            return (
+              <li key={step.id} className="flex items-center gap-2 text-w-xs">
+                <span
+                  className={cn(
+                    "grid size-4 shrink-0 place-items-center overflow-hidden rounded-[0.3125rem] border-[1.5px]",
+                    active ? "border-w-teal bg-w-aqua/75" : "border-w-ok bg-w-mint text-w-ok",
+                  )}
+                >
+                  {active ? <RaySpinner size={10} variant="scan" className="size-2.5" /> : <Check size={9} weight="bold" />}
+                </span>
+                <span className={cn("min-w-0 flex-1 truncate", active ? "font-medium text-w-strong" : "text-w-muted")}>
+                  {active ? <Shimmer>{step.text}</Shimmer> : step.text}
+                </span>
+                {dur && <span className="shrink-0 font-mono text-w-3xs tabular-nums text-w-faint">{dur}</span>}
+              </li>
+            );
+          })}
+        </ol>
+      </CollapsibleContent>
     </div>
   );
 }
@@ -131,24 +247,37 @@ export function AgentRelay({
           aria-expanded={open}
           className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pl-1.5 text-left"
         >
-          <CaretRight size={11} weight="bold" className={cn("shrink-0 transition-transform duration-150", open && "rotate-90")} />
+          <CaretRight size={11} weight="bold" className={cn("shrink-0 transition-transform duration-200 ease-w-out motion-reduce:transition-none", open && "rotate-90")} />
+          {other && <AgentFace agent={other} size={16} rounded="rounded-[0.25rem]" />}
           <span className="shrink-0 font-medium text-w-link">{direction === "from" ? `From ${who}` : `To ${who}`}</span>
-          {!open && <span className="min-w-0 flex-1 truncate">{preview}</span>}
+          <span className={cn("min-w-0 flex-1 truncate transition-opacity duration-200 ease-w-out motion-reduce:transition-none", open ? "pointer-events-none opacity-0" : "opacity-100")}>{preview}</span>
         </button>
         <CopyButton text={message.body} className="shrink-0" />
         <LinkButton reference={message.id} className="shrink-0" />
         <MessageStamp createdAt={message.created_at} className="shrink-0" />
       </div>
-      {open && (
-        <div className="ml-4 mt-1 animate-[fade-in_150ms_ease-out] rounded-lg border-2 border-dashed border-w-line2 bg-w-card/70 px-3 py-2 text-w-base text-w-text">
-          <RichText text={message.body} handles={handles} onOpenAgent={onOpenAgent} />
+      <CollapsibleContent open={open}>
+        <div className="ml-4 mt-1 overflow-hidden rounded-xl border border-w-line2 bg-w-card/85 text-w-sm text-w-text shadow-[0_1px_0_rgb(var(--w-ink)/0.08)]">
+          <div className="px-3 py-2.5">
+            <RichText text={message.body} handles={handles} onOpenAgent={onOpenAgent} />
+          </div>
           {other && (
-            <button type="button" onClick={() => onOpenAgent(other.id)} className="mt-1 text-w-xs text-w-link underline">
-              Open {other.name}
-            </button>
+            <div className="flex items-center justify-end border-t border-w-line/70 bg-w-paper/60 px-3 py-1.5">
+              <button
+                type="button"
+                onClick={() => onOpenAgent(other.id)}
+                className={cn(
+                  "group/open inline-flex h-7 items-center gap-1 rounded-[0.375rem] border border-w-line2 bg-w-card px-2 text-w-xs font-semibold text-w-strong transition-colors hover:border-w-ink/55 hover:bg-w-sand/70",
+                  FOCUS,
+                )}
+              >
+                <span>Open {other.name}</span>
+                <ArrowUpRight size={11} weight="bold" aria-hidden className="shrink-0 transition-[transform,translate] duration-200 ease-w-out group-hover/open:translate-x-0.5 group-hover/open:-translate-y-0.5 motion-reduce:transition-none motion-reduce:translate-none" />
+              </button>
+            </div>
           )}
         </div>
-      )}
+      </CollapsibleContent>
     </div>
   );
 }
@@ -526,7 +655,7 @@ export function AgentSettings({ agent, onUpdated }: { agent: WorldAgent; onUpdat
             speech().unlock();
             void speech().speak(`Hi, I'm ${name || agent.name}. This is how I sound.`, voice);
           }}
-          className={cn(CHUNKY, "h-10 bg-w-card px-3 text-w-sm hover:bg-w-sand")}
+          className={cn(CHUNKY, "h-8 bg-w-card px-3 text-w-sm hover:bg-w-sand pointer-coarse:h-10")}
         >
           Preview
         </button>
@@ -693,7 +822,7 @@ export function AgentQuestList({
       <ul className="space-y-2">
         {tasks.length === 0 && (
           <li>
-            <EmptyState icon={Scroll} title="Your tasks will show up here" description="Ask any agent for something and follow it here from start to merge." />
+            <EmptyState size="lg" icon={Scroll} title="Your tasks will show up here" description="Ask any agent for something and follow it here from start to merge." />
           </li>
         )}
         {tasks.map((t) => {
@@ -867,7 +996,7 @@ export function AgentWorkTab({
       {canUse && (
         <form onSubmit={assign} className="rounded-xl border-2 border-w-line bg-w-card/70 p-3 @lg:p-4">
           <p className="mb-2 flex items-baseline gap-2 text-w-sm font-semibold text-w-strong">
-            <Sword size={14} weight="duotone" className="shrink-0 self-center text-w-link" />
+            <Scroll size={14} weight="duotone" className="shrink-0 self-center text-w-link" />
             Send {agent.name} on a task
             <span className="hidden truncate text-w-xs font-normal text-w-muted @xl:inline">Add a repo to get a pull request back.</span>
           </p>
@@ -892,7 +1021,7 @@ export function AgentWorkTab({
               />
               <WSelect ariaLabel="How to approach it" className="w-auto shrink-0 whitespace-nowrap" value={approach} onChange={setApproach} options={crewServed ? [...QUEST_APPROACHES, ...ASKING_APPROACHES] : QUEST_APPROACHES} />
               <button type="submit" disabled={busy || !title.trim() || !description.trim() || (approach === "crew" && !!mixProblem(crewMix, crewSize))} className={cn(BTN_PRIMARY, "ml-auto")}>
-                <Sword size={14} weight="bold" />
+                <Scroll size={14} weight="bold" />
                 Hand it over
               </button>
             </div>

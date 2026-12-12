@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -62,16 +62,35 @@ pub(super) fn answer(request: &Value, text: String) -> Value {
     json!({ "jsonrpc": "2.0", "id": request.get("id").cloned().unwrap_or(Value::Null), "result": { "content": [{ "type": "text", "text": text }] } })
 }
 
-pub(super) async fn save_upload(api: &dyn RunnerTransport, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &Value) -> Result<String, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MediaRoots {
+    pub(crate) work: PathBuf,
+    pub(crate) upload_dir: Option<PathBuf>,
+    pub(crate) extra: Vec<PathBuf>,
+}
+
+impl MediaRoots {
+    #[cfg(test)]
+    pub(crate) fn work_only(work: PathBuf) -> Self {
+        Self { work, upload_dir: None, extra: Vec::new() }
+    }
+    fn all_roots(&self) -> impl Iterator<Item = (&PathBuf, bool)> {
+        std::iter::once((&self.work, false))
+            .chain(self.upload_dir.iter().map(|root| (root, false)))
+            .chain(self.extra.iter().map(|root| (root, true)))
+    }
+}
+
+pub(super) async fn save_upload(api: &dyn RunnerTransport, lease_id: Uuid, token: &str, roots: &MediaRoots, request: &Value) -> Result<String, String> {
     let id = upload_id(request)?;
-    let dir = roots.get(1).ok_or_else(|| "this job has no media folder to save into: get_upload works only in quests on your owner's own device, not on cloud runners".to_string())?;
+    let dir = roots.upload_dir.as_deref().ok_or_else(|| "this job has no media folder to save into: get_upload works only in quests on your owner's own device, not on cloud runners".to_string())?;
     let fetched = api.fetch_upload(lease_id, token, id).await?;
     if fetched.bytes.len() > loka_shared::media::MAX_VIDEO {
         return Err(format!("the upload is larger than {} MB", loka_shared::media::MAX_VIDEO / (1024 * 1024)));
     }
     let name = loka_shared::media::attachment_file_name(id, &fetched.name, &fetched.mime);
     let path = dir.join(&name);
-    if path.parent() != Some(dir.as_path()) {
+    if path.parent() != Some(dir) {
         return Err("the upload name is not usable".into());
     }
     tokio::fs::write(&path, &fetched.bytes).await.map_err(|e| format!("could not save the upload: {e}"))?;
@@ -84,18 +103,67 @@ pub(super) fn refusal(request: &Value, message: &str) -> Value {
     }})
 }
 
-pub(super) fn resolve(raw: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
-    let raw = raw.trim();
-    let path = Path::new(raw);
-    let candidate = if path.is_absolute() {
-        path.to_path_buf()
+fn expand_tilde(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+    if raw == "~" || raw.starts_with("~/") {
+        let home = home.ok_or_else(|| format!("{raw} cannot be expanded without HOME"))?;
+        let rest = raw.strip_prefix("~/").unwrap_or("");
+        Ok(home.join(rest))
     } else {
-        roots.first().ok_or_else(|| "this job has no work folder".to_string())?.join(path)
+        Ok(PathBuf::from(raw))
+    }
+}
+
+pub(super) fn resolve(raw: &str, roots: &MediaRoots) -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    resolve_with_home(raw, roots, home.as_deref())
+}
+
+fn canonical_root(root: &Path, check_outputs_ancestors: bool) -> Option<PathBuf> {
+    let meta = std::fs::symlink_metadata(root).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    if check_outputs_ancestors {
+        let mut cursor = root.parent();
+        for _ in 0..2 {
+            let Some(parent) = cursor else {
+                break;
+            };
+            let name = parent.file_name().and_then(|n| n.to_str());
+            if matches!(name, Some("outputs" | "Loka")) {
+                if std::fs::symlink_metadata(parent).ok()?.file_type().is_symlink() {
+                    return None;
+                }
+            } else {
+                break;
+            }
+            cursor = parent.parent();
+        }
+    }
+    root.canonicalize().ok()
+}
+
+pub(super) fn resolve_with_home(raw: &str, roots: &MediaRoots, home: Option<&Path>) -> Result<PathBuf, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("file path is empty".into());
+    }
+    let expanded = expand_tilde(raw, home)?;
+    if expanded.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!("{raw} is outside your allowed folders (path traversal '..' is not allowed)"));
+    }
+    let candidate = if expanded.is_absolute() {
+        expanded
+    } else {
+        roots.work.join(expanded)
     };
     let real = candidate.canonicalize().map_err(|_| format!("{raw} does not exist"))?;
-    let inside = roots.iter().filter_map(|root| root.canonicalize().ok()).any(|root| real.starts_with(&root));
+    let inside = roots
+        .all_roots()
+        .filter_map(|(root, check_outputs_ancestors)| canonical_root(root, check_outputs_ancestors))
+        .any(|root| real.starts_with(&root));
     if !inside {
-        return Err(format!("{raw} is outside your work folder and the folder the browser and screen tools save to"));
+        return Err(format!("{raw} is outside your allowed folders (work folder, assigned outputs folder, private temp folder, and browser/screen media folder)"));
     }
     let meta = std::fs::metadata(&real).map_err(|_| format!("{raw} cannot be read"))?;
     if !meta.is_file() {
@@ -131,9 +199,9 @@ struct PreparedFile {
 
 const MAX_CONCURRENT_UPLOADS: usize = 6;
 
-async fn preflight_file(raw: &str, roots: &[PathBuf]) -> Result<PreparedFile, String> {
+async fn preflight_file(raw: &str, roots: &MediaRoots) -> Result<PreparedFile, String> {
     let raw = raw.to_string();
-    let roots = roots.to_vec();
+    let roots = roots.clone();
     let path = tokio::task::spawn_blocking(move || resolve(&raw, &roots))
         .await
         .map_err(|_| "file check failed".to_string())??;
@@ -262,7 +330,7 @@ pub(super) fn mcp_call_failed(body: &[u8]) -> bool {
         || parsed.pointer("/result/isError").and_then(Value::as_bool) == Some(true)
 }
 
-async fn upload_item_files(api: &Arc<dyn RunnerTransport>, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &mut Value) -> Result<Vec<([u8; 32], Uuid)>, String> {
+async fn upload_item_files(api: &Arc<dyn RunnerTransport>, lease_id: Uuid, token: &str, roots: &MediaRoots, request: &mut Value) -> Result<Vec<([u8; 32], Uuid)>, String> {
     let Some(items) = request.pointer("/params/arguments/items").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
@@ -288,7 +356,7 @@ async fn upload_item_files(api: &Arc<dyn RunnerTransport>, lease_id: Uuid, token
     Ok(fresh)
 }
 
-pub(super) async fn upload_files(api: &Arc<dyn RunnerTransport>, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &mut Value) -> Result<Vec<([u8; 32], Uuid)>, String> {
+pub(super) async fn upload_files(api: &Arc<dyn RunnerTransport>, lease_id: Uuid, token: &str, roots: &MediaRoots, request: &mut Value) -> Result<Vec<([u8; 32], Uuid)>, String> {
     if request.pointer("/params/name").and_then(Value::as_str) != Some("show_media") {
         return upload_item_files(api, lease_id, token, roots, request).await;
     }
@@ -324,21 +392,48 @@ mod tests {
     #[test]
     fn files_must_stay_inside_the_job_roots() {
         let base = std::env::temp_dir().join(format!("loka-media-test-{}", Uuid::new_v4().simple()));
+        let home = base.join("home");
         let work = base.join("work");
         let shots = base.join("media");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::create_dir_all(&shots).unwrap();
+        let outputs = home.join("Loka").join("outputs").join("astra");
+        let other_outputs = home.join("Loka").join("outputs").join("other");
+        let private_tmp = base.join("loka-q-1234");
+        let ssh = home.join(".ssh");
+        let config = home.join(".config");
+        for dir in [&work, &shots, &outputs, &other_outputs, &private_tmp, &ssh, &config] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
         std::fs::write(work.join("a.png"), b"x").unwrap();
         std::fs::write(shots.join("b.png"), b"x").unwrap();
+        std::fs::write(outputs.join("chart.png"), b"x").unwrap();
+        std::fs::write(other_outputs.join("other.png"), b"x").unwrap();
+        std::fs::write(private_tmp.join("frame.png"), b"x").unwrap();
+        std::fs::write(ssh.join("id_rsa"), b"x").unwrap();
+        std::fs::write(config.join("secret.png"), b"x").unwrap();
         std::fs::write(base.join("secret.png"), b"x").unwrap();
         std::os::unix::fs::symlink(base.join("secret.png"), work.join("link.png")).unwrap();
-        let roots = vec![work.clone(), shots.clone()];
-        assert!(resolve("a.png", &roots).is_ok());
-        assert!(resolve(shots.join("b.png").to_str().unwrap(), &roots).is_ok());
-        assert!(resolve("../secret.png", &roots).is_err());
-        assert!(resolve("link.png", &roots).is_err());
-        assert!(resolve(base.join("secret.png").to_str().unwrap(), &roots).is_err());
-        assert!(resolve("missing.png", &roots).is_err());
+        std::os::unix::fs::symlink(ssh.join("id_rsa"), outputs.join("escape.png")).unwrap();
+        std::os::unix::fs::symlink(config.join("secret.png"), private_tmp.join("escape.png")).unwrap();
+        let roots = MediaRoots {
+            work: work.clone(),
+            upload_dir: Some(shots.clone()),
+            extra: vec![outputs.clone(), private_tmp.clone()],
+        };
+        assert!(resolve_with_home("a.png", &roots, Some(&home)).is_ok());
+        assert!(resolve_with_home(shots.join("b.png").to_str().unwrap(), &roots, Some(&home)).is_ok());
+        assert!(resolve_with_home(outputs.join("chart.png").to_str().unwrap(), &roots, Some(&home)).is_ok());
+        assert!(resolve_with_home("~/Loka/outputs/astra/chart.png", &roots, Some(&home)).is_ok());
+        assert!(resolve_with_home(private_tmp.join("frame.png").to_str().unwrap(), &roots, Some(&home)).is_ok());
+        assert!(resolve_with_home("../secret.png", &roots, Some(&home)).is_err());
+        assert!(resolve_with_home("~/Loka/outputs/astra/../other/other.png", &roots, Some(&home)).is_err());
+        assert!(resolve_with_home("~/Loka/outputs/other/other.png", &roots, Some(&home)).is_err());
+        assert!(resolve_with_home("link.png", &roots, Some(&home)).is_err());
+        assert!(resolve_with_home(outputs.join("escape.png").to_str().unwrap(), &roots, Some(&home)).is_err());
+        assert!(resolve_with_home(private_tmp.join("escape.png").to_str().unwrap(), &roots, Some(&home)).is_err());
+        assert!(resolve_with_home("~/.ssh/id_rsa", &roots, Some(&home)).is_err());
+        assert!(resolve_with_home("~/.config/secret.png", &roots, Some(&home)).is_err());
+        assert!(resolve_with_home(base.join("secret.png").to_str().unwrap(), &roots, Some(&home)).is_err());
+        assert!(resolve_with_home("missing.png", &roots, Some(&home)).is_err());
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -444,7 +539,7 @@ mod tests {
         std::fs::write(dir.join("ok1_copy.png"), b"\x89PNG\r\n\x1a\nfirst").unwrap();
         std::fs::write(dir.join("ok2.png"), b"\x89PNG\r\n\x1a\nsecond").unwrap();
         std::fs::write(dir.join("bad.txt"), b"not an image").unwrap();
-        let roots = vec![dir.clone()];
+        let roots = MediaRoots::work_only(dir.clone());
         let lease = Uuid::new_v4();
 
         let mut bad_req = json!({
@@ -487,5 +582,145 @@ mod tests {
         drop_lease_cache(lease);
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn show_media_and_canvas_add_items_upload_from_outputs_and_private_tmpdir() {
+        use axum::{routing::post, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let uploads = Arc::new(AtomicUsize::new(0));
+        let up_count = uploads.clone();
+        let app = Router::new().route(
+            "/api/runner/leases/{lease_id}/media",
+            post(move || {
+                let up_count = up_count.clone();
+                async move {
+                    up_count.fetch_add(1, Ordering::SeqCst);
+                    (axum::http::StatusCode::CREATED, Json(json!({ "id": Uuid::new_v4(), "mime": "image/png", "name": "ok.png" })))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let api: Arc<dyn RunnerTransport> = Arc::new(crate::runner_transport::HttpRunnerTransport {
+            client: reqwest::Client::new(),
+            stream_client: reqwest::Client::new(),
+            base_url: format!("http://{addr}"),
+            runner_id: Uuid::new_v4(),
+            token: "runner-tok".into(),
+        });
+        let base = std::env::temp_dir().join(format!("loka-media-outputs-{}", Uuid::new_v4().simple()));
+        let work = base.join("work");
+        let outputs = base.join("Loka").join("outputs").join("neon");
+        let private_tmp = base.join("loka-q-9999");
+        let sensitive = base.join(".ssh");
+        for dir in [&work, &outputs, &private_tmp, &sensitive] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let out_png = outputs.join("render.png");
+        let tmp_png = private_tmp.join("capture.png");
+        let ssh_png = sensitive.join("leak.png");
+        std::fs::write(&out_png, b"\x89PNG\r\n\x1a\nrender").unwrap();
+        std::fs::write(&tmp_png, b"\x89PNG\r\n\x1a\ncapture").unwrap();
+        std::fs::write(&ssh_png, b"\x89PNG\r\n\x1a\nsecret").unwrap();
+        let roots = MediaRoots {
+            work: work.clone(),
+            upload_dir: None,
+            extra: vec![outputs.clone(), private_tmp.clone()],
+        };
+        let lease = Uuid::new_v4();
+
+        let mut show_req = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "show_media", "arguments": {
+                "files": [out_png.to_str().unwrap(), tmp_png.to_str().unwrap()]
+            } }
+        });
+        let fresh = upload_files(&api, lease, "mcp", &roots, &mut show_req).await.unwrap();
+        assert_eq!(fresh.len(), 2);
+        assert_eq!(show_req["params"]["arguments"]["upload_ids"].as_array().unwrap().len(), 2);
+
+        let mut canvas_req = json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "canvas_add_items", "arguments": { "canvas": "report:abc", "items": [
+                { "kind": "image", "file": out_png.to_str().unwrap() },
+                { "kind": "image", "file": tmp_png.to_str().unwrap() }
+            ] } }
+        });
+        upload_files(&api, lease, "mcp", &roots, &mut canvas_req).await.unwrap();
+        let items = canvas_req["params"]["arguments"]["items"].as_array().unwrap();
+        assert!(items[0].get("upload_id").is_some() && items[0].get("file").is_none());
+        assert!(items[1].get("upload_id").is_some() && items[1].get("file").is_none());
+
+        let mut bad_show = json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "show_media", "arguments": { "files": [ssh_png.to_str().unwrap()] } }
+        });
+        assert!(upload_files(&api, lease, "mcp", &roots, &mut bad_show).await.is_err());
+
+        let mut bad_canvas = json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "canvas_add_items", "arguments": { "canvas": "report:abc", "items": [
+                { "kind": "image", "file": "../.ssh/leak.png" }
+            ] } }
+        });
+        assert!(upload_files(&api, lease, "mcp", &roots, &mut bad_canvas).await.is_err());
+
+        drop_lease_cache(lease);
+        server.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn symlinked_output_root_or_parent_is_refused_while_work_under_symlinked_parent_works() {
+        let base = std::env::temp_dir().join(format!("loka-media-symroot-{}", Uuid::new_v4().simple()));
+        let real_volume = base.join("real-volume");
+        let real_project = real_volume.join("project");
+        let dev_link = base.join("dev-link");
+        let secret_dir = base.join("secret");
+        let outputs_parent = base.join("Loka").join("outputs");
+        let symlink_agent_dir = outputs_parent.join("neon");
+        let symlink_outputs_parent = base.join("LokaLink").join("outputs");
+        let real_temp = base.join("loka-s-abcdef123456");
+        std::fs::create_dir_all(&real_project).unwrap();
+        std::fs::create_dir_all(&secret_dir).unwrap();
+        std::fs::create_dir_all(&outputs_parent).unwrap();
+        std::fs::create_dir_all(base.join("LokaLink")).unwrap();
+        std::fs::create_dir_all(&real_temp).unwrap();
+
+        let secret_png = secret_dir.join("leak.png");
+        let temp_png = real_temp.join("ok.png");
+        let work_png = real_project.join("shot.png");
+        std::fs::write(&secret_png, b"\x89PNG\r\n\x1a\nsecret").unwrap();
+        std::fs::write(&temp_png, b"\x89PNG\r\n\x1a\nok").unwrap();
+        std::fs::write(&work_png, b"\x89PNG\r\n\x1a\nwork").unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real_volume, &dev_link).unwrap();
+            std::os::unix::fs::symlink(&secret_dir, &symlink_agent_dir).unwrap();
+            std::os::unix::fs::symlink(&secret_dir, &symlink_outputs_parent).unwrap();
+        }
+
+        let work_under_symlink_parent = dev_link.join("project");
+        let roots = MediaRoots {
+            work: work_under_symlink_parent.clone(),
+            upload_dir: None,
+            extra: vec![symlink_agent_dir.clone(), symlink_outputs_parent.join("child"), real_temp.clone()],
+        };
+
+        let err = resolve_with_home(symlink_agent_dir.join("leak.png").to_str().unwrap(), &roots, None).unwrap_err();
+        assert!(err.contains("outside your allowed folders"), "symlinked root must be refused: {err}");
+        let err2 = resolve_with_home(secret_png.to_str().unwrap(), &roots, None).unwrap_err();
+        assert!(err2.contains("outside your allowed folders"), "target of symlinked root must be refused: {err2}");
+        let ok_temp = resolve_with_home(temp_png.to_str().unwrap(), &roots, None).expect("real temp root must resolve cleanly");
+        assert_eq!(ok_temp, temp_png.canonicalize().unwrap());
+        let ok_work = resolve_with_home("shot.png", &roots, None).expect("work folder under symlinked user parent must still resolve");
+        assert_eq!(ok_work, work_png.canonicalize().unwrap());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

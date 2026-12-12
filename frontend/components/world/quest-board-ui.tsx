@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, CaretLeft, CaretRight, HandPalm, ListChecks, PauseCircle, PencilSimple, Robot, UsersThree, X } from "@phosphor-icons/react";
+import { ArrowRight, CaretLeft, CaretRight, HandPalm, ListChecks, PauseCircle, PencilSimple, Robot, Scales, UsersThree, X } from "@phosphor-icons/react";
+import { EmptyState } from "./settings-shell";
 import { cn } from "@/lib/utils";
 import { SOLO } from "@/lib/edition";
 import { formatUsage, worldApi, WorldApiError, type AgentMessage, type SessionBrief, type WorldAgent } from "@/lib/world";
@@ -214,24 +215,39 @@ export function NeedsYouStrip({
     if (!ok) setNote("Not sent. You seem to be offline or it was already answered. Your answer is still here.");
   };
   return (
-    <section aria-label="Needs you" aria-live="polite" className="mt-2 rounded-lg border-2 border-w-ink bg-w-lemon px-3 py-2 shadow-[0_3px_0_rgb(var(--w-ink))]">
+    <section
+      aria-label="Needs you"
+      aria-live="polite"
+      className="mt-2.5 rounded-xl border-2 border-w-warn/70 bg-w-lemon/80 px-3.5 py-3 shadow-[0_2px_0_rgb(var(--w-ink))]"
+    >
       <div className="flex flex-wrap items-center gap-2 text-w-xs">
-        <HandPalm size={14} weight="bold" className="shrink-0 text-w-alert" />
-        <span className="font-semibold text-w-strong">Needs you</span>
-        {why && <span className={PILL_WARN}>{why}</span>}
-        {agent && (
-          <button type="button" onClick={() => onOpenAgent(agent.id)} className="text-w-text2 underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-text2/30 hover:decoration-w-text2 hover:text-w-strong">
-            from {agent.name}
+        {agent ? (
+          <button
+            type="button"
+            onClick={() => onOpenAgent(agent.id)}
+            className={cn("inline-flex items-center gap-1.5 rounded-lg pr-1 font-semibold text-w-strong transition-colors hover:text-w-link", FOCUS)}
+          >
+            <AgentFace agent={agent} size={20} />
+            <span>{agent.name}</span>
           </button>
+        ) : (
+          <span className="grid size-5 shrink-0 place-items-center rounded-md border border-w-warn/50 bg-w-paper/75 text-w-alert">
+            <HandPalm size={12} weight="bold" />
+          </span>
         )}
+        <span className={PILL_WARN}>
+          <HandPalm size={11} weight="bold" aria-hidden />
+          Needs you
+        </span>
+        {why && <span className={PILL_NEUTRAL}>{why}</span>}
         {mine && thread && (
           <button
             type="button"
             disabled={isParking}
             onClick={() => void onPark(thread.question.id).then((todo) => setNote(todo ? `Parked as a to-do. ${agent?.name ?? "The helper"} goes on with its assumption.` : "Could not park it."))}
-            className={cn("ml-auto inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-w-text2 hover:bg-w-sand hover:text-w-strong disabled:cursor-wait disabled:opacity-60", FOCUS)}
+            className={cn("ml-auto inline-flex items-center gap-1 rounded-md border border-w-line2 bg-w-paper/70 px-2 py-0.5 text-w-2xs font-medium text-w-text2 transition-colors hover:border-w-ink/50 hover:bg-w-paper hover:text-w-strong disabled:cursor-wait disabled:opacity-60", FOCUS)}
           >
-            <ListChecks size={12} weight="bold" /> {isParking ? <Shimmer>Parking as a to-do</Shimmer> : "Not now, park it as a to-do"}
+            <ListChecks size={12} weight="bold" /> {isParking ? <Shimmer>Parking as a to-do</Shimmer> : "Park as to-do"}
           </button>
         )}
         {ordered.length > 1 && (
@@ -248,13 +264,15 @@ export function NeedsYouStrip({
           </span>
         )}
       </div>
-      <div {...quoteProps(`msg:${card.id}`, `Question for you in ${agent?.name ?? "the agent"}'s task`)} className="mt-1 max-h-24 select-text overflow-y-auto text-w-base text-w-text">
+      <div {...quoteProps(`msg:${card.id}`, `Question for you in ${agent?.name ?? "the agent"}'s task`)} className="mt-2 max-h-28 select-text overflow-y-auto text-w-sm leading-relaxed text-w-text">
         <RichText text={thread?.question.body || card.body} handles={handles} onOpenAgent={onOpenAgent} />
       </div>
       {suggestion && (
-        <p className="mt-1 flex items-center gap-1.5 text-w-sm text-w-text2">
-          <ArrowRight size={12} weight="bold" className="shrink-0" />
-          {agent?.name ?? "The agent"} suggests: <span className="font-semibold text-w-strong">{suggestion}</span>
+        <p className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-w-line bg-w-paper/70 px-2.5 py-1 text-w-xs text-w-text2">
+          <ArrowRight size={12} weight="bold" className="shrink-0 text-w-link" />
+          <span className="truncate">
+            {agent?.name ?? "The agent"} suggests: <span className="font-semibold text-w-strong">{suggestion}</span>
+          </span>
         </p>
       )}
       {mine ? (
@@ -267,9 +285,9 @@ export function NeedsYouStrip({
           <AskChoices key={card.id} choices={choices} answered={false} allowReply onAnswer={(text) => void answer(text)} />
         </div>
       ) : (
-        <p className="mt-1 text-w-xs text-w-text2">Waiting for {agent?.name ?? "the agent"}&apos;s owner to answer.</p>
+        <p className="mt-2 text-w-xs text-w-text2">Waiting for {agent?.name ?? "the agent"}&apos;s owner to answer.</p>
       )}
-      {note && <p className="mt-1 text-w-xs text-w-danger" role="alert">{note}</p>}
+      {note && <p className="mt-1.5 text-w-xs text-w-danger" role="alert">{note}</p>}
     </section>
   );
 }
@@ -406,7 +424,7 @@ export function QuestionThread({
       data-message-id={q.id}
       aria-label={`${asker} asks ${to}`}
       {...quoteProps(`msg:${q.id}`, `Question in task "${questTitle}"`)}
-      className={cn("group relative max-w-[min(96%,44rem)] select-text rounded-lg border-2 border-w-line2 bg-w-card px-3 py-2 text-w-base", highlighted && HIGHLIGHT)}
+      className={cn("group relative max-w-[min(96%,44rem)] select-text rounded-xl border-2 border-w-line2 bg-w-card px-3.5 py-2.5 text-w-base shadow-[0_1px_0_rgb(var(--w-line))]", highlighted && HIGHLIGHT)}
     >
       <MessageToolbar actions={{ onQuote: quote, copy: pairQuote(thread, asker), link: q.id }} className="right-2" />
       <p className="flex flex-wrap items-center gap-1.5 text-w-xs text-w-muted">
@@ -508,7 +526,15 @@ export function DecisionsList({
   onJump: (questionId: string) => void;
   onChange: (thread: Thread<AgentMessage>, text: string) => Promise<string | null>;
 }) {
-  if (!decisions.length) return <p className="text-w-xs text-w-muted">Decisions show up here as questions get settled.</p>;
+  if (!decisions.length) {
+    return (
+      <EmptyState
+        icon={Scales}
+        title="No decisions yet"
+        description="Questions and choices settled in this room show up here."
+      />
+    );
+  }
   return (
     <ol className="space-y-2">
       {decisions.map((thread, i) => (

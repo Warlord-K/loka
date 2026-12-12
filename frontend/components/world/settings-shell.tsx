@@ -7,6 +7,7 @@ import { CaretLeft, CaretRight, Info, MagnifyingGlass, Tray, X, type Icon } from
 import { cn } from "@/lib/utils";
 import { useTabTitle } from "./tab-title";
 import { APP_HIDE, EASE, FOCUS, PIXEL, WINDOW } from "./styles";
+import { CollapsibleContent } from "./controls";
 import { EASE_SMOOTH, SEGMENT_SPRING } from "./motion";
 import { Keycap } from "./keycap";
 import { scrollWithin } from "@/lib/scroll";
@@ -36,8 +37,8 @@ export interface SettingsNavItem {
   badge?: React.ReactNode;
 }
 
-export const CLOSE_BTN = `grid h-10 w-10 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-card text-w-text shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,translate,scale,rotate,box-shadow,background-color] ${EASE} hover:bg-w-sand active:translate-y-[2px] active:shadow-none disabled:pointer-events-none disabled:opacity-50 motion-reduce:transform-none ${FOCUS}`;
-export const GHOST_ICON_BTN = `grid h-10 w-10 shrink-0 place-items-center rounded-lg text-w-muted transition-colors ${EASE} hover:bg-w-sand hover:text-w-strong disabled:opacity-50 ${FOCUS} focus-visible:ring-offset-0`;
+export const CLOSE_BTN = `grid h-8 w-8 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-card text-w-text shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,translate,scale,rotate,box-shadow,background-color] ${EASE} hover:bg-w-sand active:translate-y-[2px] active:shadow-none disabled:pointer-events-none disabled:opacity-50 motion-reduce:transform-none pointer-coarse:h-10 pointer-coarse:w-10 ${FOCUS}`;
+export const GHOST_ICON_BTN = `grid h-8 w-8 shrink-0 place-items-center rounded-lg text-w-muted transition-colors ${EASE} hover:bg-w-sand hover:text-w-strong disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:w-10 ${FOCUS} focus-visible:ring-offset-0`;
 
 export function CloseButton({ onClose, label = "Close", title, className }: { onClose: () => void; label?: string; title?: string; className?: string }) {
   return (
@@ -376,19 +377,9 @@ export const COUNT_PILL = "rounded-md bg-w-sand px-1.5 py-0.5 text-w-xs font-sem
 
 export function Disclose({ open, children, className }: { open: boolean; children: React.ReactNode; className?: string }) {
   return (
-    <AnimatePresence initial={false}>
-      {open && (
-        <motion.div
-          key="disclose"
-          initial={{ height: 0, opacity: 0 }}
-          animate={{ height: "auto", opacity: 1, transition: { height: { type: "spring", bounce: 0, visualDuration: 0.26 }, opacity: { duration: 0.18, delay: 0.04 } } }}
-          exit={{ height: 0, opacity: 0, transition: { height: { duration: 0.18, ease: EASE_SMOOTH }, opacity: { duration: 0.1 } } }}
-          className="overflow-hidden"
-        >
-          <div className={className}>{children}</div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    <CollapsibleContent open={open} contentClassName={className}>
+      {children}
+    </CollapsibleContent>
   );
 }
 
@@ -535,7 +526,7 @@ function LargeEmptyState({ icon: StateIcon, title, description, action, classNam
   }, [title]);
   const play = (animation: string) => (enter ? animation : "");
   return (
-    <div className={cn("flex flex-col items-center px-4 py-10 text-center sm:px-6 sm:py-14", className)}>
+    <div className={cn("flex flex-col items-center px-4 py-6 text-center sm:px-6 sm:py-8", className)}>
       <span aria-hidden className="relative h-21 w-30">
         <span className={cn("absolute bottom-1 left-2 h-14 w-16 rounded-xl border-2 border-w-line2 bg-w-sand/70 rotate-[-9deg]", play("motion-safe:animate-[w-rise_420ms_cubic-bezier(0.2,0.8,0.2,1)_both]"))} />
         <span className={cn("absolute bottom-1 right-2 h-14 w-16 rounded-xl border-2 border-dashed border-w-line2 bg-w-paper rotate-[8deg]", play("motion-safe:animate-[w-rise_420ms_cubic-bezier(0.2,0.8,0.2,1)_70ms_both]"))} />
@@ -567,15 +558,25 @@ export function EmptyState({
 }) {
   if (size === "lg") return <LargeEmptyState icon={StateIcon} title={title} description={description} action={action} className={className} />;
   return (
-    <div className={cn("flex flex-wrap items-center gap-3 rounded-xl border-2 border-dashed border-w-line2 px-4 py-3.5", className)}>
-      <span className="grid h-10 w-10 shrink-0 -rotate-3 place-items-center rounded-lg border-2 border-w-ink bg-w-paper text-w-text2 shadow-[0_2px_0_rgb(var(--w-ink))]">
+    <div className={cn("flex flex-wrap items-center gap-3.5 rounded-xl border-2 border-dashed border-w-line2 bg-w-card/55 px-4 py-4", className)}>
+      <span className="grid h-10 w-10 shrink-0 -rotate-2 place-items-center rounded-xl border-2 border-w-ink bg-w-paper text-w-link shadow-[0_2px_0_rgb(var(--w-ink))]">
         <StateIcon size={20} weight="duotone" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="text-pretty text-w-sm font-medium text-w-text">{title}</p>
+        <p className="text-pretty text-w-sm font-semibold text-w-strong">{title}</p>
         {description && <p className="mt-0.5 text-pretty text-w-xs leading-relaxed text-w-muted">{description}</p>}
       </div>
       {action && <div className="shrink-0 max-sm:basis-full max-sm:pl-13">{action}</div>}
+    </div>
+  );
+}
+
+export function EmptyStage({ children, className }: { children: React.ReactNode; className?: string }) {
+  return (
+    <div className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-8 sm:pb-14 [@media(max-height:560px)]:py-5", className)}>
+      <div className="my-auto flex w-full flex-col items-center justify-center">
+        {children}
+      </div>
     </div>
   );
 }

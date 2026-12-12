@@ -23,6 +23,12 @@ export type ReportKind = "doc" | "canvas";
 export type PageFormat = "markdown" | "html";
 export type CanvasKind = "image" | "video" | "model" | "note" | "sticky" | "ref" | "run" | "frame" | "ink" | "ui" | "embed";
 export type StickyColor = "lemon" | "rose" | "mint" | "aqua" | "honey" | "sand";
+export type CatalogItemKind = "mcp_server" | "skill";
+export type CatalogCategory = "engineering" | "productivity" | "communication" | "data" | "design" | "research" | "automation";
+export type CatalogAuthKind = "none" | "oauth" | "api_key";
+export type CatalogInstallStatus = "installed" | "already_installed" | "needs_oauth" | "needs_keys";
+export type InputResolution = "answered" | "quoted_reply" | "replied" | "dismissed" | "agent_resolved";
+export type InputTagTone = "ink" | "amber" | "blue" | "green" | "rose";
 export type SetupAction = ReadinessAction | "connections";
 
 export type TranscriptBlock =
@@ -201,6 +207,7 @@ export interface TaskBrief {
   milestones?: Milestone[];
   decisions?: DecisionSummary | null;
   active_wait?: QuestWaitView | null;
+  persistent_summary?: PersistentSummary | null;
 }
 
 export interface SessionBrief {
@@ -293,6 +300,37 @@ export interface AgentMessage {
   answered_by?: Party | null;
   routes_to?: Party | null;
   decision_status?: DecisionStatus | null;
+  needs_input?: boolean;
+  input_label?: string | null;
+  input_tag?: string | null;
+  input_resolved_at?: string | null;
+  input_resolution?: InputResolution | null;
+}
+
+export interface InputTag {
+  id: string;
+  owner_user_id: string;
+  org_id?: string | null;
+  slug: string;
+  label: string;
+  tone: InputTagTone;
+  position: number;
+  created_at: string;
+}
+
+export interface ChatInputAnchor {
+  id: string;
+  agent_id: string;
+  agent_name?: string | null;
+  author_kind: "user" | "agent" | "system";
+  input_label: string;
+  input_tag?: string | null;
+  excerpt: string;
+  created_at: string;
+  kind?: RoomMessageKind | null;
+  has_choices: boolean;
+  has_drafts: boolean;
+  task_id?: string | null;
 }
 
 export interface WorldEvent {
@@ -474,6 +512,34 @@ export interface Skill {
   scope: "global" | "agent";
   enabled: boolean;
   created_at?: string;
+}
+
+export interface CatalogItemView {
+  slug: string;
+  name: string;
+  kind: CatalogItemKind;
+  category: CatalogCategory;
+  summary: string;
+  tags: string[];
+  auth_kind: CatalogAuthKind;
+  required_keys: string[];
+  connector_provider?: string;
+  install_spec: Record<string, unknown>;
+  installed: boolean;
+  installed_id?: string;
+  missing_keys: string[];
+}
+
+export interface CatalogInstallResponse {
+  status: CatalogInstallStatus;
+  slug: string;
+  kind: CatalogItemKind;
+  name: string;
+  installed_id?: string;
+  attached_agent_id?: string;
+  connector_provider?: string;
+  missing_keys: string[];
+  message: string;
 }
 
 export interface QuickBrief {
@@ -745,4 +811,62 @@ export interface CanvasPresencePayload {
   members: string[];
   quiet: boolean;
   image?: string | null;
+}
+
+export interface ConstraintCheck {
+  name: string;
+  status: string;
+  detail?: string | null;
+}
+
+export interface PersistentSummary {
+  attempt_num: number;
+  deadline_at: string | null;
+  paused_remaining_secs: number | null;
+  best_score: number | null;
+  best_git_sha: string | null;
+  checks_passed: number;
+  checks_total: number;
+  active_cli: string | null;
+  active_model: string | null;
+}
+
+export interface ReasoningState {
+  task_id: string;
+  session_id: string | null;
+  revision: number;
+  deadline_at: string | null;
+  paused_remaining_secs: number | null;
+  best_attempt_id: string | null;
+  best_score: number | null;
+  best_git_sha: string | null;
+  hypothesis: string;
+  pinned_guidance: string;
+  open_questions: string[];
+  dead_ends: string[];
+  constraints_status: ConstraintCheck[];
+  next_plan: string;
+  updated_by_cli: string | null;
+  updated_by_model: string | null;
+  updated_at: string;
+}
+
+export interface ReasoningAttempt {
+  id: string;
+  task_id: string;
+  session_id: string | null;
+  run_id: string | null;
+  attempt_num: number;
+  cli: string;
+  model: string;
+  hypothesis: string;
+  approach: string;
+  outcome: string;
+  score: number | null;
+  checks_summary: ConstraintCheck[];
+  git_sha: string | null;
+  key_learning: string;
+  cost_usd: number;
+  duration_secs: number;
+  created_at: string;
 }

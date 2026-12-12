@@ -1,7 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, Power, ChatsCircle, ComputerTower, Desktop, FolderOpen, Monitor, Pause, Play, Plug, SignOut, TerminalWindow } from "@phosphor-icons/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { qk } from "@/lib/query-keys";
+import { AppWindow, Power, ComputerTower, Desktop, DeviceTablet, FolderOpen, Monitor, Pause, Play, Plug, SignOut, TerminalWindow, Cloud } from "@phosphor-icons/react";
+import { SlackMark } from "../brand-marks";
 import { desktopApi, isDesktopApp, type DesktopSlack, type DesktopStatus } from "@/lib/desktop";
 import { cn } from "@/lib/utils";
 import { OPENCODE_OFF_NOTE, WorldApiError, cliOptions, runnerHasOpencode, worldApi, type RunnerView, type WorldAgent } from "@/lib/world";
@@ -342,7 +345,7 @@ function SlackCapture({ slack, busy, onToggle }: { slack: DesktopSlack; busy: bo
           : "Not running";
   return (
     <ToggleRow
-      icon={ChatsCircle}
+      icon={SlackMark as never}
       title="Capture Slack notifications"
       status={<><ConnectionMark state={!slack.enabled ? "disabled" : watching ? "ok" : slack.last_error || !slack.running ? "off" : "connecting"} />{state}</>}
       body={`Adds your Slack DMs, mentions and thread replies to the bell. Your Slack sign-in never leaves this Mac.${slack.enabled && slack.delivered > 0 ? ` ${slack.delivered} captured since Loka started.` : ""}`}

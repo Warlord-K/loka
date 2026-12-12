@@ -1,5 +1,18 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
+import { qk } from "@/lib/query-keys";
+import { worldScopeTag } from "@/lib/world-cache-guard";
+import {
+  channelsQueryOptions,
+  flushWorldScopeCaches,
+  getWorldScopeTag,
+  initWorldScope,
+  setWorldViewer,
+  syncAgentsIntoQueryCache,
+  worldCacheGuard,
+} from "@/lib/world-queries";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createAgentProgressStore } from "@/lib/agent-chat";
 import { ME_AVATAR_EVENT, rememberAvatars } from "@/lib/avatars";
@@ -72,13 +85,37 @@ export function useWorldData({
     return () => window.removeEventListener(ME_AVATAR_EVENT, onAvatar);
   }, []);
 
+  const queryClient = useQueryClient();
   const activeScope = worldStartupScope(me);
   const meRef = useRef<Me | null>(null);
   meRef.current = me;
   const scopeIdentityRef = useRef<WorldScopeIdentity>({ scope: activeScope, generation: 0 });
   scopeIdentityRef.current = nextWorldScopeIdentity(scopeIdentityRef.current, activeScope);
   const scopeIdentity = scopeIdentityRef.current;
+  const accessScope = activeScope ? `${activeScope}:${me?.role ?? ""}` : null;
+  const currentScopeTag = worldScopeTag(accessScope, scopeIdentity.generation);
+  const mountedScopeRef = useRef<string | null>(null);
+  setWorldViewer(me ? { id: me.id, role: me.role } : null);
+  if (mountedScopeRef.current === null) {
+    initWorldScope(accessScope, scopeIdentity.generation);
+  }
+  useEffect(() => {
+    setWorldViewer(me ? { id: me.id, role: me.role } : null);
+    if (mountedScopeRef.current === null) {
+      mountedScopeRef.current = currentScopeTag;
+      initWorldScope(accessScope, scopeIdentity.generation);
+      return;
+    }
+    if (mountedScopeRef.current !== currentScopeTag) {
+      mountedScopeRef.current = currentScopeTag;
+      flushWorldScopeCaches(queryClient, accessScope, scopeIdentity.generation);
+    }
+  }, [queryClient, currentScopeTag, accessScope, scopeIdentity.generation, me]);
 
+  useEffect(() => {
+    if (!loaded && allAgents.length === 0) return;
+    syncAgentsIntoQueryCache(queryClient, getWorldScopeTag(), allAgents);
+  }, [queryClient, loaded, allAgents, currentScopeTag]);
   const wantsNewArt = !!me?.new_art;
   const [art, setArt] = useState<"classic" | "new">(() => (wantsNewArt && newArtOn() ? "new" : "classic"));
   const [artTries, setArtTries] = useState(0);
@@ -217,14 +254,21 @@ export function useWorldData({
   const [chatUnread, setChatUnread] = useState(0);
   const [channelList, setChannelList] = useState<ChannelSummary[]>([]);
   const sideChannels = useMemo(() => reachableSideChannels(channelList), [channelList]);
-  const loadChatUnread = useCallback(() =>
-    worldApi
-      .channels()
+  const loadChatUnread = useCallback(() => {
+    const scopeTag = getWorldScopeTag();
+    return queryClient
+      .fetchQuery({ ...channelsQueryOptions(scopeTag), staleTime: 0 })
       .then((list) => {
+        if (getWorldScopeTag() !== scopeTag) return;
         setChatUnread(list.filter((c) => c.kind !== "room" && (c.member || c.kind === "dm")).reduce((n, c) => n + c.unread, 0));
         setChannelList(list);
       })
-      .catch(() => {}), []);
+      .catch(() => {});
+  }, [queryClient]);
+  useEffect(() => {
+    if (!channelList.length) return;
+    queryClient.setQueryData<ChannelSummary[]>(qk.scoped(getWorldScopeTag()).channels(), channelList);
+  }, [queryClient, channelList]);
   useEffect(() => {
     void loadChatUnread();
   }, [loadChatUnread]);
@@ -335,20 +379,27 @@ export function useWorldData({
       const snapshot = bootstrap ? await bootstrap : null;
       if (!isCurrent()) return null;
       const prefetched = snapshot?.scope === scope ? snapshot : null;
+      const guardTicket = worldCacheGuard.beginRead("agents");
       const agentsRequest = (prefetched ? prefetched.agents : worldApi.agents())
         .then((list) => (list === null ? worldApi.agents() : list))
         .then((list) => {
           if (canCommitAgents()) {
+            const merged = mergeLiveAgentSnapshot(list, entry.patches);
+            const reconciled = worldCacheGuard.reconcileAgents(guardTicket, merged);
+            if (!reconciled.commit) return list;
             latestAgentCommitSeqRef.current = entry.seq;
-            setAgents((currentAgents) =>
-              keepSameById(currentAgents, mergeLiveAgentSnapshot(list, entry.patches)),
-            );
+            setAgents((currentAgents) => keepSameById(currentAgents, reconciled.data));
             setRosterIdentity(identity);
-            if (hasUnmatchedJobPatch(list, entry.patches)) scheduleAgentsRef.current();
+            if (hasUnmatchedJobPatch(list, entry.patches) || reconciled.unmatchedJobPatch) {
+              scheduleAgentsRef.current();
+            }
+          } else {
+            worldCacheGuard.canCommit(guardTicket);
           }
           return list;
         })
         .catch((error) => {
+          worldCacheGuard.canCommit(guardTicket);
           console.warn("world load failed", error);
           return null;
         });
@@ -387,6 +438,7 @@ export function useWorldData({
 
   const storeAgent = useCallback((agent: WorldAgent) => {
     invalidateAgentReads();
+    worldCacheGuard.invalidateResource("agents");
     latestAgentCommitSeqRef.current = ++agentReadSeqRef.current;
     setAgents((current) => {
       const found = current.some((item) => item.id === agent.id);
@@ -409,17 +461,28 @@ export function useWorldData({
           const identity = scopeIdentityRef.current;
           const seq = ++agentReadSeqRef.current;
           const read: WorldAgentRead = { identity, seq, patches: { status: new Map(), jobs: new Map() }, invalidated: false };
+          const guardTicket = worldCacheGuard.beginRead("agents");
           agentRefreshInFlight.current = read;
           await worldApi
             .agents()
             .then((list) => {
-              if (agentRefreshInFlight.current !== read || scopeIdentityRef.current !== identity || !canCommitAgentRead(read, latestAgentCommitSeqRef.current)) return;
+              if (agentRefreshInFlight.current !== read || scopeIdentityRef.current !== identity || !canCommitAgentRead(read, latestAgentCommitSeqRef.current)) {
+                worldCacheGuard.canCommit(guardTicket);
+                return;
+              }
+              const merged = mergeLiveAgentSnapshot(list, read.patches);
+              const reconciled = worldCacheGuard.reconcileAgents(guardTicket, merged);
+              if (!reconciled.commit) return;
               latestAgentCommitSeqRef.current = read.seq;
-              setAgents((current) => keepSameById(current, mergeLiveAgentSnapshot(list, read.patches)));
+              setAgents((current) => keepSameById(current, reconciled.data));
               setRosterIdentity(identity);
-              if (hasUnmatchedJobPatch(list, read.patches)) agentRefreshQueued.current = true;
+              if (hasUnmatchedJobPatch(list, read.patches) || reconciled.unmatchedJobPatch) {
+                agentRefreshQueued.current = true;
+              }
             })
-            .catch(() => {});
+            .catch(() => {
+              worldCacheGuard.canCommit(guardTicket);
+            });
           if (agentRefreshInFlight.current === read) agentRefreshInFlight.current = null;
         }
       })();
@@ -589,114 +652,192 @@ export function useWorldData({
     [reloadTeams, teamDetailLoader],
   );
 
-  const assistant = agents.find((a) => a.id === mainId) ?? null;
+  const assistant = useMemo(() => agents.find((a) => a.id === mainId) ?? null, [agents, mainId]);
   const myAgents = useMemo(() => agents.filter((a) => a.owner_user_id === me?.id).sort((a, b) => Number(b.id === mainId) - Number(a.id === mainId)), [agents, me?.id, mainId]);
 
-  return {
-    allAgents,
-    setAgents,
-    agents,
-    archivedAgents,
-    agentsRef,
-    allAgentsRef,
-    loaded,
-    rosterIdentity,
-    roster,
-    controlPlane,
-    setControlPlane,
-    feed,
-    setFeed,
-    asides,
-    setAsides,
-    notes,
-    setNotes,
-    progress,
-    me,
-    setMe,
-    meRef,
-    bannerHeight,
-    setBannerHeight,
-    activeScope,
-    scopeIdentity,
-    scopeIdentityRef,
-    art,
-    worldTeams,
-    reloadTeams,
-    activeTeams,
-    toasts,
-    openTargetsRef,
-    pushToast,
-    dismissToasts,
-    dismissToast,
-    voiceReplies,
-    voiceRepliesRef,
-    speechStatus,
-    toggleVoiceReplies,
-    reloadMe,
-    makeMain,
-    rename,
-    setNewArt,
-    setBeforeBigWork,
-    setStatus,
-    dismissTeachMe,
-    chatUnread,
-    channelList,
-    setChannelList,
-    sideChannels,
-    loadChatUnread,
-    scheduleChatUnread,
-    talkingToRef,
-    loadNotes,
-    titleUnread,
-    items,
-    mapKey,
-    itemsRef,
-    loadItems,
-    refreshItems,
-    scheduleItems,
-    loadInFlight,
-    agentRefreshInFlight,
-    invalidateAgentReads,
-    load,
-    refreshSnapshot,
-    storeAgent,
-    refreshAgents,
-    mainId,
-    workspaceStore,
-    workspaceStoreRef,
-    rememberWorkspace,
-    rememberWorkspaceRef,
-    regionId,
-    setRegionId,
-    regionRef,
-    regions,
-    regionDetail,
-    setRegionDetail,
-    regionDetailRef,
-    visited,
-    setVisited,
-    loadRegions,
-    loadRegion,
-    runners,
-    sightingAt,
-    setSightingAt,
-    budgetAlarmAt,
-    setBudgetAlarmAt,
-    canRead,
-    canWrite,
-    isAdmin,
-    record,
-    academyOn,
-    focusedTeam,
-    setFocusedTeam,
-    focusedTeamRef,
-    teamAccess,
-    teamListTrusted,
-    rejectedTeam,
-    syncTeamReauthorization,
-    assistant,
-    myAgents,
-  };
+  return useMemo(
+    () => ({
+      allAgents,
+      setAgents,
+      agents,
+      archivedAgents,
+      agentsRef,
+      allAgentsRef,
+      loaded,
+      rosterIdentity,
+      roster,
+      controlPlane,
+      setControlPlane,
+      feed,
+      setFeed,
+      asides,
+      setAsides,
+      notes,
+      setNotes,
+      progress,
+      me,
+      setMe,
+      meRef,
+      bannerHeight,
+      setBannerHeight,
+      activeScope,
+      scopeIdentity,
+      scopeIdentityRef,
+      art,
+      worldTeams,
+      reloadTeams,
+      activeTeams,
+      toasts,
+      openTargetsRef,
+      pushToast,
+      dismissToasts,
+      dismissToast,
+      voiceReplies,
+      voiceRepliesRef,
+      speechStatus,
+      toggleVoiceReplies,
+      reloadMe,
+      makeMain,
+      rename,
+      setNewArt,
+      setBeforeBigWork,
+      setStatus,
+      dismissTeachMe,
+      chatUnread,
+      channelList,
+      setChannelList,
+      sideChannels,
+      loadChatUnread,
+      scheduleChatUnread,
+      talkingToRef,
+      loadNotes,
+      titleUnread,
+      items,
+      mapKey,
+      itemsRef,
+      loadItems,
+      refreshItems,
+      scheduleItems,
+      loadInFlight,
+      agentRefreshInFlight,
+      invalidateAgentReads,
+      load,
+      refreshSnapshot,
+      storeAgent,
+      refreshAgents,
+      mainId,
+      workspaceStore,
+      workspaceStoreRef,
+      rememberWorkspace,
+      rememberWorkspaceRef,
+      regionId,
+      setRegionId,
+      regionRef,
+      regions,
+      regionDetail,
+      setRegionDetail,
+      regionDetailRef,
+      visited,
+      setVisited,
+      loadRegions,
+      loadRegion,
+      runners,
+      sightingAt,
+      setSightingAt,
+      budgetAlarmAt,
+      setBudgetAlarmAt,
+      canRead,
+      canWrite,
+      isAdmin,
+      record,
+      academyOn,
+      focusedTeam,
+      setFocusedTeam,
+      focusedTeamRef,
+      teamAccess,
+      teamListTrusted,
+      rejectedTeam,
+      syncTeamReauthorization,
+      assistant,
+      myAgents,
+    }),
+    [
+      allAgents,
+      agents,
+      archivedAgents,
+      loaded,
+      rosterIdentity,
+      roster,
+      controlPlane,
+      feed,
+      asides,
+      notes,
+      progress,
+      me,
+      bannerHeight,
+      activeScope,
+      scopeIdentity,
+      art,
+      worldTeams,
+      reloadTeams,
+      activeTeams,
+      toasts,
+      pushToast,
+      dismissToasts,
+      dismissToast,
+      voiceReplies,
+      speechStatus,
+      toggleVoiceReplies,
+      reloadMe,
+      makeMain,
+      rename,
+      setNewArt,
+      setBeforeBigWork,
+      setStatus,
+      dismissTeachMe,
+      chatUnread,
+      channelList,
+      sideChannels,
+      loadChatUnread,
+      scheduleChatUnread,
+      loadNotes,
+      titleUnread,
+      items,
+      mapKey,
+      loadItems,
+      refreshItems,
+      scheduleItems,
+      invalidateAgentReads,
+      load,
+      refreshSnapshot,
+      storeAgent,
+      refreshAgents,
+      mainId,
+      workspaceStore,
+      rememberWorkspace,
+      regionId,
+      regions,
+      regionDetail,
+      visited,
+      loadRegions,
+      loadRegion,
+      runners,
+      sightingAt,
+      budgetAlarmAt,
+      canRead,
+      canWrite,
+      isAdmin,
+      record,
+      academyOn,
+      focusedTeam,
+      teamAccess,
+      teamListTrusted,
+      rejectedTeam,
+      syncTeamReauthorization,
+      assistant,
+      myAgents,
+    ],
+  );
 }
 
 export type WorldData = ReturnType<typeof useWorldData>;

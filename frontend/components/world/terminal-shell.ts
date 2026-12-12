@@ -78,8 +78,10 @@ export class Shell {
   readonly host: HTMLDivElement;
   readonly term: Terminal;
   private readonly fitter: FitAddon;
-  private readonly events: ShellEvents;
+  private events: ShellEvents;
   private readonly cleanups: (() => void)[] = [];
+  private readonly resizeObserver: ResizeObserver;
+  private suspended = false;
   private socket: WebSocket | null = null;
   private remoteSessionId: string | null = null;
   private remoteOpening: ReturnType<typeof worldApi.openTerminal> | null = null;
@@ -169,15 +171,36 @@ export class Shell {
       input.dispose();
       resized.dispose();
     });
-    const observer = new ResizeObserver(() => this.scheduleFit());
-    observer.observe(this.host);
+    this.resizeObserver = new ResizeObserver(() => this.scheduleFit());
+    this.resizeObserver.observe(this.host);
     this.cleanups.push(() => {
-      observer.disconnect();
+      this.resizeObserver.disconnect();
       if (this.fitFrame !== null) {
         window.cancelAnimationFrame(this.fitFrame);
         this.fitFrame = null;
       }
     });
+  }
+
+  setEvents(events: ShellEvents) {
+    this.events = events;
+  }
+
+  setSuspended(suspended: boolean) {
+    if (this.disposed || this.suspended === suspended) return;
+    this.suspended = suspended;
+    if (suspended) {
+      this.resizeObserver.disconnect();
+      if (this.fitFrame !== null) {
+        window.cancelAnimationFrame(this.fitFrame);
+        this.fitFrame = null;
+      }
+      this.term.options.cursorBlink = false;
+      return;
+    }
+    this.term.options.cursorBlink = !reducedMotion();
+    this.resizeObserver.observe(this.host);
+    this.scheduleFit();
   }
 
   get state(): ShellState {
@@ -205,7 +228,7 @@ export class Shell {
       window.cancelAnimationFrame(this.fitFrame);
       this.fitFrame = null;
     }
-    if (this.disposed || !this.host.isConnected || this.host.clientWidth === 0 || this.host.clientHeight === 0) return;
+    if (this.disposed || this.suspended || !this.host.isConnected || this.host.clientWidth === 0 || this.host.clientHeight === 0) return;
     const size = Math.max(2, Math.round(terminalFontSize() * this.scale * 100) / 100);
     if (this.term.options.fontSize !== size) this.term.options.fontSize = size;
     if (this.term.options.fontFamily !== this.font) this.term.options.fontFamily = this.font;
@@ -217,7 +240,7 @@ export class Shell {
   }
 
   scheduleFit() {
-    if (this.disposed || this.fitFrame !== null) return;
+    if (this.disposed || this.suspended || this.fitFrame !== null) return;
     this.fitFrame = window.requestAnimationFrame(() => {
       this.fitFrame = null;
       this.fit();
@@ -648,4 +671,65 @@ export class Shell {
     this.term.dispose();
     this.host.remove();
   }
+}
+
+interface ShellPoolEntry {
+  shells: Map<string, Shell>;
+  owners: number;
+  disposeTimer: number | null;
+}
+
+const shellPools = new Map<string, ShellPoolEntry>();
+
+export function peekShellPool(key: string): Map<string, Shell> {
+  let entry = shellPools.get(key);
+  if (!entry) {
+    entry = { shells: new Map(), owners: 0, disposeTimer: null };
+    shellPools.set(key, entry);
+  }
+  return entry.shells;
+}
+
+export function acquireShellPool(key: string): Map<string, Shell> {
+  let entry = shellPools.get(key);
+  if (!entry) {
+    entry = { shells: new Map(), owners: 0, disposeTimer: null };
+    shellPools.set(key, entry);
+  }
+  if (entry.disposeTimer !== null) {
+    window.clearTimeout(entry.disposeTimer);
+    entry.disposeTimer = null;
+  }
+  entry.owners += 1;
+  for (const shell of entry.shells.values()) shell.setSuspended(false);
+  return entry.shells;
+}
+
+export function releaseShellPool(key: string, keepAlive: boolean): void {
+  const entry = shellPools.get(key);
+  if (!entry) return;
+  entry.owners = Math.max(0, entry.owners - 1);
+  if (entry.owners > 0) return;
+  for (const shell of entry.shells.values()) shell.setSuspended(true);
+  if (keepAlive) return;
+  if (entry.disposeTimer !== null) window.clearTimeout(entry.disposeTimer);
+  entry.disposeTimer = window.setTimeout(() => {
+    entry.disposeTimer = null;
+    if (entry.owners > 0) return;
+    for (const shell of entry.shells.values()) shell.dispose();
+    entry.shells.clear();
+    if (shellPools.get(key) === entry) shellPools.delete(key);
+  }, 0);
+}
+
+export function disposeShellPool(key: string): void {
+  const entry = shellPools.get(key);
+  if (!entry) return;
+  if (entry.disposeTimer !== null) {
+    window.clearTimeout(entry.disposeTimer);
+    entry.disposeTimer = null;
+  }
+  for (const shell of entry.shells.values()) shell.dispose();
+  entry.shells.clear();
+  shellPools.delete(key);
 }

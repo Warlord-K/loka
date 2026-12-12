@@ -4,17 +4,28 @@ import { SOLO } from "@/lib/edition";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { qk } from "@/lib/query-keys";
 import { runningTerminals, terminalSummaries, watchTerminals, type TerminalDevice, type TerminalSummary } from "@/lib/terminal-layout";
 import { keyProfile, shortcutKeycaps } from "@/lib/terminal-keys";
 import { Command } from "cmdk";
 import Glide from "./glide";
-import { Notepad, ChatsTeardrop, FolderOpen, AppleLogo, Globe, ArrowsClockwise, Crown, ArrowCounterClockwise, Bell, BookOpenText, Buildings, CalendarDots, ChatCircleDots, CheckSquare, CircleHalf, ClockCounterClockwise, Code, Coins, Compass, Star, Desktop, DeviceMobile, DownloadSimple, FileText, FlowArrow, Gavel, GearSix, GraduationCap, Hash, Hammer, House, IdentificationBadge, IdentificationCard, Key, Keyboard, Lightning, ListChecks, MagnifyingGlass, MapTrifold, Microphone, Monitor, Moon, MusicNotes, Pause, PaperPlaneRight, Play, Plugs, Plus, PuzzlePiece, Rss, Scroll, ShareNetwork, SignOut, SkipForward, SlackLogo, Smiley, SpeakerHigh, SpeakerSlash, Square, SquareSplitHorizontal, SquareSplitVertical, SquaresFour, Student, Sun, Sword, TerminalWindow, TextAa, Timer, Trophy, UploadSimple, User, UserCircle, UserSwitch, UsersThree, X } from "@phosphor-icons/react";
+import { Notepad, ChatsTeardrop, FolderOpen, AppleLogo, Globe, ArrowsClockwise, Crown, ArrowCounterClockwise, Bell, BookOpenText, Buildings, CalendarDots, ChatCircleDots, CheckSquare, CircleHalf, ClockCounterClockwise, Code, Coins, Compass, Star, Desktop, DeviceMobile, DownloadSimple, FileText, FlowArrow, Gavel, GearSix, GraduationCap, Hash, Hammer, House, IdentificationBadge, IdentificationCard, Key, Keyboard, Lightning, ListChecks, MagnifyingGlass, MapTrifold, Microphone, Monitor, Moon, MusicNotes, Pause, PaperPlaneRight, Play, Plugs, Plus, PuzzlePiece, Rss, Scroll, ShareNetwork, SignOut, SkipForward, SlackLogo, Smiley, SpeakerHigh, SpeakerSlash, Square, SquareSplitHorizontal, SquareSplitVertical, SquaresFour, Student, Sun, Sword, TerminalWindow, TextAa, Timer, Trophy, UploadSimple, User, UserCircle, UserSwitch, UsersThree, X, ShieldCheck, ArrowLeft, ArrowRight, ArrowsIn, Broom, HandPalm, Lightbulb, LockKey, Package } from "@phosphor-icons/react";
+import { GitHubMark, SlackMark } from "../brand-marks";
+import { DEFAULT_BINDINGS, comboKeys, type ShortcutId } from "@/lib/shortcuts";
+import { useShortcutBindings } from "./shortcuts";
+import { useChatThinkingPref } from "./live-thinking";
+import { setEveryone, useEveryone } from "./scope";
 import { openBrowser } from "./in-app-browser";
 import { openQuickChat } from "./quick-chat";
 import { cn } from "@/lib/utils";
 import { Shimmer } from "./shimmer";
 import { DragHandle, SHEET_ON_PHONE } from "./mobile-shell";
-import { worldApi, type Person, type SearchResults, type WorldAgent } from "@/lib/world";
+import { formatMonthDay, messageTime, worldApi, type ChatInputAnchor, type Person, type SearchResults, type WorldAgent } from "@/lib/world";
+import { INPUT_TAG_TONE_STYLES, cleanAnchorLabel, resolveInputTag } from "@/lib/chat-input-anchors";
+import { useNeedsInputQuery } from "@/lib/world-queries";
+import { useInputTags } from "./chat-input-anchors";
+import { CATALOG_CATEGORY_LABELS, catalogScore } from "./kit-catalog";
 import { openMessage, plainExcerpt } from "./message-links";
 import { StatusIcon } from "./quest-ui";
 import { CHUNKY } from "./styles";
@@ -44,10 +55,12 @@ export { paletteScore, TELL };
 export type PaletteJump =
   | { kind: "schedules" | "feeds"; agentId: string; id: string }
   | { kind: "kit"; agentId: string; id: string; itemKind: "skill" | "mcp" }
+  | { kind: "catalog"; agentId: string; slug?: string }
   | { kind: "surface"; surface: "usage" | "schedules" | "feeds" }
   | { kind: "you"; page: string; focus?: string }
   | { kind: "academy"; tab?: "progress"; challengeId?: string | null; courseId?: string | null }
   | { kind: "map" | "travel" | "notifications" | "music" | "new-agent" }
+  | { kind: "agents" }
   | { kind: "teams"; id?: string }
   | { kind: "list"; id: string }
   | { kind: "rules" | "device" | "person"; id: string }
@@ -56,18 +69,19 @@ export type PaletteJump =
 
 const RECENT_KEY = "world.palette.recent";
 const RECENT_MAX = 5;
+const SKIP_RECENT = new Set(["action:sign-out"]);
 
 function loadRecent(): string[] {
   try {
     const saved = JSON.parse(window.localStorage.getItem(RECENT_KEY) ?? "[]") as unknown;
-    return Array.isArray(saved) ? saved.filter((v): v is string => typeof v === "string").slice(0, RECENT_MAX) : [];
+    return Array.isArray(saved) ? saved.filter((v): v is string => typeof v === "string" && !SKIP_RECENT.has(v)).slice(0, RECENT_MAX) : [];
   } catch {
     return [];
   }
 }
 
 function rememberRecent(value: string) {
-  if (!value.startsWith("action:") && !value.startsWith("agent:")) return;
+  if ((!value.startsWith("action:") && !value.startsWith("agent:")) || SKIP_RECENT.has(value)) return;
   try {
     const next = [value, ...loadRecent().filter((v) => v !== value)].slice(0, RECENT_MAX);
     window.localStorage.setItem(RECENT_KEY, JSON.stringify(next));
@@ -99,8 +113,9 @@ const ITEM = "relative flex cursor-pointer items-center gap-2 rounded-lg px-2.5 
 function shortDate(iso: string | null): string {
   if (!iso) return "";
   const date = new Date(iso);
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return sameDay ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const now = new Date();
+  const isSameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  return isSameDay ? messageTime(iso) : formatMonthDay(date);
 }
 
 function useGlobalSearch(open: boolean, search: string) {
@@ -158,11 +173,24 @@ function HitGroup({ heading, children }: { heading: string; children: ReactNode 
   );
 }
 
-type ActionGroup = "Go to" | "Create" | "Terminal" | "Settings" | "Preferences" | "Account" | "Help";
+type ActionGroup = "Go to" | "Create" | "Tabs" | "Terminal" | "Settings" | "Preferences" | "Account" | "Help";
 
-const ACTION_GROUPS: ActionGroup[] = ["Go to", "Create", "Terminal", "Settings", "Preferences", "Account", "Help"];
+const ACTION_GROUPS: ActionGroup[] = ["Go to", "Create", "Tabs", "Terminal", "Settings", "Preferences", "Account", "Help"];
 
 export type TerminalPaletteCommand = { action: "new_tab" | "split_right" | "split_down"; device?: string } | { focus: string } | { beside: "right" | "down" };
+
+export interface PaletteTabActions {
+  canNewBrowserTab: boolean;
+  canCloseTab: boolean;
+  canReopenTab: boolean;
+  canSplitTab: boolean;
+  canCycleTabs: boolean;
+  newBrowserTab: () => void;
+  closeTab: () => void;
+  reopenTab: () => void;
+  splitTab: (side: "left" | "right" | "down") => void;
+  cycleTab: (step: -1 | 1) => void;
+}
 
 const NO_TERMINALS = (): TerminalSummary[] => [];
 
@@ -214,6 +242,13 @@ export function DesktopCommandPalette({
   canTerminal,
   browserAgents,
   onOpenShortcuts,
+  voiceReplies = true,
+  onToggleVoice,
+  exploring = false,
+  onToggleExplore,
+  hasAwayDigest = false,
+  onOpenAway,
+  tabActions,
   mainAgent,
   onJump,
   initialSearch = "",
@@ -248,6 +283,13 @@ export function DesktopCommandPalette({
   canTerminal: boolean;
   browserAgents: WorldAgent[];
   onOpenShortcuts: (request?: NavigationRequest) => void;
+  voiceReplies?: boolean;
+  onToggleVoice?: () => void;
+  exploring?: boolean;
+  onToggleExplore?: () => void;
+  hasAwayDigest?: boolean;
+  onOpenAway?: () => void;
+  tabActions?: PaletteTabActions;
 }) {
   const terminals = useSyncExternalStore(watchTerminals, terminalSummaries, NO_TERMINALS);
   const liveQuests = useLiveQuests();
@@ -268,6 +310,25 @@ export function DesktopCommandPalette({
     return () => window.cancelAnimationFrame(frame);
   }, [open, initialSearch]);
   const { results, pending } = useGlobalSearch(open, search);
+  const inputTags = useInputTags(open && canWrite);
+  const needsInputAnchors = useNeedsInputQuery(open && canWrite);
+  const matchedNeedsInput = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q || !needsInputAnchors.length) return [];
+    const general = /^(needs?|wait(ing)?|input|reply|approve|pending|ask)/.test(q);
+    return needsInputAnchors.filter((anchor) => {
+      if (general) return true;
+      const tag = resolveInputTag(anchor.input_tag, inputTags);
+      const hay = `${anchor.input_label} ${anchor.excerpt} ${anchor.agent_name ?? ""} ${anchor.input_tag ?? ""} ${tag?.label ?? ""}`.toLowerCase();
+      return hay.includes(q);
+    }).slice(0, 6);
+  }, [search, needsInputAnchors, inputTags]);
+  const catalogQuery = useQuery({
+    queryKey: qk.kitCatalog(),
+    queryFn: () => worldApi.kitCatalog(),
+    enabled: open && canRead,
+    staleTime: 60_000,
+  });
   const [people, setPeople] = useState<Person[]>([]);
   const needsPeople = Boolean(results?.quests.some((q) => !q.assigned_agent_id && q.assignee_user_id));
   useEffect(() => {
@@ -304,13 +365,19 @@ export function DesktopCommandPalette({
   }, [open]);
   const [themeMode, setThemeMode] = useThemeMode();
   const [sounds, setSounds] = useSoundPrefs();
+  const [showChatThinking, setShowChatThinking] = useChatThinkingPref();
+  const everyone = useEveryone();
+  const shortcutBindings = useShortcutBindings();
   const music = useMusic();
   const docs = useDocs(open);
   const [recent, setRecent] = useState<string[]>([]);
   useEffect(() => {
     if (open) setRecent(loadRecent());
   }, [open]);
-  const mod = isMac() ? "⌘" : "Ctrl";
+  const mac = isMac();
+  const mod = mac ? "⌘" : "Ctrl";
+  const opt = mac ? "⌥" : "Alt";
+  const tabHint = (id: ShortcutId) => comboKeys(shortcutBindings?.[id] ?? DEFAULT_BINDINGS[id], mac).join(" ");
   const go = (to: PaletteJump) => (request?: NavigationRequest) => onJump(to, request);
   const you = (page: string, focus?: string) => go({ kind: "you", page, focus });
   const openTab = (href: string) => () => window.open(href, "_blank", "noopener,noreferrer");
@@ -369,8 +436,10 @@ export function DesktopCommandPalette({
     { id: "quest-status", label: "Change task status", hint: "S", icon: CircleHalf, available: canWrite && questControls > 0, run: questCommand("status"), keywords: "quest task status", core: true },
     { id: "quest-assign", label: "Assign task to", hint: "A", icon: UserSwitch, available: canWrite && questControls > 0, run: questCommand("assignee"), keywords: "quest task assign", core: true },
     { id: "home", label: "Open Home", hint: "", icon: House, available: canWrite, run: onOpenHome, keywords: "home start dashboard overview today", core: true },
-    { id: "new-tab", label: "Open a new tab", hint: `${mod} ⌥ T`, icon: Plus, available: canRead, run: () => window.dispatchEvent(new CustomEvent("world:new-tab")), group: "Create", keywords: "new tab open split view chat page browser terminal", core: true },
+    { id: "new-tab", label: "Open a new tab", hint: tabHint("newTab"), icon: Plus, available: canRead, run: () => window.dispatchEvent(new CustomEvent("world:new-tab")), group: "Create", keywords: "new tab open split view chat page browser terminal", core: true },
+    { id: "new-browser-tab", label: "New browser tab", hint: tabHint("browserTab"), icon: Globe, available: Boolean(tabActions?.canNewBrowserTab), run: () => tabActions?.newBrowserTab(), group: "Create", keywords: "web tab browser site url surf open" },
     { id: "quests", label: "Open tasks", hint: "Q", icon: Scroll, available: canRead, run: onOpenQuests, keywords: "board tasks quests quest work", core: true },
+    { id: "agents", label: "Open agents", hint: "G", icon: UsersThree, available: canRead, run: go({ kind: "agents" }), keywords: "agents residents bots teammates crew", core: true },
     { id: "lists", label: "Open your lists (to-dos, lists, timers)", hint: "L", icon: Notepad, available: canWrite, run: onOpenLists, keywords: "todos reminders checklist", core: true },
     { id: "reports", label: "Open pages", hint: "R", icon: BookOpenText, available: canRead, run: () => openReport(), keywords: "library wiki notes docs reports pages", core: true },
     { id: "browser", label: "Open the browser", hint: "", icon: Globe, available: canRead, run: () => openBrowser(), keywords: "web page site internet surf profile logins chrome safari", core: true },
@@ -384,6 +453,7 @@ export function DesktopCommandPalette({
     { id: "workshop", label: "Open folders", hint: "", icon: FolderOpen, available: canWorkshop, run: onOpenWorkshop, keywords: "workshop workbench files editor code folders", core: true },
     { id: "assistant", label: "Open your main agent", hint: "P", icon: Star, available: canWrite, run: onOpenAssistant, keywords: "assistant main", core: true },
     { id: "notifications", label: "Open notifications", hint: "N", icon: Bell, available: true, run: go({ kind: "notifications" }), keywords: "bell inbox alerts unread" },
+    { id: "away-catchup", label: "Catch up on what you missed", hint: "", icon: ClockCounterClockwise, available: hasAwayDigest && Boolean(onOpenAway), run: () => onOpenAway?.(), keywords: "away digest summary missed updates catch up while you were away" },
     { id: "teams", label: "Open teams", hint: "", icon: UsersThree, available: canRead, run: go({ kind: "teams" }), keywords: "groups builders squad crew swarm" },
     { id: "map", label: "Show or hide the map", hint: "M", icon: MapTrifold, available: true, run: go({ kind: "map" }), keywords: "minimap" },
     { id: "travel", label: "Travel around Loka", hint: "", icon: Compass, available: true, run: go({ kind: "travel" }), keywords: "regions districts map go university learn academy workshop folders hilltop home" },
@@ -394,25 +464,44 @@ export function DesktopCommandPalette({
     { id: "feeds", label: "Feeds and webhooks", hint: "", icon: Rss, available: canWrite, run: go({ kind: "surface", surface: "feeds" }), keywords: "rss observatory" },
     { id: "devices", label: "Manage execution devices", hint: "", icon: DeviceMobile, available: canWrite, run: onOpenDevices, keywords: "runners mac computers machines" },
     { id: "you", label: "Open settings", hint: "Y", icon: GearSix, available: true, run: onOpenYou, keywords: "settings preferences profile account you powers permissions", core: true },
-    { id: "new-quest", label: mainAgent ? `New task for ${mainAgent.name}` : "New task", hint: "", icon: Sword, available: canWrite, run: newQuest, group: "Create", keywords: "create quest task assign work start" },
+    { id: "new-quest", label: mainAgent ? `New task for ${mainAgent.name}` : "New task", hint: "", icon: Scroll, available: canWrite, run: newQuest, group: "Create", keywords: "create quest task assign work start" },
     { id: "new-practice", label: "New practice with a coach", hint: "", icon: Student, available: canWrite, run: startPractice, group: "Create", keywords: "practise practice japanese kanji kana drawing handwriting sketch coach pencil pen canvas" },
     { id: "suggest-setup", label: "Suggest a setup from how I already work", hint: "", icon: PuzzlePiece, available: canWrite && !!mainAgent, run: suggestSetup, group: "Create", keywords: "onboarding scan claude code codex cursor omp skills rules mcp team import" },
     { id: "new-agent", label: "New agent", hint: "", icon: Plus, available: canWrite, run: go({ kind: "new-agent" }), group: "Create", keywords: "create add hire resident residents agent agents" },
-    { id: "set-profile", label: "Profile settings", hint: "", icon: UserCircle, available: true, run: you("profile"), group: "Settings", keywords: "name handle email status" },
+    { id: "close-tab", label: "Close current tab", hint: tabHint("closeTab"), icon: X, available: Boolean(tabActions?.canCloseTab), run: () => tabActions?.closeTab(), group: "Tabs", keywords: "close tab shut pane active" },
+    { id: "reopen-tab", label: "Reopen closed tab", hint: tabHint("reopenTab"), icon: ArrowCounterClockwise, available: Boolean(tabActions?.canReopenTab), run: () => tabActions?.reopenTab(), group: "Tabs", keywords: "undo restore last closed tab" },
+    { id: "split-tab-right", label: "Split current tab right", hint: `${mod} ${opt} →`, icon: SquareSplitHorizontal, available: Boolean(tabActions?.canSplitTab), run: () => tabActions?.splitTab("right"), group: "Tabs", keywords: "split pane beside side by side right layout" },
+    { id: "split-tab-left", label: "Split current tab left", hint: `${mod} ${opt} ←`, icon: SquareSplitHorizontal, available: Boolean(tabActions?.canSplitTab), run: () => tabActions?.splitTab("left"), group: "Tabs", keywords: "split pane beside side by side left layout" },
+    { id: "split-tab-down", label: "Split current tab down", hint: `${mod} ${opt} ↓`, icon: SquareSplitVertical, available: Boolean(tabActions?.canSplitTab), run: () => tabActions?.splitTab("down"), group: "Tabs", keywords: "split pane below bottom stacked down layout" },
+    { id: "next-tab", label: "Switch to next tab", hint: "Ctrl Tab", icon: ArrowRight, available: Boolean(tabActions?.canCycleTabs), run: () => tabActions?.cycleTab(1), group: "Tabs", keywords: "cycle tab next switch forward" },
+    { id: "prev-tab", label: "Switch to previous tab", hint: mac ? "Ctrl ⇧ Tab" : "Ctrl Shift Tab", icon: ArrowLeft, available: Boolean(tabActions?.canCycleTabs), run: () => tabActions?.cycleTab(-1), group: "Tabs", keywords: "cycle tab previous back switch" },
+    { id: "set-profile", label: "Profile settings", hint: "", icon: UserCircle, available: true, run: you("profile"), group: "Settings", keywords: "name handle email status avatar picture" },
     { id: "set-main-agent", label: "Main agent settings", hint: "", icon: Star, available: canWrite, run: you("main-agent"), group: "Settings", keywords: "assistant crown" },
     { id: "set-before-big-work", label: "Before big work", hint: "", icon: FlowArrow, available: canWrite, run: you("main-agent"), group: "Settings", keywords: "ask clarify unclear just build always show plan" },
-    { id: "set-rules", label: "Rules", hint: "", icon: Scroll, available: true, run: you("rules", "world-rules"), group: "Settings", keywords: "instructions talking working" },
+    { id: "set-input-tags", label: "Needs-you tags", hint: "", icon: ListChecks, available: canWrite, run: you("main-agent", "world-input-tags"), group: "Settings", keywords: "needs you tags categories anchors decision draft reply action review" },
+    { id: "set-rules", label: "Rules", hint: "", icon: Scroll, available: true, run: you("rules", "world-rules"), group: "Settings", keywords: "instructions talking working careful sandbox host permissions" },
+    { id: "kit-catalog", label: "Tool and skill catalog", hint: "", icon: Plugs, available: canRead && Boolean(mainAgent ?? agents[0]), run: go({ kind: "catalog", agentId: (mainAgent ?? agents[0])?.id ?? "" }), group: "Settings", keywords: "catalog tools skills mcp servers install linear sentry figma postgres playwright notion github vercel slack" },
     { id: "set-setup", label: "Setup status", hint: "", icon: ListChecks, available: canWrite, run: you("setup"), group: "Settings", keywords: "ready readiness checklist" },
-    { id: "set-keys", label: "Keys and environment", hint: "", icon: Key, available: canWrite, run: you("keys", "world-environment"), group: "Settings", keywords: "api provider secrets openai anthropic values" },
+    { id: "set-keys", label: "Keys and environment", hint: "", icon: Key, available: canWrite, run: you("keys", "world-environment"), group: "Settings", keywords: "api provider secrets openai anthropic values command rules shell allow block" },
+    { id: "set-shared-keys", label: "Shared keys", hint: "", icon: ShareNetwork, available: isAdmin && !SOLO, run: you("shared-keys", "world-shared-keys"), group: "Settings", keywords: "team admin secrets" },
+    { id: "set-github", label: "GitHub settings", hint: "", icon: GitHubMark as never, available: canWrite, run: you("github", "world-github"), group: "Settings", keywords: "github notifications pull requests pr reviews ci feed gh" },
     { id: "set-connections", label: "Connections", hint: "", icon: Plugs, available: canWrite, run: you("connections", "world-connections"), group: "Settings", keywords: "connections apps integrations linear google calendar gmail notion oauth webhook connect" },
+    { id: "set-phone", label: "iPhone actions", hint: "", icon: DeviceMobile, available: true, run: you("phone", "world-phone"), group: "Settings", keywords: "iphone phone ios alarm reminder notes shortcut mobile" },
     { id: "set-tokens", label: SOLO ? "Connect other tools" : "API tokens", hint: "", icon: Code, available: true, run: you("tokens", "world-tokens"), group: "Settings", keywords: "mcp claude cursor external" },
-    { id: "set-appearance", label: "Appearance settings", hint: "", icon: CircleHalf, available: true, run: you("appearance"), group: "Settings", keywords: "theme dark light chat thinking reasoning thoughts" },
+    { id: "set-storage", label: "Storage and cleanup", hint: "", icon: Broom, available: canWrite, run: you("storage"), group: "Settings", keywords: "storage space size cleanup clean delete old disk usage tidy" },
+    { id: "set-appearance", label: "Appearance settings", hint: "", icon: CircleHalf, available: true, run: you("appearance"), group: "Settings", keywords: "theme dark light art preview chat thinking reasoning thoughts" },
     { id: "set-sounds", label: "Sound settings", hint: "", icon: SpeakerHigh, available: true, run: you("sounds"), group: "Settings", keywords: "volume audio effects" },
-    { id: "set-voice", label: "Voice settings", hint: "", icon: Microphone, available: canWrite, run: you("voice"), group: "Settings", keywords: "speech dictate speak" },
+    { id: "set-terminal", label: "Terminal settings", hint: "", icon: TerminalWindow, available: canWrite, run: you("terminal"), group: "Settings", keywords: "terminal shell close minimize ask running close all" },
+    { id: "set-voice", label: "Voice settings", hint: "", icon: Microphone, available: canWrite, run: you("voice"), group: "Settings", keywords: "speech dictate speak wispr" },
+    { id: "set-shortcuts", label: "Customize keyboard shortcuts", hint: "", icon: Keyboard, available: true, run: you("shortcuts"), group: "Settings", keywords: "rebind edit change shortcuts hotkeys keybindings tabs" },
+    { id: "set-updates", label: "Update settings", hint: "", icon: ArrowsClockwise, available: isDesktopApp(), run: you("updates"), group: "Settings", keywords: "auto update version release install desktop" },
     { id: "theme-dark", label: "Use dark theme", hint: "", icon: Moon, available: themeMode !== "dark", run: () => setThemeMode("dark"), group: "Preferences", keywords: "appearance night mode" },
     { id: "theme-light", label: "Use light theme", hint: "", icon: Sun, available: themeMode !== "light", run: () => setThemeMode("light"), group: "Preferences", keywords: "appearance day mode" },
     { id: "theme-system", label: "Match the system theme", hint: "", icon: Monitor, available: themeMode !== "system", run: () => setThemeMode("system"), group: "Preferences", keywords: "appearance automatic mode" },
+    { id: "chat-thinking-toggle", label: showChatThinking ? "Hide thinking in chat" : "Show thinking in chat", hint: "", icon: Lightbulb, available: true, run: () => setShowChatThinking(!showChatThinking), group: "Preferences", keywords: "reasoning thoughts chain of thought chat appearance" },
     { id: "sounds-toggle", label: sounds.on ? "Turn sound effects off" : "Turn sound effects on", hint: "", icon: sounds.on ? SpeakerSlash : SpeakerHigh, available: true, run: () => setSounds({ ...sounds, on: !sounds.on }), group: "Preferences", keywords: "mute audio volume" },
+    { id: "voice-replies-toggle", label: voiceReplies ? "Turn spoken replies off" : "Turn spoken replies on", hint: "", icon: Microphone, available: canWrite && Boolean(onToggleVoice), run: () => onToggleVoice?.(), group: "Preferences", keywords: "voice speak speech dictate tts read aloud" },
+    { id: "explore-toggle", label: exploring ? "Stop exploring Loka" : "Explore Loka", hint: `${mod} \\`, icon: exploring ? ArrowsIn : Compass, available: Boolean(onToggleExplore), run: () => onToggleExplore?.(), group: "Preferences", keywords: "town world walk full screen immersive stage map" },
     { id: "music-open", label: "Open the music player", hint: "", icon: MusicNotes, available: true, run: go({ kind: "music" }), group: "Preferences", keywords: "songs youtube playlist" },
     { id: "music-play", label: music.prefs.on && music.playing ? "Pause music" : "Play music", hint: "", icon: music.prefs.on && music.playing ? Pause : Play, available: true, run: toggleMusicPause, group: "Preferences", keywords: "songs background resume" },
     { id: "music-skip", label: "Skip to the next song", hint: "", icon: SkipForward, available: music.prefs.on, run: skipMusic, group: "Preferences", keywords: "music next track" },
@@ -422,6 +511,7 @@ export function DesktopCommandPalette({
     { id: "text-reset", label: "Reset text size", hint: `${mod} 0`, icon: ArrowCounterClockwise, available: true, run: () => stepTextScale(0), group: "Preferences", keywords: "text size zoom default font" },
     { id: "upgrade-pro", label: "Upgrade to Pro", hint: "", icon: Crown, available: isDesktopApp(), run: onOpenPro, group: "Help", keywords: "loka pro team organizations devices move" },
     { id: "pro", label: "Loka Pro", hint: "", icon: Crown, available: !isDesktopApp(), run: onOpenPro, group: "Help", keywords: "team organizations devices waitlist" },
+    { id: "set-status", label: "Set your status", hint: "", icon: Smiley, available: true, run: you("profile"), group: "Account", keywords: "status emoji away focusing meeting lunch vacation availability" },
     { id: "check-updates", label: "Check for updates", hint: "", icon: ArrowsClockwise, available: isDesktopApp(), run: () => void desktopApi.checkForUpdates().catch(() => {}), group: "Help", keywords: "update upgrade version new release" },
     { id: "changelog", label: "What's new", hint: "", icon: MeaningIcon.whatsNew, available: true, run: openChangelog, group: "Help", keywords: "changelog updates release notes" },
     { id: "shortcuts", label: "Keyboard shortcuts", hint: "?", icon: Keyboard, available: true, run: onOpenShortcuts, group: "Help", keywords: "keys hotkeys" },
@@ -526,6 +616,16 @@ export function DesktopCommandPalette({
       .slice(0, 5)
       .map((match) => match.doc);
   }, [docs, query, terms]);
+  const catalogHits = useMemo(() => {
+    if (!open || !query || !canRead) return [];
+    const list = catalogQuery.data ?? [];
+    return list
+      .map((item, index) => ({ item, index, score: catalogScore(item, query) }))
+      .filter((match) => match.score > 0)
+      .sort((left, right) => right.score - left.score || left.index - right.index)
+      .slice(0, 6)
+      .map((match) => match.item);
+  }, [catalogQuery.data, canRead, open, query]);
   const changeHits = useMemo(() => {
     if (query.length < 3 || !terms.length) return [];
     const found: { index: number; title: string; detail: string; date: string; score: number }[] = [];
@@ -585,7 +685,7 @@ export function DesktopCommandPalette({
     <Command.Group heading="Give a task" className={GROUP}>
       {giveTargets.map((agent) => (
         <Command.Item key={agent.id} value={`give:${agent.id}`} onSelect={() => select((request) => giveQuest(agent.id, request))} className={ITEM}>
-          <Sword size={17} weight="duotone" className="text-w-link" />
+          <Scroll size={17} weight="duotone" className="text-w-link" />
           <span className="min-w-0 flex-1 truncate">Give {agent.name} a task</span>
           <AgentFace agent={agent} size={18} />
         </Command.Item>
@@ -610,7 +710,7 @@ export function DesktopCommandPalette({
           void tell();
         } else if (selected === TELL && pending) e.preventDefault();
       }}
-      overlayClassName="fixed inset-0 z-80 bg-w-scrim/45 backdrop-blur-[6px] data-[state=open]:animate-w-fade-quick max-md:data-[state=closed]:animate-[w-fade_200ms_ease_reverse] motion-reduce:animate-none!"
+      overlayClassName="fixed inset-0 z-80 bg-w-scrim/55 data-[state=open]:animate-w-fade-quick max-md:data-[state=closed]:animate-[w-fade_200ms_ease_reverse] motion-reduce:animate-none!"
       contentClassName={cn("fixed inset-x-0 top-[12vh] z-81 mx-auto w-[calc(100%-1.5rem)] max-w-xl md:data-[state=open]:animate-w-fade-quick motion-reduce:animate-none! overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none", SHEET_ON_PHONE, "max-md:h-[calc(100svh-3rem)]")}
     >
         <DragHandle onClose={() => onOpenChange(false)} panel="[cmdk-dialog]" className="-mb-1" />
@@ -626,6 +726,53 @@ export function DesktopCommandPalette({
           <Command.Empty className={cn("px-3 py-8 text-center text-w-sm text-w-muted", pending && "hidden")}>Nothing matches.</Command.Empty>
           {search.trim() ? (
             <>
+          {matchedNeedsInput.length > 0 && (
+            <HitGroup heading="Needs you">
+              {matchedNeedsInput.map((anchor) => {
+                const agent = agents.find((a) => a.id === anchor.agent_id);
+                const tag = resolveInputTag(anchor.input_tag, inputTags);
+                const tone = tag ? INPUT_TAG_TONE_STYLES[tag.tone] : INPUT_TAG_TONE_STYLES.amber;
+                return (
+                  <Command.Item
+                    key={`needs:${anchor.id}`}
+                    value={`hit:needs-input:${anchor.id}`}
+                    onSelect={() =>
+                      selectRecord(() =>
+                        openMessage({
+                          ref: anchor.id,
+                          kind: "agent",
+                          agent_id: anchor.agent_id,
+                          channel_id: null,
+                          channel_name: null,
+                          channel_kind: null,
+                          author: agent?.name ?? anchor.agent_name ?? "",
+                          author_kind: anchor.author_kind,
+                          author_emoji: agent?.avatar_emoji ?? "",
+                          excerpt: anchor.excerpt,
+                          created_at: anchor.created_at,
+                        }),
+                      )
+                    }
+                    className={ITEM}
+                  >
+                    <span aria-hidden="true" className="shrink-0 pt-0.5">
+                      {agent ? <AgentFace agent={agent} size={16} /> : <ChatCircleDots size={16} weight="duotone" className="text-w-warn" />}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-baseline gap-1.5 text-w-xs">
+                        <span className="truncate font-semibold text-w-strong">{cleanAnchorLabel(anchor.input_label)}</span>
+                        <span className="shrink-0 text-w-muted">{agent?.name ?? anchor.agent_name}</span>
+                      </span>
+                      <span className="line-clamp-1 text-w-xs text-w-text2">{plainExcerpt(anchor.excerpt)}</span>
+                    </span>
+                    <span className={cn("shrink-0 pt-0.5 font-mono text-w-2xs font-semibold", tone.text)}>
+                      {tag ? tag.label : "Needs you"}
+                    </span>
+                  </Command.Item>
+                );
+              })}
+            </HitGroup>
+          )}
           {agentScore > 0.6 && conversationGroup}
           {actionSections}
           {giveSection}
@@ -679,6 +826,15 @@ export function DesktopCommandPalette({
                         <span className="flex items-baseline gap-1.5 text-w-xs text-w-muted">
                           <span className="truncate font-medium text-w-text">{hit.room_kind && hit.room_kind !== "chat" ? ROOM_HIT[hit.room_kind] : hit.kind === "agent" ? hit.agent_name : hit.channel_kind === "dm" ? "Direct message" : `#${hit.channel_name}`}</span>
                           <span className="truncate">{hit.author}</span>
+                          {hit.needs_input && !hit.input_resolved_at && (() => {
+                            const tag = resolveInputTag(hit.input_tag, inputTags);
+                            const tone = tag ? INPUT_TAG_TONE_STYLES[tag.tone] : INPUT_TAG_TONE_STYLES.amber;
+                            return (
+                              <span className={cn("shrink-0 font-mono font-semibold", tone.text)}>
+                                {tag ? tag.label : hit.input_label ? cleanAnchorLabel(hit.input_label) : "Needs you"}
+                              </span>
+                            );
+                          })()}
                         </span>
                         <span className="line-clamp-2 text-w-sm leading-snug">{plainExcerpt(hit.excerpt)}</span>
                       </span>
@@ -905,6 +1061,21 @@ export function DesktopCommandPalette({
               )}
             </>
           )}
+          {catalogHits.length > 0 && (mainAgent ?? agents[0]) && (
+            <HitGroup heading="Tool and skill catalog">
+              {catalogHits.map((item) => (
+                <HitRow
+                  key={item.slug}
+                  value={`hit:catalog:${item.slug}`}
+                  icon={item.kind === "skill" ? <PuzzlePiece size={16} weight="duotone" className="shrink-0 text-w-link" /> : <Plugs size={16} weight="duotone" className="shrink-0 text-w-link" />}
+                  title={item.name}
+                  detail={[item.kind === "skill" ? "Skill" : "MCP server", CATALOG_CATEGORY_LABELS[item.category], item.summary].join(" · ")}
+                  aside={item.installed ? "Installed" : item.missing_keys.length > 0 ? "Needs key" : "Install"}
+                  onSelect={jump({ kind: "catalog", agentId: (mainAgent ?? agents[0])!.id, slug: item.slug })}
+                />
+              ))}
+            </HitGroup>
+          )}
           {docHits.length > 0 && (
             <HitGroup heading="Docs">
               {docHits.map((doc) => (
@@ -947,7 +1118,7 @@ export function DesktopCommandPalette({
                   </span>
                   {tellError ? <span className="block text-w-xs text-w-alert">{tellError}</span> : <span className="block text-w-xs text-w-muted">{sending ? <Shimmer>Sending</Shimmer> : "Sends this as a message and opens the chat"}</span>}
                 </span>
-                <Keys keys={["⌘", "↵"]} size="sm" className={cn("shrink-0", COARSE_HIDE)} />
+                <Keys keys={[mod, "↵"]} size="sm" className={cn("shrink-0", COARSE_HIDE)} />
               </Command.Item>
             </Command.Group>
           )}
@@ -974,7 +1145,11 @@ export function DesktopCommandPalette({
           <Command.Group heading="Conversations" className={GROUP}>
             {agents.filter((agent) => !recent.includes(`agent:${agent.id}`)).map(agentItem)}
           </Command.Group>
-          <p className="px-2 pb-1 pt-2 text-w-2xs text-w-muted">Type to search settings, preferences, docs and everything in Loka.</p>
+          <Command.Separator className="my-2 border-t-2 border-w-line" />
+          <Command.Group heading="Account" className={GROUP}>
+            {shown.filter((action) => action.group === "Account" && !recent.includes(`action:${action.id}`)).map(actionItem)}
+          </Command.Group>
+          <p className="px-2 pb-1 pt-2 text-w-2xs text-w-muted">Type to search settings, tabs, preferences, docs and everything in Loka.</p>
             </>
           )}
         </Command.List>

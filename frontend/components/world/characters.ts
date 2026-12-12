@@ -511,41 +511,78 @@ function swingArms(body: string[], side: "left" | "right"): string[] {
   return rows.map((r) => r.join(""));
 }
 
-function frame(look: LokaLook, dir: "down" | "up" | "side", legs: string[], body: string[]): HTMLCanvasElement {
+function frameWith(look: LokaLook, dir: "down" | "up" | "side", legs: string[], body: string[], pal: Record<string, string>): HTMLCanvasElement {
   const head = dir === "down" ? HEAD_DOWN : dir === "up" ? HEAD_UP : HEAD_SIDE;
   const g = build(head, body, legs);
   accessorize(g, look, dir);
-  return paint(g, palette(look));
+  return paint(g, pal);
+}
+
+const SHEET_CACHE_MAX = 128;
+const sheetCache = new Map<string, CharacterSheet>();
+
+function sheetKey(look: LokaLook): string {
+  return JSON.stringify([
+    look.body ?? "",
+    look.skin ?? "",
+    look.hair ?? "",
+    look.shirt ?? "",
+    look.pants ?? "",
+    look.accent ?? "",
+    look.accessories ?? [],
+  ]);
 }
 
 export function buildSheet(look: LokaLook): CharacterSheet {
-  const front = (legs: string[], body: string[], d: "down" | "up") => frame(look, d, legs, body);
+  const key = sheetKey(look);
+  const hit = sheetCache.get(key);
+  if (hit) {
+    sheetCache.delete(key);
+    sheetCache.set(key, hit);
+    return hit;
+  }
+  const pal = palette(look);
+  const front = (legs: string[], body: string[], d: "down" | "up") => frameWith(look, d, legs, body, pal);
+  const downIdle = front(LEGS_FRONT.idle, BODY_FRONT, "down");
   const down = [
-    front(LEGS_FRONT.idle, BODY_FRONT, "down"),
+    downIdle,
     front(LEGS_FRONT.a, swingArms(BODY_FRONT, "left"), "down"),
-    front(LEGS_FRONT.idle, BODY_FRONT, "down"),
+    downIdle,
     front(LEGS_FRONT.b, swingArms(BODY_FRONT, "right"), "down"),
   ];
+  const upIdle = front(LEGS_FRONT.idle, BODY_FRONT, "up");
   const up = [
-    front(LEGS_FRONT.idle, BODY_FRONT, "up"),
+    upIdle,
     front(LEGS_FRONT.a, swingArms(BODY_FRONT, "right"), "up"),
-    front(LEGS_FRONT.idle, BODY_FRONT, "up"),
+    upIdle,
     front(LEGS_FRONT.b, swingArms(BODY_FRONT, "left"), "up"),
   ];
-  const sideIdle = frame(look, "side", LEGS_SIDE.idle, BODY_SIDE);
-  const sideStep = frame(look, "side", LEGS_SIDE.a, BODY_SIDE);
+  const sideIdle = frameWith(look, "side", LEGS_SIDE.idle, BODY_SIDE, pal);
+  const sideStep = frameWith(look, "side", LEGS_SIDE.a, BODY_SIDE, pal);
   const left = [sideIdle, sideStep, sideIdle, sideStep];
-  const right = left.map(mirror);
+  const rightIdle = mirror(sideIdle);
+  const rightStep = mirror(sideStep);
+  const right = [rightIdle, rightStep, rightIdle, rightStep];
   const sheet = { down, up, left, right };
   rememberLook(sheet, look);
+  sheetCache.set(key, sheet);
+  if (sheetCache.size > SHEET_CACHE_MAX) {
+    const oldest = sheetCache.keys().next().value;
+    if (oldest !== undefined) sheetCache.delete(oldest);
+  }
   return sheet;
 }
 
 export function portraitUrl(look: LokaLook, scale = 6): string {
-  const src = frame(look, "down", LEGS_FRONT.idle, BODY_FRONT);
+  const src = frameWith(look, "down", LEGS_FRONT.idle, BODY_FRONT, palette(look));
   const crop = 17;
   const out = makeCanvas(src.width * scale, crop * scale);
   const ctx = context(out);
   ctx.drawImage(src, 0, 0, src.width, crop, 0, 0, src.width * scale, crop * scale);
-  return out.toDataURL("image/png");
+  const url = out.toDataURL("image/png");
+  src.width = 0;
+  src.height = 0;
+  out.width = 0;
+  out.height = 0;
+  return url;
 }

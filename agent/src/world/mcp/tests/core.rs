@@ -106,6 +106,7 @@ fn org_people_and_person_task_formatting() {
         milestones: Vec::new(),
         decisions: None,
         active_wait: None,
+        persistent_summary: None,
     };
     let rendered = format_task_brief_line(&task, &[], &[alice, bob], false);
     assert!(rendered.contains("(Alice Kim (@alice-kim))"), "{rendered}");
@@ -1092,4 +1093,70 @@ fn control_tools_are_never_read_only() {
     for name in ["run_history", "run_log", "stop_run", "retry_run", "start_folder_session", "uninstall", "owner_prefs", "notifications", "check_provider"] {
         assert!(!tool_allowed(true, name), "{name}");
     }
+}
+
+#[tokio::test]
+async fn my_quest_on_resumed_quest_only_ticks_requested_milestone() -> Result<()> {
+    let Some(url) = loka_shared::test_db::url().await? else {
+        return Ok(());
+    };
+    let db = Database::connect(&url).await?;
+    let store = WorldStore::new(db.pool().clone());
+    let milestones = loka_shared::milestones::MilestoneStore::new(db.pool().clone());
+    let tag = Uuid::new_v4().simple().to_string();
+    let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'Owner') RETURNING id")
+        .bind(format!("myq-{tag}@example.test"))
+        .fetch_one(db.pool())
+        .await?;
+    let agent: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Astra', 'claude', 'sonnet', $2) RETURNING id",
+    )
+    .bind(format!("astra-{}", &tag[..8]))
+    .bind(owner)
+    .fetch_one(db.pool())
+    .await?;
+    let caller = store.get_agent(agent).await?.expect("agent");
+    let org = caller.org_id.expect("org");
+    let task: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id, org_id)
+         VALUES ($1, 'Resumed checklist', 'in_progress', $2, $3) RETURNING id",
+    )
+    .bind(owner)
+    .bind(agent)
+    .bind(org)
+    .fetch_one(db.pool())
+    .await?;
+    let session: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_sessions (agent_id, role, backend, model, task_id, status)
+         VALUES ($1, 'task', 'claude', 'sonnet', $2, 'active') RETURNING id",
+    )
+    .bind(agent)
+    .bind(task)
+    .fetch_one(db.pool())
+    .await?;
+    let items: Vec<loka_shared::milestones::NewMilestone> = (1..=5)
+        .map(|n| loka_shared::milestones::NewMilestone { title: format!("Phase {n}"), kind: "work".into() })
+        .collect();
+    milestones.add(task, &items).await?;
+
+    let server = Server::new(store.clone(), db.clone(), caller).in_quest(Some(task), Some(session));
+    let first = server.my_quest(&json!({ "done": ["1"] })).await?;
+    assert!(first.contains("1. Phase 1 [done]") && first.contains("2. Phase 2 [pending]") && first.contains("5. Phase 5 [pending]"), "{first}");
+
+    let settled = store.reconcile_task_completion(task, Some("Phase 1 done"), &[1], &[], None, None, false).await?;
+    assert_eq!(settled, Some(("done", false)));
+
+    sqlx::query("UPDATE agent_sessions SET status = 'completed' WHERE id = $1").bind(session).execute(db.pool()).await?;
+    store.resume_task_session(agent, task, "Owner", Some("Do phase 2")).await?;
+
+    let second = server.my_quest(&json!({ "done": ["2"] })).await?;
+    assert!(
+        second.contains("1. Phase 1 [done]")
+            && second.contains("2. Phase 2 [done]")
+            && second.contains("3. Phase 3 [pending]")
+            && second.contains("4. Phase 4 [pending]")
+            && second.contains("5. Phase 5 [pending]"),
+        "{second}"
+    );
+    Ok(())
 }

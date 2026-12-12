@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { X } from "@phosphor-icons/react";
+import { UsersThree } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { Shimmer } from "./shimmer";
 import { CLI_OPTIONS, OPENCODE_OFF_NOTE, worldApi, type BackendModels, type WorldAgent } from "@/lib/world";
 import { WSelect } from "./controls";
-import { CliPicker, ModelPicker, cliModelsFor } from "./runtime-controls";
-import { BTN_PRIMARY, CHUNKY, ICON_BTN, INPUT, PANEL, PIXEL, TITLE } from "./styles";
+import { CliPicker, ModelPicker } from "./runtime-controls";
+import { BTN_PRIMARY, BTN_SECONDARY, INPUT, PANEL } from "./styles";
 import { VoiceField } from "./voice-ui";
 import { TagChips } from "./agent-manage";
 import { CloseButton, WindowHeader } from "./settings-shell";
@@ -98,15 +98,16 @@ export function CreateAgentDialog({ onBeginNavigation, onCreated, onClose }: { o
       setBusy(false);
       onCreated(agent, navigation);
     } catch {
-      setError("Could not create that bot. Check the details and try again.");
+      setError("Could not create that agent. Check the details and try again.");
       setBusy(false);
     }
   };
 
   return (
     <div role="dialog" aria-modal="true" aria-label="New agent" className={cn(PANEL, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
-      <WindowHeader title="New agent" subtitle="Pick a job, a model and a look." onClose={busy ? undefined : onClose} />
-      <form onSubmit={submit} className="min-h-0 flex-1 stacked:mt-3 stacked:mb-0 overflow-y-auto p-4 text-w-base sm:p-5">
+      <WindowHeader title="Create agent" icon={UsersThree} subtitle="Pick a job, a model and a look." onClose={busy ? undefined : onClose} />
+      <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col text-w-base">
+        <div className="min-h-0 flex-1 stacked:mt-3.5 stacked:mb-0 overflow-y-auto p-4 sm:p-5">
         <label className="block">
           <span className="mb-1.5 block text-w-sm font-medium text-w-text2">Name</span>
           <input autoFocus className={cn(INPUT, "w-full")} value={name} onChange={(e) => setName(e.target.value)} placeholder="Rook" />
@@ -151,10 +152,16 @@ export function CreateAgentDialog({ onBeginNavigation, onCreated, onClose }: { o
           <span className="mb-1.5 block text-w-sm font-medium text-w-text2">Task gear</span>
           <VoiceField ariaLabel="Task gear" value={gear} onChange={setGear} placeholder="sword and lantern" />
         </label>
-        {error && <p role="alert" className="rounded-lg border-2 border-w-danger bg-w-rose p-2 text-w-danger">{error}</p>}
-        <button type="submit" disabled={busy || created || !name.trim() || !persona.trim() || !model.trim()} className={BTN_PRIMARY}>
-          {busy ? <Shimmer>Creating</Shimmer> : created ? "Created" : "Create bot"}
-        </button>
+        {error && <p role="alert" className="rounded-lg border-2 border-w-danger bg-w-rose p-2.5 text-w-sm text-w-danger">{error}</p>}
+        </div>
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t-2 border-dashed border-w-line2 bg-w-sand/30 px-4 py-3 sm:px-5">
+          <button type="button" disabled={busy} onClick={onClose} className={BTN_SECONDARY}>
+            Cancel
+          </button>
+          <button type="submit" disabled={busy || created || !name.trim() || !persona.trim() || !model.trim()} className={BTN_PRIMARY}>
+            {busy ? <Shimmer>Creating</Shimmer> : created ? "Created" : "Create agent"}
+          </button>
+        </div>
       </form>
     </div>
   );

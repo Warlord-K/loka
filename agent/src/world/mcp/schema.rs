@@ -64,6 +64,15 @@ pub(super) fn with_quest_options(mut properties: Value) -> Value {
         map.insert("handoff_max_turns".into(), json!({ "type": "integer", "description": "Optional opt-in follow-up turn threshold before Loka rotates the quest into a fresh session from a checkpoint handoff (off by default; only rotates on context limits unless set)" }));
         map.insert("handoff_spend_usd".into(), json!({ "type": "number", "description": "Optional opt-in USD spend threshold before Loka rotates the quest into a fresh session from a checkpoint handoff (off by default; only rotates on context limits unless set)" }));
         map.insert("capability_grant".into(), json!({ "type": "object", "properties": { "env_keys": { "type": "array", "items": { "type": "string" } }, "mcp_servers": { "type": "array", "items": { "type": "string" } }, "max_approval": { "type": "string", "enum": ["read_only", "ask", "auto", "full"] } }, "description": "Optional narrowing capability grant for this quest or crew part; children never exceed parent intersect quest grant" }));
+        map.insert("persistent".into(), json!({ "type": "boolean", "description": "Enable Persistent Reasoning mode: deadline-bounded iterative verification with a structured Reasoning Ledger that survives compaction, 0-token waits, and model switches" }));
+        map.insert("deadline_minutes".into(), json!({ "type": "integer", "description": "With persistent mode: overall reasoning deadline in minutes (5 to 1440, default 120). Automatically pauses during wait_for_condition" }));
+        map.insert("verify_command".into(), json!({ "type": "string", "description": "Optional deterministic shell command run in the quest worktree to verify completion before a persistent quest closes" }));
+        map.insert("min_attempts".into(), json!({ "type": "integer", "description": "With persistent mode: minimum recorded reasoning attempts before completion (1 to 50, default 1)" }));
+        map.insert("max_attempts".into(), json!({ "type": "integer", "description": "With persistent mode: maximum reasoning attempts before wrapping up (1 to 100, default 20)" }));
+        map.insert("checkpoint_interval_mins".into(), json!({ "type": "integer", "description": "With persistent mode: target minutes between reasoning_checkpoint updates (1 to 240)" }));
+        map.insert("target_score".into(), json!({ "type": "number", "description": "With persistent mode: optional numeric target score for verification" }));
+        map.insert("escalation_chain".into(), json!({ "type": "array", "items": { "type": "object", "properties": { "cli": { "type": "string" }, "model": { "type": "string" } }, "required": ["model"] }, "description": "Optional ordered list of {cli, model} steps to escalate to after consecutive non-improving persistent attempts" }));
+        map.insert("reasoning_effort".into(), json!({ "type": "string", "enum": ["low", "medium", "high", "max", "xhigh"], "description": "Optional reasoning effort level passed through to CLIs that support it" }));
     }
     properties
 }
@@ -104,6 +113,7 @@ impl Server {
             tool("message_agent", "Send a message to another agent. They handle it on their next turn and can message you back. Do not wait for the reply.", json!({ "agent": s("Agent name or slug"), "text": s("The message") }), &["agent", "text"]),
             tool("ask_aside", "Pull an agent aside: a fork of their memory answers your question without disturbing their current work. The answer arrives later as an aside.answered event. For a quick, cheap answer pass a smaller model (same CLI keeps their memory); a different cli starts fresh from their notes and recent quests.", json!({ "agent": s("Agent name or slug"), "question": s("What you want to know"), "model": s("Model for this aside, optional, defaults to theirs, e.g. haiku, sonnet, gpt-5.5-mini"), "cli": s(&format!("CLI for this aside, optional: {clis}; needs model when it differs from theirs")) }), &["agent", "question"]),
             tool("list_tasks", "List tasks on the board, optionally for one agent or one person.", json!({ "agent": s("Agent name or slug, optional"), "person": s("Person name, @handle from world_agents, or email, optional"), "include_closed": { "type": "boolean" } }), &[]),
+            tool("read_reasoning_state", "Read a task's Reasoning Ledger and attempts. Omit task inside its quest.", json!({ "task": s("Task id or prefix; omit in its quest") }), &[]),
             tool(
                 "recent_events",
                 "The latest things that happened in the world, newest last. Filter with types: exact event types like \"slack.notification\" or prefixes ending in \".\" like \"task.\".",
@@ -161,8 +171,8 @@ impl Server {
             tool("add_to_channel", "Add people or agents to a public channel you are in.", json!({ "channel": s("Channel name or id"), "people": { "type": "array", "items": { "type": "string" }, "description": "People by name, @handle (from world_agents) or email" }, "agents": { "type": "array", "items": { "type": "string" }, "description": "Agents by name or slug" } }), &["channel"]),
             tool(
                 "find_messages",
-                "Search earlier messages in your thread, your messages to other agents and the channels you are in, newest first. Each result has a msg: link you can put in a reply, like [what I said earlier](msg:3f2a91c0), instead of repeating it.",
-                json!({ "query": s("Words to look for; empty lists the latest messages"), "limit": { "type": "integer" }, "kind": { "type": "string", "enum": ["question", "decision", "needs_you", "assumed"], "description": "Only quest room questions and how they were settled, optional" } }),
+                "Search earlier messages in your thread, your messages to other agents and the channels you are in, newest first. Each result has a msg: link you can put in a reply, like [what I said earlier](msg:3f2a91c0), instead of repeating it. kind needs_you lists open questions and chat messages marked as needing your person's input.",
+                json!({ "query": s("Words to look for; empty lists the latest messages"), "limit": { "type": "integer" }, "kind": { "type": "string", "enum": ["question", "decision", "needs_you", "assumed"], "description": "Only quest room questions, decisions, or open needs_you input anchors, optional" } }),
                 &[],
             ),
             tool("place_building", "Build a building in your person's Loka, in the home town unless you name a region. It appears on the map on a free spot with a sign showing its name. With opens, walking in opens something: a channel, quest, list, url, challenge, region or an app surface (timers, schedules, sessions, workshop, terminal, devices, inbox, usage, feeds).", json!({
@@ -296,6 +306,11 @@ impl Server {
             tool("setup_status", "Check which Loka features the person you work for can use right now (devices, terminal, remote workshop, browser for agents, Slack, live voice, keys, phone notifications, OpenCode) and the concrete next step for each one that needs setup. Call it before saying a feature is broken. When they ask for something that is not ready, or a quest was blocked by one, do not send them to settings: say in one line what it unlocks and put setup:<key> alone on its own line (the result names each key). They get a card that turns it on, runs the install on the right Mac, or opens the exact page.", json!({}), &[]),
             tool("environment_keys", "List environment key names available to you. Values are never returned. The person you work for manages keys and grants in Settings > Keys.", json!({}), &[]),
             tool("kit", "List installed MCP servers and skills, and which of your owner's agents have each one equipped (global ones reach everyone).", json!({}), &[]),
+            tool("search_catalog", "Search Loka's curated Tools and skills catalog by outcome, need, tool name or category (typo-tolerant). Returns matching MCP servers and skills with live installed status and missing key hints. Put catalog:<slug> alone on a line in your reply to show your person a 1-click install card.", json!({
+                "query": s("What you need, e.g. track issues, error logs, design files, calendar, database, security"),
+                "category": { "type": "string", "enum": ["engineering", "productivity", "communication", "data", "design", "research", "automation"], "description": "Optional category filter" },
+                "kind": { "type": "string", "enum": ["mcp_server", "skill"], "description": "Optional kind filter" }
+            }), &[]),
             tool("rules", "List the rules agents follow: global ones and your owner's own, with ids, scope (talk, work or all), optional domain and whether each is on. Long rules are shortened in the list; pass id to read one in full before changing it.", json!({"id": {"type": "string", "description": "A rule id or its first characters, to read that rule in full"}, "domain": s("Optional domain slug filter, such as ops-fleet or loka")}), &[]),
             tool("read_rules", "Read domain-scoped org and owner rules on demand. With no domain, lists available rule domains with counts. Pass domain (a slug like ops-fleet, loka or x-posting) to read every enabled rule in that domain in full.", json!({"domain": s("Optional domain slug to read in full, such as ops-fleet, loka or x-posting")}), &[]),
         ];
@@ -374,6 +389,11 @@ impl Server {
                 "definition": { "type": "object" },
                 "global": { "type": "boolean" }
             }), &["name", "definition"]));
+            tools.push(tool("install_catalog_item", "Install a curated MCP server or skill from Loka's catalog by slug (from search_catalog) and optionally allow it on an agent. If OAuth or a missing environment key is needed, returns guidance to show catalog:<slug> in chat instead of asking for secrets.", json!({
+                "slug": s("Catalog item slug from search_catalog, e.g. playwright, sentry, code-review"),
+                "agent": s("Agent name or slug to allow it on, optional"),
+                "global": { "type": "boolean", "description": "Allow for everyone in the org (not permitted when secret keys are required)" }
+            }), &["slug"]));
         }
         if self.can(powers::SCHEDULES) {
             tools.push(tool("list_schedules", "See the schedules, heartbeats and conditional checks of the agents you work with: name, agent, kind, target, condition, checks/wakes telemetry, when it runs and whether it is on.", json!({ "agent": s("Agent name or slug, optional; all agents of the person you work for when empty") }), &[]));
@@ -405,7 +425,7 @@ impl Server {
                 "run_at": s("RFC 3339 time"),
                 "kind": s("routine (default), heartbeat, script, http or tool"),
                 "command": s("For kind script: read-only shell command"),
-                "cwd": s("Optional for kind script: working directory"),
+                "cwd": s("Optional for kind script: working directory inside the runner workspaces folder (relative or absolute path inside it)"),
                 "url": s("For kind http: http(s) URL"),
                 "method": s("Optional for kind http: GET (default), POST, PUT, PATCH, DELETE or HEAD"),
                 "headers": { "type": "object", "description": "Optional for kind http: header map; use ${secret:KEY} for secrets" },
@@ -544,6 +564,14 @@ impl Server {
                 "accept_label": s("Optional short button label like Add reviewer or Set this up"),
                 "accept_message": s("Plain message sent as your person when they click accept so you carry out the setup right away")
             }), &["key", "title", "summary", "accept_message"]));
+            tools.push(tool("require_user_input", "Mark a main-chat message as genuinely waiting on your person for an answer, decision, or review so it appears in their chat anchor minimap and Home Needs you list. Use sparingly: NEVER for FYIs, status summaries, or completed updates. Pass tag from your owner's configured Needs-you tags (see Needs-you tags in your context; unknown tags are rejected with the valid list). Leave message_id empty to mark the reply you send in this turn (or your latest reply if you send no new text).", json!({
+                "label": s("Short 4-6 word summary of what you need from your person, like \"Approve staging deploy\" or \"Pick OAuth callback domain\""),
+                "tag": s("Optional slug from your owner's configured Needs-you tags (for example decision, draft, reply, action, review). Unknown slugs are rejected."),
+                "message_id": s("Optional message id, 8-char prefix, or msg:<id> to mark an earlier reply instead of this turn's reply")
+            }), &["label"]));
+            tools.push(tool("resolve_user_input", "Clear the Needs-you input anchor on a main-chat message once your person has answered or the question is no longer needed.", json!({
+                "message_id": s("Message id, 8-char prefix, or msg:<id> of the anchored message")
+            }), &["message_id"]));
         }
         if self.quick.is_some() {
             tools.retain(|tool| !tool.get("name").and_then(Value::as_str).is_some_and(|name| QUICK_HIDDEN.contains(&name)));

@@ -81,7 +81,7 @@ import { Shimmer } from "./work-ui";
 import { BTN_SECONDARY_DANGER, FOCUS, WINDOW } from "./styles";
 import { SetupHint, useFeature } from "./setup-hint";
 import { MAIN_TARGET, QuoteButton, sendQuote, type MessageQuote } from "./quote";
-import { closeLabel, closeUnownedNative, homeShell, shellHeld, Shell, workshopShell, type ShellCloseResult, type ShellState } from "./terminal-shell";
+import { acquireShellPool, closeLabel, closeUnownedNative, disposeShellPool, homeShell, peekShellPool, releaseShellPool, shellHeld, Shell, workshopShell, type ShellCloseResult, type ShellEvents, type ShellState } from "./terminal-shell";
 import { wb } from "./workbench/bridge";
 import { EMBED_DRAG, embedDragData, orphanKeys, terminalTarget } from "@/lib/canvas-embeds";
 import { TerminalCloseDialog, useCloseChoice, type CloseAsk, type ClosePick } from "./terminal-close";
@@ -291,8 +291,14 @@ export function TerminalPanel({
     for (const id of Object.keys(next.panes)) ensureRef.current(id);
     setLayoutState(next);
   }, []);
-  const shells = useRef(new Map<string, Shell>());
-  const [states, setStates] = useState<Record<string, ShellState>>({});
+  const panelRef = useRef<HTMLDivElement>(null);
+  const shells = useRef<Map<string, Shell>>(peekShellPool(storageKey));
+  shells.current = peekShellPool(storageKey);
+  const [states, setStates] = useState<Record<string, ShellState>>(() => {
+    const initial: Record<string, ShellState> = {};
+    for (const [id, shell] of shells.current) initial[id] = shell.state;
+    return initial;
+  });
   const [quote, setQuote] = useState<{ pane: string; spot: { x: number; y: number } } | null>(null);
   const { drag, start: startDrag, end: endDrag } = useDrag();
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -415,29 +421,33 @@ export function TerminalPanel({
   const fontScaleRef = useRef(fontScale);
   fontScaleRef.current = fontScale;
 
+  const shellEvents = useCallback(
+    (): ShellEvents => ({
+      changed: refresh,
+      shortcut: (pane, action) => runRef.current(action, pane),
+      focused: (pane) => {
+        setLayout((prev) => focusPane(prev, pane));
+      },
+      selection: (pane, spot) => setQuote(spot ? { pane, spot } : null),
+      native: (pane, native) => setLayout((prev) => updatePane(prev, pane, { native })),
+    }),
+    [refresh, setLayout],
+  );
+
   const ensureShell = useCallback(
     (id: string): Shell => {
       const known = shells.current.get(id);
-      if (known) return known;
-      const shell = new Shell(
-        id,
-        {
-          changed: refresh,
-          shortcut: (pane, action) => runRef.current(action, pane),
-          focused: (pane) => {
-            setLayout((prev) => focusPane(prev, pane));
-          },
-          selection: (pane, spot) => setQuote(spot ? { pane, spot } : null),
-          native: (pane, native) => setLayout((prev) => updatePane(prev, pane, { native })),
-        },
-        profile,
-      );
+      if (known) {
+        known.setEvents(shellEvents());
+        return known;
+      }
+      const shell = new Shell(id, shellEvents(), profile);
       shell.setScale(fontScaleRef.current);
       shells.current.set(id, shell);
       setStates((prev) => ({ ...prev, [id]: shell.state }));
       return shell;
     },
-    [refresh, setLayout, profile],
+    [shellEvents, profile],
   );
 
   ensureRef.current = ensureShell;
@@ -500,14 +510,22 @@ export function TerminalPanel({
     }
   }, [layout.panes, ensureShell]);
 
-  useEffect(
-    () => () => {
-      for (const shell of shells.current.values()) shell.dispose();
-      shells.current.clear();
-      autoTried.current.clear();
-    },
-    [],
-  );
+  useEffect(() => {
+    const pool = acquireShellPool(storageKey);
+    shells.current = pool;
+    const events = shellEvents();
+    const synced: Record<string, ShellState> = {};
+    for (const [id, shell] of pool) {
+      shell.setEvents(events);
+      shell.setScale(fontScaleRef.current);
+      synced[id] = shell.state;
+    }
+    if (Object.keys(synced).length) setStates((prev) => ({ ...prev, ...synced }));
+    return () => {
+      const stillMounted = Boolean(panelRef.current?.isConnected);
+      releaseShellPool(storageKey, stillMounted);
+    };
+  }, [storageKey, shellEvents]);
 
   const fallback = useMemo(() => (devices ? defaultDevice({ devices: devices.map((d) => d.id), home: null, appRunner: localRunner }) : null), [devices, localRunner]);
 
@@ -1143,6 +1161,7 @@ export function TerminalPanel({
 
   return (
     <div
+      ref={panelRef}
       role={flat ? "region" : "dialog"}
       aria-modal={flat ? undefined : true}
       aria-label="Terminal"
@@ -1769,5 +1788,8 @@ export async function releaseEmbedTerminals(reportId: string, present: ReadonlyS
       if (results.some((result) => result.status === "failed")) failed.add(key);
     }),
   );
-  for (const key of gone) if (!failed.has(key) && storage.getItem(key) === snapshots.get(key)) saveLayout(storage, key, null);
+  for (const key of gone) {
+    disposeShellPool(key);
+    if (!failed.has(key) && storage.getItem(key) === snapshots.get(key)) saveLayout(storage, key, null);
+  }
 }

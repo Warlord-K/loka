@@ -1007,7 +1007,7 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
     );
 
   return (
-    <section ref={boardRef} className="relative flex min-h-0 flex-1 flex-col">
+    <section ref={boardRef} className="@container/board relative flex min-h-0 flex-1 flex-col">
       <DndContext
         sensors={sensors}
         collisionDetection={pointerWithin}

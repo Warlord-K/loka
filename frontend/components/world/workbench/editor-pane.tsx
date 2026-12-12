@@ -578,7 +578,7 @@ export const EditorPane = forwardRef<
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-w-term-bg">
-      <div className="flex min-h-[2.1rem] items-stretch overflow-x-auto border-b border-w-term-line bg-w-term-bar scrollbar-none">
+      <div className="flex h-9 shrink-0 items-stretch overflow-x-auto border-b border-w-term-line bg-w-term-bar px-1 scrollbar-none">
         {tabs.map((tab) => {
           const doc = docs.current.get(tab.path);
           const letter = changes.find((c) => c.path === tab.path)?.status;
@@ -591,14 +591,14 @@ export const EditorPane = forwardRef<
               onAuxClick={(e) => e.button === 1 && close(tab.path)}
               title={tab.path}
               className={cn(
-                "group flex max-w-56 shrink-0 cursor-pointer items-center gap-1.5 border-r border-w-term-line px-3 text-w-xs",
-                tab.path === active ? "border-t-2 border-t-w-term-cursor bg-w-term-bg text-w-term-text" : "text-w-term-dim hover:bg-w-term-raise",
+                "group relative my-1 flex max-w-56 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-w-xs outline-hidden after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-t-sm focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-w-term-cursor/70",
+                tab.path === active ? "bg-w-term-bg text-w-term-text after:bg-w-term-cursor" : "text-w-term-dim after:bg-transparent hover:bg-w-term-raise",
               )}
             >
               {tab.mode === "diff" && <span className="rounded-md bg-w-term-line px-1 text-w-3xs text-w-term-cursor font-semibold tracking-[0.01em]">diff</span>}
               <span className={cn("truncate", letter && STATUS_COLOR[letter])}>{baseName(tab.path)}</span>
               {letter && <span className={cn("font-mono text-w-3xs font-bold", STATUS_COLOR[letter])}>{letter}</span>}
-              {doc?.diskChanged && <span title="Changed on disk" className="h-1.5 w-1.5 rounded-full bg-w-term-blue" />}
+              {doc?.diskChanged && <span title="Changed on disk" className="font-mono text-w-3xs font-semibold text-w-term-blue">disk</span>}
               <button
                 type="button"
                 aria-label={`Close ${baseName(tab.path)}`}
@@ -608,7 +608,7 @@ export const EditorPane = forwardRef<
                 }}
                 className="grid h-4 w-4 place-items-center rounded-md text-w-term-dim hover:bg-w-term-line hover:text-w-term-text"
               >
-                {doc?.dirty ? <span className="h-2 w-2 rounded-full bg-w-term-text group-hover:hidden" /> : null}
+                {doc?.dirty ? <span className="font-mono text-w-xs font-semibold text-w-term-text group-hover:hidden">*</span> : null}
                 <X size={10} weight="bold" className={cn(doc?.dirty && "hidden group-hover:block")} />
               </button>
             </div>
@@ -616,7 +616,7 @@ export const EditorPane = forwardRef<
         })}
       </div>
       {active && (
-        <div className="flex items-center gap-2 border-b border-w-term-raise px-3 py-1 text-w-xs text-w-term-dim">
+        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-w-term-line bg-w-term-bg/50 px-3 text-w-xs text-w-term-dim">
           <span className="flex min-w-0 flex-1 items-center gap-1 truncate">
             {crumbs.map((part, i) => (
               <span key={i} className="flex items-center gap-1">
@@ -632,19 +632,19 @@ export const EditorPane = forwardRef<
             )}
           </span>
           {mode === "diff" && (
-            <span className="flex overflow-hidden rounded-md border border-w-term-line">
-              <button type="button" title="Side by side" aria-pressed={split} onClick={() => onSplitChange(true)} className={cn("px-1.5 py-0.5", split ? "bg-w-term-line text-w-term-text" : "hover:bg-w-term-raise")}>
+            <span className="flex h-7 overflow-hidden rounded-md border border-w-term-line bg-w-term-bar">
+              <button type="button" title="Side by side" aria-label="Side by side diff" aria-pressed={split} onClick={() => onSplitChange(true)} className={cn("grid w-7 place-items-center", split ? "bg-w-term-line text-w-term-text" : "hover:bg-w-term-raise")}>
                 <Columns size={12} />
               </button>
-              <button type="button" title="Inline" aria-pressed={!split} onClick={() => onSplitChange(false)} className={cn("px-1.5 py-0.5", !split ? "bg-w-term-line text-w-term-text" : "hover:bg-w-term-raise")}>
+              <button type="button" title="Inline" aria-label="Inline diff" aria-pressed={!split} onClick={() => onSplitChange(false)} className={cn("grid w-7 place-items-center", !split ? "bg-w-term-line text-w-term-text" : "hover:bg-w-term-raise")}>
                 <Rows size={12} />
               </button>
             </span>
           )}
           {modes.length > 1 && (
-            <span className="flex overflow-hidden rounded-md border border-w-term-line">
+            <span className="flex h-7 overflow-hidden rounded-md border border-w-term-line bg-w-term-bar p-0.5">
               {modes.map((m) => (
-                <button key={m} type="button" aria-pressed={mode === m} onClick={() => onModeChange(active, m)} className={cn("px-2 py-0.5 capitalize", mode === m ? "bg-w-term-line text-w-term-text" : "hover:bg-w-term-raise")}>
+                <button key={m} type="button" aria-pressed={mode === m} onClick={() => onModeChange(active, m)} className={cn("rounded px-2 capitalize", mode === m ? "bg-w-term-line font-semibold text-w-term-text" : "hover:bg-w-term-raise")}>
                   {m === "code" ? "Code" : m === "diff" ? "Diff" : "Preview"}
                 </button>
               ))}

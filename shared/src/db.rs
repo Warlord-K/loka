@@ -37,6 +37,28 @@ impl std::error::Error for UpdateTaskError {}
 
 const LEGACY_TASK_ACCESS: &str =
     "(user_id = $2 OR ($3 AND org_id = $4 AND assigned_agent_id IS NULL AND assignee_user_id IS NULL))";
+const TASK_NUMBER_INDEX: &str = "idx_agent_tasks_user_task_number";
+const TASK_NUMBER_RETRIES: usize = 5;
+
+fn is_task_number_conflict(err: &sqlx::Error) -> bool {
+    matches!(
+        err,
+        sqlx::Error::Database(db)
+            if db.code().as_deref() == Some("23505")
+                && db.constraint() == Some(TASK_NUMBER_INDEX)
+    )
+}
+
+async fn lock_user_task_number(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
+) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('agent_task_number:' || $1::text))")
+        .bind(user_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
 
 async fn set_pr_in(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: Uuid, pr_url: &str, pr_number: i32, promote: bool) -> Result<bool> {
     crate::world::lock_quest(tx, id).await?;
@@ -306,39 +328,55 @@ impl Database {
         orchestrator: Option<&serde_json::Value>,
         source: Option<&str>,
     ) -> Result<AgentTask> {
-        let task = sqlx::query_as::<_, AgentTask>(
-            r#"INSERT INTO agent_tasks (
-                 user_id, title, description, repo, priority, position, cli, model,
-                 assignee_user_id, assigned_agent_id,
-                 external_source, external_id, external_url,
-                 planner_agent_id, implementer_agent_id, reviewer_agent_id,
-                 kind, output_target, orchestrator, source
-               )
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
-               RETURNING *"#,
-        )
-        .bind(user_id)
-        .bind(title)
-        .bind(description)
-        .bind(repo)
-        .bind(priority)
-        .bind(Utc::now().timestamp_millis() as f64)
-        .bind(cli)
-        .bind(model)
-        .bind(assignee_user_id)
-        .bind(assigned_agent_id)
-        .bind(external_source)
-        .bind(external_id)
-        .bind(external_url)
-        .bind(planner_agent_id)
-        .bind(implementer_agent_id)
-        .bind(reviewer_agent_id)
-        .bind(kind.unwrap_or("code"))
-        .bind(output_target.unwrap_or("none"))
-        .bind(orchestrator)
-        .bind(source)
-        .fetch_one(&self.pool)
-        .await?;
+        let mut attempt = 0;
+        let task = loop {
+            let mut tx = self.pool.begin().await?;
+            lock_user_task_number(&mut tx, user_id).await?;
+            let result = sqlx::query_as::<_, AgentTask>(
+                r#"INSERT INTO agent_tasks (
+                     user_id, title, description, repo, priority, position, cli, model,
+                     assignee_user_id, assigned_agent_id,
+                     external_source, external_id, external_url,
+                     planner_agent_id, implementer_agent_id, reviewer_agent_id,
+                     kind, output_target, orchestrator, source
+                   )
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+                   RETURNING *"#,
+            )
+            .bind(user_id)
+            .bind(title)
+            .bind(description)
+            .bind(repo)
+            .bind(priority)
+            .bind(Utc::now().timestamp_millis() as f64)
+            .bind(cli)
+            .bind(model)
+            .bind(assignee_user_id)
+            .bind(assigned_agent_id)
+            .bind(external_source)
+            .bind(external_id)
+            .bind(external_url)
+            .bind(planner_agent_id)
+            .bind(implementer_agent_id)
+            .bind(reviewer_agent_id)
+            .bind(kind.unwrap_or("code"))
+            .bind(output_target.unwrap_or("none"))
+            .bind(orchestrator)
+            .bind(source)
+            .fetch_one(&mut *tx)
+            .await;
+            match result {
+                Ok(task) => {
+                    tx.commit().await?;
+                    break task;
+                }
+                Err(err) if is_task_number_conflict(&err) && attempt + 1 < TASK_NUMBER_RETRIES => {
+                    let _ = tx.rollback().await;
+                    attempt += 1;
+                }
+                Err(err) => return Err(err.into()),
+            }
+        };
         Ok(task)
     }
 
@@ -927,24 +965,40 @@ impl Database {
         model: Option<&str>,
         kind: Option<&str>,
     ) -> Result<AgentTask> {
-        let task = sqlx::query_as::<_, AgentTask>(
-            r#"INSERT INTO agent_tasks
-                 (user_id, parent_task_id, title, description, repo, priority, position, cli, model, kind)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-               RETURNING *"#,
-        )
-        .bind(user_id)
-        .bind(parent_id)
-        .bind(title)
-        .bind(description)
-        .bind(repo)
-        .bind(priority)
-        .bind(Utc::now().timestamp_millis() as f64)
-        .bind(cli)
-        .bind(model)
-        .bind(kind.unwrap_or("code"))
-        .fetch_one(&self.pool)
-        .await?;
+        let mut attempt = 0;
+        let task = loop {
+            let mut tx = self.pool.begin().await?;
+            lock_user_task_number(&mut tx, user_id).await?;
+            let result = sqlx::query_as::<_, AgentTask>(
+                r#"INSERT INTO agent_tasks
+                     (user_id, parent_task_id, title, description, repo, priority, position, cli, model, kind)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                   RETURNING *"#,
+            )
+            .bind(user_id)
+            .bind(parent_id)
+            .bind(title)
+            .bind(description)
+            .bind(repo)
+            .bind(priority)
+            .bind(Utc::now().timestamp_millis() as f64)
+            .bind(cli)
+            .bind(model)
+            .bind(kind.unwrap_or("code"))
+            .fetch_one(&mut *tx)
+            .await;
+            match result {
+                Ok(task) => {
+                    tx.commit().await?;
+                    break task;
+                }
+                Err(err) if is_task_number_conflict(&err) && attempt + 1 < TASK_NUMBER_RETRIES => {
+                    let _ = tx.rollback().await;
+                    attempt += 1;
+                }
+                Err(err) => return Err(err.into()),
+            }
+        };
         Ok(task)
     }
 
@@ -1402,21 +1456,37 @@ impl Database {
         cli: Option<&str>,
         model: Option<&str>,
     ) -> Result<AgentTask> {
-        let task = sqlx::query_as::<_, AgentTask>(
-            r#"INSERT INTO agent_tasks (user_id, title, description, repo, priority, position, cli, model)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-               RETURNING *"#,
-        )
-        .bind(user_id)
-        .bind(title)
-        .bind(description)
-        .bind(repo)
-        .bind(priority)
-        .bind(Utc::now().timestamp_millis() as f64)
-        .bind(cli)
-        .bind(model)
-        .fetch_one(&self.pool)
-        .await?;
+        let mut attempt = 0;
+        let task = loop {
+            let mut tx = self.pool.begin().await?;
+            lock_user_task_number(&mut tx, user_id).await?;
+            let result = sqlx::query_as::<_, AgentTask>(
+                r#"INSERT INTO agent_tasks (user_id, title, description, repo, priority, position, cli, model)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                   RETURNING *"#,
+            )
+            .bind(user_id)
+            .bind(title)
+            .bind(description)
+            .bind(repo)
+            .bind(priority)
+            .bind(Utc::now().timestamp_millis() as f64)
+            .bind(cli)
+            .bind(model)
+            .fetch_one(&mut *tx)
+            .await;
+            match result {
+                Ok(task) => {
+                    tx.commit().await?;
+                    break task;
+                }
+                Err(err) if is_task_number_conflict(&err) && attempt + 1 < TASK_NUMBER_RETRIES => {
+                    let _ = tx.rollback().await;
+                    attempt += 1;
+                }
+                Err(err) => return Err(err.into()),
+            }
+        };
         Ok(task)
     }
 
@@ -2253,6 +2323,60 @@ impl Database {
         .bind(enabled)
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn parallel_create_task_for_same_user_allocates_distinct_sequential_numbers() -> Result<()> {
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(12).await? else {
+            return Ok(());
+        };
+        let tag = Uuid::new_v4().simple().to_string();
+        let user_id: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("parallel-task-{tag}@example.test"))
+            .fetch_one(db.pool())
+            .await?;
+
+        let mut set = tokio::task::JoinSet::new();
+        for i in 0..8 {
+            let database = Database::from_pool(db.pool().clone());
+            set.spawn(async move {
+                database.create_task_full(
+                    user_id,
+                    &format!("Parallel task {i}"),
+                    Some("desc"),
+                    None,
+                    "medium",
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some("code"),
+                    Some("none"),
+                    None,
+                    Some("chat"),
+                )
+                .await
+            });
+        }
+        let mut numbers = Vec::new();
+        while let Some(res) = set.join_next().await {
+            let task = res.expect("join")?;
+            numbers.push(task.task_number.expect("task_number assigned"));
+        }
+        numbers.sort();
+        assert_eq!(numbers, vec![1, 2, 3, 4, 5, 6, 7, 8]);
         Ok(())
     }
 }

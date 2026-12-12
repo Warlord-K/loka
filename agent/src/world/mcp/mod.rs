@@ -115,6 +115,7 @@ pub(crate) const READ_ONLY_TOOLS: &[&str] = &[
     "read_skill",
     "agent_activity",
     "list_tasks",
+    "read_reasoning_state",
     "subscriptions",
     "list_channels",
     "find_expert",
@@ -122,6 +123,7 @@ pub(crate) const READ_ONLY_TOOLS: &[&str] = &[
     "rules",
     "read_rules",
     "devices",
+    "search_catalog",
     "setup_status",
     "list_items",
     "list_regions",
@@ -140,9 +142,9 @@ const QUEST_MESSAGE_TOOLS: &[(&str, &str)] = &[("message_agent", "Send a message
 
 const QUEST_CHANNEL_REFUSAL: &str = "task sessions can only use your team channels and channels you are in";
 
-const QUICK_HIDDEN: &[&str] = &["update_my_notes", "reset_context", "start_task", "offer_rule", "offer_outcome"];
+const QUICK_HIDDEN: &[&str] = &["update_my_notes", "reset_context", "start_task", "offer_rule", "offer_outcome", "require_user_input", "resolve_user_input"];
 
-const ASIDE_HIDDEN: &[&str] = &["start_task", "offer_rule", "offer_outcome"];
+const ASIDE_HIDDEN: &[&str] = &["start_task", "offer_rule", "offer_outcome", "require_user_input", "resolve_user_input"];
 
 fn hidden_in_session(quick: bool, aside: bool, name: &str) -> bool {
     quick && QUICK_HIDDEN.contains(&name) || aside && ASIDE_HIDDEN.contains(&name)
@@ -154,7 +156,7 @@ const QUESTION_LED_REFUSAL: &str = "a quest question started this side conversat
 
 const RULE_TIMING: &str = "Command and host permissions update live on running quests. Allow rules update automatically on follow-ups and resumes without needing a brand-new quest.";
 
-const SETUP_TOOLS: &[&str] = &["pr_action", "set_rule", "grant_environment_key", "install_mcp_server", "install_skill", "equip", "set_omp_models", "set_powers", "update_agent", "add_feed", "update_feed", "approve_plan", "create_challenge", "create_course", "create_adventure", "offer_rule", "offer_outcome", "grant_connection_to_agent", "calendar_create_event", "gmail_create_draft"];
+const SETUP_TOOLS: &[&str] = &["pr_action", "set_rule", "grant_environment_key", "install_mcp_server", "install_skill", "install_catalog_item", "equip", "set_omp_models", "set_powers", "update_agent", "add_feed", "update_feed", "approve_plan", "create_challenge", "create_course", "create_adventure", "offer_rule", "offer_outcome", "grant_connection_to_agent", "calendar_create_event", "gmail_create_draft"];
 
 fn connection_gate_check(
     scheduled_check: bool,

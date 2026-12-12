@@ -212,8 +212,8 @@ impl WorldStore {
 
     pub async fn queue_script_schedule(&self, schedule: &AgentSchedule) -> Result<Option<Uuid>> {
         let mut tx = self.pool().begin().await?;
-        let row = sqlx::query_as::<_, (Uuid, Value)>(
-            "SELECT agent_id, script FROM schedules
+        let row = sqlx::query_as::<_, (Uuid, Value, Option<Uuid>)>(
+            "SELECT agent_id, script, task_id FROM schedules
              WHERE id = $1 AND kind = 'script' AND enabled = TRUE AND run_id IS NULL AND script IS NOT NULL
                AND (target_session_id IS NULL OR (wait_state = 'waiting' AND (expires_at IS NULL OR expires_at > NOW())))
              FOR UPDATE",
@@ -221,7 +221,7 @@ impl WorldStore {
         .bind(schedule.id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((agent_id, raw_script)) = row else {
+        let Some((agent_id, raw_script, task_id)) = row else {
             return Ok(None);
         };
         let spec: ScriptSpec = serde_json::from_value(raw_script)?;
@@ -236,11 +236,12 @@ impl WorldStore {
         let label = spec.display_label();
         let run_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt, timeout_secs, activity)
-             VALUES ($1, $2, NULL, 'script', 'queued', $3, $4, $5)
+             VALUES ($1, $2, $3, 'script', 'queued', $4, $5, $6)
              RETURNING id",
         )
         .bind(session_id)
         .bind(agent_id)
+        .bind(task_id)
         .bind(&spec.command)
         .bind(spec.timeout_secs as i32)
         .bind(format!("Running script: {label}"))

@@ -254,6 +254,7 @@ pub(super) fn meter_silent_for(tool_name: &str) -> bool {
             | "submit_verdict"
             | "report_harness_issue"
             | "wait_for_condition"
+            | "reasoning_checkpoint"
             | "find_tools"
             | "read_tool_result"
             | "features"

@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
 import { Trash, Key, FileArrowUp } from "@phosphor-icons/react";
+import { IntegrationMark } from "../brand-marks";
 import { AnimatePresence } from "motion/react";
 import { cn } from "@/lib/utils";
 import {
@@ -270,7 +271,9 @@ export function EnvironmentPanel({ ownerId, embedded = false }: { ownerId: strin
               const check = checks[provider.id];
               return (
                 <li key={provider.id} className="flex items-start gap-3 px-4 py-3">
-                  <span aria-hidden className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-w-sand text-w-sm font-semibold text-w-text2">{provider.label.charAt(0)}</span>
+                  <span aria-hidden className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-w-line bg-w-paper text-w-sm font-semibold text-w-strong">
+                    {IntegrationMark({ id: provider.id, size: 17, className: "text-w-strong" }) ?? provider.label.charAt(0)}
+                  </span>
                   <div className="min-w-0 flex-1">
                     <p className="flex flex-wrap items-baseline gap-x-2 text-w-sm font-medium text-w-text">
                       {provider.label}

@@ -35,7 +35,7 @@ import { RichText } from "./chat-kit";
 import { Shell } from "./places-ui";
 import { DISTRICTS } from "./districts";
 import { lookOfNpc, staffOf } from "./regions";
-import { Segmented } from "./controls";
+import { CollapsibleDisclosure, Segmented } from "./controls";
 import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, ITEM_CARD, PILL_NEUTRAL } from "./styles";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE, TOAST_WIDTH, ToastDismissButton } from "./toast-kit";
 import { SettingsCard, SettingsGroup, SettingsRow, Switch, ListEmpty } from "./settings-shell";
@@ -475,11 +475,14 @@ export function AcademySheet({
       ) : cards === null ? (
         <Shimmer>Gathering courses</Shimmer>
       ) : cards.length === 0 && adventures.length === 0 ? (
-        <EmptyState
-          icon={GraduationCap}
-          title="Your courses will live here"
-          description={`Ask your main agent for a course on anything you want to learn, a practice workspace to write or draw in, a coding problem, a system design prompt or a quiz.${progress?.academy_on === false ? " Exercises while you wait are off; turn them on under Progress." : " A mentor may also stop by while a task runs."}`}
-        />
+        <div className="grid min-h-72 place-items-center">
+          <EmptyState
+            size="lg"
+            icon={GraduationCap}
+            title="Your courses will live here"
+            description={`Ask your main agent for a course on anything you want to learn, a practice workspace to write or draw in, a coding problem, a system design prompt, or a quiz.${progress?.academy_on === false ? " Exercises while you wait are off; turn them on under Progress." : " A mentor may also stop by while a task runs."}`}
+          />
+        </div>
       ) : (
         <div className="space-y-5">
           {ordered.map((a) => (
@@ -789,8 +792,12 @@ function ChallengeView({
         )}
         {result && <GradeCard result={result} />}
         {detail.attempts.filter((a) => a.status !== "pending" && a.id !== result?.attempt.id).length > 0 && (
-          <details className="text-w-base">
-            <summary className="cursor-pointer text-w-muted">Earlier attempts</summary>
+          <CollapsibleDisclosure
+            className="text-w-base"
+            summary="Earlier attempts"
+            summaryClassName="text-w-muted hover:text-w-strong"
+            caretSize={11}
+          >
             <ul className="mt-2 space-y-2">
               {detail.attempts
                 .filter((a) => a.status !== "pending" && a.id !== result?.attempt.id)
@@ -804,7 +811,7 @@ function ChallengeView({
                   </li>
                 ))}
             </ul>
-          </details>
+          </CollapsibleDisclosure>
         )}
       </div>
     </Shell>

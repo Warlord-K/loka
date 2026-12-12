@@ -152,7 +152,20 @@ fn git_common_dir(dir: &Path) -> Option<PathBuf> {
 
 pub(crate) const OWNER_TEMP_NAMES: &[&str] = &["xcrun_db*", "TemporaryDirectory.*", "swift-*", "com.apple.dt.*"];
 
-pub(crate) const OWNER_MACH_SERVICES: &[&str] = &["com.apple.CoreSimulator.*"];
+pub(crate) const OWNER_MACH_SERVICES: &[&str] = &[
+    "com.apple.CoreSimulator.*",
+    "com.apple.windowserver",
+    "com.apple.windowserver.active",
+    "com.apple.hiservices*",
+    "com.apple.CARenderServer",
+    "com.apple.MTLCompilerService",
+    "com.apple.AGXCompilerService*",
+    "com.apple.gpumemd.source",
+    "com.apple.iohideventsystem",
+    "com.apple.CoreServices.coreservicesd",
+    "com.apple.coreservices.*",
+    "com.apple.lsd.*",
+];
 
 #[cfg(target_os = "macos")]
 pub(crate) fn user_temp_dirs() -> Vec<PathBuf> {
@@ -467,6 +480,66 @@ pub fn open_for_owner(settings: &mut Value) {
         write.extend(owner_temp_patterns(&user_temp_dirs()).into_iter().map(Value::String));
     }
 }
+
+pub fn allow_approved_reads(settings: &mut Value, granted: &BTreeMap<String, String>) {
+    allow_approved_read_paths(settings, &crate::cli::approved_readable_adc(granted));
+}
+
+pub(crate) fn allow_approved_read_paths(settings: &mut Value, paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).and_then(|h| std::fs::canonicalize(h).ok());
+    let mut spellings: Vec<String> = Vec::new();
+    for path in paths {
+        for spelling in crate::cli::both_spellings(path) {
+            let text = spelling.display().to_string();
+            if !spellings.contains(&text) {
+                spellings.push(text);
+            }
+        }
+        if let Some(rel) = home.as_deref().and_then(|home| path.strip_prefix(home).ok()) {
+            let tilde = format!("~/{}", rel.display());
+            if !spellings.contains(&tilde) {
+                spellings.push(tilde);
+            }
+        }
+    }
+    let matches_approved = |entry: &str| {
+        let trimmed = entry.trim_end_matches('/');
+        spellings.iter().any(|allowed| allowed == trimmed)
+    };
+    let mut read_rules: Vec<String> = Vec::new();
+    for p in &spellings {
+        let p = p.trim_end_matches('/');
+        let p = if p.starts_with('/') { format!("/{p}") } else { p.to_string() };
+        read_rules.push(format!("Read({p})"));
+        read_rules.push(format!("Read({p}/**)"));
+    }
+    if let Some(deny) = settings["sandbox"]["filesystem"]["denyRead"].as_array_mut() {
+        deny.retain(|value| value.as_str().is_none_or(|entry| !matches_approved(entry)));
+    }
+    if let Some(deny) = settings["permissions"]["deny"].as_array_mut() {
+        deny.retain(|value| value.as_str().is_none_or(|rule| !read_rules.iter().any(|r| r == rule)));
+    }
+    if let Some(allow) = settings["sandbox"]["filesystem"]["allowRead"].as_array_mut() {
+        for path in &spellings {
+            let value = Value::String(path.clone());
+            if !allow.contains(&value) {
+                allow.push(value);
+            }
+        }
+    }
+    if let Some(deny_write) = settings["sandbox"]["filesystem"]["denyWrite"].as_array_mut() {
+        for path in &spellings {
+            let value = Value::String(path.clone());
+            if !deny_write.contains(&value) {
+                deny_write.push(value);
+            }
+        }
+    }
+}
+
 pub(crate) fn exclude_commands(settings: &mut Value, commands: Vec<String>) {
     let sandbox = &mut settings["sandbox"];
     if !sandbox.is_object() {
@@ -559,7 +632,26 @@ mod tests {
         for name in ["config", "config.worktree", "worktrees/*/config.worktree"] {
             assert!(deny.iter().any(|p| *p == format!("/runner/repos/o/r/.git/{name}")), "{name} of the shared clone must stay protected");
         }
-        assert_eq!(owner["sandbox"]["network"]["allowMachLookup"], json!(["com.apple.CoreSimulator.*"]));
+        assert_eq!(owner["sandbox"]["network"]["allowMachLookup"], json!(OWNER_MACH_SERVICES));
+        for service in OWNER_MACH_SERVICES {
+            let prefix = service.strip_suffix('*').unwrap_or(service);
+            assert!(!prefix.contains('*') && !prefix.is_empty(), "invalid mach service pattern: {service}");
+        }
+        for required in [
+            "com.apple.CoreSimulator.*",
+            "com.apple.windowserver.active",
+            "com.apple.hiservices*",
+            "com.apple.CARenderServer",
+            "com.apple.MTLCompilerService",
+            "com.apple.AGXCompilerService*",
+            "com.apple.gpumemd.source",
+            "com.apple.iohideventsystem",
+            "com.apple.CoreServices.coreservicesd",
+            "com.apple.coreservices.*",
+            "com.apple.lsd.*",
+        ] {
+            assert!(OWNER_MACH_SERVICES.contains(&required), "{required} missing from OWNER_MACH_SERVICES");
+        }
         assert!(guest["sandbox"]["network"].get("allowMachLookup").is_none());
         let write: Vec<&str> = owner["sandbox"]["filesystem"]["allowWrite"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         let guest_write: Vec<&str> = guest["sandbox"]["filesystem"]["allowWrite"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
@@ -826,6 +918,39 @@ mod tests {
             assert!(allow_write.contains(&text.as_str()), "allowWrite missing {text}: {allow_write:?}");
             assert!(sockets.contains(&text.as_str()), "allowUnixSockets missing {text}: {sockets:?}");
         }
+    }
+
+    #[test]
+    fn approved_adc_read_opens_only_the_approved_file_read_only_for_owners() {
+        let fake_home = std::env::temp_dir().join(format!("loka-claude-home-{}", uuid::Uuid::new_v4().simple()));
+        let dir = fake_home.join(".config/vertex-login");
+        std::fs::create_dir_all(&dir).unwrap();
+        let adc = dir.join("application_default_credentials.json");
+        std::fs::write(&adc, "{}").unwrap();
+        let canonical = std::fs::canonicalize(&adc).unwrap();
+        let rule = "Quests may read ~/.config/vertex-login/application_default_credentials.json. Limits: never read ~/.config/gcloud";
+        let granted = BTreeMap::from([
+            (loka_shared::approvals::ENV.to_string(), serde_json::json!([rule]).to_string()),
+            ("GOOGLE_APPLICATION_CREDENTIALS".to_string(), canonical.display().to_string()),
+        ]);
+        let mut owner = settings(Mode::Strict, &granted, None, &[], false).unwrap();
+        let guest = owner.clone();
+        open_for_owner(&mut owner);
+        let approved = crate::cli::approved_readable_adc_with_home(&granted, Some(&fake_home));
+        assert_eq!(approved, vec![canonical.clone()]);
+        allow_approved_read_paths(&mut owner, &approved);
+
+        let canonical_str = canonical.display().to_string();
+        assert!(!denies(&owner, &canonical_str), "approved ADC must not stay denied for owner");
+        assert!(denies(&owner, "~/.config/gcloud/application_default_credentials.json"), "gcloud ADC must stay denied");
+        assert!(denies(&owner, "~/.aws/credentials"), "aws credentials must stay denied");
+        let allow_read: Vec<&str> = owner["sandbox"]["filesystem"]["allowRead"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        let deny_write: Vec<&str> = owner["sandbox"]["filesystem"]["denyWrite"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(allow_read.contains(&canonical_str.as_str()), "allowRead missing {canonical_str}: {allow_read:?}");
+        assert!(deny_write.contains(&canonical_str.as_str()), "denyWrite missing {canonical_str}: {deny_write:?}");
+
+        assert!(denies(&guest, &canonical_str), "guest must keep GOOGLE_APPLICATION_CREDENTIALS denied");
+        let _ = std::fs::remove_dir_all(&fake_home);
     }
 }
 

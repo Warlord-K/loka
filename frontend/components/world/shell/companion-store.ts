@@ -337,7 +337,8 @@ export function useCompanionStore(deps: CompanionStoreDeps) {
       window.clearTimeout(settled);
     };
   }, [tabScrollSig, restoreSettled]);
-
+  const hydratedStoreRef = useRef<string | null>(null);
+  const lastPersistedRef = useRef<Companion | null>(null);
   useEffect(() => {
     try {
       let loaded = readCompanion(window.localStorage.getItem(companionStore));
@@ -364,6 +365,8 @@ export function useCompanionStore(deps: CompanionStoreDeps) {
           window.localStorage.removeItem(viewStore);
         }
       }
+      hydratedStoreRef.current = companionStore;
+      lastPersistedRef.current = loaded;
       setCompanionState(loaded);
       if (!resumed.current && !companionStore.endsWith(".anon")) {
         resumed.current = true;
@@ -371,22 +374,36 @@ export function useCompanionStore(deps: CompanionStoreDeps) {
         else resumeMain.current = true;
       }
     } catch {
+      hydratedStoreRef.current = companionStore;
+      lastPersistedRef.current = EMPTY_COMPANION;
       setCompanionState(EMPTY_COMPANION);
     }
   }, [companionStore, viewStore]);
 
+  useEffect(() => {
+    if (hydratedStoreRef.current !== companionStore || companionStore.endsWith(".anon")) return;
+    if (lastPersistedRef.current === companion) return;
+    const persist = () => {
+      if (lastPersistedRef.current === companion) return;
+      lastPersistedRef.current = companion;
+      try {
+        window.localStorage.setItem(companionStore, JSON.stringify(companionForStorage(companion)));
+      } catch {}
+    };
+    const timer = window.setTimeout(persist, 150);
+    window.addEventListener("pagehide", persist);
+    window.addEventListener("blur", persist);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pagehide", persist);
+      window.removeEventListener("blur", persist);
+      persist();
+    };
+  }, [companion, companionStore]);
+
   const changeCompanion = useCallback(
-    (change: (current: Companion) => Companion) =>
-      setCompanionState((current) => {
-        const next = change(current);
-        if (next !== current && !companionStore.endsWith(".anon")) {
-          try {
-            window.localStorage.setItem(companionStore, JSON.stringify(companionForStorage(next)));
-          } catch {}
-        }
-        return next;
-      }),
-    [companionStore],
+    (change: (current: Companion) => Companion) => setCompanionState(change),
+    [],
   );
 
   const companionOrigin = useRef(false);
@@ -1050,7 +1067,7 @@ export function useCompanionStore(deps: CompanionStoreDeps) {
     return true;
   };
 
-  const syncRuntimeRefs = (opts: {
+  const syncRuntimeRefs = useCallback((opts: {
     showMainTab: boolean;
     questRoomInMain: boolean;
     companionHost: boolean;
@@ -1063,71 +1080,9 @@ export function useCompanionStore(deps: CompanionStoreDeps) {
     dockHostRef.current = opts.companionHost;
     viewTabForWindowKeyRef.current = opts.viewTabForWindowKey;
     lastWindowSyncRef.current = opts.lastWindowSync;
-  };
+  }, []);
 
-  return {
-    companionStore,
-    viewStore,
-    renamingGroup,
-    setRenamingGroup,
-    confirmRequest,
-    setConfirmRequest,
-    centerHosted,
-    setCenterHosted,
-    resumed,
-    resumeMain,
-    viewRestored,
-    restoreSettled,
-    setRestoreSettled,
-    companion,
-    companionRef,
-    changeCompanion,
-    liveTitles,
-    setLiveTitles,
-    titleClears,
-    titleReporter,
-    paneHint,
-    hintPane,
-    savedSplits,
-    writeSplits,
-    stashSplit,
-    paneKeys,
-    centerCols,
-    colKeys,
-    settledCenter,
-    keptTabs,
-    dyingTabs,
-    companionOrigin,
-    openBesideRef,
-    patchPresentations,
-    setPatchPresentations,
-    draggingTab,
-    setDraggingTab,
-    reorderHint,
-    setReorderHint,
-    groupHint,
-    setGroupHint,
-    tabGroupMenu,
-    setTabGroupMenu,
-    sourceDrag,
-    sourceMenu,
-    setSourceMenu,
-    tabList,
-    setTabList,
-    webStarts,
-    setWebStarts,
-    webUrlsRef,
-    dockMenu,
-    setDockMenu,
-    newTabAt,
-    setNewTabAt,
-    tabLibrary,
-    dropHint,
-    setDropHint,
-    closedTabs,
-    dockHostRef,
-    newTabReady,
-    tabShortcut,
+  const stableMethodsRef = useRef({
     prepareCompanionSource,
     placePreparedSource,
     openWithPaneHint,
@@ -1154,8 +1109,172 @@ export function useCompanionStore(deps: CompanionStoreDeps) {
     completeTabDrop,
     dropTab,
     allowTabDrop,
-    syncRuntimeRefs,
+  });
+  stableMethodsRef.current = {
+    prepareCompanionSource,
+    placePreparedSource,
+    openWithPaneHint,
+    openTabHere,
+    paneSelection,
+    canCloseTab,
+    closableTabKeys,
+    canCloseAllTabs,
+    closeCompanionTabs,
+    animateTabsOut,
+    tabShellsFor,
+    shutTab,
+    closeCompanionTab,
+    visiblePaneTabs,
+    splitTabTo,
+    openDockMenu,
+    dockKeys,
+    closeGroup,
+    tabEntering,
+    dyingOf,
+    noteStrip,
+    swappedIn,
+    setGroupCollapsed,
+    completeTabDrop,
+    dropTab,
+    allowTabDrop,
   };
+  const stableMethods = useMemo(
+    () => ({
+      prepareCompanionSource: (...args: Parameters<typeof prepareCompanionSource>) => stableMethodsRef.current.prepareCompanionSource(...args),
+      placePreparedSource: (...args: Parameters<typeof placePreparedSource>) => stableMethodsRef.current.placePreparedSource(...args),
+      openWithPaneHint: (...args: Parameters<typeof openWithPaneHint>) => stableMethodsRef.current.openWithPaneHint(...args),
+      openTabHere: (...args: Parameters<typeof openTabHere>) => stableMethodsRef.current.openTabHere(...args),
+      paneSelection: (...args: Parameters<typeof paneSelection>) => stableMethodsRef.current.paneSelection(...args),
+      canCloseTab: (...args: Parameters<typeof canCloseTab>) => stableMethodsRef.current.canCloseTab(...args),
+      closableTabKeys: (...args: Parameters<typeof closableTabKeys>) => stableMethodsRef.current.closableTabKeys(...args),
+      canCloseAllTabs: (...args: Parameters<typeof canCloseAllTabs>) => stableMethodsRef.current.canCloseAllTabs(...args),
+      closeCompanionTabs: (...args: Parameters<typeof closeCompanionTabs>) => stableMethodsRef.current.closeCompanionTabs(...args),
+      animateTabsOut: (...args: Parameters<typeof animateTabsOut>) => stableMethodsRef.current.animateTabsOut(...args),
+      tabShellsFor: (...args: Parameters<typeof tabShellsFor>) => stableMethodsRef.current.tabShellsFor(...args),
+      shutTab: (...args: Parameters<typeof shutTab>) => stableMethodsRef.current.shutTab(...args),
+      closeCompanionTab: (...args: Parameters<typeof closeCompanionTab>) => stableMethodsRef.current.closeCompanionTab(...args),
+      visiblePaneTabs: (...args: Parameters<typeof visiblePaneTabs>) => stableMethodsRef.current.visiblePaneTabs(...args),
+      splitTabTo: (...args: Parameters<typeof splitTabTo>) => stableMethodsRef.current.splitTabTo(...args),
+      openDockMenu: (...args: Parameters<typeof openDockMenu>) => stableMethodsRef.current.openDockMenu(...args),
+      dockKeys: (...args: Parameters<typeof dockKeys>) => stableMethodsRef.current.dockKeys(...args),
+      closeGroup: (...args: Parameters<typeof closeGroup>) => stableMethodsRef.current.closeGroup(...args),
+      tabEntering: (...args: Parameters<typeof tabEntering>) => stableMethodsRef.current.tabEntering(...args),
+      dyingOf: (...args: Parameters<typeof dyingOf>) => stableMethodsRef.current.dyingOf(...args),
+      noteStrip: (...args: Parameters<typeof noteStrip>) => stableMethodsRef.current.noteStrip(...args),
+      swappedIn: (...args: Parameters<typeof swappedIn>) => stableMethodsRef.current.swappedIn(...args),
+      setGroupCollapsed: (...args: Parameters<typeof setGroupCollapsed>) => stableMethodsRef.current.setGroupCollapsed(...args),
+      completeTabDrop: (...args: Parameters<typeof completeTabDrop>) => stableMethodsRef.current.completeTabDrop(...args),
+      dropTab: (...args: Parameters<typeof dropTab>) => stableMethodsRef.current.dropTab(...args),
+      allowTabDrop: (...args: Parameters<typeof allowTabDrop>) => stableMethodsRef.current.allowTabDrop(...args),
+    }),
+    [],
+  );
+
+  return useMemo(
+    () => ({
+      companionStore,
+      viewStore,
+      renamingGroup,
+      setRenamingGroup,
+      confirmRequest,
+      setConfirmRequest,
+      centerHosted,
+      setCenterHosted,
+      resumed,
+      resumeMain,
+      viewRestored,
+      restoreSettled,
+      setRestoreSettled,
+      companion,
+      companionRef,
+      changeCompanion,
+      liveTitles,
+      setLiveTitles,
+      titleClears,
+      titleReporter,
+      paneHint,
+      hintPane,
+      savedSplits,
+      writeSplits,
+      stashSplit,
+      paneKeys,
+      centerCols,
+      colKeys,
+      settledCenter,
+      keptTabs,
+      dyingTabs,
+      companionOrigin,
+      openBesideRef,
+      patchPresentations,
+      setPatchPresentations,
+      draggingTab,
+      setDraggingTab,
+      reorderHint,
+      setReorderHint,
+      groupHint,
+      setGroupHint,
+      tabGroupMenu,
+      setTabGroupMenu,
+      sourceDrag,
+      sourceMenu,
+      setSourceMenu,
+      tabList,
+      setTabList,
+      webStarts,
+      setWebStarts,
+      webUrlsRef,
+      dockMenu,
+      setDockMenu,
+      newTabAt,
+      setNewTabAt,
+      tabLibrary,
+      dropHint,
+      setDropHint,
+      closedTabs,
+      dockHostRef,
+      newTabReady,
+      tabShortcut,
+      ...stableMethods,
+      syncRuntimeRefs,
+    }),
+    [
+      companionStore,
+      viewStore,
+      renamingGroup,
+      confirmRequest,
+      centerHosted,
+      restoreSettled,
+      companion,
+      changeCompanion,
+      liveTitles,
+      titleReporter,
+      paneHint,
+      hintPane,
+      savedSplits,
+      writeSplits,
+      stashSplit,
+      paneKeys,
+      centerCols,
+      colKeys,
+      settledCenter,
+      keptTabs,
+      dyingTabs,
+      patchPresentations,
+      draggingTab,
+      reorderHint,
+      groupHint,
+      tabGroupMenu,
+      sourceMenu,
+      tabList,
+      webStarts,
+      dockMenu,
+      newTabAt,
+      tabLibrary,
+      dropHint,
+      stableMethods,
+      syncRuntimeRefs,
+    ],
+  );
 }
 
 export type CompanionStore = ReturnType<typeof useCompanionStore>;

@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use serde::Serialize;
 use tauri::webview::{Cookie, NewWindowResponse, PageLoadEvent, WebviewBuilder};
@@ -31,6 +31,51 @@ const BROWSER_DIR: &str = "browser";
 const RESYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
 static RUNNER_ROOT: OnceLock<std::sync::Mutex<Option<PathBuf>>> = OnceLock::new();
+
+struct ResyncQueue<H> {
+    next_epoch: u64,
+    pending: BTreeMap<String, (u64, H)>,
+}
+
+impl<H> Default for ResyncQueue<H> {
+    fn default() -> Self {
+        Self { next_epoch: 0, pending: BTreeMap::new() }
+    }
+}
+
+impl<H> ResyncQueue<H> {
+    fn next_epoch(&mut self) -> u64 {
+        self.next_epoch = self.next_epoch.wrapping_add(1).max(1);
+        self.next_epoch
+    }
+
+    fn schedule(&mut self, profile: &str, epoch: u64, handle: H) -> Option<H> {
+        self.pending.insert(profile.to_string(), (epoch, handle)).map(|(_, h)| h)
+    }
+
+    fn take_if_current(&mut self, profile: &str, epoch: u64) -> bool {
+        if self.pending.get(profile).is_some_and(|(current, _)| *current == epoch) {
+            self.pending.remove(profile);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cancel(&mut self, profile: &str) -> Option<H> {
+        self.pending.remove(profile).map(|(_, h)| h)
+    }
+}
+
+static PENDING_RESYNC: LazyLock<std::sync::Mutex<ResyncQueue<tauri::async_runtime::JoinHandle<()>>>> =
+    LazyLock::new(Default::default);
+
+fn cancel_resync(profile: &str) {
+    let previous = PENDING_RESYNC.lock().ok().and_then(|mut queue| queue.cancel(profile));
+    if let Some(handle) = previous {
+        handle.abort();
+    }
+}
 
 pub type Grants = BTreeMap<String, String>;
 
@@ -144,15 +189,35 @@ async fn write_grants_for(app: &AppHandle, root: &Path, grants: &Grants, only_pr
 pub fn resync_soon(app: &AppHandle, profile: &str) {
     let Some(root) = known_root() else { return };
     if !read_grants(&root).values().any(|p| p == profile) {
+        cancel_resync(profile);
         return;
     }
     let app = app.clone();
-    let profile = profile.to_string();
-    tauri::async_runtime::spawn(async move {
+    let profile_key = profile.to_string();
+    let Ok(mut queue) = PENDING_RESYNC.lock() else { return };
+    let epoch = queue.next_epoch();
+    let task_profile = profile_key.clone();
+    let handle = tauri::async_runtime::spawn(async move {
         tokio::time::sleep(RESYNC_AFTER).await;
-        let grants = read_grants(&root);
-        let _ = write_grants_for(&app, &root, &grants, Some(&profile)).await;
+        let current = PENDING_RESYNC
+            .lock()
+            .ok()
+            .is_some_and(|mut q| q.take_if_current(&task_profile, epoch));
+        if !current {
+            return;
+        }
+        let Some(latest_root) = known_root() else { return };
+        let grants = read_grants(&latest_root);
+        if !grants.values().any(|p| p == &task_profile) {
+            return;
+        }
+        let _ = write_grants_for(&app, &latest_root, &grants, Some(&task_profile)).await;
     });
+    let previous = queue.schedule(&profile_key, epoch, handle);
+    drop(queue);
+    if let Some(prev) = previous {
+        prev.abort();
+    }
 }
 
 #[tauri::command]
@@ -177,9 +242,14 @@ pub async fn browser_grant(app: AppHandle, window: WebviewWindow, agent_id: Stri
             write_grants_for(&app, &root, &only, None).await?;
         }
         None => {
-            grants.remove(&agent.to_string());
+            let removed = grants.remove(&agent.to_string());
             write_private(&grants_dir(&root).join(GRANTS_FILE), &serde_json::to_vec_pretty(&grants).map_err(|e| e.to_string())?)?;
             let _ = std::fs::remove_file(grant_file(&root, &agent));
+            if let Some(old_profile) = removed {
+                if !grants.values().any(|p| p == &old_profile) {
+                    cancel_resync(&old_profile);
+                }
+            }
         }
     }
     Ok(grants)
@@ -656,5 +726,22 @@ mod tests {
         assert!(clean_profile("").is_err());
         assert!(clean_profile(&"x".repeat(41)).is_err());
         assert!(clean_profile("a\nb").is_err());
+    }
+
+    #[test]
+    fn cookie_resync_coalesces_per_profile() {
+        let mut queue: ResyncQueue<&str> = ResyncQueue::default();
+        let e1 = queue.next_epoch();
+        assert_eq!(queue.schedule("Work", e1, "first"), None);
+        let e2 = queue.next_epoch();
+        assert_eq!(queue.schedule("Work", e2, "second"), Some("first"));
+        assert_ne!(e1, e2);
+        let e_other = queue.next_epoch();
+        assert_eq!(queue.schedule("Personal", e_other, "personal"), None);
+        assert!(!queue.take_if_current("Work", e1));
+        assert!(queue.take_if_current("Work", e2));
+        assert!(!queue.take_if_current("Work", e2));
+        assert_eq!(queue.cancel("Personal"), Some("personal"));
+        assert!(!queue.take_if_current("Personal", e_other));
     }
 }

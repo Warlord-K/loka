@@ -11,6 +11,14 @@ pub struct MessagePage {
     limit: Option<i64>,
     after: Option<DateTime<Utc>>,
     before: Option<DateTime<Utc>>,
+    around: Option<Uuid>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum MessagesResponse {
+    List(Vec<AgentMessage>),
+    Window(loka_shared::world::MessageWindow),
 }
 
 pub async fn list_replies(
@@ -48,7 +56,24 @@ pub async fn list_messages(
     Extension(user): Extension<UserId>,
     Path(id): Path<Uuid>,
     Query(q): Query<MessagePage>,
-) -> Result<Json<Vec<AgentMessage>>, StatusCode> {
+) -> Result<Json<MessagesResponse>, StatusCode> {
+    if let Some(around) = q.around {
+        let limit = q.limit.unwrap_or(60).clamp(1, 200);
+        let (mut window, owner) = state
+            .world
+            .messages_around_with_owner(id, user.0, around, limit)
+            .await
+            .map_err(internal)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        if owner != Some(user.0) {
+            for message in &mut window.messages {
+                if message.meta.get("clarify_request").is_some_and(Value::is_object) {
+                    message.meta["clarify_request"] = Value::Bool(true);
+                }
+            }
+        }
+        return Ok(Json(MessagesResponse::Window(window)));
+    }
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let (mut rows, owner) = state
         .world
@@ -67,7 +92,7 @@ pub async fn list_messages(
             }
         }
     }
-    Ok(Json(rows))
+    Ok(Json(MessagesResponse::List(rows)))
 }
 
 #[derive(Deserialize)]
@@ -118,7 +143,7 @@ pub(crate) async fn attachment_meta(state: &AppState, viewer: &Viewer, ids: &[Uu
     }
     Ok(json!(found
         .into_iter()
-        .map(|u| json!({ "id": u.id, "mime": u.mime, "name": u.name, "url": format!("/api/world/uploads/{}", u.id) }))
+        .map(|u| json!({ "id": u.id, "mime": u.mime, "name": u.name, "size": u.size, "url": format!("/api/world/uploads/{}", u.id) }))
         .collect::<Vec<_>>()))
 }
 
@@ -585,6 +610,7 @@ pub async fn post_message(
         let agent = load(&state, id).await?;
         let said = crate::routes::quick::Said { text, attachments: &attachments, spoken: body.spoken, quote: quote.as_ref() };
         if let Some(msg) = crate::routes::quick::reply_in_thread(&state, &viewer, &agent, root, &said).await? {
+            settle_inputs_for_reply(&state, id, user.0, None, Some(root), quote.as_ref(), text).await;
             return Ok((StatusCode::CREATED, Json(msg)));
         }
     }
@@ -891,6 +917,7 @@ pub async fn post_message(
                     .map_err(internal)?;
             }
             tx.commit().await.map_err(|e| internal(e.into()))?;
+            settle_inputs_for_reply(&state, id, user.0, Some(ask), reply_to, quote.as_ref(), text).await;
             return Ok((StatusCode::CREATED, Json(msg)));
         }
         if origin.is_some_and(|origin| origin.is_object()) {
@@ -971,6 +998,7 @@ pub async fn post_message(
                 .await
                 .map_err(internal)?;
             if let (ClarificationAnswer::Answered { .. }, Some(message)) = (&answer, message) {
+                settle_inputs_for_reply(&state, id, user.0, Some(ask), reply_to, quote.as_ref(), text).await;
                 return Ok((StatusCode::CREATED, Json(message)));
             }
             answer
@@ -1061,6 +1089,7 @@ pub async fn post_message(
     if let (Some(kind), Some(card)) = (setup_card, body.answers) {
         crate::routes::setup_scan::answer(&state, &user, id, card, kind, text).await?;
     }
+    settle_inputs_for_reply(&state, id, user.0, body.answers.filter(|_| !plan_undecided), reply_to, quote.as_ref(), text).await;
     Ok((StatusCode::CREATED, Json(msg)))
 }
 

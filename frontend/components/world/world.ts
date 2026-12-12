@@ -809,7 +809,11 @@ export function buildWorld(guide: Resident | null, residents: Resident[], items:
     reserve(tx, ty, tx + 1, ty + 1);
     const x = tx * T + 8;
     const y = ty * T + 13;
-    const quest = { ...resident.look, accessories: withGear(resident.look.accessories ?? [], resident.quest) };
+    const baseAcc = resident.look.accessories ?? [];
+    const questAcc = withGear(baseAcc, resident.quest);
+    const sameGear = questAcc.length === baseAcc.length && questAcc.every((a, i) => a === baseAcc[i]);
+    const sheet = buildSheet(resident.look);
+    const questSheet = sameGear ? sheet : buildSheet({ ...resident.look, accessories: questAcc });
     npcs.push({
       resident,
       tx,
@@ -818,8 +822,8 @@ export function buildWorld(guide: Resident | null, residents: Resident[], items:
       y,
       homeX: x,
       homeY: y,
-      sheet: buildSheet(resident.look),
-      questSheet: buildSheet(quest),
+      sheet,
+      questSheet,
       dir,
       mode: "home",
       path: [],

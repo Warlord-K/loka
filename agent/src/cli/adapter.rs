@@ -64,6 +64,7 @@ pub struct CliCapabilities {
     pub supports_vertex_adc_file: bool,
     pub always_report_in_tools_check: bool,
     pub effort_levels: &'static [&'static str],
+    pub supports_native_persistent_reasoning: bool,
 }
 
 #[derive(Default)]

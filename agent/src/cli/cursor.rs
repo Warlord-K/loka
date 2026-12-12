@@ -37,6 +37,7 @@ const CAPABILITIES: CliCapabilities = CliCapabilities {
     supports_vertex_adc_file: false,
     always_report_in_tools_check: true,
     effort_levels: &[],
+    supports_native_persistent_reasoning: false,
 };
 
 pub(crate) fn cursor_signed_in(text: &str) -> bool {

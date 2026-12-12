@@ -38,7 +38,70 @@ const MEMORY_SECTION: &str = "## Remembered from quick chats";
 const THREAD_CONTEXT: i64 = 16;
 const RUN_COLUMNS: &str = "id, session_id, agent_id, task_id, kind, status, fork_from, prompt, output, error,
                            timeout_secs, cost_usd, input_tokens, cached_input_tokens, cache_usage_measured, cache_write_input_tokens, output_tokens, stable_head_fingerprint,
-                           created_at, started_at, finished_at";
+                           created_at, started_at, finished_at, request";
+
+pub fn attachment_note(attachments: &Value, files: &Value) -> String {
+    let images = attachments
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter(|a| a.get("mime").and_then(Value::as_str).is_none_or(|mime| crate::media::IMAGE_TYPES.contains(&mime)))
+                .count()
+        })
+        .unwrap_or(0);
+    let mut out = match images {
+        0 => String::new(),
+        1 => "\n(1 image attached, you can see it)".into(),
+        n => format!("\n({n} images attached, you can see them)"),
+    };
+    let db_sizes: std::collections::HashMap<&str, usize> = attachments
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let id = a.get("id").and_then(Value::as_str)?;
+            let size = a.get("size").and_then(Value::as_u64).and_then(|s| usize::try_from(s).ok())?;
+            Some((id, size))
+        })
+        .collect();
+    let mut total = 0usize;
+    for file in files.as_array().into_iter().flatten() {
+        let name = file.get("name").and_then(Value::as_str).unwrap_or("file");
+        let mime = file.get("mime").and_then(Value::as_str).unwrap_or("unknown type");
+        let file_id = file.get("id").and_then(Value::as_str);
+        let size = file_id
+            .and_then(|id| db_sizes.get(id).copied())
+            .or_else(|| file.get("size").and_then(Value::as_u64).and_then(|s| usize::try_from(s).ok()));
+        let skip_reason = size.and_then(|bytes| crate::media::check_caps(&mut total, bytes).err());
+        match file.get("text").and_then(Value::as_str) {
+            Some(text) => {
+                let cut = if file.get("truncated").and_then(Value::as_bool) == Some(true) { " (cut short)" } else { "" };
+                out.push_str(&format!("\n[attached file {name}{cut}]\n```\n{text}\n```"));
+            }
+            None => {
+                let id = file.get("id").and_then(Value::as_str).map(|id| format!(", upload {id}")).unwrap_or_default();
+                match skip_reason {
+                    Some(crate::media::SkipReason::FileTooLarge) => {
+                        out.push_str(&format!(
+                            "\n(attached file {name}, {mime}{id}: was not saved on disk because it exceeds the {} MB per-file limit)",
+                            crate::media::MAX_ATTACHED_FILE / (1024 * 1024)
+                        ));
+                    }
+                    Some(crate::media::SkipReason::TotalTooLarge) => {
+                        out.push_str(&format!(
+                            "\n(attached file {name}, {mime}{id}: was not saved on disk because the {} MB total run attachment limit was reached)",
+                            crate::media::MAX_ATTACHED_TOTAL / (1024 * 1024)
+                        ));
+                    }
+                    None => {
+                        out.push_str(&format!("\n(attached file {name}, {mime}{id}: saved on disk below for you to open with your file tools)"));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
 
 pub fn thread_root(session: &AgentSession) -> Option<Uuid> {
     session.asked_by.as_ref()?.get("thread_root")?.as_str()?.parse().ok()
@@ -295,6 +358,10 @@ impl WorldStore {
     }
 
     pub async fn queue_quick(&self, session: &AgentSession, prompt: &str) -> Result<SessionRun> {
+        self.queue_quick_with_attachments(session, prompt, &json!([])).await
+    }
+
+    pub async fn queue_quick_with_attachments(&self, session: &AgentSession, prompt: &str, attachments: &Value) -> Result<SessionRun> {
         let mut tx = self.pool().begin().await?;
         let status = sqlx::query_scalar::<_, String>("SELECT status FROM agent_sessions WHERE id = $1 AND role = 'quick' FOR UPDATE")
             .bind(session.id)
@@ -304,15 +371,20 @@ impl WorldStore {
         if status == "archived" {
             bail!("this quick chat is closed; start a new one");
         }
+        let request = attachments
+            .as_array()
+            .filter(|list| !list.is_empty())
+            .map(|_| json!({ "attachments": attachments }));
         let run = sqlx::query_as::<_, SessionRun>(&format!(
-            "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt, timeout_secs)
-             VALUES ($1, $2, 'quick', 'queued', $3, $4)
+            "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt, timeout_secs, request)
+             VALUES ($1, $2, 'quick', 'queued', $3, $4, $5)
              RETURNING {RUN_COLUMNS}"
         ))
         .bind(session.id)
         .bind(session.agent_id)
         .bind(prompt)
         .bind(TIMEOUT_SECS)
+        .bind(&request)
         .fetch_one(&mut *tx)
         .await?;
         sqlx::query("UPDATE agent_sessions SET status = 'active', updated_at = NOW() WHERE id = $1")
@@ -978,5 +1050,96 @@ mod tests {
         assert_eq!(session_effort("claude", Some(&json!({ "effort": "invalid" }))).as_deref(), Some("medium"));
         assert_eq!(session_effort("claude", None).as_deref(), Some("medium"));
         assert_eq!(asked_effort(Some(&json!({ "effort": "low" }))).as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn attachment_note_describes_images_inlined_text_and_binary_files() {
+        let attachments = json!([
+            { "id": "00000000-0000-0000-0000-000000000001", "mime": "image/png", "name": "shot.png" },
+            { "id": "00000000-0000-0000-0000-000000000002", "mime": "text/csv", "name": "rows.csv" },
+            { "id": "00000000-0000-0000-0000-000000000003", "mime": "application/pdf", "name": "spec.pdf" }
+        ]);
+        let files = json!([
+            { "id": "00000000-0000-0000-0000-000000000002", "mime": "text/csv", "name": "rows.csv", "text": "a,b\n1,2", "truncated": false },
+            { "id": "00000000-0000-0000-0000-000000000003", "mime": "application/pdf", "name": "spec.pdf" }
+        ]);
+        let note = attachment_note(&attachments, &files);
+        assert!(note.contains("(1 image attached, you can see it)"));
+        assert!(note.contains("[attached file rows.csv]\n```\na,b\n1,2\n```"));
+        assert!(note.contains("attached file spec.pdf, application/pdf, upload 00000000-0000-0000-0000-000000000003: saved on disk below for you to open with your file tools"));
+        assert_eq!(attachment_note(&json!([]), &json!([])), "");
+
+        let nine_mb = 9 * 1024 * 1024;
+        let three_pdfs = json!([
+            { "id": "00000000-0000-0000-0000-000000000011", "mime": "application/pdf", "name": "a.pdf", "size": nine_mb },
+            { "id": "00000000-0000-0000-0000-000000000012", "mime": "application/pdf", "name": "b.pdf", "size": nine_mb },
+            { "id": "00000000-0000-0000-0000-000000000013", "mime": "application/pdf", "name": "c.pdf", "size": nine_mb }
+        ]);
+        let files_without_size = json!([
+            { "id": "00000000-0000-0000-0000-000000000011", "mime": "application/pdf", "name": "a.pdf" },
+            { "id": "00000000-0000-0000-0000-000000000012", "mime": "application/pdf", "name": "b.pdf" },
+            { "id": "00000000-0000-0000-0000-000000000013", "mime": "application/pdf", "name": "c.pdf" }
+        ]);
+        let multi = attachment_note(&three_pdfs, &files_without_size);
+        assert!(multi.contains("a.pdf, application/pdf, upload 00000000-0000-0000-0000-000000000011: saved on disk below"));
+        assert!(multi.contains("b.pdf, application/pdf, upload 00000000-0000-0000-0000-000000000012: saved on disk below"));
+        assert!(multi.contains("c.pdf, application/pdf, upload 00000000-0000-0000-0000-000000000013: was not saved on disk because the 24 MB total run attachment limit was reached"));
+        assert!(!multi.contains("c.pdf, application/pdf, upload 00000000-0000-0000-0000-000000000013: saved on disk below"));
+    }
+    #[tokio::test]
+    async fn quick_run_attachments_are_returned_for_run_and_cloned_retries() -> Result<()> {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
+            return Ok(());
+        };
+        let store = WorldStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Sam', 'write') RETURNING id")
+            .bind(format!("quick-att-{tag}@test.dev"))
+            .fetch_one(&pool)
+            .await?;
+        crate::orgs::join_default_for_tests(&pool, owner, None).await?;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Quill', 'claude', 'haiku', $2) RETURNING id",
+        )
+        .bind(format!("quick-att-{tag}"))
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, status)
+             VALUES ($1, 'main', 'claude', 'haiku', 'main-cli', 'active')",
+        )
+        .bind(agent_id)
+        .execute(&pool)
+        .await?;
+        let session = store
+            .open_quick(Opening { agent_id, user_id: owner, asker: "Sam", text: "shot.png", choice: &AsideChoice::default(), thread_root: None })
+            .await?;
+        let img = store.insert_upload("image/png", "shot.png", b"\x89PNG\r\n\x1a\n", Some(owner)).await?;
+        let attachments = json!([{ "id": img.id, "mime": "image/png", "name": "shot.png", "url": format!("/api/world/uploads/{}", img.id) }]);
+        let run = store.queue_quick_with_attachments(&session, "Sam: \n[attached: shot.png]", &attachments).await?;
+        let payloads = store.run_answer_payloads(run.id).await?;
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0]["attachments"][0]["id"], json!(img.id));
+        let mut tx = pool.begin().await?;
+        let retried = crate::world::clone_run(
+            &mut tx,
+            run.id,
+            crate::world::RunClone {
+                kind: None,
+                fork_from: None,
+                prompt: &run.prompt,
+                activity: None,
+                retry_cause: Some("cli_error"),
+                not_before: None,
+                retry: true,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        let retry_payloads = store.run_answer_payloads(retried.id).await?;
+        assert_eq!(retry_payloads.len(), 1);
+        assert_eq!(retry_payloads[0]["attachments"][0]["id"], json!(img.id));
+        Ok(())
     }
 }

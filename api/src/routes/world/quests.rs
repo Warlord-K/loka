@@ -14,10 +14,11 @@ pub async fn list_quests(
         .collect();
     let ids: Vec<Uuid> = tasks.iter().map(|t| t.id).collect();
     let milestone_store = MilestoneStore::new(state.world.pool().clone());
-    let (milestones, mut decisions, mut waits) = tokio::try_join!(
+    let (milestones, mut decisions, mut waits, mut persistent_summaries) = tokio::try_join!(
         milestone_store.for_tasks(&ids),
         state.world.decision_summaries_for(&ids, &viewer),
-        state.world.active_quest_waits_for_tasks(&ids)
+        state.world.active_quest_waits_for_tasks(&ids),
+        state.world.persistent_summaries_for_tasks(&ids)
     )
     .map_err(internal)?;
     let mut by_task: std::collections::HashMap<Uuid, Vec<_>> = std::collections::HashMap::new();
@@ -28,6 +29,7 @@ pub async fn list_quests(
         task.milestones = by_task.remove(&task.id).unwrap_or_default();
         task.decisions = decisions.remove(&task.id);
         task.active_wait = waits.remove(&task.id);
+        task.persistent_summary = persistent_summaries.remove(&task.id);
     }
     Ok(Json(tasks))
 }
@@ -137,6 +139,125 @@ pub async fn quest_cancel_wait(
     }
 }
 
+#[derive(Deserialize)]
+pub struct SwitchModelBody {
+    cli: String,
+    model: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+pub async fn quest_reasoning(
+    State(state): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    Path(task_id): Path<Uuid>,
+) -> axum::response::Response {
+    let task = match quest_task(&state, &viewer, task_id).await {
+        Ok(task) => task,
+        Err(status) => return status.into_response(),
+    };
+    match state.world.reasoning_ledger(task.id).await {
+        Ok(Some(ledger)) => (StatusCode::OK, Json(ledger)).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => internal(error).into_response(),
+    }
+}
+
+pub async fn update_quest_reasoning(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Extension(viewer): Extension<Viewer>,
+    Path(task_id): Path<Uuid>,
+    Json(body): Json<loka_shared::persistent_reasoning::ReasoningPatch>,
+) -> axum::response::Response {
+    let task = match quest_task(&state, &viewer, task_id).await {
+        Ok(task) => task,
+        Err(status) => return status.into_response(),
+    };
+    let agent = match task.assigned_agent_id {
+        Some(id) => match state.world.get_agent(id).await {
+            Ok(agent) => agent,
+            Err(error) => return internal(error).into_response(),
+        },
+        None => None,
+    };
+    if !agent.as_ref().is_some_and(|agent| access::can_manage(&viewer, agent))
+        && viewer.role != Role::Admin
+        && task.user_id != viewer.user
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Only people who can manage this quest can edit its reasoning state." })),
+        )
+            .into_response();
+    }
+    let actor = match state.world.user_display_name(user.0).await {
+        Ok(name) => name.unwrap_or_else(|| "someone".into()),
+        Err(error) => return internal(error).into_response(),
+    };
+    match state.world.patch_reasoning_state(task.id, body, &actor).await {
+        Ok(ledger) => {
+            (StatusCode::OK, Json(ledger)).into_response()
+        }
+        Err(error) => {
+            let msg = error.to_string();
+            if msg.contains("must be") || msg.contains("cannot") || msg.contains("exceed") || msg.contains("no such") {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+            } else {
+                internal(error).into_response()
+            }
+        }
+    }
+}
+
+pub async fn switch_quest_model(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Extension(viewer): Extension<Viewer>,
+    Path(task_id): Path<Uuid>,
+    Json(body): Json<SwitchModelBody>,
+) -> axum::response::Response {
+    let task = match quest_task(&state, &viewer, task_id).await {
+        Ok(task) => task,
+        Err(status) => return status.into_response(),
+    };
+    let agent = match task.assigned_agent_id {
+        Some(id) => match state.world.get_agent(id).await {
+            Ok(agent) => agent,
+            Err(error) => return internal(error).into_response(),
+        },
+        None => None,
+    };
+    if !agent.as_ref().is_some_and(|agent| access::can_manage(&viewer, agent)) && viewer.role != Role::Admin {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Only people who can manage this quest's agent can switch its model." })),
+        )
+            .into_response();
+    }
+    let actor = match state.world.user_display_name(user.0).await {
+        Ok(name) => name.unwrap_or_else(|| "someone".into()),
+        Err(error) => return internal(error).into_response(),
+    };
+    match state
+        .world
+        .switch_quest_executor(task.id, &body.cli, &body.model, body.note.as_deref(), &actor)
+        .await
+    {
+        Ok(switched) => {
+            (StatusCode::ACCEPTED, Json(switched)).into_response()
+        }
+        Err(error) => {
+            let msg = error.to_string();
+            if msg.contains("unsupported") || msg.contains("required") || msg.contains("cannot") || msg.contains("no such") || msg.contains("already") || msg.contains("not valid") {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+            } else {
+                internal(error).into_response()
+            }
+        }
+    }
+}
+
 pub async fn quest_room(
     State(state): State<AppState>,
     Extension(user): Extension<UserId>,
@@ -190,6 +311,7 @@ pub async fn quest_room(
     let parent = state.world.quest_parent(task.id).await.map_err(internal)?;
     let plan_waiting = state.world.plan_waiting(task.id).await.map_err(internal)?;
     let active_wait = state.world.active_quest_wait_for_task(task.id).await.map_err(internal)?;
+    let persistent_summary = state.world.persistent_summary_for_task(task.id).await.map_err(internal)?;
     let mut parts = if task.id == canonical { room_parts } else { state.world.quest_parts(task.id).await.map_err(internal)? };
     if task.id != canonical && viewer.role != Role::Admin && task.user_id != viewer.user {
         parts.retain(|part| part.assigned_agent_id.is_some_and(|agent| usable.contains(&agent)));
@@ -218,6 +340,12 @@ pub async fn quest_room(
             "plan_first": options.plan_first,
             "plan_waiting": plan_waiting,
             "active_wait": active_wait,
+            "persistent_summary": persistent_summary,
+            "persistent_mode": options.persistent_mode,
+            "persistent_deadline_at": options.persistent_deadline_at,
+            "persistent_paused_remaining_secs": options.persistent_paused_remaining_secs,
+            "verify_command": options.verify_command,
+            "persistent_config": options.persistent_config,
             "attempts": options.attempts,
             "attempt_variants": options.attempt_variants,
             "ci_feedback": options.ci_feedback,

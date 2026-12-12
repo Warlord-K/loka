@@ -234,6 +234,7 @@ fn sandbox_spec(opts: &CliOptions<'_>, config: Option<&Path>, agent: Option<&Run
     let mut readable: Vec<PathBuf> = config.and_then(Path::parent).map(Path::to_path_buf).into_iter().collect();
     readable.extend(agent.map(|agent| agent.root.clone()));
     readable.extend(opts.image_paths.iter().cloned());
+    readable.extend(opts.readable_files.iter().cloned());
     crate::sandbox_wrap::Spec {
         working_dir: opts.working_dir.to_path_buf(),
         read_only: opts.approval == crate::cli::Approval::ReadOnly,
@@ -241,6 +242,7 @@ fn sandbox_spec(opts: &CliOptions<'_>, config: Option<&Path>, agent: Option<&Run
         hidden: Vec::new(),
         hide_github_logins: opts.environment.contains_key(crate::github_gate::SOCKET_ENV),
         state,
+        ..Default::default()
     }
 }
 

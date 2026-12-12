@@ -38,6 +38,7 @@ const CAPABILITIES: CliCapabilities = CliCapabilities {
     supports_vertex_adc_file: false,
     always_report_in_tools_check: false,
     effort_levels: EFFORTS,
+    supports_native_persistent_reasoning: false,
 };
 
 impl CliRuntimeAdapter for OpenCodeAdapter {

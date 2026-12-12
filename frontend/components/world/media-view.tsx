@@ -8,9 +8,10 @@ import { isDesktopApp } from "@/lib/desktop";
 import { cn } from "@/lib/utils";
 import { useCopy } from "@/lib/copy";
 import type { Attachment } from "@/lib/world";
+import { CollapsibleContent } from "./controls";
 import { EASE_SMOOTH, SCRIM_MOTION } from "./motion";
-import { clock, PreviewVideo, VideoPlayer } from "./video-player";
-import { ICON_BTN } from "./styles";
+import { clock, PreviewVideo, useNearViewport, VideoPlayer } from "./video-player";
+import { ICON_BTN, MEDIA_FRAME, MEDIA_FRAME_INTERACTIVE } from "./styles";
 import { ZoomableImage } from "./zoomable-image";
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -208,74 +209,128 @@ export function UploadMedia({ src, alt, className, deferProbe = false }: { src: 
       live = false;
     };
   }, [deferred, mime, src]);
-  if (deferred || mime === null) return <span ref={placeholder} aria-hidden className={cn("inline-block h-40 w-64 rounded-lg border-2 border-w-line bg-w-sand", className)} />;
+  if (deferred || mime === null) return <span ref={placeholder} aria-hidden className={cn("inline-block h-40 w-64 bg-w-sand/60", MEDIA_FRAME, className)} />;
   if (isVideo(mime)) return <VideoPlayer src={src} name={alt || "Video"} autoPlay={false} className={className} videoClassName="w-full object-contain" />;
   return <ZoomImage src={src} alt={alt} className={className} />;
 }
 
+const RATIOS_MAX = 512;
+type MediaDims = { ratio: number; naturalW?: number };
+const MEDIA_DIMS = new Map<string, MediaDims>();
+
+function rememberDims(url: string, ratio: number, naturalW?: number): void {
+  MEDIA_DIMS.delete(url);
+  MEDIA_DIMS.set(url, { ratio, naturalW });
+  if (MEDIA_DIMS.size > RATIOS_MAX) {
+    const oldest = MEDIA_DIMS.keys().next().value;
+    if (oldest !== undefined) MEDIA_DIMS.delete(oldest);
+  }
+}
+
+function clampRatio(ratio: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, ratio));
+}
+
 export function ZoomImage({ src, alt, className }: { src: string; alt: string; className?: string }) {
   const [open, setOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const near = useNearViewport(buttonRef);
+  const [box, setBox] = useState<{ width: number; height: number } | null>(null);
+  const measure = (el: HTMLImageElement | null) => {
+    if (!el?.complete || !el.naturalWidth) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      setBox((prev) =>
+        prev && Math.abs(prev.width - rect.width) < 1 && Math.abs(prev.height - rect.height) < 1
+          ? prev
+          : { width: rect.width, height: rect.height },
+      );
+    }
+  };
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} aria-label={alt ? `Open ${alt}` : "Open larger"} className="inline-block cursor-zoom-in align-top">
-        <img src={src} alt={alt} loading="lazy" className={className} />
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={() => setOpen(true)}
+        aria-label={alt ? `Open ${alt}` : "Open larger"}
+        style={!near && box ? { width: `${box.width}px`, height: `${box.height}px` } : undefined}
+        className={cn("inline-block max-w-full cursor-zoom-in align-top outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal", MEDIA_FRAME_INTERACTIVE)}
+      >
+        {near || !box ? (
+          <img src={src} alt={alt} loading="lazy" decoding="async" ref={measure} onLoad={(e) => measure(e.currentTarget)} className={cn("block max-h-80 w-auto max-w-full object-contain", className)} />
+        ) : (
+          <span aria-hidden className={cn("block h-full w-full bg-w-sand/40", className)} />
+        )}
       </button>
       <AnimatePresence>{open && <Lightbox key="zoom" items={[{ id: src, mime: "image/png", name: alt, url: src }]} onClose={() => setOpen(false)} />}</AnimatePresence>
     </>
   );
 }
 
-const RATIOS = new Map<string, number>();
-
 function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; single: boolean }) {
   const url = mediaUrl(item);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const near = useNearViewport(hostRef);
   const [loaded, setLoaded] = useState(false);
-  const [ratio, setRatio] = useState<number | undefined>(() => RATIOS.get(url));
+  const [dims, setDims] = useState<MediaDims | undefined>(() => MEDIA_DIMS.get(url));
+  useEffect(() => {
+    if (!near && dims) setLoaded(false);
+  }, [near, dims]);
   const measure = (el: HTMLImageElement | null) => {
-    if (!el?.complete || !el.naturalWidth) return;
+    if (!el?.complete || !el.naturalWidth || !el.naturalHeight) return;
     setLoaded(true);
-    const r = el.naturalWidth / el.naturalHeight;
-    RATIOS.set(url, r);
-    setRatio(r);
+    const ratio = el.naturalWidth / el.naturalHeight;
+    rememberDims(url, ratio, el.naturalWidth);
+    setDims((prev) =>
+      prev && Math.abs(prev.ratio - ratio) < 0.005 && prev.naturalW === el.naturalWidth
+        ? prev
+        : { ratio, naturalW: el.naturalWidth },
+    );
   };
-  if (isVideo(item.mime)) return <VideoTile item={item} url={url} onOpen={onOpen} />;
-  const maxW = single ? 24 : 22;
-  const maxH = single ? 18 : 10;
-  const tileWidth = ratio ? Math.max(2.5, Math.min(maxW, maxH * ratio)) : undefined;
+  if (isVideo(item.mime)) return <VideoTile item={item} url={url} single={single} onOpen={onOpen} />;
+  const maxW = single ? 32 : 20;
+  const maxH = single ? 22 : 14;
+  const displayRatio = dims ? clampRatio(dims.ratio, 0.35, 6) : undefined;
+  const smallCap = dims?.naturalW && dims.naturalW < 256 ? Math.max(4, dims.naturalW / 16) : maxW;
+  const tileWidth = displayRatio ? Math.max(4.5, Math.min(maxW, smallCap, maxH * displayRatio)) : undefined;
+  const showImg = near || !dims;
   return (
-    <div className="group/media relative shrink-0" style={ratio && tileWidth ? { width: `min(100%, ${tileWidth.toFixed(3)}rem)` } : undefined}>
+    <div ref={hostRef} className="group/media relative max-w-full shrink-0" style={displayRatio && tileWidth ? { width: `${tileWidth.toFixed(3)}rem`, maxWidth: "100%" } : undefined}>
     <MediaActions url={url} name={item.name || "picture"} onOpen={onOpen} />
     <button
       type="button"
       onClick={onOpen}
       aria-label={item.name ? `Open ${item.name}` : "Open picture"}
       className={cn(
-        "group relative block w-full shrink-0 cursor-zoom-in overflow-hidden rounded-lg border-2 border-w-ink bg-w-card outline-hidden transition-transform duration-150 ease-w-press focus-visible:ring-2 focus-visible:ring-w-teal active:scale-[0.98] motion-reduce:transform-none",
-        !ratio && (single ? "h-48 w-[min(18rem,100%)] bg-w-sand/60" : "h-32 w-40 bg-w-sand/60"),
+        "group block w-full shrink-0 cursor-zoom-in outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal",
+        MEDIA_FRAME_INTERACTIVE,
+        !loaded ? "bg-w-sand/45" : "bg-w-sand/20",
+        !displayRatio && (single ? "h-48 w-80 max-w-full" : "h-36 w-44 max-w-full"),
       )}
       style={
-        ratio && tileWidth
+        displayRatio
           ? {
-              width: `min(100%, ${tileWidth.toFixed(3)}rem)`,
-              aspectRatio: String(ratio),
-              minHeight: "2rem",
-              maxHeight: `${maxH}rem`,
+              aspectRatio: String(displayRatio),
+              minHeight: "3rem",
             }
           : undefined
       }
     >
-      <img
-        src={url}
-        alt={item.name || "Attached picture"}
-        loading="lazy"
-        decoding="async"
-        onLoad={(e) => measure(e.currentTarget)}
-        ref={measure}
-        className={cn(
-          "block h-full w-full object-contain transition-opacity duration-300 ease-w-out",
-          loaded ? "opacity-100" : "opacity-0",
-        )}
-      />
+      {showImg && (
+        <img
+          src={url}
+          alt={item.name || "Attached picture"}
+          loading="lazy"
+          decoding="async"
+          onLoad={(e) => measure(e.currentTarget)}
+          ref={measure}
+          className={cn(
+            "block h-full w-full object-contain transition-opacity duration-300 ease-w-out",
+            loaded ? "opacity-100" : "opacity-0",
+          )}
+        />
+      )}
     </button>
     </div>
   );
@@ -286,7 +341,7 @@ const MEDIA_BTN = "grid size-7 place-items-center rounded-md text-w-text2 transi
 function MediaActions({ url, name, onOpen }: { url: string; name: string; onOpen: () => void }) {
   const [copied, copy] = useCopy();
   return (
-    <span className="pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-lg border-2 border-w-ink bg-w-paper p-0.5 opacity-0 shadow-[0_2px_0_rgb(var(--w-ink))] transition-[opacity,transform,translate,scale,rotate] duration-150 ease-w-out transform-[translateY(-0.125rem)] group-focus-within/media:pointer-events-auto group-focus-within/media:opacity-100 group-focus-within/media:transform-none group-hover/media:pointer-events-auto group-hover/media:opacity-100 group-hover/media:transform-none motion-reduce:transform-none pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 pointer-coarse:transform-none">
+    <span className="pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-lg bg-w-paper/92 p-0.5 opacity-0 shadow-[0_2px_10px_var(--w-media-shadow-far)] ring-1 ring-inset ring-w-ink/15 backdrop-blur-xs transition-[opacity,transform,translate,scale,rotate] duration-150 ease-w-out transform-[translateY(-0.125rem)] group-focus-within/media:pointer-events-auto group-focus-within/media:opacity-100 group-focus-within/media:transform-none group-hover/media:pointer-events-auto group-hover/media:opacity-100 group-hover/media:transform-none motion-reduce:transform-none pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 pointer-coarse:transform-none">
       <a href={url} download={name} onClick={(e) => e.stopPropagation()} aria-label={`Download ${name}`} className={MEDIA_BTN}>
         <DownloadSimple size={15} weight="bold" />
       </a>
@@ -300,25 +355,42 @@ function MediaActions({ url, name, onOpen }: { url: string; name: string; onOpen
   );
 }
 
-function VideoTile({ item, url, onOpen }: { item: Attachment; url: string; onOpen: () => void }) {
+function VideoTile({ item, url, single, onOpen }: { item: Attachment; url: string; single: boolean; onOpen: () => void }) {
   const [duration, setDuration] = useState(0);
+  const [ratio, setRatio] = useState<number>(() => MEDIA_DIMS.get(url)?.ratio ?? 16 / 9);
+  const displayRatio = clampRatio(ratio, 0.4, 4.5);
+  const maxW = single ? 30 : 20;
+  const maxH = single ? 20 : 13;
+  const tileWidth = Math.max(9, Math.min(maxW, maxH * displayRatio));
   return (
-    <span data-media-origin className="group/media relative inline-block w-[min(22rem,100%)] shrink-0">
+    <span data-media-origin className="group/media relative inline-block max-w-full shrink-0" style={{ width: `${tileWidth.toFixed(3)}rem`, maxWidth: "100%" }}>
       <MediaActions url={url} name={item.name || "video"} onOpen={onOpen} />
       <button
         type="button"
         onClick={onOpen}
         aria-label={`Play ${item.name || "video"}`}
-        className="group/play relative block aspect-video w-full overflow-hidden rounded-xl border-2 border-w-ink bg-w-ink text-left shadow-[0_3px_0_rgb(var(--w-ink))] outline-hidden transition-transform duration-150 ease-w-press focus-visible:ring-2 focus-visible:ring-w-teal active:scale-[0.99] motion-reduce:transform-none"
+        style={{ aspectRatio: String(displayRatio) }}
+        className={cn(
+          "group/play block w-full bg-w-ink text-left outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal",
+          MEDIA_FRAME_INTERACTIVE,
+        )}
       >
-        <PreviewVideo src={url} onDuration={setDuration} className="pointer-events-none h-full w-full object-cover" />
-        <span aria-hidden className="absolute inset-0 bg-linear-to-t from-[rgb(var(--w-scrim)/0.85)] via-[rgb(var(--w-scrim)/0.15)] to-transparent" />
-        <span aria-hidden className="absolute left-1/2 top-1/2 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-xl border-2 border-w-onscrim/25 bg-[rgb(var(--w-scrim)/0.55)] text-w-onscrim transition-[background-color,border-color,color,box-shadow,transform,translate,scale,rotate] duration-200 ease-w-out group-hover/play:scale-105 group-hover/play:border-w-ink group-hover/play:bg-w-teal group-hover/play:text-w-strong group-hover/play:shadow-[0_3px_0_rgb(var(--w-ink))] group-focus-visible/play:border-w-ink group-focus-visible/play:bg-w-teal group-focus-visible/play:text-w-strong group-active/play:scale-95 motion-reduce:transform-none">
+        <PreviewVideo
+          src={url}
+          onDuration={setDuration}
+          onRatio={(r) => {
+            rememberDims(url, r);
+            setRatio(r);
+          }}
+          className="pointer-events-none h-full w-full object-contain"
+        />
+        <span aria-hidden className="absolute inset-0 bg-linear-to-t from-[rgb(var(--w-scrim)/0.78)] via-[rgb(var(--w-scrim)/0.1)] to-transparent" />
+        <span aria-hidden className="absolute left-1/2 top-1/2 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-xl bg-[rgb(var(--w-scrim)/0.58)] text-w-onscrim shadow-[0_2px_10px_rgb(0_0_0/0.35)] ring-1 ring-inset ring-w-onscrim/25 backdrop-blur-xs transition-[background-color,color,box-shadow] duration-200 ease-w-out group-hover/play:bg-w-teal group-hover/play:text-w-strong group-hover/play:ring-w-ink/25 group-focus-visible/play:bg-w-teal group-focus-visible/play:text-w-strong">
           <Play size={18} weight="fill" className="translate-x-px" />
         </span>
         <span className="absolute inset-x-3 bottom-2.5 flex items-end justify-between gap-3">
-          <span className="min-w-0 truncate text-w-sm font-semibold text-w-onscrim">{item.name || "Video"}</span>
-          {duration > 0 && <span className="shrink-0 rounded-md bg-[rgb(var(--w-scrim)/0.6)] px-1.5 py-0.5 text-w-2xs font-semibold tabular-nums text-w-onscrim">{clock(duration)}</span>}
+          <span className="min-w-0 truncate text-w-sm font-semibold text-w-onscrim drop-shadow-[0_1px_2px_rgb(0_0_0/0.45)]">{item.name || "Video"}</span>
+          {duration > 0 && <span className="shrink-0 rounded-md bg-[rgb(var(--w-scrim)/0.65)] px-1.5 py-0.5 text-w-2xs font-semibold tabular-nums text-w-onscrim backdrop-blur-xs">{clock(duration)}</span>}
         </span>
       </button>
     </span>
@@ -348,16 +420,16 @@ export function MediaGrid({ items, collapsed }: { items: Attachment[]; collapsed
             </span>
           )}
           <span>{open ? "Hide" : `Show ${mediaSummary(items)}`}</span>
-          <CaretDown size={12} weight="bold" className={cn("transition-transform motion-reduce:transition-none", open && "rotate-180")} />
+          <CaretDown size={12} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", open && "rotate-180")} />
         </button>
       )}
-      {open && (
-        <div className="mt-1.5 flex flex-wrap items-start gap-2">
+      <CollapsibleContent open={open}>
+        <div className="mt-2 flex flex-wrap items-start gap-2.5">
           {items.map((a, i) => (
             <Tile key={a.id} item={a} single={items.length === 1} onOpen={() => setZoom(i)} />
           ))}
         </div>
-      )}
+      </CollapsibleContent>
       <AnimatePresence>{zoom !== null && <Lightbox key="zoom" items={items} start={zoom} onClose={() => setZoom(null)} />}</AnimatePresence>
     </>
   );

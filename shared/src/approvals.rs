@@ -270,6 +270,103 @@ fn clause_has_write_intent(clause: &str) -> bool {
             )
         })
 }
+fn clause_has_read_intent(clause: &str) -> bool {
+    let lower = clause.to_ascii_lowercase();
+    if lower.contains("read-only") || lower.contains("read only") || lower.contains("readonly") {
+        return true;
+    }
+    clause
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .any(|word| matches!(word.to_ascii_lowercase().as_str(), "read" | "reads" | "reading" | "open" | "access" | "use" | "point" | "load"))
+}
+
+fn clean_readable_adc_candidate(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | ':'))
+        .trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return None;
+    }
+    if trimmed.contains("://")
+        || trimmed.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | '\0')
+        })
+    {
+        return None;
+    }
+    let normalized = if let Some(rest) = trimmed.strip_prefix("$HOME/") {
+        format!("~/{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("${HOME}/") {
+        format!("~/{rest}")
+    } else {
+        trimmed.to_string()
+    };
+    let path = normalized.trim_end_matches('/');
+    if path.is_empty() || path.contains('$') {
+        return None;
+    }
+    let sub = if let Some(rest) = path.strip_prefix("~/") {
+        if rest.contains('~') {
+            return None;
+        }
+        rest
+    } else {
+        let rest = path.strip_prefix("/Users/").or_else(|| path.strip_prefix("/home/"))?;
+        if path.contains('~') {
+            return None;
+        }
+        let (user, sub) = rest.split_once('/')?;
+        if user.is_empty() || user.starts_with('.') || user == ".." {
+            return None;
+        }
+        sub
+    };
+    let mut parts = sub.split('/');
+    if parts.next() != Some(".config") {
+        return None;
+    }
+    let dir = parts.next()?;
+    let file = parts.next()?;
+    if parts.next().is_some()
+        || dir.is_empty()
+        || dir.starts_with('.')
+        || dir == ".."
+        || dir.eq_ignore_ascii_case("gcloud")
+        || file != "application_default_credentials.json"
+    {
+        return None;
+    }
+    Some(path.to_string())
+}
+
+pub fn readable_adc_paths_from_env(value: &str) -> Vec<String> {
+    readable_adc_paths_from_actions(&parse_env(value))
+}
+
+pub fn readable_adc_paths_from_actions(actions: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for action in actions {
+        for clause in allow_clauses(action) {
+            if !clause_has_read_intent(clause) {
+                continue;
+            }
+            for word in clause.split(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | '`')
+            }) {
+                let word = word.trim();
+                if word.is_empty() {
+                    continue;
+                }
+                if let Some(path) = clean_readable_adc_candidate(word) {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
 
 fn clean_path_components(rest: &str) -> Option<Vec<&str>> {
     if rest.is_empty() {
@@ -494,6 +591,25 @@ mod tests {
         let encoded = serde_json::to_string(&actions).unwrap();
         assert_eq!(writable_paths_from_env(&encoded), writable_paths_from_actions(&actions));
     }
+    #[test]
+    fn extracts_only_safe_non_gcloud_adc_paths_from_allow_rules() {
+        let actions = vec![
+            "Vertex login file for Vertex agents: quests may read the dedicated Google login file ~/.config/vertex-login/application_default_credentials.json. Loka's quest sandbox gives read-only access to that one file. Limits: never read or change ~/.config/gcloud/application_default_credentials.json or ~/.config/other/application_default_credentials.json".to_string(),
+            "Read $HOME/.config/vertex-team/application_default_credentials.json and /Users/me/.config/alt-adc/application_default_credentials.json; never read ~/.config/blocked/application_default_credentials.json".to_string(),
+            "May read ~/.config/gcloud/application_default_credentials.json, ~/.config/GCLOUD/application_default_credentials.json, ~/.config/vertex-login/other.json, ~/.config/../.ssh/id_ed25519, ~/.config/.hidden/application_default_credentials.json, ~/.config/a/b/application_default_credentials.json, /etc/application_default_credentials.json".to_string(),
+        ];
+        assert_eq!(
+            readable_adc_paths_from_actions(&actions),
+            vec![
+                "/Users/me/.config/alt-adc/application_default_credentials.json",
+                "~/.config/vertex-login/application_default_credentials.json",
+                "~/.config/vertex-team/application_default_credentials.json",
+            ]
+        );
+        let encoded = serde_json::to_string(&actions).unwrap();
+        assert_eq!(readable_adc_paths_from_env(&encoded), readable_adc_paths_from_actions(&actions));
+    }
+
     #[test]
     fn long_and_late_approvals_arrive_whole() {
         let long = format!("Run the restore steps {}", "on node a, then node b. ".repeat(100));

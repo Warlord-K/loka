@@ -1,9 +1,10 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChatCircleDots, X } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
+import { MAIN_TAB } from "@/lib/companion";
 import { presenceMounted } from "@/lib/terminal-close";
 import { cn } from "@/lib/utils";
 import { ChatPanel } from "../chat";
@@ -35,7 +36,15 @@ import { CompanionPanes } from "./companion-panes";
 import { useEscape } from "./helpers";
 import { useSurfaceRenderers } from "./surface-renderers";
 import { NOOP } from "./types";
-import { useWorldShell } from "./world-shell-provider";
+import {
+  useWorldChromeSlice,
+  useWorldCompanionSlice,
+  useWorldDataSlice,
+  useWorldEngineSlice,
+  useWorldNavSlice,
+  useWorldSurfaceSlice,
+  useWorldVoiceSlice,
+} from "./world-shell-provider";
 
 function PlotDialog({
   hasAssistant,
@@ -79,15 +88,14 @@ function PlotDialog({
   );
 }
 
-export function SurfaceHost() {
-  const shell = useWorldShell();
+export const SurfaceHost = memo(function SurfaceHost() {
+  const data = useWorldDataSlice();
+  const nav = useWorldNavSlice();
+  const companionStore = useWorldCompanionSlice();
+  const engine = useWorldEngineSlice();
+  const voice = useWorldVoiceSlice();
+  const { tabbed, viewMotion } = useWorldChromeSlice();
   const {
-    data,
-    nav,
-    companionStore,
-    engine,
-    voice,
-    tabbed,
     chatAgents,
     companionHost,
     focusedCenterTab,
@@ -100,9 +108,7 @@ export function SurfaceHost() {
     openWebBeside,
     watchAgentBrowser,
     showWorkspaceRoom,
-    viewMotion,
-  } = shell;
-
+  } = useWorldSurfaceSlice();
   const {
     toggleSideChat,
     sideToggle,
@@ -184,18 +190,21 @@ export function SurfaceHost() {
                   >
                     {withSide(
                       nav.questRoomInMain && nav.historyFocus?.taskId ? (
-                        <QuestRoom
-                          key={nav.historyFocus.taskId}
-                          taskId={nav.historyFocus.taskId}
-                          initial={nav.historyFocus.page}
-                          initialRequest={nav.historyFocus.request}
-                          focus={nav.historyFocus.item}
-                          agents={agents}
-                          meId={me?.id ?? null}
-                          onOpenAgent={nav.openAgent}
-                          onOpenSession={(sessionId, agentId) => nav.openHistorySession(agentId, { sessionId })}
-                          onClose={nav.closeHistory}
-                        />
+                        <TabTitleContext.Provider value={titleReporter(MAIN_TAB)}>
+                          <QuestRoom
+                            key={nav.historyFocus.taskId}
+                            taskId={nav.historyFocus.taskId}
+                            initial={nav.historyFocus.page}
+                            initialRequest={nav.historyFocus.request}
+                            focus={nav.historyFocus.item}
+                            agents={agents}
+                            meId={me?.id ?? null}
+                            viewerRole={me?.role ?? null}
+                            onOpenAgent={nav.openAgent}
+                            onOpenSession={(sessionId, agentId) => nav.openHistorySession(agentId, { sessionId })}
+                            onClose={nav.closeHistory}
+                          />
+                        </TabTitleContext.Provider>
                       ) : null,
                     )}
                   </motion.div>
@@ -236,6 +245,7 @@ export function SurfaceHost() {
                                 onClose={nav.closeChat}
                                 onClearMessageFocus={nav.dismissMessageFocus}
                                 onOpenAgent={nav.openAgent}
+                                onCreateAgent={canWrite ? nav.openCreateAgent : undefined}
                                 onUnreadChange={() => {
                                   loadChatUnread();
                                   loadNotes();
@@ -396,6 +406,7 @@ export function SurfaceHost() {
                                   focus={nav.historyFocus.item}
                                   agents={agents}
                                   meId={me?.id ?? null}
+                                  viewerRole={me?.role ?? null}
                                   onOpenAgent={nav.openAgent}
                                   onOpenSession={(sessionId, agentId) => nav.openHistorySession(agentId, { sessionId })}
                                   onClose={nav.reports ? NOOP : nav.closeHistory}
@@ -534,6 +545,7 @@ export function SurfaceHost() {
                                     detail={nav.railDetail}
                                     agents={agents}
                                     meId={me?.id ?? null}
+                                    viewerRole={me?.role ?? null}
                                     onOpenAgent={nav.openAgent}
                                     onOpenSession={(sessionId, agentId) => nav.openHistorySession(agentId, { sessionId })}
                                     onOpenQuest={(id) => void nav.navigate({ kind: "quest", id })}
@@ -604,4 +616,4 @@ export function SurfaceHost() {
       {nav.benchOver && benchView(false)}
     </>
   );
-}
+});

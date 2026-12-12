@@ -19,6 +19,8 @@ pub struct AppServer {
     secrets: crate::cli::Redactor,
     next_id: u64,
     thread_id: Option<String>,
+    outer_sandbox: bool,
+    _sandbox_temp: Option<crate::sandbox_wrap::RunTemp>,
 }
 
 fn probe_options<'a>(opts: &CliOptions<'a>) -> CliOptions<'a> {
@@ -259,17 +261,35 @@ impl AppServer {
             cmd.arg("-c").arg("service_tier=\"fast\"");
         }
         super::mcp_args(&mut cmd, opts)?;
+        let outer_sandbox = uses_outer_sandbox(opts);
+        let (mut cmd, sandbox_temp) = if outer_sandbox {
+            let spec = super::sandbox_spec(opts, &cmd, chatgpt_login);
+            crate::sandbox_wrap::wrap("codex", cmd, &spec, &opts.environment)?
+        } else {
+            (cmd, None)
+        };
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
-        info!(dir = %opts.working_dir.display(), model = opts.model, "Starting warm Codex app-server");
+        info!(dir = %opts.working_dir.display(), model = opts.model, outer_sandbox, "Starting warm Codex app-server");
         let _state = own_cli_state().await;
         let mut child = cmd.spawn().context("Failed to spawn codex app-server")?;
         crate::cli::announce_spawn(opts.event_tx.as_ref(), &child);
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("codex stdin missing"))?;
         let stdout = BufReader::new(child.stdout.take().ok_or_else(|| anyhow!("codex stdout missing"))?).lines();
         let (stderr, stderr_task) = stderr_tail_handle(child.stderr.take(), opts.redactor());
-        let mut server = Self { child, stdin, stdout, stderr, stderr_task, secrets: opts.redactor(), next_id: 0, thread_id: None };
+        let mut server = Self {
+            child,
+            stdin,
+            stdout,
+            stderr,
+            stderr_task,
+            secrets: opts.redactor(),
+            next_id: 0,
+            thread_id: None,
+            outer_sandbox,
+            _sandbox_temp: sandbox_temp,
+        };
         match server.start(api_key).await {
             Ok(()) => Ok(server),
             Err(error) => {
@@ -326,7 +346,7 @@ impl AppServer {
     }
 
     async fn open_work_thread(&mut self, opts: &CliOptions<'_>) -> Result<String> {
-        let mode = sandbox(opts);
+        let mode = if self.outer_sandbox { "danger-full-access" } else { sandbox(opts) };
         let mut params = json!({ "model": opts.model, "cwd": opts.working_dir, "sandbox": mode, "approvalPolicy": "never" });
         if mode == "workspace-write" {
             params["approvalPolicy"] = json!("on-request");
@@ -589,7 +609,8 @@ impl AppServer {
         let thread_id = match self.thread_id.clone() {
             Some(id) => id,
             None => {
-                let mut params = json!({ "model": opts.model, "cwd": opts.working_dir, "sandbox": sandbox(opts), "approvalPolicy": "never" });
+                let mode = if self.outer_sandbox { "danger-full-access" } else { sandbox(opts) };
+                let mut params = json!({ "model": opts.model, "cwd": opts.working_dir, "sandbox": mode, "approvalPolicy": "never" });
                 let response = match opts.session_id {
                     Some(sid) => {
                         params["threadId"] = json!(sid);
@@ -1064,6 +1085,26 @@ fn sandbox(opts: &CliOptions<'_>) -> &'static str {
     sandbox_of(opts)
 }
 
+pub(crate) fn uses_outer_sandbox(opts: &CliOptions<'_>) -> bool {
+    uses_outer_sandbox_for(
+        opts.lean,
+        opts.approval,
+        crate::claude::sandbox::mode(),
+        cfg!(target_os = "macos"),
+        crate::sandbox_wrap::is_available(),
+    )
+}
+
+pub(crate) fn uses_outer_sandbox_for(
+    lean: bool,
+    approval: Approval,
+    mode: crate::claude::sandbox::Mode,
+    macos: bool,
+    wrap_available: bool,
+) -> bool {
+    macos && wrap_available && mode != crate::claude::sandbox::Mode::Off && (lean || approval != Approval::Full)
+}
+
 pub(crate) fn sandbox_of(opts: &CliOptions<'_>) -> &'static str {
     sandbox_for(opts.lean, opts.approval, crate::claude::sandbox::mode())
 }
@@ -1218,7 +1259,7 @@ mod tests {
         let stdin = child.stdin.take().unwrap();
         let stdout = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
         let (stderr, stderr_task) = crate::cli::stderr_tail_handle(child.stderr.take(), crate::cli::Redactor::default());
-        super::AppServer { child, stdin, stdout, stderr, stderr_task, secrets: crate::cli::Redactor::default(), next_id: 0, thread_id: None }
+        super::AppServer { child, stdin, stdout, stderr, stderr_task, secrets: crate::cli::Redactor::default(), next_id: 0, thread_id: None, outer_sandbox: false, _sandbox_temp: None }
     }
 
     fn message_done(thread: &str, text: &str) -> serde_json::Value {
@@ -1385,6 +1426,8 @@ mod tests {
             secrets: redactor,
             next_id: 0,
             thread_id: None,
+            outer_sandbox: false,
+            _sandbox_temp: None,
         };
         let dir = std::env::temp_dir();
         let mut opts = options(&dir, "gpt-5", "hello", None);
@@ -1399,6 +1442,20 @@ mod tests {
         assert!(!text.contains("secret-env-value"), "env secret leaked: {text}");
         assert!(!text.contains("sk-proj-abcdef1234567890"), "key pattern leaked: {text}");
         assert_eq!(text.matches("invalid codex config").count(), 1, "stderr must not be duplicated: {text}");
+    }
+
+    #[test]
+    fn codex_outer_sandbox_wraps_macos_owner_runs_and_keeps_linux_on_builtin() {
+        use crate::claude::sandbox::Mode;
+        use crate::cli::Approval;
+        assert!(super::uses_outer_sandbox_for(false, Approval::Auto, Mode::Auto, true, true));
+        assert!(super::uses_outer_sandbox_for(false, Approval::Auto, Mode::Strict, true, true));
+        assert!(super::uses_outer_sandbox_for(false, Approval::ReadOnly, Mode::Auto, true, true));
+        assert!(super::uses_outer_sandbox_for(true, Approval::Full, Mode::Auto, true, true));
+        assert!(!super::uses_outer_sandbox_for(false, Approval::Full, Mode::Auto, true, true));
+        assert!(!super::uses_outer_sandbox_for(false, Approval::Auto, Mode::Off, true, true));
+        assert!(!super::uses_outer_sandbox_for(false, Approval::Auto, Mode::Auto, false, true));
+        assert!(!super::uses_outer_sandbox_for(false, Approval::Auto, Mode::Auto, true, false));
     }
 }
 

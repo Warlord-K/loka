@@ -352,6 +352,7 @@ impl WorldStore {
             "decision" => vec!["decision".into(), "answer".into()],
             other => vec![other.to_string()],
         });
+        let wants_needs_you = kind == Some("needs_you");
         let pattern = format!("%{}%", query.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
         let canonical = crate::rooms::canonical_room_sql("source", "parent", "parent_lead");
         let room_access = crate::rooms::agent_room_access_sql("room", "source", "$1");
@@ -383,8 +384,8 @@ impl WorldStore {
                  AND {thread}
                  AND (NOT (m.meta ? 'room_only') OR {room_access}
                       AND ({origin} IS NULL OR part.assigned_agent_id = $1))
-                 AND m.body ILIKE $2
-                 AND ($4::text[] IS NULL OR m.kind = ANY($4))
+                AND m.body ILIKE $2
+                AND ($4::text[] IS NULL OR m.kind = ANY($4) OR ($5 AND m.needs_input AND m.input_resolved_at IS NULL))
                UNION ALL
                SELECT 'ch' || m.id::text AS reference,
                       CASE WHEN c.kind = 'dm' THEN 'a direct message' ELSE '#' || c.name END AS place,
@@ -402,6 +403,7 @@ impl WorldStore {
         .bind(pattern)
         .bind(limit)
         .bind(kinds)
+        .bind(wants_needs_you)
         .fetch_all(self.pool())
         .await?)
     }

@@ -361,6 +361,26 @@ function OptionMenu({
   );
 }
 
+function PickerSwap({ swapKey, className, children }: { swapKey: string; className?: string; children: ReactNode }) {
+  const reduced = useReducedMotion();
+  return (
+    <span className={cn("relative inline-grid min-w-0 overflow-hidden align-middle", className)}>
+      <AnimatePresence initial={false}>
+        <motion.span
+          key={swapKey}
+          initial={reduced ? { opacity: 0 } : { opacity: 0, y: 4 }}
+          animate={reduced ? { opacity: 1 } : { opacity: 1, y: 0 }}
+          exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+          transition={{ duration: 0.18, ease: EASE_SMOOTH }}
+          className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5"
+        >
+          {children}
+        </motion.span>
+      </AnimatePresence>
+    </span>
+  );
+}
+
 export function CliPicker({
   value,
   onChange,
@@ -464,7 +484,7 @@ export function CliPicker({
             className,
           )}
         >
-          <span className="flex min-w-0 items-center gap-1.5">
+          <PickerSwap swapKey={`${value}:${active?.label ?? ""}`}>
             {value ? <CliMark cli={value} size={sm ? 13 : 15} /> : <Terminal size={sm ? 13 : 15} weight="bold" className="shrink-0 text-w-muted" />}
             {isLoading && !active ? (
               <Shimmer className="truncate font-medium">Loading</Shimmer>
@@ -474,7 +494,7 @@ export function CliPicker({
             {active?.status === "needs_setup" && (
               <Warning size={12} weight="bold" className="shrink-0 text-w-warn" aria-hidden />
             )}
-          </span>
+          </PickerSwap>
           <CaretDown size={sm ? 12 : 14} weight="bold" className={PICKER_CARET} />
         </button>
       }
@@ -496,6 +516,7 @@ export function ModelPicker({
   defaultModel,
   usualModel,
   labels,
+  menuWidth,
   className,
 }: {
   cli: string;
@@ -511,9 +532,11 @@ export function ModelPicker({
   defaultModel?: string;
   usualModel?: string;
   labels?: Record<string, string>;
+  menuWidth?: "trigger" | "menu";
   className?: string;
 }) {
   const sm = size === "sm";
+  const autoWidth = Boolean(className && /\bw-auto\b/.test(className));
   const activeValue = value || (placeholderIsValue ? placeholder ?? "" : "");
   const display = activeValue ? modelName(activeValue) : placeholder ?? "Pick or type a model";
   const groups: SearchPickerGroup[] = [
@@ -536,19 +559,19 @@ export function ModelPicker({
           aria-label={ariaLabel}
           className={cn(
             PICKER_TRIGGER,
-            "w-full",
+            !autoWidth && "w-full",
             sm ? "h-8 rounded-md px-2 text-w-xs pointer-coarse:h-9" : "h-10 rounded-lg px-3 text-w-sm pointer-coarse:h-11",
             className,
           )}
         >
-          <span className="flex min-w-0 items-center gap-1.5">
+          <PickerSwap swapKey={`${cli}:${display}`}>
             <CliMark cli={cli} size={sm ? 13 : 15} />
             {loading && !activeValue ? (
               <Shimmer className="truncate font-medium">Loading models</Shimmer>
             ) : (
               <span className={cn("truncate", activeValue ? "font-medium text-w-strong" : "text-w-faint")}>{display}</span>
             )}
-          </span>
+          </PickerSwap>
           <CaretDown size={sm ? 12 : 14} weight="bold" className={PICKER_CARET} />
         </button>
       }
@@ -560,7 +583,7 @@ export function ModelPicker({
       emptyMessage={loading ? "Loading models..." : allowCustom ? "Type any model name to use it." : "No models available."}
       noMatchesMessage={allowCustom ? "Type any model name to use it." : "No models match."}
       align="start"
-      width="trigger"
+      width={menuWidth ?? (autoWidth ? "menu" : "trigger")}
       filterMode="fuzzy"
       allowCustom={allowCustom}
     />

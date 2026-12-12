@@ -7,13 +7,16 @@ export type ChangelogEntry = {
 export const CHANGELOG: ChangelogEntry[] = [
   {
     date: "2026-12-12",
-    title: "Plain names and tasks that wait for free",
+    title: "Persistent reasoning, needs-you anchors, a tool catalog and plain names",
     items: [
       "**Plain names across Loka**: everyday words everywhere (Tasks, Pages, Folders, Learn, Swarm, Tools and skills, Permissions), and the old names still match in search.",
-      "**Tasks that wait for free**: a task can pause while a build, deploy or check finishes and pick up on its own when it is ready, with no AI spent while it waits.",
-      "Workspaces can hold live web pages, quotes land in the chat you already have open, and agents can change a to-do's suggested actions in place.",
-      "Rules can carry a domain in Settings > Rules so agents load only the ones that fit the work at hand, and agents can list every schedule, watch and task wait they hold in one place.",
-      "Tasks save their progress as they go and resume after the runner restarts, a problem in one task no longer stops the others, quick tasks always tell their agent when they finish, and GitHub works the same in every coding tool.",
+      "**Persistent reasoning for any model**: give a hard task up to 24 hours, follow its hypotheses, ruled-out paths and verified attempts in the Reasoning Ledger, extend its deadline, or switch models between turns without losing what it learned.",
+      "**Needs-you anchors and tags**: messages waiting for your answer, decision or approval show as tagged ticks along the chat and under Needs you on Home, so you can filter by your own tags, jump to one, reply or dismiss it, or dismiss all of an agent's at once.",
+      "**Tool and skill catalog**: install popular tools and skills like Linear, Notion, Sentry, Figma, Postgres and Playwright in one click from Tools and skills or Cmd K, and agents can drop install cards right in chat.",
+      "**Tasks that wait for free**: a task can pause while a build, deploy or check finishes and pick up on its own when it is ready, with no AI spent while it waits, and agents can list everything they are waiting on in one place.",
+      "Task rooms show collaborators, milestones, changes, outputs and sessions together, workspaces can hold live web pages, quotes land in the chat you already have open, and rules can carry a domain so agents load only the ones that fit the work.",
+      "Switching views opens instantly, long chats and live replies stay smooth with far less CPU and graphics memory, and jumping to an old message opens a centered view with Jump to latest.",
+      "Tasks save their progress and resume after the runner restarts, a problem in one task no longer stops the others, quick tasks always tell their agent when they finish, files you attach to a quick chat reach the agent, and GitHub works the same in every coding tool.",
     ],
   },
   {

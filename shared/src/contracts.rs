@@ -11,6 +11,9 @@ use crate::conditional_schedules::QuestWaitView;
 use crate::context::QuestContext;
 use crate::durable_wait::{DurableWaitKind, DurableWaitStatus, DurableWaitView};
 use crate::items::WorldItem;
+use crate::kit_catalog::{
+    CatalogAuthKind, CatalogCategory, CatalogInstallResponse, CatalogInstallStatus, CatalogItemKind, CatalogItemView,
+};
 use crate::live_stream::{self, LiveFrame, LiveKind, LiveTarget, RunLivePayload};
 use crate::milestones::Milestone;
 use crate::quest_questions::{Asking, DecisionSummary};
@@ -25,8 +28,8 @@ use crate::typing::{self, AgentTypingPayload, Place};
 use crate::watches::Watch;
 use crate::wake_gates::WakeGateState;
 use crate::world::{
-    AgentJob, AgentMessage, AgentSchedule, AgentView, McpServerEntry, ReviewerChoice, RunEvent, SessionBrief, SessionRun,
-    SessionRunView, SkillEntry, TaskBrief, WorldAgent, WorldEvent, WorldRule,
+    AgentJob, AgentMessage, AgentSchedule, AgentView, ChatInputAnchor, INPUT_TAG_TONES, InputTag, McpServerEntry, ReviewerChoice, RunEvent,
+    SessionBrief, SessionRun, SessionRunView, SkillEntry, TaskBrief, WorldAgent, WorldEvent, WorldRule,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +155,7 @@ const RETRY_MODES: &[&str] = &["resume", "restart"];
 const WAITING_FOR_VALUES: &[&str] = &["disk"];
 const RUN_EVENT_KINDS: &[&str] = &["tool", "result", "text", "error", "tool_timing"];
 const AUTHOR_KINDS: &[&str] = &["user", "agent", "system"];
+const INPUT_RESOLUTIONS: &[&str] = &["answered", "quoted_reply", "replied", "dismissed", "agent_resolved"];
 const RUNNER_STATUSES: &[&str] = &["online", "offline", "paused"];
 const TODO_STATUSES: &[&str] = &["open", "done", "dismissed"];
 const TODO_PROPOSAL_KINDS: &[&str] = &["reply", "message", "task", "other"];
@@ -159,6 +163,10 @@ const WORLD_ITEM_KINDS: &[&str] = &["building", "decoration", "critter", "timer"
 const WORLD_ITEM_STATUSES: &[&str] = &["active", "done", "archived"];
 const RULE_SCOPES: &[&str] = &["all", "talk", "work", "allow", "care"];
 const KIT_SCOPES: &[&str] = &["global", "agent"];
+const CATALOG_ITEM_KINDS: &[&str] = &["mcp_server", "skill"];
+const CATALOG_CATEGORIES: &[&str] = &["engineering", "productivity", "communication", "data", "design", "research", "automation"];
+const CATALOG_AUTH_KINDS: &[&str] = &["none", "oauth", "api_key"];
+const CATALOG_INSTALL_STATUSES: &[&str] = &["installed", "already_installed", "needs_oauth", "needs_keys"];
 const SHELL_STATUSES: &[&str] = &["queued", "running", "done", "failed", "cancelled"];
 const CHANNEL_KINDS: &[&str] = &["channel", "dm", "team", "room"];
 const CHANNEL_MEMBER_KINDS: &[&str] = &["user", "agent"];
@@ -394,6 +402,12 @@ pub fn build_registry() -> ContractRegistry {
         TypeAliasSpec { name: "PageFormat", variants: PAGE_FORMATS.iter().map(|s| (*s).to_string()).collect() },
         TypeAliasSpec { name: "CanvasKind", variants: canvas::KINDS.iter().map(|s| (*s).to_string()).collect() },
         TypeAliasSpec { name: "StickyColor", variants: canvas::COLORS.iter().map(|s| (*s).to_string()).collect() },
+        TypeAliasSpec { name: "CatalogItemKind", variants: CATALOG_ITEM_KINDS.iter().map(|s| (*s).to_string()).collect() },
+        TypeAliasSpec { name: "CatalogCategory", variants: CATALOG_CATEGORIES.iter().map(|s| (*s).to_string()).collect() },
+        TypeAliasSpec { name: "CatalogAuthKind", variants: CATALOG_AUTH_KINDS.iter().map(|s| (*s).to_string()).collect() },
+        TypeAliasSpec { name: "CatalogInstallStatus", variants: CATALOG_INSTALL_STATUSES.iter().map(|s| (*s).to_string()).collect() },
+        TypeAliasSpec { name: "InputResolution", variants: INPUT_RESOLUTIONS.iter().map(|s| (*s).to_string()).collect() },
+        TypeAliasSpec { name: "InputTagTone", variants: INPUT_TAG_TONES.iter().map(|s| (*s).to_string()).collect() },
     ];
 
     let agent_job_pop = AgentJob {
@@ -582,6 +596,114 @@ pub fn build_registry() -> ContractRegistry {
         updated_at: created,
     };
 
+    let constraint_check_pop = crate::persistent_reasoning::ConstraintCheck {
+        name: "cargo test".into(),
+        status: "pass".into(),
+        detail: Some("42 passed".into()),
+    };
+    let constraint_check_min = crate::persistent_reasoning::ConstraintCheck {
+        name: "verify".into(),
+        status: "unknown".into(),
+        detail: None,
+    };
+    let persistent_summary_pop = crate::persistent_reasoning::PersistentSummary {
+        attempt_num: 3,
+        deadline_at: Some(updated),
+        paused_remaining_secs: Some(3600),
+        best_score: Some(0.92),
+        best_git_sha: Some("abcdef123456".into()),
+        checks_passed: 4,
+        checks_total: 5,
+        active_cli: Some("claude".into()),
+        active_model: Some("sonnet".into()),
+    };
+    let persistent_summary_min = crate::persistent_reasoning::PersistentSummary {
+        attempt_num: 0,
+        deadline_at: None,
+        paused_remaining_secs: None,
+        best_score: None,
+        best_git_sha: None,
+        checks_passed: 0,
+        checks_total: 0,
+        active_cli: None,
+        active_model: None,
+    };
+    let reasoning_state_pop = crate::persistent_reasoning::ReasoningState {
+        task_id,
+        session_id: Some(session_id),
+        revision: 4,
+        deadline_at: Some(updated),
+        paused_remaining_secs: Some(3600),
+        best_attempt_id: Some(fixed_uuid(91)),
+        best_score: Some(0.92),
+        best_git_sha: Some("abcdef123456".into()),
+        hypothesis: "Retry with bounded cache invalidation".into(),
+        pinned_guidance: "Preserve backwards compatibility".into(),
+        open_questions: vec!["Check empty cache case".into()],
+        dead_ends: vec!["Global lock caused deadlock".into()],
+        constraints_status: vec![constraint_check_pop.clone()],
+        next_plan: "Run full verify command".into(),
+        updated_by_cli: Some("claude".into()),
+        updated_by_model: Some("sonnet".into()),
+        updated_at: updated,
+    };
+    let reasoning_state_min = crate::persistent_reasoning::ReasoningState {
+        task_id,
+        session_id: None,
+        revision: 0,
+        deadline_at: None,
+        paused_remaining_secs: None,
+        best_attempt_id: None,
+        best_score: None,
+        best_git_sha: None,
+        hypothesis: String::new(),
+        pinned_guidance: String::new(),
+        open_questions: vec![],
+        dead_ends: vec![],
+        constraints_status: vec![],
+        next_plan: String::new(),
+        updated_by_cli: None,
+        updated_by_model: None,
+        updated_at: created,
+    };
+    let reasoning_attempt_pop = crate::persistent_reasoning::ReasoningAttempt {
+        id: fixed_uuid(91),
+        task_id,
+        session_id: Some(session_id),
+        run_id: Some(run_id),
+        attempt_num: 1,
+        cli: "claude".into(),
+        model: "sonnet".into(),
+        hypothesis: "Retry with bounded cache invalidation".into(),
+        approach: "Updated invalidation trigger".into(),
+        outcome: "improved".into(),
+        score: Some(0.92),
+        checks_summary: vec![constraint_check_pop.clone()],
+        git_sha: Some("abcdef123456".into()),
+        key_learning: "Targeted invalidation avoids contention".into(),
+        cost_usd: 0.42,
+        duration_secs: 95,
+        created_at: updated,
+    };
+    let reasoning_attempt_min = crate::persistent_reasoning::ReasoningAttempt {
+        id: fixed_uuid(92),
+        task_id,
+        session_id: None,
+        run_id: None,
+        attempt_num: 1,
+        cli: String::new(),
+        model: String::new(),
+        hypothesis: String::new(),
+        approach: String::new(),
+        outcome: "inconclusive".into(),
+        score: None,
+        checks_summary: vec![],
+        git_sha: None,
+        key_learning: String::new(),
+        cost_usd: 0.0,
+        duration_secs: 0,
+        created_at: created,
+    };
     let task_pop = TaskBrief {
         id: task_id,
         title: "Verify DTO contracts".into(),
@@ -602,6 +724,7 @@ pub fn build_registry() -> ContractRegistry {
         milestones: vec![milestone_pop.clone()],
         decisions: Some(decision_summary_pop.clone()),
         active_wait: Some(quest_wait_pop.clone()),
+        persistent_summary: Some(persistent_summary_pop.clone()),
     };
     let task_min = TaskBrief {
         id: task_id,
@@ -623,6 +746,7 @@ pub fn build_registry() -> ContractRegistry {
         milestones: vec![],
         decisions: None,
         active_wait: None,
+        persistent_summary: None,
     };
 
     let session_brief_pop = SessionBrief {
@@ -806,6 +930,11 @@ pub fn build_registry() -> ContractRegistry {
         answered_by: Some(json!({ "kind": "agent", "id": agent_id, "name": "Abhi" })),
         routes_to: Some(json!({ "kind": "person", "id": user_id, "name": "Ana" })),
         decision_status: Some("answered".into()),
+        needs_input: true,
+        input_label: Some("Approve deploy plan".into()),
+        input_tag: Some("decision".into()),
+        input_resolved_at: Some(updated),
+        input_resolution: Some("answered".into()),
     };
     let message_min = AgentMessage {
         id: message_id,
@@ -830,8 +959,60 @@ pub fn build_registry() -> ContractRegistry {
         answered_by: None,
         routes_to: None,
         decision_status: None,
+        needs_input: false,
+        input_label: None,
+        input_tag: None,
+        input_resolved_at: None,
+        input_resolution: None,
     };
-
+    let input_tag_pop = InputTag {
+        id: message_id,
+        owner_user_id: user_id,
+        org_id: Some(org_id),
+        slug: "decision".into(),
+        label: "Decision".into(),
+        tone: "amber".into(),
+        position: 0,
+        created_at: created,
+    };
+    let input_tag_min = InputTag {
+        id: message_id,
+        owner_user_id: user_id,
+        org_id: None,
+        slug: "review".into(),
+        label: "Review".into(),
+        tone: "ink".into(),
+        position: 4,
+        created_at: created,
+    };
+    let chat_input_anchor_pop = ChatInputAnchor {
+        id: message_id,
+        agent_id,
+        agent_name: Some("Abhi".into()),
+        author_kind: "agent".into(),
+        input_label: "Approve deploy plan".into(),
+        input_tag: Some("decision".into()),
+        excerpt: "Should we roll out to staging first or go straight to prod?".into(),
+        created_at: created,
+        kind: "chat".into(),
+        has_choices: true,
+        has_drafts: false,
+        task_id: Some(task_id),
+    };
+    let chat_input_anchor_min = ChatInputAnchor {
+        id: message_id,
+        agent_id,
+        agent_name: None,
+        author_kind: "agent".into(),
+        input_label: "Needs your input".into(),
+        input_tag: None,
+        excerpt: "Check this before I proceed.".into(),
+        created_at: created,
+        kind: String::new(),
+        has_choices: false,
+        has_drafts: false,
+        task_id: None,
+    };
     let event_struct_pop = WorldEvent {
         seq: 101,
         event_type: "task.updated".into(),
@@ -1191,6 +1372,63 @@ pub fn build_registry() -> ContractRegistry {
         scope: "agent".into(),
         enabled: false,
         created_at: created,
+    };
+    let catalog_item_pop = CatalogItemView {
+        slug: "sentry".into(),
+        name: "Sentry".into(),
+        kind: CatalogItemKind::McpServer,
+        category: CatalogCategory::Engineering,
+        summary: "Inspect error logs, stack traces, release regressions and live production issues in Sentry.".into(),
+        tags: vec!["errors".into(), "monitoring".into()],
+        auth_kind: CatalogAuthKind::ApiKey,
+        required_keys: vec!["SENTRY_AUTH_TOKEN".into()],
+        connector_provider: Some("linear".into()),
+        install_spec: json!({
+            "command": "npx",
+            "args": ["-y", "@sentry/mcp-server"],
+            "env": { "SENTRY_AUTH_TOKEN": "${secret:SENTRY_AUTH_TOKEN}" }
+        }),
+        installed: true,
+        installed_id: Some(mcp_id),
+        missing_keys: vec!["SENTRY_AUTH_TOKEN".into()],
+    };
+    let catalog_item_min = CatalogItemView {
+        slug: "playwright".into(),
+        name: "Playwright Browser".into(),
+        kind: CatalogItemKind::McpServer,
+        category: CatalogCategory::Engineering,
+        summary: "Automate real browser flows.".into(),
+        tags: vec![],
+        auth_kind: CatalogAuthKind::None,
+        required_keys: vec![],
+        connector_provider: None,
+        install_spec: json!({}),
+        installed: false,
+        installed_id: None,
+        missing_keys: vec![],
+    };
+
+    let catalog_install_pop = CatalogInstallResponse {
+        status: CatalogInstallStatus::Installed,
+        slug: "sentry".into(),
+        kind: CatalogItemKind::McpServer,
+        name: "Sentry".into(),
+        installed_id: Some(mcp_id),
+        attached_agent_id: Some(agent_id),
+        connector_provider: Some("linear".into()),
+        missing_keys: vec!["SENTRY_AUTH_TOKEN".into()],
+        message: "Installed Sentry MCP server.".into(),
+    };
+    let catalog_install_min = CatalogInstallResponse {
+        status: CatalogInstallStatus::NeedsOauth,
+        slug: "google-calendar".into(),
+        kind: CatalogItemKind::McpServer,
+        name: "Google Calendar".into(),
+        installed_id: None,
+        attached_agent_id: None,
+        connector_provider: None,
+        missing_keys: vec![],
+        message: "Connect Google Calendar with OAuth.".into(),
     };
 
     let quick_pop = QuickBrief {
@@ -2089,6 +2327,7 @@ pub fn build_registry() -> ContractRegistry {
                 FieldSpec::opt("milestones", "Milestone[]", JsonKind::Array),
                 FieldSpec::opt_null("decisions", "DecisionSummary", JsonKind::Object),
                 FieldSpec::opt_null("active_wait", "QuestWaitView", JsonKind::Object),
+                FieldSpec::opt_null("persistent_summary", "PersistentSummary", JsonKind::Object),
             ],
             populated: serde_json::to_value(&task_pop).unwrap(),
             minimal: serde_json::to_value(&task_min).unwrap(),
@@ -2201,9 +2440,50 @@ pub fn build_registry() -> ContractRegistry {
                 FieldSpec::opt_null("answered_by", "Party", JsonKind::Object),
                 FieldSpec::opt_null("routes_to", "Party", JsonKind::Object),
                 FieldSpec::opt_null("decision_status", "DecisionStatus", JsonKind::String),
+                FieldSpec::opt("needs_input", "boolean", JsonKind::Bool),
+                FieldSpec::opt_null("input_label", "string", JsonKind::String),
+                FieldSpec::opt_null("input_tag", "string", JsonKind::String),
+                FieldSpec::opt_null("input_resolved_at", "string", JsonKind::String),
+                FieldSpec::opt_null("input_resolution", "InputResolution", JsonKind::StringEnum(INPUT_RESOLUTIONS)),
             ],
             populated: serde_json::to_value(&message_pop).unwrap(),
             minimal: serde_json::to_value(&message_min).unwrap(),
+            forbidden_keys: &[],
+        },
+        InterfaceSpec {
+            name: "InputTag",
+            fields: vec![
+                FieldSpec::req("id", "string", JsonKind::String),
+                FieldSpec::req("owner_user_id", "string", JsonKind::String),
+                FieldSpec::opt_null("org_id", "string", JsonKind::String),
+                FieldSpec::req("slug", "string", JsonKind::String),
+                FieldSpec::req("label", "string", JsonKind::String),
+                FieldSpec::req("tone", "InputTagTone", JsonKind::StringEnum(INPUT_TAG_TONES)),
+                FieldSpec::req("position", "number", JsonKind::Number),
+                FieldSpec::req("created_at", "string", JsonKind::String),
+            ],
+            populated: serde_json::to_value(&input_tag_pop).unwrap(),
+            minimal: serde_json::to_value(&input_tag_min).unwrap(),
+            forbidden_keys: &[],
+        },
+        InterfaceSpec {
+            name: "ChatInputAnchor",
+            fields: vec![
+                FieldSpec::req("id", "string", JsonKind::String),
+                FieldSpec::req("agent_id", "string", JsonKind::String),
+                FieldSpec::opt_null("agent_name", "string", JsonKind::String),
+                FieldSpec::req("author_kind", "\"user\" | \"agent\" | \"system\"", JsonKind::StringEnum(AUTHOR_KINDS)),
+                FieldSpec::req("input_label", "string", JsonKind::String),
+                FieldSpec::opt_null("input_tag", "string", JsonKind::String),
+                FieldSpec::req("excerpt", "string", JsonKind::String),
+                FieldSpec::req("created_at", "string", JsonKind::String),
+                FieldSpec::opt_null("kind", "RoomMessageKind", JsonKind::String),
+                FieldSpec::req("has_choices", "boolean", JsonKind::Bool),
+                FieldSpec::req("has_drafts", "boolean", JsonKind::Bool),
+                FieldSpec::opt_null("task_id", "string", JsonKind::String),
+            ],
+            populated: serde_json::to_value(&chat_input_anchor_pop).unwrap(),
+            minimal: serde_json::to_value(&chat_input_anchor_min).unwrap(),
             forbidden_keys: &[],
         },
         InterfaceSpec {
@@ -2448,6 +2728,44 @@ pub fn build_registry() -> ContractRegistry {
             ],
             populated: serde_json::to_value(&skill_pop).unwrap(),
             minimal: serde_json::to_value(&skill_min).unwrap(),
+            forbidden_keys: &[],
+        },
+        InterfaceSpec {
+            name: "CatalogItemView",
+            fields: vec![
+                FieldSpec::req("slug", "string", JsonKind::String),
+                FieldSpec::req("name", "string", JsonKind::String),
+                FieldSpec::req("kind", "CatalogItemKind", JsonKind::StringEnum(CATALOG_ITEM_KINDS)),
+                FieldSpec::req("category", "CatalogCategory", JsonKind::StringEnum(CATALOG_CATEGORIES)),
+                FieldSpec::req("summary", "string", JsonKind::String),
+                FieldSpec::req("tags", "string[]", JsonKind::Array),
+                FieldSpec::req("auth_kind", "CatalogAuthKind", JsonKind::StringEnum(CATALOG_AUTH_KINDS)),
+                FieldSpec::req("required_keys", "string[]", JsonKind::Array),
+                FieldSpec::opt("connector_provider", "string", JsonKind::String),
+                FieldSpec::req("install_spec", "Record<string, unknown>", JsonKind::Object),
+                FieldSpec::req("installed", "boolean", JsonKind::Bool),
+                FieldSpec::opt("installed_id", "string", JsonKind::String),
+                FieldSpec::req("missing_keys", "string[]", JsonKind::Array),
+            ],
+            populated: serde_json::to_value(&catalog_item_pop).unwrap(),
+            minimal: serde_json::to_value(&catalog_item_min).unwrap(),
+            forbidden_keys: &[],
+        },
+        InterfaceSpec {
+            name: "CatalogInstallResponse",
+            fields: vec![
+                FieldSpec::req("status", "CatalogInstallStatus", JsonKind::StringEnum(CATALOG_INSTALL_STATUSES)),
+                FieldSpec::req("slug", "string", JsonKind::String),
+                FieldSpec::req("kind", "CatalogItemKind", JsonKind::StringEnum(CATALOG_ITEM_KINDS)),
+                FieldSpec::req("name", "string", JsonKind::String),
+                FieldSpec::opt("installed_id", "string", JsonKind::String),
+                FieldSpec::opt("attached_agent_id", "string", JsonKind::String),
+                FieldSpec::opt("connector_provider", "string", JsonKind::String),
+                FieldSpec::req("missing_keys", "string[]", JsonKind::Array),
+                FieldSpec::req("message", "string", JsonKind::String),
+            ],
+            populated: serde_json::to_value(&catalog_install_pop).unwrap(),
+            minimal: serde_json::to_value(&catalog_install_min).unwrap(),
             forbidden_keys: &[],
         },
         InterfaceSpec {
@@ -2816,6 +3134,84 @@ pub fn build_registry() -> ContractRegistry {
             minimal: serde_json::to_value(&presence_payload_min).unwrap(),
             forbidden_keys: &[],
         },
+        InterfaceSpec {
+            name: "ConstraintCheck",
+            fields: vec![
+                FieldSpec::req("name", "string", JsonKind::String),
+                FieldSpec::req("status", "string", JsonKind::String),
+                FieldSpec::opt_null("detail", "string", JsonKind::String),
+            ],
+            populated: serde_json::to_value(&constraint_check_pop).unwrap(),
+            minimal: serde_json::to_value(&constraint_check_min).unwrap(),
+            forbidden_keys: &[],
+        },
+        InterfaceSpec {
+            name: "PersistentSummary",
+            fields: vec![
+                FieldSpec::req("attempt_num", "number", JsonKind::Number),
+                FieldSpec::req_null("deadline_at", "string", JsonKind::String),
+                FieldSpec::req_null("paused_remaining_secs", "number", JsonKind::Number),
+                FieldSpec::req_null("best_score", "number", JsonKind::Number),
+                FieldSpec::req_null("best_git_sha", "string", JsonKind::String),
+                FieldSpec::req("checks_passed", "number", JsonKind::Number),
+                FieldSpec::req("checks_total", "number", JsonKind::Number),
+                FieldSpec::req_null("active_cli", "string", JsonKind::String),
+                FieldSpec::req_null("active_model", "string", JsonKind::String),
+            ],
+            populated: serde_json::to_value(&persistent_summary_pop).unwrap(),
+            minimal: serde_json::to_value(&persistent_summary_min).unwrap(),
+            forbidden_keys: &[],
+        },
+        InterfaceSpec {
+            name: "ReasoningState",
+            fields: vec![
+                FieldSpec::req("task_id", "string", JsonKind::String),
+                FieldSpec::req_null("session_id", "string", JsonKind::String),
+                FieldSpec::req("revision", "number", JsonKind::Number),
+                FieldSpec::req_null("deadline_at", "string", JsonKind::String),
+                FieldSpec::req_null("paused_remaining_secs", "number", JsonKind::Number),
+                FieldSpec::req_null("best_attempt_id", "string", JsonKind::String),
+                FieldSpec::req_null("best_score", "number", JsonKind::Number),
+                FieldSpec::req_null("best_git_sha", "string", JsonKind::String),
+                FieldSpec::req("hypothesis", "string", JsonKind::String),
+                FieldSpec::req("pinned_guidance", "string", JsonKind::String),
+                FieldSpec::req("open_questions", "string[]", JsonKind::Array),
+                FieldSpec::req("dead_ends", "string[]", JsonKind::Array),
+                FieldSpec::req("constraints_status", "ConstraintCheck[]", JsonKind::Array),
+                FieldSpec::req("next_plan", "string", JsonKind::String),
+                FieldSpec::req_null("updated_by_cli", "string", JsonKind::String),
+                FieldSpec::req_null("updated_by_model", "string", JsonKind::String),
+                FieldSpec::req("updated_at", "string", JsonKind::String),
+            ],
+            populated: serde_json::to_value(&reasoning_state_pop).unwrap(),
+            minimal: serde_json::to_value(&reasoning_state_min).unwrap(),
+            forbidden_keys: &[],
+        },
+        InterfaceSpec {
+            name: "ReasoningAttempt",
+            fields: vec![
+                FieldSpec::req("id", "string", JsonKind::String),
+                FieldSpec::req("task_id", "string", JsonKind::String),
+                FieldSpec::req_null("session_id", "string", JsonKind::String),
+                FieldSpec::req_null("run_id", "string", JsonKind::String),
+                FieldSpec::req("attempt_num", "number", JsonKind::Number),
+                FieldSpec::req("cli", "string", JsonKind::String),
+                FieldSpec::req("model", "string", JsonKind::String),
+                FieldSpec::req("hypothesis", "string", JsonKind::String),
+                FieldSpec::req("approach", "string", JsonKind::String),
+                FieldSpec::req("outcome", "string", JsonKind::String),
+                FieldSpec::req_null("score", "number", JsonKind::Number),
+                FieldSpec::req("checks_summary", "ConstraintCheck[]", JsonKind::Array),
+                FieldSpec::req_null("git_sha", "string", JsonKind::String),
+                FieldSpec::req("key_learning", "string", JsonKind::String),
+                FieldSpec::req("cost_usd", "number", JsonKind::Number),
+                FieldSpec::req("duration_secs", "number", JsonKind::Number),
+                FieldSpec::req("created_at", "string", JsonKind::String),
+            ],
+            populated: serde_json::to_value(&reasoning_attempt_pop).unwrap(),
+            minimal: serde_json::to_value(&reasoning_attempt_min).unwrap(),
+            forbidden_keys: &[],
+        },
     ];
 
     let mut minimal_map = BTreeMap::new();
@@ -2825,15 +3221,23 @@ pub fn build_registry() -> ContractRegistry {
     minimal_map.insert("agent_typing_payload", serde_json::to_value(&typing_payload_min).unwrap());
     minimal_map.insert("agent_watch", serde_json::to_value(&watch_min).unwrap());
     minimal_map.insert("canvas_mark", serde_json::to_value(&canvas_mark_min).unwrap());
+    minimal_map.insert("catalog_install", serde_json::to_value(&catalog_install_min).unwrap());
+    minimal_map.insert("catalog_item", serde_json::to_value(&catalog_item_min).unwrap());
     minimal_map.insert("channel_member", serde_json::to_value(&channel_member_min).unwrap());
     minimal_map.insert("channel_message", serde_json::to_value(&channel_message_min).unwrap());
     minimal_map.insert("channel_summary", serde_json::to_value(&channel_summary_min).unwrap());
+    minimal_map.insert("chat_input_anchor", serde_json::to_value(&chat_input_anchor_min).unwrap());
     minimal_map.insert("decision_summary", serde_json::to_value(&decision_summary_min).unwrap());
     minimal_map.insert("durable_wait", serde_json::to_value(&durable_wait_min).unwrap());
     minimal_map.insert("event", event_min_val);
+    minimal_map.insert("input_tag", serde_json::to_value(&input_tag_min).unwrap());
     minimal_map.insert("message", serde_json::to_value(&message_min).unwrap());
     minimal_map.insert("milestone", serde_json::to_value(&milestone_min).unwrap());
     minimal_map.insert("presence_canvas_payload", serde_json::to_value(&presence_payload_min).unwrap());
+    minimal_map.insert("constraint_check", serde_json::to_value(&constraint_check_min).unwrap());
+    minimal_map.insert("persistent_summary", serde_json::to_value(&persistent_summary_min).unwrap());
+    minimal_map.insert("reasoning_attempt", serde_json::to_value(&reasoning_attempt_min).unwrap());
+    minimal_map.insert("reasoning_state", serde_json::to_value(&reasoning_state_min).unwrap());
     minimal_map.insert("quest_wait", serde_json::to_value(&quest_wait_min).unwrap());
     minimal_map.insert("quick_brief", serde_json::to_value(&quick_min).unwrap());
     minimal_map.insert("readiness", serde_json::to_value(&readiness_min).unwrap());
@@ -2850,51 +3254,62 @@ pub fn build_registry() -> ContractRegistry {
     minimal_map.insert("workspace", serde_json::to_value(&workspace_min).unwrap());
     minimal_map.insert("world_item", serde_json::to_value(&world_item_min).unwrap());
     minimal_map.insert("world_rule", serde_json::to_value(&world_rule_min).unwrap());
-    let fixture_bundle = json!({
-        "agent": agent_pop,
-        "agent_job": agent_job_pop,
-        "agent_schedule": schedule_pop,
-        "agent_watch": watch_pop,
-        "canvas_mark": canvas_mark_pop,
-        "channel_member": channel_member_pop,
-        "channel_message": channel_message_pop,
-        "channel_summary": channel_summary_pop,
-        "decision_summary": decision_summary_pop,
-        "durable_wait": durable_wait_pop,
-        "event": event_pop_val,
-        "live_events": {
+    let mut bundle_map: BTreeMap<&'static str, Value> = BTreeMap::new();
+    bundle_map.insert("agent", serde_json::to_value(&agent_pop).unwrap());
+    bundle_map.insert("agent_job", serde_json::to_value(&agent_job_pop).unwrap());
+    bundle_map.insert("agent_schedule", serde_json::to_value(&schedule_pop).unwrap());
+    bundle_map.insert("agent_watch", serde_json::to_value(&watch_pop).unwrap());
+    bundle_map.insert("canvas_mark", serde_json::to_value(&canvas_mark_pop).unwrap());
+    bundle_map.insert("catalog_install", serde_json::to_value(&catalog_install_pop).unwrap());
+    bundle_map.insert("catalog_item", serde_json::to_value(&catalog_item_pop).unwrap());
+    bundle_map.insert("channel_member", serde_json::to_value(&channel_member_pop).unwrap());
+    bundle_map.insert("channel_message", serde_json::to_value(&channel_message_pop).unwrap());
+    bundle_map.insert("channel_summary", serde_json::to_value(&channel_summary_pop).unwrap());
+    bundle_map.insert("chat_input_anchor", serde_json::to_value(&chat_input_anchor_pop).unwrap());
+    bundle_map.insert("constraint_check", serde_json::to_value(&constraint_check_pop).unwrap());
+    bundle_map.insert("decision_summary", serde_json::to_value(&decision_summary_pop).unwrap());
+    bundle_map.insert("durable_wait", serde_json::to_value(&durable_wait_pop).unwrap());
+    bundle_map.insert("event", event_pop_val);
+    bundle_map.insert("input_tag", serde_json::to_value(&input_tag_pop).unwrap());
+    bundle_map.insert(
+        "live_events",
+        json!({
             "agent_typing": typing_event,
             "agent_typing_payload": typing_payload_pop,
             "presence_canvas": presence_event,
             "presence_canvas_payload": presence_payload_pop,
             "run_live": run_live_event,
             "run_live_payload": run_live_payload_pop,
-        },
-        "mcp_server": mcp_pop,
-        "message": message_pop,
-        "milestone": milestone_pop,
-        "minimal": minimal_map,
-        "quest_wait": quest_wait_pop,
-        "quick_brief": quick_pop,
-        "readiness": readiness_pop,
-        "report_brief": report_brief_pop,
-        "reviewer_choice": reviewer_pop,
-        "run": run_pop,
-        "run_event": run_event_pop,
-        "runner": runner_pop,
-        "runner_registration": runner_reg_pop,
-        "session_brief": session_brief_pop,
-        "shell_run": shell_pop,
-        "skill": skill_pop,
-        "task": task_pop,
-        "todo": todo_pop,
-        "todo_proposal": proposal_pop,
-        "transcript": transcript_pop,
-        "ui_card": ui_card,
-        "workspace": workspace_pop,
-        "world_item": world_item_pop,
-        "world_rule": world_rule_pop,
-    });
+        }),
+    );
+    bundle_map.insert("mcp_server", serde_json::to_value(&mcp_pop).unwrap());
+    bundle_map.insert("message", serde_json::to_value(&message_pop).unwrap());
+    bundle_map.insert("milestone", serde_json::to_value(&milestone_pop).unwrap());
+    bundle_map.insert("minimal", serde_json::to_value(&minimal_map).unwrap());
+    bundle_map.insert("persistent_summary", serde_json::to_value(&persistent_summary_pop).unwrap());
+    bundle_map.insert("quest_wait", serde_json::to_value(&quest_wait_pop).unwrap());
+    bundle_map.insert("quick_brief", serde_json::to_value(&quick_pop).unwrap());
+    bundle_map.insert("readiness", serde_json::to_value(&readiness_pop).unwrap());
+    bundle_map.insert("reasoning_attempt", serde_json::to_value(&reasoning_attempt_pop).unwrap());
+    bundle_map.insert("reasoning_state", serde_json::to_value(&reasoning_state_pop).unwrap());
+    bundle_map.insert("report_brief", serde_json::to_value(&report_brief_pop).unwrap());
+    bundle_map.insert("reviewer_choice", serde_json::to_value(&reviewer_pop).unwrap());
+    bundle_map.insert("run", serde_json::to_value(&run_pop).unwrap());
+    bundle_map.insert("run_event", serde_json::to_value(&run_event_pop).unwrap());
+    bundle_map.insert("runner", serde_json::to_value(&runner_pop).unwrap());
+    bundle_map.insert("runner_registration", serde_json::to_value(&runner_reg_pop).unwrap());
+    bundle_map.insert("session_brief", serde_json::to_value(&session_brief_pop).unwrap());
+    bundle_map.insert("shell_run", serde_json::to_value(&shell_pop).unwrap());
+    bundle_map.insert("skill", serde_json::to_value(&skill_pop).unwrap());
+    bundle_map.insert("task", serde_json::to_value(&task_pop).unwrap());
+    bundle_map.insert("todo", serde_json::to_value(&todo_pop).unwrap());
+    bundle_map.insert("todo_proposal", serde_json::to_value(&proposal_pop).unwrap());
+    bundle_map.insert("transcript", serde_json::to_value(&transcript_pop).unwrap());
+    bundle_map.insert("ui_card", ui_card);
+    bundle_map.insert("workspace", serde_json::to_value(&workspace_pop).unwrap());
+    bundle_map.insert("world_item", serde_json::to_value(&world_item_pop).unwrap());
+    bundle_map.insert("world_rule", serde_json::to_value(&world_rule_pop).unwrap());
+    let fixture_bundle = serde_json::to_value(bundle_map).unwrap();
 
     ContractRegistry {
         aliases,

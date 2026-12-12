@@ -1,23 +1,25 @@
 "use client";
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AnimatePresence, motion } from "motion/react";
 import { chipMotion, EASE_SNAP, MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { createPortal } from "react-dom";
-import { ArrowsOut, ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, ArrowUpRight, ArrowsOut, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { Keycap } from "./keycap";
 import { cn, safeDecode } from "@/lib/utils";
 import { useCopy } from "@/lib/copy";
 import { SCROLL_JUMP } from "@/lib/scroll";
+import { useNow } from "@/lib/clock";
 import { codeLocalPaths, LocalPathContext, parseLocalPath, PathLink } from "./local-path";
-import { causeLabel, dayLabel, draftDecision, messageStamp, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type MessageMeta, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
+import { causeLabel, dayLabel, draftDecision, formatDateTime, messageStamp, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type MessageMeta, type PersistentSummary, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
 import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, MODAL, SCRIM } from "./styles";
-import { MENU, WSelect } from "./controls";
+import { CollapsibleSwap, MENU, WSelect } from "./controls";
 import { CliPicker, EffortControl, FastToggle, ModelPicker, ResetOverridesButton, cliModelsFor, useBackendCatalog, useOmpAgentModels } from "./runtime-controls";
 import { ExternalLink } from "./external-link";
+import { GitHubMark } from "../brand-marks";
 import { OpenWorkshop } from "./workbench/open-workshop";
 import { textOf } from "./message-links";
 import { LinkedText, ReviewDiff } from "./review-draft";
@@ -30,7 +32,11 @@ import { RunCommandContext, TerminalTargetContext, openInTerminal, terminalShown
 import { defaultDevice, devicePickerShown, devicesLoading, runnableFence, type RunnableCommand } from "@/lib/run-device";
 import { Shimmer } from "./shimmer";
 import { useLiveQuests } from "./live-quests";
+import { QUEST_STAGE_LABEL, questStage } from "@/lib/quest-status";
+import { persistentSummaryText } from "@/lib/persistent-reasoning";
 import { summaryText } from "@/lib/quest-board";
+import { StatusIcon } from "./quest-ui";
+import { milestoneProgress } from "./milestones-ui";
 import { companionSourceProps, companionWebSource } from "./companion-source";
 import { QuestCardFrame } from "./quest-card-frame";
 import { AuthorProfilePopover } from "./profile-card";
@@ -62,9 +68,13 @@ export function useAgentHandles(agents: WorldAgent[]): Map<string, WorldAgent> {
 }
 
 export function usePersonHandles(people: Person[]): Map<string, Person> {
+  const signature = people.map((p) => `${p.id}\u0000${p.name ?? ""}\u0000${p.email ?? ""}`).join("\u0001");
+  const latest = useRef(people);
+  latest.current = people;
   return useMemo(() => {
+    const list = latest.current;
     const seen = new Map<string, Person | null>();
-    for (const person of people) {
+    for (const person of list) {
       for (const value of [person.name ?? "", person.email?.split("@")[0] ?? ""]) {
         const key = handleOf(value);
         if (!key) continue;
@@ -75,7 +85,7 @@ export function usePersonHandles(people: Person[]): Map<string, Person> {
     const out = new Map<string, Person>();
     for (const [k, v] of seen) if (v) out.set(k, v);
     return out;
-  }, [people]);
+  }, [signature]);
 }
 
 function linkMentions(text: string, handles: Map<string, WorldAgent>, channels: Map<string, string>, people?: Map<string, Person>, prose = false, paths = false): string {
@@ -129,6 +139,7 @@ export function runnableCommand(node: unknown): RunnableCommand | null {
 }
 
 const PR = /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/;
+const GH_ISSUE = /github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)/;
 
 export function PrChip({ url }: { url: string }) {
   const m = url.match(PR);
@@ -140,10 +151,29 @@ export function PrChip({ url }: { url: string }) {
       href={url}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex items-center gap-1 rounded-md border-2 border-w-ink bg-w-aqua px-1.5 py-0.5 align-middle text-w-xs font-semibold text-w-link no-underline shadow-[0_2px_0_rgb(var(--w-ink))] hover:bg-w-field"
+      className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-[0.375rem] border border-w-teal/40 bg-w-aqua/55 px-2 align-middle font-mono text-w-2xs font-medium text-w-link no-underline transition-colors hover:border-w-teal hover:bg-w-aqua/85"
     >
-      <GitPullRequest size={13} weight="bold" />
-      {title}
+      <GitHubMark size={13} className="shrink-0 text-w-strong/85" />
+      <GitPullRequest size={12} weight="bold" className="shrink-0" />
+      <span className="truncate">{title}</span>
+    </a>
+  );
+}
+
+function IssueChip({ url }: { url: string }) {
+  const m = url.match(GH_ISSUE);
+  const title = m ? `${m[1]}#${m[2]}` : "Issue";
+  const source = companionWebSource(url, title);
+  return (
+    <a
+      {...(source ? companionSourceProps(source) : {})}
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-[0.375rem] border border-w-line2 bg-w-card/85 px-2 align-middle font-mono text-w-2xs font-medium text-w-strong no-underline transition-colors hover:border-w-ink/60 hover:bg-w-sand/75"
+    >
+      <GitHubMark size={13} className="shrink-0" />
+      <span className="truncate">{title}</span>
     </a>
   );
 }
@@ -330,17 +360,35 @@ function TableSheet({ open, onClose, children }: { open: boolean; onClose: () =>
   );
 }
 
-export function RichText({
-  text,
-  handles,
-  people,
-  onOpenAgent,
-  onOpenPerson,
-  onWiki,
-  renderUi,
-  prose = false,
-  className,
-}: {
+function matchesQuestId(id: string, ref: string): boolean {
+  const a = id.replace(/-/g, "").toLowerCase();
+  const b = ref.replace(/-/g, "").toLowerCase();
+  return a === b || a.startsWith(b) || b.startsWith(a);
+}
+
+function stripSuppressedQuestLines(text: string, ids?: readonly string[]): string {
+  if (!ids?.length) return text;
+  const lines = text.split("\n");
+  const kept = lines.filter((line) => {
+    const trimmed = line.trim();
+    const bare = trimmed.match(/^quest:([0-9a-fA-F][0-9a-fA-F-]{5,35})$/i);
+    if (bare && ids.some((id) => matchesQuestId(id, bare[1]))) return false;
+    const linked = trimmed.match(/^\[[^\]]*\]\(quest:([0-9a-fA-F][0-9a-fA-F-]{5,35})(?:\s+"[^"]*")?\)$/i);
+    if (linked && ids.some((id) => matchesQuestId(id, linked[1]))) return false;
+    return true;
+  });
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+}
+function sameStringList(a?: readonly string[], b?: readonly string[]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export interface RichTextProps {
   text: string;
   handles: Map<string, WorldAgent>;
   people?: Map<string, Person>;
@@ -348,9 +396,23 @@ export function RichText({
   onOpenPerson?: (id: string) => void;
   onWiki?: (title: string) => void;
   renderUi?: (source: string, index: number) => ReactNode;
+  suppressQuestIds?: readonly string[];
   prose?: boolean;
   className?: string;
-}) {
+}
+
+function RichTextInner({
+  text,
+  handles,
+  people,
+  onOpenAgent,
+  onOpenPerson,
+  onWiki,
+  renderUi,
+  suppressQuestIds,
+  prose = false,
+  className,
+}: RichTextProps) {
   const channels = useChannelNames();
   const openAgentRef = useRef(onOpenAgent);
   openAgentRef.current = onOpenAgent;
@@ -378,7 +440,11 @@ export function RichText({
   const pathRef = useRef(pathAgent);
   pathRef.current = pathAgent;
   const hasPaths = !!pathAgent;
-  const markdown = useMemo(() => linkMentions(text, handles, channels, people, prose, hasPaths), [text, handles, channels, people, prose, hasPaths]);
+  const suppressKey = suppressQuestIds?.join(",") ?? "";
+  const suppressRef = useRef(suppressQuestIds);
+  suppressRef.current = suppressQuestIds;
+  const cleaned = useMemo(() => stripSuppressedQuestLines(text, suppressRef.current), [text, suppressKey]);
+  const markdown = useMemo(() => linkMentions(cleaned, handles, channels, people, prose, hasPaths), [cleaned, handles, channels, people, prose, hasPaths]);
   const markdownRef = useRef(markdown);
   markdownRef.current = markdown;
   const components: Components = useMemo(
@@ -387,6 +453,9 @@ export function RichText({
       a: ({ href, title, children }) => {
         const embed = embedFromHref(href);
         if (embed) {
+          if (embed.kind === "quest" && title === "card" && suppressRef.current?.some((id) => matchesQuestId(id, embed.ref))) {
+            return null;
+          }
           const label = textOf(children).trim();
           const bare = !label || label === href || /^(msg|todo|quest|report|practice):/i.test(label) || /^https?:\/\//i.test(label);
           return <EmbedView embed={embed} label={bare ? undefined : label} card={title === "card"} />;
@@ -462,6 +531,7 @@ export function RichText({
           );
         }
         if (href && PR.test(href)) return <PrChip url={href} />;
+        if (href && GH_ISSUE.test(href)) return <IssueChip url={href} />;
         if (href && title === "card" && /^https?:\/\//i.test(href)) return <LinkPreview url={href}>{children}</LinkPreview>;
         return (
           <ExternalLink href={href} className="wrap-break-word text-w-link underline decoration-w-teal/50 hover:decoration-w-link">
@@ -512,11 +582,11 @@ export function RichText({
       td: ({ children }) => <td className="min-w-18 border-b border-r border-w-line px-3 py-2 align-top wrap-break-word">{children}</td>,
       img: ({ src, alt }) =>
         typeof src !== "string" ? null : localImage(src) ? (
-          <span className="my-1 inline-block">
+          <span className="my-1.5 inline-block max-w-full">
             {src.startsWith("/api/world/uploads/") ? (
-              <UploadMedia src={src} alt={alt ?? ""} className="max-h-72 max-w-full rounded-lg border-2 border-w-ink" deferProbe={prose} />
+              <UploadMedia src={src} alt={alt ?? ""} className="max-h-80 max-w-full" deferProbe={prose} />
             ) : (
-              <ZoomImage src={src} alt={alt ?? ""} className="max-h-72 rounded-lg border-2 border-w-ink" />
+              <ZoomImage src={src} alt={alt ?? ""} className="max-h-80" />
             )}
           </span>
         ) : (
@@ -543,6 +613,18 @@ export function RichText({
   );
 }
 
+export const RichText = memo(RichTextInner, (prev, next) =>
+  prev.text === next.text &&
+  prev.handles === next.handles &&
+  prev.people === next.people &&
+  prev.onOpenAgent === next.onOpenAgent &&
+  prev.onOpenPerson === next.onOpenPerson &&
+  prev.onWiki === next.onWiki &&
+  prev.renderUi === next.renderUi &&
+  prev.prose === next.prose &&
+  prev.className === next.className &&
+  sameStringList(prev.suppressQuestIds, next.suppressQuestIds),
+);
 const REMARK_PLUGINS = [remarkGfm];
 
 function keepWorldUrls(url: string): string {
@@ -809,25 +891,23 @@ function firstVisible(box: HTMLElement, previous?: Element | null): { el: Elemen
   return found;
 }
 
-const SWITCH_IN_MS = 220;
+const SWITCH_IN_MS = 160;
 const SWITCH_IN_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 
 export function useConversationReveal(key: string | null | undefined, ready: boolean, ...targets: RefObject<HTMLElement | null>[]) {
   const shown = useRef<string | null>(null);
   const running = useRef<Animation[]>([]);
-  const mounting = useRef(true);
   useLayoutEffect(() => {
-    const first = mounting.current;
-    mounting.current = false;
     if (!ready || !key || shown.current === key) return;
     const els = targets.map((t) => t.current).filter((el): el is HTMLElement => !!el);
     if (els.length === 0) return;
+    const initial = shown.current === null;
     shown.current = key;
-    if (first) return;
+    if (initial) return;
     for (const a of running.current) a.cancel();
     running.current = [];
     if (typeof window === "undefined" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    running.current = els.map((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: SWITCH_IN_MS, easing: SWITCH_IN_EASE }));
+    running.current = els.map((el) => el.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: SWITCH_IN_MS, easing: SWITCH_IN_EASE }));
   });
 }
 
@@ -848,7 +928,7 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     anchor.current = null;
   }, []);
 
-  const attached = useRef<{ box: HTMLElement; detach: () => void } | null>(null);
+  const attached = useRef<{ box: HTMLElement; end: HTMLElement | null; detach: () => void } | null>(null);
   useEffect(
     () => () => {
       attached.current?.detach();
@@ -857,13 +937,20 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     [],
   );
   useLayoutEffect(() => {
-    const box = scrollBox(endRef.current);
-    if (attached.current?.box === box) return;
+    const end = endRef.current;
+    if (attached.current && attached.current.end === end && attached.current.box.isConnected) return;
+    const box = scrollBox(end);
+    if (attached.current?.box === box) {
+      if (attached.current) attached.current.end = end;
+      return;
+    }
     attached.current?.detach();
     attached.current = null;
     if (!box) return;
+    let live = true;
     box.style.overflowAnchor = "none";
     box.style.overscrollBehaviorY = "none";
+    shownReset.current = reset;
     pinned.current = true;
     setAway(false);
     setUnseen(false);
@@ -914,8 +1001,9 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
       window.clearTimeout(scrollingTimer);
       scrollingTimer = window.setTimeout(() => delete box.dataset.scrolling, SCROLLING_MS);
     };
-    const onScroll = () => {
-      markScrolling();
+    let scrollFrame = 0;
+    const flushScroll = () => {
+      scrollFrame = 0;
       const gap = gapOf(box);
       const moved = box.scrollTop - lastTop;
       lastTop = box.scrollTop;
@@ -930,6 +1018,10 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
       anchor.current = pinned.current ? null : firstVisible(box, anchor.current?.el);
       setAway((shown) => !pinned.current && gap > box.clientHeight * (shown ? AWAY_HIDE : AWAY_SHOW));
       if (pinned.current) setUnseen(false);
+    };
+    const onScroll = () => {
+      markScrolling();
+      if (!scrollFrame) scrollFrame = requestAnimationFrame(flushScroll);
     };
     const settle = () => {
       if (pinned.current) {
@@ -985,9 +1077,17 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     box.addEventListener("transitionend", scheduleSettle);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerUp);
+    scheduleSettle();
+    void document.fonts?.ready?.then(() => {
+      if (!live || !pinned.current || editingIn(box)) return;
+      toBottom(box);
+      lastTop = box.scrollTop;
+    });
     attached.current = {
       box,
+      end,
       detach: () => {
+        live = false;
         box.removeEventListener("scroll", onScroll);
         box.removeEventListener("wheel", onWheel);
         box.removeEventListener("touchstart", onTouchStart);
@@ -999,6 +1099,7 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
         box.removeEventListener("transitionend", scheduleSettle);
         window.removeEventListener("pointerup", onPointerUp);
         window.removeEventListener("pointercancel", onPointerUp);
+        cancelAnimationFrame(scrollFrame);
         cancelAnimationFrame(settleFrame);
         window.clearTimeout(scrollingTimer);
         delete box.dataset.scrolling;
@@ -1017,7 +1118,10 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
       setAway(false);
       setUnseen(false);
       toBottom(box);
-      return;
+      const frame = requestAnimationFrame(() => {
+        if (pinned.current && scrollBox(endRef.current) === box && !editingIn(box)) toBottom(box);
+      });
+      return () => cancelAnimationFrame(frame);
     }
     if (pinned.current) {
       if (!editingIn(box)) toBottom(box);
@@ -1027,7 +1131,7 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     }
   }, [endRef, last, reset, toBottom]);
 
-  const jump = () => {
+  const jump = useCallback(() => {
     const box = scrollBox(endRef.current);
     pinned.current = true;
     setUnseen(false);
@@ -1037,8 +1141,8 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     const bottom = box.scrollHeight - box.clientHeight;
     if (!calm && bottom - box.scrollTop > box.clientHeight * 3) box.scrollTop = bottom - box.clientHeight * 1.25;
     box.scrollTo({ top: box.scrollHeight, behavior: calm ? "auto" : "smooth" });
-  };
-  const stick = () => {
+  }, [endRef]);
+  const stick = useCallback(() => {
     const box = scrollBox(endRef.current);
     pinned.current = true;
     setUnseen(false);
@@ -1048,8 +1152,11 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     requestAnimationFrame(() => {
       if (pinned.current && scrollBox(endRef.current) === box) toBottom(box);
     });
-  };
-  return { unseen, away, jump, stick };
+  }, [endRef, toBottom]);
+  const unpin = useCallback(() => {
+    pinned.current = false;
+  }, []);
+  return useMemo(() => ({ unseen, away, jump, stick, unpin }), [unseen, away, jump, stick, unpin]);
 }
 
 const PILL_MOTION = chipMotion("bottom");
@@ -1237,18 +1344,23 @@ export function DayPill({ endRef }: { endRef: RefObject<HTMLElement | null> }) {
   );
 }
 
-export function MessageStamp({ createdAt, editedAt, className }: { createdAt: string; editedAt?: string | null; className?: string }) {
+export const MessageStamp = memo(function MessageStamp({ createdAt, editedAt, className }: { createdAt: string; editedAt?: string | null; className?: string }) {
+  const title = useMemo(
+    () => `${formatDateTime(createdAt)}${editedAt ? `, edited ${formatDateTime(editedAt)}` : ""}`,
+    [createdAt, editedAt],
+  );
+  const label = useMemo(() => messageStamp(createdAt), [createdAt]);
   return (
     <time
       dateTime={createdAt}
-      title={`${new Date(createdAt).toLocaleString()}${editedAt ? `, edited ${new Date(editedAt).toLocaleString()}` : ""}`}
+      title={title}
       className={cn("whitespace-nowrap text-w-2xs text-w-muted", className)}
     >
-      {messageStamp(createdAt)}
+      {label}
       {editedAt && " (edited)"}
     </time>
   );
-}
+});
 
 export function DayDivider({ at, previous }: { at: string; previous?: string }) {
   if (previous && sameDay(previous, at)) return null;
@@ -1481,41 +1593,71 @@ export function AskChoices({
           <WSelect size="sm" className="w-52" ariaLabel="Who it applies to" value={scope} onChange={setScope} options={scopes.map((value) => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) }))} />
         </div>
       )}
-      <div className="flex flex-wrap gap-2">
-        {choices.map((c, i) => (
-          <button
-            key={c}
-            type="button"
-            onClick={() => onAnswer(withScope(c))}
-            className={cn(CHUNKY, "px-3 py-1 text-w-sm", i === 0 ? "bg-w-teal hover:bg-w-teal2" : "bg-w-field hover:bg-w-sand")}
-          >
-            {c}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-w-line/70 pt-2.5">
+        {choices.map((c, index) => {
+          const isDecline = /^(?:no\b|deny|reject|decline|cancel|skip|dismiss|not now|stop\b)/i.test(c.trim());
+          const isPrimary = index === 0 && !isDecline && choices.length > 1;
+          return (
+            <button
+              key={c}
+              type="button"
+              onClick={() => onAnswer(withScope(c))}
+              className={cn(
+                "inline-flex min-h-8 max-w-full items-center justify-center gap-1.5 rounded-[0.375rem] border px-3 py-1 text-left text-w-xs font-semibold whitespace-normal transition-colors",
+                FOCUS,
+                isPrimary
+                  ? "border-w-teal/65 bg-w-aqua/65 text-w-strong shadow-[0_1px_0_rgb(var(--w-teal)/0.25)] hover:border-w-teal hover:bg-w-aqua"
+                  : isDecline
+                    ? "border-w-line2 bg-w-paper text-w-text2 hover:border-w-danger/50 hover:bg-w-rose/55 hover:text-w-danger"
+                    : "border-w-line2 bg-w-card text-w-strong shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] hover:border-w-ink/55 hover:bg-w-sand/70",
+              )}
+            >
+              {c}
+            </button>
+          );
+        })}
         {allowReply && !replying && choices.length > 0 && (
-          <button type="button" onClick={() => setReplying(true)} className={cn(BTN_SECONDARY_SM, "h-auto min-h-8")}>Reply</button>
+          <button
+            type="button"
+            onClick={() => setReplying(true)}
+            className={cn(
+              "inline-flex min-h-8 items-center gap-1.5 rounded-[0.375rem] border border-w-line2 bg-w-paper px-2.5 py-1 text-w-xs font-semibold text-w-text2 transition-colors hover:border-w-ink/55 hover:bg-w-sand/70 hover:text-w-strong",
+              FOCUS,
+            )}
+          >
+            <PencilSimple size={12} weight="bold" aria-hidden />
+            Reply
+          </button>
         )}
       </div>
-      {allowReply && (replying || !choices.length) && (
-        <form
-          className="flex items-end gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const text = reply.trim();
-            if (text) onAnswer(text);
-          }}
-        >
-          <textarea
-            autoFocus={replying}
-            rows={2}
-            value={reply}
-            onChange={(event) => setReply(event.target.value)}
-            aria-label="Your answer"
-            className={cn("min-w-0 flex-1 resize-none rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 py-2 text-w-sm text-w-text", FOCUS)}
-          />
-          <button type="submit" disabled={!reply.trim()} className={BTN_PRIMARY_SM}>Send</button>
-        </form>
-      )}
+      <AnimatePresence initial={false}>
+        {allowReply && (replying || !choices.length) && (
+          <motion.form
+            key="reply-form"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.18, ease: EASE_SNAP }}
+            className="flex items-end gap-2 overflow-hidden pt-0.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const text = reply.trim();
+              if (text) onAnswer(text);
+            }}
+          >
+            <textarea
+              autoFocus={replying}
+              rows={2}
+              value={reply}
+              onChange={(event) => setReply(event.target.value)}
+              placeholder="Write your reply..."
+              aria-label="Your answer"
+              className={cn("min-w-0 flex-1 resize-none rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 py-2 text-w-sm text-w-text placeholder:text-w-faint", FOCUS)}
+            />
+            <button type="submit" disabled={!reply.trim()} className={BTN_PRIMARY_SM}>Send</button>
+          </motion.form>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -1541,73 +1683,112 @@ export function DraftQueue({ drafts, answered, onAnswer }: { drafts: Draft[]; an
   const set = (i: number, patch: Partial<{ approved: boolean; body: string }>) =>
     setPicks((all) => all.map((p, j) => (j === i ? { ...p, ...patch } : p)));
   return (
-    <div className="mt-2 space-y-2">
+    <div className="mt-2.5 space-y-2.5">
       {drafts.map((d, i) => (
-        <div key={i} className={cn("rounded-md border-2 border-w-ink bg-w-field px-2.5 py-2", !picks[i].approved && "opacity-55")}>
-          <div className="mb-1 flex items-center gap-2 text-w-xs text-w-muted">
+        <div
+          key={i}
+          className={cn(
+            "overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)] transition-opacity duration-150",
+            !picks[i].approved && "opacity-60",
+          )}
+        >
+          <div className="flex flex-wrap items-center gap-2 border-b border-w-line/80 bg-w-paper/65 px-3 py-2 text-w-xs text-w-muted">
             <span className="min-w-0 flex-1 truncate">
-              <span className="font-semibold">{d.path ? `Review comment ${i + 1}` : `Draft ${i + 1}`}</span>
+              <span className="font-semibold text-w-strong">{d.path ? `Review comment ${i + 1}` : `Draft ${i + 1}`}</span>
               {d.to ? ` to ${d.to}` : ""}
               {d.subject ? ` · ${d.subject}` : ""}
             </span>
-            {sent && <span className="font-semibold text-w-link">{picks[i].approved ? "Approved" : "Skipped"}</span>}
-            <CopyButton text={picks[i].body} label={d.path ? "Copy comment" : "Copy draft"} />
-            {!locked && (
-              <>
-                <button
-                  type="button"
-                  aria-label={editing === i ? `Done editing draft ${i + 1}` : `Edit draft ${i + 1}`}
-                  onClick={() => setEditing(editing === i ? null : i)}
-                  className={cn(CHUNKY, "bg-w-card p-1 text-w-strong hover:bg-w-sand")}
-                >
-                  {editing === i ? <Check size={12} weight="bold" /> : <PencilSimple size={12} weight="bold" />}
-                </button>
-                <button
-                  type="button"
-                  disabled={sending}
-                  aria-pressed={!picks[i].approved}
-                  onClick={() => set(i, { approved: !picks[i].approved })}
-                  className={BTN_SECONDARY_SM}
-                >
-                  {picks[i].approved ? "Skip" : "Skipped, undo"}
-                </button>
-              </>
+            {picks[i].body.trim() !== d.body.trim() && (
+              <span className="shrink-0 rounded-[0.3125rem] border border-w-warn/40 bg-w-lemon/75 px-1.5 py-0.5 text-w-3xs font-semibold text-w-warn">
+                Edited
+              </span>
             )}
-          </div>
-          {d.path && <ReviewDiff draft={d} />}
-          <div className={cn(d.path && "mt-1.5 rounded-md border-2 border-w-line bg-w-card px-2.5 py-2")}>
-            {d.path && <p className="mb-1 text-w-xs font-semibold text-w-muted">Comment</p>}
-            {editing === i && !locked ? (
-              <textarea
-                className="min-h-24 w-full resize-y rounded-md border border-w-line bg-w-field p-2 text-w-base leading-relaxed outline-hidden focus:border-w-ink"
-                value={picks[i].body}
-                onChange={(e) => set(i, { body: e.target.value })}
-                aria-label={`Draft ${i + 1} text`}
+            {sent && (
+              <span className="shrink-0 rounded-[0.3125rem] border border-w-teal/40 bg-w-aqua/70 px-1.5 py-0.5 text-w-3xs font-semibold text-w-link">
+                {picks[i].approved ? "Approved" : "Skipped"}
+              </span>
+            )}
+            <div className="flex shrink-0 items-center gap-1">
+              <CopyButton
+                text={picks[i].body}
+                label={d.path ? "Copy comment" : "Copy draft"}
+                className="grid size-7 place-items-center rounded-[0.375rem] border border-w-line bg-w-card p-0 opacity-100 hover:border-w-line2 hover:bg-w-sand"
               />
-            ) : (
-              <LinkedText text={picks[i].body} className="text-w-base leading-relaxed" />
-            )}
+              {!locked && (
+                <>
+                  <button
+                    type="button"
+                    aria-label={editing === i ? `Done editing draft ${i + 1}` : `Edit draft ${i + 1}`}
+                    onClick={() => setEditing(editing === i ? null : i)}
+                    className={cn(
+                      "inline-flex h-7 items-center gap-1 rounded-[0.375rem] border px-2 text-w-xs font-semibold transition-colors",
+                      FOCUS,
+                      editing === i
+                        ? "border-w-teal bg-w-aqua/75 text-w-link"
+                        : "border-w-line bg-w-card text-w-text2 hover:border-w-line2 hover:bg-w-sand hover:text-w-strong",
+                    )}
+                  >
+                    {editing === i ? <Check size={12} weight="bold" /> : <PencilSimple size={12} weight="bold" />}
+                    <span>{editing === i ? "Done" : "Edit"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sending}
+                    aria-pressed={!picks[i].approved}
+                    onClick={() => set(i, { approved: !picks[i].approved })}
+                    className={cn(
+                      "inline-flex h-7 items-center rounded-[0.375rem] border px-2 text-w-xs font-semibold transition-colors",
+                      FOCUS,
+                      picks[i].approved
+                        ? "border-w-line bg-w-card text-w-text2 hover:border-w-line2 hover:bg-w-sand hover:text-w-strong"
+                        : "border-w-warn/50 bg-w-lemon/75 text-w-warn hover:bg-w-lemon",
+                    )}
+                  >
+                    {picks[i].approved ? "Skip" : "Undo skip"}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
-          {picks[i].body.trim() !== d.body.trim() && <p className="mt-1 text-w-2xs text-w-warn">Edited</p>}
+          <div className="space-y-2 p-3">
+            {d.path && <ReviewDiff draft={d} />}
+            <div className={cn(d.path && "rounded-lg border border-w-line bg-w-paper/60 px-3 py-2")}>
+              {d.path && <p className="mb-1 text-w-2xs font-semibold text-w-muted">Comment</p>}
+              <CollapsibleSwap activeKey={editing === i && !locked ? "edit" : "view"}>
+                {editing === i && !locked ? (
+                  <textarea
+                    className="min-h-24 w-full resize-y rounded-md border border-w-line2 bg-w-field p-2 text-w-sm leading-relaxed outline-hidden focus:border-w-teal focus:ring-2 focus:ring-w-teal/30"
+                    value={picks[i].body}
+                    onChange={(e) => set(i, { body: e.target.value })}
+                    aria-label={`Draft ${i + 1} text`}
+                  />
+                ) : (
+                  <LinkedText text={picks[i].body} className="text-w-sm leading-relaxed" />
+                )}
+              </CollapsibleSwap>
+            </div>
+          </div>
         </div>
       ))}
       {!locked && (
-        <button
-          type="button"
-          disabled={sending}
-          onClick={() => void submit()}
-          className={BTN_PRIMARY}
-        >
-          {sending
-            ? "Sending..."
-            : approvedCount === 0
-              ? "Skip all"
-              : drafts.length === 1
-                ? "Send"
-                : approvedCount === drafts.length
-                  ? `Send all ${drafts.length}`
-                  : `Send ${approvedCount} of ${drafts.length}`}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={sending}
+            onClick={() => void submit()}
+            className={BTN_PRIMARY_SM}
+          >
+            {sending
+              ? "Sending..."
+              : approvedCount === 0
+                ? "Skip all"
+                : drafts.length === 1
+                  ? "Send"
+                  : approvedCount === drafts.length
+                    ? `Send all ${drafts.length}`
+                    : `Send ${approvedCount} of ${drafts.length}`}
+          </button>
+        </div>
       )}
       {sent && <p className="text-w-xs font-semibold text-w-link">Decisions sent.</p>}
       {failed && !locked && (
@@ -1633,6 +1814,11 @@ function QuestDecisionSummary({ taskId, handles }: { taskId: string; handles: Ma
   );
 }
 
+const PersistentQuestProgress = memo(function PersistentQuestProgress({ summary }: { summary: PersistentSummary }) {
+  const now = useNow(1000, summary.paused_remaining_secs === null && summary.deadline_at !== null);
+  return <>{persistentSummaryText(summary, now)}</>;
+});
+
 export function QuestCard({
   meta,
   body,
@@ -1648,67 +1834,115 @@ export function QuestCard({
   onOpenSession?: (sessionId: string) => void;
   live?: React.ReactNode;
 }) {
-  const failed = meta.status === "failed" || Boolean(meta.error);
-  const started = meta.status === "started";
-  const outputs = (Array.isArray(meta.outputs) ? meta.outputs : []).filter((o): o is string => typeof o === "string" && o.trim() !== "");
-  const reviewable = !started && !failed && Boolean(meta.pr_url);
+  const quests = useLiveQuests();
   const taskId = typeof meta.task_id === "string" ? meta.task_id : null;
-  const label = failed
-    ? "needs attention"
-    : started
-      ? "started"
-      : meta.merged
-        ? "merged and done"
-        : meta.status === "review"
-          ? meta.watching ? "PR open, watching for reviews" : "ready for review"
-          : "complete";
+  const liveQuest = taskId ? quests?.find((q) => q.id === taskId) : undefined;
+  const stage = liveQuest ? questStage(liveQuest) : undefined;
+  const liveDone = stage === "done";
+  const liveFailed = stage === "stuck" || stage === "cancelled";
+  const failed = liveQuest ? liveFailed : meta.status === "failed" || Boolean(meta.error);
+  const started = liveQuest ? !liveDone && !liveFailed : meta.status === "started";
+  const prUrl = liveQuest?.pr_url ?? meta.pr_url;
+  const outputs = (Array.isArray(meta.outputs) ? meta.outputs : []).filter((o): o is string => typeof o === "string" && o.trim() !== "");
+  const reviewable = !failed && Boolean(prUrl) && (liveQuest ? liveQuest.status === "review" : !started);
+  const progressText = liveQuest ? milestoneProgress(liveQuest.milestones) : null;
+  const counted = liveQuest?.milestones?.filter((m) => m.status !== "skipped") ?? [];
+  const progress = progressText && counted.length > 0
+    ? { done: counted.filter((m) => m.status === "done").length, total: counted.length, label: progressText }
+    : null;
+  const activeMilestone = liveQuest?.milestones?.find((m) => m.status === "active")?.title ?? null;
+  const label = stage
+    ? QUEST_STAGE_LABEL[stage]
+    : failed
+      ? "Needs attention"
+      : started
+        ? "Started"
+        : meta.merged
+          ? "Merged and done"
+          : meta.status === "review"
+            ? meta.watching ? "PR open, watching for reviews" : "Ready for review"
+            : "Complete";
+  const showStaleStartedBody = Boolean(liveQuest && meta.status === "started" && body && /^.+ started the task\.?$/i.test(body.trim()));
+  const displayBody = showStaleStartedBody ? "" : body;
+  const hasActions = Boolean(prUrl || taskId || (meta.session_id && onOpenSession) || meta.session_id);
+  const cardFooterBtn = cn(
+    "inline-flex h-7 items-center gap-1 rounded-[0.375rem] border border-w-line2 bg-w-card px-2.5 text-w-xs font-semibold text-w-strong transition-colors hover:border-w-ink/55 hover:bg-w-sand/70",
+    FOCUS,
+  );
   return (
-    <QuestCardFrame title={meta.title} label={label} started={started} failed={failed} verdict={meta.verdict}>
-      {started && !body && !live && (
-        <p className="mt-0.5 text-w-sm text-w-text2">
+    <QuestCardFrame
+      title={liveQuest?.title ?? meta.title}
+      label={label}
+      stage={stage}
+      repo={liveQuest?.repo}
+      progress={progress}
+      icon={liveQuest ? <StatusIcon status={stage === "needs_you" ? "failed" : liveQuest.status} size={13} /> : undefined}
+      started={started}
+      failed={failed}
+      verdict={meta.verdict}
+    >
+      {started && !displayBody && !live && !progress && (
+        <p className="mt-1 text-w-xs text-w-text2">
           {taskId ? "Work started. Open the task room to follow the swarm." : "Work started. Open the session to follow along."}
         </p>
       )}
+      {activeMilestone && !liveDone && (
+        <p className="mt-1.5 truncate text-w-xs text-w-text2">
+          <span className="text-w-muted">Now:</span> {activeMilestone}
+        </p>
+      )}
+      {liveQuest?.persistent_summary && (
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: liveQuest.id, agentId: null, focus: "reasoning" } }))}
+          className="mt-1.5 block max-w-full truncate rounded-md text-left font-mono text-w-2xs font-semibold text-w-link hover:text-w-strong focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal"
+        >
+          <PersistentQuestProgress summary={liveQuest.persistent_summary} />
+        </button>
+      )}
       {live}
       {outputs.length > 0 && (
-        <div className="mt-1.5 rounded-lg border-2 border-w-line bg-w-card/60 px-2.5 py-2">
-          <p className="text-w-xs font-semibold text-w-text2">{outputs.length > 1 ? "Results" : "Result"}</p>
-          <RichText text={outputs.join("\n\n")} handles={handles} onOpenAgent={onOpenAgent} className="mt-0.5 text-w-base text-w-text" />
+        <div className="mt-2 rounded-lg border border-w-line bg-w-paper/65 px-2.5 py-2">
+          <p className="text-w-2xs font-semibold text-w-muted">{outputs.length > 1 ? "Results" : "Result"}</p>
+          <RichText text={outputs.join("\n\n")} handles={handles} onOpenAgent={onOpenAgent} className="mt-0.5 text-w-sm text-w-text" />
         </div>
       )}
       {taskId && <QuestDecisionSummary taskId={taskId} handles={handles} />}
-      {meta.watching && <p className="mt-0.5 text-w-sm text-w-text2">The PR is checked every 30 minutes. Review comments go back to the task, and it finishes once the PR merges.</p>}
-      {body && <RichText text={body} handles={handles} onOpenAgent={onOpenAgent} className="mt-1 text-w-base text-w-text" />}
+      {meta.watching && !liveDone && <p className="mt-1 text-w-xs text-w-text2">The PR is checked every 30 minutes. Review comments go back to the task, and it finishes once the PR merges.</p>}
+      {displayBody && <RichText text={displayBody} handles={handles} onOpenAgent={onOpenAgent} className="mt-1 text-w-sm text-w-text" />}
       {meta.cause && (
-        <p className="mt-1 text-w-sm text-w-danger">
+        <p className="mt-1 text-w-xs text-w-danger">
           <span className="font-semibold">{causeLabel(meta.cause)}.</span> {meta.reason}
         </p>
       )}
-      {meta.error && meta.error !== meta.reason && <p className="mt-1 text-w-sm text-w-danger">{meta.error}</p>}
-      <div className="mt-2 flex flex-wrap gap-2">
-        {meta.pr_url && <PrChip url={meta.pr_url} />}
-        {taskId && (
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId, agentId: null } }))}
-            className={BTN_SECONDARY_SM}
-          >
-            Open task room
-          </button>
-        )}
-        {meta.session_id && onOpenSession && (
-          <button type="button" onClick={() => onOpenSession(meta.session_id as string)} className={BTN_SECONDARY_SM}>
-            {started ? "Open the session" : "See the session"}
-          </button>
-        )}
-        {meta.session_id && (
-          <OpenWorkshop
-            detail={{ sessionId: meta.session_id as string, taskId: (meta.task_id as string | undefined) ?? null, diff: reviewable }}
-            label={reviewable ? "Review changes" : "Open folder"}
-            className="px-2 py-0.5 text-w-xs"
-          />
-        )}
-      </div>
+      {meta.error && meta.error !== meta.reason && <p className="mt-1 text-w-xs text-w-danger">{meta.error}</p>}
+      {hasActions && (
+        <div className="-mx-3.5 -mb-2.5 mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-w-line/80 bg-w-paper/65 px-3.5 py-2">
+          {prUrl && <PrChip url={prUrl} />}
+          {meta.session_id && onOpenSession && (
+            <button type="button" onClick={() => onOpenSession(meta.session_id as string)} className={cardFooterBtn}>
+              {started ? "Open session" : "View session"}
+            </button>
+          )}
+          {meta.session_id && (
+            <OpenWorkshop
+              detail={{ sessionId: meta.session_id as string, taskId: (meta.task_id as string | undefined) ?? null, diff: reviewable }}
+              label={reviewable ? "Review changes" : "Folder"}
+              className="h-7! border! border-w-line2! bg-w-card! shadow-none! hover:border-w-ink/55! hover:bg-w-sand/70!"
+            />
+          )}
+          {taskId && (
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId, agentId: null } }))}
+              className={cn(cardFooterBtn, "group/open @sm/task-card:ml-auto")}
+            >
+              Open task room
+              <ArrowUpRight size={12} weight="bold" aria-hidden className="shrink-0 transition-[transform,translate] duration-200 ease-w-out group-hover/open:translate-x-0.5 group-hover/open:-translate-y-0.5 motion-reduce:transition-none motion-reduce:translate-none" />
+            </button>
+          )}
+        </div>
+      )}
     </QuestCardFrame>
   );
 }
@@ -1727,7 +1961,7 @@ export interface Pending {
 
 export const ATTACH_LIMIT = 8;
 export const ATTACH_MAX_BYTES = 10 * 1024 * 1024;
-
+export const ATTACH_MAX_TOTAL_BYTES = 24 * 1024 * 1024;
 export function fileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
@@ -1800,13 +2034,33 @@ export function useAttachments() {
     const room = ATTACH_LIMIT - pendingRef.current.length;
     if (list.length > room) setNotice(`You can attach up to ${ATTACH_LIMIT} files at once`);
     const taken = list.slice(0, Math.max(0, room));
+    let usedBytes = pendingRef.current
+      .filter((p) => !p.failed && !isImageType(p.mime))
+      .reduce((sum, p) => sum + p.size, 0);
+    let hitTotalCap = false;
     const fresh = taken.map((file) => {
       const key = `${Date.now()}-${Math.random()}`;
       const big = file.size > ATTACH_MAX_BYTES;
-      const visual = !big && (isImageType(file.type) || file.type.startsWith("video/"));
+      const isImage = isImageType(file.type);
+      const overTotal = !big && !isImage && usedBytes + file.size > ATTACH_MAX_TOTAL_BYTES;
+      if (!big && !isImage && !overTotal) usedBytes += file.size;
+      if (overTotal) hitTotalCap = true;
+      const failed = big || overTotal;
+      const visual = !failed && (isImage || file.type.startsWith("video/"));
       sources.current.set(key, file);
-      return { key, name: file.name || "pasted image", mime: file.type, size: file.size, preview: visual ? URL.createObjectURL(file) : null, attachment: null, progress: 0, failed: big, error: big ? "Over 10 MB" : null };
+      return {
+        key,
+        name: file.name || "pasted image",
+        mime: file.type,
+        size: file.size,
+        preview: visual ? URL.createObjectURL(file) : null,
+        attachment: null,
+        progress: 0,
+        failed,
+        error: big ? "Over 10 MB" : overTotal ? "Over 24 MB total" : null,
+      };
     });
+    if (hitTotalCap) setNotice("Non-image attachments are limited to 24 MB total per message");
     if (!fresh.length) return;
     pendingRef.current = [...pendingRef.current, ...fresh];
     setPending(pendingRef.current);
@@ -1815,6 +2069,16 @@ export function useAttachments() {
   const retry = (key: string) => {
     const file = sources.current.get(key);
     if (!file || file.size > ATTACH_MAX_BYTES) return;
+    if (!isImageType(file.type)) {
+      const usedBytes = pendingRef.current
+        .filter((p) => p.key !== key && !p.failed && !isImageType(p.mime))
+        .reduce((sum, p) => sum + p.size, 0);
+      if (usedBytes + file.size > ATTACH_MAX_TOTAL_BYTES) {
+        setNotice("Non-image attachments are limited to 24 MB total per message");
+        patch(key, { failed: true, error: "Over 24 MB total" });
+        return;
+      }
+    }
     patch(key, { failed: false, error: null, progress: 0 });
     start(key, file);
   };
@@ -1839,7 +2103,13 @@ export function useAttachments() {
   const uploading = pending.some((p) => !p.attachment && !p.failed);
   const dropProps = {
     onPaste: (e: React.ClipboardEvent) => {
-      const files = Array.from(e.clipboardData.files);
+      const direct = Array.from(e.clipboardData.files);
+      const files = direct.length
+        ? direct
+        : Array.from(e.clipboardData.items ?? [])
+            .filter((item) => item.kind === "file")
+            .map((item) => item.getAsFile())
+            .filter((file): file is File => file !== null);
       if (files.length) {
         e.preventDefault();
         add(files);
@@ -1985,7 +2255,7 @@ export function DropHint({ show }: { show: boolean }) {
           </span>
           <span className="min-w-0">
             <span className="block text-w-sm font-semibold text-w-strong">Drop to attach</span>
-            <span className="block text-w-xs text-w-muted">{`Images and files, up to ${ATTACH_LIMIT} at 10 MB each`}</span>
+            <span className="block text-w-xs text-w-muted">{`Images and files, up to ${ATTACH_LIMIT} (10 MB each, 24 MB total)`}</span>
           </span>
         </motion.div>
       )}
@@ -2018,7 +2288,7 @@ function extensionOf(name: string): string {
 function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => void; onRetry?: () => void }) {
   const busy = !p.attachment && !p.failed;
   const done = !!p.attachment;
-  const canRetry = p.failed && p.error !== "Over 10 MB" && onRetry;
+  const canRetry = p.failed && p.error !== "Over 10 MB" && p.error !== "Over 24 MB total" && onRetry;
   const label = p.failed ? `${p.name}, ${p.error ?? "upload failed"}` : busy ? `${p.name}, uploading ${Math.round(p.progress * 100)}%` : `${p.name}, ready`;
   const close = (
     <button
@@ -2146,6 +2416,62 @@ export function useTurnOptions(agent: WorldAgent) {
   return { options, update, effective };
 }
 
+export function useComposerFocus(boxRef: RefObject<HTMLElement | null>) {
+  const [focused, setFocused] = useState(false);
+
+  const onFocusCapture = useCallback(() => {
+    setFocused(true);
+  }, []);
+
+  const onPointerDownCapture = useCallback(() => {
+    setFocused(true);
+  }, []);
+
+  useEffect(() => {
+    if (!focused) return;
+    let raf = 0;
+    const isInside = (node: EventTarget | null) => {
+      if (!(node instanceof Node)) return false;
+      const box = boxRef.current;
+      if (box?.contains(node)) return true;
+      if (node instanceof Element && node.closest("[data-radix-popper-content-wrapper], [role='listbox'], [cmdk-root]")) return true;
+      return false;
+    };
+    const hasOpenMenu = () => Boolean(boxRef.current?.querySelector('[aria-expanded="true"], [data-state="open"]'));
+    const checkLeave = () => {
+      raf = 0;
+      if (!boxRef.current) {
+        setFocused(false);
+        return;
+      }
+      if (hasOpenMenu() || isInside(document.activeElement)) return;
+      setFocused(false);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (isInside(e.target)) return;
+      if (hasOpenMenu()) {
+        window.cancelAnimationFrame(raf);
+        raf = window.requestAnimationFrame(checkLeave);
+        return;
+      }
+      setFocused(false);
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (isInside(e.target) || hasOpenMenu()) return;
+      setFocused(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+    };
+  }, [focused, boxRef]);
+
+  return { focused, onFocusCapture, onPointerDownCapture };
+}
+
 export function TurnControls({
   agent,
   options,
@@ -2181,13 +2507,13 @@ export function TurnControls({
     }
   };
   return (
-    <div className="flex flex-nowrap items-center gap-0.5 overflow-x-auto border-b border-dashed border-w-line2 bg-w-sand/30 px-1 py-1.5 @[24rem]/composer:gap-1 @[24rem]/composer:px-1.5 text-w-xs text-w-muted scrollbar-none [&::-webkit-scrollbar]:hidden *:shrink-0 @[28rem]/composer:gap-1.5 @[28rem]/composer:px-2 @2xl/composer:flex-wrap @2xl/composer:overflow-visible">
+    <div className="flex flex-nowrap items-center gap-0.5 overflow-x-auto border-b border-w-line bg-w-sand/25 px-1.5 py-1 text-w-xs text-w-muted scrollbar-none [&::-webkit-scrollbar]:hidden *:shrink-0 @[24rem]/composer:gap-1 @[28rem]/composer:gap-1.5 @2xl/composer:flex-wrap @2xl/composer:overflow-visible">
       {onAgentUpdated && (
         <span className="flex" title="Switching CLI moves memory to a new session">
           <CliPicker
             size="sm"
             ariaLabel="Coding CLI"
-            className={cn("w-auto whitespace-nowrap", compact ? "max-w-38 @md/composer:max-w-50" : "max-w-44 sm:max-w-56")}
+            className={cn("h-7! w-auto whitespace-nowrap rounded-md! border-0! bg-transparent! px-2! shadow-none! hover:bg-w-sand!", compact ? "max-w-38 @md/composer:max-w-50" : "max-w-44 sm:max-w-56")}
             labelClassName="hidden @[34rem]/composer:inline"
             value={targetCli}
             disabled={switching}
@@ -2198,11 +2524,13 @@ export function TurnControls({
           />
         </span>
       )}
-      <div className={cn("min-w-0 max-w-full shrink", compact ? "w-22 @[24rem]/composer:w-28 @[28rem]/composer:w-36" : "w-28 @[24rem]/composer:w-32 @[34rem]/composer:w-40 @2xl/composer:w-52")}>
+      <div className="flex min-w-0 max-w-full shrink">
         <ModelPicker
           size="sm"
+          menuWidth="menu"
           cli={agent.cli}
           ariaLabel="Model for this message"
+          className={cn("h-7! w-auto whitespace-nowrap rounded-md! border-0! bg-transparent! px-2! shadow-none! hover:bg-w-sand!", compact ? "max-w-32 @[24rem]/composer:max-w-40 @[28rem]/composer:max-w-48" : "max-w-36 @[24rem]/composer:max-w-44 @2xl/composer:max-w-56")}
           value={options.model ?? ""}
           onChange={(v) => onChange({ model: v === agent.model ? "" : v })}
           placeholder={modelName(agent.model)}
@@ -2219,14 +2547,20 @@ export function TurnControls({
         value={options.effort ?? ""}
         onChange={(v) => onChange({ effort: v })}
         compact={compact}
+        className="[&_button]:h-7! [&_button]:border-0! [&_button]:bg-transparent! [&_button]:shadow-none! [&_button]:hover:bg-w-sand!"
       />
-      {fastable && (
-        <FastToggle checked={Boolean(options.fast)} onChange={(next) => onChange({ fast: next })} className="w-8 justify-center px-0 @[34rem]/composer:w-auto @[34rem]/composer:px-2.5" labelClassName="hidden @[34rem]/composer:inline" />
-      )}
+      <AnimatePresence initial={false}>
+        {fastable && (
+          <motion.span key="fast-toggle" {...chipMotion} className="inline-flex">
+            <FastToggle checked={Boolean(options.fast)} onChange={(next) => onChange({ fast: next })} className="h-7! w-8 justify-center border-0! bg-transparent! px-0 shadow-none! hover:bg-w-sand! @[34rem]/composer:w-auto @[34rem]/composer:px-2.5" labelClassName="hidden @[34rem]/composer:inline" />
+          </motion.span>
+        )}
+      </AnimatePresence>
       <ResetOverridesButton
         visible={Boolean(options.model || options.effort || options.fast)}
         onClick={() => onChange({ model: "", effort: "", fast: false })}
         label="Reset message options"
+        className="h-7! w-7! border-0! bg-transparent! shadow-none!"
       />
       {switchError && <p role="alert" className="w-full basis-full text-w-xs text-w-danger">{switchError}</p>}
     </div>
@@ -2268,23 +2602,26 @@ export function AsideControls({ agent, choice, onChange }: { agent: WorldAgent; 
   const own = cli === agent.cli;
   const models = cliModelsFor(cli, backends);
   return (
-    <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-dashed border-w-line2 bg-w-sand/30 px-2 py-1.5 text-w-xs text-w-muted scrollbar-none [&::-webkit-scrollbar]:hidden *:shrink-0 @lg/composer:flex-wrap @lg/composer:overflow-visible">
+    <div className="flex flex-nowrap items-center gap-0.5 overflow-x-auto border-b border-w-line bg-w-sand/25 px-1.5 py-1 text-w-xs text-w-muted scrollbar-none [&::-webkit-scrollbar]:hidden *:shrink-0 @[24rem]/composer:gap-1 @[28rem]/composer:gap-1.5 @2xl/composer:flex-wrap @2xl/composer:overflow-visible">
       <span className="flex" title="Another CLI starts from notes, not full memory">
         <CliPicker
           size="sm"
           ariaLabel="CLI for this aside"
-          className="w-auto max-w-44 whitespace-nowrap sm:max-w-56"
+          className="h-7! w-auto max-w-44 whitespace-nowrap rounded-md! border-0! bg-transparent! px-2! shadow-none! hover:bg-w-sand! sm:max-w-56"
+          labelClassName="hidden @[34rem]/composer:inline"
           value={cli}
           loading={loading}
           currentCli={agent.cli}
           onChange={(v) => onChange({ cli: v === agent.cli ? undefined : v, model: v === agent.cli ? undefined : backends[v]?.default_model || backends[v]?.models[0], effort: undefined })}
         />
       </span>
-      <div className="w-44 @[22rem]/composer:w-48">
+      <div className="flex min-w-0 max-w-full shrink">
         <ModelPicker
           size="sm"
+          menuWidth="menu"
           cli={cli}
           ariaLabel="Model for this aside"
+          className="h-7! w-auto max-w-36 whitespace-nowrap rounded-md! border-0! bg-transparent! px-2! shadow-none! hover:bg-w-sand! @[24rem]/composer:max-w-44 @2xl/composer:max-w-56"
           value={choice.model ?? ""}
           onChange={(v) => onChange({ ...choice, model: own && v === agent.model ? undefined : v || undefined })}
           placeholder={own ? modelName(agent.model) : "Pick a model"}
@@ -2300,12 +2637,14 @@ export function AsideControls({ agent, choice, onChange }: { agent: WorldAgent; 
         value={choice.effort ?? ""}
         onChange={(v) => onChange({ ...choice, effort: v || undefined })}
         compact
+        className="[&_button]:h-7! [&_button]:border-0! [&_button]:bg-transparent! [&_button]:shadow-none! [&_button]:hover:bg-w-sand!"
       />
-      <span className="hidden @xl/composer:inline">{own ? "Same memory, pick a smaller model for a quicker answer." : "Fresh mind with their notes, no full memory."}</span>
+      <span className="hidden @2xl/composer:inline">{own ? "Same memory, pick a smaller model for a quicker answer." : "Fresh mind with their notes, no full memory."}</span>
       <ResetOverridesButton
         visible={Boolean(choice.cli || choice.model || choice.effort)}
         onClick={() => onChange({})}
         label="Reset aside options"
+        className="h-7! w-7! border-0! bg-transparent! shadow-none!"
       />
     </div>
   );

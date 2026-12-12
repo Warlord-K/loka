@@ -26,6 +26,7 @@ export const SHORTCUTS: [string | string[], string][] = [
   [["V"], "Hold to dictate to the open or nearest agent"],
   [["Ctrl", "V"], "Hold anywhere to type what you say (Alt V on Windows and Linux)"],
   ["Q", "Tasks"],
+  ["G", "Agents and teams"],
   ["C", "Chat"],
   ["K", "Quick chat with an agent"],
   ["H", "Session history"],

@@ -5,7 +5,7 @@ import { CheckCircle, Code, MagnifyingGlass, Robot, UsersFour, type Icon as Phos
 import { cn } from "@/lib/utils";
 import { starterTeamApi, type StarterJob, type StarterPlan } from "@/lib/starter-team";
 import { TEAMS_CHANGED } from "@/lib/teams";
-import { BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, ITEM_CARD, PILL_NEUTRAL, SURFACE } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, ITEM_CARD, PILL_NEUTRAL, SURFACE } from "./styles";
 import { InfoNote, Switch } from "./settings-shell";
 import { runtimeName } from "@/lib/model-names";
 import { Shimmer } from "./work-ui";
@@ -97,7 +97,7 @@ export function StarterTeamCard({ agentCount, className }: { agentCount: number;
           {done}
         </p>
         <div className="mt-3 flex justify-end">
-          <button type="button" onClick={() => setDone(null)} className={BTN_SECONDARY}>
+          <button type="button" onClick={() => setDone(null)} className={BTN_SECONDARY_SM}>
             Got it
           </button>
         </div>
@@ -152,12 +152,12 @@ export function StarterTeamCard({ agentCount, className }: { agentCount: number;
             hideForNow();
             setHidden(true);
           }}
-          className={BTN_SECONDARY}
+          className={BTN_SECONDARY_SM}
         >
           Not now
         </button>
       )}
-      <button type="button" onClick={() => void build()} disabled={busy} className={BTN_PRIMARY}>
+      <button type="button" onClick={() => void build()} disabled={busy} className={BTN_PRIMARY_SM}>
         {busy ? <Shimmer>Moving in</Shimmer> : first ? "Set up starter team" : `Add ${missing.length === 1 ? missing[0].name : `${missing.length} agents`}`}
       </button>
     </>

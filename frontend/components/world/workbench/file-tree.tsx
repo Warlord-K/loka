@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowsClockwise, CaretDown, CaretRight, FilePlus, FolderPlus, PencilSimple, Trash } from "@phosphor-icons/react";
+import { ArrowsClockwise, CaretRight, FilePlus, FolderPlus, PencilSimple, Trash } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
+import { CollapsibleContent } from "../controls";
 import { PIXEL } from "../styles";
 import { wb, type WbChange, type WbEntry } from "./bridge";
 import { confirmAction } from "../confirm-dialog";
@@ -229,11 +230,13 @@ export function FileTree({
                   }}
                   style={{ paddingLeft: 6 + depth * 12 }}
                   className={cn(
-                    "group flex cursor-pointer items-center gap-1 py-[3px] pr-2 text-w-xs outline-hidden hover:bg-w-term-raise focus-visible:bg-w-term-raise",
-                    active === entry.path && "bg-w-term-line text-w-term-text",
+                    "group mx-1 flex h-7 cursor-pointer items-center gap-1 rounded-md pr-2 text-w-xs outline-hidden hover:bg-w-term-raise focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-w-term-cursor/70",
+                    active === entry.path && "bg-w-term-line text-w-term-text ring-1 ring-inset ring-w-term-dim/40",
                   )}
                 >
-                  <span className="w-3 shrink-0 text-w-term-dim">{entry.is_dir && (isOpen ? <CaretDown size={11} weight="bold" /> : <CaretRight size={11} weight="bold" />)}</span>
+                  <span className="w-3 shrink-0 text-w-term-dim">
+                    {entry.is_dir && <CaretRight size={11} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", isOpen && "rotate-90")} />}
+                  </span>
                   <span className={cn("min-w-0 flex-1 truncate", letter ? STATUS_COLOR[letter] : changed ? "text-w-term-cursor" : "text-w-term-text", entry.is_symlink && "italic")}>{entry.name}</span>
                   <span className="hidden shrink-0 items-center gap-1 group-hover:flex [@media(hover:none)]:flex">
                     <button type="button" aria-label={`Rename ${entry.name}`} onClick={(e) => (e.stopPropagation(), setDraft({ mode: "rename", dir: parentOf(entry.path), path: entry.path, value: entry.name }))} className="text-w-term-dim hover:text-w-term-text">
@@ -246,11 +249,13 @@ export function FileTree({
                   {letter ? (
                     <span className={cn("w-3 shrink-0 text-center font-mono text-w-2xs font-bold", STATUS_COLOR[letter])}>{letter}</span>
                   ) : changed ? (
-                    <span className="mr-1 h-1.5 w-1.5 shrink-0 rounded-full bg-w-term-cursor" />
+                    <span className="w-3 shrink-0 text-center font-mono text-w-3xs font-bold text-w-term-cursor">M</span>
                   ) : null}
                 </div>
               )}
-              {isOpen && <ul role="group">{renderDir(entry.path, depth + 1)}</ul>}
+              <CollapsibleContent open={isOpen}>
+                <ul role="group">{renderDir(entry.path, depth + 1)}</ul>
+              </CollapsibleContent>
             </li>
           );
         })}
@@ -258,17 +263,17 @@ export function FileTree({
     );
   };
 
-  const section = "flex w-full items-center gap-1 px-2 py-1.5 text-left text-w-2xs tracking-[0.01em] text-w-term-dim hover:text-w-term-text font-semibold";
+  const section = "flex h-8 w-full items-center gap-1.5 border-y border-transparent px-3 text-left text-w-2xs font-semibold tracking-[0.04em] text-w-term-dim hover:border-w-term-line hover:bg-w-term-bg/30 hover:text-w-term-text";
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-w-term-bar">
-      <div className="flex items-center justify-between border-b border-w-term-line px-2 py-1.5">
+      <div className="flex h-9 items-center justify-between border-b border-w-term-line px-3">
         <span className={cn(PIXEL, "text-w-xs text-w-term-text")}>Explorer</span>
-        <span className="flex items-center gap-1.5 text-w-term-dim">
-          <button type="button" aria-label="New file" title="New file" onClick={() => setDraft({ mode: "file", dir: selectedDir, value: "" })} className="hover:text-w-term-text">
+        <span className="flex items-center gap-0.5 text-w-term-dim">
+          <button type="button" aria-label="New file" title="New file" onClick={() => setDraft({ mode: "file", dir: selectedDir, value: "" })} className="grid h-7 w-7 place-items-center rounded-md hover:bg-w-term-raise hover:text-w-term-text focus-visible:outline-1 focus-visible:outline-w-term-cursor">
             <FilePlus size={14} />
           </button>
-          <button type="button" aria-label="New folder" title="New folder" onClick={() => setDraft({ mode: "folder", dir: selectedDir, value: "" })} className="hover:text-w-term-text">
+          <button type="button" aria-label="New folder" title="New folder" onClick={() => setDraft({ mode: "folder", dir: selectedDir, value: "" })} className="grid h-7 w-7 place-items-center rounded-md hover:bg-w-term-raise hover:text-w-term-text focus-visible:outline-1 focus-visible:outline-w-term-cursor">
             <FolderPlus size={14} />
           </button>
           <button
@@ -278,19 +283,19 @@ export function FileTree({
             onClick={() => {
               for (const dir of loaded.current) void load(dir);
             }}
-            className="hover:text-w-term-text"
+            className="grid h-7 w-7 place-items-center rounded-md hover:bg-w-term-raise hover:text-w-term-text focus-visible:outline-1 focus-visible:outline-w-term-cursor"
           >
             <ArrowsClockwise size={14} />
           </button>
         </span>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pb-4">
-        <button type="button" className={section} onClick={() => setShowChanges((v) => !v)}>
-          {showChanges ? <CaretDown size={10} weight="bold" /> : <CaretRight size={10} weight="bold" />}
+        <button type="button" className={section} aria-expanded={showChanges} onClick={() => setShowChanges((v) => !v)}>
+          <CaretRight size={10} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", showChanges && "rotate-90")} />
           Changes
           <span className="ml-auto rounded-md bg-w-term-line px-1.5 text-w-3xs text-w-term-text">{changes.length}</span>
         </button>
-        {showChanges && (
+        <CollapsibleContent open={showChanges}>
           <ul className="mb-1">
             {changes.length === 0 && <li className="px-4 py-1 text-w-xs text-w-term-dim">No changes against the base branch.</li>}
             {changes.map((change) => (
@@ -299,7 +304,7 @@ export function FileTree({
                   type="button"
                   onClick={() => onOpenChange(change)}
                   title={`${STATUS_WORD[change.status] ?? change.status}${change.old_path ? ` from ${change.old_path}` : ""}`}
-                  className={cn("flex w-full items-center gap-1.5 py-[3px] pl-4 pr-2 text-left text-w-xs hover:bg-w-term-raise", active === change.path && "bg-w-term-line")}
+                  className={cn("mx-1 flex h-7 w-[calc(100%-0.5rem)] items-center gap-1.5 rounded-md pl-3 pr-2 text-left text-w-xs hover:bg-w-term-raise focus-visible:outline-1 focus-visible:outline-w-term-cursor", active === change.path && "bg-w-term-line ring-1 ring-inset ring-w-term-dim/40")}
                 >
                   <span className={cn("min-w-0 truncate", STATUS_COLOR[change.status], change.status === "D" && "line-through")}>{baseName(change.path)}</span>
                   <span className="min-w-0 flex-1 truncate text-w-2xs text-w-term-dim">{parentOf(change.path)}</span>
@@ -308,19 +313,22 @@ export function FileTree({
               </li>
             ))}
           </ul>
-        )}
+        </CollapsibleContent>
         <button
           type="button"
+          aria-expanded={showFiles}
           className={section}
           onClick={() => {
             setShowFiles((v) => !v);
             setSelectedDir("");
           }}
         >
-          {showFiles ? <CaretDown size={10} weight="bold" /> : <CaretRight size={10} weight="bold" />}
+          <CaretRight size={10} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", showFiles && "rotate-90")} />
           Files
         </button>
-        {showFiles && <ul role="tree">{renderDir("", 0)}</ul>}
+        <CollapsibleContent open={showFiles}>
+          <ul role="tree">{renderDir("", 0)}</ul>
+        </CollapsibleContent>
       </div>
     </div>
   );

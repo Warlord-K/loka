@@ -2,6 +2,10 @@ import type { Transition } from "motion/react";
 
 export const EASE_SMOOTH = [0.22, 1, 0.36, 1] as const;
 export const EASE_SNAP = [0.23, 1, 0.32, 1] as const;
+export const EASE_COLLAPSIBLE = [0.215, 0.61, 0.355, 1] as const;
+
+export const COLLAPSIBLE_OPEN: Transition = { duration: 0.32, ease: EASE_COLLAPSIBLE };
+export const COLLAPSIBLE_CLOSE: Transition = { duration: 0.24, ease: EASE_COLLAPSIBLE };
 
 const OPEN: Transition = { type: "spring", bounce: 0, visualDuration: 0.26 };
 const CLOSE: Transition = { duration: 0.2, ease: EASE_SMOOTH };
@@ -9,17 +13,15 @@ const CLOSE: Transition = { duration: 0.2, ease: EASE_SMOOTH };
 const DIALOG_OPEN: Transition = { type: "spring", bounce: 0, visualDuration: 0.28 };
 
 const DIALOG_MOTION = {
-  initial: { opacity: 0, transform: "perspective(900px) rotateX(10deg) translateY(8px) scale(0.96)", filter: "blur(2px)" },
+  initial: { opacity: 0, transform: "perspective(900px) rotateX(10deg) translateY(8px) scale(0.96)" },
   animate: {
     opacity: 1,
     transform: "perspective(900px) rotateX(0deg) translateY(0px) scale(1)",
-    filter: "blur(0px)",
-    transition: { ...DIALOG_OPEN, opacity: { duration: 0.14, ease: "linear" }, filter: { duration: 0.18, ease: EASE_SMOOTH } },
+    transition: { ...DIALOG_OPEN, opacity: { duration: 0.14, ease: "linear" } },
   },
   exit: {
     opacity: 0,
     transform: "perspective(900px) rotateX(6deg) translateY(4px) scale(0.97)",
-    filter: "blur(2px)",
     transition: { duration: 0.18, ease: EASE_SMOOTH },
   },
 };

@@ -1151,10 +1151,11 @@ fn sandbox_spec(opts: &CliOptions<'_>, run_dir: &Path, sessions: &Path, hidden: 
     crate::sandbox_wrap::Spec {
         working_dir: opts.working_dir.to_path_buf(),
         read_only: opts.approval == crate::cli::Approval::ReadOnly,
-        readable: opts.image_paths.clone(),
+        readable: opts.image_paths.iter().chain(&opts.readable_files).cloned().collect(),
         hidden,
         hide_github_logins: true,
         state,
+        ..Default::default()
     }
 }
 

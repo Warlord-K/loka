@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, type ReactNode } from "react";
+import { Activity, memo, type ReactNode } from "react";
 import { Plus, SquareSplitHorizontal, SquareSplitVertical, X } from "@phosphor-icons/react";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { browserTarget, EMBED_DRAG, embedDragData, parseWebTarget, pinToWorkspace, type EmbedDrop } from "@/lib/canvas-embeds";
@@ -38,12 +38,22 @@ import { SplitHandle } from "../split-handle";
 import { FOCUS, PANE_TAB_STRIP } from "../styles";
 import { keepsAlive } from "./helpers";
 import { TabLabel, TabPill, TabStripScroll } from "./tab-strip";
-import { DOCK_HINT, KEEP_ALIVE, PANE_SEP, TAB_DRAG, TAB_ENTER, TAB_LEAVE, TAB_POP_HOLD_MS, TAB_SHOWN } from "./types";
+import { DOCK_HINT, INACTIVE_KEEP_ALIVE, KEEP_ALIVE, PANE_SEP, TAB_DRAG, TAB_ENTER, TAB_LEAVE, TAB_POP_HOLD_MS, TAB_SHOWN } from "./types";
 import { useSurfaceRenderers } from "./surface-renderers";
-import { useWorldShell } from "./world-shell-provider";
+import {
+  useWorldChromeSlice,
+  useWorldCompanionSlice,
+  useWorldDataSlice,
+  useWorldNavSlice,
+  useWorldSurfaceSlice,
+} from "./world-shell-provider";
 
-export function CompanionPanes({ panel }: { panel: ReactNode }) {
-  const { data, nav, companionStore, tabbed, phoneScreen, showMainTab } = useWorldShell();
+export const CompanionPanes = memo(function CompanionPanes({ panel }: { panel: ReactNode }) {
+  const data = useWorldDataSlice();
+  const nav = useWorldNavSlice();
+  const companionStore = useWorldCompanionSlice();
+  const { tabbed, phoneScreen } = useWorldChromeSlice();
+  const { showMainTab } = useWorldSurfaceSlice();
   const {
     tabIconOf,
     visiblePaneTabs,
@@ -155,8 +165,8 @@ export function CompanionPanes({ panel }: { panel: ReactNode }) {
     const singleOnly = visibleCount <= 1;
     const canClose = canCloseTab(companion, tab.key);
     const widthCap = singleOnly
-      ? "w-max shrink min-w-0 @[10rem]/strip:min-w-24 @[22rem]/strip:min-w-28 max-w-full @[10rem]/strip:max-w-34 @[22rem]/strip:max-w-42 @[34rem]/strip:max-w-52"
-      : "w-max shrink-0 min-w-24 max-w-34 @[22rem]/strip:min-w-28 @[22rem]/strip:max-w-42 @[34rem]/strip:max-w-52";
+      ? "w-32 min-w-0 shrink max-w-full @[34rem]/strip:w-36"
+      : "w-32 min-w-28 shrink-0 @[34rem]/strip:w-36";
     const popping = swapped !== tab.key && tabEntering(groupKey, tab.key, TAB_POP_HOLD_MS);
     return (
       <span key={tab.key} data-tab-shell="" data-entering={popping ? "" : undefined} className={cn("relative inline-grid grid-cols-[1fr]", singleOnly ? "min-w-0 shrink" : "shrink-0")}>
@@ -219,13 +229,20 @@ export function CompanionPanes({ panel }: { panel: ReactNode }) {
               e.preventDefault();
               shutTab(e.currentTarget, tab.key);
             }}
-            className={cn("group/tab relative isolate flex h-7 cursor-grab items-center rounded-lg [-webkit-user-drag:element] transition-[background-color,box-shadow] duration-150 active:cursor-grabbing", widthCap, !on && "hover:bg-w-card/60", groupHint === tab.key && "bg-w-card/80 ring-2 ring-inset ring-w-teal")}
+            className={cn("group/tab relative isolate flex h-7 cursor-grab items-center rounded-md [-webkit-user-drag:element] active:cursor-grabbing", widthCap, !on && "hover:bg-w-card/60", groupHint === tab.key && "bg-w-card/80 ring-1 ring-inset ring-w-teal")}
           >
             {tabGroup && <span aria-hidden className={cn("pointer-events-none absolute -inset-x-0.5 -bottom-0.5 z-10 h-0.5", GROUP_BAR[tabGroup.color])} />}
             {showBefore && <motion.span initial={{ opacity: 0, scaleY: 0.5 }} animate={{ opacity: 1, scaleY: 1 }} transition={{ duration: 0.12 }} aria-hidden className="pointer-events-none absolute -left-0.5 inset-y-1 z-20 w-0.75 rounded-full bg-w-teal shadow-[0_0_8px_rgb(var(--w-teal)/0.65)]" />}
             {showAfter && <motion.span initial={{ opacity: 0, scaleY: 0.5 }} animate={{ opacity: 1, scaleY: 1 }} transition={{ duration: 0.12 }} aria-hidden className="pointer-events-none absolute -right-0.5 inset-y-1 z-20 w-0.75 rounded-full bg-w-teal shadow-[0_0_8px_rgb(var(--w-teal)/0.65)]" />}
             {on && <TabPill />}
-            <button type="button" role="tab" data-companion-tab={tab.key} aria-selected={on} title={label} onClick={() => changeCompanion((c) => showTab(c, pane, tab.key))} className={cn("inline-flex h-full min-w-0 flex-1 items-center gap-1.5 pl-2.5 text-w-xs font-semibold transition-[color,padding] duration-200 ease-w-out motion-reduce:transition-none", canClose ? "pr-1" : "pr-2.5", on ? "text-w-strong" : "text-w-text2")}>
+            {on && paneHint?.pane === pane && (
+              <span
+                key={`tab-hint:${paneHint.seq}`}
+                aria-hidden
+                className="pointer-events-none absolute inset-0 z-10 rounded-[inherit] bg-w-link/18 ring-2 ring-inset ring-w-link shadow-[inset_0_0_10px_rgb(var(--w-link)/0.24)] animate-w-pane-hint motion-reduce:animate-none"
+              />
+            )}
+            <button type="button" role="tab" data-companion-tab={tab.key} aria-selected={on} title={label} onClick={() => changeCompanion((c) => showTab(c, pane, tab.key))} className={cn("inline-flex h-full min-w-0 flex-1 items-center gap-1.5 pl-2.5 text-w-xs font-medium", canClose ? "pr-1" : "pr-2.5", on ? "font-semibold text-w-strong" : "text-w-text2")}>
               {tabAgent ? <AgentFace agent={tabAgent} size={14} /> : <Icon size={12} weight={on ? "fill" : "bold"} className="shrink-0" />}
               <TabLabel label={label} still={entering} />
             </button>
@@ -241,7 +258,7 @@ export function CompanionPanes({ panel }: { panel: ReactNode }) {
               aria-label={`Close ${label}`}
               title="Close tab"
               className={cn(
-                "grid h-5 shrink-0 place-items-center overflow-hidden rounded text-w-muted transition-[width,margin-right,opacity] duration-200 ease-w-out motion-reduce:transition-none hover:bg-w-paper hover:text-w-text",
+                "grid h-5 shrink-0 place-items-center overflow-hidden rounded text-w-muted transition-opacity duration-150 ease-w-out hover:bg-w-sand hover:text-w-text",
                 canClose
                   ? cn("mr-1 w-5", on ? "opacity-100" : "pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-focus-within/tab:pointer-events-auto group-focus-within/tab:opacity-100")
                   : "pointer-events-none mr-0 w-0 opacity-0",
@@ -302,11 +319,11 @@ export function CompanionPanes({ panel }: { panel: ReactNode }) {
             setTabGroupMenu({ x: box.left, y: box.bottom, group, count: members.length, canClose: canCloseAllTabs(companion, members.map((m) => m.key)) });
           }}
           className={cn(
-            "inline-flex h-6 min-w-6 max-w-32 items-center justify-center rounded-md border-2 px-1.5 text-w-2xs font-semibold text-w-strong transition-[background-color,border-color,box-shadow] duration-150 hover:shadow-[0_2px_0_rgb(var(--w-ink))] active:shadow-none",
+            "inline-flex h-6 min-w-6 max-w-32 items-center justify-center rounded-md border px-1.5 text-w-2xs font-semibold text-w-strong",
             FOCUS,
             "focus-visible:ring-offset-0",
             GROUP_CHIP[group.color],
-            groupHint === firstKey && "ring-2 ring-w-teal",
+            groupHint === firstKey && "ring-1 ring-w-teal",
           )}
         >
           {label ? <span className="truncate">{label}</span> : <span aria-hidden className={cn("size-2 rounded-sm", GROUP_BAR[group.color])} />}
@@ -448,10 +465,10 @@ export function CompanionPanes({ panel }: { panel: ReactNode }) {
           changeCompanion((c) => renamePane(c, index, value));
           setRenamingGroup(null);
         }}
-        className="h-7 w-28 shrink-0 rounded-md border-2 border-w-ink bg-w-field px-2 text-w-xs font-semibold text-w-strong outline-hidden motion-safe:animate-w-pop @[26rem]/strip:w-32"
+        className="h-7 w-28 shrink-0 rounded-md border border-w-line2 bg-w-field px-2 text-w-xs font-semibold text-w-strong outline-hidden motion-safe:animate-w-pop @[26rem]/strip:w-32"
       />
     ) : pane.name ? (
-      <button type="button" onClick={() => setRenamingGroup(index)} title="Rename this group" className="mr-0.5 inline-flex h-7 max-w-21 shrink-0 items-center rounded-md border-2 border-w-line2 bg-w-paper px-2 text-w-2xs font-semibold text-w-text2 transition-colors hover:border-w-ink hover:text-w-strong @[26rem]/strip:max-w-36">
+      <button type="button" onClick={() => setRenamingGroup(index)} title="Rename this group" className="mr-0.5 inline-flex h-7 max-w-21 shrink-0 items-center rounded-md border border-w-line2 bg-w-paper px-2 text-w-2xs font-semibold text-w-text2 hover:border-w-ink/30 hover:text-w-strong @[26rem]/strip:max-w-36">
         <span className="truncate">{pane.name}</span>
       </button>
     ) : null;
@@ -470,13 +487,13 @@ export function CompanionPanes({ panel }: { panel: ReactNode }) {
     });
   };
 
-  const renderCenterPane = (index: number, main: ReactNode, plain: boolean) => {
+  const renderCenterPane = (index: number, main: ReactNode, plain: boolean, edges: { top: boolean; left: boolean }) => {
     const pane = companion.panes[index];
     const visibleTabs = visiblePaneTabs(pane);
     const hasMain = showMainTab && pane.tabs.some((t) => t.key === MAIN_TAB);
     const current = visibleTabs.some((t) => t.key === pane.active) ? pane.active : (visibleTabs[0]?.key ?? MAIN_TAB);
     const shownTab = visibleTabs.find((t) => t.key === current) ?? null;
-    const splitBtn = "grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-card disabled:opacity-40";
+    const splitBtn = "grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-text2 transition-opacity duration-150 hover:bg-w-card disabled:opacity-40";
     const lone = visibleTabs.length < 2;
     const draggedColumnCount = draggedPane?.region === "center" ? centerColumns(companion).find((col) => col.includes(draggedFrom))?.length ?? 1 : 1;
     const canSplitSide = canCreatePane && !(draggedFrom === index && lone && draggedColumnCount < 2);
@@ -500,7 +517,7 @@ export function CompanionPanes({ panel }: { panel: ReactNode }) {
             onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setReorderHint((cur) => (cur?.pane === index ? null : cur))}
             onDrop={(e) => dropTab(e, index, pane.tabs.length)}
             onKeyDown={regionKeys}
-            className={cn(PANE_TAB_STRIP, "transition-colors duration-150", companion.focus === index ? "bg-w-sand" : "bg-w-sand/60")}
+            className={cn(PANE_TAB_STRIP, companion.focus === index ? "bg-w-sand/70" : "bg-w-sand/40")}
           >
             {renderGroupBadge(pane, index)}
             <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -515,7 +532,7 @@ export function CompanionPanes({ panel }: { panel: ReactNode }) {
                           initial={TAB_ENTER}
                           animate={TAB_SHOWN}
                           exit={TAB_LEAVE}
-                          className="group/split inline-flex h-7 shrink-0 items-center rounded-md motion-safe:animate-w-fade border-2 border-dashed border-w-line2 bg-w-paper/70 text-w-xs font-semibold text-w-text2 transition-colors hover:border-w-ink hover:text-w-strong"
+                          className="group/split inline-flex h-7 shrink-0 items-center rounded-md border border-w-line2 bg-w-paper/70 text-w-xs font-semibold text-w-text2 hover:border-w-ink/30 hover:text-w-strong motion-safe:animate-w-fade"
                         >
                           <button
                             type="button"
@@ -597,10 +614,23 @@ export function CompanionPanes({ panel }: { panel: ReactNode }) {
           {hasMain && <div data-companion-active={current === MAIN_TAB ? "" : undefined} className={cn("min-h-0 min-w-0 flex-1", current === MAIN_TAB ? "flex motion-safe:animate-w-view-in" : "hidden")}>{main}</div>}
           {(() => {
             const keepsCurrent = current !== MAIN_TAB && !!shownTab && keepsAlive(shownTab);
+            const activeVisibleKeys = new Set<string>();
+            for (const p of companion.panes) {
+              if (p.region !== "center") continue;
+              const vis = visiblePaneTabs(p);
+              const activeKey = vis.some((t) => t.key === p.active) ? p.active : (vis[0]?.key ?? MAIN_TAB);
+              const activeTab = vis.find((t) => t.key === activeKey);
+              if (activeTab && activeKey !== MAIN_TAB && keepsAlive(activeTab)) activeVisibleKeys.add(activeKey);
+            }
             const kept = keptTabs.current;
             const ready = !keepsCurrent || kept.includes(current) || settledCenter.split(PANE_SEP)[index] === current;
             if (keepsCurrent && ready) {
-              keptTabs.current = [current, ...kept.filter((k) => k !== current)].slice(0, KEEP_ALIVE);
+              const ordered = [current, ...kept.filter((k) => k !== current)];
+              const pinnedVisible = ordered.filter((k) => activeVisibleKeys.has(k));
+              for (const k of activeVisibleKeys) if (!pinnedVisible.includes(k)) pinnedVisible.push(k);
+              const inactiveBudget = Math.max(0, Math.min(INACTIVE_KEEP_ALIVE, KEEP_ALIVE - pinnedVisible.length));
+              const retainedInactive = ordered.filter((k) => !activeVisibleKeys.has(k)).slice(0, inactiveBudget);
+              keptTabs.current = [...pinnedVisible, ...retainedInactive];
             }
             const alive = [...pane.tabs.filter((t) => keepsAlive(t) && (keptTabs.current.includes(t.key) || (keepsCurrent && ready && t.key === current))), ...dyingOf(index)];
             return (
@@ -643,14 +673,19 @@ export function CompanionPanes({ panel }: { panel: ReactNode }) {
               dropInCenter(e, index, zone);
             },
           })}
+          {paneHint?.pane === index && (
+            <div
+              key={`hint:${paneHint.seq}`}
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute bottom-0 right-0 top-0 z-30 border-[3px] border-w-link bg-w-link/[0.045] shadow-[inset_0_0_0_2px_rgb(var(--w-link)/0.38),inset_0_0_36px_rgb(var(--w-link)/0.22)] animate-w-pane-hint motion-reduce:animate-none max-md:inset-0",
+                edges.left ? "left-0.5" : "left-0",
+                plain && edges.top && "top-0.5",
+                plain && edges.top && edges.left && "rounded-tl-[0.875rem] max-md:rounded-none",
+              )}
+            />
+          )}
         </div>
-        {paneHint?.pane === index && (
-          <div
-            key={`hint:${paneHint.seq}`}
-            aria-hidden
-            className="pointer-events-none absolute inset-0 z-30 rounded-[inherit] border-2 border-w-teal/65 shadow-[inset_0_0_0_1px_rgb(var(--w-teal)/0.28),inset_0_0_20px_rgb(var(--w-teal)/0.14)] animate-w-pane-hint motion-reduce:animate-none"
-          />
-        )}
       </>
     );
   };
@@ -706,7 +741,7 @@ export function CompanionPanes({ panel }: { panel: ReactNode }) {
                       }}
                     />
                   ) : null,
-                node: renderCenterPane(index, main, plain),
+                node: renderCenterPane(index, main, plain, { top: ri === 0, left: ci === 0 }),
               }))}
             />
           ),
@@ -716,4 +751,4 @@ export function CompanionPanes({ panel }: { panel: ReactNode }) {
   };
 
   return <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">{tabbed ? renderCenter(panel) : panel}</div>;
-}
+});

@@ -1,44 +1,44 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChatCircleDots, ClockCounterClockwise, Ear, GearSix, GitFork, Info, Lightning, Pause, Play, Star, Sword, TerminalWindow, Waveform } from "@phosphor-icons/react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { ArrowDown, ArrowLeft, CaretDown, ChatCircleDots, ClockCounterClockwise, Ear, GearSix, GitFork, Info, Lightning, Pause, Play, Scroll, Star, TerminalWindow, Waveform } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { createAgentMessageCache, latestMessageCreatedAt, mergeMessageDelta, type AgentProgressStore } from "@/lib/agent-chat";
 import { conversationIsForeground, conversationIsForegroundNow, type ConversationForeground, type ConversationSurface, type NavigationRequest } from "@/lib/exact-world-navigation";
-import { canAutoFocusComposer } from "@/lib/focus-guard";
-import { settleCompletedRuns, stableMessageKey, useLiveChatDraft, wasRunStreamed } from "@/lib/live-stream";
+import { settleCompletedRunsByIds, stableMessageKey, useLiveChatDraftRunId, wasRunStreamed } from "@/lib/live-stream";
 import { runtimeName } from "@/lib/model-names";
+import { qk } from "@/lib/query-keys";
 import { reportsApi } from "@/lib/reports";
-import { SEND_RETRY_DELAYS, notSent, sendFailure } from "@/lib/send-failure";
-import { attachesByDefault } from "@/lib/terminal-context";
-import { OFFLINE_WAIT_MS, SLOW_SEND_MS, browserOnline, waitForOnline } from "@/lib/use-online";
+import { sendFailure } from "@/lib/send-failure";
 import { cn } from "@/lib/utils";
-import { answeredAsks, deviceLabel, formatUsage, tradeFor, worldApi, type AgentMessage, type Attachment, type WorldAgent, type WorldEvent } from "@/lib/world";
+import { accessScopeTag, nextClientMutationId } from "@/lib/world-cache-guard";
+import {
+  beginOptimisticInputClear,
+  dismissalTombstones,
+  getWorldScopeTag,
+  useWorldScopeTag,
+} from "@/lib/world-queries";
+import { answeredAsks, deviceLabel, formatUsage, tradeFor, worldApi, type AgentMessage, type Attachment, type ChatInputAnchor, type WorldAgent, type WorldEvent } from "@/lib/world";
+import { INPUTS_CLEARED_EVENT, applyInputEventToMessages, applyInputsClearedToMessages, cleanAnchorLabel, filterAnchorsByTag, isMessageInputOpen, mergeAnchorsWithMessages, shortMessageRef, trimRecentMessages, type InputsClearedDetail } from "@/lib/chat-input-anchors";
 import { dedupeAgentJobs } from "@/lib/world-jobs";
 import { TagChips } from "../agent-manage";
 import { BrowserHelpButton, WatchBrowserButton } from "../browser-view";
-import { AgentFace, portraitOf, startsGroup, useArtVersion } from "../channel-ui";
+import { ChatAnchorBar, ChatAnchorMinimap, ChatAnchorUndoToast, MessageInputFooter, useInputTags } from "../chat-input-anchors";
+import { AgentFace, startsGroup } from "../channel-ui";
 import {
-  AsideControls,
   AskChoices,
-  AttachButton,
   AttachmentGrid,
   DayDivider,
   DayPill,
   DraftQueue,
-  DropHint,
   MessageEditor,
   MessageStamp,
   NewMessagesPill,
-  PendingStrip,
   QuestCard,
   RichText,
   RunCommandContext,
-  SendButton,
-  TurnControls,
   useAgentHandles,
-  useAsideChoice,
-  useAttachments,
   useConversationReveal,
   useFollowBottom,
   useRefetchOnResume,
@@ -46,16 +46,15 @@ import {
 } from "../chat-kit";
 import { ChatStart } from "../chat-start";
 import { confirmAction } from "../confirm-dialog";
+import { CollapsibleContent, CollapsibleSwap } from "../controls";
 import { ContextButton, useAgentContext } from "../context-control";
-import { saveDraft, useDraft } from "../drafts";
-import { InlineError, StatusNotice } from "../error-ui";
+import { StatusNotice } from "../error-ui";
 import { TabUnderline } from "../glide";
 import { UiCard } from "../lazy";
 import { useLiveQuests, useSetLiveQuests } from "../live-quests";
-import { LiveThinkingBlock, SettledThinkingDisclosure, useChatThinkingPref } from "../live-thinking";
+import { SettledThinkingDisclosure, useChatThinkingPref } from "../live-thinking";
 import { LocalPathContext } from "../local-path";
-import { buildMentionCandidates, useMentionPicker } from "../mention-picker";
-import { HIGHLIGHT, LinkButton, useMessageJump } from "../message-links";
+import { HIGHLIGHT, LinkButton, plainExcerpt, requestJump, useMessageJump } from "../message-links";
 import { MESSAGE_BODY_INDENT, MSG_IN, MSG_OUT, MSG_SEND, MessageAuthor, MessageRow, MessageToolbar, useFreshMessages, type MessageActions } from "../message-row";
 import { EASE_SMOOTH } from "../motion";
 import { OutcomeOfferCard, RuleOfferCard } from "../offer-cards";
@@ -64,25 +63,308 @@ import { HistoryPanel, type SessionFocus } from "../panels";
 import { AuthorProfilePopover } from "../profile-card";
 import type { QuestViewer } from "../quest-ui";
 import { openQuickChat } from "../quick-chat";
-import { QuotePreview, QuotedBlock, quoteProps, useQuote, type MessageQuote } from "../quote";
+import { QuotedBlock, quoteProps, type MessageQuote } from "../quote";
 import { openInTerminal, useRunCommand } from "../run-command";
 import { CliMark } from "../runtime-controls";
 import { CloseButton, GHOST_ICON_BTN } from "../settings-shell";
 import { useFeature } from "../setup-hint";
 import { ShellRunCard } from "../shell-run";
-import { BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, FOCUS, PILL_INFO, PILL_NEUTRAL, PILL_WARN, TAB, TAB_OFF, TAB_ON, TABS, WINDOW } from "../styles";
+import { BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, FOCUS, PILL_NEUTRAL, PILL_WARN, TAB, TAB_OFF, TAB_ON, TABS, WINDOW } from "../styles";
 import { useTabTitle } from "../tab-title";
 import { RepliesButton } from "../thread-panel";
-import { SpokenMark, VoiceField } from "../voice-ui";
+import { SpokenMark } from "../voice-ui";
 import { AgentStatus, JobList, LiveJobLine, Shimmer, STATUS_LABEL, StatusMark } from "../work-ui";
+import { AgentComposer, LiveDraftRow, type AgentComposerHandle, type OutgoingMessageState } from "./agent-composer";
 import { AgentRelay, AgentSettingsPanel, AgentThreadView, AgentWorkTab, TypingBubble } from "./agent-dialog-parts";
 import { SelfAvatar } from "./board-view";
 import { mergeLatestMessages, reportTitleFrom, reportWorthy, useEscape } from "./helpers";
 import { AGENT_TAB_NAMES, CHAT_REFRESH_MS, CHAT_STILL_EVENTS, HOST_SCOPED_CHOICES, NOOP, NOT_ASSIGNED_NOTE, type AgentMessageFocus } from "./types";
 
 const MESSAGE_CACHE = createAgentMessageCache();
+const ANCHOR_REFRESH_DEBOUNCE_MS = 350;
+const SETTLED_TAIL_WINDOW = 24;
+const EMPTY_AGENTS: WorldAgent[] = [];
+const EMPTY_INPUT_TAGS: ReturnType<typeof useInputTags> = [];
 
-export function AgentDialog({
+interface AgentRowHandlers {
+  onOpenAgent: (id: string) => void;
+  onOpenThread: (messageId: string) => void;
+  onStartEdit: (messageId: string) => void;
+  onCancelEdit: () => void;
+  onSaveEdit: (message: AgentMessage, text: string) => Promise<void>;
+  onRewind: (message: AgentMessage) => void;
+  onSaveReport: (message: AgentMessage) => void;
+  onSendNext: (option: string) => void;
+  onAnswer: (askId: string, choice: string) => Promise<boolean>;
+  onAnswerWithPending: (askId: string, choice: string) => void;
+  onRuleUpdated: (updated: AgentMessage) => void;
+  onOutcomeUpdated: (updated: AgentMessage, reply?: AgentMessage | null) => void;
+  onQuoteInput: (id: string, body: string, label?: string | null) => void;
+  onDismissInput: (id: string, label?: string | null) => void;
+}
+
+const AgentMessageRowItem = memo(function AgentMessageRowItem({
+  m,
+  previousCreatedAt,
+  agent,
+  sender,
+  replyAgents,
+  first,
+  settled,
+  highlighted,
+  editing,
+  freshIn,
+  answered,
+  answeringThis,
+  pendingAsk,
+  mine,
+  showSettledThought,
+  showNextChoices,
+  showOpenInputFooter,
+  adjacentQuestIdsKey,
+  cardAnswer,
+  meId,
+  ownsAgent,
+  accessUse,
+  accessManage,
+  canInstall,
+  actionBusy,
+  tab,
+  handles,
+  localPathAgent,
+  runCommand,
+  inputTags,
+  handlers,
+}: {
+  m: AgentMessage;
+  previousCreatedAt?: string;
+  agent: WorldAgent;
+  sender: WorldAgent | null;
+  replyAgents: WorldAgent[];
+  first: boolean;
+  settled: boolean;
+  highlighted: boolean;
+  editing: boolean;
+  freshIn: boolean;
+  answered: boolean;
+  answeringThis: boolean;
+  pendingAsk: boolean;
+  mine: boolean;
+  showSettledThought: boolean;
+  showNextChoices: boolean;
+  showOpenInputFooter: boolean;
+  adjacentQuestIdsKey: string;
+  cardAnswer: string | undefined;
+  meId: string | null | undefined;
+  ownsAgent: boolean;
+  accessUse: boolean;
+  accessManage: boolean;
+  canInstall: boolean;
+  actionBusy: boolean;
+  tab: "talk" | "aside";
+  handles: Map<string, WorldAgent>;
+  localPathAgent: WorldAgent | null;
+  runCommand: ReturnType<typeof useRunCommand>;
+  inputTags: ReturnType<typeof useInputTags>;
+  handlers: AgentRowHandlers;
+}) {
+  const speaker = m.author_kind === "agent" ? sender ?? agent : null;
+  const name = speaker ? speaker.name : m.author_kind === "system" ? "Loka" : meId && m.author_user_id === meId ? "You" : "Someone";
+  const opts = m.meta?.options;
+  const adjacentQuestIds = useMemo(
+    () => (adjacentQuestIdsKey ? adjacentQuestIdsKey.split("\u0001") : undefined),
+    [adjacentQuestIdsKey],
+  );
+  const actions = useMemo<MessageActions>(
+    () => ({
+      onReply: tab === "talk" && m.author_kind !== "system" ? () => handlers.onOpenThread(m.id) : undefined,
+      copy: m.body,
+      link: m.id,
+      onEdit: mine ? () => handlers.onStartEdit(m.id) : undefined,
+      onRewind: mine ? () => handlers.onRewind(m) : undefined,
+      onSaveReport: accessUse && m.author_kind === "agent" && reportWorthy(m.body) ? () => handlers.onSaveReport(m) : undefined,
+    }),
+    [tab, m, mine, accessUse, handlers],
+  );
+  const renderSpeakerName = useCallback(
+    (label: string) =>
+      speaker ? (
+        <AuthorProfilePopover subject={{ kind: "agent", agent: speaker, onOpen: () => handlers.onOpenAgent(speaker.id) }}>
+          <button type="button" className="font-semibold text-w-strong transition-colors hover:text-w-link">
+            {label}
+          </button>
+        </AuthorProfilePopover>
+      ) : null,
+    [speaker, handlers],
+  );
+  return (
+    <>
+      <DayDivider at={m.created_at} previous={previousCreatedAt} />
+      <MessageRow
+        id={m.id}
+        first={first}
+        createdAt={m.created_at}
+        highlighted={highlighted}
+        editing={editing}
+        hover={!pendingAsk}
+        fresh={freshIn && "in"}
+        settled={settled}
+        className={cn(
+          "-mx-4 @lg:-mx-5 @lg:px-5",
+          pendingAsk && "mx-0! rounded-lg border border-w-warn/25 bg-w-lemon/20 py-3 @lg:mx-0! @lg:px-4",
+          m.author_kind === "system" && "text-w-muted",
+        )}
+        avatar={
+          speaker ? (
+            <AuthorProfilePopover subject={{ kind: "agent", agent: speaker, onOpen: () => handlers.onOpenAgent(speaker.id) }}>
+              <button type="button" aria-label={`Inspect ${speaker.name}`} className="block rounded-md focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal">
+                <AgentFace agent={speaker} size={36} />
+              </button>
+            </AuthorProfilePopover>
+          ) : m.author_kind === "system" ? (
+            <span className="grid h-9 w-9 place-items-center rounded-md bg-w-sand text-w-muted">
+              <Info size={18} weight="bold" />
+            </span>
+          ) : (
+            <SelfAvatar id={m.author_user_id ?? "you"} name={name} />
+          )
+        }
+        header={
+          <MessageAuthor
+            name={name}
+            renderName={speaker ? renderSpeakerName : undefined}
+            createdAt={m.created_at}
+            editedAt={m.meta?.kind === "voice" ? null : m.edited_at}
+            badges={
+              <>
+                {speaker && sender && <span className="text-w-2xs text-w-muted">to {agent.name}</span>}
+                {m.meta?.kind === "ask" && (
+                  <span className={cn(answered ? PILL_NEUTRAL : PILL_WARN, "self-center")}>{!ownsAgent ? "Question for the owner" : answered ? "Asked you" : "Needs your answer"}</span>
+                )}
+              </>
+            }
+          >
+            {opts && (opts.model || opts.effort || opts.fast) && (
+              <span className="font-mono text-w-2xs text-w-faint">{[opts.model, opts.effort && `${opts.effort} effort`, opts.fast && "fast"].filter(Boolean).join(" · ")}</span>
+            )}
+          </MessageAuthor>
+        }
+        actions={actions}
+      >
+        {showSettledThought && m.run_id && (
+          <SettledThinkingDisclosure
+            runId={m.run_id}
+            agentName={agent.name}
+            deviceName={agent.runner_name}
+          />
+        )}
+        {editing ? (
+          <MessageEditor rewind initial={m.body} onSave={(text) => handlers.onSaveEdit(m, text)} onCancel={handlers.onCancelEdit} />
+        ) : m.meta?.kind === "rule_offer" && m.meta.rule_offer ? (
+          <RuleOfferCard
+            agentId={agent.id}
+            agentName={m.meta.rule_offer.agent_name || agent.name}
+            messageId={m.id}
+            offer={m.meta.rule_offer}
+            answered={m.meta.rule_offer_answered ?? null}
+            canAct={ownsAgent && accessUse}
+            isAdmin={canInstall}
+            onUpdated={handlers.onRuleUpdated}
+          />
+        ) : m.meta?.kind === "outcome_offer" && m.meta.outcome_offer ? (
+          <OutcomeOfferCard
+            agentId={agent.id}
+            messageId={m.id}
+            offer={m.meta.outcome_offer}
+            answered={m.meta.outcome_offer_answered ?? null}
+            canAct={ownsAgent && accessUse}
+            onUpdated={handlers.onOutcomeUpdated}
+          />
+        ) : m.meta?.drafts?.length ? (
+          <RichText text={m.body.split("\n\n**Draft 1**")[0]} handles={handles} onOpenAgent={handlers.onOpenAgent} className="text-w-text" />
+        ) : (
+          <RunCommandContext.Provider value={tab === "talk" && m.author_kind === "agent" ? runCommand : null}>
+            <LocalPathContext.Provider value={localPathAgent}>
+              <div {...quoteProps(`msg:${m.id}`, `${m.author_kind === "agent" ? agent.name : "Loka"}'s message`, `agent:${agent.id}`)}>
+                <RichText
+                  text={m.meta?.partial ? `${m.body} ...` : m.body}
+                  handles={handles}
+                  onOpenAgent={handlers.onOpenAgent}
+                  suppressQuestIds={adjacentQuestIds}
+                  className={m.author_kind === "system" ? "text-w-muted" : "text-w-text"}
+                />
+              </div>
+            </LocalPathContext.Provider>
+          </RunCommandContext.Provider>
+        )}
+        <AttachmentGrid items={m.meta?.attachments ?? []} collapsed={m.meta?.media?.collapsed} />
+        {showNextChoices && !!m.meta?.next?.length && (
+          <div role="group" aria-label="Suggested next steps" className="mt-2.5 flex min-w-0 max-w-full flex-wrap gap-1.5 border-t border-dashed border-w-line pt-2 motion-safe:animate-w-fade">
+            {m.meta.next.slice(0, 3).map((option) => (
+              <button
+                key={option}
+                type="button"
+                disabled={actionBusy}
+                onClick={() => handlers.onSendNext(option)}
+                className={cn(BTN_SECONDARY_SM, "h-auto min-h-8 min-w-0 max-w-full whitespace-normal wrap-break-word py-1 text-left")}
+              >
+                {option}
+              </button>
+            ))}
+          </div>
+        )}
+        {tab === "talk" && <RepliesButton count={m.reply_count ?? 0} lastAt={m.last_reply_at} authors={m.reply_authors} agents={replyAgents} onOpen={() => handlers.onOpenThread(m.id)} />}
+        {m.meta?.kind === "ui" && m.author_kind === "agent" && (
+          <div className="mt-2">
+            <UiCard
+              spec={m.meta.ui}
+              stateKey={`msg:${m.id}`}
+              handles={handles}
+              onOpenAgent={handlers.onOpenAgent}
+              canAnswer={ownsAgent}
+              answered={answered}
+              answerText={cardAnswer}
+              onAnswer={(text) => handlers.onAnswer(m.id, text)}
+            />
+          </div>
+        )}
+        {m.meta?.kind === "equip" && !!m.meta.keys?.length && accessManage && <EquipCard agentId={agent.id} agentName={agent.name} keys={m.meta.keys} />}
+        {m.meta?.kind === "ask" && !!m.meta.drafts?.length && (
+          <DraftQueue drafts={m.meta.drafts} answered={answered || !ownsAgent} onAnswer={(text) => handlers.onAnswer(m.id, text)} />
+        )}
+        {m.meta?.kind === "ask" && m.meta.browser_help && !answered && (
+          <BrowserHelpButton agentId={agent.id} cardId={m.id} help={m.meta.browser_help} />
+        )}
+        {m.meta?.kind === "ask" && (
+          <AskChoices
+            choices={m.meta.choices ?? []}
+            answered={answered}
+            allowReply={!!m.meta.clarify_request || !!m.meta.clarification}
+            scopes={m.meta.host_access?.scopes}
+            scoped={m.meta.host_access ? HOST_SCOPED_CHOICES : undefined}
+            onAnswer={(c) => handlers.onAnswerWithPending(m.id, c)}
+          />
+        )}
+        {showOpenInputFooter && (
+          <MessageInputFooter
+            message={m}
+            tags={inputTags}
+            busy={actionBusy || answeringThis}
+            onQuote={(msg) => handlers.onQuoteInput(msg.id, msg.body, msg.input_label)}
+            onApprove={
+              m.meta?.kind === "ask" || m.meta?.drafts?.length
+                ? (msg, choice) => handlers.onAnswerWithPending(msg.id, choice)
+                : undefined
+            }
+            onDismiss={(msg) => handlers.onDismissInput(msg.id, msg.input_label)}
+          />
+        )}
+      </MessageRow>
+    </>
+  );
+});
+
+export const AgentDialog = memo(function AgentDialog({
   agent,
   asides,
   onAside,
@@ -202,19 +484,40 @@ export function AgentDialog({
       setForkArmed(false);
     }
   };
+  const queryClient = useQueryClient();
+  const scopeTag = useWorldScopeTag();
+  const accessScope = accessScopeTag(access);
   const [pausing, setPausing] = useState(false);
   const togglePause = async () => {
+    const prevAgent = agent;
+    const nextPaused = !agent.paused_reason;
     setPausing(true);
+    setError(null);
+    onAgentUpdated({ ...agent, paused_reason: nextPaused ? "Paused" : null });
     try {
-      onAgentUpdated(await worldApi.update(agent.id, { paused: !agent.paused_reason }));
+      onAgentUpdated(await worldApi.update(agent.id, { paused: nextPaused }));
     } catch {
-      setError(agent.paused_reason ? "Could not resume them." : "Could not pause them.");
+      onAgentUpdated(prevAgent);
+      setError(prevAgent.paused_reason ? "Could not resume them." : "Could not pause them.");
     } finally {
       setPausing(false);
     }
   };
-  const messageCacheKey = meId && access.use ? `${meId}:${agent.id}` : null;
-  const [loadedMessages, setMessages] = useState<AgentMessage[]>(() => (messageCacheKey ? MESSAGE_CACHE.get(messageCacheKey) ?? [] : []));
+  const messageCacheKey = meId && access.use ? `${scopeTag}:${meId}:${agent.id}` : null;
+  const [loadedMessages, setMessages] = useState<AgentMessage[]>(() => {
+    const fromQuery = access.use
+      ? queryClient.getQueryData<AgentMessage[]>(qk.scoped(scopeTag).agentMessages(agent.id, accessScope, "latest"))
+      : undefined;
+    return fromQuery ?? (messageCacheKey ? MESSAGE_CACHE.get(messageCacheKey) ?? [] : []);
+  });
+  const [detachedWindow, setDetachedWindow] = useState<{
+    agentId: string;
+    anchorId: string;
+    messages: AgentMessage[];
+    hasOlder: boolean;
+    hasNewer: boolean;
+  } | null>(null);
+  const [fallbackExactId, setFallbackExactId] = useState<string | null>(null);
   const confirmedThrough = useRef<string | undefined>(undefined);
   const activeAgent = useRef(agent.id);
   activeAgent.current = agent.id;
@@ -226,29 +529,44 @@ export function AgentDialog({
     };
   }, [agent.id]);
   const exactMessage = messageFocus?.message;
+  const exactMessageRef = useRef(exactMessage);
+  exactMessageRef.current = exactMessage;
+  const activeWindow = detachedWindow?.agentId === agent.id ? detachedWindow : null;
+  const viewingHistory = Boolean(activeWindow?.hasNewer);
   const messages = useMemo(() => {
-    if (!exactMessage || loadedMessages.some((message) => message.id === exactMessage.id)) return loadedMessages;
+    if (activeWindow) return activeWindow.messages;
+    if (!exactMessage || fallbackExactId !== exactMessage.id || loadedMessages.some((message) => message.id === exactMessage.id)) return loadedMessages;
     return [...loadedMessages, exactMessage].sort((a, b) => a.created_at.localeCompare(b.created_at));
-  }, [exactMessage, loadedMessages]);
+  }, [activeWindow, exactMessage, fallbackExactId, loadedMessages]);
   const [historyFor, setHistoryFor] = useState<string | null>(() => (loadedMessages.length ? agent.id : null));
   const liveTasks = useLiveQuests(access.read);
   const tasks = useMemo(() => (liveTasks ?? []).filter((task) => task.assigned_agent_id === agent.id).slice(0, 12), [liveTasks, agent.id]);
   const setTasks = useSetLiveQuests(access.read);
   useEffect(() => {
-    if (historyFor === agent.id && messageCacheKey) MESSAGE_CACHE.set(messageCacheKey, loadedMessages);
-  }, [loadedMessages, historyFor, agent.id, messageCacheKey]);
-  const [input, setInput] = useDraft(`agent:${agent.id}:${tab === "aside" ? "aside" : "talk"}`);
-  const [dictated, setDictated] = useState(false);
+    if (historyFor === agent.id && messageCacheKey) {
+      MESSAGE_CACHE.set(messageCacheKey, loadedMessages);
+      queryClient.setQueryData<AgentMessage[]>(
+        qk.scoped(getWorldScopeTag()).agentMessages(agent.id, accessScope, "latest"),
+        loadedMessages,
+      );
+    }
+  }, [loadedMessages, historyFor, agent.id, messageCacheKey, accessScope, queryClient]);
+  useEffect(() => {
+    if (active) return;
+    setDetachedWindow(null);
+    setFallbackExactId(null);
+    setMessages((cur) => trimRecentMessages(cur));
+  }, [active]);
   const [busy, setBusy] = useState(false);
   const [answering, setAnswering] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
   const [retryable, setRetryable] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [thread, setThread] = useState<string | null>(null);
-  const openLocalThread = (id: string) => {
+  const openLocalThread = useCallback((id: string) => {
     onClearMessageFocus?.();
     setThread(id);
-  };
+  }, [onClearMessageFocus]);
   const focusNonce = useRef(0);
   useEffect(() => {
     if (!messageFocus || messageFocus.nonce === focusNonce.current) return;
@@ -257,30 +575,12 @@ export function AgentDialog({
     if (messageFocus.thread) setTab("talk");
   }, [messageFocus]);
   const [asking, setAsking] = useState(false);
-  const [outgoing, setOutgoing] = useState<{ text: string; files: number; attachments?: Attachment[]; at: string; status?: string } | null>(null);
+  const [outgoing, setOutgoing] = useState<OutgoingMessageState | null>(null);
   const [waiting, setWaiting] = useState<{ after: string | undefined } | null>(null);
   const lastSent = useRef<{ text: string; at: number } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
-  const composerRef = useRef<HTMLElement | null>(null);
-  const activeRef = useRef(active);
-  activeRef.current = active;
+  const composerApiRef = useRef<AgentComposerHandle | null>(null);
   useEscape(embedded || !active ? NOOP : onClose);
-  useEffect(() => {
-    if (!activeRef.current || (tab !== "talk" && tab !== "aside")) return;
-    if (!window.matchMedia("(pointer: fine)").matches) return;
-    const focus = () => {
-      if (!activeRef.current) return;
-      const el = composerRef.current;
-      if (!canAutoFocusComposer(el)) return;
-      el?.focus({ preventScroll: true });
-    };
-    const first = window.setTimeout(focus, 30);
-    const again = window.setTimeout(focus, 200);
-    return () => {
-      window.clearTimeout(first);
-      window.clearTimeout(again);
-    };
-  }, [agent.id, tab]);
   const lastMessageId = messages.length ? messages[messages.length - 1].id : null;
   const inTalk = tab === "talk" && access.use;
   const canMarkSeen = active && inTalk;
@@ -308,6 +608,8 @@ export function AgentDialog({
 
   const messagesRef = useRef(loadedMessages);
   messagesRef.current = loadedMessages;
+  const displayMessagesRef = useRef(messages);
+  displayMessagesRef.current = messages;
   const fetching = useRef<{ agent: string; again: "delta" | "full" | null } | null>(null);
   const refreshTimer = useRef<number | null>(null);
   const pendingRefresh = useRef<"delta" | "full" | null>(null);
@@ -328,7 +630,14 @@ export function AgentDialog({
       .messages(id, after)
       .then((fresh) => {
         if (!mounted.current || activeAgent.current !== id) return;
-        setMessages((cur) => mode === "delta" ? mergeMessageDelta(cur, fresh) : mergeLatestMessages(cur, fresh, id));
+        setMessages((cur) => {
+          const merged = mode === "delta" ? mergeMessageDelta(cur, fresh) : mergeLatestMessages(cur, fresh, id);
+          queryClient.setQueryData<AgentMessage[]>(
+            qk.scoped(getWorldScopeTag()).agentMessages(id, accessScope, "latest"),
+            merged,
+          );
+          return merged;
+        });
         const latest = latestMessageCreatedAt(fresh);
         if (mode === "full") confirmedThrough.current = latest;
         else if (latest && (!confirmedThrough.current || latest > confirmedThrough.current)) confirmedThrough.current = latest;
@@ -340,7 +649,8 @@ export function AgentDialog({
         }
         if (mode === "delta" && (fresh.length >= 200 || missedExpected)) run.again = "full";
         setHistoryFor(id);
-        settleCompletedRuns(id);
+        const settledRunIds = fresh.map((message) => message.run_id).filter((runId): runId is string => Boolean(runId));
+        if (settledRunIds.length > 0) settleCompletedRunsByIds(settledRunIds, { agentId: id });
       })
       .catch(() => {})
       .finally(() => {
@@ -348,18 +658,149 @@ export function AgentDialog({
         fetching.current = null;
         if (run.again && mounted.current && activeAgent.current === id) requestMessages(run.again);
       });
-  }, [agent.id, access.use]);
+  }, [agent.id, access.use, accessScope, queryClient]);
   const refreshMessages = useCallback(() => requestMessages("full"), [requestMessages]);
   const refreshNewMessages = useCallback(() => requestMessages("delta"), [requestMessages]);
+  const [remoteAnchors, setRemoteAnchors] = useState<ChatInputAnchor[]>(() => {
+    if (!access.use) return [];
+    const cached = queryClient.getQueryData<ChatInputAnchor[]>(qk.scoped(scopeTag).agentNeedsInput(agent.id));
+    return cached ? dismissalTombstones.filterAnchors(cached) : [];
+  });
+  const [dismissedAnchors, setDismissedAnchors] = useState<Set<string>>(() => new Set());
+  const [activeAnchorId, setActiveAnchorId] = useState<string | null>(null);
+  const [undoDismiss, setUndoDismiss] = useState<{ id: string; label: string } | null>(null);
+  const undoTimer = useRef<number | null>(null);
+  const anchorRefreshTimer = useRef<number | null>(null);
+
+  const refreshAnchors = useCallback(() => {
+    if (anchorRefreshTimer.current !== null) {
+      window.clearTimeout(anchorRefreshTimer.current);
+      anchorRefreshTimer.current = null;
+    }
+    if (!access.use) {
+      setRemoteAnchors([]);
+      return;
+    }
+    const id = agent.id;
+    void worldApi
+      .agentNeedsInput(id)
+      .then((list) => {
+        if (!mounted.current || activeAgent.current !== id) return;
+        const filtered = dismissalTombstones.filterAnchors(list);
+        queryClient.setQueryData<ChatInputAnchor[]>(qk.scoped(getWorldScopeTag()).agentNeedsInput(id), filtered);
+        setRemoteAnchors(filtered);
+      })
+      .catch(() => {});
+  }, [agent.id, access.use, queryClient]);
+  const scheduleRefreshAnchors = useCallback(() => {
+    if (!access.use) return;
+    if (anchorRefreshTimer.current !== null) window.clearTimeout(anchorRefreshTimer.current);
+    anchorRefreshTimer.current = window.setTimeout(() => {
+      anchorRefreshTimer.current = null;
+      refreshAnchors();
+    }, ANCHOR_REFRESH_DEBOUNCE_MS);
+  }, [access.use, refreshAnchors]);
+
+  useEffect(() => {
+    confirmedThrough.current = undefined;
+    setDetachedWindow(null);
+    setFallbackExactId(null);
+    const currentTag = getWorldScopeTag();
+    const cachedMessages = access.use
+      ? queryClient.getQueryData<AgentMessage[]>(qk.scoped(currentTag).agentMessages(agent.id, accessScope, "latest"))
+      : undefined;
+    const cachedAnchors = access.use
+      ? queryClient.getQueryData<ChatInputAnchor[]>(qk.scoped(currentTag).agentNeedsInput(agent.id))
+      : undefined;
+    setMessages(cachedMessages ?? (messageCacheKey ? MESSAGE_CACHE.get(messageCacheKey) ?? [] : []));
+    setRemoteAnchors(cachedAnchors ? dismissalTombstones.filterAnchors(cachedAnchors) : []);
+    setDismissedAnchors(new Set());
+    setActiveAnchorId(null);
+    setUndoDismiss(null);
+    return () => {
+      setMessages((cur) => trimRecentMessages(cur));
+    };
+  }, [agent.id, access.use, accessScope, messageCacheKey, queryClient]);
+
+  useEffect(() => () => {
+    if (undoTimer.current !== null) window.clearTimeout(undoTimer.current);
+    if (anchorRefreshTimer.current !== null) window.clearTimeout(anchorRefreshTimer.current);
+  }, []);
+
+  useEffect(() => {
+    const onInputsCleared = (event: Event) => {
+      const detail = (event as CustomEvent<InputsClearedDetail>).detail;
+      if (!detail) return;
+      if (!detail.all && detail.agentId && detail.agentId !== agent.id && !detail.messageIds?.length) return;
+      const idSet = detail.messageIds?.length ? new Set(detail.messageIds) : null;
+      const wantedTag = detail.tag ? detail.tag.trim().toLowerCase() : null;
+      const matchesAnchor = (anchor: ChatInputAnchor) =>
+        Boolean(
+          detail.all ||
+            (idSet ? idSet.has(anchor.id) : detail.agentId === anchor.agent_id && (!wantedTag || (anchor.input_tag ?? "").trim().toLowerCase() === wantedTag)),
+        );
+      setMessages((cur) => applyInputsClearedToMessages(cur, detail) ?? cur);
+      setDetachedWindow((cur) => {
+        if (!cur || cur.agentId !== agent.id) return cur;
+        const next = applyInputsClearedToMessages(cur.messages, detail);
+        return next ? { ...cur, messages: next } : cur;
+      });
+      setRemoteAnchors((cur) => {
+        const next = cur.filter((anchor) => !matchesAnchor(anchor));
+        return next.length === cur.length ? cur : next;
+      });
+      if (detail.all) {
+        setDismissedAnchors((prev) => {
+          const next = new Set(prev);
+          for (const m of messagesRef.current) if (m.needs_input && !m.input_resolved_at) next.add(m.id);
+          return next;
+        });
+      } else if (idSet) {
+        setDismissedAnchors((prev) => {
+          const next = new Set(prev);
+          for (const id of idSet) next.add(id);
+          return next;
+        });
+      }
+    };
+    window.addEventListener(INPUTS_CLEARED_EVENT, onInputsCleared);
+    return () => window.removeEventListener(INPUTS_CLEARED_EVENT, onInputsCleared);
+  }, [agent.id]);
 
   useEffect(() => {
     refreshMessages();
+    refreshAnchors();
     const onEvent = (e: Event) => {
       const ev = (e as CustomEvent<WorldEvent>).detail;
+      if ((ev.type === "message.input_updated" || ev.type === "messages.input_cleared") && ev.agent_id === agent.id) {
+        setMessages((cur) => applyInputEventToMessages(cur, ev) ?? cur);
+        setDetachedWindow((cur) => {
+          if (!cur || cur.agentId !== agent.id) return cur;
+          const next = applyInputEventToMessages(cur.messages, ev);
+          return next ? { ...cur, messages: next } : cur;
+        });
+        if (ev.type === "message.input_updated" && typeof ev.payload.message_id === "string" && ev.payload.input_resolved_at === null) {
+          setDismissedAnchors((prev) => {
+            if (!prev.has(ev.payload.message_id as string)) return prev;
+            const next = new Set(prev);
+            next.delete(ev.payload.message_id as string);
+            return next;
+          });
+        }
+        if (ev.type === "messages.input_cleared" && Array.isArray(ev.payload.message_ids)) {
+          const cleared = new Set(ev.payload.message_ids.filter((id): id is string => typeof id === "string"));
+          if (cleared.size > 0) {
+            setRemoteAnchors((cur) => cur.filter((anchor) => !cleared.has(anchor.id)));
+          }
+        }
+        scheduleRefreshAnchors();
+        return;
+      }
       if (ev.type === "message.created" && (ev.payload.room != null || (ev.payload.quick_session_id != null && ev.payload.reply_to == null))) return;
       const sentByAgent = ev.type === "message.created" && ev.payload.author_agent_id === agent.id;
       const mine = (ev.agent_id === agent.id && !CHAT_STILL_EVENTS.has(ev.type)) || sentByAgent || (ev.type === "task.updated" && ev.payload.from_agent_id === agent.id);
       if (!mine) return;
+      if ((ev.type === "message.created" && ev.agent_id === agent.id) || ev.type === "attention.requested") scheduleRefreshAnchors();
       const messageId = typeof ev.payload.message_id === "string" ? ev.payload.message_id : null;
       const incremental =
         ev.type === "message.created" &&
@@ -385,9 +826,14 @@ export function AgentDialog({
       if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
       refreshTimer.current = null;
       pendingRefresh.current = null;
+      if (anchorRefreshTimer.current !== null) window.clearTimeout(anchorRefreshTimer.current);
+      anchorRefreshTimer.current = null;
     };
-  }, [agent.id, refreshMessages, refreshNewMessages]);
-  useRefetchOnResume(refreshMessages);
+  }, [agent.id, refreshMessages, refreshNewMessages, refreshAnchors, scheduleRefreshAnchors]);
+  useRefetchOnResume(() => {
+    refreshMessages();
+    refreshAnchors();
+  });
 
   const persistedRunIds = useMemo(
     () => new Set(messages.filter((m) => m.author_kind === "agent" && m.run_id).map((m) => m.run_id as string)),
@@ -395,35 +841,89 @@ export function AgentDialog({
   );
   const ownsAgentEarly = !!meId && agent.owner_user_id === meId;
   const [showChatThinking] = useChatThinkingPref();
-  const rawLiveDraft = useLiveChatDraft(ownsAgentEarly && (tab === "talk" || tab === "aside") ? agent.id : "", {
+  const rawLiveDraftRunId = useLiveChatDraftRunId(ownsAgentEarly && (tab === "talk" || tab === "aside") ? agent.id : "", {
     surface: tab === "aside" ? "aside" : "main",
     persistedRunIds,
   });
-  const liveDraft = tab === "talk" || tab === "aside" ? rawLiveDraft : null;
+  const liveDraftRunId = !viewingHistory && (tab === "talk" || tab === "aside") ? rawLiveDraftRunId : null;
   const lastId = messages[messages.length - 1]?.id;
-  const followSignal = liveDraft ? `${liveDraft.runId}:${liveDraft.text.length}:${liveDraft.thinking?.text.length ?? 0}` : lastId;
-  const follow = useFollowBottom(endRef, followSignal, tab);
+  const followSignal = viewingHistory ? undefined : liveDraftRunId ?? lastId;
+  const follow = useFollowBottom(endRef, followSignal, `${agent.id}:${tab}`);
   const chatBody = useRef<HTMLDivElement>(null);
   useConversationReveal(tab === "talk" || tab === "aside" ? `${agent.id}:${tab}` : null, historyFor === agent.id, chatBody);
 
-  const loadOlder = useCallback(async () => {
-    const oldest = messagesRef.current[0]?.created_at;
-    if (!oldest) return false;
-    const page = await worldApi.messagesBefore(agent.id, oldest);
-    if (!page.length) return false;
-    setMessages((cur) => {
-      const seen = new Set(cur.map((m) => m.id));
-      return [...page.filter((m) => !seen.has(m.id)), ...cur];
-    });
-    return true;
-  }, [agent.id]);
   const messageIds = useMemo(() => messages.map((m) => m.id), [messages]);
-  const highlighted = useMessageJump({ agentId: (companionTabKey || active) && messageFocus ? agent.id : null }, messageIds, loadOlder, (id) => {
-    const m = messagesRef.current.find((x) => x.id === id) ?? (exactMessage?.id === id ? exactMessage : undefined);
-    const aside = m && (m.session_role === "aside" || (m.session_id ? asides.has(m.session_id) : false));
-    setTab(aside ? "aside" : "talk");
-  }, companionTabKey);
-
+  const loadAround = useCallback(
+    async (targetId: string) => {
+      const id = agent.id;
+      follow.unpin();
+      if (messagesRef.current.some((m) => m.id === targetId)) {
+        setDetachedWindow(null);
+        setFallbackExactId(null);
+        return true;
+      }
+      try {
+        const win = await worldApi.messagesAround(id, targetId, 60);
+        if (!mounted.current || activeAgent.current !== id) return false;
+        if (!win.messages.some((m) => m.id === targetId)) {
+          if (exactMessageRef.current?.id === targetId) {
+            setDetachedWindow(null);
+            setFallbackExactId(targetId);
+            return true;
+          }
+          return false;
+        }
+        setFallbackExactId(null);
+        if (!win.has_newer) {
+          setDetachedWindow(null);
+          setMessages((cur) => mergeLatestMessages(cur, win.messages, id));
+          setHistoryFor(id);
+        } else {
+          setDetachedWindow({
+            agentId: id,
+            anchorId: targetId,
+            messages: win.messages,
+            hasOlder: win.has_older,
+            hasNewer: true,
+          });
+          setHistoryFor(id);
+        }
+        return true;
+      } catch {
+        if (exactMessageRef.current?.id === targetId) {
+          setDetachedWindow(null);
+          setFallbackExactId(targetId);
+          return true;
+        }
+        return false;
+      }
+    },
+    [agent.id, follow],
+  );
+  const noopLoadOlder = useCallback(async () => false, []);
+  const highlighted = useMessageJump(
+    { agentId: (companionTabKey || active) && (messageFocus || activeAnchorId) ? agent.id : null },
+    messageIds,
+    noopLoadOlder,
+    (id) => {
+      follow.unpin();
+      setActiveAnchorId(id);
+      const m = displayMessagesRef.current.find((x) => x.id === id) ?? (exactMessageRef.current?.id === id ? exactMessageRef.current : undefined);
+      const aside = m && (m.session_role === "aside" || (m.session_id ? asides.has(m.session_id) : false));
+      setTab(aside ? "aside" : "talk");
+    },
+    companionTabKey,
+    loadAround,
+  );
+  const jumpToLatest = useCallback(() => {
+    setDetachedWindow(null);
+    setFallbackExactId(null);
+    setActiveAnchorId(null);
+    onClearMessageFocus?.();
+    setMessages((cur) => trimRecentMessages(cur));
+    refreshMessages();
+    follow.stick();
+  }, [follow, onClearMessageFocus, refreshMessages]);
   const saveEdit = async (message: AgentMessage, text: string) => {
     const attachments = (message.meta?.attachments ?? []).map((a) => a.id);
     await worldApi.rewind(agent.id, message.id, { body: text, attachments, options: turn.effective });
@@ -436,7 +936,7 @@ export function AgentDialog({
     setError(null);
     try {
       await worldApi.rewind(agent.id, message.id);
-      setInput(message.body);
+      composerApiRef.current?.setInput(message.body);
       refreshMessages();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not rewind. Try again.");
@@ -460,48 +960,23 @@ export function AgentDialog({
     }
   };
 
-  useEffect(() => {
-    if (!injected || injected.agentId !== agent.id || !access.use) return;
-    setInput((cur) => (cur ? `${cur} ${injected.text}` : injected.text));
-    setDictated(true);
-    setTab((t) => (t === "talk" || t === "aside" ? t : "talk"));
-  }, [injected, access.use, agent.id]);
-
   const handles = useAgentHandles(agents);
-  const artVersion = useArtVersion();
-  const portraits = useMemo(() => Object.fromEntries(agents.map((a) => [a.id, portraitOf(a)])), [agents, artVersion]);
-  const mentionCandidates = useMemo(() => buildMentionCandidates({ agents, meId, portraits }), [agents, meId, portraits]);
-  const picker = useMentionPicker({ value: input, onChange: setInput, inputRef: composerRef, candidates: mentionCandidates });
-  const files = useAttachments();
   const turn = useTurnOptions(agent);
-  const asideChoice = useAsideChoice(agent);
-
-  const [quote, setQuote] = useQuote(access.use ? `agent:${agent.id}` : null);
-  const [attachChoice, setAttachChoice] = useState<boolean | null>(null);
-  const attachOn = attachChoice ?? attachesByDefault(agent.owner_user_id, meId);
-  useEffect(() => {
-    if (quote) setTab((t) => (t === "talk" || t === "aside" ? t : "talk"));
-  }, [quote]);
-
-  const deliver = async (text: string, withFiles: boolean, quoted: MessageQuote | null): Promise<AgentMessage | null> => {
-    if (tab === "aside") {
-      const asked = quoted ? `> ${quoted.text.split("\n").join("\n> ")}\n\n${text}` : text;
-      const res = await worldApi.aside(agent.id, asked, asideChoice.effective, dictated || undefined);
-      onAside(res.session_id);
-      setAsking(true);
-      if (dictated) onVoiceSent(agent.id);
-      return null;
-    }
-    const sent = await worldApi.send(agent.id, text, withFiles ? files.ready : [], turn.effective, undefined, dictated || undefined, undefined, undefined, quoted);
-    if (dictated) onVoiceSent(agent.id);
-    return sent;
-  };
-
+  const ensureTalkOrAside = useCallback(() => {
+    setTab((t) => (t === "talk" || t === "aside" ? t : "talk"));
+  }, []);
   const answer = async (askId: string, choice: string) => {
     setError(null);
     try {
       await worldApi.send(agent.id, choice, [], turn.effective, askId);
+      setDetachedWindow(null);
+      setFallbackExactId(null);
+      setMessages((cur) => trimRecentMessages(cur));
+      window.dispatchEvent(new CustomEvent<InputsClearedDetail>(INPUTS_CLEARED_EVENT, { detail: { agentId: agent.id, messageIds: [askId] } }));
+      window.dispatchEvent(new Event("world:notes-stale"));
       refreshMessages();
+      refreshAnchors();
+      follow.stick();
       return true;
     } catch (err) {
       setError(`That did not go through. ${sendFailure(err).reason} Try again.`);
@@ -509,82 +984,44 @@ export function AgentDialog({
     }
   };
 
-  const send = async (e?: React.FormEvent, preset?: string) => {
-    e?.preventDefault();
-    const text = (preset ?? input).trim();
-    if (!text && !(tab === "talk" && files.ready.length)) return;
-    setBusy(true);
-    setError(null);
-    setRetryable(false);
-    const talking = tab === "talk";
-    const pinned = preset ? null : quote;
-    const quoted = pinned ?? (!preset && talking && attach && attachOn ? attach.read() : null);
-    if (pinned) setQuote(null);
-    const known = new Set(messagesRef.current.map((m) => m.id));
-    let slowTimer = 0;
-    if (talking) {
-      lastSent.current = { text, at: Date.now() };
-      setOutgoing({ text, files: files.ready.length, attachments: files.pending.flatMap((p) => (p.attachment ? [p.attachment] : [])), at: new Date().toISOString() });
-      slowTimer = window.setTimeout(() => setOutgoing((cur) => (cur && !cur.status ? { ...cur, status: "Still sending" } : cur)), SLOW_SEND_MS);
-      setWaiting({ after: lastAgentId });
-      setInput("");
-    }
-    follow.stick();
-    try {
-      let sent: AgentMessage | null = null;
-      for (let attempt = 0; ; attempt++) {
-        try {
-          sent = await deliver(text, talking, quoted);
-          break;
-        } catch (err) {
-          const failure = sendFailure(err);
-          if (!talking || attempt >= SEND_RETRY_DELAYS.length || !failure.retry) throw err;
-          if (!browserOnline()) {
-            setOutgoing((cur) => cur && { ...cur, status: "Waiting for connection" });
-            if (!(await waitForOnline(OFFLINE_WAIT_MS))) throw err;
-          } else {
-            setOutgoing((cur) => cur && { ...cur, status: failure.retrying });
-            await new Promise((resolve) => window.setTimeout(resolve, SEND_RETRY_DELAYS[attempt]));
-          }
-          const fresh = access.use ? await worldApi.messages(agent.id).catch(() => null) : null;
-          if (fresh?.some((m) => m.author_kind === "user" && !known.has(m.id) && m.body.trim() === text)) break;
-        }
+  const lastAgentIdRef = useRef<string | undefined>(undefined);
+  const onPrepareSend = useCallback(
+    (talking: boolean, text: string) => {
+      const known = new Set(messagesRef.current.map((m) => m.id));
+      if (talking) {
+        lastSent.current = { text, at: Date.now() };
+        setWaiting({ after: lastAgentIdRef.current });
       }
-      if (!talking) setInput((cur) => (cur.trim() === text ? "" : cur));
-      setDictated(false);
-      if (talking) files.clear();
-      const stored = sent;
+      setDetachedWindow(null);
+      setFallbackExactId(null);
+      setMessages((cur) => trimRecentMessages(cur));
+      follow.stick();
+      return known;
+    },
+    [follow],
+  );
+  const onCancelWaiting = useCallback(() => setWaiting(null), []);
+  const onMessageSent = useCallback(
+    (stored: AgentMessage | null) => {
       if (stored?.id) {
         if (!confirmedThrough.current || stored.created_at > confirmedThrough.current) confirmedThrough.current = stored.created_at;
         setMessages((cur) => (cur.some((m) => m.id === stored.id) ? cur : [...cur, stored]));
       }
       refreshMessages();
-    } catch (err) {
-      if (talking) {
-        setInput((cur) => (cur.trim() ? `${text}\n${cur}` : text));
-        setWaiting(null);
-      }
-      if (pinned) setQuote(pinned);
-      setRetryable(talking);
-      setError(
-        tab === "aside"
-          ? `${agent.name} could not be pulled aside. If you have never talked to them, say hi in Talk first.`
-          : notSent(sendFailure(err)),
-      );
-    } finally {
-      window.clearTimeout(slowTimer);
-      setOutgoing(null);
-      setBusy(false);
-    }
-  };
-
+    },
+    [refreshMessages],
+  );
   const sendNext = async (text: string) => {
     if (busy) return;
+    const clientId = nextClientMutationId("amsg");
     setBusy(true);
     setError(null);
     lastSent.current = { text, at: Date.now() };
-    setOutgoing({ text, files: 0, at: new Date().toISOString() });
+    setOutgoing({ clientId, text, files: 0, at: new Date().toISOString() });
     setWaiting({ after: lastAgentId });
+    setDetachedWindow(null);
+    setFallbackExactId(null);
+    setMessages((cur) => trimRecentMessages(cur));
     follow.stick();
     try {
       await worldApi.send(agent.id, text, [], turn.effective);
@@ -593,20 +1030,25 @@ export function AgentDialog({
       setWaiting(null);
       setError(`That did not go through. ${sendFailure(err).reason} Try again.`);
     } finally {
-      setOutgoing(null);
+      setOutgoing((cur) => (cur?.clientId === clientId ? null : cur));
       setBusy(false);
     }
   };
 
-  const visible = messages.filter((m) => {
-    if (m.meta?.voice_request || m.meta?.hidden) return false;
-    if (m.author_kind === "system" && NOT_ASSIGNED_NOTE.test(m.body)) return false;
-    const isAside = m.session_role === "aside" || (m.session_id ? asides.has(m.session_id) : false);
-    return tab === "aside" ? isAside : !isAside;
-  });
+  const visible = useMemo(
+    () =>
+      messages.filter((m) => {
+        if (m.meta?.voice_request || m.meta?.hidden) return false;
+        if (m.author_kind === "system" && NOT_ASSIGNED_NOTE.test(m.body)) return false;
+        const isAside = m.session_role === "aside" || (m.session_id ? asides.has(m.session_id) : false);
+        return tab === "aside" ? isAside : !isAside;
+      }),
+    [messages, asides, tab],
+  );
+  const visibleIds = useMemo(() => visible.map((m) => m.id), [visible]);
   const fresh = useFreshMessages(
     `${agent.id}:${tab}`,
-    visible.map((m) => m.id),
+    visibleIds,
     (id) => {
       const m = visible.find((x) => x.id === id);
       if (m?.author_kind === "agent" && wasRunStreamed(m.run_id)) return true;
@@ -615,15 +1057,263 @@ export function AgentDialog({
       return !!m && m.author_kind === "user" && m.body.trim() === sentNow.text;
     },
   );
-  const answeredSet = answeredAsks(visible, agent.owner_user_id);
-  const cardAnswers = new Map<string, string>();
-  for (const m of visible) if (m.author_kind === "user" && m.author_user_id === agent.owner_user_id && m.meta?.answers && !cardAnswers.has(m.meta.answers)) cardAnswers.set(m.meta.answers, m.body);
+  const answeredSet = useMemo(() => answeredAsks(visible, agent.owner_user_id), [visible, agent.owner_user_id]);
+  const cardAnswers = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of visible) {
+      if (m.author_kind === "user" && m.author_user_id === agent.owner_user_id && m.meta?.answers && !map.has(m.meta.answers)) {
+        map.set(m.meta.answers, m.body);
+      }
+    }
+    return map;
+  }, [visible, agent.owner_user_id]);
   const ownsAgent = !!meId && agent.owner_user_id === meId;
+  const latestAgentRef = useRef(agent);
+  latestAgentRef.current = agent;
+  const localPathAgent = useMemo(
+    () => (ownsAgent ? latestAgentRef.current : null),
+    [ownsAgent, agent.id, agent.name, agent.runner_id],
+  );
+  const inputTags = useInputTags(ownsAgent);
+  const openAnchors = useMemo(
+    () => (ownsAgent ? mergeAnchorsWithMessages(remoteAnchors, messages, answeredSet, dismissedAnchors) : []),
+    [ownsAgent, remoteAnchors, messages, answeredSet, dismissedAnchors],
+  );
+  const openAnchorsRef = useRef(openAnchors);
+  openAnchorsRef.current = openAnchors;
+  const jumpToAnchor = useCallback(
+    (anchor: ChatInputAnchor) => {
+      setTab("talk");
+      setThread(null);
+      setActiveAnchorId(anchor.id);
+      follow.unpin();
+      requestJump(
+        {
+          ref: anchor.id,
+          kind: "agent",
+          agent_id: agent.id,
+          channel_id: null,
+          channel_name: null,
+          channel_kind: null,
+          author: agent.name,
+          author_kind: anchor.author_kind,
+          author_emoji: agent.avatar_emoji,
+          excerpt: anchor.excerpt,
+          created_at: anchor.created_at,
+        },
+        () => mounted.current && activeAgent.current === agent.id,
+        companionTabKey,
+      );
+    },
+    [agent.id, agent.name, agent.avatar_emoji, companionTabKey, follow],
+  );
+  const quoteForInput = useCallback(
+    (id: string, body: string, label?: string | null) => {
+      setTab("talk");
+      setThread(null);
+      composerApiRef.current?.setQuoteAndFocus({
+        text: plainExcerpt(body).slice(0, 320),
+        label: cleanAnchorLabel(label),
+        source: shortMessageRef(id),
+      });
+    },
+    [],
+  );
+  const quoteAnchor = useCallback(
+    (anchor: ChatInputAnchor) => quoteForInput(anchor.id, anchor.excerpt, anchor.input_label),
+    [quoteForInput],
+  );
+  const dismissInputAnchor = useCallback(
+    (id: string, label?: string | null) => {
+      const shown = cleanAnchorLabel(label);
+      setDismissedAnchors((prev) => new Set(prev).add(id));
+      setUndoDismiss({ id, label: shown });
+      if (undoTimer.current !== null) window.clearTimeout(undoTimer.current);
+      undoTimer.current = window.setTimeout(() => {
+        undoTimer.current = null;
+        setUndoDismiss((cur) => (cur?.id === id ? null : cur));
+      }, 6500);
+      const op = beginOptimisticInputClear(queryClient, getWorldScopeTag(), {
+        agentId: agent.id,
+        messageIds: [id],
+      });
+      void worldApi
+        .dismissMessageInput(id)
+        .then((updated) => {
+          op.acknowledge();
+          setMessages((cur) => cur.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
+          setDetachedWindow((cur) =>
+            cur && cur.agentId === agent.id
+              ? { ...cur, messages: cur.messages.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)) }
+              : cur,
+          );
+          setRemoteAnchors((cur) => cur.filter((a) => a.id !== id));
+          window.dispatchEvent(new Event("world:notes-stale"));
+        })
+        .catch(() => {
+          op.rollback();
+          setDismissedAnchors((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          setUndoDismiss((cur) => (cur?.id === id ? null : cur));
+          refreshAnchors();
+          refreshMessages();
+        });
+    },
+    [agent.id, queryClient, refreshAnchors, refreshMessages],
+  );
+  const dismissAnchor = useCallback(
+    (anchor: ChatInputAnchor) => dismissInputAnchor(anchor.id, anchor.input_label),
+    [dismissInputAnchor],
+  );
+  const dismissAllInputAnchors = useCallback(
+    (tag: string | null) => {
+      const targets = filterAnchorsByTag(openAnchorsRef.current, tag);
+      const targetIds = targets.map((anchor) => anchor.id);
+      const resolvedAt = new Date().toISOString();
+      const detail: InputsClearedDetail = {
+        agentId: agent.id,
+        tag,
+        messageIds: targetIds.length ? targetIds : undefined,
+      };
+      if (undoTimer.current !== null) {
+        window.clearTimeout(undoTimer.current);
+        undoTimer.current = null;
+      }
+      setUndoDismiss(null);
+      if (targetIds.length) {
+        setDismissedAnchors((prev) => {
+          const next = new Set(prev);
+          for (const id of targetIds) next.add(id);
+          return next;
+        });
+        const idSet = new Set(targetIds);
+        setRemoteAnchors((cur) => cur.filter((a) => !idSet.has(a.id)));
+      }
+      setMessages((cur) => applyInputsClearedToMessages(cur, detail, resolvedAt) ?? cur);
+      setDetachedWindow((cur) => {
+        if (!cur || cur.agentId !== agent.id) return cur;
+        const next = applyInputsClearedToMessages(cur.messages, detail, resolvedAt);
+        return next ? { ...cur, messages: next } : cur;
+      });
+      const op = beginOptimisticInputClear(queryClient, getWorldScopeTag(), detail);
+      void worldApi
+        .dismissAllAgentInput(agent.id, tag)
+        .then(() => {
+          op.acknowledge();
+          refreshAnchors();
+          window.dispatchEvent(new Event("world:notes-stale"));
+        })
+        .catch(() => {
+          op.rollback();
+          if (targetIds.length) {
+            setDismissedAnchors((prev) => {
+              const next = new Set(prev);
+              for (const id of targetIds) next.delete(id);
+              return next;
+            });
+          }
+          refreshAnchors();
+          refreshMessages();
+        });
+    },
+    [agent.id, queryClient, refreshAnchors, refreshMessages],
+  );
+  const undoDismissInputAnchor = useCallback(() => {
+    if (!undoDismiss) return;
+    const { id } = undoDismiss;
+    if (undoTimer.current !== null) {
+      window.clearTimeout(undoTimer.current);
+      undoTimer.current = null;
+    }
+    setUndoDismiss(null);
+    dismissalTombstones.removeIds([id]);
+    setDismissedAnchors((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    void worldApi
+      .reopenMessageInput(id)
+      .then((updated) => {
+        setMessages((cur) => cur.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
+        setDetachedWindow((cur) =>
+          cur && cur.agentId === agent.id
+            ? { ...cur, messages: cur.messages.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)) }
+            : cur,
+        );
+        refreshAnchors();
+        window.dispatchEvent(new Event("world:notes-stale"));
+      })
+      .catch(() => refreshAnchors());
+  }, [agent.id, undoDismiss, refreshAnchors]);
   const afterRun = useCallback(() => {
     follow.stick();
     refreshMessages();
   }, [follow, refreshMessages]);
   const runCommand = useRunCommand(agent, meId, { onRan: afterRun });
+  const rowActionsRef = useRef({
+    onOpenAgent,
+    openLocalThread,
+    saveEdit,
+    rewindTo,
+    saveAsReport,
+    sendNext,
+    answer,
+    quoteForInput,
+    dismissInputAnchor,
+  });
+  rowActionsRef.current = {
+    onOpenAgent,
+    openLocalThread,
+    saveEdit,
+    rewindTo,
+    saveAsReport,
+    sendNext,
+    answer,
+    quoteForInput,
+    dismissInputAnchor,
+  };
+  const rowHandlers = useMemo<AgentRowHandlers>(
+    () => ({
+      onOpenAgent: (id) => rowActionsRef.current.onOpenAgent(id),
+      onOpenThread: (messageId) => rowActionsRef.current.openLocalThread(messageId),
+      onStartEdit: (messageId) => setEditing(messageId),
+      onCancelEdit: () => setEditing(null),
+      onSaveEdit: (message, text) => rowActionsRef.current.saveEdit(message, text),
+      onRewind: (message) => void rowActionsRef.current.rewindTo(message),
+      onSaveReport: (message) => void rowActionsRef.current.saveAsReport(message),
+      onSendNext: (option) => void rowActionsRef.current.sendNext(option),
+      onAnswer: (askId, choice) => rowActionsRef.current.answer(askId, choice),
+      onAnswerWithPending: (askId, choice) => {
+        setAnswering((prev) => new Set(prev).add(askId));
+        void rowActionsRef.current.answer(askId, choice).then((ok) => {
+          if (!ok) {
+            setAnswering((prev) => {
+              const next = new Set(prev);
+              next.delete(askId);
+              return next;
+            });
+          }
+        });
+      },
+      onRuleUpdated: (updated) => {
+        setMessages((cur) => cur.map((item) => (item.id === updated.id ? updated : item)));
+      },
+      onOutcomeUpdated: (updated, reply) => {
+        setMessages((cur) => {
+          const next = cur.map((item) => (item.id === updated.id ? updated : item));
+          if (reply && !next.some((item) => item.id === reply.id)) next.push(reply);
+          return next;
+        });
+      },
+      onQuoteInput: (id, body, label) => rowActionsRef.current.quoteForInput(id, body, label),
+      onDismissInput: (id, label) => rowActionsRef.current.dismissInputAnchor(id, label),
+    }),
+    [],
+  );
   const usage = formatUsage(
     agent.cost_usd,
     agent.tokens,
@@ -634,7 +1324,11 @@ export function AgentDialog({
   );
   const { context, loading: contextLoading, refresh: refreshContext } = useAgentContext(agent.id, access.use, agent.status);
   const lastVisible = visible[visible.length - 1];
-  const lastAgentId = [...messages].reverse().find((m) => m.agent_id === agent.id && m.author_kind === "agent")?.id;
+  const lastAgentId = useMemo(
+    () => [...messages].reverse().find((m) => m.agent_id === agent.id && m.author_kind === "agent")?.id,
+    [messages, agent.id],
+  );
+  lastAgentIdRef.current = lastAgentId;
   const asidePending = tab === "aside" && (asking || lastVisible?.author_kind === "user") && lastVisible?.author_kind !== "agent";
   const liveText =
     tab === "talk"
@@ -668,13 +1362,8 @@ export function AgentDialog({
   const headerActions = (
     <div className="flex shrink-0 items-center gap-0.5 @md:gap-1">
       {access.use && (
-        <button type="button" onClick={onVoice} aria-label="Voice chat" title="Voice chat, hands free" className={cn(CHUNKY, "grid place-items-center bg-w-teal text-w-strong hover:bg-w-teal2", compact ? "h-8 w-8" : "h-10 w-10")}>
-          <Waveform size={compact ? 15 : 17} weight="bold" />
-        </button>
-      )}
-      {!compact && (
-        <button type="button" onClick={() => setAbout((v) => !v)} aria-expanded={about} aria-label="About this agent" title="About" className={cn(GHOST_ICON_BTN, "hidden @sm:grid", about && "bg-w-sand text-w-strong")}>
-          <Info size={18} weight={about ? "fill" : "regular"} />
+        <button type="button" onClick={onVoice} aria-label="Voice chat" title="Voice chat, hands free" className={cn(GHOST_ICON_BTN, "h-8! w-8!")}>
+          <Waveform size={16} />
         </button>
       )}
       {ownsAgent && !agent.archived_at && (
@@ -687,31 +1376,48 @@ export function AgentDialog({
           onChanged={refreshContext}
         />
       )}
-      {ownsAgent && !agent.archived_at && browserFeature?.state === "ready" && <WatchBrowserButton agentId={agent.id} iconOnly className={cn(GHOST_ICON_BTN, compact && "h-8! w-8!")} />}
+      {ownsAgent && !agent.archived_at && browserFeature?.state === "ready" && <WatchBrowserButton agentId={agent.id} iconOnly className={cn(GHOST_ICON_BTN, "hidden! h-8! w-8! @md:grid!")} />}
       {access.use && !agent.archived_at && (ownsAgent || agent.runner_id) && (
         <button
           type="button"
           onClick={() => openInTerminal({ runnerId: agent.runner_id, agentId: agent.id })}
           aria-label="Open in terminal"
           title="Open in terminal"
-          className={cn(GHOST_ICON_BTN, compact && "h-8! w-8!")}
+          className={cn(GHOST_ICON_BTN, "hidden! h-8! w-8! @md:grid!")}
         >
-          <TerminalWindow size={18} />
+          <TerminalWindow size={16} />
         </button>
       )}
-      {access.manage && !compact && !agent.archived_at && (
+      {!embedded && <CloseButton onClose={onClose} className="ml-0.5 group-data-app-rail/app:hidden" />}
+    </div>
+  );
+  const secondaryActions = (
+    <div className="flex shrink-0 items-center gap-1">
+      {ownsAgent && !agent.archived_at && browserFeature?.state === "ready" && <WatchBrowserButton agentId={agent.id} iconOnly className={cn(GHOST_ICON_BTN, "h-8! w-8! @md:hidden!")} />}
+      {access.use && !agent.archived_at && (ownsAgent || agent.runner_id) && (
+        <button
+          type="button"
+          onClick={() => openInTerminal({ runnerId: agent.runner_id, agentId: agent.id })}
+          aria-label="Open in terminal"
+          title="Open in terminal"
+          className={cn(GHOST_ICON_BTN, "h-8! w-8! @md:hidden!")}
+        >
+          <TerminalWindow size={16} />
+        </button>
+      )}
+      {access.manage && !agent.archived_at && (
         <button
           type="button"
           disabled={pausing}
           onClick={() => void togglePause()}
           aria-label={agent.paused_reason ? `Resume ${agent.name}` : `Pause ${agent.name}`}
           title={agent.paused_reason ? `Resume ${agent.name}: work through what arrived while paused` : `Pause ${agent.name}: messages and tasks wait, no tokens are spent. Work already running finishes its current step.`}
-          className={cn(GHOST_ICON_BTN, "hidden @lg:grid", agent.paused_reason && "bg-w-lemon text-w-warn")}
+          className={cn(GHOST_ICON_BTN, "h-8! w-8!", agent.paused_reason && "bg-w-lemon text-w-warn")}
         >
-          {agent.paused_reason ? <Play size={18} weight="fill" /> : <Pause size={18} />}
+          {agent.paused_reason ? <Play size={16} weight="fill" /> : <Pause size={16} />}
         </button>
       )}
-      {access.use && !compact && (
+      {access.use && (
         <button
           type="button"
           disabled={forking}
@@ -719,16 +1425,15 @@ export function AgentDialog({
           onBlur={() => setForkArmed(false)}
           aria-label={`Fork ${agent.name}`}
           title={`Make a private copy of ${agent.name}, without keys`}
-          className={cn(forkArmed ? cn(BTN_SECONDARY, "bg-w-lemon") : GHOST_ICON_BTN, "hidden! @xl:inline-flex! @xl:items-center @xl:justify-center")}
+          className={cn(forkArmed ? cn(BTN_SECONDARY, "h-8! bg-w-lemon text-w-xs!") : cn(GHOST_ICON_BTN, "h-8! w-8!"), "inline-flex items-center justify-center")}
         >
-          <GitFork size={18} />
+          <GitFork size={16} />
           {forking ? "Forking" : forkArmed ? "Fork a private copy?" : null}
         </button>
       )}
-      {!embedded && <CloseButton onClose={onClose} className="ml-1 group-data-app-rail/app:hidden" />}
     </div>
   );
-  const statusIcon = compact && agent.status !== "idle" && !(agent.status === "error" && agent.status_detail) ? (
+  const statusIcon = agent.status !== "idle" && !(agent.status === "error" && agent.status_detail) ? (
     <span title={agent.status_detail ? `${STATUS_LABEL[agent.status]}: ${agent.status_detail}` : STATUS_LABEL[agent.status]} className="flex h-7 shrink-0 items-center px-1 text-w-2xs font-semibold text-w-muted">
       {agent.status === "thinking" ? <Shimmer>{STATUS_LABEL.thinking}</Shimmer> : <><StatusMark status={agent.status} working={!!agent.jobs?.length} size={13} /><span className="sr-only">{STATUS_LABEL[agent.status]}</span></>}
     </span>
@@ -741,103 +1446,47 @@ export function AgentDialog({
       aria-label={`Talk to ${agent.name}`}
       className={cn(!embedded && WINDOW, "pointer-events-auto relative flex h-full w-full min-w-0 flex-col overflow-hidden @container [@media(max-height:500px)]:overflow-y-auto")}
     >
-      <div className={cn("shrink-0 border-b-2 border-dashed border-w-line2", compact && !(agent.status === "error" && agent.status_detail) && "hidden", compact ? "px-3 py-2" : embedded ? "px-3 py-2.5 @lg:px-5 [@media(max-height:500px)]:py-1.5" : "px-4 py-2.5 @lg:px-5 [@media(max-height:500px)]:py-1.5")}>
-        <div className={cn("flex items-center", compact ? "gap-2" : "gap-3")}>
-          {embedded && !compact && (
-            <button type="button" onClick={onClose} aria-label="Back to chats" className={cn(GHOST_ICON_BTN, "sm:hidden")}>
-              <ArrowLeft size={18} weight="bold" />
-            </button>
-          )}
-          {!compact && <AgentFace agent={agent} size={embedded ? "2.25rem" : "2.75rem"} soft rounded="rounded-lg" />}
-          <div className="min-w-0 flex-1">
-            <div className={cn("flex min-w-0 items-center gap-2", compact && "sr-only")}>
-              <h2 className={cn("truncate font-semibold leading-tight text-w-strong", embedded ? "text-w-md" : "text-w-lg")}>{agent.name}</h2>
-              {isMain && (
-                <span className={cn(PILL_WARN, "shrink-0")}>
-                  <span title="Main agent" aria-label="Main agent" className="grid @md:hidden"><Star size={10} weight="fill" /></span>
-                  <Star size={10} weight="fill" aria-hidden className="hidden @md:inline" />
-                  <span className="hidden @md:inline">Main agent</span>
-                </span>
+      <div className={cn(TABS, "h-10 gap-0.5 border-b border-w-line bg-w-paper px-2 sm:px-3 @lg:px-4")} role="tablist">
+        <TabUnderline />
+        {!compact && (
+          <div className="mr-1 flex shrink-0 items-center gap-1">
+            {embedded && (
+              <button type="button" onClick={onClose} aria-label="Back to chats" className={cn(GHOST_ICON_BTN, "h-8! w-8! sm:hidden")}>
+                <ArrowLeft size={16} weight="bold" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setAbout((v) => !v)}
+              aria-expanded={about}
+              aria-label="About this agent"
+              title={about ? `Hide ${agent.name}'s details` : `Show ${agent.name}'s details`}
+              className={cn(
+                "group/agent inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-1.5 text-left transition-[background-color,color] duration-150 ease-w-out hover:bg-w-sand/75",
+                about && "bg-w-sand/85",
+                FOCUS,
+                "focus-visible:ring-offset-0",
               )}
-              {agent.paused_reason && (
-                <span title={`${agent.paused_reason}. Messages wait until resumed.`} className={cn(PILL_WARN, "shrink-0")}>
-                  <Pause size={10} weight="fill" /> Paused
-                </span>
-              )}
-            </div>
-            <p className={cn("flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-w-xs text-w-muted", !compact && "mt-0.5")}>
-              {!(agent.status === "error" && agent.status_detail) && <AgentStatus agent={agent} />}
-              {!(agent.status === "error" && agent.status_detail) && <span aria-hidden className="hidden shrink-0 @lg:inline">·</span>}
-              <span className={cn("min-w-0 items-center gap-1", agent.status === "error" && agent.status_detail ? "inline-flex" : "hidden @lg:inline-flex")}>
-                <CliMark cli={agent.cli} size={12} />
-                <span className="truncate">{runtimeName(agent.cli, agent.model)}</span>
-              </span>
-              <span aria-hidden className="hidden shrink-0 @3xl:inline">·</span>
-              <span className="hidden shrink-0 @3xl:inline" title={agent.runner_name ? undefined : "Runs in the cloud"}>
-                {deviceLabel(agent.runner_name)}
-              </span>
-            </p>
-          </div>
-          {!compact && headerActions}
-        </div>
-        <AnimatePresence initial={false}>
-          {about && !compact && (
-            <motion.div
-              key="about"
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: "auto", opacity: 1, transition: { duration: 0.22, ease: EASE_SMOOTH } }}
-              exit={{ height: 0, opacity: 0, transition: { duration: 0.15, ease: EASE_SMOOTH } }}
-              className="overflow-hidden"
             >
-              <div className={cn("space-y-2.5 pt-2.5", embedded ? "@lg:pl-12" : "@lg:pl-14")}>
-                {agent.persona && <p className="max-w-3xl text-w-sm leading-relaxed text-w-text2">{agent.persona}</p>}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {agent.expertise && <span className="mr-1 text-w-xs text-w-muted">{agent.expertise}</span>}
-                  <TagChips
-                    tags={agent.tags ?? []}
-                    editable={access.manage}
-                    onChange={(tags) => void worldApi.update(agent.id, { tags }).then(onAgentUpdated, () => setError("Could not change tags."))}
-                  />
-                </div>
-                <p className="flex flex-wrap items-center gap-1.5 text-w-xs @lg:hidden">
-                  <span className={PILL_NEUTRAL}>{runtimeName(agent.cli, agent.model)}</span>
-                  <span className={PILL_NEUTRAL}>{deviceLabel(agent.runner_name)}</span>
-                  {usage && <span className="text-w-muted">{usage}</span>}
-                </p>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-        {agent.status === "error" && agent.status_detail && (
-          <div className={cn("mt-2", !compact && (embedded ? "@lg:pl-12" : "@lg:pl-14"))}>
-            <StatusNotice message={agent.status_detail} compact className={cn(!compact && "max-w-2xl")} />
+              <AgentFace agent={agent} size={22} soft rounded="rounded-md" />
+              <span className="hidden max-w-28 truncate text-w-sm font-semibold leading-none text-w-strong @md:inline">{agent.name}</span>
+              {isMain && <Star size={10} weight="fill" aria-label="Main agent" className="hidden shrink-0 text-w-warn @lg:inline" />}
+              {agent.paused_reason && (
+                <span title={`${agent.paused_reason}. Messages wait until resumed.`} className={cn(PILL_WARN, "hidden shrink-0 @xl:inline-flex")}>
+                  <Pause size={9} weight="fill" /> Paused
+                </span>
+              )}
+              <CaretDown size={11} weight="bold" aria-hidden className={cn("shrink-0 text-w-muted transition-[transform,rotate,color] duration-200 ease-w-out group-hover/agent:text-w-strong motion-reduce:transition-none", about && "rotate-180")} />
+            </button>
+            <span aria-hidden className="ml-0.5 h-4 w-px shrink-0 bg-w-line" />
           </div>
         )}
-        <JobList
-          agent={agent}
-          trade={tradeFor(agent)}
-          className={cn("mt-2", compact && "hidden", embedded ? "@lg:ml-12" : "@lg:ml-14")}
-          onOpen={access.read ? (job) => {
-            if (job.task_id) {
-              window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: job.task_id, agentId: agent.id, loaded: access.use } }));
-            } else if (job.session_id && access.use) {
-              setInlineHistoryFocus({ sessionId: job.session_id });
-              onNavigate(() => setTab("history"));
-            } else {
-              onHistory({ sessionId: job.session_id ?? null });
-            }
-          } : undefined}
-        />
-      </div>
-
-      <div className={cn(TABS, compact && "gap-0.5 px-1.5 sm:px-1.5")} role="tablist">
-        <TabUnderline />
         {(
           [
             ["talk", "Talk", ChatCircleDots],
             ["aside", "Pull aside", Ear],
             ["quick", "Quick chat", Lightning],
-            ["work", "Tasks", Sword],
+            ["work", "Tasks", Scroll],
             ["history", "Session history", ClockCounterClockwise],
             ["settings", "Settings", GearSix],
           ] as const
@@ -863,25 +1512,101 @@ export function AgentDialog({
                 onClick={() => openQuickChat({ agentId: agent.id })}
                 title={`A side chat with ${agent.name}'s memory`}
                 aria-label={label}
-                className={cn(TAB, TAB_OFF, compact && "px-2")}
+                className={cn(TAB, TAB_OFF, "px-2")}
               >
                 <Icon size={14} weight="bold" />
-                {!compact && <span className="hidden @2xl:inline">{label}</span>}
+                {!compact && <span className="hidden @3xl:inline">{label}</span>}
               </button>
             ) : (
-              <button key={id} type="button" role="tab" aria-selected={tab === id} aria-label={label} title={compact && tab !== id ? label : undefined} onClick={() => onNavigate(() => setTab(id))} className={cn(TAB, tab === id ? TAB_ON : TAB_OFF, compact && "px-2")}>
+              <button key={id} type="button" role="tab" aria-selected={tab === id} aria-label={label} title={tab !== id ? label : undefined} onClick={() => onNavigate(() => setTab(id))} className={cn(TAB, tab === id ? TAB_ON : TAB_OFF, "px-2")}>
                 <Icon size={14} weight="bold" />
-                {(!compact || tab === id) && <span className={cn(tab !== id && "hidden @2xl:inline", compact && "hidden @sm:inline")}>{label}</span>}
+                <span className={cn(tab === id ? "hidden @sm:inline" : "hidden @3xl:inline")}>{label}</span>
               </button>
             ),
           )}
-        {compact && (
-          <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-1">
-            {statusIcon}
-            {headerActions}
-          </div>
-        )}
+        <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-1">
+          {statusIcon}
+          {headerActions}
+        </div>
       </div>
+
+      <CollapsibleContent open={about && !compact}>
+        <div className="shrink-0 border-b border-w-line bg-w-sand/20 px-3.5 py-2.5 @lg:px-5">
+          <div className="flex items-center gap-3">
+            <AgentFace agent={agent} size="2.25rem" soft rounded="rounded-lg" />
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-2">
+                <h2 className="truncate text-w-md font-semibold leading-tight text-w-strong">{agent.name}</h2>
+                {isMain && (
+                  <span className={cn(PILL_WARN, "shrink-0")}>
+                    <Star size={10} weight="fill" aria-hidden />
+                    <span>Main agent</span>
+                  </span>
+                )}
+                {agent.paused_reason && (
+                  <span title={`${agent.paused_reason}. Messages wait until resumed.`} className={cn(PILL_WARN, "shrink-0")}>
+                    <Pause size={10} weight="fill" /> Paused
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-w-xs text-w-muted">
+                {!(agent.status === "error" && agent.status_detail) && <AgentStatus agent={agent} />}
+                {!(agent.status === "error" && agent.status_detail) && <span aria-hidden>·</span>}
+                <span className="inline-flex min-w-0 items-center gap-1">
+                  <CliMark cli={agent.cli} size={12} />
+                  <span className="truncate">{runtimeName(agent.cli, agent.model)}</span>
+                </span>
+                <span aria-hidden>·</span>
+                <span title={agent.runner_name ? undefined : "Runs in the cloud"}>{deviceLabel(agent.runner_name)}</span>
+                {usage && (
+                  <>
+                    <span aria-hidden>·</span>
+                    <span className="tabular-nums">{usage}</span>
+                  </>
+                )}
+              </p>
+            </div>
+            {secondaryActions}
+          </div>
+          {(agent.persona || agent.expertise || (agent.tags && agent.tags.length > 0) || access.manage) && (
+            <div className="space-y-2 pt-2 @lg:pl-12">
+              {agent.persona && <p className="max-w-3xl text-w-sm leading-relaxed text-w-text2">{agent.persona}</p>}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {agent.expertise && <span className="mr-1 text-w-xs text-w-muted">{agent.expertise}</span>}
+                <TagChips
+                  tags={agent.tags ?? []}
+                  editable={access.manage}
+                  onChange={(tags) => void worldApi.update(agent.id, { tags }).then(onAgentUpdated, () => setError("Could not change tags."))}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </CollapsibleContent>
+
+      {((agent.status === "error" && agent.status_detail) || (!compact && (agent.jobs?.length ?? 0) > 0)) && (
+        <div className="shrink-0 space-y-1.5 border-b border-w-line bg-w-paper px-3 py-2 @lg:px-5">
+          {agent.status === "error" && agent.status_detail && (
+            <StatusNotice message={agent.status_detail} compact className={cn(!compact && "max-w-2xl")} />
+          )}
+          {!compact && (
+            <JobList
+              agent={agent}
+              trade={tradeFor(agent)}
+              onOpen={access.read ? (job) => {
+                if (job.task_id) {
+                  window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: job.task_id, agentId: agent.id, loaded: access.use } }));
+                } else if (job.session_id && access.use) {
+                  setInlineHistoryFocus({ sessionId: job.session_id });
+                  onNavigate(() => setTab("history"));
+                } else {
+                  onHistory({ sessionId: job.session_id ?? null });
+                }
+              } : undefined}
+            />
+          )}
+        </div>
+      )}
       {onCallSlot && <div ref={callSlotRef} className="shrink-0" />}
 
       {tab === "quick" && renderQuick && <div className="flex min-h-0 flex-1 flex-col [@media(max-height:500px)]:min-h-28">{renderQuick(agent.id, active)}</div>}
@@ -912,7 +1637,18 @@ export function AgentDialog({
         />
       )}
       <div key={tab} className={cn("relative flex min-h-0 flex-1 animate-[fade-in_160ms_ease-out] flex-col motion-reduce:animate-none [@media(max-height:500px)]:min-h-28", ((tab === "quick" && renderQuick) || ((tab === "history" || tab === "settings") && (access.read || access.use))) && "hidden")}>
-        <div ref={chatBody} className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-4 @lg:px-5 @lg:pt-5 [@media(max-height:500px)]:pt-2", (tab === "talk" || tab === "aside") ? "flex flex-col pb-4 mask-[linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)]" : "pb-2")}>
+        {tab === "talk" && ownsAgent && openAnchors.length > 0 && (
+          <ChatAnchorBar
+            anchors={openAnchors}
+            tags={inputTags}
+            activeId={highlighted ?? activeAnchorId}
+            onJump={jumpToAnchor}
+            onQuote={quoteAnchor}
+            onDismiss={dismissAnchor}
+            onDismissAll={dismissAllInputAnchors}
+          />
+        )}
+        <div ref={chatBody} className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-4 @lg:px-5 @lg:pt-5 [@media(max-height:500px)]:pt-2", (tab === "talk" || tab === "aside") ? "flex flex-col pb-5" : "pb-2", tab === "talk" && ownsAgent && openAnchors.length > 0 && "@md:pr-8")}>
           {!access.read && !access.use ? (
             <p className="text-w-md text-w-text2">You can watch {agent.name} around Loka. Ask an admin for more access to see their tasks or talk to them.</p>
           ) : tab === "work" ? (
@@ -930,7 +1666,7 @@ export function AgentDialog({
               onOpenQuest={(id) => onHistory({ taskId: id })}
               onChanged={refreshMessages}
             />
-          ) : visible.length || (tab === "talk" && (outgoing || waiting)) || liveDraft ? (
+          ) : visible.length || (tab === "talk" && (outgoing || waiting)) || Boolean(liveDraftRunId) ? (
             <div className="mt-auto flex flex-col" aria-live="polite">
               {(() => {
                 const seenRuns = new Set<string>();
@@ -941,9 +1677,9 @@ export function AgentDialog({
                   m.author_kind === "agent" &&
                   !!m.run_id &&
                   !m.meta?.partial &&
-                  liveDraft?.runId !== m.run_id &&
+                  liveDraftRunId !== m.run_id &&
                   !["quest", "shell", "reset", "voice", "phone", "equip"].includes(m.meta?.kind ?? "");
-                const latestThoughtRunId = liveDraft ? null : visible.findLast(hasSettledThought)?.run_id;
+                const latestThoughtRunId = liveDraftRunId ? null : visible.findLast(hasSettledThought)?.run_id;
                 const rows = visible.map((m, i) => {
                   const stableKey = stableMessageKey(m, seenRuns);
                   const showSettledThought =
@@ -954,10 +1690,12 @@ export function AgentDialog({
                   const sender = m.author_agent_id && m.author_agent_id !== agent.id ? agents.find((a) => a.id === m.author_agent_id) : null;
                   const divider = <DayDivider at={m.created_at} previous={visible[i - 1]?.created_at} />;
                   if (m.meta?.kind === "quest") {
+                    const prev = visible[i - 1];
+                    const attachedToPrev = Boolean(prev && prev.author_kind === "agent" && prev.meta?.kind !== "quest");
                     return (
                       <Fragment key={m.id}>
                         {divider}
-                        <div data-message-id={m.id} className={cn("group my-2 max-w-240 rounded-lg", MESSAGE_BODY_INDENT, highlighted === m.id && HIGHLIGHT)}>
+                        <div data-message-id={m.id} className={cn("group max-w-240 rounded-lg", attachedToPrev ? "mt-1.5 mb-2" : "my-2", MESSAGE_BODY_INDENT, highlighted === m.id && HIGHLIGHT)}>
                           <QuestCard
                             meta={m.meta}
                             body={m.body}
@@ -1028,18 +1766,34 @@ export function AgentDialog({
                   const opts = m.meta?.options;
                   const mine = m.author_kind === "user" && !!meId && m.author_user_id === meId && !!m.body;
                   const prev = visible[i - 1];
+                  const next = visible[i + 1];
+                  const adjacentQuestIds = [
+                    next?.meta?.kind === "quest" && typeof next.meta.task_id === "string" ? next.meta.task_id : null,
+                    prev?.meta?.kind === "quest" && typeof prev.meta.task_id === "string" ? prev.meta.task_id : null,
+                  ].filter((id): id is string => Boolean(id));
                   const plainPrev = prev && !["quest", "shell", "reset"].includes(prev.meta?.kind ?? "") && prev.agent_id === agent.id && !(prev.author_kind === "agent" && prev.author_agent_id && prev.author_agent_id !== agent.id);
                   const first = !plainPrev || startsGroup(m, prev) || m.meta?.kind === "ask";
                   const speaker = m.author_kind === "agent" ? sender ?? agent : null;
                   const name = speaker ? speaker.name : m.author_kind === "system" ? "Loka" : meId && m.author_user_id === meId ? "You" : "Someone";
                   const pendingAsk = m.meta?.kind === "ask" && !answered;
+                  const isFresh = fresh(m.id);
+                  const isHighlighted = highlighted === m.id;
+                  const isEditing = editing === m.id;
+                  const isHistorical = i < visible.length - SETTLED_TAIL_WINDOW;
                   if (m.author_kind === "user") {
+                    const settledUser = isHistorical && !isHighlighted && !isEditing && !isFresh;
                     return (
                       <Fragment key={m.id}>
                         {divider}
                         <div
                           data-message-id={m.id}
-                          className={cn("group relative flex select-text flex-col items-end text-w-base leading-relaxed", first ? "mt-3" : "mt-1", fresh(m.id) && MSG_OUT, highlighted === m.id && HIGHLIGHT)}
+                          className={cn(
+                            "group relative flex select-text flex-col items-end text-w-base leading-relaxed",
+                            settledUser && "[content-visibility:auto] [contain-intrinsic-size:auto_4.5rem]",
+                            first ? "mt-3" : "mt-1",
+                            isFresh && MSG_OUT,
+                            isHighlighted && HIGHLIGHT,
+                          )}
                         >
                           {first && (
                             <p className="mb-1 flex flex-wrap items-baseline justify-end gap-x-2 text-w-sm">
@@ -1050,215 +1804,84 @@ export function AgentDialog({
                               <span className="font-semibold text-w-strong">{name}</span>
                             </p>
                           )}
-                          <div className={cn("relative min-w-0 rounded-2xl rounded-tr-md border-2 border-w-line2 bg-w-teal/15 px-3.5 py-2", editing === m.id ? "w-full max-w-3xl" : "max-w-[min(85%,56rem)]")}>
-                            {editing === m.id ? (
-                              <MessageEditor rewind initial={m.body} onSave={(text) => saveEdit(m, text)} onCancel={() => setEditing(null)} />
-                            ) : (
-                              <>
-                                {m.meta?.quote && <QuotedBlock quote={m.meta.quote} />}
-                                <div {...quoteProps(`msg:${m.id}`, "Your message", `agent:${agent.id}`)}>
-                                  <RichText text={m.body} handles={handles} onOpenAgent={onOpenAgent} className="text-w-text" />
-                                </div>
-                              </>
-                            )}
+                          <div className={cn("relative min-w-0 rounded-xl rounded-tr-sm border border-w-teal/25 bg-w-aqua/45 px-3.5 py-2", isEditing ? "w-full max-w-3xl" : "w-fit max-w-[min(85%,56rem)]")}>
+                            <CollapsibleSwap activeKey={isEditing ? "edit" : "view"}>
+                              {isEditing ? (
+                                <MessageEditor rewind initial={m.body} onSave={(text) => saveEdit(m, text)} onCancel={() => setEditing(null)} />
+                              ) : (
+                                <>
+                                  {m.meta?.quote && <QuotedBlock quote={m.meta.quote} />}
+                                  <div {...quoteProps(`msg:${m.id}`, "Your message", `agent:${agent.id}`)}>
+                                    <RichText text={m.body} handles={handles} onOpenAgent={onOpenAgent} className="text-w-text" />
+                                  </div>
+                                </>
+                              )}
+                            </CollapsibleSwap>
                             <AttachmentGrid items={m.meta?.attachments ?? []} />
                           </div>
                           {(m.meta?.spoken || m.meta?.kind === "voice") && <SpokenMark call={m.meta?.kind === "voice"} className="mt-0.5" />}
                           {tab === "talk" && <RepliesButton count={m.reply_count ?? 0} lastAt={m.last_reply_at} authors={m.reply_authors} agents={agents} onOpen={() => openLocalThread(m.id)} />}
-                          {editing !== m.id && <MessageToolbar actions={actionsFor(m, mine)} className="right-2" />}
+                          {!isEditing && <MessageToolbar actions={actionsFor(m, mine)} className="right-2" />}
                         </div>
                       </Fragment>
                     );
                   }
+                  const isLastVisible = m.id === lastVisible?.id;
+                  const showNextChoices = tab === "talk" && ownsAgent && m.author_kind === "agent" && isLastVisible && !!m.meta?.next?.length && !waiting;
+                  const showOpenInputFooter = tab === "talk" && ownsAgent && !dismissedAnchors.has(m.id) && isMessageInputOpen(m, answeredSet);
+                  const settledRow = isHistorical && !isHighlighted && !isEditing && !isFresh && !pendingAsk && !showOpenInputFooter && !isLastVisible;
                   return (
-                    <Fragment key={stableKey}>
-                      {divider}
-                      <MessageRow
-                        id={m.id}
-                        first={first}
-                        createdAt={m.created_at}
-                        highlighted={highlighted === m.id}
-                        editing={editing === m.id}
-                        hover={!pendingAsk}
-                        fresh={fresh(m.id) && "in"}
-                        className={cn(
-                          "-mx-4 @lg:-mx-5 @lg:px-5",
-                          pendingAsk && "bg-w-lemon/50 before:absolute before:inset-y-0 before:left-0 before:w-0.75 before:bg-w-gold",
-                          m.author_kind === "system" && "text-w-muted",
-                        )}
-                        avatar={
-                          speaker ? (
-                            <AuthorProfilePopover subject={{ kind: "agent", agent: speaker, onOpen: () => onOpenAgent(speaker.id) }}>
-                              <button type="button" aria-label={`Inspect ${speaker.name}`} className="block rounded-md focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal">
-                                <AgentFace agent={speaker} size={36} />
-                              </button>
-                            </AuthorProfilePopover>
-                          ) : m.author_kind === "system" ? (
-                            <span className="grid h-9 w-9 place-items-center rounded-md bg-w-sand text-w-muted">
-                              <Info size={18} weight="bold" />
-                            </span>
-                          ) : (
-                            <SelfAvatar id={m.author_user_id ?? "you"} name={name} />
-                          )
-                        }
-                        header={
-                          <MessageAuthor
-                            name={name}
-                            renderName={
-                              speaker
-                                ? (label) => (
-                                    <AuthorProfilePopover subject={{ kind: "agent", agent: speaker, onOpen: () => onOpenAgent(speaker.id) }}>
-                                      <button type="button" className="font-semibold text-w-strong transition-colors hover:text-w-link">
-                                        {label}
-                                      </button>
-                                    </AuthorProfilePopover>
-                                  )
-                                : undefined
-                            }
-                            createdAt={m.created_at}
-                            editedAt={m.meta?.kind === "voice" ? null : m.edited_at}
-                            badges={
-                              <>
-                                {speaker && sender && <span className="text-w-2xs text-w-muted">to {agent.name}</span>}
-                                {m.meta?.kind === "ask" && (
-                                  <span className={cn(answered ? PILL_NEUTRAL : PILL_WARN, "self-center")}>{!ownsAgent ? "Question for the owner" : answered ? "Asked you" : "Needs your answer"}</span>
-                                )}
-                              </>
-                            }
-                          >
-                            {opts && (opts.model || opts.effort || opts.fast) && (
-                              <span className="font-mono text-w-2xs text-w-faint">{[opts.model, opts.effort && `${opts.effort} effort`, opts.fast && "fast"].filter(Boolean).join(" · ")}</span>
-                            )}
-                          </MessageAuthor>
-                        }
-                        actions={actionsFor(m, mine)}
-                      >
-                        {showSettledThought && m.run_id && (
-                          <SettledThinkingDisclosure
-                            runId={m.run_id}
-                            agentName={agent.name}
-                            deviceName={agent.runner_name}
-                          />
-                        )}
-                        {editing === m.id ? (
-                          <MessageEditor rewind initial={m.body} onSave={(text) => saveEdit(m, text)} onCancel={() => setEditing(null)} />
-                        ) : m.meta?.kind === "rule_offer" && m.meta.rule_offer ? (
-                          <RuleOfferCard
-                            agentId={agent.id}
-                            agentName={m.meta.rule_offer.agent_name || agent.name}
-                            messageId={m.id}
-                            offer={m.meta.rule_offer}
-                            answered={m.meta.rule_offer_answered ?? null}
-                            canAct={ownsAgent && access.use}
-                            isAdmin={canInstall}
-                            onUpdated={(updated) => {
-                              setMessages((cur) => cur.map((item) => (item.id === updated.id ? updated : item)));
-                            }}
-                          />
-                        ) : m.meta?.kind === "outcome_offer" && m.meta.outcome_offer ? (
-                          <OutcomeOfferCard
-                            agentId={agent.id}
-                            messageId={m.id}
-                            offer={m.meta.outcome_offer}
-                            answered={m.meta.outcome_offer_answered ?? null}
-                            canAct={ownsAgent && access.use}
-                            onUpdated={(updated, reply) => {
-                              setMessages((cur) => {
-                                const next = cur.map((item) => (item.id === updated.id ? updated : item));
-                                if (reply && !next.some((item) => item.id === reply.id)) next.push(reply);
-                                return next;
-                              });
-                            }}
-                          />
-                        ) : m.meta?.drafts?.length ? (
-                          <RichText text={m.body.split("\n\n**Draft 1**")[0]} handles={handles} onOpenAgent={onOpenAgent} className="text-w-text" />
-                        ) : (
-                          <RunCommandContext.Provider value={tab === "talk" && m.author_kind === "agent" ? runCommand : null}>
-                            <LocalPathContext.Provider value={ownsAgent ? agent : null}>
-                              <div {...quoteProps(`msg:${m.id}`, `${m.author_kind === "agent" ? agent.name : "Loka"}'s message`, `agent:${agent.id}`)}>
-                                <RichText text={m.meta?.partial ? `${m.body} ...` : m.body} handles={handles} onOpenAgent={onOpenAgent} className={m.author_kind === "system" ? "text-w-muted" : "text-w-text"} />
-                              </div>
-                            </LocalPathContext.Provider>
-                          </RunCommandContext.Provider>
-                        )}
-                        <AttachmentGrid items={m.meta?.attachments ?? []} collapsed={m.meta?.media?.collapsed} />
-                        {tab === "talk" && ownsAgent && m.author_kind === "agent" && m.id === lastVisible?.id && !!m.meta?.next?.length && !waiting && (
-                          <div role="group" aria-label="Suggested next steps" className="mt-2 flex flex-wrap gap-1.5">
-                            {m.meta.next.slice(0, 3).map((option) => (
-                              <button key={option} type="button" disabled={busy} onClick={() => void sendNext(option)} className={cn(BTN_SECONDARY_SM, "h-auto min-h-8 max-w-full whitespace-normal py-1 text-left")}>
-                                {option}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {tab === "talk" && <RepliesButton count={m.reply_count ?? 0} lastAt={m.last_reply_at} authors={m.reply_authors} agents={agents} onOpen={() => openLocalThread(m.id)} />}
-                        {m.meta?.kind === "ui" && m.author_kind === "agent" && (
-                          <div className="mt-2">
-                            <UiCard
-                              spec={m.meta.ui}
-                              stateKey={`msg:${m.id}`}
-                              handles={handles}
-                              onOpenAgent={onOpenAgent}
-                              canAnswer={ownsAgent}
-                              answered={answeredSet.has(m.id)}
-                              answerText={cardAnswers.get(m.id)}
-                              onAnswer={(text) => answer(m.id, text)}
-                            />
-                          </div>
-                        )}
-                        {m.meta?.kind === "equip" && !!m.meta.keys?.length && access.manage && <EquipCard agentId={agent.id} agentName={agent.name} keys={m.meta.keys} />}
-                        {m.meta?.kind === "ask" && !!m.meta.drafts?.length && (
-                          <DraftQueue drafts={m.meta.drafts} answered={answeredSet.has(m.id) || !ownsAgent} onAnswer={(text) => answer(m.id, text)} />
-                        )}
-                        {m.meta?.kind === "ask" && m.meta.browser_help && !answered && (
-                          <BrowserHelpButton agentId={agent.id} cardId={m.id} help={m.meta.browser_help} />
-                        )}
-                        {m.meta?.kind === "ask" && (
-                          <AskChoices
-                            choices={m.meta.choices ?? []}
-                            answered={answered}
-                            allowReply={!!m.meta.clarify_request || !!m.meta.clarification}
-                            scopes={m.meta.host_access?.scopes}
-                            scoped={m.meta.host_access ? HOST_SCOPED_CHOICES : undefined}
-                            onAnswer={(c) => {
-                              setAnswering((prev) => new Set(prev).add(m.id));
-                              void answer(m.id, c).then((ok) => {
-                                if (!ok) setAnswering((prev) => { const next = new Set(prev); next.delete(m.id); return next; });
-                              });
-                            }}
-                          />
-                        )}
-                      </MessageRow>
-                    </Fragment>
+                    <AgentMessageRowItem
+                      key={stableKey}
+                      m={m}
+                      previousCreatedAt={visible[i - 1]?.created_at}
+                      agent={agent}
+                      sender={sender ?? null}
+                      replyAgents={(m.reply_count ?? 0) > 0 ? agents : EMPTY_AGENTS}
+                      first={first}
+                      settled={settledRow}
+                      highlighted={isHighlighted}
+                      editing={isEditing}
+                      freshIn={isFresh}
+                      answered={answered}
+                      answeringThis={answering.has(m.id)}
+                      pendingAsk={pendingAsk}
+                      mine={mine}
+                      showSettledThought={showSettledThought}
+                      showNextChoices={showNextChoices}
+                      showOpenInputFooter={showOpenInputFooter}
+                      adjacentQuestIdsKey={adjacentQuestIds.join("\u0001")}
+                      cardAnswer={m.meta?.kind === "ui" ? cardAnswers.get(m.id) : undefined}
+                      meId={meId}
+                      ownsAgent={ownsAgent}
+                      accessUse={access.use}
+                      accessManage={access.manage}
+                      canInstall={canInstall}
+                      actionBusy={showNextChoices || showOpenInputFooter ? busy : false}
+                      tab={tab === "aside" ? "aside" : "talk"}
+                      handles={handles}
+                      localPathAgent={localPathAgent}
+                      runCommand={runCommand}
+                      inputTags={showOpenInputFooter ? inputTags : EMPTY_INPUT_TAGS}
+                      handlers={rowHandlers}
+                    />
                   );
                 });
-                if (liveDraft) {
-                  rows.push(
-                    <Fragment key={`run:${liveDraft.runId}`}>
-                      <DayDivider at={liveDraft.startedAt} previous={visible[visible.length - 1]?.created_at} />
-                      <MessageRow
-                        first
-                        createdAt={liveDraft.startedAt}
-                        hover={false}
-                        className="-mx-4 @lg:-mx-5 @lg:px-5"
-                        avatar={<AgentFace agent={agent} size={36} />}
-                        header={<MessageAuthor name={agent.name} createdAt={liveDraft.startedAt} />}
-                      >
-                        {liveDraft.thinking && <LiveThinkingBlock block={liveDraft.thinking} />}
-                        {liveDraft.text ? (
-                          <LocalPathContext.Provider value={ownsAgent ? agent : null}>
-                            <RichText text={liveDraft.text} handles={handles} onOpenAgent={onOpenAgent} className="text-w-text" />
-                          </LocalPathContext.Provider>
-                        ) : !liveDraft.thinking ? (
-                          <Shimmer>{liveText ?? "Thinking"}</Shimmer>
-                        ) : null}
-                      </MessageRow>
-                    </Fragment>,
-                  );
-                }
                 return rows;
               })()}
-              {tab === "talk" && outgoing && (() => {
+              <LiveDraftRow
+                agent={agent}
+                surface={tab === "aside" ? "aside" : "main"}
+                enabled={ownsAgent && !viewingHistory && (tab === "talk" || tab === "aside")}
+                persistedRunIds={persistedRunIds}
+                previousCreatedAt={visible[visible.length - 1]?.created_at}
+                handles={handles}
+                onOpenAgent={onOpenAgent}
+                localPathAgent={localPathAgent}
+                liveText={liveText}
+                progress={progress}
+              />
+              {tab === "talk" && !viewingHistory && outgoing && (() => {
                 const last = visible[visible.length - 1];
                 const grouped = !!last && last.agent_id === agent.id && !["quest", "shell", "reset"].includes(last.meta?.kind ?? "") && !startsGroup({ author_kind: "user", author_user_id: meId ?? null, author_agent_id: null, created_at: outgoing.at }, last);
                 return (
@@ -1269,7 +1892,7 @@ export function AgentDialog({
                         <span className="font-semibold text-w-strong">You</span>
                       </p>
                     )}
-                    <div className="relative min-w-0 max-w-[min(85%,56rem)] rounded-2xl rounded-tr-md border-2 border-w-line2 bg-w-teal/15 px-3.5 py-2">
+                    <div className="relative w-fit min-w-0 max-w-[min(85%,56rem)] rounded-xl rounded-tr-sm border border-w-teal/25 bg-w-aqua/45 px-3.5 py-2">
                       <Shimmer className="pointer-events-none absolute bottom-1.5 right-full mr-2 whitespace-nowrap text-w-2xs">{outgoing.status ?? "Sending"}</Shimmer>
                       {outgoing.text && <RichText text={outgoing.text} handles={handles} onOpenAgent={onOpenAgent} className="text-w-text" />}
                       <AttachmentGrid items={outgoing.attachments ?? []} />
@@ -1277,7 +1900,7 @@ export function AgentDialog({
                   </div>
                 );
               })()}
-              {!liveDraft && liveText && <TypingBubble key="live" agent={agent} text={liveText} progress={tab === "talk" && agent.status === "thinking" ? progress : undefined} />}
+              {!viewingHistory && !liveDraftRunId && liveText && <TypingBubble key="live" agent={agent} text={liveText} progress={tab === "talk" && agent.status === "thinking" ? progress : undefined} onOpenAgent={onOpenAgent} />}
               <div ref={endRef} />
             </div>
           ) : tab === "aside" ? (
@@ -1297,94 +1920,90 @@ export function AgentDialog({
               greeting={`Hi ${agent.name}!`}
               starters={["What can you help me with?", "What are you working on?"]}
               disabled={busy}
-              onSend={(text) => void send(undefined, text)}
+              onSend={(text) => void composerApiRef.current?.sendPreset(text)}
             />
           )}
         </div>
-        {(visible.length > 0 || (tab === "talk" && (outgoing || waiting))) && (
+        {tab === "talk" && ownsAgent && openAnchors.length > 0 && (
+          <ChatAnchorMinimap
+            anchors={openAnchors}
+            tags={inputTags}
+            loadedMessageIds={messageIds}
+            scrollContainer={chatBody}
+            activeId={highlighted ?? activeAnchorId}
+            onJump={jumpToAnchor}
+            onQuote={quoteAnchor}
+            onDismiss={dismissAnchor}
+          />
+        )}
+        {tab === "talk" && undoDismiss && (
+          <ChatAnchorUndoToast
+            label={undoDismiss.label}
+            onUndo={undoDismissInputAnchor}
+            onClose={() => setUndoDismiss(null)}
+          />
+        )}
+        {(visible.length > 0 || (tab === "talk" && !viewingHistory && (outgoing || waiting))) && (
           <>
             <DayPill endRef={endRef} />
-            <NewMessagesPill show={follow.unseen} away={follow.away} onClick={follow.jump} />
+            {!viewingHistory && <NewMessagesPill show={follow.unseen} away={follow.away} onClick={follow.jump} />}
           </>
         )}
       </div>
 
-      {error && (
-        <InlineError
-          className="mx-3 mb-2 @lg:mx-5"
-          offline={!browserOnline()}
-          onRetry={retryable && input.trim() && !busy ? () => send() : undefined}
-          onDismiss={() => {
-            setError(null);
-            setRetryable(false);
-          }}
+      {tab === "talk" && viewingHistory && (
+        <div
+          role="status"
+          data-history-window-bar=""
+          className="mx-3 mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-w-line2 bg-w-paper/95 px-3 py-1.5 text-w-xs text-w-text2 shadow-xs @lg:mx-5"
         >
-          {error}
-        </InlineError>
-      )}
-
-      {(tab === "talk" || tab === "aside") && (
-        <div className="shrink-0 px-3 pb-2.5 pt-1 @lg:px-5 @lg:pb-3 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:pt-0.5" {...(tab === "talk" ? files.dropProps : {})}>
-          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] transition-[border-color,box-shadow] duration-150 ease-w-out focus-within:border-w-ink focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]">
-            {picker.popover}
-            {tab === "talk" && <TurnControls compact={compact} agent={agent} options={turn.options} onChange={turn.update} onAgentUpdated={access.manage ? onAgentUpdated : undefined} />}
-            {tab === "aside" && <AsideControls agent={agent} choice={asideChoice.choice} onChange={asideChoice.update} />}
-            {quote && (tab === "talk" || tab === "aside") && <QuotePreview quote={quote} onClear={() => setQuote(null)} />}
-            {attach && !quote && tab === "talk" && (
-              <div className="mx-2 mt-2 flex">
-                <button
-                  type="button"
-                  aria-pressed={attachOn}
-                  onClick={() => setAttachChoice(!attachOn)}
-                  title={attachOn ? "Stop sending it" : agent.owner_user_id === meId ? "Send it with your messages" : "Off for agents you do not own. Click to send it"}
-                  className={cn(attachOn ? PILL_INFO : PILL_NEUTRAL, "min-w-0 transition-colors hover:border-w-teal", FOCUS)}
-                >
-                  <TerminalWindow size={12} weight="duotone" />
-                  <span className="truncate">{attachOn ? attach.on : attach.off}</span>
-                </button>
-              </div>
+          <span className="truncate font-medium text-w-text2">Viewing older messages</span>
+          <button
+            type="button"
+            onClick={jumpToLatest}
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-w-xs font-semibold text-w-strong transition-colors duration-150 ease-w-out hover:bg-w-sand motion-reduce:transition-none",
+              FOCUS,
             )}
-            {tab === "talk" && <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />}
-            {tab === "talk" && <DropHint show={files.dragging} />}
-            {tab === "talk" && ownsAgent && agent.status === "thinking" && input.trim().length > 0 && (
-              <p className="mx-3 mt-2 text-w-xs text-w-text2">
-                {agent.name} is mid-reply, so this waits for the next turn.{" "}
-                <button
-                  type="button"
-                  onClick={() => {
-                    saveDraft(`quick:new:${agent.id}`, input);
-                    setInput("");
-                    openQuickChat({ agentId: agent.id });
-                  }}
-                  className="font-semibold text-w-text underline decoration-w-text/30 underline-offset-4 hover:decoration-w-text"
-                >
-                  Ask in a quick chat
-                </button>{" "}
-                for an answer now.
-              </p>
-            )}
-            <form onSubmit={send} className="flex">
-              <VoiceField
-                composer
-                tools={{
-                  start: tab === "talk" ? <AttachButton onFiles={files.add} /> : undefined,
-                  end: <SendButton label={tab === "aside" ? "Ask" : "Send"} busy={busy} disabled={busy || files.uploading || (!input.trim() && !(tab === "talk" && files.ready.length))} />,
-                }}
-                mention={picker}
-                value={input}
-                onChange={(v) => {
-                  setInput(v);
-                  if (!v) setDictated(false);
-                }}
-                onDictated={() => setDictated(true)}
-                placeholder={tab === "aside" ? `Ask ${agent.name} on the side` : `Message ${agent.name}`}
-                ariaLabel={tab === "aside" ? "Aside question" : "Message"}
-                inputRef={composerRef}
-              />
-            </form>
-          </div>
+          >
+            <ArrowDown size={12} weight="bold" />
+            Jump to latest
+          </button>
         </div>
       )}
+
+      <AgentComposer
+        composerApiRef={composerApiRef}
+        agent={agent}
+        agents={agents}
+        meId={meId}
+        ownsAgent={ownsAgent}
+        accessUse={access.use}
+        accessManage={access.manage}
+        active={active}
+        compact={compact}
+        tab={tab}
+        attach={attach}
+        injected={injected}
+        busy={busy}
+        error={error}
+        retryable={retryable}
+        turnOptions={turn.options}
+        turnEffective={turn.effective}
+        onTurnChange={turn.update}
+        onAgentUpdated={onAgentUpdated}
+        onAside={onAside}
+        onVoiceSent={onVoiceSent}
+        onEnsureTalkOrAside={ensureTalkOrAside}
+        onBusyChange={setBusy}
+        onErrorChange={setError}
+        onRetryableChange={setRetryable}
+        onAskingChange={setAsking}
+        onOutgoingChange={setOutgoing}
+        onPrepareSend={onPrepareSend}
+        onCancelWaiting={onCancelWaiting}
+        onMessageSent={onMessageSent}
+      />
       <AnimatePresence initial={false}>
         {thread && tab === "talk" && access.use && (
           <AgentThreadView
@@ -1420,4 +2039,4 @@ export function AgentDialog({
       </AnimatePresence>
     </div>
   );
-}
+});

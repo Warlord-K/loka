@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowBendUpLeft, Check, LinkSimple } from "@phosphor-icons/react";
+import { ArrowBendUpLeft, ArrowUpRight, Check, LinkSimple } from "@phosphor-icons/react";
+import { EMBED_ARROW_CLASS, EMBED_CARD_CLASS } from "./report-embed-content";
 import { cn } from "@/lib/utils";
 import { dayLabel, messageTime } from "@/lib/world";
 import type { RoomMessageKind } from "@/lib/quest-board";
@@ -140,16 +141,21 @@ export function useMessageJump(
   loadOlder: () => Promise<boolean>,
   onFound?: (id: string) => void,
   tabKey?: string,
+  loadAround?: (targetId: string) => Promise<boolean>,
 ): string | null {
   const [tick, setTick] = useState(0);
   const [highlight, setHighlight] = useState<string | null>(null);
   const pages = useRef(0);
   const loading = useRef(false);
+  const attemptedAround = useRef<string | null>(null);
   const timer = useRef<number | null>(null);
   const foundRef = useRef(onFound);
   foundRef.current = onFound;
   useEffect(() => {
-    const bump = () => setTick((t) => t + 1);
+    const bump = () => {
+      attemptedAround.current = null;
+      setTick((t) => t + 1);
+    };
     window.addEventListener("world:message-jump", bump);
     return () => window.removeEventListener("world:message-jump", bump);
   }, []);
@@ -162,6 +168,7 @@ export function useMessageJump(
     if (!target) return;
     if (!target.current()) {
       if (pendingJump === target) pendingJump = null;
+      attemptedAround.current = null;
       return;
     }
     if (target.tabKey && target.tabKey !== tabKey) return;
@@ -170,11 +177,12 @@ export function useMessageJump(
     if (ids.includes(target.id)) {
       pendingJump = null;
       pages.current = 0;
+      attemptedAround.current = null;
       foundRef.current?.(target.id);
       window.setTimeout(() => {
-        if (!target.current() || pendingJump && pendingJump !== target) return;
-        const scope = target.tabKey ? document.querySelector(`[data-message-jump-tab="${CSS.escape(target.tabKey)}"]`) : document;
-        const el = scope?.querySelector(`[data-message-id="${CSS.escape(target.id)}"]`);
+        if (!target.current() || (pendingJump && pendingJump !== target)) return;
+        const host = target.tabKey ? document.querySelector(`[data-message-jump-tab="${CSS.escape(target.tabKey)}"]`) : document;
+        const el = host?.querySelector(`[data-message-id="${CSS.escape(target.id)}"]`);
         if (!el) return;
         scrollWithin(el, { block: "center", smooth: true });
         setHighlight(target.id);
@@ -183,7 +191,30 @@ export function useMessageJump(
       }, 60);
       return;
     }
-    if (!ids.length || loading.current) return;
+    if (loading.current) return;
+    if (loadAround) {
+      if (attemptedAround.current === target.id) {
+        pendingJump = null;
+        attemptedAround.current = null;
+        return;
+      }
+      loading.current = true;
+      attemptedAround.current = target.id;
+      void loadAround(target.id)
+        .catch(() => false)
+        .then((loaded) => {
+          loading.current = false;
+          if (!target.current() || pendingJump !== target) return;
+          if (!loaded) {
+            pendingJump = null;
+            attemptedAround.current = null;
+          } else {
+            setTick((t) => t + 1);
+          }
+        });
+      return;
+    }
+    if (!ids.length) return;
     if (pages.current >= MAX_PAGES) {
       pendingJump = null;
       pages.current = 0;
@@ -203,7 +234,7 @@ export function useMessageJump(
           setTick((t) => t + 1);
         }
       });
-  }, [tick, key, scope.agentId, scope.channelId, loadOlder, tabKey]);
+  }, [tick, key, scope.agentId, scope.channelId, loadOlder, loadAround, tabKey]);
   return highlight;
 }
 
@@ -231,15 +262,16 @@ function when(at: string): string {
   return `${dayLabel(at)}, ${messageTime(at)}`;
 }
 
-function Byline({ link }: { link: LinkedMessage }) {
+function Byline({ link, arrow = false }: { link: LinkedMessage; arrow?: boolean }) {
   return (
-    <span className="flex min-w-0 items-center gap-1 text-w-xs font-semibold text-w-muted">
-      <ArrowBendUpLeft size={12} weight="bold" className="shrink-0" />
-      <span className="truncate">
+    <span className="flex w-full min-w-0 items-center gap-1.5 text-w-xs font-medium text-w-muted">
+      <ArrowBendUpLeft size={12} weight="bold" className="shrink-0 text-w-text2" />
+      <span className="min-w-0 truncate">
         {link.author_emoji ? `${link.author_emoji} ` : ""}
         {link.author} {placeOf(link)}
       </span>
       <span className="shrink-0 font-normal normal-case tracking-normal">{when(link.created_at)}</span>
+      {arrow && <ArrowUpRight size={12} weight="bold" aria-hidden className={cn("ml-auto", EMBED_ARROW_CLASS)} />}
     </span>
   );
 }
@@ -266,11 +298,11 @@ export function MessageLink({ reference, label, card = false }: { reference: str
         onClick={open}
         disabled={!link}
         aria-label={link ? `Open ${link.author}'s message` : "Loading message"}
-        className="my-1 flex w-full max-w-lg flex-col gap-1 rounded-lg border-2 border-l-[6px] border-w-ink bg-w-card px-3 py-2 text-left shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,translate,scale,rotate,background-color] duration-100 hover:bg-w-field active:translate-y-px"
+        className={EMBED_CARD_CLASS}
       >
         {link ? (
           <>
-            <Byline link={link} />
+            <Byline link={link} arrow />
             <span className="line-clamp-3 text-w-sm leading-snug text-w-text">{plainExcerpt(link.excerpt) || "(no text)"}</span>
           </>
         ) : (

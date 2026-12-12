@@ -424,6 +424,7 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     let settings = if lean_reads { settings } else { sign_in.settings(settings) };
     if let Some(mut settings) = settings {
         sandbox::open_for_owner(&mut settings);
+        sandbox::allow_approved_reads(&mut settings, &opts.environment);
         let own_temps = crate::cli::own_temp_dirs(opts.working_dir);
         if !own_temps.is_empty() {
             sandbox::allow_private_dirs(&mut settings, &own_temps);

@@ -39,6 +39,7 @@ const CAPABILITIES: CliCapabilities = CliCapabilities {
     supports_vertex_adc_file: true,
     always_report_in_tools_check: false,
     effort_levels: loka_shared::backends::OMP_THINKING_LEVELS,
+    supports_native_persistent_reasoning: false,
 };
 
 fn omp_configured() -> bool {

@@ -15,13 +15,13 @@ use uuid::Uuid;
 pub const SOCKET_ENV: &str = "WORLD_GITHUB_GATE";
 pub const SHIMS_ENV: &str = "WORLD_GITHUB_SHIMS";
 pub const HIDDEN_LOGINS: &[&str] = &["~/.config/gh", "~/.git-credentials", "~/.config/git/credentials"];
-pub const PROMPT_NOTE: &str = "GitHub in this run goes through Loka: `gh` and `git` work only for this quest's repository. Use `gh` for pull requests, issues, checks, workflow runs, `gh api repos/{owner}/{repo}/...` and `gh api graphql` on this repository, which also make commits, move or delete branches, change files and resolve review threads through GitHub (createCommitOnBranch and contents commits are signed by GitHub, REST git/commits ones are not). `git fetch`, `git ls-remote` and `git push` of your own branches work; `git pull` does not (fetch, then merge or rebase), and pushing the default branch or tags is refused. When a command is refused, the message says what is allowed: do not look for another way around it.";
+pub const PROMPT_NOTE: &str = "GitHub in this run goes through Loka: `gh` and `git` work only for this quest's repository. Use `gh` for pull requests, issues, checks, workflow runs, `gh api repos/{owner}/{repo}/...` and `gh api graphql` on this repository, which also make commits, move or delete branches, change files and resolve review threads through GitHub (createCommitOnBranch and contents commits are signed by GitHub, REST git/commits ones are not). `git clone`, `git fetch`, `git ls-remote` and `git push` of your own branches work; `git pull` does not (fetch, then merge or rebase), and pushing the default branch or tags is refused. When a command is refused, the message says what is allowed: do not look for another way around it.";
 
 pub const PROMPT_NOTE_NO_REPO: &str = "GitHub in this run goes through Loka, and no repository is attached to this quest yet, so `gh` has no repo-scoped token yet. If this work needs a connected GitHub repository, call `attach_repo` with `owner/repo` to attach it and unlock `gh` and `git` right away without restarting.";
 
 const TOOLS: [&str; 2] = ["gh", "git"];
 const TEMP_PREFIX: &str = "loka-github-";
-const NETWORK: [&str; 4] = ["fetch", "push", "ls-remote", "pull"];
+const NETWORK: [&str; 5] = ["fetch", "push", "ls-remote", "pull", "clone"];
 const REQUEST_LIMIT: u64 = 2 * 1024 * 1024;
 const STDIN_LIMIT: usize = 1024 * 1024;
 const REPLY_LIMIT: u64 = 64 * 1024 * 1024;
@@ -399,12 +399,18 @@ async fn serve_git(grant: &Grant, fence: &Fence, cwd: &Path, args: &[String]) ->
         },
     };
     let repo = resolved_repo.as_str();
+    if let Some(("clone", sub_args)) = git_subcommand(args) {
+        return serve_git_clone(grant, fence, repo, cwd, args, sub_args).await;
+    }
     let (dirs, rest) = match git_globals(args) {
         Ok(parsed) => parsed,
         Err(message) => return refused(message),
     };
     let dir = dirs.iter().fold(cwd.to_path_buf(), |dir, next| dir.join(next));
     let Ok(dir) = dir.canonicalize() else {
+        return Reply::Local;
+    };
+    let Some((sub, sub_args)) = rest.split_first() else {
         return Reply::Local;
     };
     if !dir.starts_with(&grant.workdir) {
@@ -416,9 +422,6 @@ async fn serve_git(grant: &Grant, fence: &Fence, cwd: &Path, args: &[String]) ->
     if !top.starts_with(&grant.workdir) {
         return Reply::Local;
     }
-    let Some((sub, sub_args)) = rest.split_first() else {
-        return Reply::Local;
-    };
     let parsed = match parse_network(sub, sub_args) {
         Ok(parsed) => parsed,
         Err(message) => return refused(message),
@@ -473,6 +476,145 @@ async fn serve_git(grant: &Grant, fence: &Fence, cwd: &Path, args: &[String]) ->
     run(cmd, None).await
 }
 
+async fn serve_git_clone(grant: &Grant, fence: &Fence, repo: &str, cwd: &Path, args: &[String], sub_args: &[String]) -> Reply {
+    let Ok((dirs, _)) = git_globals(args) else {
+        return Reply::Local;
+    };
+    let parsed = match parse_clone(sub_args) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            return if sub_args.iter().any(|arg| is_attached_clone_url(arg, repo)) {
+                refused(message)
+            } else {
+                Reply::Local
+            };
+        }
+    };
+    let Some(parsed_repo) = strict_github_clone_repo(&parsed.source) else {
+        if is_github_clone_url(&parsed.source) {
+            return refused("Invalid GitHub repository URL for git clone.");
+        }
+        return Reply::Local;
+    };
+    if !parsed_repo.eq_ignore_ascii_case(repo) {
+        return Reply::Local;
+    }
+    let dir = dirs.iter().fold(cwd.to_path_buf(), |dir, next| dir.join(next));
+    let Ok(dir) = dir.canonicalize() else {
+        return Reply::Local;
+    };
+    if !inside(&dir, &grant.files) {
+        return refused("Run git clone from inside the quest folder.");
+    }
+    if let Some(error) = parsed.flag_error {
+        return refused(error);
+    }
+    let Some(canonical_repo) = repo_name(repo) else {
+        return refused("Invalid attached repository.");
+    };
+    if !clone_target_allowed(&dir, parsed.target.as_deref(), &canonical_repo, &grant.files) {
+        return refused("git clone must stay inside the quest folder or your temp folder.");
+    }
+    if fence.stopped().await {
+        return refused(STOPPED);
+    }
+    let mut cmd = crate::cli::workspace_command("git", &dir).await;
+    cmd.env_remove("GIT_WORK_TREE").env_remove("GIT_DIR");
+    for arg in clone_command_args(&parsed.flags, &canonical_repo, parsed.target.as_deref()) {
+        cmd.arg(arg);
+    }
+    run(cmd, None).await
+}
+
+fn canonical_clone_url(repo: &str) -> String {
+    format!("https://github.com/{repo}.git")
+}
+
+fn clone_command_args(flags: &[String], canonical_repo: &str, target: Option<&str>) -> Vec<String> {
+    let mut args = Vec::with_capacity(flags.len() + 4);
+    args.push("clone".to_string());
+    args.extend(flags.iter().cloned());
+    args.push("--".to_string());
+    args.push(canonical_clone_url(canonical_repo));
+    if let Some(target) = target {
+        args.push(target.to_string());
+    }
+    args
+}
+
+fn is_github_clone_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    [
+        "https://github.com/",
+        "http://github.com/",
+        "ssh://git@github.com/",
+        "git@github.com:",
+        "git://github.com/",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+}
+
+fn strict_github_clone_repo(url: &str) -> Option<String> {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    let rest = [
+        "https://github.com/",
+        "http://github.com/",
+        "ssh://git@github.com/",
+        "git@github.com:",
+        "git://github.com/",
+    ]
+    .iter()
+    .find_map(|prefix| lower.starts_with(prefix).then(|| &url[prefix.len()..]))?;
+    if rest.contains(['?', '#', '%', '\\']) {
+        return None;
+    }
+    let trimmed = rest.strip_suffix('/').unwrap_or(rest);
+    let mut parts = trimmed.split('/');
+    let owner = parts.next()?;
+    let name = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    repo_name(&format!("{owner}/{name}"))
+}
+
+fn is_attached_clone_url(url: &str, repo: &str) -> bool {
+    strict_github_clone_repo(url).is_some_and(|found| found.eq_ignore_ascii_case(repo))
+}
+fn clone_target_allowed(dir: &Path, target: Option<&str>, repo: &str, roots: &[PathBuf]) -> bool {
+    if !inside(dir, roots) {
+        return false;
+    }
+    let candidate = match target {
+        Some(target) => dir.join(target),
+        None => {
+            let name = repo.split_once('/').map(|(_, name)| name).unwrap_or(repo);
+            dir.join(name)
+        }
+    };
+    if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+        if meta.file_type().is_symlink() {
+            return false;
+        }
+        return candidate.canonicalize().is_ok_and(|real| inside(&real, roots));
+    }
+    let mut cursor = candidate.as_path();
+    while let (Some(parent), Some(name)) = (cursor.parent(), cursor.file_name()) {
+        if parent == cursor {
+            return false;
+        }
+        if name == ".." {
+            return false;
+        }
+        if parent.exists() {
+            return parent.canonicalize().is_ok_and(|real| inside(&real, roots));
+        }
+        cursor = parent;
+    }
+    false
+}
 async fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
     let output = crate::cli::workspace_command("git", dir).await.args(args).stdin(std::process::Stdio::null()).output().await.ok()?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -557,10 +699,14 @@ pub fn repo_of_url(url: &str) -> Option<String> {
         .iter()
         .find_map(|prefix| lower.starts_with(prefix).then(|| &url[prefix.len()..]))?;
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
-    let mut parts = rest.trim_end_matches('/').splitn(3, '/');
-    let owner = parts.next()?;
-    let name = parts.next()?;
-    repo_name(&format!("{owner}/{name}"))
+    if rest.contains(['%', '\\']) {
+        return None;
+    }
+    let segments: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
+    if segments.len() < 2 || segments.iter().any(|s| s.is_empty() || *s == "." || *s == "..") {
+        return None;
+    }
+    repo_name(&format!("{}/{}", segments[0], segments[1]))
 }
 
 fn same_repo(value: &str, repo: &str) -> bool {
@@ -1631,6 +1777,113 @@ fn parse_network(sub: &str, args: &[String]) -> Result<Network, String> {
     Ok(network)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct CloneRequest {
+    flags: Vec<String>,
+    source: String,
+    target: Option<String>,
+    flag_error: Option<String>,
+}
+
+fn parse_clone(args: &[String]) -> Result<CloneRequest, String> {
+    const BOOLEAN_FLAGS: &[&str] = &[
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+        "--progress",
+        "-n",
+        "--no-checkout",
+        "--bare",
+        "--single-branch",
+        "--no-single-branch",
+        "--no-tags",
+        "--sparse",
+        "--reject-shallow",
+        "--no-reject-shallow",
+        "-4",
+        "--ipv4",
+        "-6",
+        "--ipv6",
+        "--no-hardlinks",
+    ];
+    const VALUED_FLAGS: &[&str] = &[
+        "--depth",
+        "--shallow-since",
+        "--shallow-exclude",
+        "--branch",
+        "-b",
+        "--origin",
+        "-o",
+        "--filter",
+        "--jobs",
+        "-j",
+        "--revision",
+    ];
+    const SHORT_VALUED_PREFIXES: &[&str] = &["-b", "-o", "-j"];
+    const REFUSED_VALUED_FLAGS: &[&str] = &[
+        "--upload-pack",
+        "-u",
+        "--config",
+        "-c",
+        "--template",
+        "--reference",
+        "--reference-if-able",
+        "--separate-git-dir",
+        "--server-option",
+        "--bundle-uri",
+    ];
+    let mut flags = Vec::new();
+    let mut positionals = Vec::new();
+    let mut flag_error = None;
+    let mut index = 0;
+    let mut positional_only = false;
+    while let Some(arg) = args.get(index) {
+        index += 1;
+        if !positional_only && arg == "--" {
+            positional_only = true;
+            continue;
+        }
+        if !positional_only && arg.starts_with('-') {
+            let (flag, attached) = match arg.split_once('=') {
+                Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
+                _ => (arg.as_str(), None),
+            };
+            if BOOLEAN_FLAGS.contains(&arg.as_str()) {
+                flags.push(arg.clone());
+                continue;
+            }
+            if VALUED_FLAGS.contains(&flag) {
+                flags.push(arg.clone());
+                if attached.is_none() {
+                    let value = args.get(index).ok_or_else(|| format!("{arg} needs a value"))?;
+                    flags.push(value.clone());
+                    index += 1;
+                }
+                continue;
+            }
+            if SHORT_VALUED_PREFIXES.iter().any(|prefix| arg.starts_with(prefix) && arg.len() > prefix.len()) {
+                flags.push(arg.clone());
+                continue;
+            }
+            if flag_error.is_none() {
+                flag_error = Some(format!("git clone {flag} is not available from a run"));
+            }
+            if attached.is_none() && REFUSED_VALUED_FLAGS.contains(&flag) && index < args.len() {
+                index += 1;
+            }
+            continue;
+        }
+        positionals.push(arg.clone());
+    }
+    let mut positionals = positionals.into_iter();
+    let source = positionals.next().ok_or_else(|| "git clone needs a repository URL".to_string())?;
+    let target = positionals.next();
+    if positionals.next().is_some() {
+        return Err("git clone takes a repository URL and optional folder".into());
+    }
+    Ok(CloneRequest { flags, source, target, flag_error })
+}
 fn explicit_refspecs(sub: &str, refspecs: &[String], current: Option<&str>) -> Vec<String> {
     match (sub, refspecs.is_empty(), current) {
         ("push", true, Some(branch)) => vec![format!("refs/heads/{branch}:refs/heads/{branch}")],
@@ -1669,16 +1922,20 @@ pub fn invoked() -> Option<&'static str> {
     TOOLS.into_iter().find(|tool| *tool == name)
 }
 
-fn git_network(args: &[String]) -> bool {
+fn git_subcommand(args: &[String]) -> Option<(&str, &[String])> {
     let mut index = 0;
     while let Some(arg) = args.get(index) {
         match arg.as_str() {
             "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" | "--config-env" => index += 2,
             other if other.starts_with('-') => index += 1,
-            other => return NETWORK.contains(&other),
+            other => return Some((other, &args[index + 1..])),
         }
     }
-    false
+    None
+}
+
+fn git_network(args: &[String]) -> bool {
+    git_subcommand(args).is_some_and(|(sub, _)| NETWORK.contains(&sub))
 }
 
 fn wants_stdin(args: &[String]) -> bool {
@@ -2120,7 +2377,7 @@ mod tests {
         assert!(git_network(&words("--no-pager ls-remote")));
         assert!(!git_network(&words("status")));
         assert!(!git_network(&words("-c remote.origin.url=x log")));
-        assert!(!git_network(&words("clone https://github.com/a/b")));
+        assert!(git_network(&words("clone https://github.com/a/b")));
         assert_eq!(git_globals(&words("-C sub push origin x")).map(|(dirs, rest)| (dirs, rest.to_vec())), Ok((words("sub"), words("push origin x"))));
         assert!(git_globals(&words("-c credential.helper=x push")).is_err());
         assert!(git_globals(&words("--git-dir=/x fetch")).is_err());
@@ -2267,6 +2524,139 @@ mod tests {
         assert!(updated.protected.contains(&"develop".to_string()), "attached repo default branch is protected");
         assert_eq!(set_repo(lease, "other/repo", None), None, "an already attached repo cannot be switched");
         assert_eq!(set_repo(lease, REPO, Some("release")).map(|(r, p)| (r, p.contains(&"release".to_string()))), Some((REPO.to_string(), true)));
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn git_clone_works_for_attached_repo_and_refuses_unattached_or_unsafe_clones() {
+        let parsed = parse_clone(&words("--depth 1 -b main https://github.com/acme/widgets checkout")).unwrap();
+        assert_eq!(
+            parsed,
+            CloneRequest {
+                flags: words("--depth 1 -b main"),
+                source: "https://github.com/acme/widgets".into(),
+                target: Some("checkout".into()),
+                flag_error: None,
+            }
+        );
+        let attached_short = parse_clone(&words("-bmain --filter=blob:none https://github.com/Acme/Widgets.git")).unwrap();
+        assert_eq!(attached_short.flags, words("-bmain --filter=blob:none"));
+        assert_eq!(attached_short.target, None);
+        assert_eq!(attached_short.flag_error, None);
+        for unsafe_args in [
+            "--upload-pack=evil https://github.com/Acme/Widgets",
+            "-u evil https://github.com/Acme/Widgets",
+            "-c core.sshCommand=evil https://github.com/Acme/Widgets",
+            "--config core.hooksPath=/tmp https://github.com/Acme/Widgets",
+            "--template=/tmp/hooks https://github.com/Acme/Widgets",
+            "--recurse-submodules https://github.com/Acme/Widgets",
+            "--recursive https://github.com/Acme/Widgets",
+            "--reference /other https://github.com/Acme/Widgets",
+            "--separate-git-dir /tmp/git https://github.com/Acme/Widgets",
+            "--bundle-uri https://evil.example/b https://github.com/Acme/Widgets",
+        ] {
+            let parsed = parse_clone(&words(unsafe_args)).unwrap();
+            assert!(parsed.flag_error.is_some(), "expected unsafe flag refusal for: {unsafe_args}");
+        }
+
+        let base = std::env::temp_dir().join(format!("github-gate-clone-{}", Uuid::new_v4().simple()));
+        let work = base.join("quest");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let work_real = work.canonicalize().unwrap();
+        std::os::unix::fs::symlink(&outside, work_real.join("escape-link")).unwrap();
+
+        let lease = Uuid::new_v4();
+        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        let pid = child.id();
+        let grant = Grant { repo: None, workdir: work_real.clone(), files: vec![work_real.clone()], protected: words("main") };
+        let pids = Arc::new(Mutex::new(vec![(pid, crate::cli::process_start(pid))]));
+        let _run = OpenRun::new(lease, grant, pids, Some(Arc::new(|_| Box::pin(async { Some(false) }))))
+            .with_repo_check(Arc::new(|_| Box::pin(async { Some((REPO.to_string(), Some("main".to_string()))) })));
+        let (initial, fence) = run_for_process(pid).unwrap();
+        assert_eq!(initial.repo, None);
+
+        let stopped = Reply::Refused { message: STOPPED.into() };
+        let sub = work_real.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        for allowed in [
+            "clone https://github.com/acme/widgets",
+            "clone https://github.com/Acme/Widgets.git",
+            "clone --depth 1 -b main https://github.com/acme/widgets.git checkout",
+            "clone --filter=blob:none https://github.com/Acme/Widgets.git",
+            "clone git@github.com:Acme/Widgets.git .",
+            "clone ssh://git@github.com/acme/widgets sub/dir",
+            "-C sub clone https://github.com/Acme/Widgets",
+        ] {
+            assert_eq!(serve_git(&initial, &fence, &work_real, &words(allowed)).await, stopped, "expected attached clone to pass vetting: {allowed}");
+        }
+
+        let refreshed = grant_for_process(pid).unwrap();
+        assert_eq!(refreshed.repo, Some(REPO.to_string()));
+
+        for local_cmd in [
+            "clone ./local-repo copy",
+            "clone https://example.com/someone/repo.git",
+            "clone https://github.com/other/repo",
+            "clone https://github.com/other/widgets.git",
+            "clone git@github.com:other/repo.git",
+            "clone --mirror https://github.com/other/repo",
+            "clone --filter=blob:none https://github.com/other/repo",
+            "clone -c advice.detachedHead=false https://github.com/other/repo",
+            "-c advice.detachedHead=false clone https://example.com/repo.git",
+            "-c advice.detachedHead=false clone https://github.com/other/repo",
+            "-c advice.detachedHead=false clone https://github.com/Acme/Widgets",
+            "--git-dir=/tmp/custom.git clone https://example.com/repo.git",
+            "--git-dir /tmp/custom.git clone https://github.com/other/repo",
+            "--git-dir=/tmp/custom.git clone https://github.com/Acme/Widgets",
+        ] {
+            assert_eq!(
+                serve_git(&refreshed, &fence, &work_real, &words(local_cmd)).await,
+                Reply::Local,
+                "expected local fallback for {local_cmd}"
+            );
+        }
+
+        for refused_cmd in [
+            "clone https://github.com/Acme/Widgets ../outside",
+            "clone https://github.com/Acme/Widgets /tmp/outside-clone",
+            "clone https://github.com/Acme/Widgets escape-link",
+            "clone --upload-pack=evil https://github.com/Acme/Widgets",
+            "clone --recurse-submodules https://github.com/Acme/Widgets",
+            "clone --mirror https://github.com/Acme/Widgets",
+            "clone https://github.com/Acme/Widgets/../../Acme/Other.git",
+            "clone https://github.com/Acme/Widgets/..",
+            "clone https://github.com/Acme/Widgets/.",
+            "clone https://github.com/Acme/Widgets/extra",
+            "clone https://github.com/Acme/Widgets?token=1",
+            "clone https://github.com/Acme/Widgets#frag",
+            "clone https://github.com/Acme/Widgets%2f..%2fOther.git",
+            "clone https://github.com/Acme/%2e%2e/Other.git",
+            "clone https://github.com/Acme/Widgets%5cOther.git",
+            "clone https://github.com/Acme/Widgets//",
+            "clone https://github.com/Acme/..git",
+        ] {
+            let reply = serve_git(&refreshed, &fence, &work_real, &words(refused_cmd)).await;
+            assert!(matches!(reply, Reply::Refused { ref message } if message != STOPPED), "expected refusal for {refused_cmd}, got {reply:?}");
+        }
+
+        assert_eq!(
+            clone_command_args(&words("--depth 1"), REPO, Some("checkout")),
+            words("clone --depth 1 -- https://github.com/Acme/Widgets.git checkout")
+        );
+        assert_eq!(strict_github_clone_repo("https://github.com/Acme/Widgets/../../Acme/Other.git"), None);
+        assert_eq!(strict_github_clone_repo("https://github.com/Acme/Widgets%2e%2e"), None);
+        assert_eq!(strict_github_clone_repo("https://github.com/Acme/Widgets/extra"), None);
+        assert_eq!(strict_github_clone_repo("git@github.com:acme/widgets.git").as_deref(), Some("acme/widgets"));
+
+        assert_eq!(
+            serve_gh(&refreshed, &fence, &work_real, &words("auth git-credential get"), Some("protocol=https\nhost=github.com\n\n".into())).await,
+            Reply::Refused { message: ALLOWED.into() },
+            "gh auth git-credential must stay refused so raw host tokens never enter the sandbox"
+        );
         let _ = child.kill();
         let _ = child.wait();
         let _ = std::fs::remove_dir_all(&base);

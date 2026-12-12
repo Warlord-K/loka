@@ -1,20 +1,20 @@
 "use client";
 
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Check, Coins, Hash, PencilSimple, Plus, Star, Sword, Trash, UsersFour } from "@phosphor-icons/react";
+import { ArrowLeft, CaretRight, Check, Coins, Hash, PencilSimple, Plus, Scroll, Star, Trash, UsersFour, UsersThree } from "@phosphor-icons/react";
 import { SOLO } from "@/lib/edition";
 import { qk } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 import { worldApi, type Person, type WorldAgent } from "@/lib/world";
 import { teamsApi, type Team, type TeamDraft, type TeamQuest } from "@/lib/teams";
-import { WSelect } from "./controls";
+import { CollapsibleContent, CollapsibleSwap, WSelect } from "./controls";
 import { WorldLinkButton } from "./message-links";
 import { quoteProps } from "./quote";
-import { BTN_DANGER, BTN_PRIMARY, BTN_SECONDARY, INPUT, ITEM_CARD, PILL_NEUTRAL, SURFACE } from "./styles";
+import { BTN_DANGER, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, INPUT, ITEM_CARD, PILL_NEUTRAL, SURFACE } from "./styles";
 import { Shimmer } from "./work-ui";
 import { AgentFace, PersonAvatar } from "./channel-ui";
-import { EmptyState, GHOST_ICON_BTN, InfoNote } from "./settings-shell";
+import { EmptyStage, EmptyState, GHOST_ICON_BTN, InfoNote } from "./settings-shell";
 import { StatusIcon, statusLabel } from "./quest-ui";
 import { StarterTeamCard } from "./starter-team-ui";
 
@@ -231,7 +231,7 @@ function QuestForm({ team, onDone }: { team: Team; onDone: () => void }) {
           Cancel
         </button>
         <button type="submit" disabled={busy || !title.trim()} className={BTN_PRIMARY}>
-          <Sword size={14} weight="bold" />
+          <Scroll size={14} weight="bold" />
           {busy ? <Shimmer>Sending</Shimmer> : "Give to team"}
         </button>
       </div>
@@ -245,118 +245,204 @@ function TeamCard({
   canEdit,
   canOpenChannel,
   onEdit,
+  featured = false,
 }: {
   team: Team;
   byId: Map<string, WorldAgent>;
   canEdit: boolean;
   canOpenChannel: boolean;
   onEdit: () => void;
+  featured?: boolean;
 }) {
   const [questing, setQuesting] = useState(false);
   const [removing, setRemoving] = useState(false);
   const tops = team.quests.filter((q) => !q.parent_task_id || !team.quests.some((p) => p.id === q.parent_task_id));
   const partsOf = (id: string) => team.quests.filter((q) => q.parent_task_id === id);
   const open = tops.filter((q) => OPEN.has(q.status));
-  const recent = tops.filter((q) => !OPEN.has(q.status)).slice(0, 3);
-  const questRow = (q: TeamQuest, part: boolean) => (
-    <li key={q.id}>
-      <button type="button" onClick={() => openQuest(q.id, q.assigned_agent_id)} className={cn("flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-w-sand/70", part && "pl-7")}>
-        <StatusIcon status={q.status} />
-        <span className="min-w-0 flex-1 truncate text-w-text">
-          {part && <span className="mr-1.5 text-w-faint">Part</span>}
-          {LIVE.has(q.status) ? <Shimmer>{q.title}</Shimmer> : q.title}
-        </span>
-        <span className="shrink-0 text-w-2xs text-w-muted">
-          {q.assigned_agent_id ? `${byId.get(q.assigned_agent_id)?.name ?? "Someone"} · ` : ""}
-          {statusLabel(q.status)}
-        </span>
-      </button>
-    </li>
-  );
+  const recent = tops.filter((q) => !OPEN.has(q.status)).slice(0, 4);
+  const visibleQuests = [...open, ...recent];
+  const questRow = (q: TeamQuest, part: boolean) => {
+    const assignee = q.assigned_agent_id ? byId.get(q.assigned_agent_id) : undefined;
+    return (
+      <li key={q.id}>
+        <button
+          type="button"
+          onClick={() => openQuest(q.id, q.assigned_agent_id)}
+          className={cn(
+            "group/row flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-w-sand/70",
+            part && "pl-8",
+          )}
+        >
+          <StatusIcon status={q.status} size={14} />
+          <span className="min-w-0 flex-1 truncate text-w-sm font-medium text-w-text group-hover/row:text-w-strong">
+            {part && <span className="mr-1.5 text-w-xs font-normal text-w-faint">Part</span>}
+            {LIVE.has(q.status) ? <Shimmer>{q.title}</Shimmer> : q.title}
+          </span>
+          {assignee && (
+            <span className="hidden shrink-0 items-center gap-1.5 text-w-2xs text-w-muted @md/team-card:inline-flex">
+              <AgentFace agent={assignee} size={16} rounded="rounded-[0.25rem]" />
+              <span className="max-w-28 truncate">{assignee.name}</span>
+            </span>
+          )}
+          <span className={cn(PILL_NEUTRAL, "shrink-0")}>{statusLabel(q.status)}</span>
+          <CaretRight size={12} weight="bold" className="shrink-0 text-w-faint opacity-0 transition-opacity group-hover/row:opacity-100" />
+        </button>
+      </li>
+    );
+  };
   const busy = team.members.filter((m) => m.member_kind === "agent" && (byId.get(m.member_id)?.jobs?.length ?? 0) > 0).length;
   return (
-    <li {...quoteProps(`team:${team.id}`, team.name)} className={cn(ITEM_CARD, "flex flex-col p-4 select-text")}>
-      <div className="flex items-start gap-3">
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-w-aqua text-w-link">
+    <li
+      {...quoteProps(`team:${team.id}`, team.name)}
+      className={cn(
+        ITEM_CARD,
+        "@container/team-card flex min-w-0 flex-col gap-4 overflow-hidden p-4 select-text @lg/team-card:p-5",
+        featured && "@4xl/teams:col-span-2",
+      )}
+    >
+      <div className="flex flex-wrap items-start gap-3">
+        <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-w-teal/35 bg-w-aqua text-w-link">
           <UsersFour size={20} weight="duotone" />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-w-md font-semibold text-w-strong">{team.name}</p>
-          {team.purpose && <p className="mt-0.5 line-clamp-2 text-w-sm leading-relaxed text-w-muted">{team.purpose}</p>}
-        </div>
-        <WorldLinkButton kind="team" id={team.id} label={team.name} className={cn(GHOST_ICON_BTN, "shrink-0")} />
-        {canEdit && (
-          <div className="flex shrink-0 items-center gap-1">
-            <button type="button" onClick={onEdit} aria-label={`Edit ${team.name}`} title="Edit" className={GHOST_ICON_BTN}>
-              <PencilSimple size={16} />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!removing) {
-                  setRemoving(true);
-                  return;
-                }
-                void teamsApi.remove(team.id);
-              }}
-              onBlur={() => setRemoving(false)}
-              aria-label={removing ? `Confirm removing ${team.name}` : `Remove ${team.name}`}
-              title={removing ? undefined : "Remove"}
-              className={removing ? cn(BTN_DANGER, "h-8!") : cn(GHOST_ICON_BTN, "hover:bg-w-rose hover:text-w-danger")}
-            >
-              <Trash size={16} />
-              {removing && "Remove team and channel"}
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="truncate text-w-md font-semibold text-w-strong">{team.name}</h3>
+            {team.channel_id && (
+              <button
+                type="button"
+                onClick={() => openChannel(team.channel_id, canOpenChannel)}
+                className="inline-flex items-center gap-1 rounded-md border border-w-teal/30 bg-w-aqua/60 px-2 py-0.5 text-w-xs font-semibold text-w-link transition-colors hover:bg-w-aqua"
+              >
+                <Hash size={11} weight="bold" />
+                {team.channel_name}
+              </button>
+            )}
           </div>
-        )}
+          {team.purpose && <p className="mt-1 line-clamp-2 max-w-2xl text-w-sm leading-relaxed text-w-muted">{team.purpose}</p>}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <WorldLinkButton kind="team" id={team.id} label={team.name} className={cn(GHOST_ICON_BTN, "h-8! w-8!")} />
+          {canEdit && (
+            <>
+              <button type="button" onClick={onEdit} aria-label={`Edit ${team.name}`} title="Edit team" className={cn(GHOST_ICON_BTN, "h-8! w-8!")}>
+                <PencilSimple size={15} weight="bold" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!removing) {
+                    setRemoving(true);
+                    return;
+                  }
+                  void teamsApi.remove(team.id);
+                }}
+                onBlur={() => setRemoving(false)}
+                aria-label={removing ? `Confirm removing ${team.name}` : `Remove ${team.name}`}
+                title={removing ? undefined : "Remove team"}
+                className={removing ? cn(BTN_DANGER, "h-8! px-2.5 text-w-xs") : cn(GHOST_ICON_BTN, "h-8! w-8! hover:bg-w-rose hover:text-w-danger")}
+              >
+                <Trash size={15} weight="bold" />
+                {removing && "Remove"}
+              </button>
+            </>
+          )}
+        </div>
       </div>
-      <ul className="mt-3 flex flex-wrap gap-1.5">
-        {team.members.map((m) => {
-          const agent = m.member_kind === "agent" ? byId.get(m.member_id) : undefined;
-          const lead = team.lead_agent_id === m.member_id;
-          const working = (agent?.jobs?.length ?? 0) > 0;
-          return (
-            <li key={`${m.member_kind}:${m.member_id}`} className={cn(PILL_NEUTRAL, "gap-1.5 pl-1 pr-2 text-w-xs font-medium", lead && "border-w-gold/50 bg-w-lemon text-w-text")}>
-              {agent ? <AgentFace agent={agent} size={18} /> : <PersonAvatar id={m.member_id} name={m.name} size={18} soft />}
-              {working ? <Shimmer>{m.name}</Shimmer> : m.name}
-              {lead && <Star size={11} weight="fill" className="text-w-warn" aria-label="Lead" />}
-              {m.member_kind === "user" && <span className="font-normal text-w-muted">person</span>}
-            </li>
-          );
-        })}
-        {team.members.length === 0 && <li className="w-full"><EmptyState icon={UsersFour} title="This team's members will show up here" description="Add agents or people so the team has someone to route work to." /></li>}
-      </ul>
-      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-w-xs text-w-muted">
-        {team.channel_id && (
-          <button type="button" onClick={() => openChannel(team.channel_id, canOpenChannel)} className="flex items-center gap-1 font-medium text-w-link transition-opacity hover:opacity-80">
-            <Hash size={12} weight="bold" />
-            {team.channel_name}
-          </button>
-        )}
-        <span className="flex items-center gap-1">
-          <Sword size={12} weight="bold" />
-          {team.open_quests} open {team.open_quests === 1 ? "task" : "tasks"}
-          {busy > 0 ? `, ${busy} at work` : ""}
-        </span>
-        <span className="flex items-center gap-1" title="Everything the team's agents spent, team tasks or not">
-          <Coins size={12} weight="bold" />
-          {money(team.cost_today_usd)} today, {money(team.cost_week_usd)} this week
-        </span>
+
+      <div className={cn("grid min-w-0 gap-4", featured && "@3xl/team-card:grid-cols-[minmax(0,18rem)_minmax(0,1fr)] @3xl/team-card:items-start")}>
+        <div className="min-w-0 space-y-3">
+          <div className="grid grid-cols-3 gap-2">
+            <div className="min-w-0 rounded-lg border border-w-line bg-w-paper/65 px-2.5 py-2">
+              <p className="flex items-center gap-1 truncate text-w-2xs font-medium text-w-muted">
+                <UsersThree size={12} weight="bold" className="shrink-0" /> Members
+              </p>
+              <p className="mt-1 text-w-sm font-semibold tabular-nums text-w-strong">{team.members.length}</p>
+            </div>
+            <div className="min-w-0 rounded-lg border border-w-line bg-w-paper/65 px-2.5 py-2">
+              <p className="flex items-center gap-1 truncate text-w-2xs font-medium text-w-muted">
+                <Scroll size={12} weight="bold" className="shrink-0" /> Open
+              </p>
+              <p className="mt-1 truncate text-w-sm font-semibold tabular-nums text-w-strong">
+                {team.open_quests}
+                {busy > 0 && <span className="ml-1 text-w-2xs font-medium text-w-link">({busy} active)</span>}
+              </p>
+            </div>
+            <div className="min-w-0 rounded-lg border border-w-line bg-w-paper/65 px-2.5 py-2" title="Everything the team's agents spent, team tasks or not">
+              <p className="flex items-center gap-1 truncate text-w-2xs font-medium text-w-muted">
+                <Coins size={12} weight="bold" className="shrink-0" /> This week
+              </p>
+              <p className="mt-1 truncate font-mono text-w-sm font-semibold tabular-nums text-w-strong">{money(team.cost_week_usd)}</p>
+            </div>
+          </div>
+
+          <div className="min-w-0">
+            <p className="mb-1.5 text-w-xs font-medium text-w-muted">Roster</p>
+            <ul className="flex flex-wrap gap-1.5">
+              {team.members.map((m) => {
+                const agent = m.member_kind === "agent" ? byId.get(m.member_id) : undefined;
+                const lead = team.lead_agent_id === m.member_id;
+                const working = (agent?.jobs?.length ?? 0) > 0;
+                return (
+                  <li
+                    key={`${m.member_kind}:${m.member_id}`}
+                    className={cn(
+                      PILL_NEUTRAL,
+                      "gap-1.5 py-1 pl-1 pr-2 text-w-xs font-medium",
+                      lead && "border-w-gold/55 bg-w-lemon text-w-strong",
+                    )}
+                  >
+                    {agent ? <AgentFace agent={agent} size={18} /> : <PersonAvatar id={m.member_id} name={m.name} size={18} soft />}
+                    <span>{working ? <Shimmer>{m.name}</Shimmer> : m.name}</span>
+                    {lead && (
+                      <span className="inline-flex items-center gap-0.5 rounded-[0.25rem] bg-w-paper/80 px-1 py-px text-w-3xs font-semibold text-w-warn">
+                        <Star size={9} weight="fill" aria-hidden />
+                        Lead
+                      </span>
+                    )}
+                    {m.member_kind === "user" && (
+                      <span className="rounded-[0.25rem] bg-w-sand px-1 py-px text-w-3xs font-medium text-w-muted">Person</span>
+                    )}
+                  </li>
+                );
+              })}
+              {team.members.length === 0 && (
+                <li className="w-full">
+                  <EmptyState icon={UsersFour} title="No members yet" description="Edit this team to add agents or teammates." />
+                </li>
+              )}
+            </ul>
+          </div>
+        </div>
+
+        <div className="flex min-w-0 flex-col rounded-xl border border-w-line bg-w-paper/65 p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <p className="truncate text-w-xs font-semibold text-w-strong">Team tasks</p>
+              <span className="rounded-[0.25rem] bg-w-sand px-1.5 py-px text-w-3xs font-semibold tabular-nums text-w-text2">
+                {team.open_quests}
+              </span>
+            </div>
+            {canEdit && !questing && (
+              <button type="button" onClick={() => setQuesting(true)} className={BTN_SECONDARY_SM}>
+                <Plus size={12} weight="bold" />
+                Give task
+              </button>
+            )}
+          </div>
+          {questing && <QuestForm team={team} onDone={() => setQuesting(false)} />}
+          {visibleQuests.length > 0 ? (
+            <ul className="space-y-0.5">
+              {visibleQuests.flatMap((q) => [questRow(q, false), ...(OPEN.has(q.status) ? partsOf(q.id).map((p) => questRow(p, true)) : [])])}
+            </ul>
+          ) : (
+            !questing && (
+              <p className="rounded-lg border border-dashed border-w-line2 px-3 py-4 text-center text-w-xs text-w-muted">
+                No active tasks yet. Give the team a task and its lead will break down the work.
+              </p>
+            )
+          )}
+        </div>
       </div>
-      {(open.length > 0 || recent.length > 0) && (
-        <ul className="mt-3 space-y-0.5 border-t-2 border-w-line pt-2 text-w-sm">
-          {[...open, ...recent].flatMap((q) => [questRow(q, false), ...(OPEN.has(q.status) ? partsOf(q.id).map((p) => questRow(p, true)) : [])])}
-        </ul>
-      )}
-      {canEdit &&
-        (questing ? (
-          <QuestForm team={team} onDone={() => setQuesting(false)} />
-        ) : (
-          <button type="button" onClick={() => setQuesting(true)} className={cn(BTN_SECONDARY, "mt-3 self-start")}>
-            <Plus size={14} weight="bold" />
-            Give the team a quest
-          </button>
-        ))}
     </li>
   );
 }
@@ -368,6 +454,8 @@ export function TeamsView({
   canWrite,
   focusId,
   onFocusChange,
+  createSignal = 0,
+  hideCreateButton = false,
 }: {
   teams: Team[];
   agents: WorldAgent[];
@@ -375,46 +463,83 @@ export function TeamsView({
   canWrite: boolean;
   focusId?: string | null;
   onFocusChange?: (id: string | null) => void;
+  createSignal?: number;
+  hideCreateButton?: boolean;
 }) {
   const [editing, setEditing] = useState<Team | "new" | null>(null);
+  useEffect(() => {
+    if (createSignal > 0 && canWrite) setEditing("new");
+  }, [createSignal, canWrite]);
   const byId = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const mine = useMemo(() => agents.filter((a) => a.owner_user_id === meId), [agents, meId]);
   const shownTeams = focusId ? teams.filter((team) => team.id === focusId && canOpenTeam(team, meId)) : teams;
+  const singleTeam = shownTeams.length === 1;
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="w-full space-y-5 px-4 py-5 sm:px-5 xl:px-8">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          {focusId && (
-            <button type="button" onClick={() => onFocusChange?.(null)} className={BTN_SECONDARY}>
-              <ArrowLeft size={14} weight="bold" />
-              All teams
-            </button>
-          )}
-          <InfoNote className="max-w-2xl">
-            A team shares one channel. Give it a quest and its lead splits the work, keeps everyone posted there and closes the quest once every part is done. You can also ask your main agent, for example &ldquo;make a research team with Ada and Rook&rdquo;.
-          </InfoNote>
-          {canWrite && editing === null && (
-            <button type="button" onClick={() => setEditing("new")} className={BTN_PRIMARY}>
-              <Plus size={14} weight="bold" />
-              New team
-            </button>
-          )}
-        </div>
+    <div className="@container/teams min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto flex min-h-full w-full max-w-7xl flex-col space-y-5 px-4 py-5 @lg/teams:px-6">
+        {(focusId || (canWrite && editing === null && !hideCreateButton && teams.length > 0)) && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {focusId ? (
+              <button type="button" onClick={() => onFocusChange?.(null)} className={BTN_SECONDARY_SM}>
+                <ArrowLeft size={13} weight="bold" />
+                All teams
+              </button>
+            ) : (
+              <InfoNote className="max-w-2xl">
+                A team groups agents in one shared channel so a lead can split work and coordinate delivery.
+              </InfoNote>
+            )}
+            {canWrite && editing === null && !hideCreateButton && teams.length > 0 && (
+              <button type="button" onClick={() => setEditing("new")} className={BTN_PRIMARY_SM}>
+                <Plus size={13} weight="bold" />
+                New team
+              </button>
+            )}
+          </div>
+        )}
         {canWrite && editing === null && teams.length === 0 && <StarterTeamCard agentCount={agents.length} />}
-        {editing === "new" && <TeamEditor agents={mine} meId={meId} team={null} onDone={() => setEditing(null)} />}
+        <CollapsibleContent open={editing === "new"}>
+          <TeamEditor agents={mine} meId={meId} team={null} onDone={() => setEditing(null)} />
+        </CollapsibleContent>
         {teams.length === 0 && editing === null ? (
-          <EmptyState icon={UsersFour} title="Your teams will live here" description="A team groups agents under a lead, with a purpose and its own channel." />
+          <EmptyStage>
+            <EmptyState
+              size="lg"
+              icon={UsersFour}
+              title="Your teams will live here"
+              description="Group agents under a lead with a shared channel and purpose, or ask your main agent to form one."
+              action={
+                canWrite ? (
+                  <button type="button" onClick={() => setEditing("new")} className={BTN_PRIMARY_SM}>
+                    <Plus size={13} weight="bold" />
+                    New team
+                  </button>
+                ) : undefined
+              }
+            />
+          </EmptyStage>
         ) : (
-          <ul className="grid items-start gap-3 @4xl:grid-cols-2">
-            {shownTeams.map((t) =>
-              editing !== null && editing !== "new" && editing.id === t.id ? (
-                <li key={t.id} className="@4xl:col-span-2">
-                  <TeamEditor agents={mine} meId={meId} team={editing} onDone={() => setEditing(null)} />
+          <ul className="grid items-stretch gap-4 @4xl/teams:grid-cols-2">
+            {shownTeams.map((t) => {
+              const isEditingTeam = editing !== null && editing !== "new" && editing.id === t.id;
+              return isEditingTeam ? (
+                <li key={t.id} className="min-w-0 @4xl/teams:col-span-2">
+                  <CollapsibleSwap activeKey="edit">
+                    <TeamEditor agents={mine} meId={meId} team={editing} onDone={() => setEditing(null)} />
+                  </CollapsibleSwap>
                 </li>
               ) : (
-                <TeamCard key={t.id} team={t} byId={byId} canEdit={canWrite && t.owner_user_id === meId} canOpenChannel={canOpenTeam(t, meId)} onEdit={() => setEditing(t)} />
-              ),
-            )}
+                <TeamCard
+                  key={t.id}
+                  team={t}
+                  byId={byId}
+                  canEdit={canWrite && t.owner_user_id === meId}
+                  canOpenChannel={canOpenTeam(t, meId)}
+                  onEdit={() => setEditing(t)}
+                  featured={singleTeam}
+                />
+              );
+            })}
           </ul>
         )}
       </div>

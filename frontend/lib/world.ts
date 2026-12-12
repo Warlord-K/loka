@@ -5,6 +5,7 @@ import type { Asking, DecisionStatus, DecisionSummary, MixSlot, Party, QuestionM
 import { collectRunEventPages } from "./run-event-pages";
 import { runCommandPayload, type RunShell } from "./run-device";
 import { rememberAvatars } from "./avatars";
+import { formatDateTime } from "./date-format";
 import type {
   ScheduleCheckConfig,
   ScheduleCompareOp,
@@ -23,19 +24,31 @@ import type {
   ApprovalMode,
   BackendId,
   CanvasPresencePayload,
+  CatalogAuthKind,
+  CatalogCategory,
+  CatalogInstallResponse,
+  CatalogInstallStatus,
+  CatalogItemKind,
+  CatalogItemView,
   ChannelMember,
   ChannelMessage,
   ChannelSummary,
+  ChatInputAnchor,
   DurableWaitKind,
+  ConstraintCheck,
   DurableWaitStatus,
   DurableWaitView,
   FeatureKey,
   FeatureReadiness,
+  InputResolution,
+  InputTag,
+  InputTagTone,
   LiveChatSurface,
   LiveEventType,
   LiveKind,
   McpServer,
   Milestone,
+  PersistentSummary,
   QuestContext,
   QuestPace,
   QuestWaitView,
@@ -43,6 +56,8 @@ import type {
   Readiness,
   ReadinessAction,
   ReadinessState,
+  ReasoningAttempt,
+  ReasoningState,
   ReviewerChoice,
   RunEvent,
   RunLivePayload,
@@ -75,20 +90,32 @@ export type {
   AgentWatch,
   ApprovalMode,
   BackendId,
+  CatalogAuthKind,
+  CatalogCategory,
+  CatalogInstallResponse,
+  CatalogInstallStatus,
+  CatalogItemKind,
+  CatalogItemView,
   CanvasPresencePayload,
   ChannelMember,
   ChannelMessage,
   ChannelSummary,
+  ChatInputAnchor,
   DurableWaitKind,
+  ConstraintCheck,
   DurableWaitStatus,
   DurableWaitView,
   FeatureKey,
   FeatureReadiness,
+  InputResolution,
+  InputTag,
+  InputTagTone,
   LiveChatSurface,
   LiveEventType,
   LiveKind,
   McpServer,
   Milestone,
+  PersistentSummary,
   QuestContext,
   QuestPace,
   QuestWaitView,
@@ -96,6 +123,8 @@ export type {
   Readiness,
   ReadinessAction,
   ReadinessState,
+  ReasoningAttempt,
+  ReasoningState,
   ReviewerChoice,
   RunEvent,
   RunLivePayload,
@@ -851,7 +880,7 @@ export function prActionState(s: AgentSchedule): { tone: "ok" | "warn" | "danger
   if (!s.enabled) return { tone: "muted", text: "Paused" };
   if (s.on_event) return { tone: "muted", text: `Waits until ${ACTION_EVENT_WORDS[s.on_event] ?? "the task moves on"}` };
   const at = s.next_run_at ?? s.run_at;
-  return { tone: "muted", text: at && new Date(at).getTime() > Date.now() ? `Runs ${new Date(at).toLocaleString()}` : "Runs now" };
+  return { tone: "muted", text: at && new Date(at).getTime() > Date.now() ? `Runs ${formatDateTime(at)}` : "Runs now" };
 }
 
 
@@ -872,6 +901,52 @@ export interface QuestOptions {
   asking?: Asking;
   crew_size?: number;
   crew_variants?: MixSlot[];
+  persistent?: boolean;
+  deadline_minutes?: number | null;
+  verify_command?: string | null;
+  reasoning_effort?: string | null;
+  min_attempts?: number | null;
+  max_attempts?: number | null;
+  checkpoint_interval_mins?: number | null;
+  target_score?: number | null;
+  escalation_chain?: ReviewerChoice[];
+  persistent_config?: PersistentConfig | null;
+}
+
+export interface PersistentConfig {
+  min_attempts?: number | null;
+  max_attempts?: number | null;
+  checkpoint_interval_mins?: number | null;
+  target_score?: number | null;
+  escalation_chain?: ReviewerChoice[];
+  reasoning_effort?: string | null;
+}
+
+export interface ReasoningLedgerResponse {
+  persistent_mode: boolean;
+  verify_command: string | null;
+  persistent_config: PersistentConfig;
+  state: ReasoningState;
+  attempts: ReasoningAttempt[];
+}
+
+export interface ReasoningPatch {
+  hypothesis?: string | null;
+  pinned_guidance?: string | null;
+  dead_ends?: string[] | null;
+  open_questions?: string[] | null;
+  constraints_status?: ConstraintCheck[] | null;
+  next_plan?: string | null;
+  extend_minutes?: number | null;
+}
+
+export interface SwitchExecutorResult {
+  session_id: string;
+  run_id: string;
+  cli: string;
+  model: string;
+  same_cli: boolean;
+  revision: number;
 }
 
 export interface QuestPart {
@@ -920,6 +995,12 @@ export interface QuestRoomTask {
   plan_first?: boolean;
   plan_waiting?: boolean;
   active_wait?: QuestWaitView | null;
+  persistent_summary?: PersistentSummary | null;
+  persistent_mode?: boolean;
+  persistent_deadline_at?: string | null;
+  persistent_paused_remaining_secs?: number | null;
+  verify_command?: string | null;
+  persistent_config?: PersistentConfig | null;
   attempts?: number;
   ci_feedback?: boolean;
   pace?: QuestPace;
@@ -958,49 +1039,24 @@ export interface MilestoneDraft {
 
 
 export class WorldApiError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-    public code?: string,
-  ) {
+  status: number;
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
+    this.status = status;
+    this.code = code;
   }
 }
 
-export function messageTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-}
-
-export function messageStamp(iso: string, now = new Date()): string {
-  const d = new Date(iso);
-  const time = messageTime(iso);
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const daysAgo = Math.round((today - day) / 86_400_000);
-  if (daysAgo <= 0) return time;
-  if (daysAgo === 1) return `Yesterday at ${time}`;
-  return `${d.toLocaleDateString(undefined, { day: "numeric", month: "numeric", year: "2-digit" })}, ${time}`;
-}
-
-export function sameDay(a: string, b: string): boolean {
-  return new Date(a).toDateString() === new Date(b).toDateString();
-}
-
-export function dayLabel(iso: string, now = new Date()): string {
-  const d = new Date(iso);
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  const daysAgo = Math.round((today.getTime() - day.getTime()) / 86_400_000);
-  if (daysAgo === 0) return "Today";
-  if (daysAgo === 1) return "Yesterday";
-  if (daysAgo > 1 && daysAgo < 7) return d.toLocaleDateString(undefined, { weekday: "long" });
-  return d.toLocaleDateString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
-  });
-}
+export {
+  dayLabel,
+  formatDateTime,
+  formatMediumDateTime,
+  formatMonthDay,
+  messageStamp,
+  messageTime,
+  sameDay,
+} from "./date-format";
 
 export function compactNumber(n: number): string {
   const units = ["", "K", "M", "B"];
@@ -1154,6 +1210,23 @@ export interface SearchMessageHit {
   created_at: string;
   task_id?: string | null;
   room_kind?: RoomMessageKind | null;
+  needs_input?: boolean;
+  input_label?: string | null;
+  input_tag?: string | null;
+  input_resolved_at?: string | null;
+}
+
+export interface MessageWindow {
+  messages: AgentMessage[];
+  has_older: boolean;
+  has_newer: boolean;
+  anchor_id: string;
+}
+
+export interface DismissAllInputResult {
+  dismissed: number;
+  message_ids: string[];
+  tag: string | null;
 }
 
 export interface SearchResults {
@@ -1272,9 +1345,9 @@ export const worldApi = {
     if (options.skipAgents) query.set("skip_agents", "true");
     return fetch(`/api/world/search?${query}`, { cache: "no-store", signal }).then((r) => json<SearchResults>(r));
   },
-  agents: () => fetch("/api/world/agents", { cache: "no-store" }).then((r) => json<WorldAgent[]>(r)),
-  agent: (id: string) => fetch(`/api/world/agents/${id}`, { cache: "no-store" }).then((r) => json<WorldAgent>(r)),
-  readiness: () => fetch("/api/world/readiness", { cache: "no-store" }).then((r) => json<Readiness>(r)),
+  agents: (signal?: AbortSignal) => fetch("/api/world/agents", { cache: "no-store", signal }).then((r) => json<WorldAgent[]>(r)),
+  agent: (id: string, signal?: AbortSignal) => fetch(`/api/world/agents/${id}`, { cache: "no-store", signal }).then((r) => json<WorldAgent>(r)),
+  readiness: (signal?: AbortSignal) => fetch("/api/world/readiness", { cache: "no-store", signal }).then((r) => json<Readiness>(r)),
   runners: (signal?: AbortSignal) => fetch("/api/world/runners", { cache: "no-store", signal }).then((r) => json<RunnerView[]>(r)),
   setDeviceAccess: async (id: string, change: { screen_access?: boolean; app_control?: boolean }) => {
     const res = await fetch(`/api/world/runners/${id}`, {
@@ -1357,13 +1430,61 @@ export const worldApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(runCommandPayload(command, runOn, shell)),
     }).then((r) => json<AgentMessage>(r)),
-  messages: (id: string, after?: string) => {
+  messages: (id: string, after?: string, signal?: AbortSignal) => {
     const query = new URLSearchParams({ limit: "200" });
     if (after) query.set("after", after);
-    return fetch(`/api/world/agents/${id}/messages?${query}`, { cache: "no-store" }).then((r) => json<AgentMessage[]>(r));
+    return fetch(`/api/world/agents/${id}/messages?${query}`, { cache: "no-store", signal }).then((r) => json<AgentMessage[]>(r));
   },
-  messagesBefore: (id: string, before: string) =>
-    fetch(`/api/world/agents/${id}/messages?limit=200&before=${encodeURIComponent(before)}`, { cache: "no-store" }).then((r) => json<AgentMessage[]>(r)),
+  messagesBefore: (id: string, before: string, signal?: AbortSignal) =>
+    fetch(`/api/world/agents/${id}/messages?limit=200&before=${encodeURIComponent(before)}`, { cache: "no-store", signal }).then((r) => json<AgentMessage[]>(r)),
+  messagesAround: (id: string, around: string, limit = 60, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ around, limit: String(limit) });
+    return fetch(`/api/world/agents/${id}/messages?${query}`, { cache: "no-store", signal })
+      .then((r) => json<MessageWindow | AgentMessage[]>(r))
+      .then((data): MessageWindow =>
+        Array.isArray(data)
+          ? { messages: data, has_older: false, has_newer: false, anchor_id: around }
+          : data,
+      );
+  },
+  agentNeedsInput: (id: string, signal?: AbortSignal) =>
+    fetch(`/api/world/agents/${id}/needs-input`, { cache: "no-store", signal }).then((r) => json<ChatInputAnchor[]>(r)),
+  needsInput: (signal?: AbortSignal) =>
+    fetch("/api/world/needs-input", { cache: "no-store", signal }).then((r) => json<ChatInputAnchor[]>(r)),
+  dismissMessageInput: (messageId: string) =>
+    fetch(`/api/world/messages/${messageId}/dismiss-input`, { method: "POST" }).then((r) => json<AgentMessage>(r)),
+  dismissAllAgentInput: (id: string, tag?: string | null) =>
+    fetch(`/api/world/agents/${id}/dismiss-all-input`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(tag ? { tag } : {}),
+    }).then((r) => json<DismissAllInputResult>(r)),
+  reopenMessageInput: (messageId: string) =>
+    fetch(`/api/world/messages/${messageId}/reopen-input`, { method: "POST" }).then((r) => json<AgentMessage>(r)),
+  inputTags: (signal?: AbortSignal) =>
+    fetch("/api/world/input-tags", { cache: "no-store", signal }).then((r) => json<InputTag[]>(r)),
+  createInputTag: (body: { label: string; slug?: string; tone?: InputTagTone }) =>
+    fetch("/api/world/input-tags", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => json<InputTag>(r)),
+  updateInputTag: (id: string, body: { label?: string; tone?: InputTagTone; position?: number }) =>
+    fetch(`/api/world/input-tags/${id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => json<InputTag>(r)),
+  reorderInputTags: (ids: string[]) =>
+    fetch("/api/world/input-tags/reorder", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids }),
+    }).then((r) => json<InputTag[]>(r)),
+  deleteInputTag: (id: string) =>
+    fetch(`/api/world/input-tags/${id}`, { method: "DELETE" }).then((r) => {
+      if (!r.ok) throw new WorldApiError(r.status, "Could not remove that tag.");
+    }),
   send: (id: string, body: string, attachments: string[] = [], options?: TurnOptions, answers?: string, spoken?: boolean, taskId?: string, replyTo?: string, quote?: { text: string; label?: string; source?: string; context?: string } | null, changes?: string) =>
     fetch(`/api/world/agents/${id}/messages`, {
       method: "POST",
@@ -1395,13 +1516,13 @@ export const worldApi = {
     }),
   messageReplies: (id: string, messageId: string) =>
     fetch(`/api/world/agents/${id}/messages/${messageId}/replies`, { cache: "no-store" }).then((r) => json<AgentMessage[]>(r)),
-  questRoom: (taskId: string, after?: number, since?: string, focus?: string) => {
+  questRoom: (taskId: string, after?: number, since?: string, focus?: string, signal?: AbortSignal) => {
     const q = new URLSearchParams();
     if (after !== undefined) q.set("after", String(after));
     if (since) q.set("since", since);
     if (focus) q.set("focus", focus);
     const qs = q.toString();
-    return fetch(`/api/world/tasks/${taskId}/room${qs ? `?${qs}` : ""}`, { cache: "no-store" }).then((r) => sendJson<QuestRoomPage>(r));
+    return fetch(`/api/world/tasks/${taskId}/room${qs ? `?${qs}` : ""}`, { cache: "no-store", signal }).then((r) => sendJson<QuestRoomPage>(r));
   },
   editMessage: (id: string, messageId: string, body: string) =>
     fetch(`/api/world/agents/${id}/messages/${messageId}`, {
@@ -1579,7 +1700,7 @@ export const worldApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ event_types: eventTypes }),
     }).then((r) => json<string[]>(r)),
-  schedules: (id: string) => fetch(`/api/world/agents/${id}/schedules`, { cache: "no-store" }).then((r) => json<AgentSchedule[]>(r)),
+  schedules: (id: string, signal?: AbortSignal) => fetch(`/api/world/agents/${id}/schedules`, { cache: "no-store", signal }).then((r) => json<AgentSchedule[]>(r)),
   schedule: (id: string) =>
     fetch(`/api/world/schedules/${encodeURIComponent(id)}`, { cache: "no-store" }).then((r) => json<{ schedule: AgentSchedule; agent: { id: string; name: string } }>(r)),
   addSchedule: (id: string, input: ScheduleCreateInput) =>
@@ -1672,6 +1793,20 @@ export const worldApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ...source, agent_id: agentId }),
     }).then((r) => json<Skill>(r)),
+  kitCatalog: (params?: { q?: string; category?: CatalogCategory | ""; kind?: CatalogItemKind | "" }) => {
+    const search = new URLSearchParams();
+    if (params?.q?.trim()) search.set("q", params.q.trim());
+    if (params?.category) search.set("category", params.category);
+    if (params?.kind) search.set("kind", params.kind);
+    const qs = search.size ? `?${search}` : "";
+    return fetch(`/api/world/kit/catalog${qs}`, { cache: "no-store" }).then((r) => json<CatalogItemView[]>(r));
+  },
+  installCatalogItem: (slug: string, body?: { agent_id?: string; global?: boolean }) =>
+    fetch(`/api/world/kit/catalog/${encodeURIComponent(slug)}/install`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    }).then((r) => json<CatalogInstallResponse>(r)),
   terminalsPerDevice: () =>
     fetch("/api/config", { cache: "no-store" })
       .then((r) => json<{ terminalsPerDevice?: number }>(r))
@@ -1689,12 +1824,12 @@ export const worldApi = {
   },
   sessionRuns: (id: string, before?: string, light = false) =>
     fetch(`/api/world/sessions/${id}/runs?limit=${RUN_PAGE}${before ? `&before=${encodeURIComponent(before)}` : ""}${light ? "&light=true" : ""}`, { cache: "no-store" }).then((r) => json<SessionRun[]>(r)),
-  runText: (id: string) => fetch(`/api/world/runs/${id}/text`, { cache: "no-store" }).then((r) => json<{ prompt: string; output: string | null }>(r)),
+  runText: (id: string, signal?: AbortSignal) => fetch(`/api/world/runs/${id}/text`, { cache: "no-store", signal }).then((r) => json<{ prompt: string; output: string | null }>(r)),
   tidyHistory: (id: string) => fetch(`/api/world/agents/${id}/tidy`, { method: "POST" }).then((r) => json<{ removed: number }>(r)),
   resetContext: (id: string) => fetch(`/api/world/agents/${id}/reset-context`, { method: "POST" }).then((r) => json<{ queued: boolean }>(r)),
-  runEvents: (id: string, after?: number, complete = false) =>
+  runEvents: (id: string, after?: number, complete = false, signal?: AbortSignal) =>
     collectRunEventPages(
-      (cursor) => fetch(`/api/world/runs/${id}/events${cursor !== undefined ? `?after=${cursor}` : ""}`, { cache: "no-store" }).then((r) => json<RunEvent[]>(r)),
+      (cursor) => fetch(`/api/world/runs/${id}/events${cursor !== undefined ? `?after=${cursor}` : ""}`, { cache: "no-store", signal }).then((r) => json<RunEvent[]>(r)),
       after,
       complete,
     ),
@@ -1741,14 +1876,28 @@ export const worldApi = {
       method: "POST",
       headers: { "content-type": "application/json" },
     }).then((r) => sendJson<{ cancelled: boolean }>(r)),
+  taskReasoning: (id: string, signal?: AbortSignal) =>
+    fetch(`/api/world/tasks/${id}/reasoning`, { cache: "no-store", signal }).then((r) => json<ReasoningLedgerResponse>(r)),
+  updateTaskReasoning: (id: string, patch: ReasoningPatch) =>
+    fetch(`/api/world/tasks/${id}/reasoning`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(patch),
+    }).then((r) => sendJson<ReasoningLedgerResponse>(r)),
+  switchTaskModel: (id: string, body: { cli: string; model: string; note?: string | null }) =>
+    fetch(`/api/world/tasks/${id}/switch-model`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cli: body.cli, model: body.model, note: body.note ?? null }),
+    }).then((r) => sendJson<SwitchExecutorResult>(r)),
   review: (id: string, reviewer: { agentId?: string | null; cli?: string | null; model?: string | null }, focus: string | null) =>
     fetch(`/api/world/sessions/${id}/review`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ reviewer_agent_id: reviewer.agentId ?? null, reviewer_cli: reviewer.cli ?? null, reviewer_model: reviewer.model ?? null, focus }),
     }).then((r) => sendJson<SessionRun>(r)),
-  notifications: (cleared = false) =>
-    fetch(`/api/world/notifications${cleared ? "?cleared=true" : ""}`, { cache: "no-store" }).then((r) => json<Notifications>(r)),
+  notifications: (cleared = false, signal?: AbortSignal) =>
+    fetch(`/api/world/notifications${cleared ? "?cleared=true" : ""}`, { cache: "no-store", signal }).then((r) => json<Notifications>(r)),
   clearNotes: (body: { ids?: number[]; all?: boolean }) =>
     fetch("/api/world/notifications/clear", {
       method: "POST",
@@ -1763,8 +1912,8 @@ export const worldApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ agent_id: agentId }),
     }),
-  channels: () => fetch("/api/world/channels", { cache: "no-store" }).then((r) => json<ChannelSummary[]>(r)),
-  channel: (id: string) => fetch(`/api/world/channels/${id}`, { cache: "no-store" }).then((r) => json<ChannelDetail>(r)),
+  channels: (signal?: AbortSignal) => fetch("/api/world/channels", { cache: "no-store", signal }).then((r) => json<ChannelSummary[]>(r)),
+  channel: (id: string, signal?: AbortSignal) => fetch(`/api/world/channels/${id}`, { cache: "no-store", signal }).then((r) => json<ChannelDetail>(r)),
   createChannel: (name: string, topic: string, agents?: string[]) =>
     fetch("/api/world/channels", {
       method: "POST",
@@ -1777,12 +1926,12 @@ export const worldApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ user_id: userId }),
     }).then((r) => json<ChannelDetail>(r)),
-  channelMessages: (id: string, after?: number) =>
-    fetch(`/api/world/channels/${id}/messages${after ? `?after=${after}` : ""}`, { cache: "no-store" }).then((r) =>
+  channelMessages: (id: string, after?: number, signal?: AbortSignal) =>
+    fetch(`/api/world/channels/${id}/messages${after ? `?after=${after}` : ""}`, { cache: "no-store", signal }).then((r) =>
       json<ChannelMessage[]>(r),
     ),
-  channelMessagesBefore: (id: string, before: number) =>
-    fetch(`/api/world/channels/${id}/messages?before=${before}`, { cache: "no-store" }).then((r) => json<ChannelMessage[]>(r)),
+  channelMessagesBefore: (id: string, before: number, signal?: AbortSignal) =>
+    fetch(`/api/world/channels/${id}/messages?before=${before}`, { cache: "no-store", signal }).then((r) => json<ChannelMessage[]>(r)),
   postChannel: (id: string, body: string, attachments: string[] = [], replyTo?: number, spoken?: boolean, quote?: { text: string; label?: string; source?: string; context?: string } | null) =>
     fetch(`/api/world/channels/${id}/messages`, {
       method: "POST",
@@ -1813,7 +1962,7 @@ export const worldApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ last_id: lastId }),
     }),
-  people: () => fetch("/api/users", { cache: "no-store" }).then((r) => json<Person[]>(r)).then(withAvatars),
+  people: (signal?: AbortSignal) => fetch("/api/users", { cache: "no-store", signal }).then((r) => json<Person[]>(r)).then(withAvatars),
   setAvatar: (picture: Blob) =>
     fetch("/api/world/me/avatar", { method: "PUT", headers: { "content-type": picture.type }, body: picture }).then((r) => {
       if (r.status === 413) throw new Error("That picture is too big. Try a smaller one.");
@@ -2013,7 +2162,7 @@ export const worldApi = {
     fetch(`/api/world/environment/${encodeURIComponent(name)}`, { method: "DELETE" }).then((r) => {
       if (!r.ok) throw new Error(String(r.status));
     }),
-  items: () => fetch("/api/world/items", { cache: "no-store" }).then((r) => json<WorldItem[]>(r)),
+  items: (signal?: AbortSignal) => fetch("/api/world/items", { cache: "no-store", signal }).then((r) => json<WorldItem[]>(r)),
   item: (id: string) => fetch(`/api/world/items/${id}`, { cache: "no-store" }).then((r) => json<WorldItem>(r)),
   createList: (title: string, items: string[]) =>
     fetch("/api/world/items", {
@@ -2026,24 +2175,55 @@ export const worldApi = {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(patch),
-    }).then((r) => json<WorldItem>(r)),
+    })
+      .then((r) => json<WorldItem>(r))
+      .then((item) => {
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("world:items-stale"));
+        return item;
+      }),
   todos: () => fetch("/api/world/todos", { cache: "no-store" }).then((r) => json<Todo[]>(r)),
   away: (since: string) => fetch(`/api/world/away?since=${encodeURIComponent(since)}`, { cache: "no-store" }).then((r) => json<AwaySummary>(r)),
   todo: (id: string) => fetch(`/api/world/todos/${id}`, { cache: "no-store" }).then((r) => json<Todo>(r)),
   addTodo: (body: { text: string; priority?: number; due_at?: string; nudge_at?: string; repeat_nudge?: boolean }) =>
-    fetch("/api/world/todos", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => json<Todo>(r)),
+    fetch("/api/world/todos", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+      .then((r) => json<Todo>(r))
+      .then((todo) => {
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("world:todos-stale"));
+        return todo;
+      }),
   updateTodo: (id: string, patch: TodoPatch) =>
-    fetch(`/api/world/todos/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) }).then((r) => json<Todo>(r)),
+    fetch(`/api/world/todos/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) })
+      .then((r) => json<Todo>(r))
+      .then((todo) => {
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("world:todos-stale"));
+        return todo;
+      }),
   decideTodo: (id: string, index: number, proposal?: TodoProposal) =>
-    fetch(`/api/world/todos/${id}/decide`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ index, proposal }) }).then((r) => json<Todo>(r)),
+    fetch(`/api/world/todos/${id}/decide`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ index, proposal }) })
+      .then((r) => json<Todo>(r))
+      .then((todo) => {
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("world:todos-stale"));
+        return todo;
+      }),
   decideTodos: (id: string, picks: { index: number; proposal?: TodoProposal }[]) =>
-    fetch(`/api/world/todos/${id}/decide`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ picks }) }).then((r) => json<Todo>(r)),
-  clearTodoProposals: (id: string) => fetch(`/api/world/todos/${id}/proposals`, { method: "DELETE" }).then((r) => json<Todo>(r)),
+    fetch(`/api/world/todos/${id}/decide`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ picks }) })
+      .then((r) => json<Todo>(r))
+      .then((todo) => {
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("world:todos-stale"));
+        return todo;
+      }),
+  clearTodoProposals: (id: string) =>
+    fetch(`/api/world/todos/${id}/proposals`, { method: "DELETE" })
+      .then((r) => json<Todo>(r))
+      .then((todo) => {
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("world:todos-stale"));
+        return todo;
+      }),
   reorderTodos: (ids: string[]) =>
     fetch("/api/world/todos/order", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }) }).then((r) => {
       if (!r.ok) throw new Error(String(r.status));
     }),
-  tasks: () => fetch("/api/world/quests", { cache: "no-store" }).then((r) => json<TaskBrief[]>(r)),
+  tasks: (signal?: AbortSignal) => fetch("/api/world/quests", { cache: "no-store", signal }).then((r) => json<TaskBrief[]>(r)),
   updateQuest: (id: string, patch: QuestPatch) =>
     fetch(`/api/tasks/${id}`, {
       method: "PATCH",
@@ -2073,8 +2253,12 @@ export const worldApi = {
     assigned_agent_id?: string | null;
     assignee_user_id?: string | null;
     handoff_note?: string | null;
-  }) =>
-    fetch("/api/tasks", {
+    persistent?: boolean;
+    deadline_minutes?: number;
+    verify_command?: string | null;
+  }) => {
+    const persistent = Boolean(body.assigned_agent_id && body.persistent);
+    return fetch("/api/tasks", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -2085,8 +2269,16 @@ export const worldApi = {
         assigned_agent_id: body.assigned_agent_id ?? null,
         assignee_user_id: body.assigned_agent_id ? null : (body.assignee_user_id ?? null),
         handoff_note: body.handoff_note?.trim() || undefined,
+        ...(persistent
+          ? {
+              persistent: true,
+              deadline_minutes: body.deadline_minutes ?? 360,
+              verify_command: body.verify_command?.trim() || undefined,
+            }
+          : {}),
       }),
-    }).then((r) => json<TaskBrief>(r)),
+    }).then((r) => json<TaskBrief>(r));
+  },
   addMilestones: (taskId: string, items: MilestoneDraft[]) =>
     fetch(`/api/world/tasks/${taskId}/milestones`, {
       method: "POST",

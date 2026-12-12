@@ -163,6 +163,7 @@ export const TAB_POP_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 export const TAB_PILL = "absolute inset-0 -z-10 rounded-lg border-2 border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]";
 export const PANE_SEP = "\u0001";
 export const KEEP_ALIVE = 5;
+export const INACTIVE_KEEP_ALIVE = 2;
 export const NO_KEEP_VIEWS = new Set(["chat", "workshop"]);
 export const TAB_RELEASE_MS = 320;
 export const TAB_OUT_MS = 160;

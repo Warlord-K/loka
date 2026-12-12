@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { worldApi, type MessageMeta, type ShellRun } from "@/lib/world";
 import { BTN_SECONDARY_SM, CHUNKY } from "./styles";
 import { Shimmer } from "./work-ui";
+import { ThoughtMatrix } from "./thought-matrix";
 import { CornerCopy } from "./chat-kit";
 
 function fmtDuration(ms: number): string {
@@ -15,8 +16,20 @@ function fmtDuration(ms: number): string {
 
 function StatusBadge({ meta, run }: { meta: MessageMeta; run: ShellRun | null }) {
   const status = run?.status ?? meta.status;
-  if (status === "queued") return <Shimmer className="text-w-xs">Waiting for {meta.device ?? "device"}</Shimmer>;
-  if (status === "running") return <Shimmer className="text-w-xs">Running on {meta.device ?? "device"}</Shimmer>;
+  if (status === "queued")
+    return (
+      <span className="inline-flex items-center gap-1.5 text-w-xs">
+        <ThoughtMatrix mode="badge" badgeVariant="idle" className="size-3.5" />
+        <Shimmer>Waiting for {meta.device ?? "device"}</Shimmer>
+      </span>
+    );
+  if (status === "running")
+    return (
+      <span className="inline-flex items-center gap-1.5 text-w-xs">
+        <ThoughtMatrix mode="badge" badgeVariant="scan" className="size-3.5" />
+        <Shimmer>Running on {meta.device ?? "device"}</Shimmer>
+      </span>
+    );
   if (status === "cancelled") return <span className="text-w-xs font-semibold text-w-muted">Cancelled</span>;
   if (status === "failed" && (run?.exit_code ?? meta.exit_code) == null)
     return <span className="text-w-xs font-semibold text-w-danger">Failed</span>;

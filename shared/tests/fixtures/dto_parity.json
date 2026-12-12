@@ -194,6 +194,50 @@
     "x": 120.0,
     "y": 64.0
   },
+  "catalog_install": {
+    "attached_agent_id": "11111111-2222-4333-8444-000000000003",
+    "connector_provider": "linear",
+    "installed_id": "11111111-2222-4333-8444-000000000010",
+    "kind": "mcp_server",
+    "message": "Installed Sentry MCP server.",
+    "missing_keys": [
+      "SENTRY_AUTH_TOKEN"
+    ],
+    "name": "Sentry",
+    "slug": "sentry",
+    "status": "installed"
+  },
+  "catalog_item": {
+    "auth_kind": "api_key",
+    "category": "engineering",
+    "connector_provider": "linear",
+    "install_spec": {
+      "args": [
+        "-y",
+        "@sentry/mcp-server"
+      ],
+      "command": "npx",
+      "env": {
+        "SENTRY_AUTH_TOKEN": "${secret:SENTRY_AUTH_TOKEN}"
+      }
+    },
+    "installed": true,
+    "installed_id": "11111111-2222-4333-8444-000000000010",
+    "kind": "mcp_server",
+    "missing_keys": [
+      "SENTRY_AUTH_TOKEN"
+    ],
+    "name": "Sentry",
+    "required_keys": [
+      "SENTRY_AUTH_TOKEN"
+    ],
+    "slug": "sentry",
+    "summary": "Inspect error logs, stack traces, release regressions and live production issues in Sentry.",
+    "tags": [
+      "errors",
+      "monitoring"
+    ]
+  },
   "channel_member": {
     "emoji": "A",
     "member_id": "11111111-2222-4333-8444-000000000003",
@@ -268,6 +312,25 @@
     "topic": "Games and art",
     "unread": 3
   },
+  "chat_input_anchor": {
+    "agent_id": "11111111-2222-4333-8444-000000000003",
+    "agent_name": "Abhi",
+    "author_kind": "agent",
+    "created_at": "2026-12-11T09:06:40Z",
+    "excerpt": "Should we roll out to staging first or go straight to prod?",
+    "has_choices": true,
+    "has_drafts": false,
+    "id": "11111111-2222-4333-8444-000000000008",
+    "input_label": "Approve deploy plan",
+    "input_tag": "decision",
+    "kind": "chat",
+    "task_id": "11111111-2222-4333-8444-000000000005"
+  },
+  "constraint_check": {
+    "detail": "42 passed",
+    "name": "cargo test",
+    "status": "pass"
+  },
   "decision_summary": {
     "answered_by_agent": 2,
     "answered_by_lead": 1,
@@ -312,6 +375,16 @@
     "session_id": "11111111-2222-4333-8444-000000000006",
     "task_id": "11111111-2222-4333-8444-000000000005",
     "type": "task.updated"
+  },
+  "input_tag": {
+    "created_at": "2026-12-11T09:06:40Z",
+    "id": "11111111-2222-4333-8444-000000000008",
+    "label": "Decision",
+    "org_id": "11111111-2222-4333-8444-000000000001",
+    "owner_user_id": "11111111-2222-4333-8444-000000000002",
+    "position": 0,
+    "slug": "decision",
+    "tone": "amber"
   },
   "live_events": {
     "agent_typing": {
@@ -459,6 +532,10 @@
     "decision_status": "answered",
     "edited_at": "2026-12-11T09:08:40Z",
     "id": "11111111-2222-4333-8444-000000000008",
+    "input_label": "Approve deploy plan",
+    "input_resolution": "answered",
+    "input_resolved_at": "2026-12-11T09:08:40Z",
+    "input_tag": "decision",
     "kind": "chat",
     "last_reply_at": "2026-12-11T09:08:40Z",
     "meta": {
@@ -488,6 +565,7 @@
         "root": "root"
       }
     },
+    "needs_input": true,
     "reply_authors": [
       {
         "agent_id": null,
@@ -643,6 +721,27 @@
       "x": 10.0,
       "y": 20.0
     },
+    "catalog_install": {
+      "kind": "mcp_server",
+      "message": "Connect Google Calendar with OAuth.",
+      "missing_keys": [],
+      "name": "Google Calendar",
+      "slug": "google-calendar",
+      "status": "needs_oauth"
+    },
+    "catalog_item": {
+      "auth_kind": "none",
+      "category": "engineering",
+      "install_spec": {},
+      "installed": false,
+      "kind": "mcp_server",
+      "missing_keys": [],
+      "name": "Playwright Browser",
+      "required_keys": [],
+      "slug": "playwright",
+      "summary": "Automate real browser flows.",
+      "tags": []
+    },
     "channel_member": {
       "emoji": null,
       "member_id": "11111111-2222-4333-8444-000000000002",
@@ -680,6 +779,20 @@
       "topic": null,
       "unread": 0
     },
+    "chat_input_anchor": {
+      "agent_id": "11111111-2222-4333-8444-000000000003",
+      "author_kind": "agent",
+      "created_at": "2026-12-11T09:06:40Z",
+      "excerpt": "Check this before I proceed.",
+      "has_choices": false,
+      "has_drafts": false,
+      "id": "11111111-2222-4333-8444-000000000008",
+      "input_label": "Needs your input"
+    },
+    "constraint_check": {
+      "name": "verify",
+      "status": "unknown"
+    },
     "decision_summary": {
       "answered_by_agent": 0,
       "answered_by_lead": 0,
@@ -714,6 +827,15 @@
       "task_id": null,
       "type": "agent.status"
     },
+    "input_tag": {
+      "created_at": "2026-12-11T09:06:40Z",
+      "id": "11111111-2222-4333-8444-000000000008",
+      "label": "Review",
+      "owner_user_id": "11111111-2222-4333-8444-000000000002",
+      "position": 4,
+      "slug": "review",
+      "tone": "ink"
+    },
     "message": {
       "agent_id": "11111111-2222-4333-8444-000000000003",
       "author_agent_id": null,
@@ -725,6 +847,7 @@
       "id": "11111111-2222-4333-8444-000000000008",
       "last_reply_at": null,
       "meta": null,
+      "needs_input": false,
       "reply_authors": null,
       "reply_count": 0,
       "reply_to": null,
@@ -746,6 +869,17 @@
       "task_id": "11111111-2222-4333-8444-000000000005",
       "title": "Open PR",
       "updated_at": "2026-12-11T09:06:40Z"
+    },
+    "persistent_summary": {
+      "active_cli": null,
+      "active_model": null,
+      "attempt_num": 0,
+      "best_git_sha": null,
+      "best_score": null,
+      "checks_passed": 0,
+      "checks_total": 0,
+      "deadline_at": null,
+      "paused_remaining_secs": null
     },
     "presence_canvas_payload": {
       "here": false,
@@ -793,6 +927,44 @@
     "readiness": {
       "clis": [],
       "features": []
+    },
+    "reasoning_attempt": {
+      "approach": "",
+      "attempt_num": 1,
+      "checks_summary": [],
+      "cli": "",
+      "cost_usd": 0.0,
+      "created_at": "2026-12-11T09:06:40Z",
+      "duration_secs": 0,
+      "git_sha": null,
+      "hypothesis": "",
+      "id": "11111111-2222-4333-8444-00000000005c",
+      "key_learning": "",
+      "model": "",
+      "outcome": "inconclusive",
+      "run_id": null,
+      "score": null,
+      "session_id": null,
+      "task_id": "11111111-2222-4333-8444-000000000005"
+    },
+    "reasoning_state": {
+      "best_attempt_id": null,
+      "best_git_sha": null,
+      "best_score": null,
+      "constraints_status": [],
+      "dead_ends": [],
+      "deadline_at": null,
+      "hypothesis": "",
+      "next_plan": "",
+      "open_questions": [],
+      "paused_remaining_secs": null,
+      "pinned_guidance": "",
+      "revision": 0,
+      "session_id": null,
+      "task_id": "11111111-2222-4333-8444-000000000005",
+      "updated_at": "2026-12-11T09:06:40Z",
+      "updated_by_cli": null,
+      "updated_by_model": null
     },
     "report_brief": {
       "author_agent_id": null,
@@ -1021,6 +1193,17 @@
       "user_id": null
     }
   },
+  "persistent_summary": {
+    "active_cli": "claude",
+    "active_model": "sonnet",
+    "attempt_num": 3,
+    "best_git_sha": "abcdef123456",
+    "best_score": 0.92,
+    "checks_passed": 4,
+    "checks_total": 5,
+    "deadline_at": "2026-12-11T09:08:40Z",
+    "paused_remaining_secs": 3600
+  },
   "quest_wait": {
     "checks_run": 3,
     "condition_summary": "status_code == 200",
@@ -1079,6 +1262,60 @@
         "step": null
       }
     ]
+  },
+  "reasoning_attempt": {
+    "approach": "Updated invalidation trigger",
+    "attempt_num": 1,
+    "checks_summary": [
+      {
+        "detail": "42 passed",
+        "name": "cargo test",
+        "status": "pass"
+      }
+    ],
+    "cli": "claude",
+    "cost_usd": 0.42,
+    "created_at": "2026-12-11T09:08:40Z",
+    "duration_secs": 95,
+    "git_sha": "abcdef123456",
+    "hypothesis": "Retry with bounded cache invalidation",
+    "id": "11111111-2222-4333-8444-00000000005b",
+    "key_learning": "Targeted invalidation avoids contention",
+    "model": "sonnet",
+    "outcome": "improved",
+    "run_id": "11111111-2222-4333-8444-000000000007",
+    "score": 0.92,
+    "session_id": "11111111-2222-4333-8444-000000000006",
+    "task_id": "11111111-2222-4333-8444-000000000005"
+  },
+  "reasoning_state": {
+    "best_attempt_id": "11111111-2222-4333-8444-00000000005b",
+    "best_git_sha": "abcdef123456",
+    "best_score": 0.92,
+    "constraints_status": [
+      {
+        "detail": "42 passed",
+        "name": "cargo test",
+        "status": "pass"
+      }
+    ],
+    "dead_ends": [
+      "Global lock caused deadlock"
+    ],
+    "deadline_at": "2026-12-11T09:08:40Z",
+    "hypothesis": "Retry with bounded cache invalidation",
+    "next_plan": "Run full verify command",
+    "open_questions": [
+      "Check empty cache case"
+    ],
+    "paused_remaining_secs": 3600,
+    "pinned_guidance": "Preserve backwards compatibility",
+    "revision": 4,
+    "session_id": "11111111-2222-4333-8444-000000000006",
+    "task_id": "11111111-2222-4333-8444-000000000005",
+    "updated_at": "2026-12-11T09:08:40Z",
+    "updated_by_cli": "claude",
+    "updated_by_model": "sonnet"
   },
   "report_brief": {
     "author_agent_id": "11111111-2222-4333-8444-000000000003",
@@ -1311,6 +1548,17 @@
       }
     ],
     "pace": "normal",
+    "persistent_summary": {
+      "active_cli": "claude",
+      "active_model": "sonnet",
+      "attempt_num": 3,
+      "best_git_sha": "abcdef123456",
+      "best_score": 0.92,
+      "checks_passed": 4,
+      "checks_total": 5,
+      "deadline_at": "2026-12-11T09:08:40Z",
+      "paused_remaining_secs": 3600
+    },
     "plan_first": true,
     "plan_waiting": false,
     "pr_url": "https://github.com/acme/castle/pull/370",

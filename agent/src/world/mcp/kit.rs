@@ -240,6 +240,109 @@ impl Server {
                 }
                 Ok(text)
             }
+            "search_catalog" => {
+                let category = match arg("category") {
+                    Some(raw) => Some(
+                        loka_shared::kit_catalog::CatalogCategory::parse(raw)
+                            .ok_or_else(|| anyhow!("unknown catalog category {raw}"))?,
+                    ),
+                    None => None,
+                };
+                let kind = match arg("kind") {
+                    Some(raw) => Some(
+                        loka_shared::kit_catalog::CatalogItemKind::parse(raw)
+                            .ok_or_else(|| anyhow!("unknown catalog kind {raw}"))?,
+                    ),
+                    None => None,
+                };
+                let items = self
+                    .store
+                    .kit_catalog_for(
+                        self.caller.owner_user_id,
+                        self.caller.org_id,
+                        self.admin_reach().await,
+                        arg("query"),
+                        category,
+                        kind,
+                    )
+                    .await?;
+                if items.is_empty() {
+                    return Ok("No catalog tools or skills matched that search. Try broader words or leave query empty to browse everything.".into());
+                }
+                let lines: Vec<String> = items
+                    .into_iter()
+                    .take(12)
+                    .map(|item| {
+                        let kind_label = match item.kind {
+                            loka_shared::kit_catalog::CatalogItemKind::McpServer => "MCP server",
+                            loka_shared::kit_catalog::CatalogItemKind::Skill => "Skill",
+                        };
+                        let state = if item.installed {
+                            "installed".to_string()
+                        } else if !item.missing_keys.is_empty() {
+                            format!("needs key: {}", item.missing_keys.join(", "))
+                        } else if item.auth_kind == loka_shared::kit_catalog::CatalogAuthKind::Oauth {
+                            "1-click OAuth".to_string()
+                        } else {
+                            "ready to install".to_string()
+                        };
+                        format!(
+                            "- catalog:{} | {} ({}, {}, {}) - {}",
+                            item.slug,
+                            item.name,
+                            kind_label,
+                            item.category.as_str(),
+                            state,
+                            item.summary
+                        )
+                    })
+                    .collect();
+                Ok(format!(
+                    "{}\n\nPut catalog:<slug> alone on its own line in your reply to show a 1-click install card, or call install_catalog_item when you hold install and no OAuth or missing key is needed.",
+                    lines.join("\n")
+                ))
+            }
+            "install_catalog_item" => {
+                self.require(powers::INSTALL)?;
+                let owner = self.owner()?;
+                let slug = need("slug")?;
+                let global = args.get("global").and_then(Value::as_bool).unwrap_or(false);
+                self.require_global_install_access(global).await?;
+                let target = match arg("agent") {
+                    Some(agent) => Some(self.managed_agent(agent).await?),
+                    None => None,
+                };
+                let res = self
+                    .store
+                    .install_catalog_item(
+                        owner,
+                        self.caller.org_id,
+                        self.admin_reach().await,
+                        slug,
+                        target.as_ref().map(|a| a.id),
+                        global,
+                        false,
+                    )
+                    .await?;
+                match res.status {
+                    loka_shared::kit_catalog::CatalogInstallStatus::Installed => {
+                        let who = target
+                            .as_ref()
+                            .map(|a| format!(" Allowed on {}.", a.name))
+                            .unwrap_or_default();
+                        Ok(format!("{}{who}", res.message))
+                    }
+                    loka_shared::kit_catalog::CatalogInstallStatus::AlreadyInstalled => Ok(res.message),
+                    loka_shared::kit_catalog::CatalogInstallStatus::NeedsOauth => Ok(format!(
+                        "{} Put catalog:{} alone on a line in your reply so your person can connect it in one click.",
+                        res.message, res.slug
+                    )),
+                    loka_shared::kit_catalog::CatalogInstallStatus::NeedsKeys => Ok(format!(
+                        "{} Never ask for key values in chat. Put catalog:{} alone on a line in your reply so your person can open Settings > Keys and install it in one click.",
+                        res.message, res.slug
+                    )),
+                }
+            }
             "equip" => {
                 self.require(powers::INSTALL)?;
                 let target = self.managed_agent(need("agent")?).await?;

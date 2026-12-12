@@ -1,8 +1,10 @@
-import { FileText } from "@phosphor-icons/react";
+import { ArrowUpRight, FileText } from "@phosphor-icons/react";
 
 export const EMBED_CARD_BASE_CLASS =
-  "my-1 flex w-full max-w-lg flex-col gap-1 rounded-lg border-2 border-l-[6px] border-w-ink bg-w-card px-3 py-2 text-left no-underline shadow-[0_2px_0_rgb(var(--w-ink))]";
-export const EMBED_CARD_CLASS = `${EMBED_CARD_BASE_CLASS} transition-[transform,translate,scale,rotate,background-color] duration-100 hover:bg-w-field active:translate-y-px`;
+  "group/embed my-1 flex w-full max-w-[min(100%,32rem)] flex-col gap-1 rounded-xl border-[1.5px] border-w-line2 bg-w-card/95 px-3.5 py-2.5 text-left no-underline shadow-[0_2px_0_rgb(var(--w-line2)/0.85)]";
+export const EMBED_CARD_CLASS = `${EMBED_CARD_BASE_CLASS} transition-[border-color,background-color,box-shadow,transform,translate] duration-150 ease-w-out hover:border-w-ink/60 hover:bg-w-card hover:shadow-[0_2px_0_rgb(var(--w-ink)/0.25)] active:translate-y-px active:shadow-none motion-reduce:transition-colors motion-reduce:translate-none`;
+export const EMBED_ARROW_CLASS =
+  "shrink-0 text-w-faint transition-[transform,translate,color] duration-200 ease-w-out group-hover/embed:translate-x-0.5 group-hover/embed:-translate-y-0.5 group-hover/embed:text-w-strong motion-reduce:transition-colors motion-reduce:translate-none";
 
 export function plainReportExcerpt(text: string): string {
   return text
@@ -29,13 +31,21 @@ export function ReportEmbedContent({
 }) {
   const content = (
     <>
-      <span className="flex min-w-0 items-center gap-1.5 text-w-xs font-semibold text-w-muted">
-        <span className="shrink-0"><FileText size={12} weight="bold" /></span>
-        <span className="min-w-0 truncate">{["Page", folder, time].filter(Boolean).join(" · ")}</span>
+      <span className="flex w-full min-w-0 items-center gap-1.5 text-w-xs font-medium text-w-muted">
+        <span className="shrink-0 text-w-text2"><FileText size={12} weight="bold" /></span>
+        <span className="min-w-0 flex-1 truncate">{["Page", folder, time].filter(Boolean).join(" · ")}</span>
+        {onOpen && (
+          <ArrowUpRight
+            size={12}
+            weight="bold"
+            aria-hidden
+            className={EMBED_ARROW_CLASS}
+          />
+        )}
       </span>
       <span className="line-clamp-3 text-w-sm leading-snug text-w-text motion-safe:animate-w-fade">
-        <span className="block font-semibold">{title}</span>
-        <span className="block text-w-text2">{plainReportExcerpt(excerpt)}</span>
+        <span className="block font-semibold text-w-strong">{title}</span>
+        <span className="block text-w-xs text-w-text2">{plainReportExcerpt(excerpt)}</span>
       </span>
     </>
   );

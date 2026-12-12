@@ -55,7 +55,7 @@ pub async fn link_embed(Extension(_user): Extension<UserId>, Query(q): Query<Lin
     let preview = match cached(&q.url) {
         Some(hit) => hit,
         None => {
-            let fresh = link_preview::preview(&q.url).await.ok().filter(|p| p.title.is_some());
+            let fresh = link_preview::preview(&q.url).await.ok().filter(|p| p.title.is_some() || p.description.is_some() || p.image.is_some());
             remember(&q.url, fresh.clone());
             fresh
         }

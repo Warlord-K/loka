@@ -1205,17 +1205,43 @@ fn repo_line(repo: Option<&str>) -> String {
     }
 }
 
+pub(crate) fn persistent_reasoning_section(task: &AgentTask) -> String {
+    if !task.persistent_mode {
+        return String::new();
+    }
+    let deadline_note = match (task.persistent_deadline_at, task.persistent_paused_remaining_secs) {
+        (_, Some(rem)) => format!("Clock paused with {} remaining.", loka_shared::persistent_reasoning::format_duration_compact(i64::from(rem))),
+        (Some(deadline), None) => format!("Deadline: {} UTC.", deadline.format("%Y-%m-%d %H:%M")),
+        (None, None) => "Deadline-bounded iterative mode.".to_string(),
+    };
+    let verify_note = task
+        .verify_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|cmd| format!("\nDeterministic verify command (must pass before closing): `{cmd}`"))
+        .unwrap_or_default();
+    format!(
+        "\n\n[persistent reasoning mode]\n{deadline_note}{verify_note}\nManage your time across iterative attempts using `reasoning_checkpoint` (pass `clock_only: true` to check remaining time/budget, or record hypothesis, approach, outcome, git_sha, dead_ends, constraints_status, key_learning, and next_plan). Never repeat ruled-out dead ends; after 2 non-improving attempts, challenge your core assumptions and switch approach. Use `wait_for_condition` for long external waits (pauses your deadline clock at 0 AI tokens). Call `submit_report` with status `done` only once every constraint and verification check passes, or wrap up cleanly with your best verified state when the deadline approaches."
+    )
+}
+
 fn task_from(template: &str, task: &AgentTask, working_dir: &str) -> String {
     let repo_line = repo_line(task.repo.as_deref());
     let git_section = if task.repo.is_some() { REPO_GIT_SECTION } else { "" };
     let review_comments_section = if is_pr_review_task(task) { REVIEW_COMMENTS_SECTION } else { "" };
-    template
+    let persistent_section = persistent_reasoning_section(task);
+    let mut out = template
         .replace("{title}", &task.title)
         .replace("{description}", task.description.as_deref().unwrap_or(""))
         .replace("{working_dir}", working_dir)
         .replace("{repo_line}", &repo_line)
         .replace("{git_section}", git_section)
-        .replace("{review_comments_section}", review_comments_section)
+        .replace("{review_comments_section}", review_comments_section);
+    if !persistent_section.is_empty() {
+        out.push_str(&persistent_section);
+    }
+    out
 }
 pub fn review(task: &AgentTask, base_branch: &str) -> String {
     let inspect = match task.repo {
@@ -1807,6 +1833,12 @@ pub enum Action {
         text: String,
         #[serde(default)]
         next: Vec<String>,
+        #[serde(default)]
+        needs_input: bool,
+        #[serde(default, alias = "needs_input_label")]
+        input_label: Option<String>,
+        #[serde(default, alias = "needs_input_tag")]
+        input_tag: Option<String>,
     },
     StartTask {
         task_id: String,
@@ -2688,6 +2720,7 @@ pub fn contract_open(kind: &str, session: &loka_shared::world::AgentSession, out
             submitted_verdict: None,
             yielded_to_wait: false,
             pr_merged: false,
+            persistent: None,
         })
         .decision
         .contract_open()
@@ -3441,6 +3474,11 @@ report -->"#;
             past_prs: None,
             continue_from_task_id: None,
             capability_grant: None,
+            persistent_mode: false,
+            persistent_deadline_at: None,
+            persistent_paused_remaining_secs: None,
+            verify_command: None,
+            persistent_config: None,
         };
         let subscribed = inbox(1, "task.assigned", json!({ "task_id": task_id, "subscribed": true }));
         assert!(clarification_origin(&[subscribed], std::slice::from_ref(&task), None).is_none());
@@ -3598,6 +3636,11 @@ report -->"#;
             past_prs: None,
             continue_from_task_id: None,
             capability_grant: None,
+            persistent_mode: false,
+            persistent_deadline_at: None,
+            persistent_paused_remaining_secs: None,
+            verify_command: None,
+            persistent_config: None,
         };
         let with_repo = sample("Ship fix", Some("acme/app"));
         let no_repo = sample("Write analysis", None);
@@ -4198,12 +4241,39 @@ report -->"#;
         assert_eq!(
             actions,
             vec![
-                Action::Reply { text: "On it".into(), next: Vec::new() },
+                Action::Reply { text: "On it".into(), next: Vec::new(), needs_input: false, input_label: None, input_tag: None },
                 Action::StartTask { task_id: "abc".into(), brief: Some("do x".into()), clarification_source: Some("msg:answer12".into()), review: Some(true), reviewer: None, time_limit_minutes: None, milestones: Vec::new(), quest: Box::default() },
             ]
         );
     }
 
+    #[test]
+    fn reply_action_parses_needs_input_and_label() {
+        let out = "Need a call.\n<!-- actions\n[{\"type\":\"reply\",\"text\":\"Deploy to staging?\",\"needs_input\":true,\"input_label\":\"Approve staging deploy\",\"input_tag\":\"decision\"}]\nactions -->";
+        let (_, actions) = split_actions(out);
+        assert_eq!(
+            actions,
+            vec![Action::Reply {
+                text: "Deploy to staging?".into(),
+                next: Vec::new(),
+                needs_input: true,
+                input_label: Some("Approve staging deploy".into()),
+                input_tag: Some("decision".into()),
+            }]
+        );
+        let aliased = "<!-- actions\n[{\"type\":\"reply\",\"text\":\"Pick domain\",\"needs_input_label\":\"Choose OAuth domain\",\"needs_input_tag\":\"reply\"}]\nactions -->";
+        let (_, aliased_actions) = split_actions(aliased);
+        assert_eq!(
+            aliased_actions,
+            vec![Action::Reply {
+                text: "Pick domain".into(),
+                next: Vec::new(),
+                needs_input: false,
+                input_label: Some("Choose OAuth domain".into()),
+                input_tag: Some("reply".into()),
+            }]
+        );
+    }
     #[test]
     fn replies_carry_a_few_short_next_steps() {
         let out = "ok\n<!-- actions\n[{\"type\":\"reply\",\"text\":\"Done\",\"next\":[\" Open the PR \",\"open the pr\",\"\",\"Also fix the flaky test\",\"Write it up\",\"A fourth\"]}]\nactions -->";
@@ -4610,6 +4680,11 @@ report -->"#;
             past_prs: None,
             continue_from_task_id: None,
             capability_grant: None,
+            persistent_mode: false,
+            persistent_deadline_at: None,
+            persistent_paused_remaining_secs: None,
+            verify_command: None,
+            persistent_config: None,
         };
         let attempts = vec![
             AttemptBrief { attempt: 1, dir: ".".into(), report: None },
@@ -4870,6 +4945,11 @@ report -->"#;
             past_prs: None,
             continue_from_task_id: None,
             capability_grant: None,
+            persistent_mode: false,
+            persistent_deadline_at: None,
+            persistent_paused_remaining_secs: None,
+            verify_command: None,
+            persistent_config: None,
         };
         let standard = task_for(&task, "/work/q", loka_shared::ledgers::PromptScaffold::Standard);
         let frontier = task_for(&task, "/work/q", loka_shared::ledgers::PromptScaffold::Frontier);

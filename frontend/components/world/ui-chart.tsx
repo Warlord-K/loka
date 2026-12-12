@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { Segmented } from "./controls";
 import { WorldDataTable } from "./ui-data-table";
@@ -92,22 +92,83 @@ function Legend({ items }: { items: { name: string; color: string; detail?: stri
   );
 }
 
-function Tip({ x, width, title, rows }: { x: number; width: number; title: string; rows: { name: string; color: string; value: string }[] }) {
+function Tip({
+  open,
+  x,
+  halfMark,
+  width,
+  title,
+  rows,
+}: {
+  open: boolean;
+  x: number;
+  halfMark: number;
+  width: number;
+  title: string;
+  rows: { name: string; color: string; value: string }[];
+}) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const stateRef = useRef({ open: false, closedAt: 0 });
   const right = x > width / 2;
+
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current;
+    const card = cardRef.current;
+    const s = stateRef.current;
+    if (!wrap || !card) return;
+    if (!open) {
+      if (s.open) s.closedAt = performance.now();
+      s.open = false;
+      return;
+    }
+    const edge = 4;
+    const gap = 10;
+    const tipW = wrap.offsetWidth;
+    const rightX = x + halfMark + gap;
+    const leftX = x - halfMark - gap - tipW;
+    const preferLeft = right ? leftX >= edge : rightX + tipW > width - edge && leftX >= edge;
+    const chosen = preferLeft ? leftX : rightX;
+    const tx = Math.round(Math.max(edge, Math.min(Math.max(edge, width - tipW - edge), chosen)));
+    const warm = s.open || performance.now() - s.closedAt < 140;
+    if (!warm) wrap.style.transition = "none";
+    wrap.style.transform = `translate3d(${tx}px, 0, 0)`;
+    card.style.transformOrigin = preferLeft ? "100% 0%" : "0% 0%";
+    if (!warm) {
+      void wrap.offsetWidth;
+      wrap.style.transition = "";
+    }
+    s.open = true;
+  }, [open, x, halfMark, width, right, title, rows]);
+
   return (
     <div
-      role="status"
-      className="pointer-events-none absolute top-1 z-10 min-w-36 max-w-56 rounded-md border-2 border-w-ink bg-w-card px-2.5 py-2 text-w-xs shadow-[0_2px_0_rgb(var(--w-ink))]"
-      style={right ? { right: width - x + 10 } : { left: x + 10 }}
+      ref={wrapRef}
+      aria-hidden={!open}
+      className="pointer-events-none absolute left-0 top-1 z-10 will-change-transform transition-transform duration-200 ease-w-out motion-reduce:transition-none"
     >
-      <p className="truncate font-semibold text-w-strong">{title}</p>
-      {rows.map((row, i) => (
-        <p key={i} className="flex items-center gap-1.5 text-w-text2">
-          <Swatch color={row.color} />
-          <span className="truncate">{row.name}</span>
-          <span className="ml-auto pl-2 font-semibold tabular-nums text-w-strong">{row.value}</span>
-        </p>
-      ))}
+      <div
+        ref={cardRef}
+        role={open ? "status" : undefined}
+        data-open={open}
+        className={cn(
+          "min-w-36 max-w-56 rounded-lg border-2 border-w-ink bg-w-card/95 px-2.5 py-2 text-w-xs shadow-[0_3px_0_rgb(var(--w-ink)),0_10px_24px_-8px_rgb(var(--w-ink)/0.22)] backdrop-blur-xs",
+          "opacity-0 translate-y-1 scale-[0.96] transition-[opacity,transform,translate,scale] duration-120 ease-w-out",
+          "data-[open=true]:opacity-100 data-[open=true]:translate-y-0 data-[open=true]:scale-100 data-[open=true]:duration-180",
+          "motion-reduce:transition-opacity motion-reduce:translate-y-0 motion-reduce:scale-100",
+        )}
+      >
+        <p className="truncate font-semibold text-w-strong">{title}</p>
+        <div className="mt-1 space-y-0.5">
+          {rows.map((row, i) => (
+            <p key={i} className="flex items-center gap-1.5 text-w-text2">
+              <Swatch color={row.color} />
+              <span className="truncate">{row.name}</span>
+              <span className="ml-auto pl-2 font-semibold tabular-nums text-w-strong">{row.value}</span>
+            </p>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
@@ -128,8 +189,13 @@ function DataTable({ labels, series, unit }: { labels: string[]; series: ChartSe
 
 function Plot({ kind, labels, series, unit, stacked, width, u }: { kind: "bar" | "line" | "area"; labels: string[]; series: ChartSeries[]; unit?: string | null; stacked: boolean; width: number; u: number }) {
   const [active, setActive] = useState<number | null>(null);
-  const height = 13 * u;
+  const [lastActive, setLastActive] = useState<number | null>(null);
+  const height = Math.round((width < 360 ? 9.2 : 10.4) * u);
   const count = labels.length;
+  const select = (next: number | null) => {
+    setActive(next);
+    if (next !== null) setLastActive(next);
+  };
 
   const scale = useMemo(() => {
     const totals = stacked ? labels.map((_, i) => series.reduce((sum, s) => sum + (s.values[i] ?? 0), 0)) : series.flatMap((s) => s.values);
@@ -158,12 +224,13 @@ function Plot({ kind, labels, series, unit, stacked, width, u }: { kind: "bar" |
   const every = Math.max(1, Math.ceil(labelW / band));
   const clip = (text: string) => (text.length > 12 ? `${text.slice(0, 11)}…` : text);
 
+  const groups = stacked ? 1 : series.length;
+  const barGap = 2;
+  const barW = Math.max(1, Math.min(1.5 * u, (band * 0.72 - barGap * (groups - 1)) / groups));
+  const groupW = barW * groups + barGap * (groups - 1);
+
   const marks = () => {
     if (kind === "bar") {
-      const groups = stacked ? 1 : series.length;
-      const gap = 2;
-      const barW = Math.max(1, Math.min(1.5 * u, (band * 0.72 - gap * (groups - 1)) / groups));
-      const groupW = barW * groups + gap * (groups - 1);
       const radius = Math.min(4, barW / 2);
       return labels.map((_, i) => {
         let base = 0;
@@ -173,15 +240,15 @@ function Plot({ kind, labels, series, unit, stacked, width, u }: { kind: "bar" |
           const to = from + v;
           if (stacked) base = to;
           const top = Math.min(y(from), y(to));
-          const h = Math.max(0, Math.abs(y(to) - y(from)) - (stacked && k > 0 ? gap : 0));
-          const x = cx(i) - groupW / 2 + (stacked ? 0 : k * (barW + gap));
+          const h = Math.max(0, Math.abs(y(to) - y(from)) - (stacked && k > 0 ? barGap : 0));
+          const x = cx(i) - groupW / 2 + (stacked ? 0 : k * (barW + barGap));
           const tip = !stacked || k === series.length - 1;
           const r = tip ? Math.min(radius, h) : 0;
           const up = v >= 0;
           const d = up
             ? `M${x},${top + h}V${top + r}a${r},${r} 0 0 1 ${r},${-r}h${barW - 2 * r}a${r},${r} 0 0 1 ${r},${r}V${top + h}Z`
             : `M${x},${top}V${top + h - r}a${r},${r} 0 0 0 ${r},${r}h${barW - 2 * r}a${r},${r} 0 0 0 ${r},${-r}V${top}Z`;
-          return <path key={`${i}-${k}`} d={d} fill={slot(k)} opacity={active === null || active === i ? 1 : 0.45} />;
+          return <path key={`${i}-${k}`} d={d} fill={slot(k)} opacity={active === null || active === i ? 1 : 0.45} className="transition-opacity duration-150 ease-w-out motion-reduce:transition-none" />;
         });
       });
     }
@@ -213,18 +280,31 @@ function Plot({ kind, labels, series, unit, stacked, width, u }: { kind: "bar" |
 
   const pick = (clientX: number, target: Element) => {
     const rect = target.getBoundingClientRect();
-    const i = Math.floor((clientX - rect.left - pad.left) / band);
-    setActive(i >= 0 && i < count ? i : null);
+    const xPos = clientX - rect.left - pad.left;
+    if (xPos < 0 || xPos > innerW) {
+      select(null);
+      return;
+    }
+    const i = Math.min(count - 1, Math.max(0, Math.floor(xPos / band)));
+    select(i);
   };
 
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     setActive((cur) => {
-      const next = (cur ?? (e.key === "ArrowRight" ? -1 : count)) + (e.key === "ArrowRight" ? 1 : -1);
-      return Math.max(0, Math.min(count - 1, next));
+      const next = Math.max(0, Math.min(count - 1, (cur ?? (e.key === "ArrowRight" ? -1 : count)) + (e.key === "ArrowRight" ? 1 : -1)));
+      setLastActive(next);
+      return next;
     });
   };
+
+  const shown = active !== null && active < count ? active : lastActive !== null && lastActive < count ? lastActive : null;
+  const open = active !== null && active < count;
+  const tipRows = useMemo(
+    () => (shown !== null ? series.map((s, k) => ({ name: s.name, color: slot(k), value: chartValue(s.values[shown] ?? 0, unit) })) : []),
+    [series, shown, unit],
+  );
 
   return (
     <div className="relative w-full" style={{ height }}>
@@ -237,8 +317,8 @@ function Plot({ kind, labels, series, unit, stacked, width, u }: { kind: "bar" |
         className="absolute left-0 top-0 touch-pan-y rounded-md outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal"
         onPointerMove={(e) => pick(e.clientX, e.currentTarget)}
         onPointerDown={(e) => pick(e.clientX, e.currentTarget)}
-        onPointerLeave={() => setActive(null)}
-        onBlur={() => setActive(null)}
+        onPointerLeave={() => select(null)}
+        onBlur={() => select(null)}
         onKeyDown={onKey}
       >
         {scale.ticks.map((t, i) => (
@@ -259,14 +339,14 @@ function Plot({ kind, labels, series, unit, stacked, width, u }: { kind: "bar" |
           ) : null,
         )}
       </svg>
-      {active !== null && (
-        <Tip
-          x={cx(active)}
-          width={width}
-          title={labels[active]}
-          rows={series.map((s, k) => ({ name: s.name, color: slot(k), value: chartValue(s.values[active] ?? 0, unit) }))}
-        />
-      )}
+      <Tip
+        open={open}
+        x={shown !== null ? cx(shown) : 0}
+        halfMark={kind === "bar" ? groupW / 2 : 6}
+        width={width}
+        title={shown !== null ? labels[shown] : ""}
+        rows={tipRows}
+      />
     </div>
   );
 }
@@ -339,8 +419,8 @@ export function ChartView({ kind, title, labels, series, unit, stacked }: ChartP
   const u = box.unit;
   const caption = title?.trim() || (clean.length === 1 ? clean[0].name : "Chart");
   return (
-    <figure className="min-w-0 rounded-lg border-2 border-w-line bg-w-card p-3.5">
-      <figcaption className="mb-3 flex flex-wrap items-center gap-2">
+    <figure className="min-w-0 rounded-lg border-2 border-w-line bg-w-card p-3">
+      <figcaption className="mb-2 flex flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1">
           <span className="block truncate text-w-sm font-semibold leading-tight text-w-strong">{caption}</span>
         </div>

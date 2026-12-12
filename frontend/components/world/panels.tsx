@@ -5,9 +5,14 @@ import { CARD_LAYOUT, SEGMENT_SPRING } from "./motion";
 import { LayoutGroup, motion } from "motion/react";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { RelativeTime } from "./relative-time";
-import { ownsQuest, ScopeToggle, useEveryone } from "./scope";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, BellSimple, ChatCircleText, ClockCounterClockwise, CaretRight, Check, Flag, GitPullRequest, Hourglass, Plus, WarningCircle } from "@phosphor-icons/react";
+import { ownsQuest, ScopeToggle, setEveryone, useEveryone } from "./scope";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { computeActivityLanes, type ActivityLaneMeta } from "@/lib/activity-log";
+import { useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, BellSimple, ChatCircleText, ClockCounterClockwise, CaretRight, Check, Copy, Flag, GitPullRequest, Hourglass, MagnifyingGlass, Plus, Scroll, Terminal, UsersThree, WarningCircle } from "@phosphor-icons/react";
+import { useCopy } from "@/lib/copy";
+import { beginOptimisticInputClear, getWorldScopeTag, useWorldPrefetchers } from "@/lib/world-queries";
+import { ActivityLaneRail, ActivityPhasePill, ActivityPhaseRow, ActivityStepPreview, classifyToolKind, RaySpinner, RunActivitySummary, toolActionLabel, toolKindBarClass, ToolKindIcon, ToolKindTile, type ActivityToolKind } from "./agentic-ui";
 import { parseStatusError } from "./error-ui";
 import { TodoNudgeActions, focusTodo } from "./todos-ui";
 import { EventMark, eventGlyph } from "./event-glyphs";
@@ -29,19 +34,21 @@ import {
   type WorldEvent,
   type Person,
 } from "@/lib/world";
-import { SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PIXEL, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD, WINDOW } from "./styles";
+import { INPUTS_CLEARED_EVENT, type InputsClearedDetail } from "@/lib/chat-input-anchors";
+import { SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, FOCUS, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PIXEL, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD, WINDOW } from "./styles";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { SOLO } from "@/lib/edition";
 import { BoardColumn } from "./board-kit";
 import { requestSetup } from "./setup-hint";
 import { milestoneProgress } from "./milestones-ui";
 import { isDesktopApp } from "@/lib/desktop";
-import { WSelect } from "./controls";
+import { CollapsibleContent, CollapsibleDisclosure, CollapsibleSwap, Segmented, WSelect } from "./controls";
 import { CliPicker, ModelPicker, cliModelsFor, useBackendCatalog } from "./runtime-controls";
 import { FilterField } from "./filter-field";
 import { VoiceField } from "./voice-ui";
 import { useDraft } from "./drafts";
 import { CopyButton, DayDivider, MessageStamp, RichText, useAgentHandles } from "./chat-kit";
+import { openMessage } from "./message-links";
 import { Shimmer } from "./work-ui";
 import { ChatSkeleton, ListSkeleton } from "./skeleton";
 import { LocalPathContext } from "./local-path";
@@ -52,7 +59,7 @@ import { stripControlBlocks, useLiveRun } from "@/lib/live-stream";
 import { openReport } from "@/lib/reports";
 import { OpenWorkshop } from "./workbench/open-workshop";
 import { AssigneeBadge, assigneeName, formatCreateTaskError, NewTaskDialog, personName, QUEST_STATUSES, SelectionBar, StatusIcon, statusLabel, useQuestControls, type NewTaskDraft, type QuestViewer } from "./quest-ui";
-import { EmptyState, WindowHeader, ListEmpty, SidebarEdgeToggle } from "./settings-shell";
+import { EmptyStage, EmptyState, WindowHeader, ListEmpty, SidebarEdgeToggle } from "./settings-shell";
 import { runtimeName } from "@/lib/model-names";
 import { openRoomAsk, roomAsk } from "@/lib/quest-board";
 import { escapeTaken } from "@/lib/escape";
@@ -91,7 +98,7 @@ export function useWorldRefresh(refresh: () => void, match: (e: WorldEvent) => b
 
 export const ROLE_LABEL: Record<string, string> = {
   main: "Main mind",
-  task: "Executor",
+  task: "Builder",
   review: "Reviewer",
   aside: "Aside",
   designer: "Designer",
@@ -105,7 +112,7 @@ export function Header({ title, subtitle, onClose }: { title: string; subtitle?:
   );
 }
 
-const BUBBLE = "max-w-[min(92%,46rem)] select-text rounded-lg border-2 border-w-ink px-3 py-2 text-w-base leading-relaxed";
+const BUBBLE = "max-w-[min(92%,46rem)] select-text rounded-lg border border-w-line bg-w-card/55 px-3.5 py-3 text-w-base leading-relaxed";
 
 interface RunRequest {
   from: string;
@@ -176,10 +183,18 @@ function str(v: unknown): string {
   return typeof v === "string" ? v : "";
 }
 
+function record(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
 export function ReportCard({ card, handles, onOpenAgent }: { card: BlockCard; handles: Map<string, WorldAgent>; onOpenAgent: (id: string) => void }) {
   const d = card.data ?? {};
-  const findings = Array.isArray(d.findings) ? (d.findings as Record<string, unknown>[]) : [];
-  const followups = Array.isArray(d.followups) ? (d.followups as unknown[]).map(str).filter(Boolean) : [];
+  const summary = str(d.summary);
+  const findingsText = str(d.findings);
+  const findings = Array.isArray(d.findings) ? d.findings.filter(record) : [];
+  const outputs = Array.isArray(d.outputs) ? d.outputs.map(str).filter((output) => output && output !== summary) : [];
+  const checks = Array.isArray(d.checks) ? d.checks.filter(record).filter((check) => str(check.check)) : [];
+  const followups = Array.isArray(d.followups) ? d.followups.map(str).filter(Boolean) : [];
   const badge = card.kind === "verdict" ? str(d.verdict) : str(d.status);
   return (
     <div className="mt-2 rounded-xl border-2 border-w-line bg-w-card/70 px-4 py-3 text-w-sm leading-relaxed">
@@ -192,6 +207,35 @@ export function ReportCard({ card, handles, onOpenAgent }: { card: BlockCard; ha
         )}
       </p>
       {str(d.summary) && <RichText text={str(d.summary)} handles={handles} onOpenAgent={onOpenAgent} className="mt-1" />}
+      {outputs.length > 0 && (
+        <div className="mt-2">
+          <p className="text-w-xs font-semibold text-w-text2">Outputs</p>
+          <ul className="mt-1 ml-4 list-disc space-y-0.5">
+            {outputs.map((output, index) => <li key={index}><RichText text={output} handles={handles} onOpenAgent={onOpenAgent} /></li>)}
+          </ul>
+        </div>
+      )}
+      {checks.length > 0 && (
+        <div className="mt-2 divide-y divide-w-line border-y border-w-line">
+          {checks.map((check, index) => (
+            <CollapsibleDisclosure
+              key={index}
+              className="py-1.5 text-w-xs"
+              summaryClassName="w-full font-medium text-w-text2 hover:text-w-strong"
+              caretSize={10}
+              summary={
+                <>
+                  {str(check.result) && <span className="mr-1.5 font-mono text-w-2xs uppercase text-w-muted">{str(check.result)}</span>}
+                  {str(check.check)}
+                </>
+              }
+            >
+              {str(check.how) && <RichText text={str(check.how)} handles={handles} onOpenAgent={onOpenAgent} className="mt-1 pl-4 text-w-muted" />}
+            </CollapsibleDisclosure>
+          ))}
+        </div>
+      )}
+      {findingsText && <RichText text={findingsText} handles={handles} onOpenAgent={onOpenAgent} className="mt-2" />}
       {findings.length > 0 && (
         <ul className="mt-1 ml-4 list-disc space-y-0.5">
           {findings.map((f, i) => (
@@ -305,14 +349,6 @@ function stepPhrase(tool: string | null, body: string): string {
   }
 }
 
-function Reveal({ open, children }: { open: boolean; children: React.ReactNode }) {
-  return (
-    <div className={cn("grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none", open ? "grid-rows-[1fr]" : "grid-rows-[0fr]")}>
-      <div className="min-h-0 overflow-hidden">{children}</div>
-    </div>
-  );
-}
-
 interface ToolStep {
   call: RunEvent | null;
   result: RunEvent | null;
@@ -331,56 +367,160 @@ function pairSteps(events: RunEvent[]): ToolStep[] {
   return steps;
 }
 
-function StepRow({ step }: { step: ToolStep }) {
+function StepRow({
+  step,
+  laneMeta,
+  hasHelperLane,
+  running,
+}: {
+  step: ToolStep;
+  laneMeta: ActivityLaneMeta;
+  hasHelperLane: boolean;
+  running: boolean;
+}) {
   const [open, setOpen] = useState(false);
-  const label = step.call ? `${step.call.tool ?? "tool"} ${step.call.body}`.trim() : "Output";
+  const [copied, copy] = useCopy();
+  const tool = step.call?.tool ?? "tool";
+  const kind = classifyToolKind(tool);
+  const verb = step.call ? toolActionLabel(tool) : "Output";
+  const detail = step.call?.body.trim() ?? "";
   const output = step.result?.body.trim() ?? "";
   return (
-    <li className="rounded-md px-1.5 py-0.5">
-      <button
-        type="button"
-        onClick={() => output && setOpen((o) => !o)}
-        aria-expanded={output ? open : undefined}
-        className={cn("flex w-full min-w-0 items-center gap-1.5 text-left font-mono text-w-2xs text-w-text2", output && "hover:text-w-strong")}
-      >
-        <span className={cn("shrink-0 transition-transform duration-150", open && "rotate-90", !output && "opacity-0")}>
-          <CaretRight size={9} weight="bold" />
-        </span>
-        <span className="truncate">{label}</span>
-      </button>
-      {output && (
-        <Reveal open={open}>
-          <pre className="ml-4 mt-1 max-h-60 select-text overflow-auto whitespace-pre-wrap rounded-md bg-w-card p-2 font-mono text-w-2xs text-w-text2">{output}</pre>
-        </Reveal>
+    <li
+      className={cn(
+        "grid min-w-0 items-stretch gap-x-1.5",
+        hasHelperLane ? "grid-cols-[2.125rem_minmax(0,1fr)]" : "grid-cols-[1.25rem_minmax(0,1fr)]",
       )}
+    >
+      <ActivityLaneRail meta={laneMeta} hasHelperLane={hasHelperLane} running={running} done={Boolean(output)} />
+      <div
+        className={cn(
+          "my-0.5 min-w-0 rounded-lg border transition-[border-color,background-color] duration-150",
+          running
+            ? "border-w-teal/40 bg-w-aqua/20 px-2 py-[0.1875rem]"
+            : open
+              ? "border-w-line2 bg-w-paper/90 px-2 py-[0.1875rem] pb-2 shadow-[0_1px_0_rgb(var(--w-ink)/0.06)]"
+              : "border-transparent px-2 py-[0.1875rem] hover:border-w-line/70 hover:bg-w-sand/40",
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => output && setOpen((o) => !o)}
+          aria-expanded={output ? open : undefined}
+          className={cn("group flex min-h-6 w-full min-w-0 items-center gap-2 text-left text-w-xs text-w-text2", output && "hover:text-w-strong")}
+        >
+          <ToolKindIcon kind={kind} size={13} />
+          <span className="shrink-0 font-medium text-w-strong">{verb}</span>
+          {detail && <ActivityStepPreview kind={kind} preview={detail} running={running} />}
+          {running ? (
+            <span className="ml-auto inline-flex shrink-0 items-center gap-1 pl-2 text-w-3xs font-semibold text-w-link">
+              <RaySpinner size={10} variant="scan" />
+              <Shimmer>running</Shimmer>
+            </span>
+          ) : output ? (
+            <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-2">
+              <Check size={11} weight="bold" aria-hidden className="text-w-ok/85" />
+              <span className={cn("text-w-faint transition-transform duration-200 ease-w-out group-hover:text-w-strong motion-reduce:transition-none", open && "rotate-90 text-w-text2")}>
+                <CaretRight size={10} weight="bold" />
+              </span>
+            </span>
+          ) : null}
+        </button>
+        {output && (
+          <CollapsibleContent open={open}>
+            <div className="mt-2 border-t border-w-line/70 pt-2">
+              <div className="mb-1 flex items-center justify-between text-w-2xs font-medium text-w-muted">
+                <span>Result</span>
+                <button type="button" onClick={() => void copy(output)} className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-w-2xs font-medium text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong">
+                  {copied ? <Check size={10} weight="bold" className="text-w-ok" /> : <Copy size={10} weight="bold" />}
+                  {copied ? "Copied" : "Copy"}
+                </button>
+              </div>
+              <pre className="max-h-60 select-text overflow-auto whitespace-pre-wrap wrap-break-word rounded-lg border border-w-line bg-w-card p-2.5 font-mono text-w-2xs leading-relaxed text-w-text2">{output}</pre>
+            </div>
+          </CollapsibleContent>
+        )}
+      </div>
     </li>
   );
 }
 
-function ToolGroup({ events }: { events: RunEvent[] }) {
+function ToolGroup({ events, live = false }: { events: RunEvent[]; live?: boolean }) {
   const [open, setOpen] = useState(false);
-  const calls = events.filter((e) => e.kind === "tool");
+  const calls = useMemo(() => events.filter((e) => e.kind === "tool"), [events]);
   const steps = useMemo(() => pairSteps(events), [events]);
+  const kinds = useMemo(() => {
+    const seen = new Set<ActivityToolKind>();
+    for (const call of calls) seen.add(classifyToolKind(call.tool));
+    return [...seen].slice(0, 4);
+  }, [calls]);
+  const lanes = useMemo(
+    () =>
+      computeActivityLanes(
+        steps,
+        (s) => classifyToolKind(s.call?.tool ?? "tool"),
+        (s) => s.call?.body.trim() ?? "",
+      ),
+    [steps],
+  );
+  const hasRunningStep = live && steps.some((s) => Boolean(s.call && !s.result));
   return (
-    <div className={cn("text-w-xs text-w-muted", ENTER)}>
+    <div
+      className={cn(
+        "@container/tools min-w-0 max-w-full overflow-hidden rounded-xl border text-w-xs transition-[border-color,background-color,box-shadow] duration-200 ease-w-out",
+        hasRunningStep
+          ? "border-w-teal/45 bg-w-aqua/15"
+          : open
+            ? "border-w-line2 bg-w-card shadow-[0_2px_0_rgb(var(--w-ink)/0.08)]"
+            : "border-w-line bg-w-card/85 hover:border-w-line2 hover:bg-w-card",
+        ENTER,
+      )}
+    >
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-w-sand/70 hover:text-w-text2"
+        className="group flex w-full min-w-0 items-center gap-2 px-3 py-2.5 text-left text-w-text2 hover:text-w-strong"
       >
-        <span className="truncate">{toolSummary(calls)}</span>
-        <span className={cn("shrink-0 transition-transform duration-200", open && "rotate-90")}>
-          <CaretRight size={10} weight="bold" />
+        <span className="flex shrink-0 items-center gap-0.5">
+          {kinds.map((kind) => (
+            <ToolKindTile key={kind} kind={kind} size="xs" />
+          ))}
+        </span>
+        <span className="min-w-0 flex-1 truncate font-medium text-w-strong">
+          {hasRunningStep ? <Shimmer className="truncate">{toolSummary(calls)}</Shimmer> : toolSummary(calls)}
+        </span>
+        {calls.length > 0 && (
+          <span className="shrink-0 rounded-[0.3125rem] border border-w-line bg-w-paper px-1.5 py-0.5 font-mono text-w-3xs font-semibold tabular-nums text-w-muted">
+            {calls.length} {calls.length === 1 ? "step" : "steps"}
+          </span>
+        )}
+        <span className={cn("shrink-0 text-w-faint transition-transform duration-200 ease-w-out group-hover:text-w-strong motion-reduce:transition-none", open && "rotate-90 text-w-text2")}>
+          <CaretRight size={11} weight="bold" />
         </span>
       </button>
-      <Reveal open={open}>
-        <ol className="ml-1 mt-1 max-h-80 space-y-0.5 overflow-auto border-l-2 border-w-line pl-2">
-          {steps.map((step, i) => (
-            <StepRow key={step.call?.id ?? step.result?.id ?? i} step={step} />
-          ))}
-        </ol>
-      </Reveal>
+      <CollapsibleContent open={open}>
+        <div className="border-t border-w-line/70 px-2 pb-2 pt-2">
+          <ol className="max-h-80 overflow-y-auto overflow-x-hidden pr-0.5">
+            {steps.map((step, i) => {
+              const meta = lanes.rows[i];
+              const running = live && Boolean(step.call && !step.result);
+              return (
+                <Fragment key={step.call?.id ?? step.result?.id ?? i}>
+                  {meta.showPhase && (
+                    <ActivityPhaseRow
+                      phase={meta.phase}
+                      hasHelperLane={lanes.hasHelperLane}
+                      hasPrev={meta.hasPrev}
+                    />
+                  )}
+                  <StepRow step={step} laneMeta={meta} hasHelperLane={lanes.hasHelperLane} running={running} />
+                </Fragment>
+              );
+            })}
+          </ol>
+        </div>
+      </CollapsibleContent>
     </div>
   );
 }
@@ -390,11 +530,13 @@ function Clamp({ long, fade = "from-w-card", children }: { long: boolean; fade?:
   if (!long) return <>{children}</>;
   return (
     <div>
-      <div className={cn("relative transition-[max-height] duration-200 ease-out", open ? "max-h-[200rem]" : "max-h-64 overflow-hidden")}>
-        {children}
-        {!open && <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-linear-to-t to-transparent", fade)} />}
-      </div>
-      <button type="button" onClick={() => setOpen((o) => !o)} className="mt-1 text-w-xs font-semibold text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">
+      <CollapsibleSwap activeKey={open ? "open" : "clamped"}>
+        <div className={cn("relative", !open && "max-h-64 overflow-hidden")}>
+          {children}
+          {!open && <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-linear-to-t to-transparent", fade)} />}
+        </div>
+      </CollapsibleSwap>
+      <button type="button" onClick={() => setOpen((o) => !o)} className="mt-1 text-w-xs font-semibold text-w-link underline underline-offset-4 decoration-w-link/30 hover:decoration-w-link">
         {open ? "Show less" : "Show more"}
       </button>
     </div>
@@ -419,8 +561,19 @@ function toolDuration(milliseconds: number): string {
   return runDuration(milliseconds);
 }
 
-export function RunTiming({ run, events }: { run: SessionRun; events: RunEvent[] | undefined }) {
+export function RunTiming({
+  run,
+  events,
+  defaultOpen = false,
+  onSelectTool,
+}: {
+  run: SessionRun;
+  events: RunEvent[] | undefined;
+  defaultOpen?: boolean;
+  onSelectTool?: (toolId: string) => void;
+}) {
   const [allTools, setAllTools] = useState(false);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const tools = useMemo(() => toolTimingSpans(events), [events]);
   const created = Date.parse(run.created_at);
   const started = run.started_at ? Date.parse(run.started_at) : Number.NaN;
@@ -436,50 +589,89 @@ export function RunTiming({ run, events }: { run: SessionRun; events: RunEvent[]
   const start = total ? (before / total) * 100 : 0;
   const axisDuration = axis ? Math.max(1, axis.endMs - axis.startMs) : 1;
   const shownTools = allTools ? tools : tools.slice(0, 30);
+  const hoveredTool = hoveredId ? shownTools.find((t) => t.id === hoveredId) ?? null : null;
+
   return (
-    <figure aria-label="Measured run timing" className="ml-auto w-full max-w-[24rem] rounded-md border border-w-line bg-w-paper/65 px-2.5 py-2 text-w-2xs text-w-muted">
+    <figure
+      aria-label="Measured run timing"
+      className="@container/timing min-w-0 max-w-full overflow-hidden rounded-xl border border-w-line bg-w-card/85 px-3 py-2.5 text-w-2xs text-w-muted"
+    >
       {phase && (
         <dl className="grid gap-y-1.5">
-          <div className="grid grid-cols-[5.5rem_minmax(0,1fr)_3.5rem] items-center gap-x-2">
-            <dt>Before start</dt>
+          <div className="grid grid-cols-[4.75rem_minmax(0,1fr)_3.25rem] items-center gap-x-2 @sm/timing:grid-cols-[5.5rem_minmax(0,1fr)_3.5rem]">
+            <dt className="truncate font-medium text-w-text2">Before start</dt>
             <dd className="contents">
-              <span aria-hidden className="relative h-2 bg-w-line/60">
-                <span className="absolute inset-y-0 left-0 bg-w-gold" style={{ width: total ? `${start}%` : "0%" }} />
+              <span aria-hidden className="relative h-1.5 overflow-hidden rounded-xs bg-w-sand/85">
+                <span className="absolute inset-y-0 left-0 rounded-xs bg-w-gold" style={{ width: total ? `${start}%` : "0%" }} />
               </span>
-              <span className="text-right tabular-nums text-w-text2">{runDuration(before)}</span>
+              <span className="text-right font-mono tabular-nums text-w-text2">{runDuration(before)}</span>
             </dd>
           </div>
-          <div className="grid grid-cols-[5.5rem_minmax(0,1fr)_3.5rem] items-center gap-x-2">
-            <dt>Run</dt>
+          <div className="grid grid-cols-[4.75rem_minmax(0,1fr)_3.25rem] items-center gap-x-2 @sm/timing:grid-cols-[5.5rem_minmax(0,1fr)_3.5rem]">
+            <dt className="truncate font-medium text-w-text2">Run</dt>
             <dd className="contents">
-              <span aria-hidden className="relative h-2 bg-w-line/60">
-                <span className="absolute inset-y-0 bg-w-teal" style={{ left: `${start}%`, width: total ? `${100 - start}%` : "0%" }} />
+              <span aria-hidden className="relative h-1.5 overflow-hidden rounded-xs bg-w-sand/85">
+                <span className="absolute inset-y-0 rounded-xs bg-w-teal" style={{ left: `${start}%`, width: total ? `${100 - start}%` : "0%" }} />
               </span>
-              <span className="text-right tabular-nums text-w-text2">{runDuration(running)}</span>
+              <span className="text-right font-mono tabular-nums text-w-text2">{runDuration(running)}</span>
             </dd>
           </div>
         </dl>
       )}
       {axis && (
-        <details className={cn("group/tool", phase && "mt-2 border-t border-w-line pt-1.5")}>
-          <summary className="flex cursor-pointer list-none items-center gap-1.5 font-semibold text-w-text2 marker:hidden">
-            <CaretRight aria-hidden size={10} weight="bold" className="shrink-0 transition-transform duration-150 group-open/tool:rotate-90 motion-reduce:transition-none" />
-            <span>Tool timings ({tools.length})</span>
-          </summary>
+        <CollapsibleDisclosure
+          defaultOpen={defaultOpen}
+          className={cn(phase && "mt-2 border-t border-w-line/70 pt-2")}
+          summaryClassName="w-full font-semibold text-w-text2 hover:text-w-strong"
+          caretSize={10}
+          summary={
+            <span className="flex min-w-0 items-center justify-between gap-2">
+              <span className="truncate">Trace waterfall ({tools.length})</span>
+              <span className="shrink-0 font-mono text-w-3xs font-normal tabular-nums text-w-muted">
+                {hoveredTool
+                  ? `${hoveredTool.name} · +${toolDuration(hoveredTool.startedAtMs - axis.startMs)} · ${toolDuration(hoveredTool.durationMs)}`
+                  : toolDuration(axisDuration)}
+              </span>
+            </span>
+          }
+        >
           {phase && !axis.sharesRun && <p className="mt-1 text-w-faint">Scaled to recorded tools</p>}
-          <dl className="mt-1.5 grid gap-y-1.5">
+          <dl className="mt-2 grid gap-y-1" onMouseLeave={() => setHoveredId(null)}>
             {shownTools.map((tool) => {
               const left = ((tool.startedAtMs - axis.startMs) / axisDuration) * 100;
-              const width = (tool.durationMs / axisDuration) * 100;
+              const width = Math.max(1.5, (tool.durationMs / axisDuration) * 100);
+              const kind = classifyToolKind(tool.name);
+              const hot = hoveredId === tool.id;
               return (
-                <div key={tool.id} className="grid grid-cols-[5.5rem_minmax(0,1fr)_3.5rem] items-center gap-x-2">
-                  <dt className="truncate" title={tool.name}>{tool.name}</dt>
+                <div
+                  key={tool.id}
+                  onMouseEnter={() => setHoveredId(tool.id)}
+                  onClick={onSelectTool ? () => onSelectTool(tool.id) : undefined}
+                  className={cn(
+                    "grid grid-cols-[4.75rem_minmax(0,1fr)_3.25rem] items-center gap-x-2 rounded-[0.375rem] px-1 py-0.5 transition-colors @sm/timing:grid-cols-[6rem_minmax(0,1fr)_3.5rem]",
+                    hot && "bg-w-aqua/25",
+                    onSelectTool && "cursor-pointer",
+                  )}
+                >
+                  <dt className="flex min-w-0 items-center gap-1.5" title={tool.name}>
+                    <ToolKindIcon kind={kind} size={12} className="hidden @xs/timing:inline" />
+                    <span className={cn("truncate font-medium", hot ? "text-w-strong" : "text-w-text2")}>{toolActionLabel(tool.name)}</span>
+                  </dt>
                   <dd className="contents">
-                    <span aria-hidden className="relative h-2 bg-w-line/60">
-                      <span className="absolute inset-y-0 min-w-px bg-w-text2/75" style={{ left: `${left}%`, width: `${width}%` }} />
+                    <span aria-hidden className="relative h-2 overflow-hidden rounded-xs bg-w-sand/85">
+                      <span
+                        className={cn(
+                          "absolute inset-y-0 min-w-0.5 rounded-xs transition-opacity",
+                          toolKindBarClass(kind),
+                          hoveredId && !hot ? "opacity-45" : "opacity-100",
+                        )}
+                        style={{ left: `${left}%`, width: `${width}%` }}
+                      />
                     </span>
                     <span className="sr-only">Starts {toolDuration(tool.startedAtMs - axis.startMs)} after the axis start.</span>
-                    <span className="text-right tabular-nums text-w-text2">{toolDuration(tool.durationMs)}</span>
+                    <span className={cn("text-right font-mono tabular-nums", hot ? "font-semibold text-w-strong" : "text-w-text2")}>
+                      {toolDuration(tool.durationMs)}
+                    </span>
                   </dd>
                 </div>
               );
@@ -490,7 +682,7 @@ export function RunTiming({ run, events }: { run: SessionRun; events: RunEvent[]
               {allTools ? "Show fewer tools" : `Show ${tools.length - 30} more tools`}
             </button>
           )}
-        </details>
+        </CollapsibleDisclosure>
       )}
     </figure>
   );
@@ -498,11 +690,9 @@ export function RunTiming({ run, events }: { run: SessionRun; events: RunEvent[]
 
 export function StatusLine({ text }: { text: string }) {
   return (
-    <p role="status" aria-live="polite" className="flex items-center gap-2 px-1.5 text-w-xs text-w-text2">
-      <span key={text} className="truncate animate-[fade-in-up_160ms_ease-out_both] motion-reduce:animate-none">
-        <Shimmer>{text}</Shimmer>
-      </span>
-    </p>
+    <div className="px-1 py-0.5">
+      <ActivityPhasePill text={text} />
+    </div>
   );
 }
 
@@ -605,10 +795,30 @@ export function RunTurn({
     }
     return -1;
   }, [groupedTranscript]);
+  const activityCounts = useMemo(() => {
+    const counts: Partial<Record<ActivityToolKind, number>> = {};
+    if (hydrated) {
+      for (const b of transcript.blocks) {
+        if (b.kind === "tool") {
+          const k = classifyToolKind(b.tool);
+          counts[k] = (counts[k] ?? 0) + 1;
+        }
+      }
+    } else {
+      for (const e of events ?? []) {
+        if (e.kind === "tool") {
+          const k = classifyToolKind(e.tool);
+          counts[k] = (counts[k] ?? 0) + 1;
+        }
+      }
+    }
+    return counts;
+  }, [hydrated, transcript.blocks, events]);
+  const hasActivityCounts = Object.keys(activityCounts).length > 0;
   return (
     <>
       <DayDivider at={run.created_at} previous={previous} />
-      <div className={cn(BUBBLE, "group ml-auto bg-w-teal/15", ENTER)}>
+      <div className={cn("group ml-auto max-w-[min(92%,46rem)] select-text rounded-lg border border-w-teal/30 bg-w-aqua/20 px-3.5 py-3 text-w-sm leading-relaxed", ENTER)}>
         <p className="mb-1 flex flex-wrap items-center gap-1.5 text-w-xs font-semibold text-w-link">
           {request.from}
           {request.notes.map((n) => (
@@ -617,14 +827,18 @@ export function RunTurn({
             </span>
           ))}
         </p>
-        <div className="max-h-80 overflow-y-auto">
+        <div className="max-h-64 overflow-y-auto text-w-text">
           <RichText text={request.text || "(empty prompt)"} handles={handles} onOpenAgent={onOpenAgent} />
         </div>
-        <div className="mt-1 flex items-center justify-end gap-2">
-          <details className="mr-auto min-w-0 text-w-2xs text-w-text2">
-            <summary className="cursor-pointer">Full prompt</summary>
-            <pre className="mt-1 max-h-60 select-text overflow-auto whitespace-pre-wrap rounded-md bg-w-card p-2 font-mono text-w-2xs">{run.prompt}</pre>
-          </details>
+        <div className="mt-1.5 flex items-start justify-end gap-2 border-t border-w-teal/15 pt-1.5">
+          <CollapsibleDisclosure
+            className="mr-auto min-w-0 flex-1 text-w-2xs text-w-text2"
+            summary="Full prompt"
+            summaryClassName="font-medium text-w-muted hover:text-w-strong"
+            caretSize={10}
+          >
+            <pre className="mt-1.5 max-h-60 select-text overflow-auto whitespace-pre-wrap rounded-md border border-w-line bg-w-card p-2 font-mono text-w-2xs">{run.prompt}</pre>
+          </CollapsibleDisclosure>
           <CopyButton text={request.text} />
           <MessageStamp createdAt={run.created_at} />
         </div>
@@ -638,28 +852,33 @@ export function RunTurn({
           loading={transcript.loading}
         />
       )}
-      {(hasThinking || (hydrated && transcript.hasMore && !!transcript.prevCursor)) && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-w-line/60 pb-1 text-w-2xs text-w-muted">
-          {hydrated && transcript.hasMore && transcript.prevCursor && (
-            <button
-              type="button"
-              onClick={transcript.loadEarlier}
-              disabled={transcript.loadingMore}
-              className="rounded-md border border-w-line px-2 py-0.5 text-w-xs text-w-text2 transition-colors hover:bg-w-sand/60 hover:text-w-strong disabled:opacity-60"
-            >
-              {transcript.loadingMore ? <Shimmer>Loading earlier steps</Shimmer> : "Load earlier steps"}
-            </button>
-          )}
-          {hasThinking && (
-            <button
-              type="button"
-              onClick={() => setThinkingExpanded(!thinkingExpanded)}
-              className="ml-auto text-w-2xs text-w-muted transition-colors hover:text-w-text"
-            >
-              Reasoning: {thinkingExpanded ? "expanded" : "collapsed"}
-            </button>
-          )}
-        </div>
+      {(hasActivityCounts || hasThinking || (hydrated && transcript.hasMore && !!transcript.prevCursor)) && (
+        <RunActivitySummary
+          counts={activityCounts}
+          extra={
+            <>
+              {hydrated && transcript.hasMore && transcript.prevCursor && (
+                <button
+                  type="button"
+                  onClick={transcript.loadEarlier}
+                  disabled={transcript.loadingMore}
+                  className="rounded-md border border-w-line bg-w-card px-2 py-0.5 text-w-2xs font-medium text-w-text2 hover:bg-w-sand hover:text-w-strong disabled:opacity-60"
+                >
+                  {transcript.loadingMore ? <Shimmer>Loading earlier</Shimmer> : "Earlier steps"}
+                </button>
+              )}
+              {hasThinking && (
+                <button
+                  type="button"
+                  onClick={() => setThinkingExpanded(!thinkingExpanded)}
+                  className="rounded-md border border-w-line bg-w-card px-2 py-0.5 text-w-2xs font-medium text-w-text2 hover:bg-w-sand hover:text-w-strong"
+                >
+                  Reasoning: {thinkingExpanded ? "expanded" : "collapsed"}
+                </button>
+              )}
+            </>
+          }
+        />
       )}
       {hydrated ? (
         <>
@@ -673,6 +892,8 @@ export function RunTurn({
                 <TranscriptThinkingBlock
                   key={entry.id}
                   block={block}
+                  agent={agent}
+                  onOpenAgent={onOpenAgent}
                   quoteSource={quoteSource}
                   quoteLabel={`${agentName}'s reasoning`}
                 />
@@ -717,7 +938,7 @@ export function RunTurn({
             }
             const isLastFinal = idx === lastHydratedFinalIdx;
             return (
-              <div key={entry.id} className={cn(BUBBLE, "group relative bg-w-card", ENTER)}>
+              <div key={entry.id} className={cn(BUBBLE, "group relative", ENTER)}>
                 {clean && <CopyButton text={clean} className="absolute right-1.5 top-1.5 bg-w-card" />}
                 {clean && (
                   <Clamp long={clean.length > 1600}>
@@ -741,7 +962,7 @@ export function RunTurn({
             );
           })}
           {!hydratedHasCards && savedCards.length > 0 && (
-            <div className={cn(BUBBLE, "group relative bg-w-card", ENTER)}>
+            <div className={cn(BUBBLE, "group relative", ENTER)}>
               {savedCards.map((card, j) => (
                 <ReportCard key={j} card={card} handles={handles} onOpenAgent={onOpenAgent} />
               ))}
@@ -759,7 +980,7 @@ export function RunTurn({
                 type="button"
                 onClick={transcript.loadMore}
                 disabled={transcript.loadingMore}
-                className="rounded-md border border-w-line px-2 py-0.5 text-w-xs text-w-text2 transition-colors hover:bg-w-sand/60 hover:text-w-strong disabled:opacity-60"
+                className="rounded-md border border-w-line px-2 py-0.5 text-w-xs text-w-text2 hover:bg-w-sand/60 hover:text-w-strong disabled:opacity-60"
               >
                 {transcript.loadingMore ? <Shimmer>Loading more steps</Shimmer> : "Load more steps"}
               </button>
@@ -768,7 +989,7 @@ export function RunTurn({
         </>
       ) : (
         items.map((item, i) => {
-          if (item.kind === "tools") return <ToolGroup key={item.id} events={item.events} />;
+          if (item.kind === "tools") return <ToolGroup key={item.id} events={item.events} live={live && i === items.length - 1} />;
           if (item.kind === "error") {
             const parsed = parseStatusError(item.body);
             return (
@@ -793,9 +1014,18 @@ export function RunTurn({
             );
           }
           const { text, cards } = splitBlocks(item.body);
+          const sessionMatch = cards.length === 0 ? text.trim().match(/^Session started:\s+([0-9a-zA-Z_-]+)$/) : null;
+          if (sessionMatch) {
+            return (
+              <div key={item.id} className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-w-line bg-w-paper/70 px-2 py-1 font-mono text-w-2xs text-w-muted">
+                <Terminal size={11} weight="bold" aria-hidden className="shrink-0 text-w-faint" />
+                <span className="truncate">Session {sessionMatch[1]}</span>
+              </div>
+            );
+          }
           const lastText = !items.slice(i + 1).some((n) => n.kind === "text");
           return (
-            <div key={item.id} className={cn(BUBBLE, "group relative bg-w-card", ENTER)}>
+            <div key={item.id} className={cn(BUBBLE, "group relative", ENTER)}>
               {text && <CopyButton text={text} className="absolute right-1.5 top-1.5 bg-w-card" />}
               {text && (
                 <Clamp long={text.length > 1600}>
@@ -841,6 +1071,8 @@ export function RunTurn({
                   <LiveThinkingBlock
                     key={`t:${block.id}`}
                     block={block}
+                    agent={agent}
+                    onOpenAgent={onOpenAgent}
                     quoteSource={quoteSource}
                     quoteLabel={`${agentName}'s reasoning`}
                   />
@@ -912,7 +1144,13 @@ export function SessionTab({ sessionId, agents, onOpenAgent, onTitle }: { sessio
       .catch(() => setMissing(true));
   }, [sessionId, agents]);
   useEffect(load, [load]);
-  if (missing) return <p className="p-4 text-w-sm text-w-muted">This session is closed or you cannot open it.</p>;
+  if (missing) {
+    return (
+      <EmptyStage className="h-full">
+        <EmptyState size="lg" icon={ClockCounterClockwise} title="Session unavailable" description="This session is closed or you cannot open it." />
+      </EmptyStage>
+    );
+  }
   if (!session) return <ChatSkeleton rows={4} label="Opening the session" />;
   return (
     <div className="h-full overflow-hidden bg-w-paper">
@@ -1226,10 +1464,14 @@ export function SessionDetail({
           </div>
         )}
         {session.summary && (
-          <details className="mt-1 text-w-sm">
-            <summary className="cursor-pointer text-w-xs font-medium text-w-muted">Last report</summary>
+          <CollapsibleDisclosure
+            className="mt-1 text-w-sm"
+            summary="Last report"
+            summaryClassName="text-w-xs font-medium text-w-muted hover:text-w-strong"
+            caretSize={10}
+          >
             <pre className="mt-1 max-h-48 select-text overflow-auto whitespace-pre-wrap rounded-md bg-w-card p-2 font-sans text-w-xs">{session.summary}</pre>
-          </details>
+          </CollapsibleDisclosure>
         )}
       </div>
       <div
@@ -1241,7 +1483,11 @@ export function SessionDetail({
         }}
         className={cn("min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-3", ready ? "motion-safe:animate-w-fade" : "opacity-0")}
       >
-        {ready && runs.length === 0 && <EmptyState icon={ChatCircleText} title="No messages yet" description={workshop ? "Send a message below to start this session." : "Ask for a change below and the agent works on it here."} />}
+        {ready && runs.length === 0 && (
+          <EmptyStage className="min-h-60">
+            <EmptyState size="lg" icon={ChatCircleText} title="No messages yet" description={workshop ? "Send a message below to start this session." : "Ask for a change below and the agent works on it here."} />
+          </EmptyStage>
+        )}
         {hasEarlier && (
           <button type="button" onClick={loadEarlier} className="mx-auto block rounded-md border-2 border-w-line2 bg-w-field/70 px-3 py-1 text-w-xs text-w-text2 hover:border-w-ink">
             Show earlier
@@ -1424,20 +1670,12 @@ export function HistoryPanel({
   const [filter, setFilter] = useState("");
   const historyPane = usePaneWidth("history.list", 18, 13, 34);
   const [historyHidden, setHistoryHidden] = useState(false);
-  const [historyMoving, setHistoryMoving] = useState(false);
-  const historyMoveTimer = useRef<number | null>(null);
   useEffect(() => {
     try {
       setHistoryHidden(window.localStorage.getItem("world.history.list") === "hidden");
     } catch {}
-    return () => {
-      if (historyMoveTimer.current) window.clearTimeout(historyMoveTimer.current);
-    };
   }, []);
   const toggleHistory = () => {
-    setHistoryMoving(true);
-    if (historyMoveTimer.current) window.clearTimeout(historyMoveTimer.current);
-    historyMoveTimer.current = window.setTimeout(() => setHistoryMoving(false), 360);
     if (historyHidden) historyPane.set(null);
     setHistoryHidden((hidden) => {
       try {
@@ -1465,7 +1703,6 @@ export function HistoryPanel({
           className={cn(
             "min-h-0 flex-col border-w-line @2xl/history:flex @2xl/history:shrink-0 @2xl/history:overflow-hidden @2xl/history:border-r-2 @2xl/history:*:min-w-52",
             current ? "hidden" : "flex flex-1 @2xl/history:flex-none",
-            historyMoving && "@2xl/history:transition-[width,min-width,opacity,visibility] @2xl/history:duration-300 @2xl/history:ease-w-drawer motion-reduce:transition-none",
             historyHidden
               ? "@2xl/history:invisible @2xl/history:w-0! @2xl/history:min-w-0! @2xl/history:border-r-0 @2xl/history:opacity-0"
               : historyPane.custom ? "@2xl/history:w-(--pane-w)" : "@2xl/history:w-[30%] @2xl/history:min-w-60 @2xl/history:max-w-88",
@@ -1500,7 +1737,7 @@ export function HistoryPanel({
                   <button
                     type="button"
                     onClick={() => onNavigate(() => setSelected(s.id))}
-                    className={cn("w-full rounded-lg px-2.5 py-2.5 text-left text-w-sm transition-colors", selected === s.id ? NAV_ON : NAV_OFF)}
+                    className={cn("w-full rounded-lg px-2.5 py-2.5 text-left text-w-sm", selected === s.id ? NAV_ON : NAV_OFF)}
                   >
                     <span className="flex items-center gap-2">
                       <span className="min-w-0 flex-1 truncate font-semibold text-w-strong">{sessionTitle(s, agentNames.get(s.agent_id))}</span>
@@ -1528,7 +1765,7 @@ export function HistoryPanel({
               <button
                 type="button"
                 onClick={() => onNavigate(() => setSelected(null))}
-                className={cn("inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-w-xs font-semibold text-w-text2 transition-colors hover:bg-w-paper hover:text-w-strong", FOCUS)}
+                className={cn("inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-w-xs font-semibold text-w-text2 hover:bg-w-paper hover:text-w-strong", FOCUS)}
               >
                 <ArrowLeft size={13} weight="bold" aria-hidden />
                 All sessions
@@ -1539,7 +1776,7 @@ export function HistoryPanel({
           {current ? (
             <SessionDetail key={current.id} session={current} agents={agents} onSessionRefresh={refresh} onOpenAgent={onOpenAgent} />
           ) : (
-            <div className="grid flex-1 place-items-center p-6">
+            <EmptyStage>
               <EmptyState
                 size="lg"
                 icon={ClockCounterClockwise}
@@ -1550,7 +1787,7 @@ export function HistoryPanel({
                     : "Read any session as a conversation, with every tool step one click away."
                 }
               />
-            </div>
+            </EmptyStage>
           )}
         </div>
       </div>
@@ -1595,8 +1832,7 @@ function PeopleStrip({ tasks, people, person, onPick }: { tasks: TaskBrief[]; pe
     counts.set(t.assignee_user_id, (counts.get(t.assignee_user_id) ?? 0) + 1);
   }
   const shown = people.filter((p) => counts.has(p.id)).sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0) || personName(a).localeCompare(personName(b)));
-  if (shown.length === 0)
-    return <p className="px-4 pt-2 text-w-xs text-w-muted sm:px-5">No open tasks are assigned to people yet. Pick a person in a task&apos;s assignee menu to give it to them.</p>;
+  if (shown.length === 0) return null;
   return (
     <div role="radiogroup" aria-label="Person" className="flex gap-1.5 overflow-x-auto px-4 pt-2.5 sm:px-5">
       {[null, ...shown].map((p) => {
@@ -1608,7 +1844,7 @@ function PeopleStrip({ tasks, people, person, onPick }: { tasks: TaskBrief[]; pe
             role="radio"
             aria-checked={on}
             onClick={() => onPick(p?.id ?? null)}
-            className={cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border-2 px-2 text-w-xs font-semibold transition-colors duration-150", FOCUS, "focus-visible:ring-offset-0", on ? "border-w-ink bg-w-card text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))]" : "border-w-line bg-w-card/60 text-w-text2 hover:border-w-line2 hover:text-w-strong")}
+            className={cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2 text-w-xs font-medium", FOCUS, "focus-visible:ring-offset-0", on ? "border-w-teal bg-w-aqua/35 text-w-strong" : "border-w-line bg-w-card/50 text-w-text2 hover:border-w-line2 hover:text-w-strong")}
           >
             {p ? <PersonAvatar id={p.id} name={personName(p)} size={18} soft /> : null}
             <span className="max-w-36 truncate">{p ? personName(p) : "Everyone"}</span>
@@ -1637,6 +1873,7 @@ export function QuestBoard({
   createSignal?: number;
   hideCreateButton?: boolean;
 }) {
+  const prefetchers = useWorldPrefetchers();
   const tasks = useLiveQuests() ?? [];
   const setTasks = useSetLiveQuests();
   const [dragging, setDragging] = useState<string[] | null>(null);
@@ -1659,6 +1896,10 @@ export function QuestBoard({
   const everyone = useEveryone();
   const byId = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const others = useMemo(() => tasks.filter((t) => !ownsQuest(t, byId, viewer?.id)).length, [tasks, byId, viewer?.id]);
+  const hasTasksInAll = useMemo(
+    () => (everyone ? tasks.length > 0 : tasks.some((t) => ownsQuest(t, byId, viewer?.id))),
+    [everyone, tasks, byId, viewer?.id],
+  );
   const shown = useMemo(() => {
     return tasks.filter(
       (t) =>
@@ -1703,6 +1944,9 @@ export function QuestBoard({
           assigned_agent_id: draft.assigned_agent_id,
           assignee_user_id: draft.assignee_user_id,
           handoff_note: draft.handoff_note,
+          persistent: draft.persistent,
+          deadline_minutes: draft.deadline_minutes,
+          verify_command: draft.verify_command,
         });
         setTasks((prev) => {
           const withoutDup = prev.filter((item) => item.id !== created.id);
@@ -1729,33 +1973,168 @@ export function QuestBoard({
     e.dataTransfer.dropEffect = "move";
     if (over !== column) setOver(column);
   };
+  const emptyState = useMemo(() => {
+    if (shown.length > 0) return null;
+    if (filter.trim()) {
+      return {
+        icon: MagnifyingGlass,
+        title: "No tasks match your search",
+        description: `Nothing matched "${filter.trim()}". Try another keyword or clear the filter.`,
+        action: (
+          <button type="button" onClick={() => setFilter("")} className={BTN_SECONDARY_SM}>
+            Clear filter
+          </button>
+        ),
+      };
+    }
+    if (who === "people") {
+      return {
+        icon: UsersThree,
+        title: "No tasks assigned to people yet",
+        description: "Assign a task to yourself or a teammate to track human handoffs alongside agent work.",
+        action: (
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {canCreateTask && (
+              <button type="button" onClick={() => setCreating(true)} className={BTN_PRIMARY}>
+                <Plus size={14} weight="bold" />
+                New task
+              </button>
+            )}
+            {hasTasksInAll && (
+              <button type="button" onClick={() => pickWho("all")} className={BTN_SECONDARY}>
+                Show all tasks
+              </button>
+            )}
+          </div>
+        ),
+      };
+    }
+    if (who === "mine") {
+      return {
+        icon: UsersThree,
+        title: "Nothing assigned to you right now",
+        description: "Tasks handed to you show up here so you can pick them up without digging through the board.",
+        action: (
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {canCreateTask && (
+              <button type="button" onClick={() => setCreating(true)} className={BTN_PRIMARY}>
+                <Plus size={14} weight="bold" />
+                New task
+              </button>
+            )}
+            {hasTasksInAll && (
+              <button type="button" onClick={() => pickWho("all")} className={BTN_SECONDARY}>
+                Show all tasks
+              </button>
+            )}
+          </div>
+        ),
+      };
+    }
+    if (who === "agents") {
+      return {
+        icon: Scroll,
+        title: "No agent tasks yet",
+        description: "Give an agent a task and follow its progress from planning through pull request.",
+        action: (
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {canCreateTask && (
+              <button type="button" onClick={() => setCreating(true)} className={BTN_PRIMARY}>
+                <Plus size={14} weight="bold" />
+                New task
+              </button>
+            )}
+            {hasTasksInAll && (
+              <button type="button" onClick={() => pickWho("all")} className={BTN_SECONDARY}>
+                Show all tasks
+              </button>
+            )}
+            {!hasTasksInAll && !everyone && others > 0 && (
+              <button type="button" onClick={() => setEveryone(true)} className={BTN_SECONDARY}>
+                Show everyone&apos;s
+              </button>
+            )}
+          </div>
+        ),
+      };
+    }
+    if (!everyone && others > 0) {
+      return {
+        icon: Scroll,
+        title: "No tasks of yours yet",
+        description: `Your team has ${others} more. Switch to Everyone's to see them, or start a new task.`,
+        action: (
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {canCreateTask && (
+              <button type="button" onClick={() => setCreating(true)} className={BTN_PRIMARY}>
+                <Plus size={14} weight="bold" />
+                New task
+              </button>
+            )}
+            <button type="button" onClick={() => setEveryone(true)} className={BTN_SECONDARY}>
+              Show everyone&apos;s
+            </button>
+          </div>
+        ),
+      };
+    }
+    return {
+      icon: Scroll,
+      title: "Your tasks will live here",
+      description: "Create a task for an agent or a teammate and track every step from brief to shipped.",
+      action: canCreateTask ? (
+        <button type="button" onClick={() => setCreating(true)} className={BTN_PRIMARY}>
+          <Plus size={14} weight="bold" />
+          New task
+        </button>
+      ) : undefined,
+    };
+  }, [shown.length, filter, who, canCreateTask, hasTasksInAll, everyone, others]);
+
+  const emptyHasCreate = Boolean(emptyState && !filter.trim() && canCreateTask);
+
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-4 sm:px-5">
+    <div className="@container/board relative flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 border-b border-w-line bg-w-paper px-4 py-2.5 sm:px-5">
         <FilterField value={filter} onChange={setFilter} placeholder="Filter tasks" className="min-w-36 max-w-64 flex-1" />
         {filter && <span className="shrink-0 text-w-xs tabular-nums text-w-muted">{shown.length} of {tasks.length}</span>}
-        {!SOLO && <div role="radiogroup" aria-label="Whose tasks" className={cn(SEGMENT, "ml-auto")}>
-          {WHO.map(([value, label]) => (
-            <button key={value} type="button" role="radio" aria-checked={who === value} onClick={() => pickWho(value)} className={cn(SEGMENT_ITEM, who === value ? SEGMENT_ON : SEGMENT_OFF)}>
-              {label}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {!SOLO && (
+            <Segmented
+              ariaLabel="Whose tasks"
+              value={who}
+              onChange={pickWho}
+              options={WHO.map(([value, label]) => ({ value, label }))}
+            />
+          )}
+          {(who === "all" || who === "agents") && <ScopeToggle others={others} />}
+          {canCreateTask && !hideCreateButton && !emptyHasCreate && (
+            <button type="button" onClick={() => setCreating(true)} aria-label="New task" title="New task" className={cn(BTN_PRIMARY, "w-8 px-0 @lg/board:w-auto @lg/board:px-3")}>
+              <Plus size={14} weight="bold" />
+              <span className="sr-only @lg/board:not-sr-only">New task</span>
             </button>
-          ))}
-        </div>}
-        {(who === "all" || who === "agents") && <ScopeToggle others={others} className={SOLO ? "ml-auto" : undefined} />}
-        {canCreateTask && !hideCreateButton && (
-          <button type="button" onClick={() => setCreating(true)} className={BTN_PRIMARY_SM}>
-            <Plus size={13} weight="bold" />
-            New task
-          </button>
-        )}
+          )}
+        </div>
       </div>
       {who === "people" && (
         <PeopleStrip tasks={tasks} people={q.people} person={person} onPick={setPerson} />
       )}
-      <div className="flex min-h-0 flex-1 snap-x snap-mandatory items-start gap-3 overflow-x-auto scroll-px-4 px-4 pb-4 pt-3 sm:snap-none sm:px-5 sm:scroll-px-5">
+      {emptyState ? (
+        <EmptyStage>
+          <EmptyState
+            size="lg"
+            icon={emptyState.icon}
+            title={emptyState.title}
+            description={emptyState.description}
+            action={emptyState.action}
+          />
+        </EmptyStage>
+      ) : (
+      <div className="flex min-h-0 flex-1 snap-x snap-mandatory items-start gap-4 overflow-x-auto scroll-px-4 bg-w-paper px-4 pb-4 pt-4 @lg/board:snap-none @lg/board:px-5 @lg/board:scroll-px-5">
         {columns.map((col) => (
           <BoardColumn
             key={col.id}
+            fill
             label={col.label}
             count={col.items.length}
             icon={<StatusIcon status={col.id} />}
@@ -1813,10 +2192,18 @@ export function QuestBoard({
                         e.preventDefault();
                         openCompanionSource({ kind: "quest", id: t.id, title: t.title }, undefined, true);
                       }}
+                      onPointerEnter={() => prefetchers.questProps(t.id).onPointerEnter?.()}
+                      onPointerLeave={() => prefetchers.questProps(t.id).onPointerLeave?.()}
                       onMouseMove={() => q.hover(t.id)}
                       onMouseLeave={() => q.hover(null)}
-                      onFocus={() => q.hover(t.id)}
-                      onBlur={() => q.hover(null)}
+                      onFocus={() => {
+                        q.hover(t.id);
+                        prefetchers.questProps(t.id).onFocus?.();
+                      }}
+                      onBlur={() => {
+                        q.hover(null);
+                        prefetchers.questProps(t.id).onBlur?.();
+                      }}
                       onClickCapture={(e) => {
                         if (!(e.shiftKey || e.metaKey || e.ctrlKey) || !canEdit) return;
                         e.preventDefault();
@@ -1828,8 +2215,8 @@ export function QuestBoard({
                       }}
                       className={cn(
                         ITEM_CARD,
-                        "group relative px-3 py-2.5 text-w-sm outline-hidden [-webkit-user-drag:element] [transition-property:border-color,box-shadow,background-color,opacity,transform,translate,scale,rotate] hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-w-teal motion-reduce:transform-none",
-                        picked && "border-w-teal bg-w-aqua/70 hover:border-w-teal",
+                        "group relative rounded-md! px-3 py-3 text-w-sm outline-hidden [-webkit-user-drag:element] focus-visible:ring-2 focus-visible:ring-w-teal",
+                        picked && "border-w-teal! bg-w-aqua/45 hover:border-w-teal!",
                         dragging?.includes(t.id) && "opacity-50",
                         canEdit && "cursor-grab active:cursor-grabbing",
                       )}
@@ -1842,7 +2229,7 @@ export function QuestBoard({
                             onClick={(e) => q.open("status", t.id, e.currentTarget)}
                             title={`${statusLabel(t.status)}. Change status (S)`}
                             aria-label={`Status: ${statusLabel(t.status)}. Change status`}
-                            className="-m-0.5 mt-px grid shrink-0 place-items-center rounded-md p-0.5 transition-colors hover:bg-w-sand"
+                            className="-m-0.5 mt-px grid shrink-0 place-items-center rounded-md p-0.5 hover:bg-w-sand"
                           >
                             <StatusIcon status={t.status} />
                           </button>
@@ -1896,7 +2283,7 @@ export function QuestBoard({
                             aria-pressed={picked}
                             title="Select (X)"
                             className={cn(
-                              "absolute right-2 top-2 grid h-5 w-5 place-items-center rounded-[6px] border-2 shadow-[0_0_0_3px_rgb(var(--w-card))] transition-opacity",
+                              "absolute right-2 top-2 grid h-5 w-5 place-items-center rounded-[0.25rem] border bg-w-card transition-opacity",
                               picked ? "border-w-teal bg-w-teal text-w-strong opacity-100" : "border-w-line2 bg-w-field opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:hidden",
                               q.selected.size > 0 && "opacity-100 pointer-coarse:grid",
                             )}
@@ -1923,7 +2310,7 @@ export function QuestBoard({
                           </span>
                         )}
                         {a ? (
-                          <button type="button" onClick={() => onOpenAgent(a.id)} className="min-w-0 truncate font-medium transition-colors hover:text-w-link">
+                          <button type="button" onClick={() => onOpenAgent(a.id)} className="min-w-0 truncate font-medium hover:text-w-link">
                             {a.name}
                           </button>
                         ) : (
@@ -1936,7 +2323,7 @@ export function QuestBoard({
                             rel="noopener noreferrer"
                             onClick={(e) => e.stopPropagation()}
                             title="Open the pull request"
-                            className={cn(PILL_OK, "ml-auto shrink-0 transition-colors hover:border-w-ok")}
+                            className={cn(PILL_OK, "ml-auto shrink-0 hover:border-w-ok")}
                           >
                             <GitPullRequest size={11} weight="bold" />
                             PR
@@ -1950,6 +2337,7 @@ export function QuestBoard({
           </BoardColumn>
         ))}
       </div>
+      )}
       <SelectionBar
         count={q.selected.size}
         onStatus={(el) => q.open("status", null, el)}
@@ -2037,7 +2425,7 @@ export function describeNotification(e: WorldEvent, names: Map<string, string>):
       return `${str("by") || "Someone"} handed ${who} over to you.${keys.length ? ` Add ${keys.join(", ")} in Settings > Keys.` : ""}`;
     }
     case "attention.requested":
-      return `${who} needs your decision: ${str("text")}`;
+      return `${who} needs you: ${str("input_label") || str("text")}`;
     case "agent.budget":
       return p.paused ? `${who} paused for today: ${str("text")}` : `${who} is near its daily budget: ${str("text")}`;
     case "runner.disk_low":
@@ -2054,18 +2442,8 @@ export function describeNotification(e: WorldEvent, names: Map<string, string>):
   }
 }
 
-export function SlackMark({ size = 16 }: { size?: number }) {
-  return (
-    <svg viewBox="0 0 54 54" width={size} height={size} aria-hidden>
-      <g fill="none" fillRule="evenodd">
-        <path d="M19.712.133a5.381 5.381 0 0 0-5.376 5.387 5.381 5.381 0 0 0 5.376 5.386h5.376V5.52A5.381 5.381 0 0 0 19.712.133m0 14.365H5.376A5.381 5.381 0 0 0 0 19.884a5.381 5.381 0 0 0 5.376 5.387h14.336a5.381 5.381 0 0 0 5.376-5.387 5.381 5.381 0 0 0-5.376-5.386" fill="#36C5F0" />
-        <path d="M53.76 19.884a5.381 5.381 0 0 0-5.376-5.386 5.381 5.381 0 0 0-5.376 5.386v5.387h5.376a5.381 5.381 0 0 0 5.376-5.387m-14.336 0V5.52A5.381 5.381 0 0 0 34.048.133a5.381 5.381 0 0 0-5.376 5.387v14.364a5.381 5.381 0 0 0 5.376 5.387 5.381 5.381 0 0 0 5.376-5.387" fill="#2EB67D" />
-        <path d="M34.048 54a5.381 5.381 0 0 0 5.376-5.387 5.381 5.381 0 0 0-5.376-5.386h-5.376v5.386A5.381 5.381 0 0 0 34.048 54m0-14.365h14.336a5.381 5.381 0 0 0 5.376-5.386 5.381 5.381 0 0 0-5.376-5.387H34.048a5.381 5.381 0 0 0-5.376 5.387 5.381 5.381 0 0 0 5.376 5.386" fill="#ECB22E" />
-        <path d="M0 34.249a5.381 5.381 0 0 0 5.376 5.386 5.381 5.381 0 0 0 5.376-5.386v-5.387H5.376A5.381 5.381 0 0 0 0 34.25m14.336-.001v14.364A5.381 5.381 0 0 0 19.712 54a5.381 5.381 0 0 0 5.376-5.387V34.25a5.381 5.381 0 0 0-5.376-5.387 5.381 5.381 0 0 0-5.376 5.387" fill="#E01E5A" />
-      </g>
-    </svg>
-  );
-}
+import { SlackMark } from "../brand-marks";
+export { SlackMark } from "../brand-marks";
 
 function notificationGroup(e: WorldEvent, names: Map<string, string>): string {
   if (e.type === "todo.nudge") return `todo:${String(e.payload.todo_id)}`;
@@ -2078,9 +2456,11 @@ function notificationGroup(e: WorldEvent, names: Map<string, string>): string {
 
 
 function keepNotes(prev: Notifications, next: Notifications): Notifications {
-  const items = new Map((prev.items ?? []).map((i) => [i.id, i]));
+  const nextIds = new Set((next.items ?? []).map((i) => i.id));
+  const items = new Map((prev.items ?? []).filter((i) => i.kind !== "ask" || nextIds.has(i.id)).map((i) => [i.id, i]));
   for (const i of next.items ?? []) items.set(i.id, i);
-  const events = new Map(prev.events.map((e) => [e.seq, e]));
+  const keptSeqs = new Set([...items.values()].map((i) => i.seq));
+  const events = new Map(prev.events.filter((e) => keptSeqs.has(e.seq)).map((e) => [e.seq, e]));
   for (const e of next.events) events.set(e.seq, e);
   return { ...next, items: [...items.values()], events: [...events.values()].sort((a, b) => a.seq - b.seq) };
 }
@@ -2099,6 +2479,20 @@ export function openNotification(e: WorldEvent, onOpenAgent: (id: string) => voi
   else if (roomAsk(e)) openRoomAsk(roomAsk(e)!, e.agent_id);
   else if ((e.type.startsWith("task.") || e.type.startsWith("action.") || e.type.startsWith("review.") || e.type === "attention.requested") && e.task_id)
     window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: e.task_id, agentId: e.agent_id } }));
+  else if (e.type === "attention.requested" && e.agent_id && typeof e.payload.message_id === "string")
+    openMessage({
+      ref: e.payload.message_id,
+      kind: "agent",
+      agent_id: e.agent_id,
+      channel_id: null,
+      channel_name: null,
+      channel_kind: null,
+      author: "",
+      author_kind: "agent",
+      author_emoji: "",
+      excerpt: typeof e.payload.text === "string" ? e.payload.text : "",
+      created_at: e.created_at,
+    });
   else if (e.agent_id) onOpenAgent(e.agent_id);
   else return false;
   return true;
@@ -2126,6 +2520,7 @@ export function NotificationsPanel({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
+  const queryClient = useQueryClient();
   const [view, setView] = useState<"open" | "cleared">("open");
   const [history, setHistory] = useState<Notifications | null>(null);
   const [gone, setGone] = useState<Set<number>>(new Set());
@@ -2150,6 +2545,7 @@ export function NotificationsPanel({
   const names = useMemo(() => new Map(agents.map((a) => [a.id, a.name])), [agents]);
   const byId = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const itemOf = useMemo(() => new Map((shown?.items ?? []).map((i) => [i.seq, i.id])), [shown]);
+  const kindOf = useMemo(() => new Map((shown?.items ?? []).map((i) => [i.seq, i.kind])), [shown]);
   const list = useMemo(() => {
     const events = (shown?.events ?? []).filter((e) => !gone.has(e.seq));
     const newest = view === "open" ? [...events].reverse() : [...events].sort((a, b) => (itemOf.get(b.seq) ?? 0) - (itemOf.get(a.seq) ?? 0));
@@ -2165,15 +2561,50 @@ export function NotificationsPanel({
   const clear = (seqs: number[]) => {
     const ids = seqs.map((seq) => itemOf.get(seq)).filter((id): id is number => typeof id === "number");
     if (view !== "open" || !ids.length) return;
+    const seqSet = new Set(seqs);
+    const messageIds = (shown?.events ?? [])
+      .filter((e) => seqSet.has(e.seq) && e.type === "attention.requested" && typeof e.payload.message_id === "string")
+      .map((e) => e.payload.message_id as string);
     setGone((prev) => new Set([...prev, ...seqs]));
-    void worldApi.clearNotes({ ids }).then(onChanged).catch(onChanged);
+    const op = messageIds.length
+      ? beginOptimisticInputClear(queryClient, getWorldScopeTag(), { messageIds })
+      : null;
+    void worldApi
+      .clearNotes({ ids })
+      .then(() => {
+        op?.acknowledge();
+        onChanged();
+        window.dispatchEvent(new Event("world:notes-stale"));
+      })
+      .catch(() => {
+        op?.rollback();
+        setGone((prev) => {
+          const next = new Set(prev);
+          for (const seq of seqs) next.delete(seq);
+          return next;
+        });
+        onChanged();
+      });
   };
   const clearAll = () => {
+    const prevGone = gone;
     setGone(new Set((kept.events ?? []).map((e) => e.seq)));
-    void worldApi.clearNotes({ all: true }).then(onChanged).catch(onChanged);
+    const op = beginOptimisticInputClear(queryClient, getWorldScopeTag(), { all: true });
+    void worldApi
+      .clearNotes({ all: true })
+      .then(() => {
+        op.acknowledge();
+        onChanged();
+        window.dispatchEvent(new Event("world:notes-stale"));
+      })
+      .catch(() => {
+        op.rollback();
+        setGone(prevGone);
+        onChanged();
+      });
   };
   const open = (e: WorldEvent, seqs: number[]) => {
-    clear(seqs);
+    if (kindOf.get(e.seq) !== "ask") clear(seqs);
     openNotification(e, onOpenAgent);
   };
   const openCount = list.length && view === "open" ? list.reduce((n, g) => n + g.seqs.length, 0) : 0;
@@ -2190,7 +2621,7 @@ export function NotificationsPanel({
               role="tab"
               aria-selected={view === v}
               onClick={() => setView(v)}
-              className={cn("relative isolate h-6 rounded-md px-2 text-w-xs font-semibold transition-colors duration-150", FOCUS, "focus-visible:ring-offset-0", view === v ? "text-w-oninvert" : "text-w-text2 hover:text-w-strong")}
+              className={cn("relative isolate h-6 rounded-md px-2 text-w-xs font-semibold", FOCUS, "focus-visible:ring-offset-0", view === v ? "text-w-oninvert" : "text-w-text2 hover:text-w-strong")}
             >
               {view === v && <motion.span layoutId="notif-view-pill" transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute inset-0 -z-10 rounded-md bg-w-invert" />}
               {v === "open" ? "Open" : "Cleared"}
@@ -2199,7 +2630,13 @@ export function NotificationsPanel({
         </div>
         </LayoutGroup>
         {openCount > 0 && (
-          <button type="button" onClick={clearAll} className={cn("h-8 shrink-0 rounded-md px-2 text-w-xs font-semibold text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0")}>
+          <button
+            type="button"
+            onClick={clearAll}
+            title="Clear all notifications and dismiss waiting Needs-you items across agents"
+            aria-label="Clear all notifications and dismiss waiting Needs-you items across agents"
+            className={cn("h-8 shrink-0 rounded-md px-2 text-w-xs font-semibold text-w-text2 hover:bg-w-sand hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0")}
+          >
             Clear all
           </button>
         )}
@@ -2221,12 +2658,12 @@ export function NotificationsPanel({
         {list.map(({ event: e, seqs }, i) => {
           const pr = typeof e.payload.pr_url === "string" ? (e.payload.pr_url as string) : null;
           return (
-            <li key={e.seq} style={i < 10 ? { animationDelay: `${i * 30}ms` } : undefined} className="group relative flex flex-wrap items-start gap-x-3 gap-y-2 px-3.5 py-2.5 transition-colors hover:bg-w-sand/40 motion-safe:animate-w-row-in">
+            <li key={e.seq} style={i < 10 ? { animationDelay: `${i * 30}ms` } : undefined} className="group relative flex flex-wrap items-start gap-x-3 gap-y-2 px-3.5 py-2.5 hover:bg-w-sand/40 motion-safe:animate-w-row-in">
               <span className="mt-0.5 flex shrink-0">
                 <NoteIcon type={e.type} error={typeof e.payload.error === "string" && !!e.payload.error} agent={e.agent_id ? byId.get(e.agent_id) : undefined} />
               </span>
               <button type="button" onClick={() => open(e, seqs)} className={cn("min-w-0 flex-1 rounded-md text-left", FOCUS, "focus-visible:ring-offset-0")}>
-                <span className="line-clamp-3 wrap-break-word text-w-sm leading-snug text-w-text transition-colors group-hover:text-w-strong">
+                <span className="line-clamp-3 wrap-break-word text-w-sm leading-snug text-w-text group-hover:text-w-strong">
                   {describeNotification(e, names)}
                   {seqs.length > 1 && <span className={cn(TAG_X, "ml-1.5 align-middle")}>x{seqs.length}</span>}
                 </span>

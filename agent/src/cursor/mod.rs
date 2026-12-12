@@ -756,7 +756,8 @@ fn cursor_tool_summary(tool: &str, input: &serde_json::Value) -> String {
 fn sandbox_policy(opts: &CliOptions<'_>, sandbox_mode: crate::claude::sandbox::Mode, temp: Option<&Path>) -> Option<serde_json::Value> {
     let mut readable = opts.readable_files.clone();
     readable.extend(opts.image_paths.iter().cloned());
-    let extra_readonly = crate::cli::extra_readonly(&opts.environment);
+    let mut extra_readonly = crate::cli::extra_readonly(&opts.environment);
+    extra_readonly.extend(crate::cli::approved_readable_adc(&opts.environment));
     let extra_writable = crate::cli::extra_writable(&opts.environment);
     let approved_domains = opts
         .environment

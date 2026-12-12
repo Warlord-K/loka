@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use tracing::warn;
 use uuid::Uuid;
 
-use crate::routes::world::{attachment_meta, internal, load, opencode_allowed_for};
+use crate::routes::world::{attachment_meta, inline_files, internal, load, opencode_allowed_for};
 use crate::AppState;
 
 type Refusal = (StatusCode, Json<Value>);
@@ -44,6 +44,7 @@ pub struct Said<'a> {
 
 #[derive(Deserialize)]
 pub struct StartQuick {
+    #[serde(default)]
     text: String,
     #[serde(default)]
     attachments: Vec<Uuid>,
@@ -66,7 +67,7 @@ pub async fn start(
     Json(body): Json<StartQuick>,
 ) -> Result<(StatusCode, Json<Value>), Refusal> {
     let text = body.text.trim();
-    if text.is_empty() {
+    if text.is_empty() && body.attachments.is_empty() {
         return Err(refuse(StatusCode::BAD_REQUEST, "Write something first."));
     }
     let agent = load(&state, id).await.map_err(failed)?;
@@ -86,18 +87,26 @@ pub async fn start(
         return Err(refuse(StatusCode::CONFLICT, &problem));
     }
     let attachments = attachment_meta(&state, &viewer, &body.attachments).await.map_err(failed)?;
+    let files = inline_files(&state, viewer.org, &attachments).await.map_err(failed)?;
     let quote = state.world.clean_quote(&viewer, body.quote.as_ref()).await.map_err(|e| failed(internal(e)))?;
     let name = asker_name(&state, viewer.user).await.map_err(failed)?;
+    let names = attached_names(&attachments);
+    let title_hint = if text.is_empty() { names.first().map(String::as_str).unwrap_or("") } else { text };
     let session = state
         .world
-        .open_quick(Opening { agent_id: id, user_id: viewer.user, asker: &name, text, choice: &choice, thread_root: None })
+        .open_quick(Opening { agent_id: id, user_id: viewer.user, asker: &name, text: title_hint, choice: &choice, thread_root: None })
         .await
         .map_err(|e| refuse(StatusCode::CONFLICT, &e.to_string()))?;
     let memory = state.world.quick_memory_note(&session).await.map_err(|e| failed(internal(e)))?;
-    let prompt = quick::opening_prompt(&name, &quick::with_quote(text, quote.as_ref()), &attached_names(&attachments), memory.as_deref());
+    let mut prompt = quick::opening_prompt(&name, &quick::with_quote(text, quote.as_ref()), &names, memory.as_deref());
+    prompt.push_str(&quick::attachment_note(&attachments, &files));
     let said = Said { text, attachments: &attachments, spoken: body.spoken, quote: quote.as_ref() };
     let message = post_person(&state, &agent, &session, viewer.user, &said).await?;
-    let run = state.world.queue_quick(&session, &prompt).await.map_err(|e| refuse(StatusCode::CONFLICT, &e.to_string()))?;
+    let run = state
+        .world
+        .queue_quick_with_attachments(&session, &prompt, &attachments)
+        .await
+        .map_err(|e| refuse(StatusCode::CONFLICT, &e.to_string()))?;
     Ok((StatusCode::CREATED, Json(json!({ "session_id": session.id, "run_id": run.id, "message": message }))))
 }
 
@@ -211,17 +220,17 @@ pub async fn send(
     if let Some(card) = body.answers {
         return answer_card(&state, &viewer, &agent, &session, card, text).await;
     }
-    if text.is_empty() {
+    if text.is_empty() && body.attachments.is_empty() {
         return Err(refuse(StatusCode::BAD_REQUEST, "Write something first."));
     }
     let attachments = attachment_meta(&state, &viewer, &body.attachments).await.map_err(failed)?;
     let quote = state.world.clean_quote(&viewer, body.quote.as_ref()).await.map_err(|e| failed(internal(e)))?;
     let said = Said { text, attachments: &attachments, spoken: body.spoken, quote: quote.as_ref() };
-    let (message, run) = continue_session(&state, &agent, &session, viewer.user, &said).await?;
+    let (message, run) = continue_session(&state, &agent, &session, viewer.user, viewer.org, &said).await?;
     Ok((StatusCode::CREATED, Json(json!({ "session_id": session.id, "run_id": run, "message": message }))))
 }
 
-async fn ready_prompt(state: &AppState, agent: &WorldAgent, session: &AgentSession, said: &Said<'_>) -> Result<String, Refusal> {
+async fn ready_prompt(state: &AppState, agent: &WorldAgent, session: &AgentSession, org: Option<Uuid>, said: &Said<'_>) -> Result<String, Refusal> {
     if session.status == "archived" {
         return Err(refuse(StatusCode::CONFLICT, "This quick chat is closed. Start a new one."));
     }
@@ -230,9 +239,10 @@ async fn ready_prompt(state: &AppState, agent: &WorldAgent, session: &AgentSessi
     }
     let name = quick::asker_name(session);
     let names = attached_names(said.attachments);
+    let files = inline_files(state, org, said.attachments).await.map_err(failed)?;
     let prompt_text = quick::with_quote(said.text, said.quote);
     let started = state.world.quick_has_started(session.id).await.map_err(|e| failed(internal(e)))?;
-    let prompt = match (started, quick::thread_root(session)) {
+    let mut prompt = match (started, quick::thread_root(session)) {
         (true, _) => quick::next_prompt(&name, &prompt_text, &names),
         (false, root) => {
             let memory = state.world.quick_memory_note(session).await.map_err(|e| failed(internal(e)))?;
@@ -245,6 +255,7 @@ async fn ready_prompt(state: &AppState, agent: &WorldAgent, session: &AgentSessi
             }
         }
     };
+    prompt.push_str(&quick::attachment_note(said.attachments, &files));
     let plans = loka_shared::quests::waiting_plans_note(&state.world.waiting_plans(agent.id).await.map_err(|e| failed(internal(e)))?);
     Ok(if plans.is_empty() { prompt } else { format!("{prompt}\n\n{plans}") })
 }
@@ -254,11 +265,16 @@ async fn continue_session(
     agent: &WorldAgent,
     session: &AgentSession,
     user: Uuid,
+    org: Option<Uuid>,
     said: &Said<'_>,
 ) -> Result<(AgentMessage, Uuid), Refusal> {
-    let prompt = ready_prompt(state, agent, session, said).await?;
+    let prompt = ready_prompt(state, agent, session, org, said).await?;
     let message = post_person(state, agent, session, user, said).await?;
-    let run = state.world.queue_quick(session, &prompt).await.map_err(|e| refuse(StatusCode::CONFLICT, &e.to_string()))?;
+    let run = state
+        .world
+        .queue_quick_with_attachments(session, &prompt, said.attachments)
+        .await
+        .map_err(|e| refuse(StatusCode::CONFLICT, &e.to_string()))?;
     Ok((message, run.id))
 }
 
@@ -324,7 +340,8 @@ pub async fn reply_in_thread(
     said: &Said<'_>,
 ) -> Result<Option<AgentMessage>, StatusCode> {
     let text = said.text;
-    if agent.owner_user_id != Some(viewer.user) || text.is_empty() || text.starts_with('!') {
+    let has_attachments = said.attachments.as_array().is_some_and(|list| !list.is_empty());
+    if agent.owner_user_id != Some(viewer.user) || (text.is_empty() && !has_attachments) || text.starts_with('!') {
         return Ok(None);
     }
     if state.world.quick_device_problem(agent.id).await.map_err(internal)?.is_some() {
@@ -334,13 +351,15 @@ pub async fn reply_in_thread(
         Some(session) => session,
         None => {
             let name = asker_name(state, viewer.user).await?;
+            let names = attached_names(said.attachments);
+            let title_hint = if text.is_empty() { names.first().map(String::as_str).unwrap_or("") } else { text };
             let opened = state
                 .world
                 .open_quick(Opening {
                     agent_id: agent.id,
                     user_id: viewer.user,
                     asker: &name,
-                    text,
+                    text: title_hint,
                     choice: &AsideChoice::default(),
                     thread_root: Some(root),
                 })
@@ -357,7 +376,7 @@ pub async fn reply_in_thread(
     if quick::asker(&session) != Some(viewer.user) {
         return Ok(None);
     }
-    continue_session(state, agent, &session, viewer.user, said)
+    continue_session(state, agent, &session, viewer.user, viewer.org, said)
         .await
         .map(|(message, _)| Some(message))
         .map_err(|(status, _)| status)
@@ -373,7 +392,7 @@ pub async fn voice_request(
     call_id: &str,
 ) -> Result<(), Refusal> {
     let said = Said { text, attachments: &json!([]), spoken: true, quote: None };
-    let prompt = ready_prompt(state, agent, session, &said).await?;
+    let prompt = ready_prompt(state, agent, session, agent.org_id, &said).await?;
     let prompt = if context.is_empty() { prompt } else { format!("{prompt}\n\n[the call so far]\n{context}") };
     let prompt = loka_shared::voice::with_note(prompt, &json!({ "voice": true }));
     state

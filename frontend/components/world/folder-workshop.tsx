@@ -295,9 +295,9 @@ export function FolderWorkshop({
             {runners === null ? (
               <Shimmer className="text-w-sm">Loading your agents</Shimmer>
             ) : macs.length === 0 ? (
-              <EmptyState icon={Desktop} title="No Mac paired yet" description="Folder sessions run on this Mac. Connect it in Settings, under Devices." />
+              <EmptyState size="lg" icon={Desktop} title="No Mac paired yet" description="Folder sessions run on this Mac. Connect it in Settings, under Devices." />
             ) : mine.length === 0 ? (
-              <EmptyState icon={UsersThree} title="You have no agents yet" description="Make one from the task board first." />
+              <EmptyState size="lg" icon={UsersThree} title="You have no agents yet" description="Create an agent in Agents first, then pair it with a folder here." />
             ) : (
               <div className="grid grid-cols-1 gap-2 @md:grid-cols-2 @3xl:grid-cols-3">
                 {mine.map((a) => {
@@ -334,21 +334,38 @@ export function FolderWorkshop({
             <section>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <StepTitle step={2} title={`Choose a folder on ${macs[0].name}`} description="Edits land in your real files, not a copy." />
-                <div className="mb-3 flex items-center gap-2">
-                  {nativeAdd && (
-                    <button type="button" onClick={() => void addFolder()} className={BTN_SECONDARY}>
-                      <FolderPlus size={15} weight="bold" />
-                      Share a folder
-                    </button>
-                  )}
-                </div>
+                {folders.length > 0 && (
+                  <div className="mb-3 flex items-center gap-2">
+                    {nativeAdd && (
+                      <button type="button" onClick={() => void addFolder()} className={BTN_SECONDARY}>
+                        <FolderPlus size={15} weight="bold" />
+                        Share a folder
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               {needsUpdate && <p className="mb-2 text-w-sm text-w-danger">Update the Loka app to share folders from this Mac.</p>}
               {folders.length === 0 ? (
                 nativeAdd ? (
-                  <EmptyState icon={FolderPlus} title="No folders shared yet" description="Share a project folder and the agent can read and edit it." />
+                  <EmptyState
+                    size="lg"
+                    icon={FolderPlus}
+                    title="No folders shared yet"
+                    description="Share a project folder so your agent can read, edit, and run commands directly in your files."
+                    action={
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {nativeAdd && (
+                          <button type="button" onClick={() => void addFolder()} className={BTN_PRIMARY}>
+                            <FolderPlus size={15} weight="bold" />
+                            Share a folder
+                          </button>
+                        )}
+                      </div>
+                    }
+                  />
                 ) : (
-                  <EmptyState icon={WifiSlash} title="Open the Loka app" description="Folders are shared from the Loka app on this Mac." />
+                  <EmptyState size="lg" icon={WifiSlash} title="Open the Loka app" description="Folders are shared from the Loka app on this Mac." />
                 )
               ) : (
                 <ul className="grid gap-2 sm:grid-cols-2">

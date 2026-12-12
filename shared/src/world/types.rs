@@ -995,8 +995,69 @@ pub struct AgentMessage {
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_status: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub needs_input: bool,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_label: Option<String>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tag: Option<String>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_resolved_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_resolution: Option<String>,
 }
 
+pub const INPUT_RESOLUTION_ANSWERED: &str = "answered";
+pub const INPUT_RESOLUTION_QUOTED_REPLY: &str = "quoted_reply";
+pub const INPUT_RESOLUTION_REPLIED: &str = "replied";
+pub const INPUT_RESOLUTION_DISMISSED: &str = "dismissed";
+pub const INPUT_RESOLUTION_AGENT_RESOLVED: &str = "agent_resolved";
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct InputTag {
+    pub id: Uuid,
+    pub owner_user_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<Uuid>,
+    pub slug: String,
+    pub label: String,
+    pub tone: String,
+    pub position: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct ChatInputAnchor {
+    pub id: Uuid,
+    pub agent_id: Uuid,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    pub author_kind: String,
+    pub input_label: String,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tag: Option<String>,
+    pub excerpt: String,
+    pub created_at: DateTime<Utc>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub has_choices: bool,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub has_drafts: bool,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<Uuid>,
+}
 #[derive(Debug, Clone, Default)]
 pub struct NewEvent {
     pub event_type: String,

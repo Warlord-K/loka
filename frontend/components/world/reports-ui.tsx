@@ -4,7 +4,15 @@ import { ErrorState, InlineError } from "./error-ui";
 import { quoteProps } from "./quote";
 import { SOLO } from "@/lib/edition";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
+import { qk } from "@/lib/query-keys";
+import {
+  getWorldScopeTag,
+  seedReportDetailCache,
+  useWorldPrefetchers,
+  useWorldScopeTag,
+} from "@/lib/world-queries";
 import { applyLatest, latestOnly } from "@/lib/latest";
 import { guardedDetailLoader, mergeReportCandidates, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
@@ -46,8 +54,8 @@ import { PageFrame } from "./page-frame";
 import { PageShare } from "./page-share";
 import { FilterField } from "./filter-field";
 import { RelativeTime } from "./relative-time";
-import { ScopeToggle, useEveryone } from "./scope";
-import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, COUNT, EASE, FOCUS, ICON_BTN, NAV_GLIDE, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, WINDOW } from "./styles";
+import { ScopeToggle, setEveryone, useEveryone } from "./scope";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, COUNT, EASE, FOCUS, ICON_BTN, LIFT, NAV_GLIDE, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, WINDOW } from "./styles";
 import Glide from "./glide";
 import { Shimmer } from "./work-ui";
 import { scrollWithin } from "@/lib/scroll";
@@ -155,10 +163,9 @@ interface FolderNode {
 }
 
 const MAX_BYTES = 512 * 1024;
-const reportCache: Record<ReportCollection, ReportBrief[] | null> = { reports: null, workspaces: null };
 const PROSE = "text-w-md leading-[1.75] text-w-text [&_li]:my-1 [&_p]:my-3 [&_blockquote]:my-4 [&_ul]:my-3 [&_ol]:my-3";
-const TOOL_BTN = cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-w-xs font-medium text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong", EASE, FOCUS, "focus-visible:ring-offset-0");
-const TOOL_ICON = cn("grid h-8 w-8 shrink-0 place-items-center rounded-lg text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong", EASE, FOCUS, "focus-visible:ring-offset-0");
+const TOOL_BTN = cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-w-xs font-medium text-w-text2 hover:bg-w-sand hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0");
+const TOOL_ICON = cn("grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-muted hover:bg-w-sand hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0");
 const assumeLinkExists = () => true;
 
 function folderTree(reports: ReportBrief[]): FolderNode[] {
@@ -201,7 +208,7 @@ function RecentPicker({ items, agents, workspaces, onPick }: { items: ReportBrie
   const recent = [...items].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)).slice(0, 4);
   return (
     <div className="w-full max-w-xl">
-      <p className="text-w-lg font-semibold text-w-strong">{workspaces ? "Pick up where you left off" : "Pick a report to read"}</p>
+      <p className="text-w-lg font-semibold text-w-strong">{workspaces ? "Pick up where you left off" : "Pick a page to read"}</p>
       <p className="mt-1 text-w-sm text-w-muted">{workspaces ? "Your most recent workspaces." : "Recently updated, newest first. Search or browse the library for the rest."}</p>
       <ul className="mt-5 space-y-2">
         {recent.map((r) => {
@@ -212,7 +219,7 @@ function RecentPicker({ items, agents, workspaces, onPick }: { items: ReportBrie
               <button
                 type="button"
                 onClick={() => onPick(r.id)}
-                className={cn("group flex w-full items-start gap-3 rounded-xl border-2 border-w-line bg-w-card/60 px-4 py-3 text-left transition-[border-color,background-color,transform,translate,scale,rotate] duration-200 hover:-translate-y-px hover:border-w-line2 hover:bg-w-card active:translate-y-0 motion-reduce:transform-none", FOCUS)}
+                className={cn("group flex w-full items-start gap-3 rounded-lg bg-w-card/60 px-4 py-3 text-left transition-transform duration-150 ease-w-out hover:-translate-y-px hover:bg-w-card hover:shadow-[0_4px_0_rgb(var(--w-ink))] active:translate-y-0.5 active:shadow-none motion-reduce:translate-none", LIFT, FOCUS)}
               >
                 <span className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-w-sand text-w-text2">
                   {agent ? <AgentFace agent={agent} size={24} /> : workspaces ? <SquaresFour size={18} weight="duotone" /> : <Notebook size={18} weight="duotone" />}
@@ -224,7 +231,7 @@ function RecentPicker({ items, agents, workspaces, onPick }: { items: ReportBrie
                   </span>
                   {excerpt && <span className="mt-0.5 line-clamp-1 text-w-sm text-w-muted">{excerpt}</span>}
                 </span>
-                <ArrowRight size={14} weight="bold" className="mt-3 shrink-0 text-w-faint transition-[transform,translate,scale,rotate,color] duration-200 group-hover:translate-x-0.5 group-hover:text-w-text motion-reduce:transform-none" />
+                <ArrowRight size={14} weight="bold" className="mt-3 shrink-0 text-w-faint transition-[transform,translate,color] duration-200 ease-w-out group-hover:translate-x-0.5 group-hover:text-w-text motion-reduce:transition-colors motion-reduce:translate-none" />
               </button>
             </li>
           );
@@ -277,7 +284,7 @@ function FolderRow({ node, depth, scope, open, onToggle, onPick }: { node: Folde
   const active = scope.kind === "folder" && scope.path === node.path;
   return (
     <li>
-      <div className={cn("relative flex items-center gap-0.5 rounded-lg pr-2.5 text-w-sm transition-colors", EASE, active ? NAV_ON : NAV_OFF)} style={{ paddingLeft: depth === 0 && !node.children.length ? "0.625rem" : `${0.25 + depth * 0.85}rem` }}>
+      <div className={cn("relative flex items-center gap-0.5 rounded-lg pr-2.5 text-w-sm", active ? NAV_ON : NAV_OFF)} style={{ paddingLeft: depth === 0 && !node.children.length ? "0.625rem" : `${0.25 + depth * 0.85}rem` }}>
         <button
           type="button"
           onClick={() => onToggle(node.path)}
@@ -337,7 +344,7 @@ function LinkList({ title, items, onOpen }: { title: string; items: ReportBrief[
       <ul className="space-y-0.5">
         {items.map((r) => (
           <li key={r.id}>
-            <button type="button" onClick={() => onOpen(r)} className="group flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-w-sand/70">
+            <button type="button" onClick={() => onOpen(r)} className="group flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-w-sand/70">
               {r.kind === "canvas" ? <SquaresFour size={15} className="mt-0.5 shrink-0 text-w-muted group-hover:text-w-link" /> : <FileText size={15} className="mt-0.5 shrink-0 text-w-muted group-hover:text-w-link" />}
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-w-sm font-medium text-w-text">{r.title}</span>
@@ -492,22 +499,33 @@ export function ReportsPanel({
   onNotice?: (text: string) => void;
   onTitle?: (title: string) => void;
 }) {
+  const queryClient = useQueryClient();
+  const scopeTag = useWorldScopeTag();
+  const prefetchers = useWorldPrefetchers();
   const handles = useAgentHandles(agents);
   const everyone = useEveryone();
   const collection = selection.collection ?? (selection.detail ? reportCollection(selection.detail.report) : "reports");
+  const cachedInitialDetail = selection.id && !selection.draft
+    ? queryClient.getQueryData<ReportDetail>(qk.scoped(scopeTag).reportDetail(selection.id)) ?? null
+    : null;
   const initialDetail = selection.detail && selection.id === selection.detail.report.id && selection.detail.report.kind === "doc" && !selection.detail.report.practice && !selection.draft
     ? selection.detail
-    : null;
-  const [lists, setLists] = useState<Record<ReportCollection, ReportBrief[] | null>>(() => ({ ...reportCache }));
+    : cachedInitialDetail && cachedInitialDetail.report.kind === "doc" && !cachedInitialDetail.report.practice
+      ? cachedInitialDetail
+      : null;
+  const [lists, setLists] = useState<Record<ReportCollection, ReportBrief[] | null>>(() => ({
+    reports: queryClient.getQueryData<ReportBrief[]>(qk.scoped(scopeTag).reports("reports")) ?? null,
+    workspaces: queryClient.getQueryData<ReportBrief[]>(qk.scoped(scopeTag).reports("workspaces")) ?? null,
+  }));
   const all = lists[collection];
   const setCollection = useCallback((target: ReportCollection, reports: ReportBrief[]) => {
-    reportCache[target] = reports;
+    queryClient.setQueryData<ReportBrief[]>(qk.scoped(getWorldScopeTag()).reports(target), reports);
     setLists((current) => ({ ...current, [target]: reports }));
-  }, []);
+  }, [queryClient]);
   const clearCollection = useCallback((target: ReportCollection) => {
-    reportCache[target] = null;
+    queryClient.removeQueries({ queryKey: qk.scoped(getWorldScopeTag()).reports(target) });
     setLists((current) => current[target] === null ? current : { ...current, [target]: null });
-  }, []);
+  }, [queryClient]);
   const setAll = useCallback((reports: ReportBrief[]) => {
     setCollection(collection, reports);
   }, [collection, setCollection]);
@@ -583,14 +601,19 @@ export function ReportsPanel({
     setRevision(null);
   }, [revisionLoader]);
   const showRevision = useCallback((id: string, number: number) => {
+    const cached = queryClient.getQueryData<Revision>(qk.scoped(getWorldScopeTag()).reportRevision(id, number));
+    if (cached) setRevision(cached);
     const navigation = onBeginNavigation?.();
     const intent = revisionLoader.begin(() => (!navigation || navigation.current()) && modeRef.current === "history" && selectedRef.current === id && readerCurrentRef.current());
     void navigationDetails.reportRevision(intent, id, number).then((next) => {
-      if (next && intent.current()) setRevision(next);
+      if (next && intent.current()) {
+        queryClient.setQueryData<Revision>(qk.scoped(getWorldScopeTag()).reportRevision(id, number), next);
+        setRevision(next);
+      }
     }).catch(() => {
-      if (intent.current()) setRevision(null);
+      if (intent.current() && !cached) setRevision(null);
     });
-  }, [onBeginNavigation, revisionLoader]);
+  }, [onBeginNavigation, queryClient, revisionLoader]);
   const showCurrentRevision = useCallback(() => {
     onBeginNavigation?.();
     clearRevision();
@@ -790,6 +813,7 @@ export function ReportsPanel({
       .report(intent, id)
       .then((d) => {
         if (!d || !intent.current()) return;
+        seedReportDetailCache(queryClient, getWorldScopeTag(), d);
         setDetail(d);
         setMissing(false);
         setPanelFailure((failure) => failure?.kind === "detail" && failure.id === id ? null : failure);
@@ -799,6 +823,7 @@ export function ReportsPanel({
         if (e instanceof ReportError && e.status === 404) {
           const lost = detailRef.current?.report.id === id && detailRef.current.report.owner_user_id !== meRef.current && !deletedRef.current.has(id);
           const kind = detailRef.current?.report.kind;
+          queryClient.removeQueries({ queryKey: qk.scoped(getWorldScopeTag()).reportDetail(id) });
           setDetail(null);
           setMissing(true);
           if (lost) accessEndedRef.current(kind === "canvas" ? "workspace" : "page");
@@ -807,7 +832,7 @@ export function ReportsPanel({
           setPanelFailure({ kind: "detail", id, message: `Could not open this ${collection === "workspaces" ? "workspace" : "page"}.` });
         }
       });
-  }, [collection, detailLoader]);
+  }, [collection, detailLoader, queryClient]);
 
   useEffect(() => {
     void loadAll();
@@ -815,11 +840,12 @@ export function ReportsPanel({
   useEffect(() => {
     if (pane) return;
     const other: ReportCollection = collection === "workspaces" ? "reports" : "workspaces";
-    if (reportCache[other] !== null) return;
+    const cachedOther = queryClient.getQueryData<ReportBrief[]>(qk.scoped(getWorldScopeTag()).reports(other));
+    if (cachedOther !== undefined) return;
     let live = true;
     readReportCollection({ kind: other === "workspaces" ? "canvas" : "doc" }, () => live)
       .then((reports) => {
-        if (!reports || !live || reportCache[other] !== null) return;
+        if (!reports || !live) return;
         const mine = reports.filter((report) => reportCollection(report) === other);
         setCollection(other, mine);
         rememberLibraryEmpty(other, mine.length === 0);
@@ -828,7 +854,7 @@ export function ReportsPanel({
     return () => {
       live = false;
     };
-  }, [collection, pane, setCollection]);
+  }, [collection, pane, queryClient, setCollection]);
   useEffect(() => {
     if (!linkCandidatesNeeded) {
       linkRequests.begin();
@@ -908,18 +934,22 @@ export function ReportsPanel({
   useEffect(() => {
     if (mode !== "history" || !selected) return;
     const id = selected;
+    const cached = queryClient.getQueryData<RevisionBrief[]>(qk.scoped(getWorldScopeTag()).reportRevisions(id));
+    if (cached) setRevisions(cached);
     const intent = revisionListLoader.begin(() => modeRef.current === "history" && selectedRef.current === id && readerCurrentRef.current());
     navigationDetails
       .reportRevisions(intent, id)
       .then((next) => {
-        if (next && intent.current()) setRevisions(next);
+        if (next && intent.current()) {
+          queryClient.setQueryData<RevisionBrief[]>(qk.scoped(getWorldScopeTag()).reportRevisions(id), next);
+          setRevisions(next);
+        }
       })
       .catch(() => {
-        if (intent.current()) setRevisions([]);
+        if (intent.current() && !cached) setRevisions([]);
       });
     return () => revisionListLoader.invalidate();
-  }, [mode, selected, detail?.report.revision, revisionListLoader]);
-
+  }, [mode, queryClient, selected, detail?.report.revision, revisionListLoader]);
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const changeDraft = useCallback((change: (current: Draft) => Draft) => {
@@ -1030,12 +1060,40 @@ export function ReportsPanel({
     setSaveState(same(next, theirs) ? "saved" : "idle");
   };
 
+  const autosavePendingRef = useRef(false);
+  const persistRef = useRef(persist);
+  persistRef.current = persist;
+
   useEffect(() => {
-    if (mode !== "edit" || !selected || !draft || !dirty || conflict) return;
-    const t = window.setTimeout(() => void persist(), 1200);
+    if (mode !== "edit" || !selected || !draft || !dirty || conflict) {
+      autosavePendingRef.current = false;
+      return;
+    }
+    autosavePendingRef.current = true;
+    const t = window.setTimeout(() => {
+      autosavePendingRef.current = false;
+      void persist();
+    }, 1200);
     return () => window.clearTimeout(t);
   }, [mode, selected, draft, dirty, conflict, persist]);
 
+  useEffect(() => {
+    const flush = () => {
+      if (!autosavePendingRef.current) return;
+      autosavePendingRef.current = false;
+      void persistRef.current();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, []);
   const finishEdit = useCallback(() => {
     editorRef.current += 1;
     creatingRef.current = null;
@@ -1138,7 +1196,7 @@ export function ReportsPanel({
     const agent = agentId ? agents.find((a) => a.id === agentId) : undefined;
     if (agent)
       return (
-        <button type="button" onClick={() => onOpenAgent(agent.id)} className="inline-flex items-center gap-1.5 rounded-md font-medium text-w-text transition-colors hover:text-w-link">
+        <button type="button" onClick={() => onOpenAgent(agent.id)} className="inline-flex items-center gap-1.5 rounded-md font-medium text-w-text hover:text-w-link">
           <AgentFace agent={agent} size={18} />
           {agent.name}
         </button>
@@ -1173,12 +1231,17 @@ export function ReportsPanel({
       selectedRef.current = id;
       if (requested?.detail?.report.id === id) {
         const incoming = requested.detail;
+        seedReportDetailCache(queryClient, getWorldScopeTag(), incoming);
         setDetail((detail) => detail?.report.id === incoming.report.id && reportVersion(detail.report) > reportVersion(incoming.report)
           ? { ...incoming, report: { ...incoming.report, ...detail.report } }
           : incoming);
         setMissing(false);
+      } else if (id) {
+        const cached = queryClient.getQueryData<ReportDetail>(qk.scoped(getWorldScopeTag()).reportDetail(id)) ?? null;
+        setDetail((detail) => (detail?.report.id === id ? detail : cached));
+        setMissing(false);
       } else {
-        setDetail((detail) => detail?.report.id === id ? detail : null);
+        setDetail(null);
         setMissing(false);
       }
       setSelected(id);
@@ -1227,12 +1290,17 @@ export function ReportsPanel({
     if (selection.detail) {
       const incoming = selection.detail;
       detailLoader.invalidate();
+      seedReportDetailCache(queryClient, getWorldScopeTag(), incoming);
       setDetail((current) => current?.report.id === incoming.report.id && reportVersion(current.report) > reportVersion(incoming.report)
         ? { ...incoming, report: { ...incoming.report, ...current.report } }
         : incoming);
       setMissing(false);
+    } else if (selection.id) {
+      const cached = queryClient.getQueryData<ReportDetail>(qk.scoped(getWorldScopeTag()).reportDetail(selection.id)) ?? null;
+      setDetail((detail) => (detail?.report.id === selection.id ? detail : cached));
+      setMissing(false);
     } else {
-      setDetail((detail) => detail?.report.id === selection.id ? detail : null);
+      setDetail(null);
       setMissing(false);
     }
     selectedRef.current = selection.id;
@@ -1397,7 +1465,31 @@ export function ReportsPanel({
     const tagList = submission.tags.split(",").map((t) => t.trim()).filter(Boolean);
     try {
       const saved = await reportsApi.create({ title: submission.title, body: submission.body, folder: submission.folder, tags: tagList });
-      const savedDetail = { report: saved, backlinks: [], outlinks: [], can_edit: true, marks: [] };
+      const savedDetail: ReportDetail = { report: saved, backlinks: [], outlinks: [], can_edit: true, marks: [] };
+      seedReportDetailCache(queryClient, getWorldScopeTag(), savedDetail);
+      const savedBrief: ReportBrief = {
+        id: saved.id,
+        title: saved.title,
+        slug: saved.slug,
+        folder: saved.folder,
+        tags: saved.tags,
+        pinned: saved.pinned,
+        visibility: saved.visibility,
+        revision: saved.revision,
+        task_id: saved.task_id,
+        size: saved.body.length,
+        kind: saved.kind,
+        format: saved.format,
+        excerpt: saved.body.slice(0, 200),
+        owner_user_id: saved.owner_user_id,
+        author_user_id: saved.author_user_id,
+        author_agent_id: saved.author_agent_id,
+        updated_at: saved.updated_at,
+        created_at: saved.created_at,
+        item_count: 0,
+        open_marks: 0,
+      };
+      setAll(all ? [savedBrief, ...all.filter((r) => r.id !== saved.id)] : [savedBrief]);
       void loadAll();
       window.dispatchEvent(new CustomEvent(REPORTS_STALE, { detail: { report_id: saved.id } }));
       if (editorRef.current !== editor || selectedRef.current !== null || !draftRef.current) return;
@@ -1435,36 +1527,65 @@ export function ReportsPanel({
     if (!detail) return;
     const id = detail.report.id;
     const current = beginReportAction(id);
+    const prevDetail = detail;
+    const prevList = all;
+    const optimisticDetail: ReportDetail = { ...detail, report: { ...detail.report, ...change } };
     setError(null);
-    await reportsApi.update(id, change).catch(() => {
-      if (current()) setError("That change did not save. Try again.");
-    });
-    void loadAll();
-    if (current()) loadDetail(id, current);
+    setDetail(optimisticDetail);
+    seedReportDetailCache(queryClient, getWorldScopeTag(), optimisticDetail);
+    if (prevList) {
+      setAll(prevList.map((r) => (r.id === id ? { ...r, ...change } : r)));
+    }
+    try {
+      const updated = await reportsApi.update(id, change);
+      if (current()) {
+        const nextDetail: ReportDetail = { ...optimisticDetail, report: { ...optimisticDetail.report, ...updated } };
+        seedReportDetailCache(queryClient, getWorldScopeTag(), nextDetail);
+        setDetail(nextDetail);
+      }
+      void loadAll();
+    } catch {
+      if (current()) {
+        setDetail(prevDetail);
+        seedReportDetailCache(queryClient, getWorldScopeTag(), prevDetail);
+        if (prevList) setAll(prevList);
+        setError("That change did not save. Try again.");
+      }
+    }
   };
 
   const remove = async () => {
     if (!detail || !(await confirmAction(`Delete "${detail.report.title}" and its history for good?`, { action: "Delete", danger: true }))) return;
     const id = detail.report.id;
+    const prevDetail = detail;
+    const prevList = all;
     const current = beginReportAction(id);
     setError(null);
-    try {
-      await reportsApi.remove(id);
-    } catch {
-      if (current()) setError("Could not delete this page. Try again.");
-      return;
-    }
-    void loadAll();
-    window.dispatchEvent(new CustomEvent(REPORTS_STALE, { detail: { report_id: id, collection_only: true } }));
-    if (!current()) return;
+    deletedRef.current.add(id);
+    if (prevList) setAll(prevList.filter((r) => r.id !== id));
+    queryClient.removeQueries({ queryKey: qk.scoped(getWorldScopeTag()).reportDetail(id) });
     const selection = selectionRequests.begin();
     ownReader(selection);
     selectedRef.current = null;
     setDetail(null);
     setMissing(false);
     setSelected(null);
+    try {
+      await reportsApi.remove(id);
+      void loadAll();
+      window.dispatchEvent(new CustomEvent(REPORTS_STALE, { detail: { report_id: id, collection_only: true } }));
+    } catch {
+      deletedRef.current.delete(id);
+      if (prevList) setAll(prevList);
+      seedReportDetailCache(queryClient, getWorldScopeTag(), prevDetail);
+      if (current() || selectedRef.current === null) {
+        selectedRef.current = id;
+        setSelected(id);
+        setDetail(prevDetail);
+        setError("Could not delete this page. Try again.");
+      }
+    }
   };
-
   const restore = async (n: number) => {
     if (!detail || !(await confirmAction(`Restore revision ${n}? The current text stays in the history.`, { action: "Restore" }))) return;
     const id = detail.report.id;
@@ -1605,7 +1726,7 @@ export function ReportsPanel({
                   onClick={() => setScope(active ? { kind: "all" } : { kind: "tag", tag: t })}
                   aria-pressed={active}
                   className={cn(
-                    "inline-flex items-center gap-0.5 rounded-[0.3rem] border-[1.5px] px-1.5 py-0.5 text-w-xs transition-colors duration-150",
+                    "inline-flex items-center gap-0.5 rounded-[0.3rem] border px-1.5 py-0.5 text-w-xs",
                     FOCUS,
                     active ? "border-w-teal/60 bg-w-aqua font-medium text-w-link" : "border-w-line bg-w-paper/60 text-w-text2 hover:border-w-line2 hover:text-w-text",
                   )}
@@ -1632,7 +1753,7 @@ export function ReportsPanel({
   const searchSettled = Boolean(query.trim() && !searchPending && !searchError);
 
   const list = (
-    <div className={cn(query.trim() ? "" : "mt-4 border-t-2 border-w-line pt-3")}>
+    <div className={cn(query.trim() ? "" : "mt-4 border-t border-w-line pt-3")}>
       <h3 className={cn("mb-2 flex items-center justify-between px-2.5 text-w-sm font-semibold text-w-strong", !query.trim() && scope.kind === "all" && "sr-only")}>
         <span className="truncate">{query.trim() ? "Results" : scopeLabel}</span>
         {(query.trim() ? searchSettled : all !== null && !listError) && <span className={COUNT}>{shown.length}</span>}
@@ -1686,6 +1807,7 @@ export function ReportsPanel({
                 type="button"
                 data-report={r.id}
                 {...(pane ? {} : companionSourceProps<HTMLButtonElement>({ kind: "report", id: r.id, title: r.title, canvas: r.kind === "canvas" && !r.practice }))}
+                {...prefetchers.reportProps(r.id)}
                 onClick={(e) => {
                   if (!pane && opensInNewTab(e) && openCompanionSource({ kind: "report", id: r.id, title: r.title, canvas: r.kind === "canvas" && !r.practice }, undefined, true)) return;
                   requestSelection(workspaceList && r.kind === "canvas" && !r.practice ? { id: r.id, workspace: true, collection: "workspaces" } : { id: r.id });
@@ -1696,7 +1818,7 @@ export function ReportsPanel({
                   openCompanionSource({ kind: "report", id: r.id, title: r.title, canvas: r.kind === "canvas" && !r.practice }, undefined, true);
                 }}
                 aria-current={on}
-                className={cn("w-full rounded-lg px-2.5 py-2.5 text-left transition-colors", FOCUS, "focus-visible:ring-offset-0", on ? "bg-w-paper ring-2 ring-inset ring-w-line2" : "hover:bg-w-paper/60")}
+                className={cn("w-full rounded-lg px-2.5 py-2.5 text-left", FOCUS, "focus-visible:ring-offset-0", on ? "bg-w-paper ring-1 ring-inset ring-w-line2" : "hover:bg-w-paper/60")}
               >
                 <span className="flex items-start gap-2">
                   <span className="min-w-0 flex-1 text-w-sm font-semibold leading-snug text-w-strong">{r.title}</span>
@@ -1858,7 +1980,7 @@ export function ReportsPanel({
                 onChange={(e) => changeDraft((current) => ({ ...current, folder: e.target.value }))}
                 placeholder="Empty, like research/infra"
                 aria-label="Folder"
-                className="-mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-0.5 text-w-sm text-w-text outline-hidden transition-colors placeholder:text-w-faint hover:bg-w-sand/70 focus:bg-w-field focus:ring-1 focus:ring-inset focus:ring-w-ink/40"
+                className="-mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-0.5 text-w-sm text-w-text outline-hidden placeholder:text-w-faint hover:bg-w-sand/70 focus:bg-w-field focus:ring-1 focus:ring-inset focus:ring-w-ink/40"
               />
               <datalist id="report-folders">
                 {folders.map((f) => (
@@ -1872,7 +1994,7 @@ export function ReportsPanel({
                 onChange={(e) => changeDraft((current) => ({ ...current, tags: e.target.value }))}
                 placeholder="Empty, comma separated"
                 aria-label="Tags"
-                className="-mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-0.5 text-w-sm text-w-text outline-hidden transition-colors placeholder:text-w-faint hover:bg-w-sand/70 focus:bg-w-field focus:ring-1 focus:ring-inset focus:ring-w-ink/40"
+                className="-mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-0.5 text-w-sm text-w-text outline-hidden placeholder:text-w-faint hover:bg-w-sand/70 focus:bg-w-field focus:ring-1 focus:ring-inset focus:ring-w-ink/40"
               />
             </Property>
           </dl>
@@ -1939,7 +2061,7 @@ export function ReportsPanel({
               onClick={() => jump(h.id)}
               aria-current={activeHeading === h.id ? "location" : undefined}
               className={cn(
-                "-ml-0.5 block w-full truncate border-l-2 py-1.5 pr-1 text-left text-w-sm transition-colors duration-200",
+                "-ml-0.5 block w-full truncate border-l-2 py-1.5 pr-1 text-left text-w-sm",
                 activeHeading === h.id ? "border-w-teal font-medium text-w-strong" : "border-transparent text-w-muted hover:border-w-line2 hover:text-w-text",
               )}
               style={{ paddingLeft: `${0.5 + (h.depth - 1) * 0.7}rem` }}
@@ -1962,7 +2084,7 @@ export function ReportsPanel({
               {practice.error}
             </p>
           )}
-          <div className={cn("mb-6 flex flex-wrap items-center gap-x-2 gap-y-1.5", pageChrome && "sticky top-0 z-10 -mx-2 bg-w-paper/95 px-2 py-2 backdrop-blur-xs")}>
+          <div className={cn("mb-6 flex flex-wrap items-center gap-x-2 gap-y-1.5", pageChrome && "sticky top-0 z-10 -mx-2 border-b border-w-line bg-w-paper px-2 py-2")}>
             {(pageChrome || report.folder) && (
               <div className="order-1 flex min-w-0 flex-1 items-center gap-1.5">
                 {pageChrome && (
@@ -1976,7 +2098,7 @@ export function ReportsPanel({
                     {folderParts(report.folder).map((part, i, parts) => (
                       <span key={i} className={cn("flex min-w-0 items-center gap-1", i === parts.length - 1 ? "truncate" : "shrink-0")}>
                         {i > 0 && <CaretRight size={10} weight="bold" className="shrink-0 text-w-faint" />}
-                        <button type="button" onClick={() => pickFolder(parts.slice(0, i + 1).join("/"))} className="truncate rounded px-0.5 transition-colors hover:text-w-text">
+                        <button type="button" onClick={() => pickFolder(parts.slice(0, i + 1).join("/"))} className="truncate rounded px-0.5 hover:text-w-text">
                           {part}
                         </button>
                       </span>
@@ -2054,12 +2176,12 @@ export function ReportsPanel({
             </div>
           </div>
           {error && (
-            <p role="alert" className="mb-4 rounded-lg border-2 border-w-danger/40 bg-w-rose px-3 py-2 text-w-sm text-w-danger">
+            <p role="alert" className="mb-4 rounded-lg border border-w-danger/40 bg-w-rose px-3 py-2 text-w-sm text-w-danger">
               {error}
             </p>
           )}
-          <h2 className="text-[2.1rem] font-bold leading-[1.15] tracking-[-0.02em] text-w-strong @xl/reader:text-[2.5rem]">{revision ? revision.title : report.title}</h2>
-          <dl className="mt-5 grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 border-b-2 border-w-line pb-5 @xl/reader:grid-cols-[9rem_minmax(0,1fr)]">
+          <h2 className="text-w-2xl font-bold leading-tight tracking-[-0.02em] text-w-strong @xl/reader:text-w-3xl">{revision ? revision.title : report.title}</h2>
+          <dl className="mt-5 grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 border-b border-w-line pb-5 @xl/reader:grid-cols-[9rem_minmax(0,1fr)]">
             <Property icon={UserCircle} label="Author">{author(report.author_agent_id, report.author_user_id)}</Property>
             <Property icon={Clock} label="Updated">
               <RelativeTime at={report.updated_at} />
@@ -2077,7 +2199,7 @@ export function ReportsPanel({
                     type="button"
                     onClick={() => void patch({ visibility: report.visibility === "public" ? "private" : "public" })}
                     title={report.visibility === "public" ? "Make private" : "Share with everyone"}
-                    className={cn(report.visibility === "public" ? PILL_INFO : PILL_NEUTRAL, "transition-colors hover:border-w-ink")}
+                    className={cn(report.visibility === "public" ? PILL_INFO : PILL_NEUTRAL, "hover:border-w-ink")}
                   >
                     {report.visibility === "public" ? <Globe size={11} weight="bold" /> : <Lock size={11} weight="bold" />}
                     {report.visibility === "public" ? "Everyone can read" : "Only you"}
@@ -2090,7 +2212,7 @@ export function ReportsPanel({
             {report.tags.length > 0 && (
               <Property icon={Hash} label="Tags">
                 {report.tags.map((t) => (
-                  <button key={t} type="button" onClick={() => setScope({ kind: "tag", tag: t })} className="rounded-md bg-w-sand px-2 py-0.5 text-w-xs text-w-text2 transition-colors hover:bg-w-line hover:text-w-text">
+                  <button key={t} type="button" onClick={() => setScope({ kind: "tag", tag: t })} className="rounded-md bg-w-sand px-2 py-0.5 text-w-xs text-w-text2 hover:bg-w-line hover:text-w-text">
                     {t}
                   </button>
                 ))}
@@ -2099,11 +2221,11 @@ export function ReportsPanel({
           </dl>
         </header>
         {mode === "history" && (
-          <section aria-label="Revision history" className="mb-8 rounded-xl border-2 border-w-line bg-w-card/70 p-4">
+          <section aria-label="Revision history" className="mb-8 rounded-xl border border-w-line bg-w-card/70 p-4">
             <div className="mb-2 flex items-center justify-between gap-2">
               <h3 className="text-w-base font-semibold">History</h3>
               {revision && (
-                <button type="button" onClick={showCurrentRevision} className="text-w-xs text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">
+                <button type="button" onClick={showCurrentRevision} className="text-w-xs text-w-link underline decoration-w-link/30 underline-offset-4 hover:decoration-w-link">
                   Back to the current text
                 </button>
               )}
@@ -2118,7 +2240,7 @@ export function ReportsPanel({
                   const current = rv.revision === report.revision;
                   const viewing = revision?.revision === rv.revision;
                   return (
-                    <li key={rv.revision} className={cn("flex items-center gap-2 rounded-lg px-2 py-1.5 text-w-sm transition-colors", viewing ? "bg-w-sand ring-2 ring-inset ring-w-line2" : "hover:bg-w-sand/70")}>
+                    <li key={rv.revision} className={cn("flex items-center gap-2 rounded-lg px-2 py-1.5 text-w-sm", viewing ? "bg-w-sand ring-1 ring-inset ring-w-line2" : "hover:bg-w-sand/70")}>
                       <button
                         type="button"
                         onClick={() =>
@@ -2157,16 +2279,18 @@ export function ReportsPanel({
           <div className="mb-5 @4xl/reader:hidden">
             <button type="button" onClick={() => setTocOpen((v) => !v)} aria-expanded={tocOpen} className="flex items-center gap-1.5 text-w-sm font-semibold text-w-text2 hover:text-w-strong">
               <ListBullets size={14} weight="bold" /> Contents
-              {tocOpen ? <CaretDown size={11} weight="bold" /> : <CaretRight size={11} weight="bold" />}
+              <CaretRight size={11} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", tocOpen && "rotate-90")} />
             </button>
-            {tocOpen && <div className="mt-2 rounded-xl border-2 border-w-line bg-w-card/70 p-3">{toc}</div>}
+            <CollapsibleContent open={tocOpen}>
+              <div className="mt-2 rounded-xl border border-w-line bg-w-card/70 p-3">{toc}</div>
+            </CollapsibleContent>
           </div>
         )}
         {htmlPage ? (
           revision ? (
-            <pre className="max-h-[70vh] overflow-auto rounded-xl border-2 border-w-line bg-w-card p-4 font-mono text-w-xs leading-relaxed text-w-text2">{revision.body}</pre>
+            <pre className="max-h-[70vh] overflow-auto rounded-xl border border-w-line bg-w-card p-4 font-mono text-w-xs leading-relaxed text-w-text2">{revision.body}</pre>
           ) : (
-            <div className="overflow-hidden rounded-xl border-2 border-w-line bg-w-card">
+            <div className="overflow-hidden rounded-xl border border-w-line bg-w-card">
               <PageFrame src={pageFrameSrc(report.id)} title={report.title} />
             </div>
           )
@@ -2188,7 +2312,7 @@ export function ReportsPanel({
             </RunCommandContext.Provider>
           ) : (
             detail.can_edit && !revision ? (
-              <button type="button" onClick={() => startEdit()} className="text-w-muted transition-colors hover:text-w-text">
+              <button type="button" onClick={() => startEdit()} className="text-w-muted hover:text-w-text">
                 Empty page. Click to start writing.
               </button>
             ) : (
@@ -2256,23 +2380,35 @@ export function ReportsPanel({
       <ArrowLeft size={16} weight="bold" />
     </button>
   );
-  const createAction = canWrite && collection === "workspaces" ? (
-    <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={BTN_PRIMARY} aria-label="New workspace" title="Start a workspace for images, notes and live cards">
+  const emptyCreateShown = canWrite && mode !== "edit" && !selected && !query.trim() && all !== null && !missing && visible.length === 0;
+  const emptyCreateButton = canWrite && collection === "workspaces" ? (
+    <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={BTN_PRIMARY}>
       <SquaresFour size={14} weight="bold" />
-      <span className="hidden @lg:inline">{creatingWorkspace ? "Creating" : "New workspace"}</span>
+      {creatingWorkspace ? "Creating" : "New workspace"}
     </button>
   ) : canWrite && collection === "reports" ? (
-    <button type="button" onClick={() => startNew()} className={BTN_PRIMARY} aria-label="New page">
+    <button type="button" onClick={() => startNew()} className={BTN_PRIMARY}>
       <Plus size={14} weight="bold" />
-      <span className="hidden @lg:inline">New page</span>
+      New page
+    </button>
+  ) : null;
+  const createAction = emptyCreateShown ? null : canWrite && collection === "workspaces" ? (
+    <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={cn(BTN_PRIMARY, "w-8 px-0 @lg:w-auto @lg:px-3")} aria-label="New workspace" title="Start a workspace for images, notes and live cards">
+      <SquaresFour size={14} weight="bold" />
+      <span className="sr-only @lg:not-sr-only">{creatingWorkspace ? "Creating" : "New workspace"}</span>
+    </button>
+  ) : canWrite && collection === "reports" ? (
+    <button type="button" onClick={() => startNew()} className={cn(BTN_PRIMARY, "w-8 px-0 @lg:w-auto @lg:px-3")} aria-label="New page" title="New page">
+      <Plus size={14} weight="bold" />
+      <span className="sr-only @lg:not-sr-only">New page</span>
     </button>
   ) : null;
   const workspaceActions = workspace ? (
     <>
       {workspace.onCall && (
-        <button type="button" onClick={workspace.onCall} className={cn(CHUNKY, "inline-flex h-10 items-center gap-1.5 bg-w-teal px-3.5 text-w-sm font-semibold hover:bg-w-teal2")} title="Call your main agent about this workspace">
+        <button type="button" onClick={workspace.onCall} aria-label="Call" className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 bg-w-teal px-0 text-w-sm font-semibold text-w-strong hover:bg-w-teal2 @lg:w-auto @lg:px-3 pointer-coarse:h-10")} title="Call your main agent about this workspace">
           <Phone size={14} weight="bold" />
-          <span className="hidden @lg:inline">Call</span>
+          <span className="sr-only @lg:not-sr-only">Call</span>
         </button>
       )}
       <button
@@ -2282,11 +2418,12 @@ export function ReportsPanel({
           setWorkspaceList((open) => !open);
         }}
         aria-pressed={workspaceList}
-        className={cn(CHUNKY, "inline-flex h-10 items-center gap-1.5 px-3.5 text-w-sm font-semibold", workspaceList ? "bg-w-sand" : "bg-w-card hover:bg-w-sand")}
+        aria-label="All workspaces"
+        className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 px-0 text-w-sm font-semibold @lg:w-auto @lg:px-3 pointer-coarse:h-10", workspaceList ? "bg-w-sand" : "bg-w-card hover:bg-w-sand")}
         title={workspaceList ? "Back to this workspace's people and decisions" : "Show all workspaces beside the board"}
       >
         <SquaresFour size={14} weight="bold" />
-        <span className="hidden @lg:inline">All workspaces</span>
+        <span className="sr-only @lg:not-sr-only">All workspaces</span>
       </button>
       {sideToggle}
     </>
@@ -2331,7 +2468,7 @@ export function ReportsPanel({
       <div key={collection} className="flex min-h-0 flex-1 animate-w-fade motion-reduce:animate-none">
         {workspaceMode && workspace && !workspaceList && (
           <div className="relative hidden min-h-0 shrink-0 @3xl:flex">
-            <aside style={channelsPane.style} aria-label="This workspace" aria-hidden={roomHidden || undefined} className={cn("flex min-h-0 shrink-0 flex-col overflow-hidden border-r-2 border-w-line *:min-w-[16rem]", roomMoving && "transition-[width,opacity,visibility] duration-300 ease-w-drawer motion-reduce:transition-none", SIDEBAR, roomHidden ? "invisible w-0! border-r-0 opacity-0" : channelsPane.custom ? "w-(--pane-w)" : "w-[18rem] 2xl:w-[20rem]")}>
+            <aside style={channelsPane.style} aria-label="This workspace" aria-hidden={roomHidden || undefined} className={cn("flex min-h-0 shrink-0 flex-col overflow-hidden border-r border-w-line *:min-w-[16rem]", roomMoving && "transition-opacity duration-150 ease-w-out motion-reduce:transition-none", SIDEBAR, roomHidden ? "invisible w-0! border-r-0 opacity-0" : channelsPane.custom ? "w-(--pane-w)" : "w-[18rem] 2xl:w-[20rem]")}>
               {workspace.summary}
             </aside>
             {!roomHidden && <PaneResizer pane={channelsPane} edge="right" label="Resize the side" onCollapse={toggleRoom} />}
@@ -2357,8 +2494,8 @@ export function ReportsPanel({
           style={libraryPane.style}
           className={cn(
             "flex min-h-0 w-full flex-1 flex-col overflow-hidden border-w-line @2xl:flex-initial @2xl:shrink-0",
-            libraryMoving && "transition-[width,opacity,visibility] duration-300 ease-w-drawer motion-reduce:transition-none",
-            libraryShut && !workspaceMode ? "@2xl:invisible @2xl:w-0! @2xl:border-r-0 @2xl:opacity-0" : cn("@2xl:border-r-2", libraryPane.custom ? "@2xl:w-(--pane-w)" : "@2xl:w-72 @5xl:w-80"),
+            libraryMoving && "transition-opacity duration-150 ease-w-out motion-reduce:transition-none",
+            libraryShut && !workspaceMode ? "@2xl:invisible @2xl:w-0! @2xl:border-r-0 @2xl:opacity-0" : cn("@2xl:border-r", libraryPane.custom ? "@2xl:w-(--pane-w)" : "@2xl:w-72 @5xl:w-80"),
             SIDEBAR,
           )}
         >
@@ -2419,7 +2556,7 @@ export function ReportsPanel({
         </div>
         <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col @container/reader", !readerOpen && !libraryEmpty && "hidden @2xl:flex")}>
           {!pane && !canvasChrome && !pageChrome && (
-            <div className="hidden shrink-0 items-center gap-2 px-4 pt-3 pb-1 group-data-tabs/app:flex">
+            <div className="hidden h-12 shrink-0 items-center gap-2 border-b border-w-line px-4 group-data-tabs/app:flex">
               {workspaceMode && workspace && report ? (
                 <div className="ml-auto flex items-center gap-2">{workspaceActions}</div>
               ) : (
@@ -2503,11 +2640,11 @@ export function ReportsPanel({
           ) : !selected && all === null && !listError && lastLibraryEmpty[collection] !== true ? (
             collection === "workspaces" ? <WorkspaceSkeleton label="Opening the library" /> : <PageSkeleton label="Opening the library" />
           ) : !selected && all === null && listError ? (
-            <div className="grid h-full place-items-center p-6">
+            <div className="flex min-h-full flex-col items-center justify-center px-5 py-8 @2xl/reader:pb-14">
               <ErrorState size="lg" title={`Your ${collection === "workspaces" ? "workspaces" : "pages"} could not load`} description="Check your connection and try again." onRetry={() => loadAll()} />
             </div>
           ) : missing ? (
-            <div className="grid h-full place-items-center p-6">
+            <div className="flex min-h-full flex-col items-center justify-center px-5 py-8 @2xl/reader:pb-14">
               <EmptyState
                 size="lg"
                 icon={Lock}
@@ -2525,7 +2662,7 @@ export function ReportsPanel({
           ) : selected ? (
             <div className="h-full" />
           ) : (
-            <div className="grid h-full place-items-center p-6">
+            <div className="flex min-h-full flex-col items-center justify-center px-5 py-8 @2xl/reader:pb-14">
               <div key={`${collection}:${visible.length > 0 ? "recent" : othersCount > 0 ? "others" : "empty"}`} className="grid w-full animate-w-fade place-items-center motion-reduce:animate-none">
               {visible.length > 0 ? (
                 <RecentPicker
@@ -2539,7 +2676,15 @@ export function ReportsPanel({
                   size="lg"
                   icon={collection === "workspaces" ? SquaresFour : Notebook}
                   title={collection === "workspaces" ? "No workspaces of yours yet" : "No pages of yours yet"}
-                  description={`Your team has ${othersCount} more. Switch to Everyone's at the top to see them.`}
+                  description={`Your team has ${othersCount} more. Switch to Everyone's to see them, or start a new ${collection === "workspaces" ? "workspace" : "page"}.`}
+                  action={
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {emptyCreateButton}
+                      <button type="button" onClick={() => setEveryone(true)} className={BTN_SECONDARY}>
+                        Show everyone&apos;s
+                      </button>
+                    </div>
+                  }
                 />
               ) : collection === "workspaces" ? (
                 <EmptyState
@@ -2547,6 +2692,7 @@ export function ReportsPanel({
                   icon={SquaresFour}
                   title="Your workspaces will live here"
                   description="Keep notes, media and live work together on a shared board. Agents can make and update workspaces with you."
+                  action={emptyCreateButton}
                 />
               ) : (
                 <EmptyState
@@ -2554,6 +2700,7 @@ export function ReportsPanel({
                   icon={Notebook}
                   title="Your pages will live here"
                   description="Agents write a page when their findings are too long for chat, or when you ask for something to share, then post it as a card. You can start one yourself too."
+                  action={emptyCreateButton}
                 />
               )}
               </div>

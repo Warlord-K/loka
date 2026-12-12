@@ -2,33 +2,17 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CaretLeft, CaretRight } from "@phosphor-icons/react";
-import { AnimatePresence, motion } from "motion/react";
 import { cn } from "@/lib/utils";
-import { EASE_SMOOTH } from "../motion";
 import { slideAfterNewTabs } from "./helpers";
 import { TAB_PILL } from "./types";
 
 export function TabPill() {
-  return <span aria-hidden className={cn(TAB_PILL, "motion-safe:animate-w-tab-pill")} />;
+  return <span aria-hidden className={cn(TAB_PILL, "bg-w-paper! motion-safe:animate-w-tab-pill")} />;
 }
 
 export function TabLabel({ label, still = false }: { label: string; still?: boolean }) {
-  const measure = useRef<HTMLSpanElement>(null);
-  const [width, setWidth] = useState<number | null>(null);
   const titleState = useRef<{ committed: string; animated: string | null }>({ committed: label, animated: null });
   const [settling, setSettling] = useState(false);
-  useLayoutEffect(() => {
-    const node = measure.current;
-    if (!node) return;
-    const measureNow = () => {
-      const next = Math.ceil(parseFloat(getComputedStyle(node).width) || node.scrollWidth);
-      setWidth((current) => (current === next ? current : next));
-    };
-    measureNow();
-    const watch = new ResizeObserver(measureNow);
-    watch.observe(node);
-    return () => watch.disconnect();
-  }, [label]);
   const changing = label !== titleState.current.committed;
   const animate = changing ? !still : titleState.current.animated === label;
   useEffect(() => {
@@ -43,9 +27,8 @@ export function TabLabel({ label, still = false }: { label: string; still?: bool
     }
   }, [label, still]);
   return (
-    <span className={cn("relative min-w-0 max-w-full overflow-hidden", width !== null && "transition-[width] duration-200 ease-w-out motion-reduce:transition-none")} style={width === null ? undefined : { width }}>
-      <span ref={measure} aria-hidden className="pointer-events-none invisible absolute left-0 top-0 w-max whitespace-nowrap">{label}</span>
-      <span key={label} className={cn("block", (changing && !still) || settling ? "whitespace-nowrap" : "truncate", animate && "animate-w-title motion-reduce:animate-none")}>{label}</span>
+    <span className="relative min-w-0 max-w-full flex-1 overflow-hidden text-left">
+      <span key={label} className={cn("block text-left", (changing && !still) || settling ? "whitespace-nowrap" : "truncate", animate && "animate-w-title motion-reduce:animate-none")}>{label}</span>
     </span>
   );
 }
@@ -132,27 +115,21 @@ export function TabStripScroll({
   };
   return (
     <div ref={outer} className="relative flex min-w-0 max-w-full items-center gap-0.5">
-      <AnimatePresence initial={false}>
-        {edges.can && (
-          <motion.button
-            key="tab-scroll-left"
-            type="button"
-            initial={{ opacity: 0, width: 0 }}
-            animate={{ opacity: 1, width: "1.375rem", transition: { duration: 0.15, ease: EASE_SMOOTH } }}
-            exit={{ opacity: 0, width: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } }}
-            onClick={() => nudge(-1)}
-            disabled={!edges.left}
-            tabIndex={edges.left ? 0 : -1}
-            aria-label="Scroll tabs left"
-            className={cn(
-              "grid h-7 shrink-0 place-items-center overflow-hidden rounded-md text-w-text2 transition-[color,background-color,opacity] duration-150 ease-w-out hover:bg-w-card hover:text-w-strong disabled:pointer-events-none disabled:opacity-30!",
-              !focused && "opacity-75",
-            )}
-          >
-            <CaretLeft size={11} weight="bold" />
-          </motion.button>
-        )}
-      </AnimatePresence>
+      {edges.left && (
+        <button
+          type="button"
+          onClick={() => nudge(-1)}
+          disabled={!edges.left}
+          tabIndex={edges.left ? 0 : -1}
+          aria-label="Scroll tabs left"
+          className={cn(
+            "absolute left-0 z-10 grid h-7 w-5 place-items-center rounded-md bg-w-sand text-w-text2 shadow-[4px_0_8px_rgb(var(--w-sand))] transition-opacity duration-150 ease-w-out hover:bg-w-card hover:text-w-strong disabled:pointer-events-none disabled:opacity-30!",
+            !focused && "opacity-75",
+          )}
+        >
+          <CaretLeft size={11} weight="bold" />
+        </button>
+      )}
       <div
         ref={scroller}
         data-tab-scroller=""
@@ -163,27 +140,21 @@ export function TabStripScroll({
           {children}
         </div>
       </div>
-      <AnimatePresence initial={false}>
-        {edges.can && (
-          <motion.button
-            key="tab-scroll-right"
-            type="button"
-            initial={{ opacity: 0, width: 0 }}
-            animate={{ opacity: 1, width: "1.375rem", transition: { duration: 0.15, ease: EASE_SMOOTH } }}
-            exit={{ opacity: 0, width: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } }}
-            onClick={() => nudge(1)}
-            disabled={!edges.right}
-            tabIndex={edges.right ? 0 : -1}
-            aria-label="Scroll tabs right"
-            className={cn(
-              "grid h-7 shrink-0 place-items-center overflow-hidden rounded-md text-w-text2 transition-[color,background-color,opacity] duration-150 ease-w-out hover:bg-w-card hover:text-w-strong disabled:pointer-events-none disabled:opacity-30!",
-              !focused && "opacity-75",
-            )}
-          >
-            <CaretRight size={11} weight="bold" />
-          </motion.button>
-        )}
-      </AnimatePresence>
+      {edges.right && (
+        <button
+          type="button"
+          onClick={() => nudge(1)}
+          disabled={!edges.right}
+          tabIndex={edges.right ? 0 : -1}
+          aria-label="Scroll tabs right"
+          className={cn(
+            "absolute right-0 z-10 grid h-7 w-5 place-items-center rounded-md bg-w-sand text-w-text2 shadow-[-4px_0_8px_rgb(var(--w-sand))] transition-opacity duration-150 ease-w-out hover:bg-w-card hover:text-w-strong disabled:pointer-events-none disabled:opacity-30!",
+            !focused && "opacity-75",
+          )}
+        >
+          <CaretRight size={11} weight="bold" />
+        </button>
+      )}
     </div>
   );
 }

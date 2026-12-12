@@ -5,11 +5,12 @@ import { parseTokens, tokenText } from "@/lib/budgets";
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
-import { Archive, ArrowCounterClockwise, Broom, Stack, Star, Globe, HandArrowUp, Heartbeat, Hourglass, LockSimple, MagnifyingGlass, PencilSimple, Plus, ShieldCheck, Terminal, Trash, X, Rss, CalendarBlank, Plugs, BookOpen, ChartBar, GithubLogo, UsersThree } from "@phosphor-icons/react";
+import { Archive, ArrowCounterClockwise, Broom, Stack, Star, Globe, HandArrowUp, Heartbeat, Hourglass, LockSimple, MagnifyingGlass, PencilSimple, Plus, ShieldCheck, Terminal, Trash, X, Rss, CalendarBlank, Plugs, BookOpen, ChartBar, UsersThree } from "@phosphor-icons/react";
+import { GitHubMark, IntegrationMark } from "../brand-marks";
 import { cn } from "@/lib/utils";
 import { APPROVAL_MODES, approvalHint, cacheHitLabel, compactNumber, formatUsage, reviewerLabel, scheduleKindLabel, scheduleTargetText, summarizeCondition, wakeGateLine, type WakeGateChange, type WakeGateFields, type AgentUsageRow, POWERS, SUBSCRIPTION_EVENTS, worldApi, WorldApiError, type AgentFeed, type FeedSecret, type AgentSchedule, prActionState, type AgentWatch, type WorldEvent, type AgentUsage, type ApprovalMode, type QuestContext, type McpServer, type Person, type ScheduleCompareOp, type ScheduleCondition, type ScheduleJsonOp, type ScheduleNotifyMode, type Skill, type WorldAgent } from "@/lib/world";
 import { BTN, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, PILL_DANGER, PILL_INFO, PILL_NEUTRAL, PILL_OK, PILL_WARN } from "./styles";
-import { ConfirmDelete, WSelect } from "./controls";
+import { CollapsibleSwap, ConfirmDelete, Segmented, WSelect } from "./controls";
 import { CliPicker, ModelPicker, cliModelsFor, useBackendCatalog } from "./runtime-controls";
 import { QuestContextPicker } from "./context-control";
 import { VoiceField } from "./voice-ui";
@@ -21,6 +22,7 @@ import { CrewMix } from "./crew-ui";
 import { ASKING_MODES, askingServed, cleanVariants, MAX_CREW } from "@/lib/quest-room-api";
 import { mixProblem } from "@/lib/quest-board";
 import type { Asking, MixSlot } from "@/lib/quest-board";
+import { KitCatalogSection } from "./kit-catalog";
 
 const LABEL = "mb-1.5 block text-w-xs font-semibold text-w-muted";
 const SECTION = "space-y-3 rounded-xl border-2 border-w-line bg-w-card/70 p-4 shadow-[0_1px_0_rgb(var(--w-line))]";
@@ -579,7 +581,7 @@ export function SubscriptionsSection({ agentId, agentName, canChange }: { agentI
                 <span className={cn("min-w-0 flex-1 transition-opacity duration-150", !on && "opacity-70")}>
                   <span className="flex items-center gap-1.5 text-w-sm font-semibold text-w-strong">
                     {ev.id === "slack.notification" && <SlackMark size={13} />}
-                    {ev.id === "github." && <GithubLogo size={13} weight="duotone" />}
+                    {ev.id === "github." && <GitHubMark size={13} />}
                     {ev.label}
                   </span>
                   <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">{ev.detail}</span>
@@ -1001,39 +1003,40 @@ function FeedRanges({ agentId, feed, canChange, onSaved }: { agentId: string; fe
       setError(e instanceof Error ? e.message : "Could not save those addresses.");
     }
   };
-  if (!editing) {
-    return (
-      <span className="flex flex-wrap items-center gap-1.5 text-w-xs text-w-muted">
-        <span className="truncate">{ranges.length ? `Only from ${ranges.join(", ")}` : "From any address with the secret"}</span>
-        {canChange && (
-          <button type="button" onClick={() => { setText(ranges.join(", ")); setEditing(true); }} className="underline decoration-dotted hover:text-w-strong">
-            Change
-          </button>
-        )}
-      </span>
-    );
-  }
   return (
-    <span className="block space-y-1">
-      <span className="flex items-center gap-1.5">
-        <input
-          aria-label="Allowed sender addresses"
-          autoFocus
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void save();
-            if (e.key === "Escape") setEditing(false);
-          }}
-          placeholder="203.0.113.0/24, 2001:db8::/32"
-          className={cn(INPUT, "py-1 font-mono text-w-xs")}
-        />
-        <button type="button" onClick={() => void save()} className={BTN_SECONDARY_SM}>
-          Save
-        </button>
-      </span>
-      {error && <span role="alert" className="block text-w-xs text-w-danger">{error}</span>}
-    </span>
+    <CollapsibleSwap activeKey={editing ? "edit" : "view"}>
+      {!editing ? (
+        <span className="flex flex-wrap items-center gap-1.5 text-w-xs text-w-muted">
+          <span className="truncate">{ranges.length ? `Only from ${ranges.join(", ")}` : "From any address with the secret"}</span>
+          {canChange && (
+            <button type="button" onClick={() => { setText(ranges.join(", ")); setEditing(true); }} className="underline decoration-dotted hover:text-w-strong">
+              Change
+            </button>
+          )}
+        </span>
+      ) : (
+        <span className="block space-y-1">
+          <span className="flex items-center gap-1.5">
+            <input
+              aria-label="Allowed sender addresses"
+              autoFocus
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void save();
+                if (e.key === "Escape") setEditing(false);
+              }}
+              placeholder="203.0.113.0/24, 2001:db8::/32"
+              className={cn(INPUT, "py-1 font-mono text-w-xs")}
+            />
+            <button type="button" onClick={() => void save()} className={BTN_SECONDARY_SM}>
+              Save
+            </button>
+          </span>
+          {error && <span role="alert" className="block text-w-xs text-w-danger">{error}</span>}
+        </span>
+      )}
+    </CollapsibleSwap>
   );
 }
 
@@ -1071,7 +1074,7 @@ export function FeedsSection({ agentId, agentName, canChange, focusId }: { agent
         title="Feeds and webhooks"
         description={`${agentName} wakes up when something new lands here. Every webhook call is checked before ${agentName} sees it.`}
         action={
-          canChange && (
+          canChange && (feeds.length > 0 || making) && (
             <button
               type="button"
               onClick={() => {
@@ -1102,7 +1105,20 @@ export function FeedsSection({ agentId, agentName, canChange, focusId }: { agent
           </Disclose>
           {shown && <FeedSecretCard data={shown} onDone={() => setShown(null)} />}
           {feeds.length === 0 ? (
-            <EmptyState icon={Rss} title="Feeds will live here" description="An RSS feed or webhook wakes this agent when something new arrives." />
+            <EmptyState
+              size="lg"
+              icon={Rss}
+              title="Feeds will live here"
+              description="An RSS feed or webhook wakes this agent automatically when something new arrives."
+              action={
+                !making && canChange ? (
+                  <button type="button" onClick={() => setMaking(true)} className={BTN_PRIMARY}>
+                    <Plus size={14} weight="bold" />
+                    New webhook
+                  </button>
+                ) : undefined
+              }
+            />
           ) : (
             <SettingsCard rows>
               <ul className="divide-y divide-w-line/80">
@@ -1112,6 +1128,7 @@ export function FeedsSection({ agentId, agentName, canChange, focusId }: { agent
                     <li key={f.id} {...(focusId === f.id ? SEARCH_ROW_FOCUS : {})} className={cn("flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-w-sand/20 @lg:flex-row @lg:items-start", f.paused && "opacity-65", SEARCH_ROW_RING)}>
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
+                          {f.kind === "webhook" && f.intake?.source && IntegrationMark({ id: f.intake.source, size: 14, className: "text-w-strong" })}
                           <span className={PILL_NEUTRAL}>{f.kind === "rss" ? "RSS" : "Webhook"}</span>
                           <span className="truncate text-w-sm font-semibold text-w-strong">{f.name}</span>
                           {f.paused && <span className={PILL_NEUTRAL}>Paused</span>}
@@ -1377,17 +1394,22 @@ function HeartbeatPanel({ agentId, agentName, beat, onChanged, focused }: { agen
             value={checklist}
             onChange={setChecklist}
           />
-          <div className="flex flex-wrap items-center gap-2">
-            <WSelect ariaLabel="Heartbeat interval" className="min-w-0 flex-1 @sm:flex-initial @sm:w-56" value={every} onChange={setEvery} options={options} />
-            <button
-              type="button"
-              disabled={busy || !checklist.trim() || !dirty}
-              onClick={() => void save()}
-              className={BTN_PRIMARY}
-            >
-              {beat ? "Save" : "Start heartbeat"}
-            </button>
-            {error && <span role="alert" className="text-w-xs font-medium text-w-danger">{error}</span>}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-w-line/70 pt-3">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <span className="text-w-xs font-medium text-w-muted">Runs</span>
+              <WSelect size="sm" ariaLabel="Heartbeat interval" className="min-w-0 flex-1 @sm:flex-initial @sm:w-48" value={every} onChange={setEvery} options={options} />
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {error && <span role="alert" className="text-w-xs font-medium text-w-danger">{error}</span>}
+              <button
+                type="button"
+                disabled={busy || !checklist.trim() || !dirty}
+                onClick={() => void save()}
+                className={BTN_PRIMARY_SM}
+              >
+                {beat ? "Save changes" : "Start heartbeat"}
+              </button>
+            </div>
           </div>
         </SettingsCard>
       </div>
@@ -1443,7 +1465,7 @@ type EditableScheduleKind = "routine" | "script" | "http" | "tool";
 type ConditionMode = "default" | "on_change" | "non_empty" | "starts_with" | "contains" | "regex" | "json" | "status_code" | "non_zero_exit" | "custom";
 
 const SCHEDULE_KINDS: { value: EditableScheduleKind; label: string }[] = [
-  { value: "routine", label: "Routine" },
+  { value: "routine", label: "Schedule" },
   { value: "script", label: "Script" },
   { value: "http", label: "HTTP" },
   { value: "tool", label: "Tool / MCP" },
@@ -1835,24 +1857,26 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
 
         <SettingsGroup
           title="Schedules and checks"
-          description={`Routines wake ${agentName} on time. Script, HTTP and Tool / MCP checks run with 0 AI turns and only wake ${agentName} when a condition matches.`}
+          description={`Schedules wake ${agentName} on time. Script, HTTP and Tool / MCP checks run with 0 AI turns and only wake ${agentName} when a condition matches.`}
           action={
-            <button
-              type="button"
-              onClick={() => {
-                if (adding) {
-                  resetForm();
-                  setAdding(false);
-                } else {
-                  resetForm();
-                  setAdding(true);
-                }
-              }}
-              className={adding ? BTN_SECONDARY_SM : BTN_PRIMARY_SM}
-            >
-              {adding ? <X size={13} weight="bold" /> : <Plus size={13} weight="bold" />}
-              {adding ? "Cancel" : "Add schedule"}
-            </button>
+            (routines.length > 0 || adding) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (adding) {
+                    resetForm();
+                    setAdding(false);
+                  } else {
+                    resetForm();
+                    setAdding(true);
+                  }
+                }}
+                className={adding ? BTN_SECONDARY_SM : BTN_PRIMARY_SM}
+              >
+                {adding ? <X size={13} weight="bold" /> : <Plus size={13} weight="bold" />}
+                {adding ? "Cancel" : "Add schedule"}
+              </button>
+            )
           }
         >
           <div className="space-y-3">
@@ -2053,7 +2077,7 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
                   />
                   <div className="flex flex-wrap items-center gap-2">
                     <button type="submit" disabled={!ready || saving} className={BTN_PRIMARY}>
-                      {editingId ? "Save changes" : kind === "routine" ? "Add routine" : `Add ${scheduleKindLabel(kind).toLowerCase()} check`}
+                      {editingId ? "Save changes" : kind === "routine" ? "Add schedule" : `Add ${scheduleKindLabel(kind).toLowerCase()} check`}
                     </button>
                     {error && <span role="alert" className="text-w-xs font-medium text-w-danger">{error}</span>}
                   </div>
@@ -2062,7 +2086,20 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
             </Disclose>
 
             {routines.length === 0 ? (
-              <EmptyState icon={CalendarBlank} title="Schedules and checks will live here" description="Add a routine, or a zero-AI script, HTTP or tool check that only wakes the agent when a condition matches." />
+              <EmptyState
+                size="lg"
+                icon={CalendarBlank}
+                title="Schedules and checks will live here"
+                description="Add a schedule, or a zero-AI script, HTTP, or tool check that only wakes the agent when a condition matches."
+                action={
+                  !adding ? (
+                    <button type="button" onClick={() => setAdding(true)} className={BTN_PRIMARY}>
+                      <Plus size={14} weight="bold" />
+                      Add schedule
+                    </button>
+                  ) : undefined
+                }
+              />
             ) : (
               <SettingsCard rows>
                 <ul className="divide-y divide-w-line/80">
@@ -2074,22 +2111,25 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
                     const checks = s.checks_run ?? 0;
                     const wakes = s.wakes_triggered ?? 0;
                     return (
-                      <li key={s.id} {...(focusId === s.id ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-w-sand/20", !s.enabled && "opacity-65", SEARCH_ROW_RING)}>
+                      <li key={s.id} {...(focusId === s.id ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-w-sand/25", !s.enabled && "opacity-65", SEARCH_ROW_RING)}>
+                        <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg border border-w-line bg-w-paper text-w-link">
+                          {s.kind === "http" ? (
+                            <Globe size={15} weight="duotone" />
+                          ) : s.kind === "tool" ? (
+                            <Plugs size={15} weight="duotone" />
+                          ) : s.kind === "script" ? (
+                            <Terminal size={15} weight="duotone" />
+                          ) : (
+                            <CalendarBlank size={15} weight="duotone" />
+                          )}
+                        </span>
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            {s.kind === "http" ? (
-                              <Globe size={14} className="shrink-0 text-w-muted" />
-                            ) : s.kind === "tool" ? (
-                              <Plugs size={14} className="shrink-0 text-w-muted" />
-                            ) : s.kind === "script" ? (
-                              <Terminal size={14} className="shrink-0 text-w-muted" />
-                            ) : (
-                              <CalendarBlank size={14} className="shrink-0 text-w-muted" />
-                            )}
                             <span className="truncate text-w-sm font-semibold text-w-strong">{s.name}</span>
+                            <span className={s.enabled ? PILL_OK : PILL_NEUTRAL}>{s.enabled ? "On" : "Paused"}</span>
                             <span className="text-w-xs text-w-muted">
                               {scheduleKindLabel(s.kind)} · {when(s)}
-                              {s.enabled && s.next_run_at ? <RelativeTime at={s.next_run_at} prefix=" · next " /> : s.enabled ? "" : " · paused"}
+                              {s.enabled && s.next_run_at ? <RelativeTime at={s.next_run_at} prefix=" · next " /> : ""}
                             </span>
                           </div>
                           {conditional && (target || condSummary) && (
@@ -2450,22 +2490,25 @@ function describeServer(s: McpServer): string {
   return `${typeof d.command === "string" ? d.command : ""} ${args}`.trim();
 }
 
-export function KitSection({ agentId, agentName, canInstall, focus }: { agentId: string; agentName: string; canInstall: boolean; focus?: { id: string; kind: "skill" | "mcp" } }) {
+export function KitSection({ agentId, agentName, canInstall, focus }: { agentId: string; agentName: string; canInstall: boolean; focus?: { id?: string; kind?: "skill" | "mcp"; catalogSlug?: string } }) {
   const queryClient = useQueryClient();
   const kit: { mcp_servers: McpServer[]; skills: Skill[] } = useQuery({ queryKey: qk.agent.kit(agentId), queryFn: () => worldApi.kit(agentId) }).data ?? EMPTY_KIT;
   const servers: McpServer[] = useQuery({ queryKey: qk.mcpLibrary(), queryFn: () => worldApi.mcpLibrary() }).data ?? EMPTY_SERVERS;
   const skills: Skill[] = useQuery({ queryKey: qk.skillLibrary(), queryFn: () => worldApi.skillLibrary() }).data ?? EMPTY_SKILLS;
+  const [view, setView] = useState<"installed" | "catalog">(() => (focus?.catalogSlug !== undefined ? "catalog" : "installed"));
   const [mcpName, setMcpName] = useState("");
   const [mcpTarget, setMcpTarget] = useState("");
   const [skillUrl, setSkillUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (focus?.catalogSlug !== undefined) setView("catalog");
+  }, [focus?.catalogSlug]);
   const refresh = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: qk.agent.kit(agentId) }),
       queryClient.invalidateQueries({ queryKey: qk.mcpLibrary() }),
       queryClient.invalidateQueries({ queryKey: qk.skillLibrary() }),
     ]);
-
   const hasServer = new Set(kit.mcp_servers.map((s) => s.id));
   const hasSkill = new Set(kit.skills.map((s) => s.id));
   const toggle = (kind: "mcp-servers" | "skills", id: string, on: boolean) =>
@@ -2502,8 +2545,15 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
     }
   };
 
-  const row = (on: boolean, global: boolean, title: string, sub: string, onToggle: () => void, key: string, kind: "skill" | "mcp") => (
+  const row = (on: boolean, global: boolean, title: string, sub: string, onToggle: () => void, key: string, kind: "skill" | "mcp") => {
+    const brand = kind === "mcp" ? IntegrationMark({ id: title, size: 15, className: "text-w-strong" }) : null;
+    return (
     <li key={key} {...(focus?.kind === kind && focus.id === key ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-w-sand/30", SEARCH_ROW_RING)}>
+      {brand && (
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-w-line bg-w-card">
+          {brand}
+        </span>
+      )}
       <span className="min-w-0 flex-1">
         <span className="block text-w-sm font-semibold text-w-strong">{title}</span>
         <span className="mt-0.5 block truncate font-mono text-w-2xs text-w-muted">{sub}</span>
@@ -2523,7 +2573,8 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
         </button>
       )}
     </li>
-  );
+    );
+  };
 
   return (
     <section className={SECTION}>
@@ -2532,45 +2583,93 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
           <p className="text-w-sm font-semibold text-w-strong">Tools and skills</p>
           <p className="mt-0.5 text-w-xs leading-relaxed text-w-muted">Tools and skills {agentName} carries on every task.</p>
         </div>
-      </div>
-      <div>
-        <p className={LABEL}>MCP servers</p>
-        {servers.length === 0 ? (
-          <EmptyState icon={Plugs} title="This agent's tools will live here" description="Install an MCP server to give it new tools." />
-        ) : (
-          <ul className="divide-y divide-w-line/80 overflow-hidden rounded-xl border-2 border-w-line bg-w-paper/55">
-            {servers.map((s) => row(hasServer.has(s.id), s.scope === "global", s.name, s.duplicate_of ? `Same as ${s.duplicate_of}, so agents get it once. Remove one.` : describeServer(s), () => void toggle("mcp-servers", s.id, !hasServer.has(s.id)), s.id, "mcp"))}
-          </ul>
-        )}
-      </div>
-      <div>
-        <p className={LABEL}>Skills</p>
-        {skills.length === 0 ? (
-          <EmptyState icon={BookOpen} title="This agent's skills will live here" description="Skills teach it how you like things done." />
-        ) : (
-          <ul className="divide-y divide-w-line/80 overflow-hidden rounded-xl border-2 border-w-line bg-w-paper/55">
-            {skills.map((s) => row(hasSkill.has(s.id), s.scope === "global", s.name, s.description || s.source_url || "", () => void toggle("skills", s.id, !hasSkill.has(s.id)), s.id, "skill"))}
-          </ul>
-        )}
-      </div>
-      {canInstall && (
-        <div className="space-y-2 border-t-2 border-w-line pt-3">
-          <form onSubmit={installMcp} className="flex flex-wrap gap-2">
-            <input className={cn(INPUT, "w-full @md:max-w-36")} placeholder="github" value={mcpName} onChange={(e) => setMcpName(e.target.value)} aria-label="Server name" />
-            <input className={cn(INPUT, "min-w-48 font-mono text-w-sm")} placeholder="npx -y @modelcontextprotocol/server-github or https://..." value={mcpTarget} onChange={(e) => setMcpTarget(e.target.value)} aria-label="Command or URL" />
-            <button type="submit" disabled={!mcpName.trim() || !mcpTarget.trim()} className={cn(BTN_PRIMARY, "shrink-0")}>
-              Install
-            </button>
-          </form>
-          <form onSubmit={installSkill} className="flex flex-wrap gap-2">
-            <input className={cn(INPUT, "min-w-48 font-mono text-w-sm")} placeholder="https://raw.githubusercontent.com/.../SKILL.md" value={skillUrl} onChange={(e) => setSkillUrl(e.target.value)} aria-label="Skill URL" />
-            <button type="submit" disabled={!skillUrl.trim()} className={cn(BTN_PRIMARY, "shrink-0")}>
-              Add skill
-            </button>
-          </form>
+        <div className="flex flex-wrap items-center gap-2">
+          <Segmented
+            ariaLabel="Tools and skills view"
+            value={view}
+            onChange={setView}
+            options={[
+              { value: "installed", label: "Installed" },
+              { value: "catalog", label: "Catalog" },
+            ]}
+          />
         </div>
+      </div>
+      {view === "catalog" ? (
+        <KitCatalogSection
+          agentId={agentId}
+          agentName={agentName}
+          canInstall={canInstall}
+          allowedServerIds={hasServer}
+          allowedSkillIds={hasSkill}
+          installedServers={servers}
+          installedSkills={skills}
+          focusSlug={focus?.catalogSlug}
+          onToggleAllowed={async (kind, id, on) => {
+            await toggle(kind, id, on);
+          }}
+          onRefresh={refresh}
+        />
+      ) : (
+        <>
+          <div>
+            <p className={LABEL}>MCP servers</p>
+            {servers.length === 0 ? (
+              <EmptyState
+                icon={Plugs}
+                title="This agent's tools will live here"
+                description="Browse the catalog or install an MCP server to give it new tools."
+                action={
+                  <button type="button" onClick={() => setView("catalog")} className={BTN_SECONDARY_SM}>
+                    Browse catalog
+                  </button>
+                }
+              />
+            ) : (
+              <ul className="divide-y divide-w-line/80 overflow-hidden rounded-xl border-2 border-w-line bg-w-paper/55">
+                {servers.map((s) => row(hasServer.has(s.id), s.scope === "global", s.name, s.duplicate_of ? `Same as ${s.duplicate_of}, so agents get it once. Remove one.` : describeServer(s), () => void toggle("mcp-servers", s.id, !hasServer.has(s.id)), s.id, "mcp"))}
+              </ul>
+            )}
+          </div>
+          <div>
+            <p className={LABEL}>Skills</p>
+            {skills.length === 0 ? (
+              <EmptyState
+                icon={BookOpen}
+                title="This agent's skills will live here"
+                description="Browse the catalog or add a skill to teach it how you like things done."
+                action={
+                  <button type="button" onClick={() => setView("catalog")} className={BTN_SECONDARY_SM}>
+                    Browse catalog
+                  </button>
+                }
+              />
+            ) : (
+              <ul className="divide-y divide-w-line/80 overflow-hidden rounded-xl border-2 border-w-line bg-w-paper/55">
+                {skills.map((s) => row(hasSkill.has(s.id), s.scope === "global", s.name, s.description || s.source_url || "", () => void toggle("skills", s.id, !hasSkill.has(s.id)), s.id, "skill"))}
+              </ul>
+            )}
+          </div>
+          {canInstall && (
+            <div className="space-y-2 border-t-2 border-w-line pt-3">
+              <form onSubmit={installMcp} className="flex flex-wrap gap-2">
+                <input className={cn(INPUT, "w-full @md:max-w-36")} placeholder="github" value={mcpName} onChange={(e) => setMcpName(e.target.value)} aria-label="Server name" />
+                <input className={cn(INPUT, "min-w-48 font-mono text-w-sm")} placeholder="npx -y @modelcontextprotocol/server-github or https://..." value={mcpTarget} onChange={(e) => setMcpTarget(e.target.value)} aria-label="Command or URL" />
+                <button type="submit" disabled={!mcpName.trim() || !mcpTarget.trim()} className={cn(BTN_PRIMARY, "shrink-0")}>
+                  Install
+                </button>
+              </form>
+              <form onSubmit={installSkill} className="flex flex-wrap gap-2">
+                <input className={cn(INPUT, "min-w-48 font-mono text-w-sm")} placeholder="https://raw.githubusercontent.com/.../SKILL.md" value={skillUrl} onChange={(e) => setSkillUrl(e.target.value)} aria-label="Skill URL" />
+                <button type="submit" disabled={!skillUrl.trim()} className={cn(BTN_PRIMARY, "shrink-0")}>
+                  Add skill
+                </button>
+              </form>
+            </div>
+          )}
+          {error && <p className="text-w-sm text-w-danger">{error}</p>}
+        </>
       )}
-      {error && <p className="text-w-sm text-w-danger">{error}</p>}
     </section>
   );
 }

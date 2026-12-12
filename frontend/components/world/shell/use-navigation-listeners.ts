@@ -87,6 +87,7 @@ export interface NavigationListenersDeps {
   openQuickFromEvent: (detail: { agentId?: string; sessionId?: string }) => void;
   openWorkbenchFromEvent: (detail: OpenWorkshopDetail, stripUrlParam?: URLSearchParams) => void;
   openBoardFromShortcut: () => void;
+  openAgentsFromShortcut: () => void;
   openChatFromShortcut: () => void;
   openHistoryFromShortcut: () => void;
   openQuickFromShortcut: () => void;
@@ -160,6 +161,7 @@ export function useNavigationListeners(deps: NavigationListenersDeps) {
     openQuickFromEvent,
     openWorkbenchFromEvent,
     openBoardFromShortcut,
+    openAgentsFromShortcut,
     openChatFromShortcut,
     openHistoryFromShortcut,
     openQuickFromShortcut,
@@ -179,6 +181,7 @@ export function useNavigationListeners(deps: NavigationListenersDeps) {
     openQuickFromEvent,
     openWorkbenchFromEvent,
     openBoardFromShortcut,
+    openAgentsFromShortcut,
     openChatFromShortcut,
     openHistoryFromShortcut,
     openQuickFromShortcut,
@@ -201,6 +204,7 @@ export function useNavigationListeners(deps: NavigationListenersDeps) {
     openQuickFromEvent,
     openWorkbenchFromEvent,
     openBoardFromShortcut,
+    openAgentsFromShortcut,
     openChatFromShortcut,
     openHistoryFromShortcut,
     openQuickFromShortcut,
@@ -245,7 +249,7 @@ export function useNavigationListeners(deps: NavigationListenersDeps) {
       const detail = (e as CustomEvent<{ id?: string | null; item?: string | null; keepConversations?: boolean } | undefined>).detail;
       const id = detail?.id ?? null;
       if (id) {
-        void navigateRef.current({ kind: "report", id, item: detail?.item ?? null, workspace: true });
+        void navigateRef.current({ kind: "report", id, item: detail?.item ?? null, workspace: true, keepConversations: detail?.keepConversations });
         return;
       }
       void navigateRef.current({ kind: "report", id: null, loaded: true, collection: "workspaces", keepConversations: detail?.keepConversations });
@@ -385,7 +389,7 @@ export function useNavigationListeners(deps: NavigationListenersDeps) {
   useEffect(() => {
     const onSetup = (event: Event) => {
       const action = (event as CustomEvent<SetupAction | string>).detail;
-      if (typeof action === "string" && action.startsWith("page:")) openSection(action);
+      if (typeof action === "string" && (action.startsWith("page:") || action.startsWith("world-"))) openSection(action);
       else if (action === "github") openSection("page:github");
       else if (action === "storage") openSection("page:storage");
       else if (action === "connections") openSection("page:connections");
@@ -575,6 +579,7 @@ export function useNavigationListeners(deps: NavigationListenersDeps) {
         return;
       }
       if (k === "q" && canRead) actionsRef.current.openBoardFromShortcut();
+      else if (k === "g" && canRead) actionsRef.current.openAgentsFromShortcut();
       else if (k === "c" && canRead) actionsRef.current.openChatFromShortcut();
       else if (k === "h" && canWrite) actionsRef.current.openHistoryFromShortcut();
       else if (k === "k" && canWrite) actionsRef.current.openQuickFromShortcut();

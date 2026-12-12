@@ -579,9 +579,11 @@ pub(crate) fn quest_temp_dir(working_dir: &Path) -> Option<PathBuf> {
 
 pub(crate) const QUEST_TARGET_DIR: &str = "cargo-target";
 
-const QUEST_SHELL_ENV: [&str; 5] = ["TMP", "TEMP", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG"];
+const QUEST_SHELL_ENV: [&str; 6] = ["TMP", "TEMP", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "MPLBACKEND"];
 
 const LEAN_CARGO_ENV: [(&str, &str); 2] = [("CARGO_INCREMENTAL", "0"), ("CARGO_PROFILE_DEV_DEBUG", "0")];
+
+const QUEST_DEFAULT_ENV: [(&str, &str); 1] = [("MPLBACKEND", "Agg")];
 
 pub(crate) fn quest_target_dir(working_dir: &Path) -> Option<PathBuf> {
     quest_temp_dir(working_dir).map(|dir| dir.join(QUEST_TARGET_DIR))
@@ -2144,6 +2146,66 @@ pub(crate) fn extra_writable_with_home(
     out
 }
 
+pub(crate) fn approved_readable_adc(environment: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).and_then(|h| std::fs::canonicalize(h).ok());
+    approved_readable_adc_with_home(environment, home.as_deref())
+}
+
+pub(crate) fn approved_readable_adc_with_home(
+    environment: &BTreeMap<String, String>,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let Some(home) = home else {
+        return Vec::new();
+    };
+    let Some(raw) = environment.get(loka_shared::approvals::ENV) else {
+        return Vec::new();
+    };
+    let Ok(real_home) = std::fs::canonicalize(home) else {
+        return Vec::new();
+    };
+    let config_dir = real_home.join(".config");
+    let Ok(real_config) = std::fs::canonicalize(&config_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for candidate in loka_shared::approvals::readable_adc_paths_from_env(raw) {
+        let Some(expanded) = expand_candidate(&candidate, Some(&real_home)) else {
+            continue;
+        };
+        if !expanded.is_absolute()
+            || expanded
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir))
+        {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&expanded) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Ok(canonical) = std::fs::canonicalize(&expanded) else {
+            continue;
+        };
+        let Some(parent) = canonical.parent() else {
+            continue;
+        };
+        let valid_dir = parent.parent() == Some(real_config.as_path())
+            && parent.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+                !name.is_empty() && !name.starts_with('.') && !name.eq_ignore_ascii_case("gcloud")
+            });
+        let valid_name = canonical.file_name().and_then(|name| name.to_str()) == Some("application_default_credentials.json");
+        if valid_dir && valid_name {
+            out.push(canonical);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn writable_folder_ok(path: &Path, home: Option<&Path>, private: &[PathBuf]) -> bool {
     if path.parent().is_none() || private.iter().any(|p| p.starts_with(path) || path.starts_with(p)) {
         return false;
@@ -2216,7 +2278,7 @@ pub fn configure_child_environment(
             if !target_chosen {
                 cmd.env("CARGO_TARGET_DIR", dir.join(QUEST_TARGET_DIR));
             }
-            for (name, lean) in LEAN_CARGO_ENV {
+            for (name, lean) in LEAN_CARGO_ENV.into_iter().chain(QUEST_DEFAULT_ENV) {
                 if !cmd.as_std().get_envs().any(|(set, value)| set == name && value.is_some()) {
                     cmd.env(name, lean);
                 }
@@ -2370,6 +2432,7 @@ mod environment_tests {
     fn set_by_runs() -> Vec<&'static str> {
         super::LEAN_CARGO_ENV
             .iter()
+            .chain(super::QUEST_DEFAULT_ENV.iter())
             .map(|(name, _)| *name)
             .chain(super::RUNTIME_ENV)
             .chain(["CARGO_TARGET_DIR", "CLAUDE_CODE_TMPDIR", "GIT_CONFIG_COUNT", "GIT_TEMPLATE_DIR", crate::cmd_hub::HUB_ENV, crate::cmd_hub::REAL_SHELL_ENV])
@@ -2434,6 +2497,25 @@ mod environment_tests {
         assert!(resolved.contains(&real_home.join("dev/castle")), "non-existent approved repo path resolves safely: {resolved:?}");
         assert!(!resolved.iter().any(|p| p.ends_with(".ssh") || p.to_string_lossy().contains("escape") || p.to_string_lossy().contains("broken")), "symlink escapes stay denied: {resolved:?}");
         assert!(!resolved.iter().any(|p| p.ends_with("other")), "limits paths stay denied: {resolved:?}");
+        let vertex_dir = fake_home.join(".config/vertex-login");
+        let gcloud_dir = fake_home.join(".config/gcloud");
+        let link_dir = fake_home.join(".config/link-adc");
+        std::fs::create_dir_all(&vertex_dir).unwrap();
+        std::fs::create_dir_all(&gcloud_dir).unwrap();
+        std::fs::create_dir_all(&link_dir).unwrap();
+        let neon_adc = vertex_dir.join("application_default_credentials.json");
+        let gcloud_adc = gcloud_dir.join("application_default_credentials.json");
+        let link_adc = link_dir.join("application_default_credentials.json");
+        std::fs::write(&neon_adc, "{}").unwrap();
+        std::fs::write(&gcloud_adc, "{}").unwrap();
+        std::os::unix::fs::symlink(&gcloud_adc, &link_adc).unwrap();
+        let adc_rules = serde_json::json!([
+            "Quests may read ~/.config/vertex-login/application_default_credentials.json, ~/.config/gcloud/application_default_credentials.json, and ~/.config/link-adc/application_default_credentials.json. Limits: never read ~/.config/gcloud"
+        ])
+        .to_string();
+        let adc_env = std::collections::BTreeMap::from([(loka_shared::approvals::ENV.to_string(), adc_rules)]);
+        let approved_adc = super::approved_readable_adc_with_home(&adc_env, Some(&real_home));
+        assert_eq!(approved_adc, vec![std::fs::canonicalize(&neon_adc).unwrap()]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2895,6 +2977,17 @@ mod environment_tests {
             assert_eq!(lean(&granted, &quest, name).as_deref(), Some("1"), "a granted {name} wins");
             assert!(lean(&BTreeMap::new(), "/r/workspaces/agents/main", name).is_none(), "only quest runs are lean");
         }
+        assert_eq!(lean(&BTreeMap::new(), &quest, "MPLBACKEND").as_deref(), Some("Agg"));
+        let granted = BTreeMap::from([("MPLBACKEND".to_string(), "TkAgg".to_string())]);
+        assert_eq!(lean(&granted, &quest, "MPLBACKEND").as_deref(), Some("TkAgg"));
+        let mut preset = tokio::process::Command::new("true");
+        preset.current_dir(&quest);
+        preset.env("MPLBACKEND", "MacOSX");
+        configure_child_environment(&mut preset, &BTreeMap::new()).unwrap();
+        assert_eq!(child_env(&preset).get("MPLBACKEND").cloned().flatten().as_deref(), Some("MacOSX"));
+        assert!(lean(&BTreeMap::new(), "/r/workspaces/agents/main", "MPLBACKEND").is_none());
+        let (include, _) = shell_environment_patterns(&BTreeMap::new());
+        assert!(include.iter().any(|p| p == "MPLBACKEND"));
         let _ = std::fs::remove_dir_all(super::private_temp_root().join(super::quest_temp_name(id)));
     }
 
@@ -4013,6 +4106,7 @@ mod sandbox_github_gate_matrix_tests {
                             hidden: Vec::new(),
                             hide_github_logins: true,
                             state: Vec::new(),
+                            ..Default::default()
                         };
                         let paths = crate::sandbox_wrap::paths(&spec, &env, None);
                         let profile = crate::sandbox_wrap::seatbelt_profile(&paths);

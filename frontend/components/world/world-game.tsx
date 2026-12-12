@@ -15,7 +15,7 @@ import { ShellChrome, ShellStageHud } from "./shell/shell-chrome";
 import { ShellGlobalOverlays, ShellOverlays } from "./shell/shell-overlays";
 import { ShellWelcome } from "./shell/shell-welcome";
 import { SurfaceHost } from "./shell/surface-host";
-import { useWorldShell, WorldShellProvider } from "./shell/world-shell-provider";
+import { useWorldChromeSlice, useWorldDataSlice, useWorldEngineSlice, WorldShellProvider } from "./shell/world-shell-provider";
 
 type Gate = { checked: boolean; me: Me | null };
 
@@ -59,8 +59,9 @@ function LokaGame({
 }
 
 function LokaShellView() {
-  const { data, engine, stageFull, questIdentity } = useWorldShell();
-  const { me, canRead } = data;
+  const { me, canRead } = useWorldDataSlice();
+  const engine = useWorldEngineSlice();
+  const { stageFull, questIdentity } = useWorldChromeSlice();
 
   return (
     <MotionConfig reducedMotion="user">

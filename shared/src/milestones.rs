@@ -1222,4 +1222,126 @@ mod tests {
         sqlx::query("DELETE FROM agent_tasks WHERE id = $1").bind(task).execute(&pool).await?;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn resumed_quest_completion_and_tick_never_mark_unstarted_milestones_done() -> Result<()> {
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(4).await? else {
+            return Ok(());
+        };
+        let pool = db.pool().clone();
+        let world = crate::world::WorldStore::new(pool.clone());
+        let milestones = MilestoneStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let user: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("resume-ms-{tag}@example.test"))
+            .fetch_one(&pool)
+            .await?;
+        crate::orgs::join_default_for_tests(&pool, user, None).await?;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Astra', 'claude', 'sonnet', $2) RETURNING id",
+        )
+        .bind(format!("astra-{tag}"))
+        .bind(user)
+        .fetch_one(&pool)
+        .await?;
+        let task: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id)
+             VALUES ($1, 'Five step quest', 'in_progress', $2) RETURNING id",
+        )
+        .bind(user)
+        .bind(agent)
+        .fetch_one(&pool)
+        .await?;
+        let session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, task_id, status)
+             VALUES ($1, 'task', 'claude', 'sonnet', $2, 'active') RETURNING id",
+        )
+        .bind(agent)
+        .bind(task)
+        .fetch_one(&pool)
+        .await?;
+        let items: Vec<NewMilestone> = (1..=5)
+            .map(|n| NewMilestone { title: format!("Step {n}"), kind: "work".into() })
+            .collect();
+        let created = milestones.add(task, &items).await?;
+        milestones.update(created[0].id, None, Some("done")).await?;
+
+        let settled = world
+            .reconcile_task_completion(task, Some("Step 1 finished"), &[1], &[], None, None, false)
+            .await?;
+        assert_eq!(settled, Some(("done", false)));
+
+        let after_run1: Vec<String> = milestones
+            .for_task(task)
+            .await?
+            .into_iter()
+            .map(|m| m.status)
+            .collect();
+        assert_eq!(after_run1, vec!["done", "pending", "pending", "pending", "pending"]);
+
+        sqlx::query("UPDATE agent_sessions SET status = 'completed' WHERE id = $1")
+            .bind(session)
+            .execute(&pool)
+            .await?;
+        world.resume_task_session(agent, task, "Owner", Some("Continue with step 2")).await?;
+        milestones.update(created[1].id, None, Some("done")).await?;
+
+        let after_run2: Vec<String> = milestones
+            .for_task(task)
+            .await?
+            .into_iter()
+            .map(|m| m.status)
+            .collect();
+        assert_eq!(after_run2, vec!["done", "done", "pending", "pending", "pending"]);
+
+        let my_quest_only_task: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id)
+             VALUES ($1, 'Tracked via my_quest only', 'in_progress', $2) RETURNING id",
+        )
+        .bind(user)
+        .bind(agent)
+        .fetch_one(&pool)
+        .await?;
+        let mq_items: Vec<NewMilestone> = (1..=4)
+            .map(|n| NewMilestone { title: format!("Tracked {n}"), kind: "work".into() })
+            .collect();
+        let mq_created = milestones.add(my_quest_only_task, &mq_items).await?;
+        milestones.update(mq_created[0].id, None, Some("done")).await?;
+        let mq_settled = world
+            .reconcile_task_completion(my_quest_only_task, Some("Part 1 done"), &[], &[], None, None, false)
+            .await?;
+        assert_eq!(mq_settled, Some(("done", false)));
+        let after_mq: Vec<String> = milestones
+            .for_task(my_quest_only_task)
+            .await?
+            .into_iter()
+            .map(|m| m.status)
+            .collect();
+        assert_eq!(after_mq, vec!["done", "pending", "pending", "pending"]);
+
+        let untracked_task: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id)
+             VALUES ($1, 'Plain single run quest', 'in_progress', $2) RETURNING id",
+        )
+        .bind(user)
+        .bind(agent)
+        .fetch_one(&pool)
+        .await?;
+        let plain_items: Vec<NewMilestone> = (1..=3)
+            .map(|n| NewMilestone { title: format!("Plain {n}"), kind: "work".into() })
+            .collect();
+        milestones.add(untracked_task, &plain_items).await?;
+        let plain_settled = world
+            .reconcile_task_completion(untracked_task, Some("All finished"), &[], &[], None, None, false)
+            .await?;
+        assert_eq!(plain_settled, Some(("done", false)));
+        let after_plain: Vec<String> = milestones
+            .for_task(untracked_task)
+            .await?
+            .into_iter()
+            .map(|m| m.status)
+            .collect();
+        assert_eq!(after_plain, vec!["done", "done", "done"]);
+        Ok(())
+    }
 }

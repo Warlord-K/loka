@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isDesktopApp } from "@/lib/desktop";
 import { layoutKey, loadLayout, publishTerminals, runningTerminals, savedSummaries, terminalSummaries, watchTerminals } from "@/lib/terminal-layout";
 import type { TypedReport } from "@/lib/terminal-type";
@@ -68,23 +68,35 @@ export function useTerminalHost(initialMeId: string | null) {
     return () => node.remove();
   }, []);
 
-  return {
-    terminalList,
-    terminalsRunning,
-    terminalCount,
-    terminalCommand,
-    setTerminalCommand,
-    terminalRequest,
-    setTerminalRequest,
-    terminalTalk,
-    setTerminalTalk,
-    terminalQuote,
-    onTerminalTyped,
-    terminalReader,
-    terminalCloser,
-    terminalHolder,
-    terminalNode,
-  };
+  return useMemo(
+    () => ({
+      terminalList,
+      terminalsRunning,
+      terminalCount,
+      terminalCommand,
+      setTerminalCommand,
+      terminalRequest,
+      setTerminalRequest,
+      terminalTalk,
+      setTerminalTalk,
+      terminalQuote,
+      onTerminalTyped,
+      terminalReader,
+      terminalCloser,
+      terminalHolder,
+      terminalNode,
+    }),
+    [
+      terminalList,
+      terminalsRunning,
+      terminalCount,
+      terminalCommand,
+      terminalRequest,
+      terminalTalk,
+      onTerminalTyped,
+      terminalNode,
+    ],
+  );
 }
 
 export function useChatMemory(meId: string | null) {

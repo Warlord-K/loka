@@ -38,6 +38,83 @@ pub(super) fn replay_memory(newest_first: &[(String, Option<String>)]) -> String
     )
 }
 
+pub fn clean_input_label(raw: &str) -> Option<String> {
+    let cleaned = raw
+        .replace(['\u{2014}', '\u{2013}'], "-")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let head: String = chars.by_ref().take(60).collect();
+    if chars.next().is_some() {
+        Some(format!("{}...", head.chars().take(57).collect::<String>().trim_end()))
+    } else {
+        Some(head)
+    }
+}
+
+pub fn derive_input_label(body: &str, meta: &Value) -> String {
+    if let Some(drafts) = meta.get("drafts").and_then(Value::as_array) {
+        if drafts.len() == 1 {
+            return "Approve draft".into();
+        }
+        if drafts.len() > 1 {
+            return format!("Approve {} drafts", drafts.len());
+        }
+    }
+    if let Some(site) = meta.get("browser_help").and_then(|v| v.get("site")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        return clean_input_label(&format!("Browser help: {site}")).unwrap_or_else(|| "Browser help".into());
+    }
+    if meta.get("browser_help").is_some() {
+        return "Browser help".into();
+    }
+    if meta.get("host_access").is_some() {
+        return "Allow host command".into();
+    }
+    if meta.get("apps").is_some() {
+        return "Approve app access".into();
+    }
+    let first = body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let stripped = first
+        .trim_start_matches(['#', '>', '*', '-', '+', ' ', '\t'])
+        .replace(['*', '`', '~'], "");
+    clean_input_label(&stripped)
+        .map(|s| {
+            let mut chars = s.chars();
+            let head: String = chars.by_ref().take(56).collect();
+            if chars.next().is_some() {
+                format!("{}...", head.chars().take(53).collect::<String>().trim_end())
+            } else {
+                head
+            }
+        })
+        .unwrap_or_else(|| "Needs your input".into())
+}
+
+pub fn input_event_payload(msg: &AgentMessage) -> Value {
+    let mut payload = json!({
+        "message_id": msg.id,
+        "needs_input": msg.needs_input,
+        "input_label": msg.input_label,
+        "input_tag": msg.input_tag,
+        "input_resolved_at": msg.input_resolved_at,
+        "input_resolution": msg.input_resolution,
+        "quiet": true,
+    });
+    if let Some(thread) = msg.meta.get("thread_user_id").and_then(Value::as_str) {
+        payload["thread_user_id"] = json!(thread);
+    }
+    payload
+}
+
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct Upload {
     pub id: Uuid,
@@ -45,7 +122,20 @@ pub struct Upload {
     pub name: String,
     pub size: i32,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MessageWindow {
+    pub messages: Vec<AgentMessage>,
+    pub has_older: bool,
+    pub has_newer: bool,
+    pub anchor_id: Uuid,
+}
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DismissAllInputResult {
+    pub dismissed: usize,
+    pub message_ids: Vec<Uuid>,
+    pub tag: Option<String>,
+}
 impl WorldStore {
     pub async fn insert_message(&self, m: NewMessage<'_>) -> Result<AgentMessage> {
         self.insert_reply(m, None).await
@@ -535,6 +625,109 @@ impl WorldStore {
         self.fill_reply_authors(&mut rows, viewer, owner == Some(viewer)).await?;
         Ok((rows, owner))
     }
+    pub async fn messages_around_with_owner(
+        &self,
+        agent_id: Uuid,
+        viewer: Uuid,
+        around_id: Uuid,
+        limit: i64,
+    ) -> Result<Option<(MessageWindow, Option<Uuid>)>> {
+        let limit = limit.clamp(1, 200);
+        let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_user_id FROM agent_profiles WHERE id = $1")
+            .bind(agent_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .flatten();
+        let owns = owner == Some(viewer);
+        let shell_filter = if owns {
+            ""
+        } else {
+            "AND COALESCE(m.meta->>'kind', '') <> 'shell' AND NOT (m.meta ? 'shell_share') AND NOT (m.meta ? 'shell_command')"
+        };
+        let common = format!(
+            "AND m.reply_to IS NULL
+             AND s.role IS DISTINCT FROM 'quick'
+             AND m.kind IN ('chat', 'needs_you') AND NOT (m.meta ? 'room_only')
+             {shell_filter}
+             AND {}",
+            crate::guests::thread_filter_known(owns, "$3")
+        );
+        let target_sql = format!(
+            "SELECT m.*, s.role AS session_role FROM agent_messages m
+             LEFT JOIN agent_sessions s ON s.id = m.session_id
+             WHERE m.id = $2
+               AND (m.agent_id = $1 OR (m.author_kind = 'agent' AND m.author_agent_id = $1 AND m.agent_id <> $1 AND m.author_agent_id <> m.agent_id))
+               {common}
+             LIMIT 1"
+        );
+        let Some(target) = sqlx::query_as::<_, AgentMessage>(&target_sql)
+            .bind(agent_id)
+            .bind(around_id)
+            .bind(viewer)
+            .fetch_optional(&self.pool)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let remaining = (limit - 1).max(0) as usize;
+        let fetch_cap = (remaining + 1) as i64;
+        let side_sql = |cmp: &str, dir: &str| {
+            format!(
+                "SELECT * FROM (
+                   (SELECT m.*, s.role AS session_role FROM agent_messages m
+                    LEFT JOIN agent_sessions s ON s.id = m.session_id
+                    WHERE m.agent_id = $1 AND (m.created_at, m.id) {cmp} ($4, $5) {common}
+                    ORDER BY m.created_at {dir}, m.id {dir} LIMIT $2)
+                   UNION ALL
+                   (SELECT m.*, s.role AS session_role FROM agent_messages m
+                    LEFT JOIN agent_sessions s ON s.id = m.session_id
+                    WHERE m.author_kind = 'agent' AND m.author_agent_id = $1 AND m.agent_id <> $1 AND m.author_agent_id <> m.agent_id
+                      AND (m.created_at, m.id) {cmp} ($4, $5) {common}
+                    ORDER BY m.created_at {dir}, m.id {dir} LIMIT $2)
+                 ) page
+                 ORDER BY page.created_at {dir}, page.id {dir} LIMIT $2"
+            )
+        };
+        let older_all = sqlx::query_as::<_, AgentMessage>(&side_sql("<", "DESC"))
+            .bind(agent_id)
+            .bind(fetch_cap)
+            .bind(viewer)
+            .bind(target.created_at)
+            .bind(target.id)
+            .fetch_all(&self.pool)
+            .await?;
+        let newer_all = sqlx::query_as::<_, AgentMessage>(&side_sql(">", "ASC"))
+            .bind(agent_id)
+            .bind(fetch_cap)
+            .bind(viewer)
+            .bind(target.created_at)
+            .bind(target.id)
+            .fetch_all(&self.pool)
+            .await?;
+        let before_want = remaining / 2;
+        let after_want = remaining - before_want;
+        let mut take_before = before_want.min(older_all.len());
+        let mut take_after = after_want.min(newer_all.len());
+        let mut leftover = remaining.saturating_sub(take_before + take_after);
+        if leftover > 0 && older_all.len() > take_before {
+            let add = leftover.min(older_all.len() - take_before);
+            take_before += add;
+            leftover -= add;
+        }
+        if leftover > 0 && newer_all.len() > take_after {
+            let add = leftover.min(newer_all.len() - take_after);
+            take_after += add;
+        }
+        let has_older = older_all.len() > take_before;
+        let has_newer = newer_all.len() > take_after;
+        let mut rows = Vec::with_capacity(take_before + 1 + take_after);
+        rows.extend(older_all.into_iter().take(take_before).rev());
+        let anchor_id = target.id;
+        rows.push(target);
+        rows.extend(newer_all.into_iter().take(take_after));
+        self.fill_reply_authors(&mut rows, viewer, owns).await?;
+        Ok(Some((MessageWindow { messages: rows, has_older, has_newer, anchor_id }, owner)))
+    }
 
     async fn fill_reply_authors(&self, rows: &mut [AgentMessage], viewer: Uuid, viewer_owns_agent: bool) -> Result<()> {
         let roots: Vec<Uuid> = rows.iter().filter(|m| m.reply_count > 0).map(|m| m.id).collect();
@@ -742,4 +935,561 @@ impl WorldStore {
         Ok(rows)
     }
 
+    pub async fn mark_message_needs_input(
+        &self,
+        agent_id: Uuid,
+        message_id: Option<Uuid>,
+        label: &str,
+        tag: Option<&str>,
+    ) -> Result<Option<AgentMessage>> {
+        let clean_label = clean_input_label(label);
+        let clean_tag = tag.and_then(clean_input_tag_slug);
+        let mut tx = self.pool.begin().await?;
+        let target_id = match message_id {
+            Some(id) => sqlx::query_scalar::<_, Uuid>(
+                "SELECT m.id FROM agent_messages m
+                 LEFT JOIN agent_sessions s ON s.id = m.session_id
+                 WHERE m.id = $1 AND m.agent_id = $2
+                   AND m.author_kind <> 'user'
+                   AND m.reply_to IS NULL
+                   AND s.role IS DISTINCT FROM 'quick'
+                   AND NOT (COALESCE(m.meta, '{}'::jsonb) ? 'room_only')
+                FOR UPDATE OF m",
+            )
+            .bind(id)
+            .bind(agent_id)
+            .fetch_optional(&mut *tx)
+            .await?,
+            None => sqlx::query_scalar::<_, Uuid>(
+                "SELECT m.id FROM agent_messages m
+                 LEFT JOIN agent_sessions s ON s.id = m.session_id
+                 WHERE m.agent_id = $1
+                   AND m.author_kind = 'agent'
+                   AND m.author_agent_id = $1
+                   AND m.reply_to IS NULL
+                   AND s.role IS DISTINCT FROM 'quick'
+                   AND NOT (COALESCE(m.meta, '{}'::jsonb) ? 'room_only')
+                   AND COALESCE(m.meta->>'kind', '') NOT IN ('quest', 'shell', 'reset')
+                 ORDER BY m.created_at DESC LIMIT 1
+                FOR UPDATE OF m",
+            )
+            .bind(agent_id)
+            .fetch_optional(&mut *tx)
+            .await?,
+        };
+        let Some(target_id) = target_id else {
+            return Ok(None);
+        };
+        let message = sqlx::query_as::<_, AgentMessage>(
+            "UPDATE agent_messages
+                SET needs_input = TRUE,
+                    input_label = COALESCE($2, NULLIF(btrim(input_label), ''), world_derive_input_label(body, meta)),
+                    input_tag = COALESCE($3, NULLIF(btrim(input_tag), ''), world_derive_input_tag(meta, kind)),
+                    input_resolved_at = NULL,
+                    input_resolution = NULL
+              WHERE id = $1
+              RETURNING *, (SELECT role FROM agent_sessions s WHERE s.id = agent_messages.session_id) AS session_role",
+        )
+        .bind(target_id)
+        .bind(clean_label.as_deref())
+        .bind(clean_tag.as_deref())
+        .fetch_one(&mut *tx)
+        .await?;
+        let effective_label = message
+            .input_label
+            .clone()
+            .unwrap_or_else(|| derive_input_label(&message.body, &message.meta));
+        let agent_name: Option<String> = sqlx::query_scalar("SELECT name FROM agent_profiles WHERE id = $1")
+            .bind(agent_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let has_open_bell: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM world_notifications WHERE kind = 'ask' AND ref = $1 AND cleared_at IS NULL)",
+        )
+        .bind(message.id.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+        let event = NewEvent::new("message.input_updated")
+            .agent(agent_id)
+            .payload(input_event_payload(&message));
+        emit_in(&mut tx, &event, None).await?;
+        if !has_open_bell {
+            let mut attn = json!({
+                "text": effective_label,
+                "input_label": effective_label,
+                "input_tag": message.input_tag,
+                "agent": agent_name.unwrap_or_else(|| "Agent".into()),
+                "message_id": message.id,
+                "needs_input": true,
+            });
+            if let Some(thread) = message.meta.get("thread_user_id").and_then(Value::as_str) {
+                attn["thread_user_id"] = json!(thread);
+            }
+            let attn_event = NewEvent::new("attention.requested").agent(agent_id).payload(attn);
+            emit_in(&mut tx, &attn_event, None).await?;
+        }
+        tx.commit().await?;
+        Ok(Some(message))
+    }
+
+    pub async fn resolve_message_input(
+        &self,
+        message_id: Uuid,
+        agent_id: Option<Uuid>,
+        resolution: &str,
+        actor: Option<Uuid>,
+    ) -> Result<Option<AgentMessage>> {
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query_as::<_, AgentMessage>(
+            "UPDATE agent_messages
+                SET input_resolved_at = NOW(),
+                    input_resolution = $3
+              WHERE id = $1
+                AND ($2::uuid IS NULL OR agent_id = $2)
+                AND needs_input
+                AND input_resolved_at IS NULL
+              RETURNING *, (SELECT role FROM agent_sessions s WHERE s.id = agent_messages.session_id) AS session_role",
+        )
+        .bind(message_id)
+        .bind(agent_id)
+        .bind(resolution)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(message) = updated else {
+            return Ok(None);
+        };
+        sqlx::query("UPDATE world_notifications SET cleared_at = NOW() WHERE kind = 'ask' AND ref = $1 AND cleared_at IS NULL")
+            .bind(message.id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let event = NewEvent::new("message.input_updated")
+            .agent(message.agent_id)
+            .actor(actor)
+            .payload(input_event_payload(&message));
+        emit_in(&mut tx, &event, None).await?;
+        tx.commit().await?;
+        let _ = self.clear_clarification_waiting(&[message.agent_id]).await;
+        Ok(Some(message))
+    }
+
+    pub async fn dismiss_all_agent_inputs(
+        &self,
+        agent_id: Uuid,
+        viewer: Uuid,
+        tag: Option<&str>,
+    ) -> Result<DismissAllInputResult> {
+        let clean_tag = match tag {
+            Some(raw) if !raw.trim().is_empty() => match clean_input_tag_slug(raw) {
+                Some(slug) => Some(slug),
+                None => return Ok(DismissAllInputResult { dismissed: 0, message_ids: Vec::new(), tag: None }),
+            },
+            _ => None,
+        };
+        let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_user_id FROM agent_profiles WHERE id = $1")
+            .bind(agent_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .flatten();
+        let owns = owner == Some(viewer);
+        let shell_filter = if owns {
+            ""
+        } else {
+            "AND COALESCE(m.meta->>'kind', '') <> 'shell' AND NOT (m.meta ? 'shell_share') AND NOT (m.meta ? 'shell_command')"
+        };
+        let mut tx = self.pool.begin().await?;
+        let sql = format!(
+            "UPDATE agent_messages m
+                SET input_resolved_at = NOW(),
+                    input_resolution = $3
+              WHERE m.agent_id = $1
+                AND m.needs_input
+                AND m.input_resolved_at IS NULL
+                AND m.reply_to IS NULL
+                AND m.kind IN ('chat', 'needs_you')
+                AND NOT (COALESCE(m.meta, '{{}}'::jsonb) ? 'room_only')
+                AND NOT EXISTS (SELECT 1 FROM agent_sessions s WHERE s.id = m.session_id AND s.role = 'quick')
+                AND ($4::text IS NULL OR COALESCE(NULLIF(btrim(m.input_tag), ''), world_derive_input_tag(m.meta, m.kind)) = $4)
+                {shell_filter}
+                AND {}
+              RETURNING m.id, m.input_resolved_at",
+            crate::guests::thread_filter_known(owns, "$2")
+        );
+        let resolved = sqlx::query_as::<_, (Uuid, Option<DateTime<Utc>>)>(&sql)
+            .bind(agent_id)
+            .bind(viewer)
+            .bind(INPUT_RESOLUTION_DISMISSED)
+            .bind(clean_tag.as_deref())
+            .fetch_all(&mut *tx)
+            .await?;
+        let ids: Vec<Uuid> = resolved.iter().map(|(id, _)| *id).collect();
+        if !ids.is_empty() {
+            let id_strings: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+            sqlx::query("UPDATE world_notifications SET cleared_at = NOW() WHERE kind = 'ask' AND ref = ANY($1) AND cleared_at IS NULL")
+                .bind(&id_strings)
+                .execute(&mut *tx)
+                .await?;
+            let resolved_at = resolved.first().and_then(|(_, at)| *at).unwrap_or_else(Utc::now);
+            let mut payload = json!({
+                "owner_user_id": viewer,
+                "agent_id": agent_id,
+                "tag": clean_tag,
+                "message_ids": ids,
+                "resolution": INPUT_RESOLUTION_DISMISSED,
+                "resolved_at": resolved_at,
+                "quiet": true,
+            });
+            if !owns {
+                payload["thread_user_id"] = json!(viewer);
+            }
+            let event = NewEvent::new("messages.input_cleared")
+                .agent(agent_id)
+                .actor(Some(viewer))
+                .payload(payload);
+            emit_in(&mut tx, &event, None).await?;
+        }
+        tx.commit().await?;
+        if !ids.is_empty() {
+            let _ = self.clear_clarification_waiting(&[agent_id]).await;
+        }
+        Ok(DismissAllInputResult { dismissed: ids.len(), message_ids: ids, tag: clean_tag })
+    }
+
+    pub async fn reopen_message_input(&self, message_id: Uuid, actor: Option<Uuid>) -> Result<Option<AgentMessage>> {
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query_as::<_, AgentMessage>(
+            "UPDATE agent_messages
+                SET input_resolved_at = NULL,
+                    input_resolution = NULL
+              WHERE id = $1
+                AND needs_input
+                AND input_resolved_at IS NOT NULL
+              RETURNING *, (SELECT role FROM agent_sessions s WHERE s.id = agent_messages.session_id) AS session_role",
+        )
+        .bind(message_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(message) = updated else {
+            return Ok(None);
+        };
+        sqlx::query(
+            "UPDATE world_notifications SET cleared_at = NULL
+              WHERE id = (
+                SELECT id FROM world_notifications
+                 WHERE kind = 'ask' AND ref = $1
+                 ORDER BY id DESC LIMIT 1
+              )",
+        )
+        .bind(message.id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        let event = NewEvent::new("message.input_updated")
+            .agent(message.agent_id)
+            .actor(actor)
+            .payload(input_event_payload(&message));
+        emit_in(&mut tx, &event, None).await?;
+        tx.commit().await?;
+        Ok(Some(message))
+    }
+
+    pub async fn resolve_agent_message_refs(&self, agent_id: Uuid, refs: &[String]) -> Result<Vec<Uuid>> {
+        let mut out = Vec::new();
+        for raw in refs {
+            let trimmed = raw.trim();
+            let stripped = trimmed.strip_prefix("msg:").or_else(|| trimmed.strip_prefix("MSG:")).unwrap_or(trimmed).trim();
+            if let Ok(id) = stripped.parse::<Uuid>() {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+                continue;
+            }
+            let hex: String = stripped.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_ascii_lowercase();
+            if hex.len() < 6 || hex.len() > 32 {
+                continue;
+            }
+            if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM agent_messages
+                  WHERE agent_id = $1 AND needs_input AND input_resolved_at IS NULL
+                    AND replace(id::text, '-', '') LIKE $2
+                  ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(agent_id)
+            .bind(format!("{hex}%"))
+            .fetch_optional(&self.pool)
+            .await?
+            {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn auto_resolve_referenced_inputs(
+        &self,
+        agent_id: Uuid,
+        viewer: Uuid,
+        target_ids: &[Uuid],
+        resolution: &str,
+    ) -> Result<Vec<AgentMessage>> {
+        if target_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_user_id FROM agent_profiles WHERE id = $1")
+            .bind(agent_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .flatten();
+        let mut tx = self.pool.begin().await?;
+        let sql = format!(
+            "UPDATE agent_messages m
+                SET input_resolved_at = NOW(),
+                    input_resolution = $3
+              WHERE m.agent_id = $1
+                AND m.id = ANY($2)
+                AND m.needs_input
+                AND m.input_resolved_at IS NULL
+                AND {}
+              RETURNING m.*, (SELECT role FROM agent_sessions s WHERE s.id = m.session_id) AS session_role",
+            crate::guests::thread_filter_known(owner == Some(viewer), "$4")
+        );
+        let resolved = sqlx::query_as::<_, AgentMessage>(&sql)
+            .bind(agent_id)
+            .bind(target_ids)
+            .bind(resolution)
+            .bind(viewer)
+            .fetch_all(&mut *tx)
+            .await?;
+        for message in &resolved {
+            sqlx::query("UPDATE world_notifications SET cleared_at = NOW() WHERE kind = 'ask' AND ref = $1 AND cleared_at IS NULL")
+                .bind(message.id.to_string())
+                .execute(&mut *tx)
+                .await?;
+            let event = NewEvent::new("message.input_updated")
+                .agent(message.agent_id)
+                .actor(Some(viewer))
+                .payload(input_event_payload(message));
+            emit_in(&mut tx, &event, None).await?;
+        }
+        tx.commit().await?;
+        if !resolved.is_empty() {
+            let _ = self.clear_clarification_waiting(&[agent_id]).await;
+        }
+        Ok(resolved)
+    }
+
+    pub async fn list_open_input_anchors(&self, agent_id: Uuid, viewer: Uuid, limit: i64) -> Result<Vec<ChatInputAnchor>> {
+        let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_user_id FROM agent_profiles WHERE id = $1")
+            .bind(agent_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .flatten();
+        let owns = owner == Some(viewer);
+        let shell_filter = if owns {
+            ""
+        } else {
+            "AND COALESCE(m.meta->>'kind', '') <> 'shell' AND NOT (m.meta ? 'shell_share') AND NOT (m.meta ? 'shell_command')"
+        };
+        let sql = format!(
+            "SELECT m.id, m.agent_id, a.name AS agent_name, m.author_kind,
+                    COALESCE(NULLIF(btrim(m.input_label), ''), world_derive_input_label(m.body, m.meta)) AS input_label,
+                    COALESCE(NULLIF(btrim(m.input_tag), ''), world_derive_input_tag(m.meta, m.kind)) AS input_tag,
+                    left(m.body, 320) AS excerpt,
+                    m.created_at, m.kind,
+                    COALESCE(jsonb_typeof(m.meta->'choices') = 'array' AND jsonb_array_length(m.meta->'choices') > 0, FALSE) AS has_choices,
+                    COALESCE(jsonb_typeof(m.meta->'drafts') = 'array' AND jsonb_array_length(m.meta->'drafts') > 0, FALSE) AS has_drafts,
+                    world_safe_uuid(m.meta->>'task_id') AS task_id
+               FROM agent_messages m
+               JOIN agent_profiles a ON a.id = m.agent_id
+               LEFT JOIN agent_sessions s ON s.id = m.session_id
+              WHERE m.agent_id = $1
+                AND m.needs_input
+                AND m.input_resolved_at IS NULL
+                AND m.reply_to IS NULL
+                AND s.role IS DISTINCT FROM 'quick'
+                AND m.kind IN ('chat', 'needs_you')
+                AND NOT (COALESCE(m.meta, '{{}}'::jsonb) ? 'room_only')
+                {shell_filter}
+                AND {}
+              ORDER BY m.created_at ASC
+              LIMIT $2",
+            crate::guests::thread_filter_known(owns, "$3")
+        );
+        Ok(sqlx::query_as::<_, ChatInputAnchor>(&sql)
+            .bind(agent_id)
+            .bind(limit)
+            .bind(viewer)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    pub async fn list_viewer_open_input_anchors(&self, viewer: &crate::access::Viewer, limit: i64) -> Result<Vec<ChatInputAnchor>> {
+        let Some(org) = viewer.org else {
+            return Ok(Vec::new());
+        };
+        if viewer.role < crate::access::Role::Write {
+            return Ok(Vec::new());
+        }
+        let admin = viewer.role == crate::access::Role::Admin;
+        let sql = format!(
+            "SELECT m.id, m.agent_id, a.name AS agent_name, m.author_kind,
+                    COALESCE(NULLIF(btrim(m.input_label), ''), world_derive_input_label(m.body, m.meta)) AS input_label,
+                    COALESCE(NULLIF(btrim(m.input_tag), ''), world_derive_input_tag(m.meta, m.kind)) AS input_tag,
+                    left(m.body, 320) AS excerpt,
+                    m.created_at, m.kind,
+                    COALESCE(jsonb_typeof(m.meta->'choices') = 'array' AND jsonb_array_length(m.meta->'choices') > 0, FALSE) AS has_choices,
+                    COALESCE(jsonb_typeof(m.meta->'drafts') = 'array' AND jsonb_array_length(m.meta->'drafts') > 0, FALSE) AS has_drafts,
+                    world_safe_uuid(m.meta->>'task_id') AS task_id
+               FROM agent_messages m
+               JOIN agent_profiles a ON a.id = m.agent_id
+               LEFT JOIN agent_sessions s ON s.id = m.session_id
+              WHERE a.org_id = $1
+                AND a.archived_at IS NULL
+                AND ($3 OR a.visibility = 'public' OR a.owner_user_id = $2)
+                AND m.needs_input
+                AND m.input_resolved_at IS NULL
+                AND m.reply_to IS NULL
+                AND s.role IS DISTINCT FROM 'quick'
+                AND m.kind IN ('chat', 'needs_you')
+                AND NOT (COALESCE(m.meta, '{{}}'::jsonb) ? 'room_only')
+                AND (a.owner_user_id = $2 OR (
+                  COALESCE(m.meta->>'kind', '') <> 'shell'
+                  AND NOT (m.meta ? 'shell_share')
+                  AND NOT (m.meta ? 'shell_command')
+                ))
+                AND {}
+              ORDER BY m.created_at DESC
+              LIMIT $4",
+            crate::guests::thread_filter("a.id", "$2")
+        );
+        Ok(sqlx::query_as::<_, ChatInputAnchor>(&sql)
+            .bind(org)
+            .bind(viewer.user)
+            .bind(admin)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    pub async fn get_message_for_input_action(
+        &self,
+        message_id: Uuid,
+        viewer: &crate::access::Viewer,
+    ) -> Result<Option<(AgentMessage, WorldAgent)>> {
+        let message = sqlx::query_as::<_, AgentMessage>(
+            "SELECT m.*, (SELECT role FROM agent_sessions s WHERE s.id = m.session_id) AS session_role
+               FROM agent_messages m
+              WHERE m.id = $1",
+        )
+        .bind(message_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(message) = message else {
+            return Ok(None);
+        };
+        let Some(agent) = self.get_agent(message.agent_id).await? else {
+            return Ok(None);
+        };
+        if !crate::access::can_see(viewer, &agent) || !crate::access::can_use(viewer, &agent) {
+            return Ok(None);
+        }
+        let thread_user = message
+            .meta
+            .get("thread_user_id")
+            .and_then(Value::as_str)
+            .and_then(|id| id.parse::<Uuid>().ok());
+        let allowed = match thread_user {
+            Some(uid) => uid == viewer.user,
+            None => agent.owner_user_id == Some(viewer.user),
+        };
+        if !allowed {
+            return Ok(None);
+        }
+        Ok(Some((message, agent)))
+    }
+
+    pub async fn emit_message_input_state(&self, message_id: Uuid, actor: Option<Uuid>) -> Result<()> {
+        let msg = sqlx::query_as::<_, AgentMessage>(
+            "SELECT m.*, (SELECT role FROM agent_sessions s WHERE s.id = m.session_id) AS session_role
+               FROM agent_messages m
+              WHERE m.id = $1 AND m.needs_input",
+        )
+        .bind(message_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(message) = msg {
+            self.emit(
+                NewEvent::new("message.input_updated")
+                    .agent(message.agent_id)
+                    .actor(actor)
+                    .payload(input_event_payload(&message)),
+                None,
+            )
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_run_pending_input_label(&self, run_id: Uuid, label: &str, tag: Option<&str>) -> Result<bool> {
+        let cleaned = clean_input_label(label).ok_or_else(|| anyhow::anyhow!("label is required"))?;
+        let clean_tag = tag.and_then(clean_input_tag_slug);
+        let done = sqlx::query("UPDATE session_runs SET pending_input_label = $2, pending_input_tag = $3 WHERE id = $1")
+            .bind(run_id)
+            .bind(&cleaned)
+            .bind(clean_tag.as_deref())
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    pub async fn take_run_pending_input_label(&self, run_id: Uuid) -> Result<Option<(String, Option<String>)>> {
+        let row = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "UPDATE session_runs
+                SET pending_input_label = NULL, pending_input_tag = NULL
+              WHERE id = $1 AND pending_input_label IS NOT NULL
+              RETURNING pending_input_label, pending_input_tag",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(|(label, tag)| label.map(|l| (l, tag))))
+    }
+
+    pub async fn latest_run_agent_message(&self, agent_id: Uuid, run_id: Uuid) -> Result<Option<Uuid>> {
+        Ok(sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM agent_messages WHERE agent_id = $1 AND run_id = $2 AND author_kind = 'agent' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(agent_id)
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn resolve_agent_message_id(&self, agent_id: Uuid, raw: &str) -> Result<Option<Uuid>> {
+        let trimmed = raw.trim().strip_prefix("msg:").unwrap_or(raw.trim()).trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if let Ok(id) = Uuid::parse_str(trimmed) {
+            return Ok(sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM agent_messages WHERE id = $1 AND agent_id = $2",
+            )
+            .bind(id)
+            .bind(agent_id)
+            .fetch_optional(&self.pool)
+            .await?);
+        }
+        let hex: String = trimmed.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+        if hex.len() < 6 {
+            return Ok(None);
+        }
+        let prefix = format!("{}%", hex.to_ascii_lowercase());
+        Ok(sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM agent_messages WHERE agent_id = $1 AND replace(id::text, '-', '') LIKE $2 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(agent_id)
+        .bind(prefix)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
 }

@@ -44,7 +44,12 @@ export function questStage(quest: QuestLike): QuestStage {
 }
 
 export function questChanged(event: { type: string }): boolean {
-  return event.type.startsWith("task.") || event.type.startsWith("quest.wait");
+  return (
+    event.type.startsWith("task.") ||
+    event.type.startsWith("quest.wait") ||
+    event.type === "reasoning.updated" ||
+    event.type === "deadline.updated"
+  );
 }
 
 export function questEventTaskId(event: { task_id?: string | null; payload?: { task_id?: unknown } }): string | null {

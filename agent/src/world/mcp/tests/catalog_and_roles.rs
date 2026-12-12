@@ -25,6 +25,7 @@ async fn scheduled_check_enforces_agent_permissions_and_fails_closed() {
         "read_channel",
         "recent_events",
         "kit",
+        "search_catalog",
         "devices",
         "read_canvas",
         "list_connections",
@@ -54,7 +55,10 @@ async fn scheduled_check_enforces_agent_permissions_and_fails_closed() {
         "offer_memory",
         "offer_rule",
         "offer_outcome",
+        "require_user_input",
+        "resolve_user_input",
         "install_mcp_server",
+        "install_catalog_item",
         "set_approval_mode",
         "set_rule",
         "nonexistent_unequipped_tool",
@@ -299,13 +303,13 @@ async fn jsonrpc_protocol_and_role_visibility_matrix_covers_all_tool_roles() {
             ToolRole::Quick,
             offline_server(|s| s.in_quick(Some(Uuid::new_v4()))),
             &["list_tasks", "features"],
-            &["update_my_notes", "start_task", "offer_rule", "offer_outcome"],
+            &["update_my_notes", "start_task", "offer_rule", "offer_outcome", "require_user_input", "resolve_user_input"],
         ),
         (
             ToolRole::Aside,
             offline_server(|s| s.in_aside(true, None)),
             &["list_tasks", "features"],
-            &["start_task", "offer_rule", "offer_outcome"],
+            &["start_task", "offer_rule", "offer_outcome", "require_user_input", "resolve_user_input"],
         ),
     ];
 
@@ -570,6 +574,30 @@ async fn submit_report_verdict_and_harness_issue_are_scoped_to_their_roles() {
     assert!(meter_silent_for("report_harness_issue"));
     assert!(meter_silent_for("find_tools"));
     assert!(!meter_silent_for("my_quest"));
+}
+
+#[tokio::test]
+async fn kit_catalog_tools_respect_roles_and_install_power() {
+    let main = offline_server(|s| s);
+    assert!(main.allows("search_catalog"));
+    assert!(main.allows("install_catalog_item"));
+    assert!(main.tools().iter().any(|t| t["name"] == "search_catalog"));
+    assert!(main.tools().iter().any(|t| t["name"] == "install_catalog_item"));
+
+    let quest = offline_server(|s| s.in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).read_only());
+    assert!(quest.allows("search_catalog"));
+    assert!(!quest.allows("install_catalog_item"));
+
+    let no_install = offline_server(|mut s| {
+        s.caller.revoked_powers = vec![powers::INSTALL.to_string()];
+        s
+    });
+    assert!(no_install.tools().iter().any(|t| t["name"] == "search_catalog"));
+    assert!(!no_install.tools().iter().any(|t| t["name"] == "install_catalog_item"));
+    assert!(no_install.require(powers::INSTALL).is_err());
+    let idx = no_install.catalog(Some(Delivery::Index));
+    assert!(idx.find("select:search_catalog").contains("## search_catalog\n"));
+    assert!(!idx.find("select:install_catalog_item").contains("## install_catalog_item\n"));
 }
 
 #[tokio::test]

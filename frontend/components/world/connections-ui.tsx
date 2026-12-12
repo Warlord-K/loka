@@ -5,12 +5,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   ArrowsClockwise,
-  CalendarBlank,
   Check,
   CheckCircle,
   Copy,
-  EnvelopeSimple,
-  FileText,
   Key,
   LinkSimple,
   Plugs,
@@ -18,6 +15,7 @@ import {
   WarningCircle,
   WebhooksLogo,
 } from "@phosphor-icons/react";
+import { IntegrationMark } from "../brand-marks";
 import { qk } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 import {
@@ -45,16 +43,9 @@ export function canonicalConnectorKey(raw: string): string {
 }
 
 function ProviderIcon({ provider, size = 18 }: { provider: string; size?: number }) {
-  switch (provider) {
-    case "google_calendar":
-      return <CalendarBlank size={size} weight="duotone" className="shrink-0 text-w-teal" />;
-    case "gmail":
-      return <EnvelopeSimple size={size} weight="duotone" className="shrink-0 text-w-link" />;
-    case "notion":
-      return <FileText size={size} weight="duotone" className="shrink-0 text-w-text" />;
-    default:
-      return <Plugs size={size} weight="duotone" className="shrink-0 text-w-strong" />;
-  }
+  const brand = IntegrationMark({ id: provider, size, className: "text-w-strong" });
+  if (brand) return brand;
+  return <Plugs size={size} weight="duotone" className="shrink-0 text-w-strong" />;
 }
 
 function levelLabel(level: string): string {
@@ -195,9 +186,12 @@ export function ConnectCard({ provider }: { provider: string }) {
     const account = conn.external_account_email || conn.external_account_label;
     return (
       <span className="my-1.5 flex items-start gap-2.5 rounded-lg border-2 border-w-line2 bg-w-card px-3 py-2.5 text-left">
-        <CheckCircle size={17} weight="fill" className="mt-0.5 shrink-0 text-w-ok" />
+        <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md border border-w-line bg-w-paper">
+          <ProviderIcon provider={spec.provider} size={15} />
+        </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-w-sm font-semibold text-w-strong">
+          <span className="flex items-center gap-1.5 text-w-sm font-semibold text-w-strong">
+            <CheckCircle size={14} weight="fill" className="shrink-0 text-w-ok" />
             {spec.name} is connected{account ? ` (${account})` : ""}
           </span>
           <span className="mt-0.5 block text-w-xs text-w-text2">

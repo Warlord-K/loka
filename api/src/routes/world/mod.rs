@@ -45,13 +45,15 @@ mod notifications;
 mod channels;
 mod profile;
 mod quests;
-
+mod needs_input;
 #[cfg(test)]
 #[path = "tests/stream_and_routes.rs"]
 mod stream_and_routes_tests;
 #[cfg(test)]
 #[path = "tests/messages_and_tasks.rs"]
 mod messages_and_tasks_tests;
+#[cfg(test)]
+use messages_and_tasks_tests::message_task_tests;
 
 pub use agents::*;
 pub use uploads::*;
@@ -65,7 +67,7 @@ pub use notifications::*;
 pub use channels::*;
 pub use profile::*;
 pub use quests::*;
-
+pub use needs_input::*;
 pub(crate) fn internal(e: anyhow::Error) -> StatusCode {
     error!(error = %e, "world route failed");
     if disk_full(&e) {
