@@ -43,6 +43,10 @@ async fn tick(ctx: &Ctx) -> anyhow::Result<()> {
     for t in ctx.store.fire_due_timers().await? {
         info!(timer = %t.name, "Timer fired");
     }
+    let expired = ctx.store.expire_due_quest_waits(false).await?;
+    if expired > 0 {
+        info!(count = expired, "Quest condition waits timed out and resumed");
+    }
     for s in ctx.store.schedules_missing_next_run().await? {
         let (next, disable) = next_fire(&s, Utc::now());
         ctx.store.set_schedule_next_run(s.id, next, disable && next.is_none()).await?;
@@ -54,7 +58,7 @@ async fn tick(ctx: &Ctx) -> anyhow::Result<()> {
             info!(schedule = %s.name, agent = %s.agent_id, "Schedule skipped, its last tick is still waiting");
         }
         let after = Utc::now() + chrono::Duration::seconds(1);
-        let (next, disable) = if s.cron_expression.is_some() {
+        let (next, disable) = if s.cron_expression.is_some() || s.wait_interval_secs.is_some() {
             next_fire(&s, after)
         } else {
             (None, true)
@@ -65,6 +69,14 @@ async fn tick(ctx: &Ctx) -> anyhow::Result<()> {
 }
 
 fn next_fire(s: &AgentSchedule, after: DateTime<Utc>) -> (Option<DateTime<Utc>>, bool) {
+    if let Some(secs) = s.wait_interval_secs {
+        let candidate = after + chrono::Duration::seconds(i64::from(secs));
+        let next = match s.expires_at {
+            Some(exp) => candidate.min(exp),
+            None => candidate,
+        };
+        return (Some(next), false);
+    }
     if let Some(expr) = &s.cron_expression {
         match CronSchedule::from_str(&loka_shared::cron_util::normalize(expr)) {
             Ok(c) => return (c.after(&after).next(), false),

@@ -812,7 +812,7 @@ mod tests {
 
     #[tokio::test]
     async fn search_respects_access() -> Result<()> {
-        let Ok(url) = std::env::var("SEARCH_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
@@ -1224,6 +1224,11 @@ mod tests {
         store.archive_agent(private, None).await?;
         let archived = store.search(alice, Role::Write, org, &word, 20).await?;
         assert!(archived.schedules.is_empty() && archived.feeds.is_empty() && archived.kit.is_empty());
+        let carol: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Carol', 'write') RETURNING id")
+            .bind(format!("search-carol-{word}@example.test"))
+            .fetch_one(&pool)
+            .await?;
+        crate::orgs::join_default_for_tests(&pool, carol, None).await?;
         let human_quest: Uuid = sqlx::query_scalar("INSERT INTO agent_tasks (user_id, assignee_user_id, title) VALUES ($1, $2, $3) RETURNING id")
             .bind(alice)
             .bind(bob)
@@ -1231,9 +1236,9 @@ mod tests {
             .fetch_one(&pool)
             .await?;
         let human_ref = format!("quest:{human_quest}");
-        assert!(store.search(bob, Role::Write, org, &human_ref, 20).await?.quests.is_empty());
+        assert!(store.search(carol, Role::Write, org, &human_ref, 20).await?.quests.is_empty());
+        assert_eq!(store.search(bob, Role::Write, org, &human_ref, 20).await?.quests.first().map(|q| q.id), Some(human_quest));
         assert_eq!(store.search(alice, Role::Write, org, &human_ref, 20).await?.quests.first().map(|q| q.id), Some(human_quest));
-
         sqlx::query("DELETE FROM agent_tasks WHERE title = $1").bind(format!("quest {word}")).execute(&pool).await?;
         sqlx::query("DELETE FROM world_skills WHERE id = $1").bind(skill).execute(&pool).await?;
         sqlx::query("DELETE FROM world_mcp_servers WHERE id = $1").bind(server).execute(&pool).await?;
@@ -1242,7 +1247,7 @@ mod tests {
         sqlx::query("DELETE FROM world_regions WHERE id = ANY($1)").bind(&region_ids).execute(&pool).await?;
         sqlx::query("DELETE FROM channels WHERE id = ANY($1)").bind(vec![dm, room, team_room]).execute(&pool).await?;
         sqlx::query("DELETE FROM agent_profiles WHERE id = ANY($1)").bind(vec![private, public]).execute(&pool).await?;
-        sqlx::query("DELETE FROM users WHERE id = ANY($1)").bind(vec![alice, bob]).execute(&pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)").bind(vec![alice, bob, carol]).execute(&pool).await?;
         Ok(())
     }
 }

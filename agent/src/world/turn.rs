@@ -207,7 +207,7 @@ async fn reset_steps(ctx: &Ctx, agent: &WorldAgent, ids: &[i64]) -> Result<()> {
     ctx.warm.evict(main.id).await;
     let kit = super::kit::for_agent(ctx, agent.id).await?;
     let provider_keys = ctx.store.provider_keys_for_agent(agent.id).await?;
-    let (agent_environment, mut job_environment, owner_values) = turn_environment(ctx, agent.id, &main.backend).await?;
+    let (agent_environment, mut job_environment, owner_values) = turn_environment(ctx, agent.id, main.id, &main.backend).await?;
     let mut environment = provider_keys.clone();
     environment.extend(agent_environment);
     let omp = ctx.store.resolved_omp_config(agent.id, &main.backend).await?;
@@ -373,7 +373,7 @@ async fn take_turn(ctx: &Ctx, agent: &WorldAgent, items: &[InboxItem]) -> Result
         super::kit::for_agent(ctx, agent.id),
         ctx.store.skills_for(agent.id),
         ctx.store.provider_keys_for_agent(agent.id),
-        turn_environment(ctx, agent.id, &main.backend),
+        turn_environment(ctx, agent.id, main.id, &main.backend),
         ctx.store.resolved_omp_config(agent.id, &main.backend),
         async { Ok::<_, anyhow::Error>(ctx.store.teams_of_agent(agent.id).await.unwrap_or_default()) },
         ctx.store.agent_before_big_work(agent),
@@ -812,6 +812,7 @@ fn redact_secrets<'a>(text: &str, values: impl Iterator<Item = &'a String>) -> S
 async fn turn_environment(
     ctx: &Ctx,
     agent_id: Uuid,
+    session_id: Uuid,
     backend: &str,
 ) -> Result<(
     std::collections::BTreeMap<String, String>,
@@ -820,7 +821,9 @@ async fn turn_environment(
 )> {
     let keys = ctx.store.keys_for_agent(agent_id).await?;
     let environment = keys.values.clone();
-    let job_keys = ctx.store.job_keys(agent_id, backend, "turn", None, false, keys).await?;
+    let mut job_keys = ctx.store.job_keys(agent_id, backend, "turn", None, false, keys).await?;
+    job_keys.values.insert(crate::cli::AGENT_ID_ENV.to_string(), agent_id.to_string());
+    job_keys.values.insert(crate::cli::SESSION_ID_ENV.to_string(), session_id.to_string());
     Ok((environment, job_keys.values, job_keys.owner_values))
 }
 
@@ -920,7 +923,7 @@ async fn compact(
     let Ok(provider_keys) = ctx.store.provider_keys_for_agent(agent.id).await else {
         return false;
     };
-    let Ok((agent_environment, mut job_environment, owner_values)) = turn_environment(ctx, agent.id, &main.backend).await else {
+    let Ok((agent_environment, mut job_environment, owner_values)) = turn_environment(ctx, agent.id, main.id, &main.backend).await else {
         return false;
     };
     let mut environment = provider_keys.clone();
@@ -1500,7 +1503,7 @@ async fn write_handoff(ctx: &Ctx, agent: &WorldAgent, old: &AgentSession) -> Res
         return Ok("(no earlier memory)".to_string());
     };
     let provider_keys = ctx.store.provider_keys_for_agent(agent.id).await?;
-    let (agent_environment, mut job_environment, owner_values) = turn_environment(ctx, agent.id, &old.backend).await?;
+    let (agent_environment, mut job_environment, owner_values) = turn_environment(ctx, agent.id, old.id, &old.backend).await?;
     let mut environment = provider_keys.clone();
     environment.extend(agent_environment);
     let omp_models = ctx.store.resolved_omp_config(agent.id, &old.backend).await.ok().flatten().map(|omp| omp.models_yml);
@@ -1799,7 +1802,7 @@ mod tests {
     use uuid::Uuid;
 
     async fn test_ctx(worker: &str) -> anyhow::Result<Option<Ctx>> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(None);
         };
         let db = Database::connect(&url).await?;

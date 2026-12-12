@@ -14,7 +14,7 @@ export const TEACH_ME_FLOWS: readonly TeachMeFlow[] = [
     key: "quest",
     title: "Delegate a coding task",
     line: "Hand off a bug fix or feature and get a pull request back.",
-    prompt: "Help me pick a small task in my repo and run it as a quest so I can see how you work.",
+    prompt: "Help me pick a small task in my repo and run it so I can see how you work.",
   },
   {
     key: "rules",

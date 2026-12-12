@@ -267,10 +267,11 @@ impl CmdHub {
 
 pub const PROMPT_NOTE: &str = "The keys granted to you show up in your environment as placeholders (loka-secret-...). Use the variables normally in your commands: every shell command you run gets the real values filled in, and the real values in its output are shown back as the placeholders. Never try to read, print, decode or copy out the real values, and do not treat the placeholder text as a broken key.";
 
-pub const HOST_NOTE: &str = "When a command you need fails only because your sandbox blocks it (Docker, writing outside your quest folder, a tool that needs the real machine), call ask_to_run with the exact command, why, and optionally a similar pattern such as docker compose. Your owner answers Allow once, Always allow, Allow similar or Deny; once allowed, run the same command again and Loka runs it on their Mac outside the sandbox. Allowed commands run without a shell: plain programs and arguments, several joined with &&, optionally starting with cd into your quest folder, with no pipes, redirections, variables, wildcards or ~. Ask once per command and never try to get around a Deny.";
+pub const HOST_NOTE: &str = "When a command you need fails only because your sandbox blocks it (Docker, writing outside your quest folder, a tool that needs the real machine), call ask_to_run with the exact command, why, and optionally a similar pattern such as docker compose. Your owner answers Allow once, Always allow, Allow similar or Deny; once allowed, run the same command again and Loka runs it on their Mac outside the sandbox. Never wait on interactive terminal input: keep working on independent steps while waiting, or record the blocker in followups if running unattended. Allowed commands run without a shell: plain programs and arguments, several joined with &&, optionally starting with cd into your quest folder, with no pipes, redirections, variables, wildcards or ~. Ask once per command and never try to get around a Deny.";
 
-pub const RULES_NOTE: &str = "Your owner limits which shell commands you may run here. A blocked command fails with a message that starts with Loka blocked this command. When that happens, do not look for another way to run it: say which command you needed and why, and your owner can allow it.";
+pub const HEADLESS_HOST_NOTE: &str = "Pre-approved host commands run outside your sandbox in plain form (program and arguments, joined with &&, optionally starting with cd into your quest folder, with no pipes, redirections, variables, wildcards or ~). Interactive ask_to_run approval is unavailable in this run: if a command is blocked by the sandbox, use an allowed in-sandbox path or finish independent work and note the blocked command in your final report or verdict.";
 
+pub const RULES_NOTE: &str = "Your owner limits which shell commands you may run here. A blocked command fails with a message that starts with Loka blocked this command. When that happens, do not look for another way to run it or wait on interactive terminal input: use an allowed alternative, or finish independent work and record which command you needed and why in your final report's followups.";
 pub fn rules_note(backend: &str) -> Option<&'static str> {
     get()?;
     loka_shared::command_rules::enforced_for(backend).then_some(RULES_NOTE)
@@ -461,7 +462,7 @@ fn enforce_rules(args: &[String]) {
     if let Ok(socket) = std::env::var(HUB_ENV) {
         if let Some(verdict) = check_hub_rules(&socket, args) {
             if let Err(blocked) = verdict {
-                eprintln!("Loka blocked this command: {blocked}. Your owner sets command rules in Settings > Keys or by asking their main agent.");
+                eprintln!("Loka blocked this command: {blocked}. Do not wait on interactive input or route around it; use an allowed alternative or record the blocked command in your final report's followups so your owner can allow it in Settings > Keys or through their main agent.");
                 std::process::exit(126);
             }
             return;
@@ -475,7 +476,7 @@ fn enforce_rules(args: &[String]) {
         None => Err(loka_shared::command_rules::Blocked { command: args.join(" ").chars().take(80).collect(), reason: "could not be checked because the command rules are unreadable" }),
     };
     if let Err(blocked) = verdict {
-        eprintln!("Loka blocked this command: {blocked}. Your owner sets command rules in Settings > Keys or by asking their main agent.");
+        eprintln!("Loka blocked this command: {blocked}. Do not wait on interactive input or route around it; use an allowed alternative or record the blocked command in your final report's followups so your owner can allow it in Settings > Keys or through their main agent.");
         std::process::exit(126);
     }
 }

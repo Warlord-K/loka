@@ -30,7 +30,7 @@ const THINKING_LEVELS: &[&str] = loka_shared::backends::OMP_THINKING_LEVELS;
 const COPIED_CONFIG: &[&str] = &["models.yml", "models.yaml", "config.yml"];
 const MODEL_CONFIG: &[&str] = &["models.yml", "models.yaml"];
 const LOCAL_AUTH_FILE: &str = "model-auth/omp-vertex.json";
-const DEFAULT_MCP_STARTUP_TIMEOUT_MS: u64 = 15_000;
+const DEFAULT_MCP_STARTUP_TIMEOUT_MS: u64 = 30_000;
 const MCP_STARTUP_TIMEOUT_ENV: &str = "WORLD_OMP_MCP_STARTUP_TIMEOUT_MS";
 
 #[derive(Clone, Deserialize)]
@@ -406,23 +406,143 @@ fn merge_omp_config(existing: Option<&str>, startup_timeout_ms: u64, has_mcp: bo
     serde_yaml::to_string(&serde_yaml::Value::Mapping(root)).context("Failed to serialize omp config.yml")
 }
 
+pub(crate) fn expects_world_mcp(equipped: Option<&str>) -> bool {
+    equipped
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| value.get("mcpServers").and_then(Value::as_object).map(|servers| servers.contains_key("world")))
+        .unwrap_or(false)
+}
+
+fn value_contains_world_mcp(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains("mcp__world_"),
+        Value::Array(items) => items.iter().any(value_contains_world_mcp),
+        Value::Object(map) => map.values().any(value_contains_world_mcp),
+        _ => false,
+    }
+}
+
+fn collect_mcp_servers_from_text(text: &str, out: &mut std::collections::BTreeSet<String>) {
+    let mut rest = text;
+    while let Some(at) = rest.find("mcp__") {
+        let after = &rest[at + 5..];
+        if let Some(end) = after.find('_') {
+            let server = &after[..end];
+            if !server.is_empty() && server.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                out.insert(server.to_string());
+            }
+        }
+        rest = after;
+    }
+}
+
+fn collect_mcp_servers(value: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::String(text) => collect_mcp_servers_from_text(text, out),
+        Value::Array(items) => {
+            for item in items {
+                collect_mcp_servers(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for value in map.values() {
+                collect_mcp_servers(value, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn state_world_mcp_check(data: &Value) -> std::result::Result<(), String> {
+    let dump_tools = data.get("dumpTools");
+    let system_prompt = data.get("systemPrompt");
+    if dump_tools.is_none() && system_prompt.is_none() {
+        return Ok(());
+    }
+    let in_tools = dump_tools
+        .and_then(Value::as_array)
+        .is_some_and(|tools| {
+            tools.iter().any(|tool| {
+                tool.get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name == "mcp__world" || name.starts_with("mcp__world_"))
+            })
+        });
+    let in_prompt = system_prompt.is_some_and(value_contains_world_mcp);
+    if in_tools || in_prompt {
+        return Ok(());
+    }
+    let mut loaded = std::collections::BTreeSet::new();
+    if let Some(tools) = dump_tools {
+        collect_mcp_servers(tools, &mut loaded);
+    }
+    if let Some(prompt) = system_prompt {
+        collect_mcp_servers(prompt, &mut loaded);
+    }
+    let summary = if loaded.is_empty() {
+        "none".to_string()
+    } else {
+        loaded.into_iter().collect::<Vec<_>>().join(", ")
+    };
+    Err(format!("omp started without the required world MCP server (loaded MCP servers: {summary})"))
+}
+
+fn validate_run_mcp(equipped: Option<&str>, rendered: Option<&str>) -> Result<()> {
+    if !expects_world_mcp(equipped) {
+        return Ok(());
+    }
+    let Some(rendered) = rendered else {
+        bail!("omp MCP configuration dropped the required world MCP server before launch");
+    };
+    let actual: Value = serde_json::from_str(rendered).context("Rendered omp mcp.json is invalid JSON")?;
+    let world_ok = actual
+        .get("mcpServers")
+        .and_then(Value::as_object)
+        .and_then(|servers| servers.get("world"))
+        .and_then(Value::as_object)
+        .is_some_and(|world| {
+            world.get("command").and_then(Value::as_str).is_some_and(|c| !c.trim().is_empty())
+                || world.get("url").and_then(Value::as_str).is_some_and(|u| !u.trim().is_empty())
+        });
+    let world_disabled = actual
+        .get("disabledServers")
+        .and_then(Value::as_array)
+        .is_some_and(|list| list.iter().any(|name| name.as_str() == Some("world")));
+    if !world_ok || world_disabled {
+        bail!("omp MCP configuration is missing or disabling the required world MCP server");
+    }
+    Ok(())
+}
+
 async fn prepare_run_dir(opts: &CliOptions<'_>) -> Result<RunDir> {
-    let dir = config_dir(opts.omp_models.as_deref()).await?;
+    prepare_run_dir_from(opts, &config_source()).await
+}
+
+async fn prepare_run_dir_from(opts: &CliOptions<'_>, source: &Path) -> Result<RunDir> {
+    let dir = config_dir_from(opts.omp_models.as_deref(), source).await?;
     let mcp = run_mcp_json(opts.mcp_config_json.as_deref(), &foreign_mcp_names(opts.working_dir))?;
+    validate_run_mcp(opts.mcp_config_json.as_deref(), mcp.as_deref())?;
     let has_mcp = opts.mcp_config_json.is_some();
     if let Some(mcp) = mcp {
-        write_private(&dir.0.join("mcp.json"), mcp.as_bytes()).await?;
+        let mcp_path = dir.0.join("mcp.json");
+        let _ = tokio::fs::remove_file(&mcp_path).await;
+        write_private(&mcp_path, mcp.as_bytes()).await?;
     }
     let config_path = dir.0.join("config.yml");
     let existing_config = tokio::fs::read_to_string(&config_path).await.ok();
     let startup_timeout_ms = mcp_startup_timeout_ms_from(std::env::var(MCP_STARTUP_TIMEOUT_ENV).ok().as_deref());
     let merged = merge_omp_config(existing_config.as_deref(), startup_timeout_ms, has_mcp)?;
+    let _ = tokio::fs::remove_file(&config_path).await;
     write_private(&config_path, merged.as_bytes()).await?;
     give_to_job_user(&dir.0)?;
     Ok(dir)
 }
 
 pub(crate) async fn config_dir(custom: Option<&str>) -> Result<RunDir> {
+    config_dir_from(custom, &config_source()).await
+}
+
+async fn config_dir_from(custom: Option<&str>, source: &Path) -> Result<RunDir> {
     let dir = RunDir(crate::cli::temp_dir().join(format!("loka-omp-{}", uuid::Uuid::new_v4())), None, None);
     let mut builder = tokio::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -433,7 +553,6 @@ pub(crate) async fn config_dir(custom: Option<&str>) -> Result<RunDir> {
         .create(&dir.0)
         .await
         .with_context(|| format!("Failed to create omp run dir {}", dir.0.display()))?;
-    let source = config_source();
     for name in COPIED_CONFIG {
         if custom.is_some() && MODEL_CONFIG.contains(name) {
             continue;
@@ -808,7 +927,8 @@ pub async fn run(opts: CliOptions<'_>) -> Result<CliResult> {
         let sid = opts.session_id.unwrap_or_default();
         return compact(&opts, sid).await;
     }
-    if !opts.lean && opts.rewind_to.is_none() {
+    let needs_rpc = !opts.lean || expects_world_mcp(opts.mcp_config_json.as_deref());
+    if needs_rpc && opts.rewind_to.is_none() {
         return run_steerable(&opts, opts.steer.take()).await;
     }
     let (Some(head), Some(sid), true) = (opts.rewind_to, opts.session_id, opts.resume) else {
@@ -816,15 +936,19 @@ pub async fn run(opts: CliOptions<'_>) -> Result<CliResult> {
     };
     let rewound = rewind(&opts, sid, head).await?;
     info!(from = sid, to = %rewound, "Rewound omp session");
-    run_print(CliOptions {
+    let rewound_opts = CliOptions {
         session_id: Some(&rewound),
         resume: true,
         fork: false,
         rewind_to: None,
         approval: Default::default(),
         ..opts
-    })
-    .await
+    };
+    if expects_world_mcp(rewound_opts.mcp_config_json.as_deref()) {
+        run_steerable(&rewound_opts, rewound_opts.steer.take()).await
+    } else {
+        run_print(rewound_opts).await
+    }
 }
 
 struct RpcProbe {
@@ -1085,20 +1209,21 @@ async fn apply_vertex_broker(
 }
 
 async fn build_command_in(opts: &CliOptions<'_>, rpc: bool, sessions: PathBuf) -> Result<(Command, RunDir, String)> {
+    build_command_with_program("omp", opts, rpc, sessions).await
+}
+
+async fn build_command_with_program(program: &str, opts: &CliOptions<'_>, rpc: bool, sessions: PathBuf) -> Result<(Command, RunDir, String)> {
     tokio::fs::create_dir_all(&sessions)
         .await
         .with_context(|| format!("Failed to create omp session dir {}", sessions.display()))?;
     let mut run_dir = prepare_run_dir(opts).await?;
     let vertex_broker = crate::vertex_broker::acquire().await?;
 
-    let mut cmd = job_command("omp");
+    let mut cmd = job_command(program);
     cmd.kill_on_drop(true);
     cmd.current_dir(opts.working_dir);
     configure_child_environment(&mut cmd, &opts.child_environment())?;
     opts.sign_commits(&mut cmd);
-    if !opts.lean && crate::claude::sandbox::mode() != crate::claude::sandbox::Mode::Off {
-        crate::github_gate::give_shims(&mut cmd, &opts.environment);
-    }
     cmd.env_remove("OMP_PROFILE").env_remove("PI_PROFILE");
     cmd.env("PI_CODING_AGENT_DIR", &run_dir.0);
     if rpc {
@@ -1820,9 +1945,9 @@ fn turn_result(turn: Turn, session_id: Option<String>, stderr: &str) -> Result<C
     })
 }
 
-async fn run_steerable(opts: &CliOptions<'_>, mut steer: Option<crate::cli::SteerReceiver>) -> Result<CliResult> {
-    let (mut cmd, _run_dir, model) = build_command(opts, true).await?;
-    info!(dir = %opts.working_dir.display(), model = %model, fork = opts.fork, "Invoking omp with steering");
+async fn spawn_rpc_once(program: &str, opts: &CliOptions<'_>, sessions: PathBuf, label: &str) -> Result<std::result::Result<WarmOmp, String>> {
+    let (mut cmd, run_dir, model) = build_command_with_program(program, opts, true, sessions).await?;
+    info!(dir = %opts.working_dir.display(), model = %model, fork = opts.fork, "{label}");
     let mut child = cmd
         .spawn()
         .context("Failed to spawn omp CLI. Install it with: bun install -g @oh-my-pi/pi-coding-agent")?;
@@ -1830,18 +1955,86 @@ async fn run_steerable(opts: &CliOptions<'_>, mut steer: Option<crate::cli::Stee
     let stderr = stderr_tail(child.stderr.take(), opts.redactor());
     let mut stdin = child.stdin.take().context("omp stdin missing")?;
     let mut lines = BufReader::new(child.stdout.take().context("omp stdout missing")?).lines();
-    let images = image_contents(&opts.image_paths).await?;
     stdin.write_all(frame("get_state", "state", None).as_bytes()).await?;
-    stdin.write_all(prompt_frame("prompt-0", opts.prompt, images).as_bytes()).await?;
     stdin.flush().await?;
-    let mut sent = 1usize;
-    let turn = drive(&mut stdin, &mut lines, opts, &mut steer, &mut sent, std::time::Instant::now(), None).await?;
-    drop(stdin);
-    if tokio::time::timeout(std::time::Duration::from_secs(10), child.wait()).await.is_err() {
-        let _ = child.kill().await;
+    let ready = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while let Some(line) = lines.next_line().await? {
+            let Ok(json) = serde_json::from_str::<Value>(line.trim()) else {
+                continue;
+            };
+            if json.get("type").and_then(Value::as_str) == Some("response")
+                && json.get("id").and_then(Value::as_str) == Some("state")
+            {
+                let data = json.get("data").cloned().unwrap_or(Value::Null);
+                let sid = data.get("sessionId").and_then(Value::as_str).map(String::from);
+                return Ok((sid, data));
+            }
+        }
+        anyhow::bail!("omp exited before it was ready")
+    })
+    .await;
+    let (session_id, state_data) = match ready {
+        Ok(Ok(found)) => found,
+        Ok(Err(error)) => {
+            let _ = child.kill().await;
+            return Err(error.context(stderr.lock().unwrap().trim().to_string()));
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            anyhow::bail!("omp did not get ready in time");
+        }
+    };
+    if expects_world_mcp(opts.mcp_config_json.as_deref()) {
+        if let Err(missing) = state_world_mcp_check(&state_data) {
+            let _ = child.kill().await;
+            return Ok(Err(missing));
+        }
     }
-    let stderr = stderr.lock().unwrap().trim().to_string();
-    turn_result(turn, None, &stderr)
+    let saved = opts.resume && !opts.fork && session_id.as_deref().is_some_and(|sid| opts.session_id == Some(sid));
+    Ok(Ok(WarmOmp { child, stdin, lines, stderr, session_id, saved, sent: 0, _run_dir: run_dir }))
+}
+
+async fn spawn_rpc_checked_with_program(program: &str, opts: &CliOptions<'_>, sessions: PathBuf, label: &str) -> Result<WarmOmp> {
+    let attempts = if expects_world_mcp(opts.mcp_config_json.as_deref()) { 2 } else { 1 };
+    let mut last_missing = String::new();
+    for attempt in 0..attempts {
+        match spawn_rpc_once(program, opts, sessions.clone(), label).await? {
+            Ok(session) => return Ok(session),
+            Err(missing) => {
+                last_missing = missing;
+                if attempt + 1 < attempts {
+                    warn!(reason = %last_missing, "omp started without world MCP server, retrying once");
+                }
+            }
+        }
+    }
+    anyhow::bail!("{last_missing}")
+}
+
+async fn run_steerable(opts: &CliOptions<'_>, mut steer: Option<crate::cli::SteerReceiver>) -> Result<CliResult> {
+    let mut session = spawn_rpc_checked_with_program("omp", opts, state_dir().join("sessions"), "Invoking omp with steering").await?;
+    let images = image_contents(&opts.image_paths).await?;
+    session.stdin.write_all(prompt_frame("prompt-0", opts.prompt, images).as_bytes()).await?;
+    session.stdin.flush().await?;
+    session.sent = 1;
+    let unsaved = session.session_id.clone().filter(|_| !session.saved);
+    let turn = drive(
+        &mut session.stdin,
+        &mut session.lines,
+        opts,
+        &mut steer,
+        &mut session.sent,
+        std::time::Instant::now(),
+        unsaved,
+    )
+    .await?;
+    let stderr = session.stderr_tail();
+    let fallback_sid = session.session_id.clone().filter(|_| session.saved);
+    drop(session.stdin);
+    if tokio::time::timeout(std::time::Duration::from_secs(10), session.child.wait()).await.is_err() {
+        let _ = session.child.kill().await;
+    }
+    turn_result(turn, fallback_sid, &stderr)
 }
 
 pub(crate) struct WarmOmp {
@@ -1857,44 +2050,7 @@ pub(crate) struct WarmOmp {
 
 impl WarmOmp {
     pub(crate) async fn spawn(opts: &CliOptions<'_>) -> Result<Self> {
-        let (mut cmd, run_dir, model) = build_command(opts, true).await?;
-        info!(dir = %opts.working_dir.display(), model = %model, "Starting warm omp session");
-        let mut child = cmd
-            .spawn()
-            .context("Failed to spawn omp CLI. Install it with: bun install -g @oh-my-pi/pi-coding-agent")?;
-        announce_omp_spawn(opts.event_tx.as_ref(), &child)?;
-        let stderr = stderr_tail(child.stderr.take(), opts.redactor());
-        let mut stdin = child.stdin.take().context("omp stdin missing")?;
-        let mut lines = BufReader::new(child.stdout.take().context("omp stdout missing")?).lines();
-        stdin.write_all(frame("get_state", "state", None).as_bytes()).await?;
-        stdin.flush().await?;
-        let ready = tokio::time::timeout(std::time::Duration::from_secs(60), async {
-            while let Some(line) = lines.next_line().await? {
-                let Ok(json) = serde_json::from_str::<Value>(line.trim()) else {
-                    continue;
-                };
-                if json.get("type").and_then(Value::as_str) == Some("response")
-                    && json.get("id").and_then(Value::as_str) == Some("state")
-                {
-                    return Ok(json.pointer("/data/sessionId").and_then(Value::as_str).map(String::from));
-                }
-            }
-            anyhow::bail!("omp exited before it was ready")
-        })
-        .await;
-        let session_id = match ready {
-            Ok(Ok(id)) => id,
-            Ok(Err(error)) => {
-                let _ = child.kill().await;
-                return Err(error.context(stderr.lock().unwrap().trim().to_string()));
-            }
-            Err(_) => {
-                let _ = child.kill().await;
-                anyhow::bail!("omp did not get ready in time");
-            }
-        };
-        let saved = opts.resume && !opts.fork && session_id.as_deref().is_some_and(|sid| opts.session_id == Some(sid));
-        Ok(Self { child, stdin, lines, stderr, session_id, saved, sent: 0, _run_dir: run_dir })
+        spawn_rpc_checked_with_program("omp", opts, state_dir().join("sessions"), "Starting warm omp session").await
     }
 
     pub(crate) fn pid(&self) -> Option<u32> {
@@ -3300,4 +3456,141 @@ providers:
         drop(run_dir);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[tokio::test]
+    async fn prepare_run_dir_merges_existing_config_yml_and_verifies_world_mcp_in_rpc_state() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("loka-omp-mcp-{}", uuid::Uuid::new_v4().simple()));
+        let work = base.join("work");
+        let sessions = base.join("sessions");
+        let source = base.join("host-omp-config");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("config.yml"), "defaultThinkingLevel: high\nmcp:\n  renderMarkdownResults: false\n").unwrap();
+
+        let mcp_json = serde_json::json!({
+            "mcpServers": {
+                "world": { "command": "/bin/loka-agent", "args": ["mcp", "runner"] },
+                "cosign": { "command": "/bin/loka-agent", "args": ["mcp-shim", "cosign"] },
+                "slack": { "command": "/bin/loka-agent", "args": ["mcp-shim", "slack"] }
+            }
+        })
+        .to_string();
+        let make_opts = |sid: Option<&'static str>, resume: bool, lean: bool, sys: Option<&'static str>| crate::cli::CliOptions {
+            working_dir: &work,
+            prompt: "[instructions updated]\nhello",
+            system_prompt: sys,
+            allowed_tools: None,
+            max_turns: 0,
+            model: "google-vertex/gemini-4-neon",
+            mcp_config_json: Some(mcp_json.clone()),
+            mcp_has_secrets: false,
+            session_id: sid,
+            resume,
+            fork: false,
+            rewind_to: None,
+            lean,
+            approval: crate::cli::Approval::Auto,
+            effort: None,
+            fast: false,
+            environment: std::collections::BTreeMap::new(),
+            provider_keys: std::collections::BTreeMap::new(),
+            omp_models: None,
+            image_paths: Vec::new(),
+            readable_files: Vec::new(),
+            sensitive: false,
+            event_tx: None,
+            steer: crate::cli::SteerSlot::default(),
+        };
+
+        let dir = super::prepare_run_dir_from(&make_opts(Some("sess-1"), true, true, Some("Updated")), &source)
+            .await
+            .expect("existing host config.yml must merge cleanly instead of failing with EEXIST");
+        let merged_cfg: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(dir.path().join("config.yml")).unwrap()).unwrap();
+        assert_eq!(merged_cfg["defaultThinkingLevel"].as_str(), Some("high"));
+        assert_eq!(merged_cfg["mcp"]["renderMarkdownResults"].as_bool(), Some(false));
+        assert_eq!(merged_cfg["mcp"]["enableProjectConfig"].as_bool(), Some(false));
+        let timeout_ms = merged_cfg["mcp"]["startupTimeoutMs"].as_u64().unwrap();
+        assert_eq!(timeout_ms, super::DEFAULT_MCP_STARTUP_TIMEOUT_MS);
+        assert!(timeout_ms >= 30_000);
+        assert!(super::state_world_mcp_check(&serde_json::json!({
+            "dumpTools": [{"name": "mcp__slack_search"}, {"name": "mcp__world_list_agents"}]
+        }))
+        .is_ok());
+        assert!(super::state_world_mcp_check(&serde_json::json!({
+            "dumpTools": [{"name": "bash"}, {"name": "read"}],
+            "systemPrompt": ["## MCP Tool Routes\n- \"my_quest\" -> `xd://mcp__world_my_quest`"]
+        }))
+        .is_ok());
+        let missing_lean = super::state_world_mcp_check(&serde_json::json!({
+            "dumpTools": [{"name": "mcp__cosign_sign"}, {"name": "mcp__slack_search"}]
+        }))
+        .unwrap_err();
+        assert!(missing_lean.contains("world") && missing_lean.contains("cosign") && missing_lean.contains("slack"), "{missing_lean}");
+        let missing_quick = super::state_world_mcp_check(&serde_json::json!({
+            "dumpTools": [{"name": "bash"}],
+            "systemPrompt": ["## MCP Tool Routes\n- \"search\" -> `xd://mcp__slack_search`"]
+        }))
+        .unwrap_err();
+        assert!(missing_quick.contains("world") && missing_quick.contains("slack"), "{missing_quick}");
+
+        let counter = base.join("attempts");
+        let fake_omp = base.join("fake-omp");
+        std::fs::write(
+            &fake_omp,
+            format!(
+                "#!/bin/sh\nCOUNT=$(cat {0} 2>/dev/null || echo 0)\nCOUNT=$((COUNT + 1))\necho $COUNT > {0}\nread line\nif [ \"$COUNT\" -lt \"$FAKE_WORLD_ON_ATTEMPT\" ]; then\n  printf '%s\\n' '{{\"type\":\"response\",\"id\":\"state\",\"command\":\"get_state\",\"success\":true,\"data\":{{\"sessionId\":\"s-1\",\"dumpTools\":[{{\"name\":\"mcp__cosign_sign\"}},{{\"name\":\"mcp__slack_search\"}}]}}}}'\nelse\n  printf '%s\\n' '{{\"type\":\"response\",\"id\":\"state\",\"command\":\"get_state\",\"success\":true,\"data\":{{\"sessionId\":\"s-1\",\"dumpTools\":[{{\"name\":\"mcp__cosign_sign\"}},{{\"name\":\"mcp__slack_search\"}},{{\"name\":\"mcp__world_start_task\"}}]}}}}'\nfi\nsleep 30\n",
+                counter.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_omp, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut fail_opts = make_opts(Some("s-1"), true, true, Some("Updated rules"));
+        fail_opts.environment.insert("FAKE_WORLD_ON_ATTEMPT".into(), "99".into());
+        let err = super::spawn_rpc_checked_with_program(&fake_omp.to_string_lossy(), &fail_opts, sessions.clone(), "test-fail-closed")
+            .await
+            .err()
+            .expect("omp launching with only cosign and slack must fail closed instead of caching a world-less session");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("world") && msg.contains("cosign") && msg.contains("slack"), "{msg}");
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "2", "should retry once before failing closed");
+
+        let _ = std::fs::remove_file(&counter);
+        let mut recover_opts = make_opts(Some("s-1"), true, true, Some("Updated rules"));
+        recover_opts.environment.insert("FAKE_WORLD_ON_ATTEMPT".into(), "2".into());
+        let recovered = super::spawn_rpc_checked_with_program(&fake_omp.to_string_lossy(), &recover_opts, sessions.clone(), "test-retry-recovers")
+            .await
+            .expect("second attempt with world MCP mounted must succeed");
+        assert_eq!(recovered.session_id.as_deref(), Some("s-1"));
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "2");
+        recovered.shutdown().await;
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn parse_contract_stream(lines: &[String]) -> (Vec<StreamEvent>, Option<String>, crate::cli::Usage) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut reader = Reader::default();
+    for line in lines {
+        if let Ok(json) = serde_json::from_str::<Value>(line) {
+            reader.feed(&json, Some(&tx));
+        }
+    }
+    drop(tx);
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    (events, reader.session_id, reader.totals.usage)
+}
+
+#[cfg(test)]
+pub(crate) fn contract_mount_world_mcp(mcp_json: &str) -> Result<String> {
+    let built = run_mcp_json(Some(mcp_json), &std::collections::BTreeSet::new())?;
+    validate_run_mcp(Some(mcp_json), built.as_deref())?;
+    Ok(built.unwrap_or_default())
 }

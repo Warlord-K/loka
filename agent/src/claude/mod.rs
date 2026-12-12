@@ -289,7 +289,7 @@ fn without_attribution(settings: Option<serde_json::Value>) -> serde_json::Value
     settings
 }
 
-fn mcp_server_rules(mcp_config_json: Option<&str>) -> String {
+pub(crate) fn mcp_server_rules(mcp_config_json: Option<&str>) -> String {
     mcp_config_json
         .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
         .and_then(|config| config.get("mcpServers").and_then(serde_json::Value::as_object).cloned())
@@ -444,7 +444,7 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
             settings["autoMode"] = serde_json::json!({ "allow": owner_allow(&opts.environment, private_temp.as_deref(), &own_temps, stop.as_deref(), outside.as_deref()) });
         }
         cmd.arg("--settings").arg(settings.to_string());
-        if sandbox_mode != sandbox::Mode::Off && !crate::github_gate::give_shims(&mut cmd, &opts.environment) {
+        if sandbox_mode != sandbox::Mode::Off && !opts.environment.contains_key(crate::github_gate::SHIMS_ENV) {
             if let Some(token) = sandbox::github_token(&opts.environment) {
                 cmd.env("GH_TOKEN", token);
             }
@@ -1057,6 +1057,24 @@ impl TurnReader {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn parse_contract_stream(lines: &[String]) -> (Vec<StreamEvent>, Option<String>, crate::cli::Usage) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut reader = TurnReader::new(Instant::now());
+    for line in lines {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(line) {
+            reader.feed(&json, Some(&tx));
+        }
+    }
+    drop(tx);
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    let res = reader.into_result(0);
+    (events, res.session_id, res.usage)
+}
+
 async fn run_inner(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, launch: &Launch) -> Result<(CliResult, Timing)> {
     let started = Instant::now();
     let mut cmd = command(opts, mcp_config_path, launch)?;
@@ -1374,10 +1392,21 @@ impl SteerState {
 
 async fn run_steerable(
     opts: &CliOptions<'_>,
+    cmd: Command,
+    steer: crate::cli::SteerReceiver,
+    started: Instant,
+    expect: Option<&'static str>,
+) -> Result<(CliResult, Timing)> {
+    run_steerable_with_watchdog(opts, cmd, steer, started, expect, std::time::Duration::from_secs(15)).await
+}
+
+async fn run_steerable_with_watchdog(
+    opts: &CliOptions<'_>,
     mut cmd: Command,
     mut steer: crate::cli::SteerReceiver,
     started: Instant,
     expect: Option<&'static str>,
+    watchdog_every: std::time::Duration,
 ) -> Result<(CliResult, Timing)> {
     cmd.arg("--input-format").arg("stream-json");
     cmd.arg("--replay-user-messages");
@@ -1404,7 +1433,7 @@ async fn run_steerable(
     let background_cap = crate::cli::background_wait_cap();
     let mut state = SteerState::new(opts.max_turns);
     let mut outputs: Vec<String> = Vec::new();
-    let mut watchdog = tokio::time::interval(std::time::Duration::from_secs(15));
+    let mut watchdog = tokio::time::interval(watchdog_every);
     watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut finished = false;
 
@@ -1983,6 +2012,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&expected);
     }
 
+    fn strip_ambient_claude_auth(cmd: &mut tokio::process::Command, provided: &[&str]) {
+        for name in [
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY",
+        ] {
+            if !provided.contains(&name) {
+                cmd.env_remove(name);
+            }
+        }
+    }
+
     fn claude_env(provider_keys: &[(&str, &str)], environment: &[(&str, &str)], plan_signed_in: bool) -> std::collections::BTreeMap<String, String> {
         let mut opts = options(false, Vec::new(), false, Approval::Full, "sonnet");
         opts.provider_keys = provider_keys.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
@@ -1992,6 +2036,8 @@ mod tests {
             .collect();
         let launch = Launch { plan_signed_in, ..Launch::assume("claude") };
         let mut cmd = super::run_command(&opts, &launch).expect("command builds");
+        let provided: Vec<&str> = provider_keys.iter().chain(environment.iter()).map(|(name, _)| *name).collect();
+        strip_ambient_claude_auth(&mut cmd, &provided);
         cmd.env("CLAUDE_CONFIG_DIR", "/nonexistent/loka-test-claude-config");
         let source = super::user_settings(&opts);
         super::detect::SignIn::settle(&mut cmd, source, &launch);
@@ -2059,6 +2105,8 @@ mod tests {
             .collect();
         let launch = Launch { plan_signed_in, ..Launch::assume("claude") };
         let mut cmd = super::run_command(&opts, &launch).expect("command builds");
+        let provided: Vec<&str> = process.iter().map(|(name, _)| *name).collect();
+        strip_ambient_claude_auth(&mut cmd, &provided);
         cmd.env_remove("CLAUDE_CONFIG_DIR").env("HOME", home);
         let source = super::user_settings(&opts);
         let sign_in = super::detect::SignIn::settle(&mut cmd, source, &launch);
@@ -2460,7 +2508,7 @@ printf '%s\n' '{"type":"user","isReplay":true,"message":{"role":"user","content"
             r#"{FAKE_START}
 printf '%s\n' '{{"type":"system","subtype":"task_started","task_id":"b1","description":"cargo test"}}'
 printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"Waiting on the test run.","session_id":"s1","num_turns":3}}'
-sleep 1
+sleep 0.1
 printf '%s\n' '{{"type":"system","subtype":"task_notification","task_id":"b1","status":"completed"}}'
 read note
 case "$note" in *"background tasks finished"*) ;; *) echo '{{"type":"result","subtype":"success","is_error":false,"result":"wrong note"}}'; exit 0;; esac
@@ -2470,8 +2518,8 @@ read rest"#
         );
         let opts = options(false, Vec::new(), false, Approval::Auto, "opus");
         let (_idle, steer) = tokio::sync::mpsc::unbounded_channel();
-        let run = super::run_steerable(&opts, fake_claude(&dir, &script), steer, Instant::now(), None);
-        let (result, _) = tokio::time::timeout(Duration::from_secs(60), run).await.expect("run finished").unwrap();
+        let run = super::run_steerable_with_watchdog(&opts, fake_claude(&dir, &script), steer, Instant::now(), None, Duration::from_millis(100));
+        let (result, _) = tokio::time::timeout(Duration::from_secs(10), run).await.expect("run finished").unwrap();
         assert!(result.output.starts_with("Waiting on the test run."), "{}", result.output);
         assert!(result.output.ends_with("<!-- verdict {\"verdict\":\"approve\"} verdict -->"), "{}", result.output);
         let _ = std::fs::remove_dir_all(dir);

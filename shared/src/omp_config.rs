@@ -508,7 +508,7 @@ mod tests {
         use base64::{engine::general_purpose::STANDARD, Engine};
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
-        let Ok(database_url) = std::env::var("OMP_CONFIG_TEST_DATABASE_URL") else {
+        let Some(database_url) = crate::test_db::url().await? else {
             return Ok(());
         };
         const CHILD: &str = "OMP_CONFIG_DATABASE_TEST_CHILD";
@@ -517,7 +517,7 @@ mod tests {
                 .arg("--exact")
                 .arg("omp_config::tests::postgres_omp_config_resolves_granted_keys")
                 .env(CHILD, "1")
-                .env("OMP_CONFIG_TEST_DATABASE_URL", &database_url)
+                .env("TEST_DATABASE_URL", &database_url)
                 .env("WORLD_SECRETS_KEY", STANDARD.encode([7u8; 32]))
                 .status()?;
             assert!(status.success());
@@ -545,6 +545,7 @@ mod tests {
             sqlx::raw_sql(include_str!("../../migrations/076_agent_omp_configs.sql")).execute(&pool).await?;
             sqlx::raw_sql(crate::orgs::ORG_COLUMNS_FOR_TESTS).execute(&pool).await?;
             sqlx::raw_sql(include_str!("../../migrations/126_key_environments.sql")).execute(&pool).await?;
+            sqlx::raw_sql(include_str!("../../migrations/137_vault_references.sql")).execute(&pool).await?;
             let owner = Uuid::new_v4();
             let agent = Uuid::new_v4();
             sqlx::query("INSERT INTO users (id) VALUES ($1)").bind(owner).execute(&pool).await?;

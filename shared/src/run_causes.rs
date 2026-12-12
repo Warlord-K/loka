@@ -20,8 +20,56 @@ pub const RESUME_AFTER_UPDATE: &str = "[resumed after a Loka update]\nLoka resta
 
 pub const RESUME_DIRECT_AFTER_UPDATE: &str = "Loka restarted for an update while you were working. Check where you stopped (the last command may not have finished) and carry on with what you were doing.";
 
+pub const RESUME_AFTER_CHECKPOINT: &str = "[resumed from checkpoint]\nThe runner stopped or lost its lease while you were working, and Loka resumed this same session from your last saved checkpoint. Do not start over and do not redo finished steps. Check where you stopped (the last command may not have finished), carry on, and end your final message with the full report block exactly as the task prompt describes.";
+
+pub const RESUME_DIRECT_AFTER_CHECKPOINT: &str = "The runner stopped or lost its lease while you were working, and Loka resumed this same session from your last saved checkpoint. Check where you stopped (the last command may not have finished) and carry on with what you were doing.";
+
+pub const RESUME_REVIEW_AFTER_CHECKPOINT: &str = "[resumed from checkpoint]\nThe runner stopped or lost its lease while you were reviewing, and Loka resumed this same review session from your last saved checkpoint. Check where you stopped, finish the review, and end your final message with the verdict block.";
+
 pub fn update_pause(error: &str) -> bool {
     error.contains(UPDATE_PAUSE)
+}
+
+pub fn is_recoverable_interruption(error: &str, checkpoint: &crate::runners::RunCheckpoint) -> bool {
+    let raw = error.split(FRIENDLY_MARK).last().unwrap_or(error);
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("stopped by")
+        || lower.contains("moved to another device")
+        || lower.contains("authorization was revoked")
+    {
+        return false;
+    }
+    checkpoint.interrupted
+        || update_pause(raw)
+        || lower.contains("runner lease expired")
+        || lower.contains("runner stopped before")
+        || lower.contains("device was asleep")
+        || lower.contains("could not reach loka")
+}
+
+pub fn checkpoint_recovery_prompt(kind: &str, update: bool, checkpoint: &crate::runners::RunCheckpoint) -> String {
+    let base = match (kind, update) {
+        ("direct" | "quick", true) => RESUME_DIRECT_AFTER_UPDATE,
+        ("direct" | "quick", false) => RESUME_DIRECT_AFTER_CHECKPOINT,
+        ("review", _) => RESUME_REVIEW_AFTER_CHECKPOINT,
+        (_, true) => RESUME_AFTER_UPDATE,
+        (_, false) => RESUME_AFTER_CHECKPOINT,
+    };
+    let mut details = Vec::new();
+    if checkpoint.last_tool_seq > 0 {
+        details.push(format!("step {}", checkpoint.last_tool_seq));
+    }
+    if let Some(head) = checkpoint.git_head.as_deref() {
+        let short: String = head.chars().take(12).collect();
+        if !short.is_empty() {
+            details.push(format!("git HEAD {short}"));
+        }
+    }
+    if details.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}\nLast saved checkpoint: {}.", details.join(", "))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,5 +488,31 @@ mod tests {
         for d in [diagnose(&end(None, "", 0)), diagnose(&end(None, "x", 3)), diagnose(&end(Some("x"), "", 1))] {
             assert!(!d.reason.contains('\u{2014}'));
         }
+    }
+
+    #[test]
+    fn recoverable_interruption_accepts_wind_down_and_lease_expiry_but_refuses_stops_and_moves() {
+        let mut cp = crate::runners::RunCheckpoint {
+            cli_session_id: Some("sess-1".into()),
+            workspace_key: "tasks/t1/repo".into(),
+            last_tool_seq: 4,
+            git_head: Some("abcdef1234567890".into()),
+            partial_output: Some("working".into()),
+            interrupted: false,
+        };
+        assert!(is_recoverable_interruption("runner lease expired", &cp));
+        assert!(is_recoverable_interruption(crate::runners::RUNNER_ASLEEP_ERROR, &cp));
+        assert!(is_recoverable_interruption(crate::runners::RUNNER_INTERRUPTED_ERROR, &cp));
+        assert!(!is_recoverable_interruption("Stopped by Ana.", &cp));
+        assert!(!is_recoverable_interruption(crate::runners::RUNNER_MOVED_ERROR, &cp));
+        assert!(!is_recoverable_interruption("runner authorization was revoked", &cp));
+        assert!(!is_recoverable_interruption("Claude Code exited with code 1", &cp));
+        cp.interrupted = true;
+        assert!(is_recoverable_interruption("custom wind-down reason", &cp));
+        assert!(!is_recoverable_interruption("Stopped by Ana.", &cp));
+        let prompt = checkpoint_recovery_prompt("task", false, &cp);
+        assert!(prompt.contains("step 4"));
+        assert!(prompt.contains("abcdef123456"));
+        assert!(!prompt.contains('\u{2014}'));
     }
 }

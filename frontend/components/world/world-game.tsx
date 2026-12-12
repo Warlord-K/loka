@@ -89,6 +89,7 @@ import { PlayerAvatar, portraitOf, useArtVersion } from "./channel-ui";
 import { HistoryPanel, NotificationsPanel, openNotification, QuestBoard, SessionTab, type SessionFocus } from "./panels";
 import { AgentBrowserTab, InAppBrowser, OPEN_BROWSER, WebTab, openBrowser, useBrowserShow } from "./in-app-browser";
 import { OPEN_PATCH, PatchViewer, type PatchPresentation } from "./ui-patch";
+import { EMBED_DRAG, browserTarget, embedDragData, parseWebTarget, pinToWorkspace, type EmbedDrop } from "@/lib/canvas-embeds";
 import type { BrowserShow } from "@/lib/in-app-browser";
 import { AwayCard, type AwayState } from "./away-card";
 import { openReport } from "@/lib/reports";
@@ -169,7 +170,7 @@ import {
   useTurnOptions,
 } from "./chat-kit";
 import { BrowserHelpButton, BrowserViews, WatchBrowserButton } from "./browser-view";
-import { channelLabel, channelSide, reachableSideChannels, sideQuoteTarget, sideTarget } from "@/lib/side-target";
+import { channelLabel, channelSide, reachableSideChannels, resolveQuoteTarget, sideTarget, tabQuoteTarget, type QuoteTargetState } from "@/lib/side-target";
 import { MAIN_TARGET, QUOTE_EVENT, QuoteSelection, QuotedBlock, QuotePreview, quoteProps, sendQuote, useQuote, type MessageQuote } from "./quote";
 import { RepliesButton, ThreadPanel, type ThreadItem } from "./thread-panel";
 import { RUN_END_EVENTS } from "@/lib/thread-wait";
@@ -212,7 +213,17 @@ import { askingServed, cleanVariants, CREW_SIZES, DEFAULT_CREW } from "@/lib/que
 import { CrewMix } from "./crew-ui";
 import { SEND_RETRY_DELAYS, notSent, sendFailure } from "@/lib/send-failure";
 import { chooseNewArt, newArtOn, retryDelay, showNewArt } from "./sprites";
-import { mergeLiveAgentSnapshot, nextWorldScopeIdentity, worldStartupScope, type WorldAgentLivePatches, type WorldScopeIdentity, type WorldStartupSnapshot } from "@/lib/world-startup";
+import {
+  canCommitAgentRead,
+  hasUnmatchedJobPatch,
+  mergeLiveAgentSnapshot,
+  nextWorldScopeIdentity,
+  shouldRefreshAgentsForEvent,
+  worldStartupScope,
+  type WorldAgentLivePatches,
+  type WorldScopeIdentity,
+  type WorldStartupSnapshot,
+} from "@/lib/world-startup";
 
 type ReportTarget = { id: string | null; item?: string | null; title?: string; missing?: () => void; loaded?: boolean; detail?: ReportDetail; request?: number; workspace?: boolean; collection?: ReportCollection; draft?: { title: string; folder: string } };
 
@@ -252,7 +263,7 @@ const Workbench = dynamic(() => loadWorkbench().then((m) => m.Workbench), {
   ssr: false,
   loading: () => (
     <div className="absolute inset-0 z-70 grid place-items-center bg-w-term-bg text-w-sm text-w-term-dim">
-      <Shimmer className="motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">Opening the workshop</Shimmer>
+      <Shimmer className="motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">Opening folders</Shimmer>
     </div>
   ),
 });
@@ -294,7 +305,7 @@ const QUEST_APPROACHES = [
 
 const ASKING_APPROACHES = [
   { value: "ask", label: "Ask the agent first", hint: "it answers instead of you" },
-  { value: "crew", label: "Start with a crew", hint: "helpers split the work" },
+  { value: "crew", label: "Start with a swarm", hint: "helpers split the work" },
 ];
 
 function approachOptions(approach: string, crew?: { size: number; variants: MixSlot[] }): QuestOptions {
@@ -515,12 +526,12 @@ function describe(e: WorldEvent, names: Map<string, string>): string | null {
   const p = e.payload as Record<string, string | null | undefined>;
   switch (e.type) {
     case "task.started":
-      return `${who} set off on a quest: ${p.title ?? "a task"}`;
+      return `${who} set off on a task: ${p.title ?? "a task"}`;
     case "task.finished":
-      if (p.error) return `${who}'s quest needs attention: ${p.error}`;
-      return `${who} came back from a quest${p.pr_url ? " with a pull request" : ""}`;
+      if (p.error) return `${who}'s task needs attention: ${p.error}`;
+      return `${who} came back from a task${p.pr_url ? " with a pull request" : ""}`;
     case "task.merged":
-      return `${who}'s pull request was merged: ${p.title ?? "a quest"}`;
+      return `${who}'s pull request was merged: ${p.title ?? "a task"}`;
     case "task.pr_closed":
       return `${who}'s pull request was closed without merging`;
     case "action.ran":
@@ -528,11 +539,11 @@ function describe(e: WorldEvent, names: Map<string, string>): string | null {
     case "action.failed":
       return `${who}: ${p.line ?? "a pull request action finished"}`;
     case "task.review_feedback":
-      return `${who} is working through review comments on ${p.title ?? "a quest"}`;
+      return `${who} is working through review comments on ${p.title ?? "a task"}`;
     case "task.ci_failed":
-      return `${who} is fixing failing checks on ${p.title ?? "a quest"}`;
+      return `${who} is fixing failing checks on ${p.title ?? "a task"}`;
     case "task.plan_ready":
-      return `${who} has a plan for ${p.title ?? "a quest"} waiting for your approval`;
+      return `${who} has a plan for ${p.title ?? "a task"} waiting for your approval`;
     case "run.failed":
     case "run.timed_out":
       return `${who} ran into trouble`;
@@ -1286,7 +1297,7 @@ function AgentDialog({
       setSteps([]);
       refreshMessages();
     } catch {
-      setError("Could not hand over that quest.");
+      setError("Could not hand over that task.");
     } finally {
       setBusy(false);
     }
@@ -1400,7 +1411,7 @@ function AgentDialog({
           disabled={pausing}
           onClick={() => void togglePause()}
           aria-label={agent.paused_reason ? `Resume ${agent.name}` : `Pause ${agent.name}`}
-          title={agent.paused_reason ? `Resume ${agent.name}: work through what arrived while paused` : `Pause ${agent.name}: messages and quests wait, no tokens are spent. Work already running finishes its current step.`}
+          title={agent.paused_reason ? `Resume ${agent.name}: work through what arrived while paused` : `Pause ${agent.name}: messages and tasks wait, no tokens are spent. Work already running finishes its current step.`}
           className={cn(GHOST_ICON_BTN, "hidden @lg:grid", agent.paused_reason && "bg-w-lemon text-w-warn")}
         >
           {agent.paused_reason ? <Play size={18} weight="fill" /> : <Pause size={18} />}
@@ -1530,7 +1541,7 @@ function AgentDialog({
             ["talk", "Talk", ChatCircleDots],
             ["aside", "Pull aside", Ear],
             ["quick", "Quick chat", Lightning],
-            ["work", "Quests", Sword],
+            ["work", "Tasks", Sword],
             ["history", "Session history", ClockCounterClockwise],
             ["settings", "Settings", GearSix],
           ] as const
@@ -1698,18 +1709,18 @@ function AgentDialog({
       <div key={tab} className={cn("relative flex min-h-0 flex-1 animate-[fade-in_160ms_ease-out] flex-col motion-reduce:animate-none [@media(max-height:500px)]:min-h-28", ((tab === "quick" && renderQuick) || ((tab === "history" || tab === "settings") && (access.read || access.use))) && "hidden")}>
       <div ref={chatBody} className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-4 @lg:px-5 @lg:pt-5 [@media(max-height:500px)]:pt-2", (tab === "talk" || tab === "aside") ? "flex flex-col pb-4 mask-[linear-gradient(to_bottom,#000_calc(100%-1rem),transparent)]" : "pb-2")}>
         {!access.read && !access.use ? (
-          <p className="text-w-md text-w-text2">You can watch {agent.name} around Loka. Ask an admin for more access to see their quests or talk to them.</p>
+          <p className="text-w-md text-w-text2">You can watch {agent.name} around Loka. Ask an admin for more access to see their tasks or talk to them.</p>
         ) : tab === "work" ? (
           <div className="mx-auto max-w-4xl animate-[fade-in_180ms_ease-out] space-y-4 pb-6 motion-reduce:animate-none">
             {access.use && <form onSubmit={assign} className="rounded-xl border-2 border-w-line bg-w-card/70 p-3 @lg:p-4">
               <p className="mb-2 flex items-baseline gap-2 text-w-sm font-semibold text-w-strong">
                 <Sword size={14} weight="duotone" className="shrink-0 self-center text-w-link" />
-                Send {agent.name} on a quest
+                Send {agent.name} on a task
                 <span className="hidden truncate text-w-xs font-normal text-w-muted @xl:inline">Add a repo to get a pull request back.</span>
               </p>
-              <VoiceField placeholder="What should they do?" ariaLabel="Quest title" value={title} onChange={setTitle} />
+              <VoiceField placeholder="What should they do?" ariaLabel="Task title" value={title} onChange={setTitle} />
               <Disclose open={questDrafting} className="space-y-3 pt-3">
-              <VoiceField multiline placeholder="What does done look like?" ariaLabel="Quest description" value={description} onChange={setDescription} />
+              <VoiceField multiline placeholder="What does done look like?" ariaLabel="Task description" value={description} onChange={setDescription} />
               <MilestoneDraftEditor steps={steps} onSteps={setSteps} waitForMerge={waitForMerge} onWaitForMerge={setWaitForMerge} hasRepo={!!repo.trim()} />
               {!!repo.trim() && waitForMerge && (
                 <label className="flex items-center gap-2 text-w-xs text-w-text2">
@@ -1737,7 +1748,7 @@ function AgentDialog({
                 agentContext={agent.quest_context ?? "lean"}
                 value={questContext}
                 onChange={setQuestContext}
-                ariaLabel="Context for this quest"
+                ariaLabel="Context for this task"
               />
               </Disclose>
               {approach === "crew" && crewServed && questDrafting && (
@@ -2124,7 +2135,7 @@ function AgentDialog({
           <ChatStart
             icon={ChatCircleDots}
             title={`Start talking with ${agent.name}`}
-            description={isMain ? `${agent.name} is your main agent. Ask for anything and they hand work to the right resident.` : agent.expertise || `${agent.name} remembers what you talk about here and can go on quests for you.`}
+            description={isMain ? `${agent.name} is your main agent. Ask for anything and they hand work to the right agent.` : agent.expertise || `${agent.name} remembers what you talk about here and can take on tasks for you.`}
             greeting={`Hi ${agent.name}!`}
             starters={["What can you help me with?", "What are you working on?"]}
             disabled={busy}
@@ -2433,8 +2444,8 @@ function AgentSettings({ agent, onUpdated }: { agent: WorldAgent; onUpdated: (ag
         }}
       />
       <label className="block @2xl/agent-settings:col-span-1!">
-        <span className="mb-1.5 block text-w-sm font-medium text-w-text2">Quest gear</span>
-        <VoiceField placeholder="viking helmet and sword" ariaLabel="Quest gear" value={gear} onChange={setGear} />
+        <span className="mb-1.5 block text-w-sm font-medium text-w-text2">Task gear</span>
+        <VoiceField placeholder="viking helmet and sword" ariaLabel="Task gear" value={gear} onChange={setGear} />
       </label>
       <label className="block @2xl/agent-settings:col-span-1!">
         <span className="mb-1.5 block text-w-sm font-medium text-w-text2">Trade (how they look while working)</span>
@@ -2512,7 +2523,7 @@ function AgentQuestList({
       <ul className="space-y-2">
         {tasks.length === 0 && (
           <li>
-            <EmptyState icon={Scroll} title="Your quests will show up here" description="Ask any agent for something and follow it here from start to merge." />
+            <EmptyState icon={Scroll} title="Your tasks will show up here" description="Ask any agent for something and follow it here from start to merge." />
           </li>
         )}
         {tasks.map((t) => {
@@ -2533,7 +2544,7 @@ function AgentQuestList({
                 onMouseLeave={() => q.hover(null)}
                 onFocus={() => q.hover(t.id)}
                 onBlur={() => q.hover(null)}
-                title="Open the quest's session"
+                title="Open the task's session"
                 className={cn(
                   "cursor-pointer rounded-lg border-2 px-3 py-2 text-w-base transition-colors hover:border-w-ink",
                   picked ? "border-w-teal bg-w-aqua" : "border-w-line bg-w-field/60 hover:bg-w-card",
@@ -2558,7 +2569,7 @@ function AgentQuestList({
                   </button>
                   <span className="min-w-0 flex-1 font-medium">{t.title}</span>
                   {questNeedsYou(t) ? (
-                    <span className="rounded-md bg-w-warn/20 px-1.5 py-0.5 text-w-2xs font-semibold text-w-warn" title="This quest is waiting for you">Needs you</span>
+                    <span className="rounded-md bg-w-warn/20 px-1.5 py-0.5 text-w-2xs font-semibold text-w-warn" title="This task is waiting for you">Needs you</span>
                   ) : t.plan_first && t.status !== "done" ? (
                     <span className="text-w-2xs text-w-muted">Plan first</span>
                   ) : null}
@@ -2705,17 +2716,17 @@ function Board({
       : undefined,
   );
   return (
-    <div role="dialog" aria-modal="true" aria-label="Quest board" className={cn(WINDOW, "@container pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
+    <div role="dialog" aria-modal="true" aria-label="Task board" className={cn(WINDOW, "@container pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
-        title="Quest board"
+        title="Task board"
         className="group-data-tabs/app:hidden"
-        subtitle={`${agents.length} ${agents.length === 1 ? "agent" : "agents"}, ${agents.filter((a) => a.jobs?.length).length} on a quest${usage ? ` · ${usage} so far` : ""}`}
+        subtitle={`${agents.length} ${agents.length === 1 ? "agent" : "agents"}, ${agents.filter((a) => a.jobs?.length).length} on a task${usage ? ` · ${usage} so far` : ""}`}
         onClose={onClose}
         actions={
           canCreate && (
             <button type="button" onClick={view === "quests" && onNewQuest ? onNewQuest : onCreate} className={BTN_PRIMARY}>
               <Plus size={14} weight="bold" />
-              <span className="hidden sm:inline">{view === "quests" && onNewQuest ? "New quest" : "New agent"}</span>
+              <span className="hidden sm:inline">{view === "quests" && onNewQuest ? "New task" : "New agent"}</span>
             </button>
           )
         }
@@ -2724,9 +2735,9 @@ function Board({
         <TabUnderline />
         {(
           [
-            ["quests", "Quests", Sword, 0],
+            ["quests", "Tasks", Sword, 0],
             ["teams", "Teams", UsersFour, effectiveTeams.length],
-            ["residents", "Residents", UsersThree, agents.length],
+            ["residents", "Agents", UsersThree, agents.length],
           ] as const
         ).map(([v, label, TabIcon, count]) => (
           <button
@@ -2747,7 +2758,7 @@ function Board({
         {canCreate && (
           <button type="button" onClick={view === "quests" && onNewQuest ? onNewQuest : onCreate} className={cn(BTN_PRIMARY, "ml-auto hidden! self-center group-data-tabs/app:inline-flex!")}>
             <Plus size={14} weight="bold" />
-            <span className="hidden sm:inline">{view === "quests" && onNewQuest ? "New quest" : "New agent"}</span>
+            <span className="hidden sm:inline">{view === "quests" && onNewQuest ? "New task" : "New agent"}</span>
           </button>
         )}
       </div>
@@ -2788,7 +2799,7 @@ function Board({
             )}
             <section className="space-y-2">
               <div className="flex items-center justify-between gap-3">
-                <h3 className={SECTION_TITLE}>Residents</h3>
+                <h3 className={SECTION_TITLE}>Agents</h3>
                 {places.length === 0 && <ScopeToggle others={othersAgents} />}
               </div>
               {agents.length === 0 ? (
@@ -2820,7 +2831,7 @@ function Board({
                               const agentJobs = dedupeAgentJobs(a.jobs);
                               return agentJobs.length && a.status === "idle" ? (
                                 <Shimmer className="truncate">
-                                  {TRADES.find((t) => t.id === tradeFor(a))?.verb}: {agentJobs[0].title ?? "a quest"}
+                                  {TRADES.find((t) => t.id === tradeFor(a))?.verb}: {agentJobs[0].title ?? "a task"}
                                   {agentJobs.length > 1 ? ` +${agentJobs.length - 1}` : ""}
                                 </Shimmer>
                               ) : (
@@ -3142,20 +3153,20 @@ function TabStripScroll({
   );
 }
 
-const AGENT_TAB_NAMES = { talk: "Talk", aside: "Pull aside", quick: "Quick chat", work: "Quests", history: "Session history", settings: "Settings" } as const;
+const AGENT_TAB_NAMES = { talk: "Talk", aside: "Pull aside", quick: "Quick chat", work: "Tasks", history: "Session history", settings: "Settings" } as const;
 
 const WINDOW_NAMES: Record<string, string> = {
   home: "Home",
   create: "New agent",
   you: "Settings",
-  workshop: "Workshop",
+  workshop: "Folders",
   changelog: "What's new",
   browser: "Browser",
-  "loka:academy": "Academy",
+  "loka:academy": "Learn",
   lists: "Lists",
   quick: "Quick chat",
   history: "Session history",
-  board: "Quests",
+  board: "Tasks",
   reports: "Pages",
   terminal: "Terminal",
 };
@@ -3211,7 +3222,7 @@ function PlotDialog({ hasAssistant, canCreate, onCreate, onAsk, onClose }: { has
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-w-xl font-semibold leading-tight text-w-strong">An empty plot</h2>
-          <p className="mt-1 text-w-sm text-w-muted">It is waiting for a new resident.</p>
+          <p className="mt-1 text-w-sm text-w-muted">It is waiting for a new agent.</p>
         </div>
         <button type="button" onClick={onClose} aria-label="Close" className={CLOSE_BTN}>
           <X size={16} weight="bold" />
@@ -3229,7 +3240,7 @@ function PlotDialog({ hasAssistant, canCreate, onCreate, onAsk, onClose }: { has
 }
 
 type Gate = { checked: boolean; me: Me | null };
-type WorldAgentRead = { identity: WorldScopeIdentity; patches: WorldAgentLivePatches; invalidated: boolean };
+type WorldAgentRead = { identity: WorldScopeIdentity; seq: number; patches: WorldAgentLivePatches; invalidated: boolean };
 type WorldLoadEntry = WorldAgentRead & { request: Promise<WorldAgent[] | null> };
 
 const NOT_ASSIGNED_NOTE = /^Could not start task \S+: task is not assigned to this agent$/;
@@ -3871,6 +3882,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   const [sourceMenu, setSourceMenu] = useState<CompanionSourceMenuState | null>(null);
   const [tabList, setTabList] = useState<TabListAt | null>(null);
   const [webStarts, setWebStarts] = useState<Record<string, string>>({});
+  const webUrlsRef = useRef<Record<string, string>>({});
   const [dockMenu, setDockMenu] = useState<DockMenuAt | null>(null);
   const [newTabAt, setNewTabAt] = useState<NewTabAt | null>(null);
   const [tabLibrary, setTabLibrary] = useState<ReportBrief[]>([]);
@@ -4319,21 +4331,33 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   }, [loadItems]);
   const initialWorldRef = useRef(initialWorld);
   const loadInFlight = useRef<WorldLoadEntry | null>(null);
+  const agentRefreshInFlight = useRef<WorldAgentRead | null>(null);
+  const agentReadSeqRef = useRef(0);
+  const latestAgentCommitSeqRef = useRef(0);
+  const invalidateAgentReads = useCallback(() => {
+    for (const pending of [loadInFlight.current, agentRefreshInFlight.current]) {
+      if (pending?.identity === scopeIdentityRef.current) pending.invalidated = true;
+    }
+  }, []);
+  const scheduleAgentsRef = useRef<() => void>(() => {});
   const load = useCallback(() => {
     const identity = scopeIdentityRef.current;
     const scope = identity.scope;
     const current = loadInFlight.current;
-    if (current?.identity === identity) return current.request;
+    if (current?.identity === identity && !current.invalidated) return current.request;
     const bootstrap = initialWorldRef.current;
     initialWorldRef.current = undefined;
+    const seq = ++agentReadSeqRef.current;
     const entry: WorldLoadEntry = {
       identity,
+      seq,
       request: Promise.resolve(null),
       patches: { status: new Map(), jobs: new Map() },
       invalidated: false,
     };
     const isCurrent = () => loadInFlight.current === entry && scopeIdentityRef.current === identity;
     const isFresh = () => isCurrent() && !entry.invalidated;
+    const canCommitAgents = () => isCurrent() && canCommitAgentRead(entry, latestAgentCommitSeqRef.current);
     loadInFlight.current = entry;
     const request = (async () => {
       const snapshot = bootstrap ? await bootstrap : null;
@@ -4342,11 +4366,13 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       const agentsRequest = (prefetched ? prefetched.agents : worldApi.agents())
         .then((list) => (list === null ? worldApi.agents() : list))
         .then((list) => {
-          if (isFresh()) {
+          if (canCommitAgents()) {
+            latestAgentCommitSeqRef.current = entry.seq;
             setAgents((currentAgents) =>
               keepSameById(currentAgents, mergeLiveAgentSnapshot(list, entry.patches)),
             );
             setRosterIdentity(identity);
+            if (hasUnmatchedJobPatch(list, entry.patches)) scheduleAgentsRef.current();
           }
           return list;
         })
@@ -4355,7 +4381,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
           return null;
         });
       const [list] = await Promise.all([agentsRequest, loadItems(scope, isFresh, prefetched?.items)]);
-      if (isFresh()) setLoaded(true);
+      if (isCurrent()) setLoaded(true);
       return list;
     })();
     entry.request = request;
@@ -4386,11 +4412,13 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     return request;
   }, [load]);
   const storeAgent = useCallback((agent: WorldAgent) => {
+    invalidateAgentReads();
+    latestAgentCommitSeqRef.current = ++agentReadSeqRef.current;
     setAgents((current) => {
       const found = current.some((item) => item.id === agent.id);
       return found ? current.map((item) => (item.id === agent.id ? agent : item)) : [...current, agent];
     });
-  }, []);
+  }, [invalidateAgentReads]);
 
   useEffect(() => {
     void load();
@@ -4793,7 +4821,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   const refreshTimer = useRef<number | null>(null);
   const agentRefreshQueued = useRef(false);
   const agentRefreshRunning = useRef<Promise<void> | null>(null);
-  const agentRefreshInFlight = useRef<WorldAgentRead | null>(null);
   const refreshAgents = useCallback(() => {
     if (refreshTimer.current !== null) return;
     refreshTimer.current = window.setTimeout(() => {
@@ -4804,13 +4831,17 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         while (agentRefreshQueued.current) {
           agentRefreshQueued.current = false;
           const identity = scopeIdentityRef.current;
-          const read: WorldAgentRead = { identity, patches: { status: new Map(), jobs: new Map() }, invalidated: false };
+          const seq = ++agentReadSeqRef.current;
+          const read: WorldAgentRead = { identity, seq, patches: { status: new Map(), jobs: new Map() }, invalidated: false };
           agentRefreshInFlight.current = read;
           await worldApi
             .agents()
             .then((list) => {
-              if (agentRefreshInFlight.current !== read || scopeIdentityRef.current !== identity || read.invalidated) return;
+              if (agentRefreshInFlight.current !== read || scopeIdentityRef.current !== identity || !canCommitAgentRead(read, latestAgentCommitSeqRef.current)) return;
+              latestAgentCommitSeqRef.current = read.seq;
               setAgents((current) => keepSameById(current, mergeLiveAgentSnapshot(list, read.patches)));
+              setRosterIdentity(identity);
+              if (hasUnmatchedJobPatch(list, read.patches)) agentRefreshQueued.current = true;
             })
             .catch(() => {});
           if (agentRefreshInFlight.current === read) agentRefreshInFlight.current = null;
@@ -4822,6 +4853,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       });
     }, 400);
   }, []);
+  scheduleAgentsRef.current = refreshAgents;
 
   useEffect(() => {
     const engine = engineRef.current;
@@ -4868,6 +4900,8 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     const onResync = (msg: MessageEvent<string>) => {
       const head = resyncHead(msg.data);
       if (head !== null) lastSeqRef.current = head;
+      invalidateAgentReads();
+      void refreshSnapshot();
       void refreshItems();
       window.dispatchEvent(new Event("world:todos-stale"));
       window.dispatchEvent(new CustomEvent(REPORTS_STALE, { detail: {} }));
@@ -4948,15 +4982,11 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       }
       if (ev.type === "feed.item") setSightingAt(Date.now());
       if (ev.type === "agent.created" || ev.type === "agent.updated" || ev.type === "agent.removed" || ev.type === "agent.transferred" || ev.type === "agent.archived" || ev.type === "agent.unarchived") {
-        for (const pending of [loadInFlight.current, agentRefreshInFlight.current]) {
-          if (pending?.identity === scopeIdentityRef.current) pending.invalidated = true;
-        }
+        invalidateAgentReads();
         void refreshSnapshot();
       }
       if (ev.type === "agent.main_changed") {
-        for (const pending of [loadInFlight.current, agentRefreshInFlight.current]) {
-          if (pending?.identity === scopeIdentityRef.current) pending.invalidated = true;
-        }
+        invalidateAgentReads();
         void refreshSnapshot();
         if (ev.payload.user_id === meRef.current?.id) void reloadMe();
       }
@@ -5086,7 +5116,10 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
               : a,
           ),
         );
-        if (!agentsRef.current.find((a) => a.id === ev.agent_id)?.jobs?.some((j) => j.run_id === runId)) refreshAgents();
+        if (!agentsRef.current.find((a) => a.id === ev.agent_id)?.jobs?.some((j) => j.run_id === runId)) {
+          invalidateAgentReads();
+          refreshAgents();
+        }
         return;
       }
       if (ev.type === "run.activity" && ev.agent_id) {
@@ -5105,10 +5138,16 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
               : a,
           ),
         );
-        if (!agentsRef.current.find((a) => a.id === ev.agent_id)?.jobs?.some((j) => j.run_id === runId)) refreshAgents();
+        if (!agentsRef.current.find((a) => a.id === ev.agent_id)?.jobs?.some((j) => j.run_id === runId)) {
+          invalidateAgentReads();
+          refreshAgents();
+        }
         return;
       }
-      if (["run.completed", "run.failed", "run.timed_out", "task.started", "task.finished", "session.replied", "review.started", "review.finished"].includes(ev.type)) refreshAgents();
+      if (shouldRefreshAgentsForEvent(ev.type)) {
+        invalidateAgentReads();
+        refreshAgents();
+      }
       if (ev.type === "aside.answered") {
         const sid = ev.payload.aside_session_id as string | undefined;
         if (sid) setAsides((prev) => new Set(prev).add(sid));
@@ -5156,7 +5195,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       source?.close();
     };
-  }, [load, refreshItems, refreshSnapshot, scheduleItems, refreshAgents, loadNotes, loadChatUnread, scheduleChatUnread, reloadMe, progress]);
+  }, [load, refreshItems, refreshSnapshot, scheduleItems, refreshAgents, invalidateAgentReads, loadNotes, loadChatUnread, scheduleChatUnread, reloadMe, progress]);
 
   const showOffer = useCallback((next: { id: string; challengeId: string; title: string; minutes: number }) => {
     if (lokaRef.current?.kind === "academy") return;
@@ -5186,7 +5225,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       if (ev.type === "npc.replied" && typeof p.reply === "string" && lokaRef.current?.kind !== "npc") engineRef.current?.folkSay(String(p.npc_id ?? ""), p.reply);
       if (typeof p.owner_user_id === "string" && p.owner_user_id !== mine) return;
       if (ev.type === "academy.offer_ready" && typeof p.challenge_id === "string") {
-        showOffer({ id: String(p.offer_id ?? ""), challengeId: p.challenge_id, title: String(p.title ?? "A challenge"), minutes: Number(p.minutes) || 10 });
+        showOffer({ id: String(p.offer_id ?? ""), challengeId: p.challenge_id, title: String(p.title ?? "An exercise"), minutes: Number(p.minutes) || 10 });
       }
       if (ev.type === "challenge.graded" && p.type !== "canvas" && lokaRef.current?.kind !== "academy") {
         const challengeId = String(p.challenge_id ?? "");
@@ -5195,7 +5234,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
           id: ev.seq,
           kind: p.status === "passed" ? "challenge.passed" : "challenge.graded",
           target: "academy",
-          text: `${String(p.title ?? "Challenge")}: ${p.status === "passed" ? "passed" : "try again"}${xp ? ` (+${xp} XP)` : ""}`,
+          text: `${String(p.title ?? "Exercise")}: ${p.status === "passed" ? "passed" : "try again"}${xp ? ` (+${xp} XP)` : ""}`,
           onClick: () => void navigateRef.current({ kind: "academy", target: { challengeId } }),
         });
       }
@@ -5213,7 +5252,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
           kind: "task.finished",
           target: `history:${agentId}`,
           bell: true,
-          text: `${agent?.name ?? "Agent"} finished${p.title ? `: ${String(p.title)}` : " the quest"}`,
+          text: `${agent?.name ?? "Agent"} finished${p.title ? `: ${String(p.title)}` : " the task"}`,
           onClick: () => taskId
             ? void navigateRef.current({ kind: "quest", id: taskId, agentId, loaded: true })
             : void navigateRef.current({ kind: "surface", show: () => setHistory(agentId) }),
@@ -5722,23 +5761,39 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
 
   const sideHostRef = useRef(false);
   const chatBesideRef = useRef<(target: string | null) => void>(() => {});
+  const lastChatTabKeyRef = useRef<string | null>(null);
+  const quoteStateRef = useRef<Omit<QuoteTargetState, "wide">>({
+    companion: EMPTY_COMPANION,
+    companionHost: false,
+    lastChatTabKey: null,
+    chatViewTarget: null,
+    roomChannels: {},
+    openDialogAgentId: null,
+    chatOpenTarget: null,
+    sideHost: false,
+    mainAgentId: null,
+  });
+  const quoteHintRef = useRef<(pane: number) => void>(() => {});
+  const quoteTabRef = useRef<(tabKey: string, pane: number, splitBeside: boolean) => void>(() => {});
   useEffect(() => {
     const onQuote = (e: Event) => {
       const detail = (e as CustomEvent<{ target: string; quote: MessageQuote }>).detail;
       if (detail?.target !== MAIN_TARGET) return;
-      const main = meRef.current?.main_agent_id;
-      const wide = window.matchMedia("(min-width: 1024px)").matches;
-      if (sideHostRef.current && wide) {
-        const id = sideRef.current ?? main;
-        const target = sideQuoteTarget(id, main);
-        if (!id || !target) return;
-        chatBesideRef.current(id);
-        sendQuote(target, detail.quote);
-        return;
+      const resolved = resolveQuoteTarget({
+        ...quoteStateRef.current,
+        wide: window.matchMedia("(min-width: 1024px)").matches,
+      });
+      if (!resolved) return;
+      if (resolved.open.kind === "none") {
+        if (resolved.open.pane !== undefined) quoteHintRef.current(resolved.open.pane);
+      } else if (resolved.open.kind === "tab") {
+        quoteTabRef.current(resolved.open.tabKey, resolved.open.pane, resolved.open.splitBeside);
+      } else if (resolved.open.kind === "beside") {
+        chatBesideRef.current(resolved.open.sideTarget);
+      } else {
+        openAgent(resolved.open.agentId);
       }
-      if (!main) return;
-      openAgent(main);
-      sendQuote(`agent:${main}`, detail.quote);
+      sendQuote(resolved.quoteTarget, detail.quote);
     };
     window.addEventListener(QUOTE_EVENT, onQuote);
     return () => window.removeEventListener(QUOTE_EVENT, onQuote);
@@ -6192,7 +6247,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     changeCompanion((c) => allTabs(c).filter((t) => t.kind === "session").reduce((state, t) => closeTab(state, t.key), c));
   }, [strayBenchSession, changeCompanion]);
   const windowName = workbench
-    ? "Workshop"
+    ? "Folders"
     : windowKey.startsWith("agent:")
       ? dialogAgent?.name ?? null
       : windowKey === "chat"
@@ -6443,6 +6498,30 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   };
   terminalBesideRef.current = (windowKey === "chat" || windowKey.startsWith("agent:")) && !terminalOpen;
   sideHostRef.current = !!reports || listsOpen || terminalFront || loka?.kind === "academy" || windowKey === "browser" || questRoomOpen;
+  const activeChatViewTarget = chatChannel
+    ? `channel:${chatChannel}`
+    : chatAgent
+      ? `agent:${chatAgent}`
+      : chatLast.channelId
+        ? `channel:${chatLast.channelId}`
+        : chatLast.agentId
+          ? `agent:${chatLast.agentId}`
+          : null;
+  const activeRoomChannels = boardId && railDetail?.report.channel_id ? { [boardId]: railDetail.report.channel_id } : {};
+  if (focusedCenterTab && tabQuoteTarget(focusedCenterTab, activeChatViewTarget, activeRoomChannels)) {
+    lastChatTabKeyRef.current = focusedCenterTab.key;
+  }
+  quoteStateRef.current = {
+    companion,
+    companionHost,
+    lastChatTabKey: lastChatTabKeyRef.current,
+    chatViewTarget: activeChatViewTarget,
+    roomChannels: activeRoomChannels,
+    openDialogAgentId: dialog?.kind === "resident" ? dialog.id : null,
+    chatOpenTarget: chatOpen ? activeChatViewTarget : null,
+    sideHost: sideHostRef.current,
+    mainAgentId: me?.main_agent_id ?? null,
+  };
 
   const closeDialog = useCallback(() => {
     const request = cancelPendingNavigation();
@@ -6845,6 +6924,20 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     openWithPaneHint(tab, anchor, (c) => openChatSplit(c, tab, besideSide(), anchor !== undefined && c.panes[anchor] ? anchor : centerIndex(c)));
   };
   chatBesideRef.current = openChatBeside;
+  quoteHintRef.current = (pane) => {
+    if (centerColumns(companionRef.current).flat().length > 1) hintPane(pane);
+  };
+  quoteTabRef.current = (tabKey, pane, splitBeside) => {
+    const tab = allTabs(companionRef.current).find((t) => t.key === tabKey);
+    if (!tab) return;
+    if (splitBeside) {
+      setCenterHosted(true);
+      openWithPaneHint(tab, pane, (c) => openBeside(c, tab, besideSide(), pane));
+    } else {
+      changeCompanion((c) => showTab(c, pane, tabKey));
+      hintPane(pane);
+    }
+  };
   const startTerminalTab = (device: string | null) => {
     const command = { id: Date.now(), action: device ? "new_tab" : "focus", ...(device ? { device } : {}) } satisfies TerminalCommand;
     if (terminalFront) {
@@ -7116,18 +7209,18 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     const rooms = sideChannels;
     const views: NewTabChoice[] = [
       ...(canWrite ? [{ key: "view:home", group: "Views", label: "Home", icon: <House size={14} weight="bold" />, run: into(makeViewTab("home")) }] : []),
-      ...(canRead ? [{ key: "view:quests", group: "Views", label: "Quests", icon: <SLOT_ICONS.Quests size={14} weight="bold" />, run: into(makeViewTab("quests")) }] : []),
+      ...(canRead ? [{ key: "view:quests", group: "Views", label: "Tasks", icon: <SLOT_ICONS.Quests size={14} weight="bold" />, run: into(makeViewTab("quests")) }] : []),
       ...(canRead ? [{ key: "view:chat", group: "Views", label: "Chat", icon: <SLOT_ICONS.Chat size={14} weight="bold" />, run: into(makeViewTab("chat", chatInitialTitle)) }] : []),
       ...(canWrite ? [{ key: "view:lists", group: "Views", label: "Lists", icon: <SLOT_ICONS.Lists size={14} weight="bold" />, run: into(makeViewTab("lists")) }] : []),
       ...(canRead ? [{ key: "view:pages", group: "Views", label: "Pages", icon: <SLOT_ICONS.Reports size={14} weight="bold" />, run: into(makeViewTab("pages", pagesReport.id ? (pagesReport.detail?.report.title ?? pagesReport.title ?? tabLibrary.find((r) => r.id === pagesReport.id)?.title ?? null) : null)) }] : []),
       ...(canRead ? [{ key: "view:workspaces", group: "Views", label: "Workspaces", icon: <SLOT_ICONS.Workspace size={14} weight="bold" />, run: into(makeViewTab("workspaces", workspacesReport.id ? (workspacesReport.detail?.report.title ?? workspacesReport.title ?? tabLibrary.find((r) => r.id === workspacesReport.id)?.title ?? null) : null)) }] : []),
       ...(canWrite ? [{ key: "view:quick", group: "Views", label: "Quick chat", icon: <SLOT_ICONS.Quick size={14} weight="bold" />, run: into(makeViewTab("quick")) }] : []),
-      ...(canWrite ? [{ key: "view:workshop", group: "Views", label: "Workshop", icon: <SLOT_ICONS.Workshop size={14} weight="bold" />, run: into(makeViewTab("workshop")) }] : []),
+      ...(canWrite ? [{ key: "view:workshop", group: "Views", label: "Folders", icon: <SLOT_ICONS.Workshop size={14} weight="bold" />, run: into(makeViewTab("workshop")) }] : []),
       ...(canWrite ? [{ key: "view:schedules", group: "Views", label: "Schedules", icon: <CalendarDots size={14} weight="bold" />, run: into(makeViewTab("schedules")) }] : []),
       ...(canWrite ? [{ key: "view:usage", group: "Views", label: "Usage", icon: <Coins size={14} weight="bold" />, run: into(makeViewTab("usage")) }] : []),
       ...(canWrite ? [{ key: "view:feeds", group: "Views", label: "Feeds", icon: <Rss size={14} weight="bold" />, run: into(makeViewTab("feeds")) }] : []),
       ...(canWrite ? [{ key: "view:history", group: "Views", label: "Session history", icon: <ClockCounterClockwise size={14} weight="bold" />, run: into(makeViewTab("history")) }] : []),
-      ...(canRead ? [{ key: "view:academy", group: "Views", label: "Academy", icon: <BookOpenText size={14} weight="bold" />, run: into(makeViewTab("academy")) }] : []),
+      ...(canRead ? [{ key: "view:academy", group: "Views", label: "Learn", icon: <BookOpenText size={14} weight="bold" />, run: into(makeViewTab("academy")) }] : []),
       ...(me ? [{ key: "view:settings", group: "Views", label: "Settings", icon: <GearSix size={14} weight="bold" />, run: into(makeViewTab("settings")) }] : []),
       { key: "view:changelog", group: "Views", label: "What's new", icon: <MeaningIcon.whatsNew size={14} weight="bold" />, run: into(makeViewTab("changelog")) },
     ];
@@ -7941,7 +8034,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     if (tab.kind === "channel" && tab.id) return renderDockChannel(tab.id, tab.key);
     if (tab.kind === "room" && tab.id) return renderRoomTab(tab);
     if (tab.kind === "web" && webSlot(tab) !== null)
-      return <WebTab key={`dock:${tab.key}`} slot={webSlot(tab)!} visible={!paletteOpen && !benchOver && !dockMenu && !newTabAt && !draggingTab && !sourceMenu && !tabList} startUrl={webStarts[tab.key] ?? null} onStartConsumed={() => setWebStarts((current) => { if (!(tab.key in current)) return current; const next = { ...current }; delete next[tab.key]; return next; })} onTitle={(title) => changeCompanion((current) => titleTab(current, tab.key, title))} />;
+      return <WebTab key={`dock:${tab.key}`} slot={webSlot(tab)!} visible={!paletteOpen && !benchOver && !dockMenu && !newTabAt && !draggingTab && !sourceMenu && !tabList} startUrl={webStarts[tab.key] ?? null} onStartConsumed={() => setWebStarts((current) => { if (!(tab.key in current)) return current; const next = { ...current }; delete next[tab.key]; return next; })} onTitle={(title) => changeCompanion((current) => titleTab(current, tab.key, title))} onUrl={(url) => { webUrlsRef.current[tab.key] = url; }} />;
     if (tab.kind === "agentbrowser" && tab.id) {
       const agent = allAgents.find((a) => a.id === tab.id) ?? null;
       const shown = browserShow?.panes.some((p) => p.agent === tab.id) ? browserShow : null;
@@ -8016,7 +8109,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     }
     return false;
   };
-  const mainTitle = windowKey === "history" ? "Quest" : "Main";
+  const mainTitle = windowKey === "history" ? "Task" : "Main";
   const VIEW_SLOT: Record<string, string> = { home: "H", chat: "C", lists: "L", pages: "R", workspaces: "B", browser: "I", terminal: "T", quests: "Q", quick: "K", workshop: "O" };
   const openView = (view: ViewTab) => {
     if (view.startsWith("agent:")) {
@@ -8145,7 +8238,13 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         onDragStart={(e) => {
           const event = e as unknown as React.DragEvent;
           event.dataTransfer?.setData(TAB_DRAG, tab.key);
-          if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+          const webUrl = tab.kind === "web" ? parseWebTarget(webUrlsRef.current[tab.key] ?? webStarts[tab.key] ?? "") : null;
+          if (webUrl) {
+            event.dataTransfer?.setData(EMBED_DRAG, embedDragData({ kind: "web", target: webUrl.url }, liveTitles[tab.key] ?? tab.title ?? webUrl.host));
+          } else if (tab.kind === "agentbrowser" && tab.id) {
+            event.dataTransfer?.setData(EMBED_DRAG, embedDragData({ kind: "browser", target: browserTarget(tab.id) }, liveTitles[tab.key] ?? tab.title ?? undefined));
+          }
+          if (event.dataTransfer) event.dataTransfer.effectAllowed = "copyMove";
           window.requestAnimationFrame(() => {
             setDraggingTab(tab.key);
             setDropHint(null);
@@ -8350,6 +8449,20 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       if (!allowTabDrop(e)) return;
       if (dropHint?.pane !== index || dropHint.zone !== zone) setDropHint({ pane: index, zone });
     };
+    const tabEmbedDrop = (key: string | null): EmbedDrop | null => {
+      if (!key) return null;
+      const tab = allTabs(companion).find((t) => t.key === key);
+      if (!tab) return null;
+      if (tab.kind === "web") {
+        const parsed = parseWebTarget(webUrlsRef.current[tab.key] ?? webStarts[tab.key] ?? "");
+        if (!parsed) return null;
+        return { embed: { kind: "web", target: parsed.url }, caption: liveTitles[tab.key] ?? tab.title ?? parsed.host };
+      }
+      if (tab.kind === "agentbrowser" && tab.id) {
+        return { embed: { kind: "browser", target: browserTarget(tab.id) }, ...(liveTitles[tab.key] || tab.title ? { caption: liveTitles[tab.key] ?? tab.title ?? undefined } : {}) };
+      }
+      return null;
+    };
     const renderDropOverlay = (
       index: number,
       {
@@ -8357,12 +8470,14 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         allowLeft,
         allowRight,
         allowDown,
+        hereLabel,
         onDropZone,
       }: {
         allowHere: boolean;
         allowLeft: boolean;
         allowRight: boolean;
         allowDown: boolean;
+        hereLabel?: string;
         onDropZone: (e: React.DragEvent, zone: "here" | "left" | "right" | "down") => void;
       },
     ) => {
@@ -8377,7 +8492,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       const activeHint = hintAllowed ? hint : null;
       const hintLabel =
         activeHint === "here"
-          ? "Release to open here"
+          ? hereLabel ?? "Release to open here"
           : activeHint === "left"
             ? "Release to split left"
             : activeHint === "right"
@@ -8472,7 +8587,9 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       const draggedColumnCount = draggedPane?.region === "center" ? centerColumns(companion).find((col) => col.includes(draggedFrom))?.length ?? 1 : 1;
       const canSplitSide = canCreatePane && !(draggedFrom === index && lone && draggedColumnCount < 2);
       const canSplitHere = canCreatePane && !(draggedFrom === index && lone);
-      const allowHere = draggedFrom !== index;
+      const workspaceTargetId = shownTab?.kind === "report" && shownTab.target === "canvas" ? shownTab.id : null;
+      const draggedEmbed = workspaceTargetId ? tabEmbedDrop(draggingTab) : null;
+      const allowHere = draggedFrom !== index || Boolean(draggedEmbed);
       return (
         <>
           {!plain && (
@@ -8614,7 +8731,18 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
               allowLeft: canSplitSide,
               allowRight: canSplitSide,
               allowDown: canSplitHere,
-              onDropZone: (e, zone) => dropInCenter(e, index, zone),
+              hereLabel: draggedEmbed ? "Release to embed on workspace" : undefined,
+              onDropZone: (e, zone) => {
+                if (zone === "here" && workspaceTargetId && draggedEmbed && pinToWorkspace(draggedEmbed, workspaceTargetId)) {
+                  e.preventDefault();
+                  setGroupHint(null);
+                  setDraggingTab(null);
+                  setDropHint(null);
+                  setReorderHint(null);
+                  return;
+                }
+                dropInCenter(e, index, zone);
+              },
             })}
           </div>
           {paneHint?.pane === index && (
@@ -8827,7 +8955,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   const openWorkshopFor = (agentId: string | null, navigation?: NavigationRequest) => {
     commitForeground(() => {
       if (workshopFeature?.state === "unavailable") {
-        setSheet({ kind: "setup", feature: "workshop", title: "Workshop" });
+        setSheet({ kind: "setup", feature: "workshop", title: "Folders" });
         return;
       }
       if (!agentId) {
@@ -9109,13 +9237,13 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     { key: "C", label: "Chat", group: 0, icon: SLOT_ICONS.Chat, badge: chatUnread, onClick: () => navigateSurface(() => { raiseLayer("chat"); setChatOpen(true); }, undefined, false) },
     ...(canWrite ? [{ key: "P", label: assistant ? assistant.name : "Main agent", hint: assistant ? `${assistant.name}, your main agent` : "Summon your main agent", group: 0, icon: SLOT_ICONS.Main, image: assistant ? assistantPortrait : undefined, tone: "gold" as const, onClick: () => void summonAssistant(undefined, false) }] : []),
     ...(canWrite ? [{ key: "K", label: "Quick chat", hint: "A side chat with an agent's memory", group: 0, icon: SLOT_ICONS.Quick, onClick: () => navigateSurface(() => setQuick({}), undefined, false) }] : []),
-    { key: "Q", label: "Quests", group: 1, icon: SLOT_ICONS.Quests, badge: agents.reduce((n, a) => n + dedupeAgentJobs(a.jobs).length, 0), onClick: () => navigateSurface(() => setBoard("quests"), undefined, false) },
+    { key: "Q", label: "Tasks", group: 1, icon: SLOT_ICONS.Quests, badge: agents.reduce((n, a) => n + dedupeAgentJobs(a.jobs).length, 0), onClick: () => navigateSurface(() => setBoard("quests"), undefined, false) },
     ...(canWrite
       ? [{ key: "L", label: "Lists", group: 1, icon: SLOT_ICONS.Lists, badge: items.filter((i) => i.kind === "timer" && i.status === "active").length, onClick: () => navigateSurface(() => setListsOpen(true), undefined, false) }]
       : []),
     { key: "B", label: "Workspaces", hint: SOLO ? "Boards with a room for your agents" : "Shared boards with a room for your people and agents", group: 4, icon: SLOT_ICONS.Workspace, onClick: () => window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE, { detail: { keepConversations: false } })) },
     { key: "R", label: "Pages", group: 4, icon: SLOT_ICONS.Reports, onClick: () => void navigate({ kind: "report", id: null, loaded: true, keepConversations: false }) },
-    ...(canWrite ? [{ key: "O", label: "Workshop", group: 2, icon: SLOT_ICONS.Workshop, onClick: () => navigateSurface(() => setFolderShop(true), undefined, false) }] : []),
+    ...(canWrite ? [{ key: "O", label: "Folders", group: 2, icon: SLOT_ICONS.Workshop, onClick: () => navigateSurface(() => setFolderShop(true), undefined, false) }] : []),
     ...(canRead && isDesktopApp() ? [{ key: "I", label: "Browser", hint: "Browse the web with your agents beside you", group: 2, icon: SLOT_ICONS.Browser, onClick: () => window.dispatchEvent(new CustomEvent(OPEN_BROWSER, { detail: { keepConversations: false } })) }] : []),
     ...(canWrite && terminalFeature?.state !== "unavailable" ? [{ key: "T", label: "Terminal", hint: !terminalOpen && terminalsRunning ? `Terminal, ${terminalsRunning} still running` : undefined, group: 2, icon: SLOT_ICONS.Terminal, badge: terminalOpen ? 0 : terminalsRunning, badgeLabel: "running", onClick: () => openTerminal() }] : []),
     ...(canWrite
@@ -9319,7 +9447,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       <canvas
         ref={canvasRef}
         tabIndex={0}
-        aria-label="Loka, where your agents live and work. Open Chat or the quest board to reach everyone without walking."
+        aria-label="Loka, where your agents live and work. Open Chat or the task board to reach everyone without walking."
         className={cn(PIXEL, "absolute inset-0 h-full w-full touch-none outline-hidden")}
       />
 
@@ -9461,11 +9589,11 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
                     </h1>
                     <p className="mt-1 text-pretty text-w-sm leading-snug text-w-text2">
                       {me?.onboarding
-                        ? "Your AI teammates live here. Give them a quest and they write the code, open the pull request and tell you how it went."
+                        ? "Your AI teammates live here. Give them a task and they write the code, open the pull request and tell you how it went."
                         : !agents.length
-                          ? "Nobody lives here yet. Summon your main agent and ask it to bring in a few residents."
+                          ? "Nobody lives here yet. Summon your main agent and ask it to bring in a few agents."
                           : agents.some((a) => a.jobs?.length)
-                            ? "Your crew is hard at work. Step outside to catch up with them."
+                            ? "Your agents are hard at work. Step outside to catch up with them."
                             : "Everyone is home. Step outside and say hi."}
                     </p>
                   </div>
@@ -9474,7 +9602,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
                   <div className="mt-5 grid grid-cols-3 gap-2">
                     {([
                       { icon: UsersThree, value: agents.length, label: agents.length === 1 ? "agent" : "agents", warm: false, onClick: undefined },
-                      { icon: Sword, value: agents.filter((a) => a.jobs?.length).length, label: "on quests", warm: false, onClick: undefined },
+                      { icon: Sword, value: agents.filter((a) => a.jobs?.length).length, label: "on tasks", warm: false, onClick: undefined },
                       { icon: BellSimple, value: notes.unread, label: "need you", warm: notes.unread > 0, onClick: notes.unread > 0 ? openNotes : undefined },
                     ] as const).map((stat) => {
                       const body = (

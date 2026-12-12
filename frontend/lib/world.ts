@@ -51,7 +51,7 @@ export const approvalHint = (mode: (typeof APPROVAL_MODES)[number], cli: string)
 export type QuestContext = "lean" | "auto" | "full";
 
 export const QUEST_CONTEXTS: { value: QuestContext; label: string; hint: string }[] = [
-  { value: "lean", label: "Lean", hint: "Fresh session with notes, rules and the quest. Smallest and safest" },
+  { value: "lean", label: "Lean", hint: "Fresh session with notes, rules and the task. Smallest and safest" },
   { value: "auto", label: "Auto", hint: "Carries the main chat while it fills under half the window" },
   { value: "full", label: "Full", hint: "Always carries the whole main chat. Can overflow" },
 ];
@@ -181,16 +181,16 @@ export function tradeFor(agent: Pick<WorldAgent, "slug" | "look" | "tags" | "per
 export const SUBSCRIPTION_EVENTS: { id: string; label: string; detail: string }[] = [
   { id: "slack.notification", label: "Slack notifications", detail: "DMs, mentions, highlights and thread replies, grouped into one turn per burst" },
   { id: "github.", label: "GitHub notifications", detail: "Review requests, mentions, comments and CI from your GitHub, needs the GitHub feed in Settings" },
-  { id: "task.finished", label: "Quest finished", detail: "Any of your agents finished a quest" },
+  { id: "task.finished", label: "Task finished", detail: "Any of your agents finished a task" },
   { id: "run.failed", label: "Run failed", detail: "A task, review or follow-up run failed" },
   { id: "run.timed_out", label: "Run timed out", detail: "A run hit its time limit" },
-  { id: "task.merged", label: "PR merged", detail: "A quest's pull request was merged" },
-  { id: "task.pr_closed", label: "PR closed", detail: "A quest's pull request was closed unmerged" },
-  { id: "task.assigned", label: "Quest assigned", detail: "Someone handed an agent a quest" },
+  { id: "task.merged", label: "PR merged", detail: "A task's pull request was merged" },
+  { id: "task.pr_closed", label: "PR closed", detail: "A task's pull request was closed unmerged" },
+  { id: "task.assigned", label: "Task assigned", detail: "Someone handed an agent a task" },
   { id: "review.finished", label: "Review finished", detail: "An independent review came back" },
   { id: "attention.requested", label: "Needs a person", detail: "An agent asked a person to decide something" },
   { id: "agent.budget", label: "Budget", detail: "An agent used most or all of its daily budget" },
-  { id: "agent.created", label: "New agent", detail: "A new agent joined your world" },
+  { id: "agent.created", label: "New agent", detail: "A new agent joined Loka" },
   { id: "channel.message", label: "Channel posts", detail: "New posts in public channels or ones it is in" },
   { id: "timer.done", label: "Timers", detail: "A timer went off" },
   { id: "feed.item", label: "Feed items", detail: "New items on a feed another of your agents watches" },
@@ -243,15 +243,15 @@ export interface AgentWatch extends WakeGateFields {
 
 export const POWERS: { id: string; label: string; detail: string }[] = [
   { id: "manage_agents", label: "Manage agents", detail: "Create agents and change their model, CLI, persona and look" },
-  { id: "assign_others", label: "Assign quests to others", detail: "Create quests for other agents, not just itself" },
+  { id: "assign_others", label: "Assign tasks to others", detail: "Create tasks for other agents, not just itself" },
   { id: "schedules", label: "Routines", detail: "Set up routines that wake an agent on a schedule" },
   { id: "install", label: "Install", detail: "Install skills and MCP servers" },
   { id: "oversee", label: "Oversee", detail: "Follow up on and review other agents' sessions, see key grants" },
-  { id: "manage_quests", label: "Cancel and delete quests", detail: "Cancel or delete stuck quests and stop their work; others' quests also need Oversee" },
+  { id: "manage_quests", label: "Cancel and delete tasks", detail: "Cancel or delete stuck tasks and stop their work; others' tasks also need Oversee" },
   { id: "feeds", label: "Feeds", detail: "Watch RSS feeds and receive webhook alerts that wake it up" },
   { id: "slack", label: "Slack", detail: "Post and reply in Slack through the Slack app on your Mac" },
   { id: "govern", label: "Pause and budgets", detail: "Pause and resume agents and set their daily budgets and approval modes, when you ask" },
-  { id: "manage_powers", label: "Manage powers", detail: "Grant or revoke these powers for other agents" },
+  { id: "manage_powers", label: "Manage permissions", detail: "Grant or revoke these permissions for other agents" },
 ];
 
 export interface CreateWorldAgent {
@@ -833,7 +833,7 @@ export interface TodoProposal {
   body: string;
 }
 
-export type TodoPatch = { status?: Todo["status"]; text?: string; priority?: number; due_at?: string | null; nudge_at?: string | null; repeat_nudge?: boolean; started?: boolean };
+export type TodoPatch = { status?: Todo["status"]; text?: string; priority?: number; due_at?: string | null; nudge_at?: string | null; repeat_nudge?: boolean; started?: boolean; proposals?: TodoProposal[] | null };
 
 export interface WorldItem {
   id: string;
@@ -1053,6 +1053,12 @@ export interface AgentSchedule {
   last_signal_summary?: string | null;
   checks_run?: number;
   wakes_triggered?: number;
+  expires_at?: string | null;
+  target_session_id?: string | null;
+  wait_reason?: string | null;
+  wait_interval_secs?: number | null;
+  one_shot?: boolean;
+  wait_state?: string | null;
 }
 
 export interface ScheduleCreateInput {
@@ -1100,7 +1106,7 @@ export interface ScheduleUpdateInput {
 
 
 const ACTION_EVENT_WORDS: Record<string, string> = {
-  "task.finished": "the quest finishes its review",
+  "task.finished": "the task finishes its review",
   "task.merged": "the pull request merges",
   "task.pr_closed": "the pull request closes unmerged",
 };
@@ -1112,7 +1118,7 @@ export function prActionState(s: AgentSchedule): { tone: "ok" | "warn" | "danger
   if (o?.status === "failed") return { tone: "danger", text: `Failed: ${o.reason}` };
   if (s.run_id || s.fired) return { tone: "muted", text: "Running now" };
   if (!s.enabled) return { tone: "muted", text: "Paused" };
-  if (s.on_event) return { tone: "muted", text: `Waits until ${ACTION_EVENT_WORDS[s.on_event] ?? "the quest moves on"}` };
+  if (s.on_event) return { tone: "muted", text: `Waits until ${ACTION_EVENT_WORDS[s.on_event] ?? "the task moves on"}` };
   const at = s.next_run_at ?? s.run_at;
   return { tone: "muted", text: at && new Date(at).getTime() > Date.now() ? `Runs ${new Date(at).toLocaleString()}` : "Runs now" };
 }
@@ -1136,6 +1142,21 @@ export interface Skill {
   enabled: boolean;
 }
 
+export interface QuestWaitView {
+  id: string;
+  task_id: string;
+  session_id: string;
+  reason: string;
+  kind: string;
+  interval_secs: number;
+  checks_run: number;
+  last_checked_at?: string | null;
+  last_signal_summary?: string | null;
+  condition_summary: string;
+  expires_at: string;
+  created_at: string;
+}
+
 export interface TaskBrief {
   id: string;
   title: string;
@@ -1154,6 +1175,7 @@ export interface TaskBrief {
   decisions?: DecisionSummary | null;
   asking?: Asking | null;
   handoff_note?: string | null;
+  active_wait?: QuestWaitView | null;
 }
 
 export type QuestPace = "normal" | "quick" | "urgent";
@@ -1222,6 +1244,7 @@ export interface QuestRoomTask {
   milestones: Milestone[];
   plan_first?: boolean;
   plan_waiting?: boolean;
+  active_wait?: QuestWaitView | null;
   attempts?: number;
   ci_feedback?: boolean;
   pace?: QuestPace;
@@ -2085,6 +2108,11 @@ export const worldApi = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ text: text?.trim() || null }),
     }).then((r) => sendJson<QuestResumeResult>(r)),
+  cancelQuestWait: (id: string) =>
+    fetch(`/api/world/tasks/${id}/wait/cancel`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    }).then((r) => sendJson<{ cancelled: boolean }>(r)),
   review: (id: string, reviewer: { agentId?: string | null; cli?: string | null; model?: string | null }, focus: string | null) =>
     fetch(`/api/world/sessions/${id}/review`, {
       method: "POST",

@@ -119,6 +119,32 @@ pub fn clean_proposals(raw: &Value) -> Vec<Proposal> {
         .collect()
 }
 
+pub fn parse_proposals(raw: &Value) -> Result<Vec<Proposal>> {
+    match raw {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(items) => {
+            if items.len() > MAX_PROPOSALS {
+                bail!("at most {MAX_PROPOSALS} actions per to-do");
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                if !item.is_object() {
+                    bail!("each action must be an object");
+                }
+                let parsed: Proposal = serde_json::from_value(item.clone()).map_err(|e| anyhow::anyhow!("invalid action: {e}"))?;
+                let kind = parsed.kind.trim().to_ascii_lowercase();
+                if !PROPOSAL_KINDS.contains(&kind.as_str()) {
+                    bail!("action kind must be one of {}", PROPOSAL_KINDS.join(", "));
+                }
+                let cleaned = parsed.cleaned().ok_or_else(|| anyhow::anyhow!("each action needs a body or title"))?;
+                out.push(cleaned);
+            }
+            Ok(out)
+        }
+        _ => bail!("actions must be a list of actions or null to clear"),
+    }
+}
+
 impl Todo {
     pub fn short_id(&self) -> String {
         self.id.to_string()[..8].to_string()
@@ -196,6 +222,8 @@ pub struct TodoPatch {
     pub nudge_at: Option<Option<DateTime<Utc>>>,
     pub repeat_nudge: Option<bool>,
     pub started: Option<bool>,
+    #[serde(default, alias = "actions", with = "double_option")]
+    pub proposals: Option<Option<Value>>,
 }
 
 mod double_option {
@@ -367,16 +395,23 @@ impl WorldStore {
         if patch.text.as_deref().is_some_and(|t| t.trim().is_empty()) {
             bail!("a to-do needs text");
         }
+        let proposals = match &patch.proposals {
+            None => None,
+            Some(None) => Some(Vec::new()),
+            Some(Some(raw)) => Some(parse_proposals(raw)?),
+        };
         let todo = sqlx::query_as::<_, Todo>(
             "UPDATE world_todos SET
-               text = COALESCE($2, text),
-               priority = COALESCE($3, priority),
-               due_at = CASE WHEN $4 THEN $5 ELSE due_at END,
-               nudge_at = CASE WHEN $6 THEN $7 ELSE nudge_at END,
-               repeat_nudge = COALESCE($8, repeat_nudge),
-               started_at = CASE WHEN $9 IS NULL THEN started_at WHEN $9 THEN COALESCE(started_at, NOW()) ELSE NULL END,
-               updated_at = NOW()
-             WHERE id = $1 RETURNING *",
+              text = COALESCE($2, text),
+              priority = COALESCE($3, priority),
+              due_at = CASE WHEN $4 THEN $5 ELSE due_at END,
+              nudge_at = CASE WHEN $6 THEN $7 ELSE nudge_at END,
+              repeat_nudge = COALESCE($8, repeat_nudge),
+              started_at = CASE WHEN $9 IS NULL THEN started_at WHEN $9 THEN COALESCE(started_at, NOW()) ELSE NULL END,
+              proposals = CASE WHEN $10 THEN $11 ELSE proposals END,
+              decision = CASE WHEN $10 THEN NULL ELSE decision END,
+              updated_at = NOW()
+            WHERE id = $1 RETURNING *",
         )
         .bind(id)
         .bind(patch.text.as_deref().map(str::trim))
@@ -387,6 +422,8 @@ impl WorldStore {
         .bind(patch.nudge_at.flatten())
         .bind(patch.repeat_nudge)
         .bind(patch.started)
+        .bind(proposals.is_some())
+        .bind(json!(proposals.unwrap_or_default()))
         .fetch_optional(self.pool())
         .await?;
         if let Some(t) = &todo {
@@ -543,9 +580,41 @@ mod tests {
         assert_eq!(age_label(Duration::hours(80)), "3d");
     }
 
+    #[test]
+    fn parse_proposals_validates_clears_and_rejects_invalid() {
+        let valid = parse_proposals(&json!([
+            { "kind": "Reply", "to": "Maya", "via": "slack", "body": "Ship it" },
+            { "kind": "task", "title": "Fix check", "body": "Make CI green" }
+        ]))
+        .unwrap();
+        assert_eq!(valid.len(), 2);
+        assert_eq!(valid[0].kind, "reply");
+        assert_eq!(valid[0].label, "Send a reply");
+        assert_eq!(parse_proposals(&json!([])).unwrap(), Vec::<Proposal>::new());
+        assert_eq!(parse_proposals(&Value::Null).unwrap(), Vec::<Proposal>::new());
+        assert!(parse_proposals(&json!([{ "kind": "bogus", "body": "Hi" }])).is_err());
+        assert!(parse_proposals(&json!([{ "kind": "reply", "body": "   " }])).is_err());
+        assert!(parse_proposals(&json!("not-a-list")).is_err());
+        assert!(parse_proposals(&json!([
+            { "kind": "other", "body": "1" },
+            { "kind": "other", "body": "2" },
+            { "kind": "other", "body": "3" },
+            { "kind": "other", "body": "4" },
+            { "kind": "other", "body": "5" }
+        ]))
+        .is_err());
+
+        let omitted: TodoPatch = serde_json::from_value(json!({ "text": "Only text" })).unwrap();
+        assert!(omitted.proposals.is_none());
+        let cleared: TodoPatch = serde_json::from_value(json!({ "actions": null })).unwrap();
+        assert_eq!(cleared.proposals, Some(None));
+        let replaced: TodoPatch = serde_json::from_value(json!({ "actions": [{ "kind": "reply", "body": "Done" }] })).unwrap();
+        assert!(matches!(replaced.proposals, Some(Some(Value::Array(_)))));
+    }
+
     #[tokio::test]
     async fn todo_nudges_fire_and_notify_adder() -> Result<()> {
-        let Ok(url) = std::env::var("TODOS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;

@@ -627,7 +627,7 @@ mod tests {
 
     #[tokio::test]
     async fn owners_delete_marks_and_others_cannot() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let state = state(&url).await?;
@@ -665,7 +665,7 @@ mod tests {
 
     #[tokio::test]
     async fn members_routes_share_edit_and_remove() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let state = state(&url).await?;
@@ -752,7 +752,7 @@ mod tests {
 
     #[tokio::test]
     async fn stale_edits_get_a_conflict_with_the_current_version() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let state = state(&url).await?;
@@ -814,7 +814,7 @@ mod tests {
 
     #[tokio::test]
     async fn unguarded_writes_build_on_the_locked_row() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let state = state(&url).await?;

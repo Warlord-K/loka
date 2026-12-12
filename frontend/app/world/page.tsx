@@ -11,7 +11,7 @@ const pixel = Pixelify_Sans({
 
 export const metadata: Metadata = {
   title: { absolute: "Loka" },
-  description: "Your town in Loka, where your agents live, work and head out on quests.",
+  description: "Your workspace in Loka, where your agents live, work and handle tasks.",
   robots: { index: false, follow: false },
 };
 

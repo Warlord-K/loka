@@ -1,4 +1,40 @@
+const DEBUG_SIDECAR_STUB: &[u8] = b"LOKA_DEBUG_SIDECAR_STUB\n";
+
+fn ensure_sidecar_for_profile() {
+    for name in ["loka-agent", "loka-api"] {
+        ensure_sidecar(name);
+    }
+}
+
+fn ensure_sidecar(name: &str) {
+    let target = std::env::var("TARGET").expect("TARGET not set by cargo");
+    let profile = std::env::var("PROFILE").unwrap_or_default();
+    let sidecar = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("binaries")
+        .join(format!("{name}-{target}"));
+    println!("cargo:rerun-if-changed={}", sidecar.display());
+    if profile == "debug" {
+        if !sidecar.exists() {
+            if let Some(parent) = sidecar.parent() {
+                std::fs::create_dir_all(parent).expect("failed to create desktop binaries directory");
+            }
+            std::fs::write(&sidecar, DEBUG_SIDECAR_STUB).expect("failed to write debug sidecar stub");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+    } else if std::fs::read(&sidecar).ok().as_deref() == Some(DEBUG_SIDECAR_STUB) {
+        panic!(
+            "Sidecar {} is a debug stub. Run desktop/src-tauri/scripts/prepare-sidecar.sh before release builds.",
+            sidecar.display()
+        );
+    }
+}
+
 fn main() {
+    ensure_sidecar_for_profile();
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(
             tauri_build::AppManifest::new().commands(&[

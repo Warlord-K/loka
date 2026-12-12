@@ -434,7 +434,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_merged_pr_settles_its_quest_as_done_once() -> Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = Database::connect(&url).await?;

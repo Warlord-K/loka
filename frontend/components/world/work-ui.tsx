@@ -83,7 +83,7 @@ export function JobList({
           </span>
         </span>
         <span className={cn("min-w-0 flex-1 truncate transition-opacity duration-150", open && "opacity-0")} aria-hidden={open}>
-          <span className="font-semibold text-w-strong">{lead.title ?? "Untitled quest"}</span>
+          <span className="font-semibold text-w-strong">{lead.title ?? "Untitled task"}</span>
           <span className="text-w-muted"> · </span>
           {leadQueued ? <span className="text-w-muted">{lead.waiting === "disk" ? WAITING_FOR_DISK : "Waiting for a free workbench"}</span> : <Shimmer>{lead.activity ?? "Getting started"}</Shimmer>}
         </span>
@@ -104,7 +104,7 @@ export function JobList({
                 >
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline gap-1.5">
-                      <span className="truncate font-semibold text-w-strong">{job.title ?? "Untitled quest"}</span>
+                      <span className="truncate font-semibold text-w-strong">{job.title ?? "Untitled task"}</span>
                       <span className="shrink-0 text-w-xs font-medium text-w-muted">{KIND_LABEL[job.kind] ?? job.kind}</span>
                       <span className="ml-auto shrink-0 font-mono text-w-2xs tabular-nums text-w-muted">{elapsed(job.started_at, now)}</span>
                     </span>
@@ -141,7 +141,7 @@ export function LiveJobLine({ job }: { job: AgentJob }) {
 export const STATUS_LABEL: Record<WorldAgent["status"], string> = {
   idle: "Hanging around",
   thinking: "Thinking",
-  away: "Out on a quest",
+  away: "Working on a task",
   waiting: "Waiting on you",
   error: "Something went wrong",
 };
@@ -166,6 +166,6 @@ export function StatusMark({ status, working = false, size = 13, className }: { 
   if (status === "thinking") return <Shimmer className={cn("shrink-0 text-w-3xs", className)}>thinking</Shimmer>;
   if (status === "error") return <WarningCircle size={size} weight="bold" aria-label="Something went wrong" className={cn("shrink-0 text-w-danger", className)} />;
   if (status === "waiting") return <HandWaving size={size} weight="bold" aria-label="Waiting on you" className={cn("shrink-0 text-w-alert", className)} />;
-  if (working) return <Hammer size={size} weight="bold" aria-label="On a quest" className={cn("shrink-0 text-w-link", className)} />;
+  if (working) return <Hammer size={size} weight="bold" aria-label="On a task" className={cn("shrink-0 text-w-link", className)} />;
   return null;
 }

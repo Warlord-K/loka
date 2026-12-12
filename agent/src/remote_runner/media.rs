@@ -141,12 +141,24 @@ struct PreparedFile {
     hash: [u8; 32],
 }
 
+const MAX_CONCURRENT_UPLOADS: usize = 6;
+
 async fn preflight_file(raw: &str, roots: &[PathBuf]) -> Result<PreparedFile, String> {
-    let path = resolve(raw, roots)?;
+    let raw = raw.to_string();
+    let roots = roots.to_vec();
+    let path = tokio::task::spawn_blocking(move || resolve(&raw, &roots))
+        .await
+        .map_err(|_| "file check failed".to_string())??;
     let bytes = tokio::fs::read(&path).await.map_err(|_| format!("{} cannot be read", path.display()))?;
-    loka_shared::media::checked(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let display = path.display().to_string();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-    let hash = sha256(&bytes);
+    let (bytes, hash) = tokio::task::spawn_blocking(move || {
+        loka_shared::media::checked(&bytes).map_err(|e| format!("{display}: {e}"))?;
+        let hash = sha256(&bytes);
+        Ok::<_, String>((bytes, hash))
+    })
+    .await
+    .map_err(|_| "file check failed".to_string())??;
     Ok(PreparedFile { name, bytes, hash })
 }
 
@@ -176,7 +188,11 @@ async fn upload_prepared(api: &RunnerApi, lease_id: Uuid, token: &str, file: &Pr
     if let Some(existing) = cached_upload(lease_id, &file.hash) {
         return Ok((existing, false));
     }
-    let body = gzip(&file.bytes).map_err(|e| e.to_string())?;
+    let raw = file.bytes.clone();
+    let body = tokio::task::spawn_blocking(move || gzip(&raw))
+        .await
+        .map_err(|_| "compression failed".to_string())?
+        .map_err(|e| e.to_string())?;
     let response = api
         .client
         .post(api.lease_url(lease_id, "/media"))
@@ -198,6 +214,69 @@ async fn upload_prepared(api: &RunnerApi, lease_id: Uuid, token: &str, file: &Pr
     let id: Uuid = raw_id.parse().map_err(|_| format!("{}: the upload gave an unreadable id", file.name))?;
     remember_upload(lease_id, file.hash, id);
     Ok((id, true))
+}
+
+async fn upload_batch(
+    api: &RunnerApi,
+    lease_id: Uuid,
+    token: &str,
+    prepared: Vec<(usize, PreparedFile)>,
+) -> Result<(Vec<(usize, Uuid)>, Vec<([u8; 32], Uuid)>), String> {
+    let mut unique: Vec<PreparedFile> = Vec::new();
+    let mut indices_by_hash: HashMap<[u8; 32], Vec<usize>> = HashMap::new();
+    for (index, file) in prepared {
+        let hash = file.hash;
+        let entry = indices_by_hash.entry(hash).or_default();
+        if entry.is_empty() {
+            unique.push(file);
+        }
+        entry.push(index);
+    }
+    let limiter = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_UPLOADS));
+    let mut tasks = tokio::task::JoinSet::new();
+    for file in unique {
+        let permit = limiter.clone().acquire_owned().await.map_err(|_| "upload cancelled".to_string())?;
+        let api = api.clone();
+        let token = token.to_string();
+        tasks.spawn(async move {
+            let _permit = permit;
+            let hash = file.hash;
+            upload_prepared(&api, lease_id, &token, &file).await.map(|(id, created)| (hash, id, created))
+        });
+    }
+    let mut fresh = Vec::new();
+    let mut resolved = Vec::new();
+    let mut first_err = None;
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok(Ok((hash, id, created))) => {
+                if created {
+                    fresh.push((hash, id));
+                }
+                if let Some(indices) = indices_by_hash.remove(&hash) {
+                    for index in indices {
+                        resolved.push((index, id));
+                    }
+                }
+            }
+            Ok(Err(err)) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+            Err(_) => {
+                if first_err.is_none() {
+                    first_err = Some("upload task failed".to_string());
+                }
+            }
+        }
+    }
+    if let Some(err) = first_err {
+        rollback_fresh(api, lease_id, token, &fresh).await;
+        return Err(err);
+    }
+    resolved.sort_by_key(|(index, _)| *index);
+    Ok((resolved, fresh))
 }
 
 pub(super) async fn rollback_fresh(api: &RunnerApi, lease_id: Uuid, token: &str, fresh: &[([u8; 32], Uuid)]) {
@@ -240,22 +319,7 @@ async fn upload_item_files(api: &RunnerApi, lease_id: Uuid, token: &str, roots: 
         let file = file.as_str().ok_or_else(|| "file is a path".to_string())?;
         prepared.push((index, preflight_file(file, roots).await?));
     }
-    let mut fresh = Vec::new();
-    let mut resolved_ids: Vec<(usize, Uuid)> = Vec::with_capacity(prepared.len());
-    for (index, file) in &prepared {
-        match upload_prepared(api, lease_id, token, file).await {
-            Ok((id, created)) => {
-                if created {
-                    fresh.push((file.hash, id));
-                }
-                resolved_ids.push((*index, id));
-            }
-            Err(err) => {
-                rollback_fresh(api, lease_id, token, &fresh).await;
-                return Err(err);
-            }
-        }
-    }
+    let (resolved_ids, fresh) = upload_batch(api, lease_id, token, prepared).await?;
     if let Some(items) = request.pointer_mut("/params/arguments/items").and_then(Value::as_array_mut) {
         for (index, id) in resolved_ids {
             if let Some(fields) = items.get_mut(index).and_then(Value::as_object_mut) {
@@ -280,25 +344,11 @@ pub(super) async fn upload_files(api: &RunnerApi, lease_id: Uuid, token: &str, r
         return Err(format!("show at most {} at a time", loka_shared::media::MAX_PER_CALL));
     }
     let mut prepared = Vec::with_capacity(files.len());
-    for file in &files {
-        prepared.push(preflight_file(file, roots).await?);
+    for (index, file) in files.iter().enumerate() {
+        prepared.push((index, preflight_file(file, roots).await?));
     }
-    let mut fresh = Vec::new();
-    let mut ids = Vec::with_capacity(prepared.len());
-    for file in &prepared {
-        match upload_prepared(api, lease_id, token, file).await {
-            Ok((id, created)) => {
-                if created {
-                    fresh.push((file.hash, id));
-                }
-                ids.push(Value::String(id.to_string()));
-            }
-            Err(err) => {
-                rollback_fresh(api, lease_id, token, &fresh).await;
-                return Err(err);
-            }
-        }
-    }
+    let (resolved, fresh) = upload_batch(api, lease_id, token, prepared).await?;
+    let ids: Vec<Value> = resolved.into_iter().map(|(_, id)| Value::String(id.to_string())).collect();
     let Some(args) = request.pointer_mut("/params/arguments").and_then(Value::as_object_mut) else {
         rollback_fresh(api, lease_id, token, &fresh).await;
         return Err("show_media needs arguments".into());

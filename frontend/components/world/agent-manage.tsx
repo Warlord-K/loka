@@ -5,7 +5,7 @@ import { parseTokens, tokenText } from "@/lib/budgets";
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
-import { Archive, ArrowCounterClockwise, Broom, Stack, Star, Globe, HandArrowUp, Heartbeat, LockSimple, MagnifyingGlass, PencilSimple, Plus, ShieldCheck, Terminal, Trash, X, Rss, CalendarBlank, Plugs, BookOpen, ChartBar, GithubLogo, UsersThree } from "@phosphor-icons/react";
+import { Archive, ArrowCounterClockwise, Broom, Stack, Star, Globe, HandArrowUp, Heartbeat, Hourglass, LockSimple, MagnifyingGlass, PencilSimple, Plus, ShieldCheck, Terminal, Trash, X, Rss, CalendarBlank, Plugs, BookOpen, ChartBar, GithubLogo, UsersThree } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { APPROVAL_MODES, approvalHint, cacheHitLabel, compactNumber, formatUsage, reviewerLabel, scheduleKindLabel, scheduleTargetText, summarizeCondition, wakeGateLine, type WakeGateChange, type WakeGateFields, type AgentUsageRow, POWERS, SUBSCRIPTION_EVENTS, worldApi, WorldApiError, type AgentFeed, type FeedSecret, type AgentSchedule, prActionState, type AgentWatch, type WorldEvent, type AgentUsage, type ApprovalMode, type QuestContext, type McpServer, type Person, type ScheduleCompareOp, type ScheduleCondition, type ScheduleJsonOp, type ScheduleNotifyMode, type Skill, type WorldAgent } from "@/lib/world";
 import { BTN, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, PILL_DANGER, PILL_INFO, PILL_NEUTRAL, PILL_OK, PILL_WARN } from "./styles";
@@ -175,8 +175,8 @@ export function ApprovalRow({ agent, canChange, onUpdated }: { agent: WorldAgent
         <ShieldCheck size={17} weight="duotone" />
       </span>
       <span className="min-w-0 flex-1 text-w-sm text-w-text2">
-        <span className="block font-semibold text-w-strong">Quest approvals</span>
-        {failed ? <span className="text-w-danger">Could not change approvals.</span> : `How ${agent.name}'s quests get permission to run commands and edit files.`}
+        <span className="block font-semibold text-w-strong">Task approvals</span>
+        {failed ? <span className="text-w-danger">Could not change approvals.</span> : `How ${agent.name}'s tasks get permission to run commands and edit files.`}
         {fallback && <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">{fallback}</span>}
       </span>
       <WSelect
@@ -215,11 +215,11 @@ export function QuestContextRow({ agent, canChange, onUpdated }: { agent: WorldA
       </span>
       <div className="min-w-0 flex-1 space-y-2">
         <span className="block text-w-sm text-w-text2">
-          <span className="block font-semibold text-w-strong">Quest context</span>
-          {failed ? <span className="text-w-danger">Could not change quest context.</span> : `How much of ${agent.name}'s main chat a new quest starts with.`}
+          <span className="block font-semibold text-w-strong">Task context</span>
+          {failed ? <span className="text-w-danger">Could not change task context.</span> : `How much of ${agent.name}'s main conversation a new task starts with.`}
         </span>
         <QuestContextPicker
-          ariaLabel="Quest context"
+          ariaLabel="Task context"
           value={level}
           busy={busy}
           onChange={(v) => void pick(v as QuestContext)}
@@ -257,7 +257,7 @@ export function AskingRow({ agent, canChange, onUpdated }: { agent: WorldAgent; 
         </span>
         <span className="min-w-0 flex-1 text-w-sm text-w-text2">
           <span className="block font-semibold text-w-strong">Questions while working</span>
-          {failed ? <span className="text-w-danger">Could not change access.</span> : `Who ${agent.name}'s quests ask when they are missing something.`}
+          {failed ? <span className="text-w-danger">Could not change access.</span> : `Who ${agent.name}'s tasks ask when they are missing something.`}
           <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">{ASKING_MODES.find((m) => m.value === mode)?.hint}. Only taste, keys, money or anything that can&apos;t be undone reaches you.</span>
         </span>
         <WSelect
@@ -271,7 +271,7 @@ export function AskingRow({ agent, canChange, onUpdated }: { agent: WorldAgent; 
       </div>
       {mode === "crew" && (
         <div className="space-y-2">
-          <p className="text-w-xs text-w-muted">What each helper runs on by default. Loka picks a mix of the coding tools on your devices unless you choose. The fourth slot applies to quests with four helpers, and a quest can still change the mix in Start with a crew.</p>
+          <p className="text-w-xs text-w-muted">What each helper runs on by default. Loka picks a mix of the coding tools on your devices unless you choose. The fourth slot applies to tasks with four helpers, and a task can still change the mix in Start with a swarm.</p>
           <CrewMix size={MAX_CREW} value={mix} agent={agent} onChange={setMix} disabled={busy} />
           <button type="button" disabled={busy || !dirty || !!mixProblem(mix, MAX_CREW)} onClick={() => void save({ crew_variants: cleanVariants(mix, MAX_CREW) })} className={cn(BTN, BTN_MD, "bg-w-gold hover:bg-w-gold2")}>
             {busy ? "Saving" : "Save"}
@@ -318,7 +318,7 @@ export function ReviewerRow({ agent, canChange, onUpdated }: { agent: WorldAgent
         <span className="min-w-0 flex-1 text-w-sm text-w-text2">
           <span className="block font-semibold text-w-strong">Independent reviewer</span>
           {failed ? <span className="text-w-danger">Could not change the reviewer.</span> : `Now: ${reviewerLabel(saved, agent)}${saved ? "" : " (their own model)"}.`}
-          <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">Reviews start fresh, so any CLI on their device works. A quest can still pick its own reviewer.</span>
+          <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">Reviews start fresh, so any CLI on their device works. A task can still pick its own reviewer.</span>
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -330,7 +330,7 @@ export function ReviewerRow({ agent, canChange, onUpdated }: { agent: WorldAgent
           loading={loading}
           onChange={setCli}
           options={[
-            { value: "", label: "Quest's CLI", hint: agent.cli },
+            { value: "", label: "Task's CLI", hint: agent.cli },
             ...clis.map((c) => ({ value: c, label: c === "claude" ? "Claude Code" : c === "codex" ? "Codex" : c === "cursor" ? "Cursor" : c === "opencode" ? "OpenCode" : "oh-my-pi" })),
           ]}
         />
@@ -388,7 +388,7 @@ export function TidyHistoryRow({ agent, canTidy }: { agent: WorldAgent; canTidy:
       <span className="min-w-0 flex-1 text-w-sm text-w-text2">
         <span className="block font-semibold text-w-strong">Tidy history</span>
         <span className="mt-0.5 block text-w-xs leading-relaxed text-w-muted">
-          {note ?? `Clear ${agent.name}'s failed turns that did nothing, so their history loads fast. Replies, quests and memory stay.`}
+          {note ?? `Clear ${agent.name}'s failed turns that did nothing, so their history loads fast. Replies, tasks and memory stay.`}
         </span>
       </span>
       <button type="button" disabled={busy} onClick={() => void tidy()} className={cn(BTN_SECONDARY, "shrink-0")}>
@@ -408,7 +408,7 @@ export function ResetContextRow({ agent, canReset }: { agent: WorldAgent; canRes
     try {
       const { queued } = await worldApi.resetContext(agent.id);
       setNote(queued
-        ? `Reset queued. ${agent.name} first rewrites their notes, then starts fresh. Old chat stays above the dashed line; quests, schedules and keys are untouched.`
+        ? `Reset queued. ${agent.name} first rewrites their notes, then starts fresh. Old chat stays above the dashed line; tasks, schedules and keys are untouched.`
         : "A reset is already queued.");
       setConfirm(false);
     } catch {
@@ -461,7 +461,7 @@ export function PowersSection({ agent, onUpdated }: { agent: WorldAgent; onUpdat
       onUpdated(await worldApi.update(agent.id, { revoked_powers: next }));
     } catch {
       setRevoked(previous);
-      setError("Could not change that power.");
+      setError("Could not change that permission.");
     }
   };
   const activeCount = POWERS.length - revoked.length;
@@ -469,9 +469,9 @@ export function PowersSection({ agent, onUpdated }: { agent: WorldAgent; onUpdat
     <section className="overflow-hidden rounded-xl border-2 border-w-line bg-w-card/70 shadow-[0_1px_0_rgb(var(--w-line))]">
       <div className="flex flex-wrap items-start justify-between gap-2 px-4 py-3.5">
         <div className="min-w-0 flex-1">
-          <p className="text-w-sm font-semibold text-w-strong">Powers</p>
+          <p className="text-w-sm font-semibold text-w-strong">Permissions</p>
           <p className="mt-0.5 max-w-prose text-w-xs leading-relaxed text-w-muted">
-            Every agent starts with every power. Switch one off to take it away, or ask any agent with Manage powers.
+            Every agent starts with every permission. Switch one off to take it away, or ask any agent with Manage permissions.
           </p>
         </div>
         <span className="shrink-0 rounded-md border border-w-line2 bg-w-paper px-2 py-0.5 text-w-2xs font-semibold tabular-nums text-w-text2">
@@ -779,7 +779,7 @@ function WatchList({ agentId, canChange }: { agentId: string; canChange: boolean
                 <span className="font-mono">{watchTarget(w)}</span>
               )}
               <span className="text-w-muted"> {watchKind(w)}</span>
-              <span className="text-w-muted">{w.task_id ? ", for its quest until the PR merges or closes" : w.expires_at ? `, until ${new Date(w.expires_at).toLocaleDateString()}` : ""}</span>
+              <span className="text-w-muted">{w.task_id ? ", for its task until the PR merges or closes" : w.expires_at ? `, until ${new Date(w.expires_at).toLocaleDateString()}` : ""}</span>
             </span>
             {canChange && !w.task_id && (
               <button type="button" aria-label={`Stop watching ${watchTarget(w)}`} onClick={() => void remove(w.id)} className="rounded-md p-0.5 hover:bg-w-sand">
@@ -1256,7 +1256,7 @@ export function ArchiveAgentRow({ agent, onUpdated }: { agent: WorldAgent; onUpd
   }
   return (
     <div className="space-y-3 rounded-lg border-2 border-dashed border-w-line2 p-3">
-      <p className="text-w-sm text-w-text2">Archive {agent.name} if you no longer need it but are not ready to delete it. It stops working and is hidden from the map and lists, and keeps its memory, chats and kit. Pause is for a short break.</p>
+      <p className="text-w-sm text-w-text2">Archive {agent.name} if you no longer need it but are not ready to delete it. It stops working and is hidden from the map and lists, and keeps its memory, chats and tools. Pause is for a short break.</p>
       <div className="flex flex-wrap items-center gap-2">
         <WSelect ariaLabel="Auto delete" className="w-52" value={after} onChange={setAfter} options={AUTO_DELETE} disabled={busy} />
         <button type="button" disabled={busy} onClick={() => void send({ archived: true, delete_after_days: days }, "Could not archive them.")} className={BTN_SECONDARY}>
@@ -1425,7 +1425,7 @@ function PrActions({ agentId, agentName, actions, focusId, onChanged }: { agentI
                       onClick={() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: s.task_id, agentId } }))}
                       className={BTN_SECONDARY_SM}
                     >
-                      Quest
+                      Task
                     </button>
                   )}
                   <ConfirmDelete label={open ? `Cancel ${s.name}` : `Remove ${s.name}`} onConfirm={() => void worldApi.deleteSchedule(agentId, s.id).then(onChanged)} />
@@ -1581,6 +1581,7 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
       e.agent_id === agentId &&
       (e.type.startsWith("action.") ||
         e.type.startsWith("schedule.") ||
+        e.type.startsWith("quest.wait") ||
         e.type === "script.changed" ||
         e.type === "script.failed"),
     [agentId]
@@ -1810,7 +1811,8 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
     }
   };
 
-  const routines = list.filter((s) => s.kind !== "heartbeat" && s.kind !== "action");
+  const waits = list.filter((s) => Boolean(s.target_session_id));
+  const routines = list.filter((s) => s.kind !== "heartbeat" && s.kind !== "action" && !s.target_session_id);
   const actions = list.filter((s) => s.kind === "action");
   const beat = list.find((s) => s.kind === "heartbeat");
   const hasScheduleTime = editingId ? (repeat === "once" || repeat !== "custom" || Boolean(cron.trim())) : (repeat === "once" ? Boolean(at) : repeat !== "custom" || Boolean(cron.trim()));
@@ -2148,6 +2150,53 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
           </div>
         </SettingsGroup>
 
+
+        {waits.length > 0 && (
+          <SettingsGroup
+            title="Active quest waits"
+            description={`One-shot condition waits currently pausing a quest for ${agentName} with 0 AI turns. They disappear automatically once matched, timed out, or resumed.`}
+          >
+            <SettingsCard rows>
+              <ul className="divide-y divide-w-line/80">
+                {waits.map((s) => {
+                  const condSummary = summarizeCondition(s.condition, s.kind);
+                  const checks = s.checks_run ?? 0;
+                  const interval = s.wait_interval_secs
+                    ? s.wait_interval_secs % 60 === 0
+                      ? `every ${s.wait_interval_secs / 60}m`
+                      : `every ${s.wait_interval_secs}s`
+                    : "polling";
+                  return (
+                    <li key={s.id} {...(focusId === s.id ? SEARCH_ROW_FOCUS : {})} className={cn("flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-w-sand/20", SEARCH_ROW_RING)}>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <Hourglass size={14} weight="duotone" className="shrink-0 text-w-link" />
+                          <span className="truncate text-w-sm font-semibold text-w-strong">{s.wait_reason || s.name}</span>
+                          <span className={PILL_INFO}>Quest wait</span>
+                          <span className="text-w-xs text-w-muted">
+                            {scheduleKindLabel(s.kind)} · {interval}
+                            {s.expires_at ? <RelativeTime at={s.expires_at} prefix=" · expires " /> : ""}
+                          </span>
+                        </div>
+                        {condSummary && <p className="truncate font-mono text-w-xs text-w-text2">{condSummary}</p>}
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-w-xs text-w-muted tabular-nums">
+                          <span>0 AI turns</span>
+                          <span>·</span>
+                          <span>{checks} {checks === 1 ? "check" : "checks"}</span>
+                          <span>·</span>
+                          <span>{s.last_checked_at ? <RelativeTime at={s.last_checked_at} prefix="Last checked " /> : "First check pending"}</span>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <ConfirmDelete label={`Cancel wait ${s.wait_reason || s.name}`} onConfirm={() => void worldApi.deleteSchedule(agentId, s.id).then(refresh)} />
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </SettingsCard>
+          </SettingsGroup>
+        )}
         {actions.length > 0 && <PrActions agentId={agentId} agentName={agentName} actions={actions} focusId={focusId} onChanged={refresh} />}
       </div>
     </Loaded>
@@ -2261,14 +2310,14 @@ function ScaffoldAbBlock({
           <p className="px-4 py-2.5 text-w-xs text-w-rust">Could not load all-model comparison.</p>
         ) : shown.length === 0 ? (
           <p className="px-4 py-2.5 text-w-xs text-w-muted">
-            {allModels ? "No quests in this window." : "No frontier-model quests in this window."}
+            {allModels ? "No tasks in this window." : "No frontier-model tasks in this window."}
           </p>
         ) : (
           <ul className="divide-y divide-w-line/80">
             {shown.map((r) => (
               <li key={r.scaffold} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-w-xs transition-colors hover:bg-w-sand/20 tabular-nums">
                 <span className="min-w-0 flex-1 truncate font-medium text-w-strong">{r.scaffold}</span>
-                <span className="text-w-muted">{r.quests} quests ({r.runs} runs)</span>
+                <span className="text-w-muted">{r.quests} tasks ({r.runs} runs)</span>
                 <span className="text-w-muted">avg ~{compactNumber(r.avg_prefix_tokens)} tokens</span>
                 <span className="text-w-muted">{r.avg_wakes.toFixed(1)} wakes</span>
                 {r.pass_rate !== null && (
@@ -2470,7 +2519,7 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
           onClick={onToggle}
           className={cn(CHUNKY, "shrink-0 px-2.5 py-1 text-w-xs font-semibold", on ? "bg-w-seafoam text-w-strong" : "bg-w-card hover:bg-w-sand")}
         >
-          {on ? "Equipped" : "Equip"}
+          {on ? "Allowed" : "Allow"}
         </button>
       )}
     </li>
@@ -2480,8 +2529,8 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
     <section className={SECTION}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <p className="text-w-sm font-semibold text-w-strong">Kit</p>
-          <p className="mt-0.5 text-w-xs leading-relaxed text-w-muted">Tools and skills {agentName} carries on every quest.</p>
+          <p className="text-w-sm font-semibold text-w-strong">Tools and skills</p>
+          <p className="mt-0.5 text-w-xs leading-relaxed text-w-muted">Tools and skills {agentName} carries on every task.</p>
         </div>
       </div>
       <div>

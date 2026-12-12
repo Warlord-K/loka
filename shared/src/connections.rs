@@ -1219,13 +1219,11 @@ mod tests {
 
     #[tokio::test]
     async fn connections_lifecycle_rotation_and_cleanup_in_db() -> Result<()> {
-        let Ok(url) = std::env::var("CONNECTIONS_TEST_DATABASE_URL") else {
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(5).await? else {
             return Ok(());
         };
-        if !environment::configured() {
-            bail!("WORLD_SECRETS_KEY must be set when running CONNECTIONS_TEST_DATABASE_URL tests");
-        }
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(5).connect(&url).await?;
+        environment::initialize_for_tests();
+        let pool = db.pool().clone();
         let store = WorldStore::new(pool.clone());
 
         let tag = Uuid::new_v4().simple().to_string();
@@ -1284,8 +1282,8 @@ mod tests {
             (other_agent, other_user_id, org_a, format!("o-{}", &tag[..8])),
         ] {
             sqlx::query(
-                "INSERT INTO agent_profiles (id, slug, name, owner_user_id, org_id, status)
-                 VALUES ($1, $2, $2, $3, $4, 'idle')",
+                "INSERT INTO agent_profiles (id, slug, name, cli, model, owner_user_id, org_id, status)
+                 VALUES ($1, $2, $2, 'claude', 'sonnet', $3, $4, 'idle')",
             )
             .bind(aid)
             .bind(&slug)
@@ -1295,13 +1293,13 @@ mod tests {
             .await?;
         }
 
-        let (oauth_state, verifier) = store
+        let (oauth_state, challenge) = store
             .create_oauth_state(user_id, org_a, "google_calendar", Some("/world"), Some(agent_a))
             .await?;
         assert!(store.consume_oauth_state(&oauth_state, other_user_id, org_a).await.is_err());
         assert!(store.consume_oauth_state(&oauth_state, user_id, org_b).await.is_err());
         let consumed = store.consume_oauth_state(&oauth_state, user_id, org_a).await?;
-        assert_eq!(consumed.pkce_verifier, verifier);
+        assert_eq!(pkce_challenge_s256(&consumed.pkce_verifier), challenge);
         assert_eq!(consumed.agent_id, Some(agent_a));
         assert!(store.consume_oauth_state(&oauth_state, user_id, org_a).await.is_err());
 

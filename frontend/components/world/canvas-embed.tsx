@@ -5,7 +5,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { useReactFlowStoreApi } from "@xyflow/react";
-import { ArrowSquareOut, ArrowsInLineVertical, ArrowsOutLineVertical, Browser, Flag, Monitor, Pause, TerminalWindow, Trash, X, type Icon as PhosphorIcon } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowSquareOut, ArrowsInLineVertical, ArrowsOutLineVertical, Browser, Flag, Globe, LockSimple, Monitor, Pause, TerminalWindow, Trash, X, type Icon as PhosphorIcon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type QuestRoomPage, type RunnerView, type TaskBrief, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { viewTitle, watchBrowser } from "@/lib/browser-view";
@@ -20,7 +20,9 @@ import {
   browserTarget,
   collapseKey,
   currentStep,
+  normalizeWebInput,
   parseBrowserTarget,
+  parseWebTarget,
   readCollapsed,
   toggleCollapsed,
   writeCollapsed,
@@ -50,6 +52,8 @@ import { Shimmer } from "./shimmer";
 import { EASE, FOCUS } from "./styles";
 import { useLiveQuests } from "./live-quests";
 import { BrowserTile } from "./browser-view";
+import { openBrowser } from "./in-app-browser";
+import { loadRecent } from "@/lib/in-app-browser";
 import type { TerminalTitle } from "./terminal";
 
 const TerminalPanel = dynamic(() => import("./terminal").then((m) => m.TerminalPanel), {
@@ -63,6 +67,7 @@ export type EmbedHost = {
   meId: string | null;
   canEdit: boolean;
   remove: (item: CanvasItem) => void;
+  updateEmbed: (item: CanvasItem, embed: CanvasEmbed, caption?: string) => void;
   ownerName: string | null;
   agentName: (id: string) => string | null;
   collapsed: ReadonlySet<string>;
@@ -159,7 +164,7 @@ function QuestBody({ embed }: ViewProps) {
       .catch((error: unknown) => {
         if (gone.current) return;
         const msg = error instanceof Error ? error.message : "";
-        const problem = msg.startsWith("403") ? "You cannot open this quest." : msg.startsWith("404") ? "This quest was deleted." : "Could not load this quest. It tries again on the next update.";
+        const problem = msg.startsWith("403") ? "You cannot open this task." : msg.startsWith("404") ? "This task was deleted." : "Could not load this task. It tries again on the next update.";
         setState((prev) => ({ page: msg.startsWith("403") || msg.startsWith("404") ? null : prev.page, problem }));
       })
       .finally(() => {
@@ -209,7 +214,7 @@ function QuestBody({ embed }: ViewProps) {
     };
   }, [id, load, liveRun]);
 
-  if (!page) return state.problem ? <Note>{state.problem}</Note> : <Skeleton label="Loading the quest" />;
+  if (!page) return state.problem ? <Note>{state.problem}</Note> : <Skeleton label="Loading the task" />;
   const task = page.task;
   const stage = questStage(task);
   const step = currentStep(task.milestones);
@@ -276,7 +281,7 @@ function BrowserBody({ embed, host }: ViewProps) {
 function BrowserGuest({ item, embed, host }: ViewProps) {
   const target = parseBrowserTarget(embed.target);
   const name = browserName(embed, host) ?? "An agent";
-  const quest = target?.quest ? item.caption?.trim() || "One of its quests" : null;
+  const quest = target?.quest ? item.caption?.trim() || "One of its tasks" : null;
   return (
     <div className="grid h-full w-full place-items-center bg-w-card p-4 text-center">
       <div className="flex max-w-88 flex-col items-center gap-1.5">
@@ -288,6 +293,109 @@ function BrowserGuest({ item, embed, host }: ViewProps) {
     </div>
   );
 }
+function openWebUrl(raw: string) {
+  const parsed = parseWebTarget(raw);
+  if (!parsed) return;
+  if (isDesktopApp()) {
+    openBrowser(parsed.url);
+    return;
+  }
+  window.open(parsed.url, "_blank", "noopener,noreferrer");
+}
+
+function webHeading(item: CanvasItem, embed: CanvasEmbed): Heading {
+  const parsed = parseWebTarget(embed.target);
+  const caption = item.caption?.trim() || null;
+  if (!parsed) return { main: caption || "Web browser", sub: null };
+  return { main: caption || parsed.host, sub: caption && caption !== parsed.host ? parsed.host : parsed.path || null };
+}
+
+const WebBody = memo(function WebBody({ item, embed, host }: ViewProps) {
+  const initial = parseWebTarget(embed.target);
+  const [activeUrl, setActiveUrl] = useState(initial?.url ?? "");
+  const [draft, setDraft] = useState(initial?.url ?? "");
+  const [reload, setReload] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const next = parseWebTarget(embed.target)?.url ?? "";
+    setActiveUrl(next);
+    setDraft(next);
+    setError(null);
+  }, [embed.target]);
+  const parsed = parseWebTarget(activeUrl);
+  if (!parsed) return <Note>This browser tile needs an http:// or https:// web address.</Note>;
+  const navigate = (e: React.FormEvent) => {
+    e.preventDefault();
+    const next = normalizeWebInput(draft);
+    if (!next) {
+      setError("Enter an http:// or https:// web address.");
+      return;
+    }
+    setError(null);
+    setActiveUrl(next);
+    setDraft(next);
+    if (host.canEdit && next !== embed.target) {
+      const nextHost = parseWebTarget(next)?.host;
+      host.updateEmbed(item, { kind: "web", target: next }, nextHost);
+    }
+  };
+  return (
+    <div className="nowheel nodrag flex h-full w-full cursor-auto flex-col bg-w-card">
+      <form onSubmit={navigate} className="flex h-8 shrink-0 items-center gap-1 border-b border-w-line bg-w-paper px-1.5">
+        <button
+          type="button"
+          onClick={() => setReload((n) => n + 1)}
+          aria-label="Reload page"
+          title="Reload page"
+          className={cn("grid h-6 w-6 shrink-0 place-items-center rounded text-w-muted hover:bg-w-sand hover:text-w-strong", EASE, FOCUS)}
+        >
+          <ArrowClockwise size={13} weight="bold" />
+        </button>
+        <div className="flex min-w-0 flex-1 items-center gap-1 rounded border border-w-line bg-w-field px-1.5 focus-within:border-w-ink">
+          {parsed.secure ? <LockSimple size={11} weight="bold" className="shrink-0 text-w-muted" aria-hidden /> : <Globe size={11} weight="bold" className="shrink-0 text-w-muted" aria-hidden />}
+          <input
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              if (error) setError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setDraft(activeUrl);
+                setError(null);
+                e.currentTarget.blur();
+              }
+            }}
+            aria-label="Web address"
+            placeholder="https://example.com"
+            className="h-6 min-w-0 flex-1 bg-transparent font-mono text-w-xs text-w-text outline-hidden placeholder:text-w-faint"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={() => openWebUrl(parsed.url)}
+          aria-label="Open in tab"
+          title="Open in tab"
+          className={cn("grid h-6 w-6 shrink-0 place-items-center rounded text-w-muted hover:bg-w-sand hover:text-w-strong", EASE, FOCUS)}
+        >
+          <ArrowSquareOut size={13} weight="bold" />
+        </button>
+      </form>
+      {error && <p className="shrink-0 border-b border-w-line bg-w-paper px-2 py-1 text-w-xs text-w-danger">{error}</p>}
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-w-field">
+        <iframe
+          key={`${parsed.url}:${reload}`}
+          src={parsed.url}
+          title={item.caption?.trim() || parsed.host}
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
+          referrerPolicy="no-referrer"
+          {...({ credentialless: "" } as Record<string, string>)}
+          className="h-full w-full border-0 bg-w-field"
+        />
+      </div>
+    </div>
+  );
+});
 
 export const EMBED_VIEWS: Record<EmbedKind, EmbedView> = {
   terminal: {
@@ -304,7 +412,7 @@ export const EMBED_VIEWS: Record<EmbedKind, EmbedView> = {
   quest: {
     icon: Flag,
     bodyTitled: true,
-    openLabel: "Open the quest",
+    openLabel: "Open the task",
     open: (embed) => openQuest(embed.target, null),
     Body: QuestBody,
   },
@@ -320,6 +428,14 @@ export const EMBED_VIEWS: Record<EmbedKind, EmbedView> = {
     collapsible: true,
     heading: browserHeading,
     Body: BrowserBody,
+  },
+  web: {
+    icon: Globe,
+    openLabel: "Open in browser tab",
+    open: (embed) => openWebUrl(embed.target),
+    collapsible: true,
+    heading: webHeading,
+    Body: WebBody,
   },
 };
 
@@ -642,9 +758,19 @@ function browserChoices(agents: readonly WorldAgent[], meId: string | null, ques
 }
 
 export function EmbedPicker({ meId, agents = [], ownsBoard = true, onPick, onClose }: { meId: string | null; agents?: readonly WorldAgent[]; ownsBoard?: boolean; onPick: (drop: EmbedDrop) => void; onClose: () => void }) {
-  const kinds = ownsBoard ? PLACEABLE_EMBEDS : PLACEABLE_EMBEDS.filter((k) => k === "quest");
-  const [kind, setKind] = useState<EmbedKind>(ownsBoard ? "terminal" : "quest");
+  const kinds = ownsBoard ? PLACEABLE_EMBEDS : PLACEABLE_EMBEDS.filter((k) => k === "quest" || k === "web");
+  const [kind, setKind] = useState<EmbedKind>(ownsBoard ? "terminal" : "web");
   const [query, setQuery] = useState("");
+  const [webUrl, setWebUrl] = useState("");
+  const [webError, setWebError] = useState<string | null>(null);
+  const recentSites = useMemo(() => {
+    if (typeof window === "undefined") return [] as string[];
+    try {
+      return loadRecent(window.localStorage.getItem("world.browser.recent")).filter((u) => parseWebTarget(u) !== null);
+    } catch {
+      return [] as string[];
+    }
+  }, []);
   const devices = useMyDevices(meId);
   const quests = useLiveQuests(kind === "quest" || kind === "browser");
   const browsers = kind === "browser" ? browserChoices(agents, meId, quests) : [];
@@ -653,6 +779,16 @@ export function EmbedPicker({ meId, agents = [], ownsBoard = true, onPick, onClo
     .filter((q) => !words || q.title.toLowerCase().includes(words) || q.id.startsWith(words))
     .sort((a, b) => questRank(a) - questRank(b))
     .slice(0, 12);
+  const submitWeb = (e: React.FormEvent) => {
+    e.preventDefault();
+    const next = normalizeWebInput(webUrl);
+    if (!next) {
+      setWebError("Enter an http:// or https:// web address.");
+      return;
+    }
+    const parsed = parseWebTarget(next);
+    onPick({ embed: { kind: "web", target: next }, ...(parsed ? { caption: parsed.host } : {}) });
+  };
   return (
     <div className="flex max-h-[min(26rem,60vh)] flex-col overflow-hidden rounded-lg border-2 border-w-ink bg-w-paper shadow-[0_3px_0_rgb(var(--w-ink))]">
       <div className="flex items-center gap-1 border-b-2 border-w-line p-2">
@@ -691,13 +827,61 @@ export function EmbedPicker({ meId, agents = [], ownsBoard = true, onPick, onClo
                 onPick({ embed: { kind: "quest", target: shownQuests[0].id }, caption: shownQuests[0].title });
               }
             }}
-            aria-label="Find a quest"
-            placeholder="Find a quest by name"
+            aria-label="Find a task"
+            placeholder="Find a task by name"
             className="h-9 w-full rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-hidden placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
           />
         </div>
       )}
-      <ul className="nowheel min-h-0 flex-1 overflow-y-auto p-1" aria-label={kind === "terminal" ? "Your devices" : kind === "browser" ? "Your agents" : "Quests"}>
+      {kind === "web" && (
+        <form onSubmit={submitWeb} className="border-b-2 border-w-line p-2">
+          <div className="flex items-center gap-1.5">
+            <input
+              autoFocus
+              value={webUrl}
+              onChange={(e) => {
+                setWebUrl(e.target.value);
+                if (webError) setWebError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onClose();
+                }
+              }}
+              aria-label="Web address"
+              placeholder="https://example.com or localhost:3000"
+              className="h-9 min-w-0 flex-1 rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-hidden placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+            />
+            <button type="submit" className={cn("h-9 shrink-0 rounded-md border-2 border-w-ink bg-w-invert px-3 text-w-sm font-semibold text-w-oninvert", EASE, FOCUS)}>
+              Add
+            </button>
+          </div>
+          {webError && <p className="mt-1.5 text-w-xs text-w-danger">{webError}</p>}
+        </form>
+      )}
+      <ul className="nowheel min-h-0 flex-1 overflow-y-auto p-1" aria-label={kind === "terminal" ? "Your devices" : kind === "browser" ? "Your agents" : kind === "web" ? "Recent sites" : "Tasks"}>
+        {kind === "web" &&
+          (recentSites.length === 0 ? (
+            <li className="px-2 py-3 text-w-sm text-w-muted">Type any http:// or https:// address above to open a live browser tile.</li>
+          ) : (
+            recentSites.map((url) => {
+              const parsed = parseWebTarget(url);
+              if (!parsed) return null;
+              return (
+                <li key={url}>
+                  <button type="button" onClick={() => onPick({ embed: { kind: "web", target: parsed.url }, caption: parsed.host })} className={ROW}>
+                    <Globe size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-text2" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-w-sm text-w-text">{parsed.host}</span>
+                      <span className="block truncate font-mono text-w-xs text-w-muted">{parsed.url}</span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })
+          ))}
         {kind === "browser" &&
           (browsers.length === 0 ? (
             <li className="px-2 py-3 text-w-sm text-w-muted">You have no agents whose browser you can watch.</li>
@@ -718,7 +902,7 @@ export function EmbedPicker({ meId, agents = [], ownsBoard = true, onPick, onClo
                   )}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-w-sm text-w-text">{b.quest ? b.quest.title : `${b.agent.name}'s browser`}</span>
-                    <span className="block text-w-xs text-w-muted">{b.quest ? `${b.agent.name}'s browser for this quest` : "Whatever it browses, live"}</span>
+                    <span className="block text-w-xs text-w-muted">{b.quest ? `${b.agent.name}'s browser for this task` : "Whatever it browses, live"}</span>
                   </span>
                 </button>
               </li>
@@ -747,10 +931,10 @@ export function EmbedPicker({ meId, agents = [], ownsBoard = true, onPick, onClo
         {kind === "quest" &&
           (quests === undefined ? (
             <li className="px-2 py-3 text-w-sm text-w-muted">
-              <Shimmer>Loading quests</Shimmer>
+              <Shimmer>Loading tasks</Shimmer>
             </li>
           ) : shownQuests.length === 0 ? (
-            <ListEmpty as="li" search={!!words}>{words ? "No quest matches." : "No quests yet."}</ListEmpty>
+            <ListEmpty as="li" search={!!words}>{words ? "No task matches." : "No tasks yet."}</ListEmpty>
           ) : (
             shownQuests.map((q) => (
               <li key={q.id}>

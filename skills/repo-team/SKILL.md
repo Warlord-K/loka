@@ -1,14 +1,14 @@
 ---
 name: repo-team
-description: Build a team for a GitHub repository from the people who actually ship and review it. Scout the repo's merged pull requests and reviews, propose agents modelled on its top contributors and reviewers, and give each new agent a first quest that studies its person and saves their way of working as a skill. Use when your person points you at a repository to work on or contribute to.
+description: Build a team for a GitHub repository from the people who actually ship and review it. Scout the repo's merged pull requests and reviews, propose agents modelled on its top contributors and reviewers, and give each new agent a first task that studies its person and saves their way of working as a skill. Use when your person points you at a repository to work on or contribute to.
 ---
 # Repo team
 
 Instead of blank coders, the team learns from the people who already succeed in this repository: who gets pull requests merged, who reviews them, and what they care about. There are three parts. Do only the part you were asked for.
 
-- **Scout** (a quest, usually the onboarding quest): find the people and propose the team.
-- **Study** (each new agent's first quest): learn one person's way of working.
-- **Save** (a main session, when a Study quest reports back): keep what was learned.
+- **Scout** (a task, usually the onboarding task): find the people and propose the team.
+- **Study** (each new agent's first task): learn one person's way of working.
+- **Save** (a main conversation, when a Study task reports back): keep what was learned.
 
 Speed matters: your person is watching. Tick each milestone with `my_quest` the moment it is done, keep each step under a few minutes, and never stop to ask. Use `gh`, which is already signed in; when it is not, use the public GitHub API with `curl`. Skip bots everywhere (logins ending in `[bot]`, dependabot, renovate, github-actions, codecov, and anything that only bumps versions).
 
@@ -41,7 +41,7 @@ One paragraph: what the repo is, how contribution works here, and the checks a P
 
 (one section per agent)
 
-## First quests
+## First tasks
 
 One study brief per agent, ready to paste (see Study).
 
@@ -54,7 +54,7 @@ Pick agent names that are short and friendly, distinct from each other and never
 
 ## Study
 
-Your first quest: learn how one person works on one repository, so your future quests look like theirs. Milestones: "Read their merged PRs", "Read their reviews", "Find their patterns", "Write the playbook".
+Your first task: learn how one person works on one repository, so your future tasks look like theirs. Milestones: "Read their merged PRs", "Read their reviews", "Find their patterns", "Write the playbook".
 
 1. **Read their merged PRs.** `gh pr list -R OWNER/REPO --state merged --author HANDLE --limit 30 --json number,title,body,additions,deletions,files,mergedAt`. Read the descriptions of all and the diffs (`gh pr diff N -R OWNER/REPO`) of the 8 to 12 most representative ones, small and large.
 2. **Read their reviews.** Their review comments on other people's PRs: `gh api "search/issues?q=repo:OWNER/REPO+reviewed-by:HANDLE+is:pr&per_page=30"`, then `gh api repos/OWNER/REPO/pulls/N/comments` and `gh pr view N --json reviews` on a dozen of those. Note what they ask for again and again.
@@ -64,7 +64,7 @@ Your first quest: learn how one person works on one repository, so your future q
 ~~~markdown
 ---
 name: <your-handle>-style
-description: How to work on OWNER/REPO the way its contributor @handle does: areas, code style, tests, PR shape and review checklist. Use on every quest in OWNER/REPO.
+description: How to work on OWNER/REPO the way its contributor @handle does: areas, code style, tests, PR shape and review checklist. Use on every task in OWNER/REPO.
 ---
 # Working on OWNER/REPO like @handle
 ## Areas
@@ -75,8 +75,8 @@ description: How to work on OWNER/REPO the way its contributor @handle does: are
 ## Never
 ~~~
 
-Write rules you can follow, not a biography. Keep `summary` to two sentences and add `repo_notes` for anything every quest in the repo should know.
+Write rules you can follow, not a biography. Keep `summary` to two sentences and add `repo_notes` for anything every task in the repo should know.
 
 ## Save
 
-When your Study quest reports back, in that same turn: `install_skill` with `body` set to the findings exactly as written and `agent` set to yourself, then tell your person in one or two sentences what you learned and that you are ready for work in that area. If the install fails, keep the playbook with `update_my_notes` instead.
+When your Study task reports back, in that same turn: `install_skill` with `body` set to the findings exactly as written and `agent` set to yourself, then tell your person in one or two sentences what you learned and that you are ready for work in that area. If the install fails, keep the playbook with `update_my_notes` instead.

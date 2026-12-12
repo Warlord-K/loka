@@ -93,7 +93,7 @@ test("a view opened from a quest watches that quest, apart from the agent's own 
 test("a quest view names its quest, so it never reads like the agent's own view", () => {
   assert.equal(viewTitle("Ada", {}), "Ada's browser");
   assert.equal(viewTitle("Ada", { questId: "q1", questTitle: "  Fix the\n login page " }), 'Ada\'s browser for "Fix the login page"');
-  assert.equal(viewTitle("Ada", { questId: "q1" }), "Ada's browser for one quest");
+  assert.equal(viewTitle("Ada", { questId: "q1" }), "Ada's browser for one task");
   let views = withView([], { agentId: "a", questId: "q1", questTitle: "Fix login" });
   views = withView(views, { agentId: "a", questId: "q1", help: { cardId: "c1", site: "GitHub" } });
   assert.equal(views[0].questTitle, "Fix login", "a help ask on an open quest view keeps its name");

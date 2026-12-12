@@ -20,8 +20,8 @@ export interface Link {
 }
 
 export const DISTRICTS: District[] = [
-  { id: "university", name: "University", theme: "academy", seed: 9903, description: "The campus, with a classroom for every skill.", campus: true },
-  { id: "workshop", name: "Workshop Quarter", theme: "city", seed: 5501, description: "The Forge, your devices and the shell.", campus: false },
+  { id: "university", name: "Learn", theme: "academy", seed: 9903, description: "The campus, with a classroom for every skill.", campus: true },
+  { id: "workshop", name: "Folders", theme: "city", seed: 5501, description: "The Forge, your devices and the shell.", campus: false },
   { id: "hilltop", name: "Hilltop", theme: "mountain", seed: 7702, description: "The Library and the Observatory.", campus: false },
 ];
 

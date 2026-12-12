@@ -4615,8 +4615,12 @@ pub async fn list_quests(
         .collect();
     let ids: Vec<Uuid> = tasks.iter().map(|t| t.id).collect();
     let milestone_store = MilestoneStore::new(state.world.pool().clone());
-    let (milestones, mut decisions) =
-        tokio::try_join!(milestone_store.for_tasks(&ids), state.world.decision_summaries_for(&ids, &viewer)).map_err(internal)?;
+    let (milestones, mut decisions, mut waits) = tokio::try_join!(
+        milestone_store.for_tasks(&ids),
+        state.world.decision_summaries_for(&ids, &viewer),
+        state.world.active_quest_waits_for_tasks(&ids)
+    )
+    .map_err(internal)?;
     let mut by_task: std::collections::HashMap<Uuid, Vec<_>> = std::collections::HashMap::new();
     for milestone in milestones {
         by_task.entry(milestone.task_id).or_default().push(milestone);
@@ -4624,6 +4628,7 @@ pub async fn list_quests(
     for task in &mut tasks {
         task.milestones = by_task.remove(&task.id).unwrap_or_default();
         task.decisions = decisions.remove(&task.id);
+        task.active_wait = waits.remove(&task.id);
     }
     Ok(Json(tasks))
 }
@@ -4703,6 +4708,36 @@ pub async fn quest_resume(
     }
 }
 
+pub async fn quest_cancel_wait(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Extension(viewer): Extension<Viewer>,
+    Path(task_id): Path<Uuid>,
+) -> axum::response::Response {
+    let task = match quest_task(&state, &viewer, task_id).await {
+        Ok(task) => task,
+        Err(status) => return status.into_response(),
+    };
+    let agent = match task.assigned_agent_id {
+        Some(id) => match state.world.get_agent(id).await {
+            Ok(agent) => agent,
+            Err(error) => return internal(error).into_response(),
+        },
+        None => None,
+    };
+    if !agent.as_ref().is_some_and(|agent| access::can_manage(&viewer, agent)) && viewer.role != Role::Admin {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "Only people who can manage this quest's agent can cancel its wait." }))).into_response();
+    }
+    let name = match state.world.user_display_name(user.0).await {
+        Ok(name) => name.unwrap_or_else(|| "someone".into()),
+        Err(error) => return internal(error).into_response(),
+    };
+    match state.world.cancel_quest_wait_by_task(task.id, &name).await {
+        Ok(cancelled) => (StatusCode::OK, Json(json!({ "cancelled": cancelled }))).into_response(),
+        Err(error) => internal(error).into_response(),
+    }
+}
+
 pub async fn quest_room(
     State(state): State<AppState>,
     Extension(user): Extension<UserId>,
@@ -4755,6 +4790,7 @@ pub async fn quest_room(
     let options = state.world.quest_options(task.id).await.map_err(internal)?;
     let parent = state.world.quest_parent(task.id).await.map_err(internal)?;
     let plan_waiting = state.world.plan_waiting(task.id).await.map_err(internal)?;
+    let active_wait = state.world.active_quest_wait_for_task(task.id).await.map_err(internal)?;
     let mut parts = if task.id == canonical { room_parts } else { state.world.quest_parts(task.id).await.map_err(internal)? };
     if task.id != canonical && viewer.role != Role::Admin && task.user_id != viewer.user {
         parts.retain(|part| part.assigned_agent_id.is_some_and(|agent| usable.contains(&agent)));
@@ -4782,6 +4818,7 @@ pub async fn quest_room(
             "parent": parent,
             "plan_first": options.plan_first,
             "plan_waiting": plan_waiting,
+            "active_wait": active_wait,
             "attempts": options.attempts,
             "attempt_variants": options.attempt_variants,
             "ci_feedback": options.ci_feedback,
@@ -5350,7 +5387,7 @@ mod stream_resume_tests {
 
     #[tokio::test]
     async fn visibility_changes_refresh_an_open_quest_stream_and_its_reads() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let state = state(&url).await?;
@@ -5528,7 +5565,7 @@ mod milestone_route_tests {
 
     #[tokio::test]
     async fn explicit_check_retries_the_same_pr_after_it_closed() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("MILESTONES_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let state = state(&url).await?;
@@ -5619,7 +5656,7 @@ mod message_task_tests {
 
     #[tokio::test]
     async fn a_clarification_answer_keeps_the_original_quest_resources() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let state = state(&url).await?;
@@ -5811,7 +5848,7 @@ mod message_task_tests {
 
     #[tokio::test]
     async fn an_unbound_clarification_queues_one_canonical_private_handoff() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let state = state(&url).await?;
@@ -6734,7 +6771,7 @@ mod message_route_tests {
 
     #[tokio::test]
     async fn mounted_run_text_and_events_routes_reject_same_org_admin_and_allow_owner() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         use axum::routing::get;
@@ -6772,7 +6809,7 @@ mod message_route_tests {
         .fetch_one(state.db.pool())
         .await?;
         let session_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO agent_sessions (agent_id, kind, status, cli, model)
+            "INSERT INTO agent_sessions (agent_id, role, status, backend, model)
              VALUES ($1, 'main', 'active', 'claude', 'sonnet') RETURNING id",
         )
         .bind(agent)
@@ -6880,7 +6917,7 @@ mod message_route_tests {
 
     #[tokio::test]
     async fn mounted_run_transcript_enforces_owner_auth_offline_and_layer2_redaction() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         use axum::routing::get;

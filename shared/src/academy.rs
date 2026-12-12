@@ -1597,10 +1597,9 @@ mod tests {
 
     #[tokio::test]
     async fn grading_awards_xp_streaks_and_unlocks_once() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("LOKA_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(4).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let me = person(&pool).await?;
         let other = person(&pool).await?;
@@ -1679,10 +1678,9 @@ mod tests {
 
     #[tokio::test]
     async fn while_you_wait_offers_are_rate_limited_and_fulfilled() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("LOKA_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(4).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let me = person(&pool).await?;
         assert!(matches!(store.request_offer(me, None).await, Err(AcademyError::Off)));

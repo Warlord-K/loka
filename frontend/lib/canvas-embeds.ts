@@ -1,4 +1,4 @@
-export type EmbedKind = "terminal" | "quest" | "browser";
+export type EmbedKind = "terminal" | "quest" | "browser" | "web";
 
 export type CanvasEmbed = { kind: EmbedKind; target: string };
 
@@ -6,10 +6,10 @@ export type EmbedSpec = { label: string; pick: string; size: { w: number; h: num
 
 export const EMBEDS: Record<EmbedKind, EmbedSpec> = {
   terminal: { label: "Terminal", pick: "A live shell on one of your devices", size: { w: 560, h: 340 }, placeable: true, keeps: true },
-  quest: { label: "Running quest", pick: "A quest's checklist and progress, live", size: { w: 380, h: 300 }, placeable: true, keeps: false },
+  quest: { label: "Task", pick: "A task's checklist and progress, live", size: { w: 380, h: 300 }, placeable: true, keeps: false },
   browser: { label: "Agent browser", pick: "What an agent's browser shows, live", size: { w: 640, h: 420 }, placeable: true, keeps: true },
+  web: { label: "Web browser", pick: "A live web page right on the workspace", size: { w: 640, h: 460 }, placeable: true, keeps: true },
 };
-
 export const EMBED_KINDS = Object.keys(EMBEDS) as EmbedKind[];
 
 export const PLACEABLE_EMBEDS = EMBED_KINDS.filter((kind) => EMBEDS[kind].placeable);
@@ -43,6 +43,40 @@ export function parseBrowserTarget(target: string): { agent: string; quest: stri
   if (extra !== undefined || !/^[0-9a-f-]{32,36}$/i.test(agent ?? "")) return null;
   if (quest !== undefined && !/^[0-9a-f-]{8,36}$/i.test(quest)) return null;
   return { agent, quest: quest ?? null };
+}
+
+export const MAX_WEB_URL = 2048;
+
+export function parseWebTarget(target: string): { url: string; host: string; path: string; secure: boolean } | null {
+  const raw = target.trim();
+  if (!raw || raw.length > MAX_WEB_URL) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (!parsed.hostname || parsed.username || parsed.password) return null;
+  const url = parsed.toString();
+  if (url.length > MAX_WEB_URL) return null;
+  const host = parsed.host.replace(/^www\./, "");
+  const path = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  return { url, host, path: path === "/" ? "" : path, secure: parsed.protocol === "https:" };
+}
+
+export function normalizeWebInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_WEB_URL || /\s/.test(trimmed)) return null;
+  if (/^https?:\/\//i.test(trimmed)) return parseWebTarget(trimmed)?.url ?? null;
+  const lower = trimmed.toLowerCase();
+  const local = lower === "localhost" || lower.startsWith("localhost:") || lower.startsWith("localhost/") || lower.startsWith("127.0.0.1") || lower.startsWith("[::1]");
+  if (!local && /^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^[a-z0-9.-]+:\d+(?:\/|$)/i.test(trimmed)) return null;
+  const candidate = `${local ? "http://" : "https://"}${trimmed}`;
+  const parsed = parseWebTarget(candidate);
+  if (!parsed) return null;
+  if (!local && !parsed.host.includes(".")) return null;
+  return parsed.url;
 }
 
 export type TileProblemKind = "no_device" | "offline" | "no_browser" | "busy" | "gone" | "failed";
@@ -104,13 +138,13 @@ export function barHeight(rootFontPx: number): number {
   return Math.ceil(root * 2 + 4);
 }
 
-type PinTarget = { id: string; pin: (drop: EmbedDrop) => void };
+type PinTarget = { id: string; pin: (drop: EmbedDrop) => void; accepts: (kind: EmbedKind) => boolean };
 
 const pinTargets: PinTarget[] = [];
 const pinListeners = new Set<() => void>();
 
-export function offerPinTarget(id: string, pin: (drop: EmbedDrop) => void): () => void {
-  const entry = { id, pin };
+export function offerPinTarget(id: string, pin: (drop: EmbedDrop) => void, accepts: (kind: EmbedKind) => boolean = () => true): () => void {
+  const entry = { id, pin, accepts };
   const at = pinTargets.findIndex((t) => t.id === id);
   if (at >= 0) pinTargets.splice(at, 1);
   pinTargets.push(entry);
@@ -123,17 +157,25 @@ export function offerPinTarget(id: string, pin: (drop: EmbedDrop) => void): () =
   };
 }
 
-export function pinTargetId(): string | null {
-  return pinTargets[pinTargets.length - 1]?.id ?? null;
+export function pinTargetId(kind?: EmbedKind): string | null {
+  for (let i = pinTargets.length - 1; i >= 0; i--) {
+    if (!kind || pinTargets[i].accepts(kind)) return pinTargets[i].id;
+  }
+  return null;
 }
 
-export function pinToWorkspace(drop: EmbedDrop): boolean {
-  const target = pinTargets[pinTargets.length - 1];
-  if (!target || !EMBEDS[drop.embed.kind].placeable) return false;
-  target.pin(drop);
-  return true;
+export function pinToWorkspace(drop: EmbedDrop, id?: string): boolean {
+  if (!EMBEDS[drop.embed.kind].placeable) return false;
+  if (drop.embed.kind === "web" && !parseWebTarget(drop.embed.target)) return false;
+  for (let i = pinTargets.length - 1; i >= 0; i--) {
+    const target = pinTargets[i];
+    if (id && target.id !== id) continue;
+    if (!target.accepts(drop.embed.kind)) continue;
+    target.pin(drop);
+    return true;
+  }
+  return false;
 }
-
 export function watchPinTargets(fn: () => void): () => void {
   pinListeners.add(fn);
   return () => pinListeners.delete(fn);
@@ -201,6 +243,11 @@ export function readEmbedDrag(data: string | null | undefined): EmbedDrop | null
     const parsed = JSON.parse(data) as { embed?: unknown; caption?: unknown };
     const embed = readEmbed(parsed.embed);
     if (!embed || !EMBEDS[embed.kind].placeable) return null;
+    if (embed.kind === "web") {
+      const safe = parseWebTarget(embed.target);
+      if (!safe) return null;
+      embed.target = safe.url;
+    }
     return typeof parsed.caption === "string" && parsed.caption.trim() ? { embed, caption: parsed.caption.trim().slice(0, 400) } : { embed };
   } catch {
     return null;

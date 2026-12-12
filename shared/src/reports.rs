@@ -1741,7 +1741,7 @@ mod tests {
 
     #[tokio::test]
     async fn pages_share_by_link_until_the_link_is_off() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -1800,7 +1800,7 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_create_is_idempotent_and_normalizes_legacy_summaries() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -1856,7 +1856,7 @@ mod tests {
 
     #[tokio::test]
     async fn report_pages_keep_every_workspace_and_folder_in_stable_order() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -1928,7 +1928,7 @@ mod tests {
 
     #[tokio::test]
     async fn reports_from_before_compact_history_keep_their_old_versions_and_grow_new_ones() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -1972,7 +1972,7 @@ mod tests {
 
     #[tokio::test]
     async fn reports_link_revise_and_delete() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -2075,7 +2075,7 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_members_read_edit_and_leave() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -2227,7 +2227,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_workspace_gets_one_room_for_the_people_on_it() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -2296,7 +2296,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_cross_linked_renames_do_not_deadlock() -> Result<()> {
-        let Some(url) = std::env::var("REPORTS_TEST_DATABASE_URL").ok().filter(|v| !v.is_empty()) else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let db = crate::db::Database::connect(&url).await?;

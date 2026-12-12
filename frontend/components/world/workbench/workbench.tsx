@@ -313,8 +313,8 @@ function Picker({ sessions, agentName, onPick, onClose }: { sessions: SessionBri
   return (
     <div className="grid h-full place-items-center p-4">
       <div className="w-[min(30rem,100%)] rounded-lg border-2 border-w-term-line bg-w-term-bar p-4 text-w-term-text">
-        <p className={cn(PIXEL, "text-w-lg")}>Which workshop?</p>
-        <p className="mt-1 text-w-xs text-w-term-dim">{agentName} has more than one quest going. Pick the one to open.</p>
+        <p className={cn(PIXEL, "text-w-lg")}>Which folder?</p>
+        <p className="mt-1 text-w-xs text-w-term-dim">{agentName} has more than one task going. Pick the one to open.</p>
         <ul className="mt-3 space-y-1.5">
           {sessions.map((s) => (
             <li key={s.id}>
@@ -462,7 +462,7 @@ export function Workbench({
           setSession(found);
           setSessionFor(request);
         } else if (found === null) {
-          setProblem((p) => p ?? "That quest has no session yet.");
+          setProblem((p) => p ?? "That task has no session yet.");
         }
       })
       .catch(() => {
@@ -604,7 +604,7 @@ export function Workbench({
   const [typeRequest, setTypeRequest] = useState<{ id: number; command: string; shell?: string | null } | null>(null);
   const terminalTarget = useMemo(
     () => ({
-      where: "the Workshop terminal",
+      where: "the folder terminal",
       type: (command: string, shell?: string | null) => {
         patch({ terminal: true });
         setTypeRequest({ id: Date.now(), command, shell: shell ?? null });
@@ -613,7 +613,7 @@ export function Workbench({
     [patch],
   );
   const terminalAttach = useMemo(
-    () => ({ on: "Sends your Workshop terminal selection, or its last lines", off: "Terminal not sent", read: () => terminalReader.current?.() ?? null }),
+    () => ({ on: "Sends your folder terminal selection, or its last lines", off: "Terminal not sent", read: () => terminalReader.current?.() ?? null }),
     [],
   );
   const requestTaken = useCallback((id: number) => setTypeRequest((current) => (current?.id === id ? null : current)), []);
@@ -742,7 +742,7 @@ export function Workbench({
 
   const attemptClose = useCallback(async () => {
     const unsaved = editor.current?.dirtyPaths() ?? [];
-    if (unsaved.length && !(await confirmAction(`${unsaved.length} file${unsaved.length === 1 ? " has" : "s have"} unsaved changes. Leave the workshop anyway?`, { action: "Leave", danger: true }))) return false;
+    if (unsaved.length && !(await confirmAction(`${unsaved.length} file${unsaved.length === 1 ? " has" : "s have"} unsaved changes. Leave this folder anyway?`, { action: "Leave", danger: true }))) return false;
     onClose();
     return true;
   }, [onClose]);
@@ -858,7 +858,7 @@ export function Workbench({
         </button>
       )}
       {!inline && (
-        <button type="button" aria-label="Close workshop" onClick={attemptClose} className={chromeBtn}>
+        <button type="button" aria-label="Close folder" onClick={attemptClose} className={chromeBtn}>
           <X size={14} weight="bold" />
         </button>
       )}
@@ -867,7 +867,7 @@ export function Workbench({
 
   if (choices && !session) {
     return (
-      <div ref={rootRef} role={inline ? "region" : "dialog"} aria-modal={inline ? undefined : true} aria-label="Workshop" style={inline ? undefined : frameStyle} className={cn("flex flex-col bg-w-term-bg", frameClass)}>
+      <div ref={rootRef} role={inline ? "region" : "dialog"} aria-modal={inline ? undefined : true} aria-label="Folder" style={inline ? undefined : frameStyle} className={cn("flex flex-col bg-w-term-bg", frameClass)}>
         {header}
         <Picker
           sessions={choices}
@@ -885,18 +885,18 @@ export function Workbench({
 
   if (problem || !info || !wkey || !session) {
     return (
-      <div ref={rootRef} role={inline ? "region" : "dialog"} aria-modal={inline ? undefined : true} aria-label="Workshop" style={inline ? undefined : frameStyle} className={cn("flex flex-col bg-w-term-bg", frameClass)}>
+      <div ref={rootRef} role={inline ? "region" : "dialog"} aria-modal={inline ? undefined : true} aria-label="Folder" style={inline ? undefined : frameStyle} className={cn("flex flex-col bg-w-term-bg", frameClass)}>
         {header}
         <div className="grid flex-1 place-items-center p-6 text-center">
           <div className="max-w-md text-w-term-dim">
             {problem ? (
-              <p className="text-w-lg font-semibold tracking-[-0.01em] text-w-term-text">The workshop could not open</p>
+              <p className="text-w-lg font-semibold tracking-[-0.01em] text-w-term-text">The folder could not open</p>
             ) : (
-              <Shimmer className="text-w-sm">Opening the workshop</Shimmer>
+              <Shimmer className="text-w-sm">Opening folder</Shimmer>
             )}
             {problem && <p className="mt-1.5 text-w-sm leading-relaxed">{problem}</p>}
             {problem && /not on this Mac/i.test(problem) && (
-              <p className="mt-2 text-w-xs">The workshop opens the files on this Mac. Quests that ran in the cloud or on another device are not here.</p>
+              <p className="mt-2 text-w-xs">Folders open files on this Mac. Tasks that ran in the cloud or on another device are not here.</p>
             )}
           </div>
         </div>
@@ -905,7 +905,7 @@ export function Workbench({
   }
 
   return (
-    <div ref={rootRef} role={inline ? "region" : "dialog"} aria-modal={inline ? undefined : true} aria-label="Workshop" style={inline ? undefined : frameStyle} className={cn("flex flex-col bg-w-term-bg text-w-term-text", frameClass)}>
+    <div ref={rootRef} role={inline ? "region" : "dialog"} aria-modal={inline ? undefined : true} aria-label="Folder" style={inline ? undefined : frameStyle} className={cn("flex flex-col bg-w-term-bg text-w-term-text", frameClass)}>
       {header}
       {live && (
         <div className="flex shrink-0 items-center gap-2 border-b border-w-term-cursor/40 bg-w-term-cursor/10 px-3 py-1 text-w-xs text-w-term-cursor">

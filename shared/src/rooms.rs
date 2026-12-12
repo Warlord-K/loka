@@ -489,7 +489,7 @@ impl WorldStore {
                UNION
                SELECT * FROM world_events WHERE session_id = ANY($2) AND seq > $3 AND seq <= $5
              ) e
-             WHERE e.type NOT IN ('agent.progress', 'agent.status', 'message.created', 'run.activity', 'task.changed')
+            WHERE e.type NOT IN ('agent.progress', 'agent.status', 'message.created', 'run.activity', 'task.changed', 'run.report_submitted', 'run.verdict_submitted')
              ORDER BY seq DESC LIMIT $4",
         )
         .bind(&task_ids)
@@ -841,7 +841,7 @@ mod tests {
 
     #[tokio::test]
     async fn quest_room_gathers_sessions_events_and_messages() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("ROOMS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let max = std::env::var("DATABASE_MAX_CONNECTIONS").ok().and_then(|n| n.parse().ok()).unwrap_or(2);
@@ -1090,8 +1090,8 @@ mod tests {
         .bind(agent)
         .bind(main)
         .bind(serde_json::json!({ "kind": "ask", "clarify_request": { "task_id": task } }))
-        .bind(work)
-        .bind(serde_json::json!({ "kind": "ask", "clarification": { "task_id": task, "session_id": work } }))
+        .bind(helper)
+        .bind(serde_json::json!({ "kind": "ask", "clarification": { "task_id": task, "session_id": helper } }))
         .execute(&pool)
         .await?;
         sqlx::query("INSERT INTO world_events (type, agent_id, task_id, payload) VALUES ('task.started', $1, $2, '{}')")

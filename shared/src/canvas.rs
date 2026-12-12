@@ -37,10 +37,11 @@ pub struct EmbedKind {
     pub refused: Option<&'static str>,
 }
 
-pub const EMBED_KINDS: [EmbedKind; 3] = [
+pub const EMBED_KINDS: [EmbedKind; 4] = [
     EmbedKind { kind: "terminal", size: (560.0, 340.0), refused: None },
     EmbedKind { kind: "quest", size: (380.0, 300.0), refused: None },
     EmbedKind { kind: "browser", size: (640.0, 420.0), refused: None },
+    EmbedKind { kind: "web", size: (640.0, 460.0), refused: None },
 ];
 
 pub fn embed_kind(kind: &str) -> Option<&'static EmbedKind> {
@@ -79,6 +80,27 @@ pub fn browser_target(target: &str) -> Option<(Uuid, Option<&str>)> {
     }
 }
 
+pub const MAX_WEB_URL: usize = 2048;
+
+pub fn web_target(target: &str) -> Option<String> {
+    let raw = target.trim();
+    if raw.is_empty() || raw.len() > MAX_WEB_URL {
+        return None;
+    }
+    let parsed = url::Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let normalized = parsed.to_string();
+    (normalized.len() <= MAX_WEB_URL).then_some(normalized)
+}
+
 pub fn terminal_target_parts(target: &str) -> Option<(&str, Option<&str>)> {
     let (device, shell) = match target.split_once('/') {
         Some((device, shell)) => (device, Some(shell)),
@@ -115,11 +137,13 @@ pub fn embed_problem(embed: &Embed) -> Option<String> {
     let fits = match kind.kind {
         "terminal" => terminal_target_parts(&embed.target).is_some(),
         "browser" => browser_target(&embed.target).is_some(),
+        "web" => web_target(&embed.target).is_some(),
         _ => quest_target_ok(&embed.target),
     };
     (!fits).then(|| match kind.kind {
         "terminal" => "a terminal embed's target is one of your person's device ids (or its first 8 or more characters), optionally followed by /<shell id>".to_string(),
         "browser" => "a browser embed's target is the id of one of your person's agents, optionally followed by /<quest id> of a quest that agent works on".to_string(),
+        "web" => "a web embed's target is an http:// or https:// web address".to_string(),
         _ => "a quest embed's target is the quest id or its first 8 or more characters".to_string(),
     })
 }
@@ -147,6 +171,7 @@ fn embed_line(embed: &Embed, resolved: &HashMap<String, String>) -> String {
                 None => format!("live browser of agent {agent}"),
             }
         }
+        "web" => format!("live web browser at {}", embed.target),
         other => format!("live {other}"),
     }
 }
@@ -310,7 +335,7 @@ pub const OWNER_ONLY_EMBEDS: &str = "Only the workspace owner can add or change 
 pub const OWNER_LOCKED: &str = "The workspace owner locked that item, so only they can change or remove it.";
 
 fn owner_only(item: &Item) -> bool {
-    item.kind == "run" || item.kind == "ui" || item.embed.as_ref().is_some_and(|embed| embed.kind != "quest")
+    item.kind == "run" || item.kind == "ui" || item.embed.as_ref().is_some_and(|embed| matches!(embed.kind.as_str(), "terminal" | "browser"))
 }
 
 fn same_content(a: &Item, b: &Item) -> bool {
@@ -834,6 +859,7 @@ impl Canvas {
                 "ui" => format!("```ui\n{}\n```", item.spec.as_ref().map(Value::to_string).unwrap_or_default()),
                 "embed" => match item.embed.as_ref() {
                     Some(e) if e.kind == "quest" => format!("quest:{}", e.target),
+                    Some(e) if e.kind == "web" => format!("Live web browser: {}", e.target),
                     Some(e) => match e.quest() {
                         Some(quest) => format!("Live {} for quest:{quest}", e.kind),
                         None => format!("Live {}", e.kind),
@@ -1033,7 +1059,13 @@ fn apply(item: &mut Item, input: ItemInput) -> Result<()> {
         item.spec = Some(crate::ui_cards::normalize(&spec).map_err(|e| anyhow!("ui item: {e}"))?);
     }
     if let Some(embed) = input.embed {
-        let embed = Embed { kind: embed.kind.trim().to_lowercase(), target: embed.target.trim().to_string() };
+        let kind = embed.kind.trim().to_lowercase();
+        let target = if kind == "web" {
+            web_target(&embed.target).unwrap_or_else(|| embed.target.trim().to_string())
+        } else {
+            embed.target.trim().to_string()
+        };
+        let embed = Embed { kind, target };
         if let Some(problem) = embed_problem(&embed) {
             bail!("{problem}");
         }
@@ -1277,6 +1309,17 @@ impl WorldStore {
                         [] => bail!("agent {agent} does not work on quest {quest}, so its browser for that quest cannot go in this workspace"),
                         _ => bail!("quest {quest} matches more than one of that agent's quests; use more of its id"),
                     }
+                }
+                "web" => {
+                    let normalized = web_target(&embed.target).ok_or_else(|| anyhow!("embed item {} needs an http:// or https:// web address", item.id))?;
+                    if item.caption.as_deref().is_none_or(|c| c.trim().is_empty()) {
+                        if let Ok(parsed) = url::Url::parse(&normalized) {
+                            if let Some(host) = parsed.host_str().map(|h| h.trim_start_matches("www.")).filter(|h| !h.is_empty()) {
+                                item.caption = Some(host.chars().take(400).collect());
+                            }
+                        }
+                    }
+                    embed.target = normalized;
                 }
                 other => bail!("an embed is a {}, not {other}", placeable_embeds().join(" or ")),
             }
@@ -1753,7 +1796,7 @@ mod tests {
 
     #[tokio::test]
     async fn canvases_revise_mark_and_wake_their_agent() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let options = url.parse::<sqlx::postgres::PgConnectOptions>()?.statement_cache_capacity(0);
@@ -1938,7 +1981,7 @@ mod tests {
 
     #[tokio::test]
     async fn canvas_refs_quotes_search_and_marks() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let options = url.parse::<sqlx::postgres::PgConnectOptions>()?.statement_cache_capacity(0);
@@ -2089,7 +2132,7 @@ mod tests {
         let refused = |embed: Value| Canvas::from_raw(&json!({ "items": [{ "kind": "embed", "embed": embed }] }), "agent").unwrap_err().to_string();
         assert!(refused(json!({ "kind": "browser", "target": "https://example.com" })).contains("one of your person's agents"));
         assert!(refused(json!({ "kind": "browser", "target": format!("{device}/abc") })).contains("one of your person's agents"));
-        assert!(refused(json!({ "kind": "spreadsheet", "target": "x" })).contains("terminal or quest or browser"));
+        assert!(refused(json!({ "kind": "spreadsheet", "target": "x" })).contains("terminal or quest or browser or web"));
         assert!(refused(json!({ "kind": "terminal", "target": "my-mac" })).contains("device ids"));
         assert!(refused(json!({ "kind": "terminal", "target": format!("{device}/a b") })).contains("device ids"));
         assert!(refused(json!({ "kind": "quest", "target": "abc" })).contains("first 8"));
@@ -2101,12 +2144,28 @@ mod tests {
         let mut kept = c.clone();
         let changed = kept.apply_ops(parse_ops(&json!({ "op": "update", "items": [{ "id": "q", "embed": { "kind": "quest", "target": "fedcba98" } }] })).unwrap(), "person");
         assert!(changed.is_ok() && parse_ops(&json!({ "op": "update", "items": [{ "id": "q", "embed": { "kind": "quest", "target": "fedcba98" } }] })).unwrap().iter().all(Op::reshapes));
+
+        let mut w = Canvas::from_raw(&json!({ "items": [
+            { "id": "w1", "kind": "embed", "embed": { "kind": "Web", "target": "https://example.com/docs" }, "caption": "Docs" },
+            { "id": "w2", "kind": "embed", "embed": { "kind": "web", "target": "http://localhost:3000/app" }, "x": 700, "y": 0 }
+        ] }), "agent")
+        .unwrap();
+        assert_eq!((w.items[0].w, w.items[0].h), (640.0, 460.0));
+        assert_eq!(w.items[0].embed.as_ref().map(|e| (e.kind.as_str(), e.target.as_str())), Some(("web", "https://example.com/docs")));
+        assert!(w.summary().contains("Live web browser: https://example.com/docs"));
+        assert_eq!(w.describe_item("w1", &resolved, 300).as_deref(), Some("embed w1: live web browser at https://example.com/docs (caption: Docs)"));
+        assert!(w.outline().contains("embed web -> https://example.com/docs"));
+        w.apply_ops(parse_ops(&json!({ "op": "update", "items": [{ "id": "w1", "embed": { "kind": "web", "target": "https://loka.example" } }] })).unwrap(), "agent").unwrap();
+        assert_eq!(w.items[0].embed.as_ref().map(|e| e.target.as_str()), Some("https://loka.example/"));
+        for bad in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,<h1>x</h1>", "https://user:pass@example.com", "not a url", ""] {
+            assert!(refused(json!({ "kind": "web", "target": bad })).contains("http:// or https://"), "{bad}");
+        }
         assert!(kept.apply_ops(parse_ops(&json!({ "op": "update", "items": [{ "id": "q", "kind": "note" }] })).unwrap(), "person").is_err());
     }
 
     #[tokio::test]
     async fn embeds_need_a_target_the_owner_can_reach_and_round_trip() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(1).connect(&url).await?;
@@ -2241,7 +2300,7 @@ mod tests {
 
     #[tokio::test]
     async fn presence_is_live_only_and_reaches_only_people_who_can_read_the_canvas() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let options = url.parse::<sqlx::postgres::PgConnectOptions>()?.statement_cache_capacity(0);
@@ -2347,6 +2406,7 @@ mod tests {
         let before = board(&[("t", "terminal", "r1"), ("q", "quest", "q1")]);
         assert!(!device_embeds_changed(&before, &before));
         assert!(!device_embeds_changed(&board(&[("t", "terminal", "r1"), ("q", "quest", "q2")]), &before), "quest tiles are open to editors");
+        assert!(!device_embeds_changed(&board(&[("t", "terminal", "r1"), ("q", "quest", "q1"), ("w", "web", "https://example.com")]), &before), "web browser tiles are open to editors");
         assert!(!device_embeds_changed(&board(&[("q", "quest", "q1")]), &before), "removing a tile is allowed");
         assert!(device_embeds_changed(&board(&[("t", "terminal", "r2"), ("q", "quest", "q1")]), &before));
         assert!(device_embeds_changed(&board(&[("t", "terminal", "r1"), ("b", "browser", "a1"), ("q", "quest", "q1")]), &before));
@@ -2511,10 +2571,9 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_embed_prefixes_resolve_and_reject_foreign_or_ambiguous_devices() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL").or_else(|_| std::env::var("STEER_TEST_DATABASE_URL")) else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let tag = Uuid::new_v4().simple().to_string();
         let org = crate::orgs::DEFAULT_ORG;
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, active_org_id) VALUES ($1, 'Dev Owner', $2) RETURNING id")

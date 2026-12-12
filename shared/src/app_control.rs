@@ -316,7 +316,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_browser_help_card_asks_once_and_steers_one_answer_into_the_quest() -> Result<()> {
-        let Ok(url) = std::env::var("BROWSER_HELP_TEST_DATABASE_URL") else { return Ok(()) };
+        let Some(url) = crate::test_db::url().await? else { return Ok(()) };
         let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string()[..8].to_string();

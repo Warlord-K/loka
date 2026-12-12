@@ -18,6 +18,52 @@ export type WorldAgentLivePatches = {
   status: Map<string, Pick<WorldAgent, "status" | "status_detail">>;
   jobs: Map<string, Partial<Pick<NonNullable<WorldAgent["jobs"]>[number], "activity" | "status" | "waiting">>>;
 };
+export const AGENT_REFRESH_EVENTS: Record<string, true> = {
+  "run.started": true,
+  "run.completed": true,
+  "run.failed": true,
+  "run.timed_out": true,
+  "run.cancelled": true,
+  "run.retrying": true,
+  "run.steered": true,
+  "task.started": true,
+  "task.finished": true,
+  "task.changed": true,
+  "task.deleted": true,
+  "task.merged": true,
+  "task.pr_closed": true,
+  "task.plan_ready": true,
+  "task.plan_approved": true,
+  "task.plan_redirected": true,
+  "task.review_feedback": true,
+  "task.ci_failed": true,
+  "review.started": true,
+  "review.finished": true,
+  "quest.waiting": true,
+  "quest.wait_resumed": true,
+  "quest.wait_cancelled": true,
+  "session.replied": true,
+};
+
+export function shouldRefreshAgentsForEvent(type: string): boolean {
+  return Object.prototype.hasOwnProperty.call(AGENT_REFRESH_EVENTS, type);
+}
+
+export function canCommitAgentRead(read: { seq: number; invalidated: boolean }, latestCommittedSeq: number): boolean {
+  return !read.invalidated && read.seq >= latestCommittedSeq;
+}
+
+export function hasUnmatchedJobPatch(fresh: WorldAgent[], patches: WorldAgentLivePatches): boolean {
+  if (!patches.jobs.size) return false;
+  const present = new Set<string>();
+  for (const agent of fresh) {
+    for (const job of agent.jobs ?? []) present.add(`${agent.id}:${job.run_id}`);
+  }
+  for (const key of patches.jobs.keys()) {
+    if (!present.has(key)) return true;
+  }
+  return false;
+}
 
 export function worldStartupScope(me: WorldStartupIdentity | null): string | null {
   return me ? `${me.id}:${me.org?.id ?? ""}` : null;

@@ -1159,7 +1159,7 @@ mod tests {
 
     #[tokio::test]
     async fn feeds_dedupe_batch_and_route() -> Result<()> {
-        let Ok(url) = std::env::var("FEEDS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         crate::environment::initialize_for_tests();

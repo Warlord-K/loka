@@ -63,7 +63,7 @@ export function voiceFor(agent: { slug: string; persona: string | null; look: Re
 
 export const VOICES = ALL;
 
-const REF_WORDS: Record<string, string> = { quest: "a quest", report: "a report", todo: "a to-do", msg: "a message" };
+const REF_WORDS: Record<string, string> = { quest: "a task", report: "a page", todo: "a to-do", msg: "a message" };
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const SPOKEN_LIMIT = 600;
 

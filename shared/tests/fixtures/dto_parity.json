@@ -1,0 +1,340 @@
+{
+  "agent": {
+    "approval_mode": "ask",
+    "archive_delete_at": null,
+    "archived_at": null,
+    "asking": "balanced",
+    "avatar_emoji": "A",
+    "cli": "claude",
+    "created_at": "2026-12-11T09:06:40Z",
+    "crew_variants": [],
+    "daily_budget_usd": 25.0,
+    "daily_token_budget": null,
+    "expertise": "Rust and TypeScript",
+    "gear": [],
+    "id": "11111111-2222-4333-8444-000000000003",
+    "is_main": true,
+    "jobs": [
+      {
+        "activity": "Checking schemas",
+        "kind": "task",
+        "run_id": "11111111-2222-4333-8444-000000000007",
+        "session_id": "11111111-2222-4333-8444-000000000006",
+        "started_at": "2026-12-11T09:06:40Z",
+        "status": "running",
+        "task_id": "11111111-2222-4333-8444-000000000005",
+        "title": "Verify DTO parity",
+        "waiting": null
+      }
+    ],
+    "look": {
+      "palette": "slate",
+      "species": "human"
+    },
+    "model": "sonnet",
+    "name": "Abhi",
+    "org_id": "11111111-2222-4333-8444-000000000001",
+    "owner_user_id": "11111111-2222-4333-8444-000000000002",
+    "paused_reason": null,
+    "persona": "Calm builder",
+    "quest_context": "fresh",
+    "reviewer": null,
+    "revoked_powers": [],
+    "role": "coder",
+    "runner_id": "11111111-2222-4333-8444-000000000004",
+    "runner_name": "Studio Mac",
+    "slug": "abhi",
+    "status": "thinking",
+    "status_detail": "Running verification",
+    "system_prompt_addendum": "Stay concise.",
+    "tags": [
+      "core",
+      "world"
+    ],
+    "visibility": "private"
+  },
+  "event": {
+    "actor_user_id": "11111111-2222-4333-8444-000000000002",
+    "agent_id": "11111111-2222-4333-8444-000000000003",
+    "created_at": "2026-12-11T09:08:40Z",
+    "org_id": "11111111-2222-4333-8444-000000000001",
+    "payload": {
+      "quiet": false,
+      "status": "in_progress"
+    },
+    "run_id": "11111111-2222-4333-8444-000000000007",
+    "seq": 101,
+    "session_id": "11111111-2222-4333-8444-000000000006",
+    "task_id": "11111111-2222-4333-8444-000000000005",
+    "type": "task.updated"
+  },
+  "message": {
+    "agent_id": "11111111-2222-4333-8444-000000000003",
+    "author_agent_id": "11111111-2222-4333-8444-000000000003",
+    "author_kind": "agent",
+    "author_user_id": null,
+    "body": "Verification complete.",
+    "created_at": "2026-12-11T09:08:40Z",
+    "edited_at": null,
+    "id": "11111111-2222-4333-8444-000000000008",
+    "last_reply_at": null,
+    "meta": {
+      "kind": "ui",
+      "status": "done",
+      "task_id": "11111111-2222-4333-8444-000000000005",
+      "title": "Contract Gate",
+      "ui": {
+        "elements": {
+          "metric_row": {
+            "props": {
+              "hint": "Warm run",
+              "label": "Pass Rate",
+              "value": "100%"
+            },
+            "type": "Metric"
+          },
+          "summary": {
+            "children": [
+              "metric_row"
+            ],
+            "props": {
+              "subtitle": "All lanes green",
+              "title": "Contract Gate"
+            },
+            "type": "Card"
+          }
+        },
+        "root": "summary"
+      }
+    },
+    "reply_authors": null,
+    "reply_count": 0,
+    "reply_to": null,
+    "run_id": "11111111-2222-4333-8444-000000000007",
+    "seen_at": "2026-12-11T09:08:40Z",
+    "session_id": "11111111-2222-4333-8444-000000000006",
+    "session_role": "task"
+  },
+  "quest_wait": {
+    "checks_run": 2,
+    "condition_summary": "json path status == green",
+    "created_at": "2026-12-11T09:06:40Z",
+    "expires_at": "2026-12-11T09:21:40Z",
+    "id": "11111111-2222-4333-8444-00000000000b",
+    "interval_secs": 60,
+    "kind": "http",
+    "last_checked_at": "2026-12-11T09:08:40Z",
+    "last_signal_state": "waiting",
+    "last_signal_summary": "HTTP 200 pending",
+    "reason": "Waiting for CI pipeline",
+    "session_id": "11111111-2222-4333-8444-000000000006",
+    "task_id": "11111111-2222-4333-8444-000000000005"
+  },
+  "run": {
+    "agent_id": "11111111-2222-4333-8444-000000000003",
+    "cache_usage_measured": true,
+    "cache_write_input_tokens": 300,
+    "cached_input_tokens": 1800,
+    "cli_backend": "claude",
+    "cli_session_id": "cli-sess-42",
+    "cost_usd": 0.15,
+    "created_at": "2026-12-11T09:06:40Z",
+    "error": null,
+    "finished_at": null,
+    "fork_from": null,
+    "id": "11111111-2222-4333-8444-000000000007",
+    "input_tokens": 2400,
+    "interrupt": false,
+    "kind": "task",
+    "output": "All checks passed",
+    "output_tokens": 450,
+    "prompt": "Run contract checks",
+    "request": {
+      "from": "Ana",
+      "text": "Verify contracts"
+    },
+    "retry_mode": null,
+    "retryable": false,
+    "session_id": "11111111-2222-4333-8444-000000000006",
+    "started_at": "2026-12-11T09:06:40Z",
+    "status": "running",
+    "steered_into": null,
+    "task_id": "11111111-2222-4333-8444-000000000005",
+    "timeout_secs": 1800,
+    "waiting_for": null
+  },
+  "runner": {
+    "app_control": false,
+    "capabilities": {
+      "clis": [
+        "claude",
+        "codex",
+        "omp"
+      ]
+    },
+    "created_at": "2026-12-11T09:06:40Z",
+    "id": "11111111-2222-4333-8444-000000000004",
+    "last_seen_at": "2026-12-11T09:08:40Z",
+    "name": "Studio Mac",
+    "owner_user_id": "11111111-2222-4333-8444-000000000002",
+    "platform": "macos",
+    "screen_access": true,
+    "shared": false,
+    "status": "online"
+  },
+  "task": {
+    "agent_session_id": "cli-sess-42",
+    "assigned_agent_id": "11111111-2222-4333-8444-000000000003",
+    "assignee_user_id": "11111111-2222-4333-8444-000000000002",
+    "branch": "dto-parity",
+    "capability_grant": null,
+    "cli": "claude",
+    "completed_at": null,
+    "continue_from_task_id": null,
+    "cost_usd": 0.42,
+    "created_at": "2026-12-11T09:06:40Z",
+    "description": "Lock Rust and TS shapes together.",
+    "error_message": null,
+    "external_id": null,
+    "external_source": null,
+    "external_url": null,
+    "feedback": null,
+    "handoff_note": "Ready for verification",
+    "id": "11111111-2222-4333-8444-000000000005",
+    "implementer_agent_id": "11111111-2222-4333-8444-000000000003",
+    "kind": "code",
+    "model": "sonnet",
+    "not_before": null,
+    "orchestrator": null,
+    "org_id": "11111111-2222-4333-8444-000000000001",
+    "output_ref": null,
+    "output_target": "pr",
+    "parent_task_id": null,
+    "past_prs": null,
+    "plan_content": null,
+    "planner_agent_id": null,
+    "policy_matches": null,
+    "position": 1.0,
+    "pr_number": 365,
+    "pr_url": "https://github.com/acme/castle/pull/365",
+    "priority": "high",
+    "repo": "acme/castle",
+    "result_content": null,
+    "reviewer_agent_id": null,
+    "slack_channel": null,
+    "slack_thread_ts": null,
+    "source": "chat",
+    "started_at": "2026-12-11T09:06:40Z",
+    "status": "in_progress",
+    "target_branch": "main",
+    "task_number": 42,
+    "time_limit_secs": 3600,
+    "title": "Verify DTO parity",
+    "updated_at": "2026-12-11T09:08:40Z",
+    "user_id": "11111111-2222-4333-8444-000000000002"
+  },
+  "todo": {
+    "added_at": "2026-12-11T09:06:40Z",
+    "added_by_agent": "11111111-2222-4333-8444-000000000003",
+    "added_by_user": null,
+    "decision": null,
+    "done_at": null,
+    "due_at": "2026-12-11T09:21:40Z",
+    "id": "11111111-2222-4333-8444-00000000000a",
+    "last_nudged_at": null,
+    "nudge_at": null,
+    "nudge_count": 0,
+    "owner_user_id": "11111111-2222-4333-8444-000000000002",
+    "position": 100.0,
+    "priority": 1,
+    "proposals": [
+      {
+        "agent": "Abhi",
+        "body": "Run ./scripts/verify.sh before merge",
+        "kind": "task",
+        "label": "Run verify.sh",
+        "repo": "acme/castle"
+      }
+    ],
+    "repeat_nudge": false,
+    "source": {
+      "id": "11111111-2222-4333-8444-000000000005",
+      "kind": "quest"
+    },
+    "started_at": null,
+    "status": "open",
+    "text": "Review Phase 0 PR 0.4",
+    "updated_at": "2026-12-11T09:08:40Z"
+  },
+  "ui_card": {
+    "elements": {
+      "metric_row": {
+        "props": {
+          "hint": "Warm run",
+          "label": "Pass Rate",
+          "value": "100%"
+        },
+        "type": "Metric"
+      },
+      "summary": {
+        "children": [
+          "metric_row"
+        ],
+        "props": {
+          "subtitle": "All lanes green",
+          "title": "Contract Gate"
+        },
+        "type": "Card"
+      }
+    },
+    "root": "summary"
+  },
+  "workspace": {
+    "author_agent_id": "11111111-2222-4333-8444-000000000003",
+    "author_user_id": null,
+    "body": "Live workspace overview",
+    "canvas": {
+      "edges": [
+        {
+          "from": "item-1",
+          "id": "edge-1",
+          "label": "checks",
+          "to": "item-1"
+        }
+      ],
+      "items": [
+        {
+          "h": 140.0,
+          "id": "item-1",
+          "kind": "note",
+          "text": "Keep verify.sh under 45s warm",
+          "title": "Pre-merge gate",
+          "w": 280.0,
+          "x": 120.0,
+          "y": 80.0
+        }
+      ]
+    },
+    "challenge_id": null,
+    "channel_id": null,
+    "created_at": "2026-12-11T09:06:40Z",
+    "folder": "plans/loka",
+    "format": "markdown",
+    "id": "11111111-2222-4333-8444-000000000009",
+    "kind": "canvas",
+    "links": [],
+    "org_id": "11111111-2222-4333-8444-000000000001",
+    "owner_user_id": "11111111-2222-4333-8444-000000000002",
+    "pinned": true,
+    "practice": null,
+    "revision": 3,
+    "slug": "phase-0-board",
+    "tags": [
+      "phase-0"
+    ],
+    "task_id": "11111111-2222-4333-8444-000000000005",
+    "title": "Phase 0 Board",
+    "updated_at": "2026-12-11T09:08:40Z",
+    "visibility": "private"
+  }
+}

@@ -26,6 +26,7 @@ export type ScheduleCondition =
   | { type: "json"; path: string; op: ScheduleJsonOp; value?: unknown }
   | { type: "status_code"; op?: ScheduleCompareOp; value?: number; min?: number; max?: number }
   | { type: "non_zero_exit" }
+  | { type: "exit_code"; value?: number }
   | { type: "all"; conditions: ScheduleCondition[] }
   | { type: "any"; conditions: ScheduleCondition[] }
   | { type: "not"; condition: ScheduleCondition };
@@ -62,6 +63,8 @@ export function summarizeCondition(cond: ScheduleCondition | null | undefined, k
         : `HTTP status ${cond.min ?? 100}..${cond.max ?? 599}`;
     case "non_zero_exit":
       return "exit code != 0";
+    case "exit_code":
+      return `exit code == ${cond.value ?? 0}`;
     case "all":
       return cond.conditions.map((c) => summarizeCondition(c)).join(" AND ");
     case "any":

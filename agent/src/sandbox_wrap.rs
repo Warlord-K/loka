@@ -75,7 +75,7 @@ fn dedup(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 pub(crate) fn paths(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: Option<&Path>) -> Paths {
-    paths_with_gates(spec, granted, run_temp, crate::cli::gate_paths())
+    paths_with_gates(spec, granted, run_temp, crate::cli::gate_paths_for_run(granted))
 }
 
 fn paths_with_gates(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: Option<&Path>, gates: crate::cli::GatePaths) -> Paths {
@@ -108,8 +108,9 @@ fn paths_with_gates(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: O
     readable.push(spec.working_dir.clone());
     let git_roots: Vec<PathBuf> = sandbox::git_write_roots(&spec.working_dir).into_iter().map(PathBuf::from).collect();
     readable.extend(git_roots.iter().cloned());
-    readable.extend(crate::mcp_hub::get().map(|hub| hub.socket().to_path_buf()));
-    readable.extend(gates.readable);
+    let mcp_hub_sock = crate::mcp_hub::get().map(|hub| hub.socket().to_path_buf());
+    readable.extend(mcp_hub_sock.iter().cloned());
+    readable.extend(gates.readable.iter().cloned());
     readable.extend(std::env::var_os("SSH_AUTH_SOCK").filter(|v| !v.is_empty()).map(PathBuf::from));
     let mut temp_grants: Vec<PathBuf> = run_temp.map(crate::cli::both_spellings).unwrap_or_default();
     if !spec.read_only {
@@ -127,9 +128,10 @@ fn paths_with_gates(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: O
     let hidden = dedup(hidden.iter().map(|p| resolve(p)).collect());
     let pinned_hidden = dedup(spec.hidden.iter().map(|p| resolve(p)).collect());
     let readonly_dirs = dedup(extra_ro.iter().map(|p| resolve(p)).collect());
+    let gate_readonly = dedup(gates.readable.iter().chain(&gates.sockets).map(|p| resolve(p)).collect());
     let mut writable = dedup(writable.iter().map(|p| resolve(p)).collect());
-    writable.retain(|w| !readonly_dirs.iter().any(|ro| w.starts_with(ro)));
-    let sockets = dedup(temp_grants.iter().chain(&gates.sockets).map(|p| resolve(p)).collect());
+    writable.retain(|w| !readonly_dirs.iter().any(|ro| w.starts_with(ro)) && !gate_readonly.iter().any(|g| w.starts_with(g)));
+    let sockets = dedup(temp_grants.iter().chain(&gates.sockets).chain(mcp_hub_sock.iter()).map(|p| resolve(p)).collect());
     Paths {
         hidden,
         pinned_hidden,
@@ -170,7 +172,16 @@ fn subpaths(path: &Path) -> String {
     let mut spellings = vec![format!("(subpath {})", quote(path))];
     for root in ["/private/var", "/private/tmp", "/private/etc"] {
         if let Ok(rest) = path.strip_prefix(root) {
-            spellings.push(format!("(subpath {})", quote(&Path::new(&root["/private".len()..]).join(rest))));
+            let short = Path::new(&root["/private".len()..]);
+            let alt = if rest.as_os_str().is_empty() { short.to_path_buf() } else { short.join(rest) };
+            spellings.push(format!("(subpath {})", quote(&alt)));
+        }
+    }
+    if let Ok(rest) = path.strip_prefix("/var/folders") {
+        let alt = Path::new("/private/var/folders").join(rest);
+        let entry = format!("(subpath {})", quote(&alt));
+        if !spellings.contains(&entry) {
+            spellings.push(entry);
         }
     }
     spellings.join(" ")

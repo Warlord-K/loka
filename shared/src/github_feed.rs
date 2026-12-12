@@ -475,10 +475,9 @@ mod tests {
 
     #[tokio::test]
     async fn github_feed_primes_dedupes_and_routes() -> Result<()> {
-        let Ok(url) = std::env::var("GITHUB_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string()[..10].to_string();
         let (owner, coder, watcher) = setup(&pool, &tag).await?;

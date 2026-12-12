@@ -45,8 +45,8 @@ import { useCloseChoice } from "./terminal-close";
 const SCOPES = [
   { value: "all", label: "Always", hint: "talking and working" },
   { value: "talk", label: "When talking", hint: "how they reply to you" },
-  { value: "work", label: "When working", hint: "how they do quests" },
-  { value: "allow", label: "Approved action", hint: "quests may do it without being stopped" },
+  { value: "work", label: "When working", hint: "how they do tasks" },
+  { value: "allow", label: "Approved action", hint: "tasks may do it without being stopped" },
 ];
 
 const CARE_LEVELS = [
@@ -60,7 +60,7 @@ function promptTokens(rule: WorldRule) {
 }
 
 const RULE_TASK_KINDS = [
-  { value: "task", label: "Quests" },
+  { value: "task", label: "Tasks" },
   { value: "review", label: "Reviews" },
   { value: "quick", label: "Quick chats" },
   { value: "direct", label: "Folders" },
@@ -191,7 +191,7 @@ function AppearancePage({ newArt, onNewArt }: { newArt: boolean; onNewArt: (on: 
         <SettingsCard rows>
           <SettingsRow
             title="Show thinking in chat"
-            description="Off shows thinking only for the latest reply, like quick chat. On shows it on every reply in main agent chats. Quest rooms and run traces always show thinking. Saved on this device."
+            description="Off shows thinking only for the latest reply, like quick chat. On shows it on every reply in main agent chats. Task rooms and run traces always show thinking. Saved on this device."
             control={<Switch label="Show thinking in chat" checked={showChatThinking} onChange={setShowChatThinking} />}
           />
         </SettingsCard>
@@ -357,7 +357,7 @@ function RuleRow({ rule, editable, onChanged, focused, reach }: { rule: WorldRul
               <span className={PILL_NEUTRAL}>{rule.scope === "care" ? CARE_LEVELS.find((c) => c.value === rule.body)?.label ?? rule.body : scopeLabel}</span>
               {rule.default_key && <span className={PILL_NEUTRAL}>{rule.stock ? "Loka default" : "Changed Loka default"}</span>}
               {!rule.enabled && <span className={PILL_NEUTRAL}>Off</span>}
-              {reachesEveryQuest(rule) && <span title="Roughly what this rule adds to every quest's prompt">~{promptTokens(rule)} tokens per quest</span>}
+              {reachesEveryQuest(rule) && <span title="Roughly what this rule adds to every task's prompt">~{promptTokens(rule)} tokens per task</span>}
               {only && <span className="truncate">Only for {only}</span>}
             </p>
           )}
@@ -417,8 +417,8 @@ function RuleRow({ rule, editable, onChanged, focused, reach }: { rule: WorldRul
           )}
           <input className={cn(INPUT, "w-full")} placeholder="Only in these repos: owner/repo, owner/*" value={repos} onChange={(e) => setRepos(e.target.value)} aria-label="Repositories this rule applies to" />
           <p className="text-w-xs text-w-muted">
-            Leave all of these empty and every agent follows it everywhere. Limit by agents, teams, repos (including owner/* for an org) or work kinds so every other quest stays shorter and cheaper.
-            {rule.scope === "allow" && " In exact owner/repo names you list, agents may also merge, close or rerun checks on their quest's reviewed pull request."}
+            Leave all of these empty and every agent follows it everywhere. Limit by agents, teams, repos (including owner/* for an org) or work kinds so every other task stays shorter and cheaper.
+            {rule.scope === "allow" && " In exact owner/repo names you list, agents may also merge, close or rerun checks on their task's reviewed pull request."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -722,7 +722,7 @@ export function YouPanel({
                 }
               />
             )}
-            <SettingsRow title="Change it" description="Any of your agents can be your main agent: use Make main agent in their Settings tab. Change their model, voice, persona or powers there too." />
+            <SettingsRow title="Change it" description="Any of your agents can be your main agent: use Make main agent in their Settings tab. Change their model, voice, persona or permissions there too." />
             </SettingsCard>
           </SettingsGroup>
           <SettingsGroup title="Before big work" description="Choose how your agents begin larger requests. Small, clear work starts right away.">
@@ -782,7 +782,7 @@ export function YouPanel({
                 </div>
               </form>
             )}
-            <InfoNote>Talking rules shape replies, working rules cover quests, code and reviews. Approved actions are things you allow for good, so the safety check stops asking. Rules for every quest add about {everyQuestTokens} tokens to each one, so limit rules that only some agents or repos need.</InfoNote>
+            <InfoNote>Talking rules shape replies, working rules cover tasks, code and reviews. Approved actions are things you allow for good, so the safety check stops asking. Rules for every task add about {everyQuestTokens} tokens to each one, so limit rules that only some agents or repos need.</InfoNote>
           </SettingsGroup>
           <SettingsGroup title="How careful" description="How much ceremony agents use: reviews, plans and asking first. Set it for everything, then for repos, agents or teams that differ.">
             <SettingsCard rows>
@@ -832,7 +832,7 @@ export function YouPanel({
             </SettingsGroup>
           )}
           {canWrite && me?.id && (
-            <SettingsGroup title="Allowed outside the sandbox" description="Commands and folders your quests may use on your Mac beyond their own folder.">
+            <SettingsGroup title="Allowed outside the sandbox" description="Commands and folders your tasks may use on your Mac beyond their own folder.">
               <HostPermissionsPanel ownerId={me.id} agents={reach.agents} teams={reach.teams} />
             </SettingsGroup>
           )}
@@ -896,7 +896,7 @@ export function YouPanel({
       )}
 
       {active === "tokens" && (
-        <SettingsGroup title={SOLO ? "Connect other tools" : "API tokens"} description="Let Claude Code, Cursor or any MCP client talk to your agents and start quests.">
+        <SettingsGroup title={SOLO ? "Connect other tools" : "API tokens"} description="Let Claude Code, Cursor or any MCP client talk to your agents and start tasks.">
           <ApiTokensSection canWrite={canWrite} />
         </SettingsGroup>
       )}

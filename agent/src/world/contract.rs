@@ -181,9 +181,9 @@ async fn rig() -> anyhow::Result<Option<Rig>> {
     let Some(ctx) = test_ctx().await? else {
         anyhow::ensure!(
             std::env::var_os("CONTRACT_REQUIRE_DB").is_none(),
-            "CONTRACT_REQUIRE_DB is set but STEER_TEST_DATABASE_URL is not, so the worker contract cases cannot run"
+            "CONTRACT_REQUIRE_DB is set but TEST_DATABASE_URL is not, so the worker contract cases cannot run"
         );
-        eprintln!("SKIPPED: set STEER_TEST_DATABASE_URL to a migrated database to run the worker contract cases");
+        eprintln!("SKIPPED: set TEST_DATABASE_URL to a migrated database to run the worker contract cases");
         return Ok(None);
     };
     let coordinator = RunnerCoordinator::new(ctx.db.clone(), ctx.store.clone());
@@ -2236,5 +2236,337 @@ async fn the_context_a_run_delivered_is_saved_only_when_the_run_completes_live_o
     let outcome = ExecutionOutcome { result, pr_url: None, pr_number: None, publish_pr_state: None, checked_pr_url: None, publish_pr_checked_at: None, work_summary: None, context_sent: Some(sent.clone()), published_head: None };
     assert!(rig.deliver(&stopped, success_completion(outcome, Some("cs-1".into()), stopped.workspace.clone(), Vec::new())).await.is_err());
     assert_eq!(stored(rig.session(&stopped).await?), SentContext::default(), "remote: a stopped run leaves the session's record alone");
+    Ok(())
+}
+
+#[tokio::test]
+async fn mid_turn_steer_delivers_and_settles_identically_on_both_workers() -> anyhow::Result<()> {
+    let Some(rig) = rig().await? else {
+        return Ok(());
+    };
+    let (local_secrets, remote_secrets) = no_secrets();
+    let local = rig.run_of("direct", "claude", "sonnet", false).await?;
+    let remote = rig.run_of("direct", "claude", "sonnet", true).await?;
+
+    let local_steer = rig
+        .ctx
+        .store
+        .create_run(loka_shared::world::NewRun {
+            session_id: local.session,
+            agent_id: local.agent.id,
+            task_id: None,
+            kind: "direct",
+            prompt: "also check edge cases",
+            request: None,
+            fork_from: None,
+            status: "queued",
+            timeout_secs: 300,
+        })
+        .await?;
+    let remote_steer = rig
+        .ctx
+        .store
+        .create_run(loka_shared::world::NewRun {
+            session_id: remote.session,
+            agent_id: remote.agent.id,
+            task_id: None,
+            kind: "direct",
+            prompt: "also check edge cases",
+            request: None,
+            fork_from: None,
+            status: "queued",
+            timeout_secs: 300,
+        })
+        .await?;
+
+    let local_pending = rig.ctx.store.pending_steers(local.session).await?;
+    let remote_pending = rig.ctx.store.pending_steers(remote.session).await?;
+    assert_eq!(local_pending.len(), 1);
+    assert_eq!(remote_pending.len(), 1);
+    assert_eq!(local_pending[0].text, remote_pending[0].text);
+
+    assert!(rig.ctx.store.mark_steered(local_steer.id, local.run).await?);
+    let (events, result) = scripted();
+    rig.locally(&local, events, result, &local_secrets).await?;
+
+    assert!(rig.ctx.store.mark_steered(remote_steer.id, remote.run).await?);
+    let (events, result) = scripted();
+    rig.show(&remote, events, &remote_secrets).await?;
+    let outcome = ExecutionOutcome {
+        result,
+        pr_url: None,
+        pr_number: None,
+        publish_pr_state: None,
+        checked_pr_url: None,
+        publish_pr_checked_at: None,
+        work_summary: None,
+        context_sent: None,
+        published_head: None,
+    };
+    rig.deliver(
+        &remote,
+        success_completion(outcome, Some("cs-1".into()), remote.workspace.clone(), vec![remote_steer.id]),
+    )
+    .await?;
+
+    let local_steer_status: String = sqlx::query_scalar("SELECT status FROM session_runs WHERE id = $1")
+        .bind(local_steer.id)
+        .fetch_one(rig.ctx.db.pool())
+        .await?;
+    let remote_steer_status: String = sqlx::query_scalar("SELECT status FROM session_runs WHERE id = $1")
+        .bind(remote_steer.id)
+        .fetch_one(rig.ctx.db.pool())
+        .await?;
+    assert_eq!(local_steer_status, remote_steer_status);
+    assert!(rig.ctx.store.pending_steers(local.session).await?.is_empty());
+    assert!(rig.ctx.store.pending_steers(remote.session).await?.is_empty());
+    same(&rig.snapshot(&local).await?, &rig.snapshot(&remote).await?.without_session_banner());
+    Ok(())
+}
+
+#[tokio::test]
+async fn mid_turn_cancel_stops_the_run_and_fences_late_completion_on_both_workers() -> anyhow::Result<()> {
+    let Some(rig) = rig().await? else {
+        return Ok(());
+    };
+    let (local_secrets, _remote_secrets) = no_secrets();
+    let local = rig.run("claude", "sonnet", false).await?;
+    let remote = rig.run("claude", "sonnet", true).await?;
+
+    assert!(rig.coordinator.stop_run(local.run, "Abhi").await?);
+    assert_eq!(rig.ctx.store.stop_requested(local.run).await?.as_deref(), Some("Abhi"));
+    let local_record = rig.ctx.store.get_run(local.run).await?.expect("local run");
+    let local_session = rig.session(&local).await?;
+    super::fail(
+        &rig.ctx,
+        &local_record,
+        &local_session,
+        "failed",
+        "run.failed",
+        "Stopped by Abhi. Do not restart this work unless they ask.",
+    )
+    .await?;
+
+    assert!(rig.coordinator.stop_run(remote.run, "Abhi").await?);
+
+    let (events, result) = scripted();
+    rig.locally(&local, without_session_start(events), result, &local_secrets).await?;
+
+    let (_, result) = scripted();
+    let outcome = ExecutionOutcome {
+        result,
+        pr_url: None,
+        pr_number: None,
+        publish_pr_state: None,
+        checked_pr_url: None,
+        publish_pr_checked_at: None,
+        work_summary: None,
+        context_sent: None,
+        published_head: None,
+    };
+    assert!(
+        rig.deliver(&remote, success_completion(outcome, Some("cs-1".into()), remote.workspace.clone(), Vec::new()))
+            .await
+            .is_err()
+    );
+
+    let local_snap = rig.snapshot(&local).await?;
+    let remote_snap = rig.snapshot(&remote).await?;
+    assert_eq!(local_snap.status, "failed");
+    assert_eq!(remote_snap.status, "failed");
+    assert_eq!(local_snap.error, remote_snap.error);
+    assert_eq!(local_snap.cli_session, None);
+    assert_eq!(remote_snap.cli_session, None);
+    assert_eq!(local_snap.tokens, remote_snap.tokens);
+    assert!((local_snap.cost - remote_snap.cost).abs() < 1e-6);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pre_post_and_stop_hooks_behave_identically_for_local_and_runner_quests() -> anyhow::Result<()> {
+    let Some(rig) = rig().await? else {
+        return Ok(());
+    };
+    let mut decisions = Vec::new();
+    for remote in [false, true] {
+        let run = rig.run_of("task", "claude", "sonnet", remote).await?;
+        let session = rig.session(&run).await?;
+        let tracker = std::sync::Arc::new(super::super::hooks::RepeatFailureTracker::new());
+        let pipeline = super::super::hooks::HookPipeline::default_loka(tracker);
+
+        let pre_ok = pipeline.run_pre(&super::super::hooks::PreToolCtx {
+            tool_name: "my_quest",
+            args: &json!({ "done": ["1"] }),
+            role: super::super::tool_catalog::Role::Quest,
+            scope_id: run.run,
+        });
+        let mut deeply_nested = json!("leaf");
+        for _ in 0..(super::super::hooks::MAX_ARG_DEPTH + 4) {
+            deeply_nested = json!({ "nested": deeply_nested });
+        }
+        let pre_deny = pipeline.run_pre(&super::super::hooks::PreToolCtx {
+            tool_name: "my_quest",
+            args: &deeply_nested,
+            role: super::super::tool_catalog::Role::Quest,
+            scope_id: run.run,
+        });
+        let mut repeat_counts = Vec::new();
+        let mut escalated = false;
+        for _ in 0..super::super::hooks::REPEAT_FAILURE_THRESHOLD {
+            let post = pipeline.run_post(
+                &super::super::hooks::PostToolCtx {
+                    tool_name: "write_report",
+                    args: &json!({ "title": "x" }),
+                    role: super::super::tool_catalog::Role::Quest,
+                    scope_id: run.run,
+                    is_error: true,
+                },
+                "database busy".to_string(),
+            );
+            repeat_counts.push(post.repeat_failure_count);
+            if post.text.contains("failed") || post.repeat_failure_count >= super::super::hooks::REPEAT_FAILURE_THRESHOLD {
+                escalated = true;
+            }
+        }
+        let stop_missing = pipeline.run_stop(&super::super::hooks::StopCtx {
+            kind: "task",
+            session: &session,
+            output: "still thinking without a report",
+            submitted_report: None,
+            submitted_verdict: None,
+            yielded_to_wait: false,
+            pr_merged: false,
+        });
+        let report_val = json!({ "status": "done", "summary": "All checked" });
+        let stop_submitted = pipeline.run_stop(&super::super::hooks::StopCtx {
+            kind: "task",
+            session: &session,
+            output: "finished",
+            submitted_report: Some(&report_val),
+            submitted_verdict: None,
+            yielded_to_wait: false,
+            pr_merged: false,
+        });
+        decisions.push((
+            pre_ok == super::super::hooks::PreToolDecision::Allow,
+            matches!(pre_deny, super::super::hooks::PreToolDecision::Deny(_)),
+            repeat_counts,
+            escalated,
+            stop_missing.decision.contract_open(),
+            stop_submitted.decision,
+        ));
+    }
+    assert_eq!(decisions[0], decisions[1]);
+    assert!(decisions[0].0);
+    assert!(decisions[0].1);
+    assert!(decisions[0].3);
+    assert!(decisions[0].4);
+    assert_eq!(
+        decisions[0].5,
+        super::super::hooks::StopDecision::Complete(super::super::hooks::StopReason::SubmittedReport)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn wait_for_condition_pause_and_resume_behave_identically_on_both_workers() -> anyhow::Result<()> {
+    let Some(rig) = rig().await? else {
+        return Ok(());
+    };
+    let pool = rig.ctx.db.pool();
+    let redactor = Redactor::default();
+    let mut outcomes = Vec::new();
+
+    for remote in [false, true] {
+        let run = rig.run_of("task", "claude", "sonnet", remote).await?;
+        let owner = run.agent.owner_user_id.expect("owner");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, description, status, assigned_agent_id)
+             VALUES ($1, 'Wait parity quest', 'Check wait pause/resume', 'in_progress', $2) RETURNING id",
+        )
+        .bind(owner)
+        .bind(run.agent.id)
+        .fetch_one(pool)
+        .await?;
+        sqlx::query("UPDATE agent_sessions SET role = 'task', task_id = $1 WHERE id = $2")
+            .bind(task_id)
+            .bind(run.session)
+            .execute(pool)
+            .await?;
+        sqlx::query("UPDATE session_runs SET task_id = $1 WHERE id = $2")
+            .bind(task_id)
+            .bind(run.run)
+            .execute(pool)
+            .await?;
+
+        let script_spec = loka_shared::script_schedules::ScriptSpec::validated("echo ready", None, Some(15), Some("Waiting for CI job"))?;
+        let wait_schedule = rig
+            .ctx
+            .store
+            .create_quest_wait(loka_shared::conditional_schedules::NewQuestWait {
+                user_id: owner,
+                agent_id: run.agent.id,
+                task_id,
+                source_run_id: Some(run.run),
+                session_id: run.session,
+                reason: "Waiting for CI job",
+                kind: "script",
+                script: Some(&script_spec),
+                check_config: None,
+                condition: &loka_shared::conditional_schedules::Condition::NonEmpty,
+                interval_secs: 30,
+                max_wait_minutes: 10,
+            })
+            .await?;
+
+        let (events, result) = with_output("Paused via wait_for_condition.");
+        if remote {
+            rig.remotely(&run, events, result, &redactor).await?;
+        } else {
+            rig.locally(&run, events, result, &redactor).await?;
+        }
+
+        let status_while_waiting: String = sqlx::query_scalar("SELECT status FROM agent_tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_one(pool)
+            .await?;
+        let queued_before_resume: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM session_runs WHERE session_id = $1 AND status = 'queued'",
+        )
+        .bind(run.session)
+        .fetch_one(pool)
+        .await?;
+        let active_wait = rig.ctx.store.active_quest_wait_for_task(task_id).await?;
+
+        sqlx::query("UPDATE schedules SET expires_at = NOW() - INTERVAL '5 seconds' WHERE id = $1")
+            .bind(wait_schedule.id)
+            .execute(pool)
+            .await?;
+        let expired = rig.ctx.store.expire_due_quest_waits(remote).await?;
+        let queued_after_resume: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM session_runs WHERE session_id = $1 AND status = 'queued' AND kind = 'followup'",
+        )
+        .bind(run.session)
+        .fetch_one(pool)
+        .await?;
+        let wait_after_resume = rig.ctx.store.active_quest_wait_for_task(task_id).await?;
+
+        outcomes.push((
+            status_while_waiting,
+            queued_before_resume,
+            active_wait.is_some(),
+            expired >= 1,
+            queued_after_resume,
+            wait_after_resume.is_none(),
+        ));
+    }
+
+    assert_eq!(outcomes[0], outcomes[1]);
+    assert_eq!(outcomes[0].0, "in_progress");
+    assert_eq!(outcomes[0].1, 0, "yielding to wait_for_condition must not queue a missing-report reminder");
+    assert!(outcomes[0].2);
+    assert!(outcomes[0].3);
+    assert_eq!(outcomes[0].4, 1, "wait expiry resumes the same quest session with one followup run");
+    assert!(outcomes[0].5);
     Ok(())
 }

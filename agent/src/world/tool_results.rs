@@ -51,7 +51,7 @@ pub(crate) async fn bounded(store: &WorldStore, scope: Scope, text: String) -> S
     let handle = match save(store, scope, &text).await {
         Ok(handle) => handle,
         Err(error) => {
-            tracing::warn!(%error, "could not save shortened World tool result");
+            tracing::warn!(%error, "could not save shortened Loka tool result");
             let marker = format!(
                 "\n\n[Result shortened from {} bytes. Retrieval is unavailable, so the omitted part cannot be read.]\n\n",
                 text.len()
@@ -237,7 +237,7 @@ mod tests {
 
     #[tokio::test]
     async fn stored_results_are_scoped_retrievable_and_retained() -> Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = loka_shared::db::Database::connect(&url).await?;
@@ -338,7 +338,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_saves_keep_one_scope_at_its_limit() -> Result<()> {
-        let Ok(url) = std::env::var("TOOL_RESULTS_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = loka_shared::db::Database::connect(&url).await?;

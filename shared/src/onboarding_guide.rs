@@ -867,10 +867,9 @@ mod tests {
 
     #[tokio::test]
     async fn onboarding_guide_db_lifecycle() -> Result<()> {
-        let Ok(url) = std::env::var("ONBOARDING_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect().await? else {
             return Ok(());
         };
-        let pool = sqlx::PgPool::connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let org_slug = format!("onboard-{}", &Uuid::new_v4().to_string()[..8]);
         let org: Uuid = sqlx::query_scalar("INSERT INTO orgs (slug, name) VALUES ($1, 'Onboarding Test') RETURNING id")

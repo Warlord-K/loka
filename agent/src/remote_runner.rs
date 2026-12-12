@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,8 +9,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::StreamExt;
 use loka_shared::runners::{
-    LeaseBeat, LeaseSteers, RunnerCompletion, RunnerEvent, RunnerHeartbeat, RunnerJob, RunnerPoll, RunnerPolled,
-    RunnerPrCheck, RunnerPrCheckResult, RunnerPublish, RunnerUsage, RunnerWorkspace, RUNNER_LEASE_SECONDS,
+    LeaseBeat, LeaseSteers, RunCheckpoint, RunnerCompletion, RunnerEvent, RunnerHeartbeat, RunnerJob, RunnerPoll,
+    RunnerPolled, RunnerPrCheck, RunnerPrCheckResult, RunnerPublish, RunnerUsage, RunnerWorkspace,
+    RUNNER_INTERRUPTED_ERROR, RUNNER_LEASE_SECONDS,
 };
 use loka_shared::context::SentContext;
 use loka_shared::git_names::{validate_git_ref, validate_repo};
@@ -19,13 +21,14 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, Notify, Semaphore};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::cli::{self, CliOptions, JobUid, Redactor, StreamEvent};
 use crate::world::warm::{self, Pool};
 
 mod build_cache;
+mod control;
 mod github_feed;
 mod health;
 mod media;
@@ -34,7 +37,6 @@ mod rpc;
 mod storage;
 mod vault_refs;
 mod workspaces;
-
 use outbox::{Batch, Deliver, EventSink, Outbox, Sent};
 use storage::RunnerStorage;
 
@@ -46,15 +48,197 @@ const IDLE_WAIT: Duration = Duration::from_secs(45);
 const STREAM_SILENCE: Duration = Duration::from_secs(45);
 const WORKSPACE_CLEANUP_INTERVAL: Duration = Duration::from_secs(600);
 const FATAL_DRAIN: Duration = Duration::from_secs(30);
+const GIT_HEAD_TIMEOUT: Duration = Duration::from_secs(2);
 const TRANSCRIPT_GONE: &str = "[memory handoff] The saved transcript of your earlier work in this session was cleaned up, so this is a fresh start. Rebuild what you need from the quest folder (git status, git log, git diff, any open PR) and the message below, then continue.";
 const FOLDERS_FILE: &str = "folders.json";
 const SHELL_CANCEL_CHECK: Duration = Duration::from_secs(2);
 const CHAT_KINDS: [&str; 7] = ["turn", "aside", "direct", "quick", "action", "script", "check"];
 const WORK_KINDS: [&str; 4] = ["task", "followup", "review", "publish"];
 const MCP_SOCKET: &str = "leases/mcp.sock";
-const MCP_HUB_SOCKET: &str = "leases/mcp-hub.sock";
 
+static ACTIVE_MCP_SOCKET: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub(crate) fn active_mcp_socket_path() -> Option<PathBuf> {
+    ACTIVE_MCP_SOCKET.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn active_mcp_socket(root: &Path) -> Result<PathBuf> {
+    if let Some(path) = active_mcp_socket_path() {
+        return Ok(path);
+    }
+    Ok(cli::socket_path(&root.join(MCP_SOCKET))?)
+}
+
+fn active_browser_socket(root: &Path) -> std::io::Result<PathBuf> {
+    if let Some((path, _)) = BROWSER_SOCKET_STATE.lock().unwrap_or_else(|e| e.into_inner()).path.as_ref() {
+        return Ok(path.clone());
+    }
+    crate::browser::socket_for(root)
+}
+
+struct WorkerSocketCleanup(Vec<PathBuf>);
+
+impl Drop for WorkerSocketCleanup {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+            if let Some(parent) = path.parent() {
+                if parent.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("w-")) {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+        }
+    }
+}
 type SpawnedPids = Arc<Mutex<Vec<(u32, Option<u64>)>>>;
+
+type ActiveProgress = Arc<Mutex<BTreeMap<Uuid, Arc<Mutex<RunProgress>>>>>;
+
+struct RunProgress {
+    workspace_key: String,
+    workspace_dir: Option<PathBuf>,
+    is_git_repo: bool,
+    cli_session_id: Option<String>,
+    last_tool_seq: u64,
+    git_head: Option<String>,
+    committed_output: String,
+    delta_output: String,
+    redactor: Redactor,
+    pids: SpawnedPids,
+}
+
+impl RunProgress {
+    fn new(
+        workspace_key: String,
+        cli_session_id: Option<String>,
+        redactor: Redactor,
+        pids: SpawnedPids,
+    ) -> Self {
+        Self {
+            workspace_key,
+            workspace_dir: None,
+            is_git_repo: false,
+            cli_session_id,
+            last_tool_seq: 0,
+            git_head: None,
+            committed_output: String::new(),
+            delta_output: String::new(),
+            redactor,
+            pids,
+        }
+    }
+
+    fn set_workspace(&mut self, dir: PathBuf) {
+        self.is_git_repo = dir.join(".git").exists();
+        self.workspace_dir = Some(dir);
+    }
+
+    fn set_redactor(&mut self, redactor: Redactor) {
+        self.redactor = redactor;
+        self.committed_output = self.redactor.redact(&self.committed_output);
+        self.delta_output = self.redactor.redact(&self.delta_output);
+    }
+
+    fn set_session_id(&mut self, session_id: String) {
+        if !session_id.is_empty() {
+            self.cli_session_id = Some(session_id);
+        }
+    }
+
+    fn on_tool_use(&mut self) {
+        self.last_tool_seq = self.last_tool_seq.saturating_add(1);
+    }
+
+    fn push_assistant_text(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.delta_output.clear();
+        if !self.committed_output.is_empty() {
+            self.committed_output.push('\n');
+        }
+        self.committed_output.push_str(text);
+        let redacted = self.redactor.redact(&self.committed_output);
+        self.committed_output = RunCheckpoint::clip_partial_output(&redacted).unwrap_or_default();
+    }
+
+    fn push_text_delta(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.delta_output.push_str(text);
+        let redacted = self.redactor.redact(&self.delta_output);
+        self.delta_output = RunCheckpoint::clip_partial_output(&redacted).unwrap_or_default();
+    }
+
+    fn set_git_head(&mut self, head: Option<String>) {
+        if let Some(head) = head.filter(|h| !h.is_empty() && h.len() <= 128 && h.bytes().all(|b| b.is_ascii_hexdigit())) {
+            self.git_head = Some(head);
+        }
+    }
+
+    fn git_dir(&self) -> Option<PathBuf> {
+        self.is_git_repo.then(|| self.workspace_dir.clone()).flatten()
+    }
+
+    fn pids(&self) -> SpawnedPids {
+        self.pids.clone()
+    }
+
+    fn partial_output(&self) -> Option<String> {
+        let combined = match (self.committed_output.is_empty(), self.delta_output.is_empty()) {
+            (true, true) => return None,
+            (false, true) => self.committed_output.clone(),
+            (true, false) => self.delta_output.clone(),
+            (false, false) => format!("{}\n{}", self.committed_output, self.delta_output),
+        };
+        let redacted = self.redactor.redact(&combined);
+        RunCheckpoint::clip_partial_output(&redacted)
+    }
+
+    fn snapshot(&self, interrupted: bool) -> RunCheckpoint {
+        RunCheckpoint {
+            cli_session_id: self.cli_session_id.clone(),
+            workspace_key: self.workspace_key.clone(),
+            last_tool_seq: self.last_tool_seq,
+            git_head: self.git_head.clone(),
+            partial_output: self.partial_output(),
+            interrupted,
+        }
+    }
+}
+
+async fn refresh_git_head(progress: &Mutex<RunProgress>, timeout: Duration) {
+    let dir = progress.lock().unwrap_or_else(|e| e.into_inner()).git_dir();
+    let Some(dir) = dir else {
+        return;
+    };
+    if let Ok(Ok(head)) = tokio::time::timeout(timeout, git_output(&dir, &["rev-parse", "HEAD"])).await {
+        let trimmed = head.trim().to_string();
+        progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_git_head(Some(trimmed));
+    }
+}
+
+fn panic_message(error: tokio::task::JoinError) -> String {
+    if error.is_cancelled() {
+        return "runner job task was cancelled".to_string();
+    }
+    match error.try_into_panic() {
+        Ok(payload) => {
+            if let Some(msg) = payload.downcast_ref::<&str>() {
+                format!("runner job panicked: {msg}")
+            } else if let Some(msg) = payload.downcast_ref::<String>() {
+                format!("runner job panicked: {msg}")
+            } else {
+                "runner job panicked".to_string()
+            }
+        }
+        Err(other) => format!("runner job task failed: {other}"),
+    }
+}
 
 struct McpLease {
     token: String,
@@ -199,7 +383,12 @@ async fn host_access(
         return (None, notes);
     }
     environment.insert(crate::cmd_hub::HOST_EXEC_ENV.into(), "1".into());
-    notes.push(crate::cmd_hub::HOST_NOTE.to_string());
+    let can_ask_to_run = matches!(job.kind.as_str(), "task" | "followup");
+    notes.push(if can_ask_to_run {
+        crate::cmd_hub::HOST_NOTE.to_string()
+    } else {
+        crate::cmd_hub::HEADLESS_HOST_NOTE.to_string()
+    });
     let mut roots = vec![workspace.to_path_buf()];
     roots.extend(cli::own_temp_dirs(workspace));
     roots.extend(cli::extra_writable(environment));
@@ -211,6 +400,7 @@ async fn host_access(
         pids,
         check: Some(check),
         claim: Some(claim),
+        can_ask_to_run,
     };
     (Some(crate::host_exec::OpenRun::new(job.lease_id, setup).with_refresh(refresh)), notes)
 }
@@ -221,12 +411,20 @@ fn github_brokered(job: &RunnerJob, room_answer: bool, own_device: bool, environ
     brokers_github(job, room_answer, own_device, environment).then(crate::github_gate::environment).flatten()
 }
 
+fn cli_brokers_github(cli: &str, approval: cli::Approval) -> bool {
+    match cli {
+        "claude" | "opencode" | "cursor" | "codex" => true,
+        "omp" => approval != cli::Approval::ReadOnly,
+        _ => false,
+    }
+}
+
 fn brokers_github(job: &RunnerJob, room_answer: bool, own_device: bool, environment: &BTreeMap<String, String>) -> bool {
     cfg!(target_os = "macos")
         && own_device
         && !room_answer
         && !job.lean
-        && (job.cli == "claude" || job.cli == "omp" && cli::Approval::parse(job.approval.as_deref()) != cli::Approval::ReadOnly)
+        && cli_brokers_github(&job.cli, cli::Approval::parse(job.approval.as_deref()))
         && crate::claude::sandbox::mode() != crate::claude::sandbox::Mode::Off
         && !environment.contains_key("GH_TOKEN")
         && !environment.contains_key("GITHUB_TOKEN")
@@ -360,20 +558,6 @@ async fn update_requested() {
 fn pause_for_update() {
     UPDATE_PAUSE.store(true, Ordering::Release);
     update_notify().notify_waiters();
-}
-
-fn spawn_busy_file(root: &Path, running: Arc<Mutex<BTreeMap<Uuid, String>>>) {
-    let path = root.join("busy");
-    tokio::spawn(async move {
-        let mut last = usize::MAX;
-        loop {
-            let busy = running.lock().unwrap().len();
-            if busy != last && tokio::fs::write(&path, busy.to_string()).await.is_ok() {
-                last = busy;
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    });
 }
 
 fn gzip(raw: &[u8]) -> Result<Vec<u8>> {
@@ -787,11 +971,13 @@ fn job_metrics(kind: &str, cli: &str, outcome: &str, claim_ms: u128, stages: &St
 }
 
 pub async fn run() -> Result<()> {
-    let (stop_tx, stop_rx) = mpsc::channel::<()>(1);
+    let (stop_tx, stop_rx) = mpsc::channel::<()>(2);
+    let stop_tx_control = stop_tx.clone();
     #[cfg(unix)]
-    {
+    let sigusr2_drain = {
         let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         let mut update = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
+        let drain = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2())?;
         let update_stop = stop_tx.clone();
         tokio::spawn(async move {
             sigterm.recv().await;
@@ -803,7 +989,8 @@ pub async fn run() -> Result<()> {
             pause_for_update();
             let _ = update_stop.send(()).await;
         });
-    }
+        drain
+    };
     #[cfg(not(unix))]
     drop(stop_tx);
     let base_url = required_env("WORLD_RUNNER_URL")?
@@ -826,7 +1013,10 @@ pub async fn run() -> Result<()> {
         cli::load_device_private_paths()?;
         crate::omp::load_local_auth(&root)?;
     }
-    close_leftover_browser_tabs(&root).await;
+    let control_dir = control::control_dir(&root)?;
+    if !control::other_live_workers(&control_dir, std::process::id()) {
+        close_leftover_browser_tabs(&root).await;
+    }
     spawn_browser_keep_alive(root.clone());
     let storage = RunnerStorage::from_env(&root, runner_id).await?;
     for name in [
@@ -873,29 +1063,65 @@ pub async fn run() -> Result<()> {
         token,
     };
     let outbox = Outbox::open(&root, Arc::new(api.clone()))?;
-    listen_for_mcp(api.clone(), &root).await?;
-    if let Err(error) = listen_for_browser(&root) {
-        warn!(error = %format!("{error:#}"), "The agent browser is off on this runner, its socket could not open");
+    let _ = tokio::fs::remove_file(root.join("busy")).await;
+    let worker_version = std::env::var(control::VERSION_ENV)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| env!("WORLD_BUILD").to_string());
+    let config_hash = std::env::var(control::CONFIG_HASH_ENV).unwrap_or_default();
+    let control_handle = Arc::new(control::ControlHandle::new(
+        worker_version,
+        config_hash,
+        running.clone(),
+        outbox.clone(),
+        stop_tx_control,
+    ));
+    #[cfg(unix)]
+    {
+        let mut sigusr2 = sigusr2_drain;
+        let drain_handle = control_handle.clone();
+        tokio::spawn(async move {
+            if sigusr2.recv().await.is_some() {
+                info!("Runner received SIGUSR2, draining active leases until idle");
+                drain_handle.request_drain();
+            }
+        });
+    }
+    let _control_guard = control::start_in_dir(control_dir.clone(), control_handle.clone())?;
+    let pid = std::process::id();
+    let mut worker_sockets = Vec::new();
+    let mcp_socket = listen_for_mcp_at(api.clone(), cli::socket_path(&root.join(format!("leases/mcp-{pid}.sock")))?).await?;
+    worker_sockets.push(mcp_socket);
+    match crate::browser::socket_for_worker(&root, pid) {
+        Ok(browser_sock) => match listen_for_browser_at(&root, browser_sock.clone()) {
+            Ok(()) => worker_sockets.push(browser_sock),
+            Err(error) => warn!(error = %format!("{error:#}"), "The agent browser is off on this runner, its socket could not open"),
+        },
+        Err(error) => warn!(error = %format!("{error:#}"), "The agent browser is off on this runner, its socket path failed"),
     }
     if crate::mcp_hub::enabled() {
-        crate::mcp_hub::start(cli::socket_path(&root.join(MCP_HUB_SOCKET))?).await?;
+        let hub_sock = cli::socket_path(&root.join(format!("leases/mcp-hub-{pid}.sock")))?;
+        crate::mcp_hub::start(hub_sock.clone()).await?;
+        worker_sockets.push(hub_sock);
     }
     if crate::key_proxy::enabled() {
         crate::key_proxy::start().await?;
     }
     if crate::cmd_hub::enabled() {
-        crate::cmd_hub::start(root.join("cmd-hub").join("hub.sock"), root.join("cmd-hub")).await?;
+        let cmd_sock = root.join("cmd-hub").join(format!("hub-{pid}.sock"));
+        let hub = crate::cmd_hub::start(cmd_sock, root.join("cmd-hub")).await?;
+        worker_sockets.push(hub.socket().to_path_buf());
     }
     if cfg!(target_os = "macos") {
         if let Err(error) = crate::github_gate::start(&root).await {
             warn!(error = %format!("{error:#}"), "GitHub for quests on this Mac is off, its gate could not open");
         }
     }
+    let _socket_cleanup = WorkerSocketCleanup(worker_sockets);
 
-    info!(runner_id = %runner_id, root = %root.display(), "Local runner starting");
-    spawn_busy_file(&root, running.clone());
+    info!(runner_id = %runner_id, pid, root = %root.display(), "Local runner starting");
     watch_disk(root.clone());
-    let runner = runner_loop(api, root, storage.map(Arc::new), budget, running, outbox, stop_rx);
+    let runner = runner_loop(api, root, storage.map(Arc::new), budget, running, outbox, stop_rx, control_handle, control_dir);
     if let Some(health) = health {
         tokio::select! {
             result = runner => result,
@@ -1059,7 +1285,7 @@ async fn pr_check_view(repo: &str, pr_number: i64) -> Result<Value> {
     }
     Ok(serde_json::from_slice(&output.stdout)?)
 }
-
+#[allow(clippy::too_many_arguments)]
 async fn runner_loop(
     api: RunnerApi,
     root: PathBuf,
@@ -1068,6 +1294,8 @@ async fn runner_loop(
     running: Arc<Mutex<BTreeMap<Uuid, String>>>,
     outbox: Outbox,
     mut stop_rx: mpsc::Receiver<()>,
+    control: Arc<control::ControlHandle>,
+    control_dir: PathBuf,
 ) -> Result<()> {
     let chat = Arc::new(Semaphore::new(budget.chat_slots));
     let work = Arc::new(Semaphore::new(budget.work_slots));
@@ -1087,8 +1315,9 @@ async fn runner_loop(
     let _rpc_listener = AbortOnDrop(rpc_listener);
     let github_switch = Arc::new(std::sync::atomic::AtomicU8::new(github_feed::UNKNOWN));
     github_feed::spawn(api.clone(), root.clone(), github_switch.clone());
-    let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel::<anyhow::Error>();
+    let active_progress: ActiveProgress = Arc::new(Mutex::new(BTreeMap::new()));
     let mut cleaned_at = Instant::now();
+    let sweeping = Arc::new(AtomicBool::new(false));
     let rescan = Arc::new(Notify::new());
     workspaces::spawn_usage(root.clone(), rescan.clone());
     let mut clean_requested = false;
@@ -1098,54 +1327,69 @@ async fn runner_loop(
     let mut reported_shells = None;
     let mut poll_outage = Outage::new("poll");
     loop {
-        if let Ok(error) = fatal_rx.try_recv() {
-            return stop_after_fatal(&api, &root, &warm, &running, &outbox, &freed, error).await;
-        }
         if stop_rx.try_recv().is_ok() {
-            return stop_after_sigterm(&api, &root, &warm, &running, &outbox, &freed).await;
+            return stop_after_sigterm(&api, &root, &warm, &running, &active_progress, &outbox, &freed, &control_dir).await;
+        }
+        if control.is_draining() {
+            drop(_listener);
+            drop(_rpc_listener);
+            return drain_until_idle(&api, &root, &warm, &running, &active_progress, &outbox, &freed, &mut stop_rx, &control_dir).await;
         }
         let cleanup_due = cleaned_at.elapsed() >= WORKSPACE_CLEANUP_INTERVAL
             || (cleaned_at.elapsed() >= workspaces::LOW_DISK_RECHECK && workspaces::low_disk(&root));
-        if clean_requested || caches_requested || cleanup_due {
+        if (clean_requested || caches_requested || cleanup_due)
+            && sweeping.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        {
             cleaned_at = Instant::now();
             let modes = workspaces::modes_for(&root, clean_requested, caches_requested);
             clean_requested = false;
             caches_requested = false;
-            for mode in modes {
-                if let Err(error) = workspaces::sweep(&api, &root, mode, &rescan).await {
-                    warn!(error = %format!("{error:#}"), "Failed to remove closed task workspaces");
+            let (api, root, rescan, sweeping) = (api.clone(), root.clone(), rescan.clone(), sweeping.clone());
+            tokio::spawn(async move {
+                struct ResetOnDrop(Arc<AtomicBool>);
+                impl Drop for ResetOnDrop {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
                 }
-            }
+                let _guard = ResetOnDrop(sweeping);
+                for mode in modes {
+                    if let Err(error) = workspaces::sweep(&api, &root, mode, &rescan).await {
+                        warn!(error = %format!("{error:#}"), "Failed to remove closed task workspaces");
+                    }
+                }
+            });
         }
-        let mut uids = JobUid::free();
-        let mut want = |wanted: bool| {
-            let take = wanted && uids > 0;
-            uids -= usize::from(take);
-            take
-        };
-        let shell = want(claims.shell && shells.available_permits() > 0);
         let shells_on = crate::terminal::shells_allowed(&root);
-        let room = loka_shared::terminal::TerminalRoom {
-            shells: claims.terminal && shells_on && terminals.available_permits() > 0,
-            views: claims.terminal && views.available_permits() > 0,
-        };
-        let terminal_room = want(room.any());
         let disk_low = !loka_shared::run_recording::has_room(&root);
-        let work_open = work.available_permits() > 0 && !disk_low;
-        let chat_open = chat.available_permits() > 0;
-        let kinds = if want(chat_open || work_open) { claimable_kinds(chat_open, work_open) } else { Vec::new() };
         let beat = beat_at.is_none_or(|at| at.elapsed() >= HEARTBEAT_INTERVAL) || disk_low != reported_low || reported_shells != Some(shells_on);
+        let mut slots = SlotReservations::reserve(
+            &chat,
+            &work,
+            &shells,
+            &terminals,
+            &views,
+            &pr_checks,
+            SlotDemand {
+                uids: JobUid::free(),
+                disk_low,
+                beat,
+                shell_claims: claims.shell,
+                terminal_claims: claims.terminal,
+                shells_on,
+            },
+        );
         let poll = RunnerPoll {
             heartbeat: beat.then(|| RunnerHeartbeat {
                 capabilities: with_shells(capabilities(), shells_on),
                 leases: held_leases(&running, &outbox),
                 disk_low,
             }),
-            kinds,
-            shell,
-            terminal: terminal_room && room.shells,
-            views: terminal_room && room.views,
-            pr_checks: beat && pr_checks.available_permits() > 0,
+            kinds: slots.kinds(),
+            shell: slots.shell.is_some(),
+            terminal: slots.terminal.is_some(),
+            views: slots.view.is_some(),
+            pr_checks: slots.pr_check.is_some(),
         };
         if poll_outage.failures > 0 && !outbox.finishing().is_empty() {
             outbox.flush(OUTBOX_FLUSH).await;
@@ -1198,7 +1442,7 @@ async fn runner_loop(
             }
         };
         if let Some(check) = polled.pr_check.clone() {
-            if let Ok(permit) = pr_checks.clone().try_acquire_owned() {
+            if let Some(permit) = slots.pr_check.take().or_else(|| pr_checks.clone().try_acquire_owned().ok()) {
                 let api = api.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
@@ -1225,11 +1469,14 @@ async fn runner_loop(
         let claimed = polled.job.is_some() || polled.shell.is_some() || polled.terminal.is_some();
 
         if let Some(job) = polled.shell {
-            let permit = shells.clone().acquire_owned().await?;
-            let uid = JobUid::take().await.context("job uid setup failed");
+            let permit = match slots.shell.take() {
+                Some(permit) => permit,
+                None => shells.clone().acquire_owned().await?,
+            };
             let (api, root) = (api.clone(), root.clone());
             tokio::spawn(async move {
                 let _permit = permit;
+                let uid = JobUid::take().await.context("job uid setup failed");
                 let finished = match uid {
                     Ok(uid) => JobUid::scope(uid, execute_shell(&api, &root, job)).await,
                     Err(error) => api.shell_finish(job.id, &failed_shell(loka_shared::cli_errors::chain(&error))).await,
@@ -1241,12 +1488,17 @@ async fn runner_loop(
         }
 
         if let Some(job) = polled.terminal {
-            let slots = if job.kind == loka_shared::terminal::BROWSER { &views } else { &terminals };
-            let permit = slots.clone().acquire_owned().await?;
-            let uid = JobUid::take().await.context("job uid setup failed");
+            let permit = match if job.kind == loka_shared::terminal::BROWSER { slots.view.take() } else { slots.terminal.take() } {
+                Some(permit) => permit,
+                None => {
+                    let lane = if job.kind == loka_shared::terminal::BROWSER { &views } else { &terminals };
+                    lane.clone().acquire_owned().await?
+                }
+            };
             let (api, root) = (api.clone(), root.clone());
             tokio::spawn(async move {
                 let _permit = permit;
+                let uid = JobUid::take().await.context("job uid setup failed");
                 let finished = match uid {
                     Ok(uid) => JobUid::scope(uid, crate::terminal::run_session(&api, &root, job)).await,
                     Err(error) => Err(error),
@@ -1258,72 +1510,141 @@ async fn runner_loop(
         }
 
         if let Some(job) = polled.job {
-            let lane = if CHAT_KINDS.contains(&job.kind.as_str()) { chat.clone() } else { work.clone() };
-            let permit = lane.acquire_owned().await?;
-            let uid = JobUid::take().await.context("job uid setup failed");
+            let permit = slots.take_job_permit(&job.kind, &chat, &work).await?;
             let lane = outbox.lane(job.lease_id);
-            let (api, root, storage, warm, freed, fatal, running, nudge) = (
+            let (api, root, storage, warm, freed, running, active_progress, nudge) = (
                 api.clone(),
                 root.clone(),
                 storage.clone(),
                 warm.clone(),
                 freed.clone(),
-                fatal_tx.clone(),
                 running.clone(),
+                active_progress.clone(),
                 nudge.clone(),
             );
             let lease_id = job.lease_id;
             let (job_kind, job_cli) = (job.kind.clone(), job.cli.clone());
+            let workspace_key = job.workspace.key.clone();
+            let initial_session_id = select_session_id(
+                None,
+                job.cli_session_id.as_deref(),
+                job.resume,
+                job.fork || job.rewind_to.is_some(),
+            );
+            let pids: SpawnedPids = Arc::new(Mutex::new(Vec::new()));
+            let progress = Arc::new(Mutex::new(RunProgress::new(
+                workspace_key.clone(),
+                initial_session_id,
+                Redactor::new(redaction_values(&job)),
+                pids.clone(),
+            )));
             let span = tracing::info_span!("job", run = %job.run_id, agent = %job.agent_id, kind = %job.kind, lease = %lease_id);
-            running.lock().unwrap().insert(lease_id, job.workspace.key.clone());
+            running.lock().unwrap_or_else(|e| e.into_inner()).insert(lease_id, workspace_key.clone());
+            active_progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(lease_id, progress.clone());
             tokio::spawn(tracing::Instrument::instrument(async move {
-                let workspace_key = job.workspace.key.clone();
-                let stages = Arc::new(Mutex::new(Stages::default()));
-                loka_shared::telemetry::add("runner_jobs_running", &[("kind", &job_kind)], 1.0);
-                let started = Instant::now();
-                let finished = match uid {
-                    Ok(uid) => {
-                        let session = own_temp_session(&job);
-                        JobUid::scope(uid, cli::scope_session_temp(session, execute_job(&api, &root, job, storage.as_deref(), &warm, nudge.clone(), lane.sink(), stages.clone()))).await
-                    }
-                    Err(error) => {
-                        warn!(error = %format!("{error:#}"), "Job uid setup failed");
-                        Ok(failed_completion(workspace_key.clone(), loka_shared::cli_errors::chain(&error)))
-                    }
-                };
-                let execute_ms = started.elapsed().as_millis();
-                let completed_at = Instant::now();
-                let outcome = match &finished {
-                    Ok(completion) if completion.error.is_none() && completion.exit_code == 0 => "ok",
-                    Ok(_) => "failed",
-                    Err(_) => "crashed",
-                };
-                match finished {
-                    Ok(completion) => lane.complete(completion).await,
-                    Err(error) => {
-                        let failure = failed_completion(workspace_key, loka_shared::cli_errors::chain(&error));
-                        let _ = fatal.send(error);
-                        let _ = tokio::time::timeout(FATAL_DRAIN, lane.complete(failure)).await;
+                struct JobCleanup {
+                    lease_id: Uuid,
+                    job_kind: String,
+                    running: Arc<Mutex<BTreeMap<Uuid, String>>>,
+                    active_progress: ActiveProgress,
+                    freed: Arc<Notify>,
+                    _permit: tokio::sync::OwnedSemaphorePermit,
+                }
+                impl Drop for JobCleanup {
+                    fn drop(&mut self) {
+                        loka_shared::telemetry::add("runner_jobs_running", &[("kind", &self.job_kind)], -1.0);
+                        self.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.lease_id);
+                        self.active_progress.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.lease_id);
+                        self.freed.notify_one();
+                        self.freed.notify_waiters();
                     }
                 }
-                let stages = std::mem::take(&mut *stages.lock().unwrap());
+                loka_shared::telemetry::add("runner_jobs_running", &[("kind", &job_kind)], 1.0);
+                let _cleanup = JobCleanup {
+                    lease_id,
+                    job_kind: job_kind.clone(),
+                    running,
+                    active_progress,
+                    freed,
+                    _permit: permit,
+                };
+                let stages = Arc::new(Mutex::new(Stages::default()));
+                let started = Instant::now();
+                let work_stages = stages.clone();
+                let work_progress = progress.clone();
+                let work_workspace_key = workspace_key.clone();
+                let work_sink = lane.sink();
+                let (outcome, execute_ms, complete_ms) = supervise_job(
+                    lease_id,
+                    workspace_key,
+                    progress,
+                    lane,
+                    started,
+                    async move {
+                        let keeper = LeaseKeeper::start(
+                            api.clone(),
+                            root.clone(),
+                            LeaseKeeperConfig {
+                                lease_id: job.lease_id,
+                                job_kind: job.kind.clone(),
+                                keys_version: job.keys_version.clone(),
+                                timeout_secs: job.timeout_secs,
+                                interval: HEARTBEAT_INTERVAL,
+                                immediate_first_beat: claim_ms >= 5_000,
+                                pids,
+                                progress: work_progress.clone(),
+                            },
+                            nudge,
+                        );
+                        let uid = JobUid::take().await.context("job uid setup failed");
+                        match uid {
+                            Ok(uid) => {
+                                let session = own_temp_session(&job);
+                                JobUid::scope(
+                                    uid,
+                                    cli::scope_session_temp(
+                                        session,
+                                        execute_job(
+                                            &api,
+                                            &root,
+                                            job,
+                                            storage.as_deref(),
+                                            &warm,
+                                            keeper,
+                                            work_sink,
+                                            work_stages,
+                                            work_progress,
+                                        ),
+                                    ),
+                                )
+                                .await
+                            }
+                            Err(error) => {
+                                drop(keeper);
+                                warn!(error = %format!("{error:#}"), "Job uid setup failed");
+                                Ok(failed_completion(work_workspace_key, loka_shared::cli_errors::chain(&error)))
+                            }
+                        }
+                    },
+                )
+                .await;
+                let stages = std::mem::take(&mut *stages.lock().unwrap_or_else(|e| e.into_inner()));
                 info!(
                     claim_ms,
                     prepare_ms = ?stages.prepare_ms,
                     run_ms = ?stages.run_ms,
                     checkpoint_ms = ?stages.checkpoint_ms,
                     execute_ms,
-                    complete_ms = completed_at.elapsed().as_millis(),
+                    complete_ms,
                     "Job timing"
                 );
-                job_metrics(&job_kind, &job_cli, outcome, claim_ms, &stages, execute_ms, completed_at.elapsed().as_millis());
-                loka_shared::telemetry::add("runner_jobs_running", &[("kind", &job_kind)], -1.0);
-                drop(permit);
-                running.lock().unwrap().remove(&lease_id);
-                freed.notify_one();
-                freed.notify_waiters();
+                job_metrics(&job_kind, &job_cli, outcome, claim_ms, &stages, execute_ms, complete_ms);
             }, span));
         }
+        drop(slots);
 
         if claimed {
             continue;
@@ -1332,16 +1653,19 @@ async fn runner_loop(
             reconnect_delay().await;
             continue;
         }
-        let idle = if poll.kinds.is_empty() || disk_low { HEARTBEAT_INTERVAL } else { IDLE_WAIT };
+        let busy = !running.lock().unwrap().is_empty() || !outbox.finishing().is_empty();
+        let idle = idle_wait_for(poll.kinds.is_empty(), disk_low, busy);
         tokio::select! {
             _ = wake.notified() => {}
             _ = freed.notified() => {}
             _ = tokio::time::sleep(idle) => {}
-            Some(error) = fatal_rx.recv() => {
-                return stop_after_fatal(&api, &root, &warm, &running, &outbox, &freed, error).await;
+            _ = control.drain_requested() => {
+                drop(_listener);
+                drop(_rpc_listener);
+                return drain_until_idle(&api, &root, &warm, &running, &active_progress, &outbox, &freed, &mut stop_rx, &control_dir).await;
             }
             Some(()) = stop_rx.recv() => {
-                return stop_after_sigterm(&api, &root, &warm, &running, &outbox, &freed).await;
+                return stop_after_sigterm(&api, &root, &warm, &running, &active_progress, &outbox, &freed, &control_dir).await;
             }
         }
     }
@@ -1473,53 +1797,140 @@ async fn execute_shell(api: &RunnerApi, root: &Path, job: ShellJob) -> Result<()
     Ok(())
 }
 
-async fn stop_after_fatal(
+async fn supervise_job<F>(
+    lease_id: Uuid,
+    workspace_key: String,
+    progress: Arc<Mutex<RunProgress>>,
+    lane: outbox::Lane,
+    started: Instant,
+    work: F,
+) -> (&'static str, u128, u128)
+where
+    F: Future<Output = Result<RunnerCompletion>> + Send + 'static,
+{
+    let joined = tokio::spawn(work).await;
+    let execute_ms = started.elapsed().as_millis();
+    let completed_at = Instant::now();
+    let outcome = match joined {
+        Ok(Ok(completion)) => {
+            let outcome = if completion.error.is_none() && completion.exit_code == 0 {
+                "ok"
+            } else {
+                "failed"
+            };
+            lane.complete(completion).await;
+            outcome
+        }
+        Ok(Err(error)) => {
+            error!(%lease_id, error = %format!("{error:#}"), "Runner job failed fatally; isolating failure to this job");
+            let pids = progress.lock().unwrap_or_else(|e| e.into_inner()).pids();
+            terminate_processes(&pids).await;
+            let cp = progress.lock().unwrap_or_else(|e| e.into_inner()).snapshot(false);
+            let failure = checkpointed_failure_completion(workspace_key, loka_shared::cli_errors::chain(&error), Some(cp), true);
+            let _ = tokio::time::timeout(FATAL_DRAIN, lane.complete(failure)).await;
+            "crashed"
+        }
+        Err(join_error) => {
+            let message = panic_message(join_error);
+            error!(%lease_id, panic = %message, "Runner job panicked; isolating failure to this job");
+            let pids = progress.lock().unwrap_or_else(|e| e.into_inner()).pids();
+            terminate_processes(&pids).await;
+            let cp = progress.lock().unwrap_or_else(|e| e.into_inner()).snapshot(false);
+            let failure = checkpointed_failure_completion(workspace_key, message, Some(cp), true);
+            let _ = tokio::time::timeout(FATAL_DRAIN, lane.complete(failure)).await;
+            "crashed"
+        }
+    };
+    (outcome, execute_ms, completed_at.elapsed().as_millis())
+}
+#[allow(clippy::too_many_arguments)]
+async fn drain_until_idle(
     api: &RunnerApi,
     root: &Path,
     warm: &Pool,
     running: &Mutex<BTreeMap<Uuid, String>>,
+    active_progress: &Mutex<BTreeMap<Uuid, Arc<Mutex<RunProgress>>>>,
     outbox: &Outbox,
     freed: &Notify,
-    error: anyhow::Error,
+    stop_rx: &mut mpsc::Receiver<()>,
+    control_dir: &Path,
 ) -> Result<()> {
-    warn!(error = %format!("{error:#}"), "Runner job failed fatally, letting other jobs finish before restarting");
-    let reason = format!("runner restarted after another job failed: {}", loka_shared::cli_errors::chain(&error));
-    wind_down(api, warm, running, outbox, freed, FATAL_DRAIN, reason).await;
-    close_leftover_browser_tabs(root).await;
-    Err(error)
+    info!("Runner entering drain mode; stopping new claims while active leases finish");
+    warm.clear();
+    loop {
+        let held = held_leases(running, outbox);
+        if held.is_empty() {
+            info!("Draining runner has no remaining active leases; exiting cleanly");
+            if !control::other_live_workers(control_dir, std::process::id()) {
+                close_leftover_browser_tabs(root).await;
+            }
+            return Ok(());
+        }
+        match tokio::time::timeout(HEARTBEAT_INTERVAL, api.heartbeat_runner(&held)).await {
+            Ok(Err(error)) => warn!(error = %format!("{error:#}"), "Draining runner heartbeat failed"),
+            Err(_) => warn!("Draining runner heartbeat timed out"),
+            Ok(Ok(_)) => {}
+        }
+        let freed_wait = freed.notified();
+        tokio::pin!(freed_wait);
+        freed_wait.as_mut().enable();
+        let settled_wait = outbox.settled_notified();
+        tokio::pin!(settled_wait);
+        settled_wait.as_mut().enable();
+        if held_leases(running, outbox).is_empty() {
+            continue;
+        }
+        let outbox_only = running.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && !outbox.finishing().is_empty();
+        tokio::select! {
+            _ = &mut freed_wait => {}
+            _ = &mut settled_wait => {}
+            _ = outbox.flush(HEARTBEAT_INTERVAL), if outbox_only => {}
+            _ = tokio::time::sleep(HEARTBEAT_INTERVAL) => {}
+            Some(()) = stop_rx.recv() => {
+                return stop_after_sigterm(api, root, warm, running, active_progress, outbox, freed, control_dir).await;
+            }
+        }
+    }
 }
-
+#[allow(clippy::too_many_arguments)]
 async fn stop_after_sigterm(
     api: &RunnerApi,
     root: &Path,
     warm: &Pool,
     running: &Mutex<BTreeMap<Uuid, String>>,
+    active_progress: &Mutex<BTreeMap<Uuid, Arc<Mutex<RunProgress>>>>,
     outbox: &Outbox,
     freed: &Notify,
+    control_dir: &Path,
 ) -> Result<()> {
     if pausing_for_update() {
-        wind_down(api, warm, running, outbox, freed, UPDATE_DRAIN, loka_shared::run_causes::UPDATE_PAUSE.to_string()).await;
-        close_leftover_browser_tabs(root).await;
+        wind_down(api, warm, running, active_progress, outbox, freed, UPDATE_DRAIN, loka_shared::run_causes::UPDATE_PAUSE.to_string()).await;
+        if !control::other_live_workers(control_dir, std::process::id()) {
+            close_leftover_browser_tabs(root).await;
+        }
         return Ok(());
     }
     let drain = Duration::from_secs(cli::env_secs("WORLD_RUNNER_DRAIN_SECS", FATAL_DRAIN.as_secs()));
     info!(drain_secs = drain.as_secs(), "Runner received SIGTERM, letting running jobs finish before stopping");
-    wind_down(api, warm, running, outbox, freed, drain, "runner stopped before the job finished".to_string()).await;
-    close_leftover_browser_tabs(root).await;
+    wind_down(api, warm, running, active_progress, outbox, freed, drain, RUNNER_INTERRUPTED_ERROR.to_string()).await;
+    if !control::other_live_workers(control_dir, std::process::id()) {
+        close_leftover_browser_tabs(root).await;
+    }
     Ok(())
 }
-
+#[allow(clippy::too_many_arguments)]
 async fn wind_down(
     api: &RunnerApi,
     warm: &Pool,
     running: &Mutex<BTreeMap<Uuid, String>>,
+    active_progress: &Mutex<BTreeMap<Uuid, Arc<Mutex<RunProgress>>>>,
     outbox: &Outbox,
     freed: &Notify,
     drain: Duration,
     reason: String,
 ) {
     let deadline = tokio::time::Instant::now() + drain;
-    while !running.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
+    while !running.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && tokio::time::Instant::now() < deadline {
         let beat_deadline = deadline.min(tokio::time::Instant::now() + HEARTBEAT_INTERVAL);
         let held = held_leases(running, outbox);
         match tokio::time::timeout_at(beat_deadline, api.heartbeat_runner(&held)).await {
@@ -1529,9 +1940,26 @@ async fn wind_down(
         }
         let _ = tokio::time::timeout_at(deadline.min(tokio::time::Instant::now() + HEARTBEAT_INTERVAL), freed.notified()).await;
     }
-    let unfinished = std::mem::take(&mut *running.lock().unwrap());
+    let unfinished = std::mem::take(&mut *running.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut progress_map = std::mem::take(&mut *active_progress.lock().unwrap_or_else(|e| e.into_inner()));
     for (lease_id, workspace_key) in unfinished {
-        let failure = failed_completion(workspace_key, reason.clone());
+        let checkpoint = match progress_map.remove(&lease_id) {
+            Some(progress) => {
+                let pids = progress.lock().unwrap_or_else(|e| e.into_inner()).pids();
+                terminate_processes(&pids).await;
+                refresh_git_head(&progress, Duration::from_secs(1)).await;
+                progress.lock().unwrap_or_else(|e| e.into_inner()).snapshot(true)
+            }
+            None => RunCheckpoint {
+                cli_session_id: None,
+                workspace_key: workspace_key.clone(),
+                last_tool_seq: 0,
+                git_head: None,
+                partial_output: None,
+                interrupted: true,
+            },
+        };
+        let failure = checkpointed_failure_completion(workspace_key, reason.clone(), Some(checkpoint), true);
         if tokio::time::timeout(Duration::from_secs(10), outbox.complete(lease_id, failure)).await.is_err() {
             warn!(%lease_id, "Loka did not take an unfinished job's report before stopping, it stays queued for the next start");
         }
@@ -1575,6 +2003,22 @@ fn failed_completion(workspace_key: String, error: String) -> RunnerCompletion {
     }
 }
 
+fn checkpointed_failure_completion(
+    workspace_key: String,
+    error: String,
+    checkpoint: Option<RunCheckpoint>,
+    retryable: bool,
+) -> RunnerCompletion {
+    let mut completion = failed_completion(workspace_key, error);
+    completion.retryable = retryable;
+    if let Some(cp) = checkpoint {
+        completion.session_id = cp.cli_session_id.clone();
+        completion.output = cp.partial_output.clone().unwrap_or_default();
+        completion.checkpoint = cp.encode().ok();
+    }
+    completion
+}
+
 fn runner_platform() -> &'static str {
     std::env::consts::OS
 }
@@ -1594,6 +2038,264 @@ fn own_temp_session(job: &RunnerJob) -> Option<Uuid> {
     matches!(job.kind.as_str(), "direct" | "quick").then_some(job.session_id)
 }
 
+struct SlotDemand {
+    uids: usize,
+    disk_low: bool,
+    beat: bool,
+    shell_claims: bool,
+    terminal_claims: bool,
+    shells_on: bool,
+}
+
+struct SlotReservations {
+    chat: Option<tokio::sync::OwnedSemaphorePermit>,
+    work: Option<tokio::sync::OwnedSemaphorePermit>,
+    shell: Option<tokio::sync::OwnedSemaphorePermit>,
+    terminal: Option<tokio::sync::OwnedSemaphorePermit>,
+    view: Option<tokio::sync::OwnedSemaphorePermit>,
+    pr_check: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl SlotReservations {
+    #[allow(clippy::too_many_arguments)]
+    fn reserve(
+        chat: &Arc<Semaphore>,
+        work: &Arc<Semaphore>,
+        shells: &Arc<Semaphore>,
+        terminals: &Arc<Semaphore>,
+        views: &Arc<Semaphore>,
+        pr_checks: &Arc<Semaphore>,
+        demand: SlotDemand,
+    ) -> Self {
+        let mut uids = demand.uids;
+        let shell = if demand.shell_claims && uids > 0 {
+            shells.clone().try_acquire_owned().ok().inspect(|_| {
+                uids -= 1;
+            })
+        } else {
+            None
+        };
+        let mut terminal = None;
+        let mut view = None;
+        if demand.terminal_claims && uids > 0 {
+            if demand.shells_on {
+                terminal = terminals.clone().try_acquire_owned().ok();
+            }
+            view = views.clone().try_acquire_owned().ok();
+            if terminal.is_some() || view.is_some() {
+                uids -= 1;
+            }
+        }
+        let mut chat_permit = None;
+        let mut work_permit = None;
+        if uids > 0 {
+            chat_permit = chat.clone().try_acquire_owned().ok();
+            if !demand.disk_low {
+                work_permit = work.clone().try_acquire_owned().ok();
+            }
+        }
+        let pr_check = if demand.beat { pr_checks.clone().try_acquire_owned().ok() } else { None };
+        Self { chat: chat_permit, work: work_permit, shell, terminal, view, pr_check }
+    }
+
+    fn kinds(&self) -> Vec<String> {
+        if self.chat.is_some() || self.work.is_some() {
+            claimable_kinds(self.chat.is_some(), self.work.is_some())
+        } else {
+            Vec::new()
+        }
+    }
+
+    async fn take_job_permit(
+        &mut self,
+        kind: &str,
+        chat: &Arc<Semaphore>,
+        work: &Arc<Semaphore>,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        let is_chat = CHAT_KINDS.contains(&kind);
+        if is_chat {
+            if let Some(permit) = self.chat.take() {
+                return Ok(permit);
+            }
+            Ok(chat.clone().acquire_owned().await?)
+        } else {
+            if let Some(permit) = self.work.take() {
+                return Ok(permit);
+            }
+            Ok(work.clone().acquire_owned().await?)
+        }
+    }
+}
+
+fn idle_wait_for(kinds_empty: bool, disk_low: bool, busy: bool) -> Duration {
+    if kinds_empty || disk_low || busy {
+        HEARTBEAT_INTERVAL
+    } else {
+        IDLE_WAIT
+    }
+}
+
+struct LeaseKeeperConfig {
+    lease_id: Uuid,
+    job_kind: String,
+    keys_version: Option<String>,
+    timeout_secs: u64,
+    interval: Duration,
+    immediate_first_beat: bool,
+    pids: SpawnedPids,
+    progress: Arc<Mutex<RunProgress>>,
+}
+
+struct LeaseKeeper {
+    pids: SpawnedPids,
+    keys_changed: Arc<Notify>,
+    steer_slot: Arc<Mutex<Option<cli::SteerSender>>>,
+    delivered: Arc<Mutex<Vec<Uuid>>>,
+    nudge: Arc<Notify>,
+    timeout_rx: tokio::sync::watch::Receiver<u64>,
+    stop_rx: tokio::sync::oneshot::Receiver<anyhow::Error>,
+    _task: AbortOnDrop,
+}
+
+impl LeaseKeeper {
+    fn start(api: RunnerApi, root: PathBuf, config: LeaseKeeperConfig, nudge: Arc<Notify>) -> Self {
+        let pids = config.pids.clone();
+        let keys_changed = Arc::new(Notify::new());
+        let steer_slot: Arc<Mutex<Option<cli::SteerSender>>> = Arc::new(Mutex::new(None));
+        let delivered: Arc<Mutex<Vec<Uuid>>> = Arc::new(Mutex::new(Vec::new()));
+        let (timeout_tx, timeout_rx) = tokio::sync::watch::channel(config.timeout_secs);
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let task_pids = pids.clone();
+        let task_keys = keys_changed.clone();
+        let task_steer = steer_slot.clone();
+        let task_delivered = delivered.clone();
+        let task_nudge = nudge.clone();
+        let task_progress = config.progress.clone();
+        let handle = tokio::spawn(async move {
+            let mut heartbeat = tokio::time::interval(config.interval);
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            if !config.immediate_first_beat {
+                heartbeat.tick().await;
+            }
+            let lease_ttl = Duration::from_secs(RUNNER_LEASE_SECONDS as u64);
+            let outage_limit = Duration::from_secs(loka_shared::runners::away_grace_secs(runner_platform()) as u64);
+            let mut renewed_at = Instant::now();
+            let mut renewed_wall = SystemTime::now();
+            let started_wall = renewed_wall;
+            let deadline = Duration::from_secs(config.timeout_secs.max(1));
+            let mut limit_secs = config.timeout_secs;
+            let mut inflight: std::collections::HashMap<Uuid, bool> = std::collections::HashMap::new();
+            let mut acked: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+            let mut first = config.immediate_first_beat;
+            loop {
+                if first {
+                    first = false;
+                    heartbeat.tick().await;
+                } else {
+                    let watch_nudge = task_steer.lock().unwrap().is_some() || WORK_KINDS.contains(&config.job_kind.as_str());
+                    tokio::select! {
+                        _ = heartbeat.tick() => {}
+                        _ = task_nudge.notified(), if watch_nudge => {
+                            if renewed_at.elapsed() < Duration::from_millis(250) {
+                                tokio::time::sleep(Duration::from_millis(250)).await;
+                            }
+                        }
+                    }
+                }
+                refresh_git_head(&task_progress, GIT_HEAD_TIMEOUT).await;
+                let checkpoint = task_progress
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .snapshot(false);
+                let sender_now = task_steer.lock().unwrap().clone();
+                let beat = LeaseBeat {
+                    steer: sender_now.is_some(),
+                    delivered: task_delivered.lock().unwrap().iter().filter(|id| !acked.contains(id)).copied().collect(),
+                    checkpoint: Some(checkpoint),
+                };
+                let renewal = tokio::time::timeout(HEARTBEAT_INTERVAL, api.heartbeat_lease(config.lease_id, Some(&beat)))
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow!("lease heartbeat timed out")));
+                match renewal {
+                    Ok(Some(LeaseSteers { steers, timeout_secs, keys, apps, host_grants, repo, base_branch, command_rules })) => {
+                        acked.extend(beat.delivered.iter().copied());
+                        if let Some(grants) = host_grants {
+                            crate::host_exec::set_grants(config.lease_id, grants);
+                        }
+                        if let Some(repo) = repo {
+                            crate::github_gate::set_repo(config.lease_id, &repo, base_branch.as_deref());
+                        }
+                        if let Some(policy) = command_rules {
+                            crate::cmd_hub::set_command_rules(config.lease_id, policy);
+                        }
+                        if let Some(on) = apps {
+                            crate::apps::set_granted(&root, config.lease_id, on);
+                        }
+                        renewed_at = Instant::now();
+                        renewed_wall = SystemTime::now();
+                        if keys.is_some() && config.keys_version.is_some() && keys != config.keys_version {
+                            info!(lease_id = %config.lease_id, "A key this run uses changed or was revoked, so its MCP servers stop");
+                            task_keys.notify_one();
+                        }
+                        if let Some(secs) = timeout_secs.filter(|secs| *secs != limit_secs) {
+                            limit_secs = secs;
+                            let _ = timeout_tx.send(secs);
+                            info!(lease_id = %config.lease_id, secs, "Job time limit changed");
+                        }
+                        if let Some(sender) = sender_now {
+                            for steer in steers {
+                                if let Some(sent_interrupt) = inflight.get(&steer.id).copied() {
+                                    if sent_interrupt || !steer.interrupt {
+                                        continue;
+                                    }
+                                }
+                                inflight.insert(steer.id, steer.interrupt);
+                                let sender = sender.clone();
+                                let delivered = task_delivered.clone();
+                                let nudge = task_nudge.clone();
+                                tokio::spawn(async move {
+                                    if cli::deliver(&sender, steer.text, steer.interrupt).await {
+                                        info!(followup = %steer.id, interrupt = steer.interrupt, "Steered follow-up into running job");
+                                        let mut list = delivered.lock().unwrap();
+                                        if !list.contains(&steer.id) {
+                                            list.push(steer.id);
+                                        }
+                                        drop(list);
+                                        nudge.notify_waiters();
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        terminate_processes(&task_pids).await;
+                        let slept = renewed_wall.elapsed().unwrap_or_default() > renewed_at.elapsed() + lease_ttl;
+                        let past_deadline = started_wall.elapsed().unwrap_or_default() >= deadline;
+                        let _ = stop_tx.send(anyhow!(match (slept, past_deadline) {
+                            (true, true) => "run reached its time limit while this device was asleep",
+                            (true, false) => "runner lease ended while this device was asleep, so the run was stopped",
+                            (false, _) => "runner lease was cancelled or revoked",
+                        }));
+                        return;
+                    }
+                    Err(error) => {
+                        let unrenewed = renewed_at.elapsed();
+                        if unrenewed < HEARTBEAT_INTERVAL * 2 || unrenewed.as_secs() % OUTAGE_REMINDER.as_secs() < HEARTBEAT_INTERVAL.as_secs() {
+                            warn!(error = %format!("{error:#}"), lease_id = %config.lease_id, unrenewed_secs = unrenewed.as_secs(), "Loka is unreachable, the job keeps running and reports when it is back");
+                        }
+                        if unrenewed >= outage_limit {
+                            terminate_processes(&task_pids).await;
+                            let _ = stop_tx.send(anyhow!("runner could not reach Loka for {} minutes, so the run was stopped", outage_limit.as_secs() / 60));
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        Self { pids, keys_changed, steer_slot, delivered, nudge, timeout_rx, stop_rx, _task: AbortOnDrop(handle) }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute_job(
     api: &RunnerApi,
@@ -1601,9 +2303,10 @@ async fn execute_job(
     job: RunnerJob,
     storage: Option<&RunnerStorage>,
     warm: &Pool,
-    nudge: Arc<Notify>,
+    mut keeper: LeaseKeeper,
     events: EventSink,
     stages: Arc<Mutex<Stages>>,
+    progress: Arc<Mutex<RunProgress>>,
 ) -> Result<RunnerCompletion> {
     let job = start_fresh_if_transcript_missing(job, storage);
     let workspace_key = job.workspace.key.clone();
@@ -1611,17 +2314,19 @@ async fn execute_job(
     let checkpointed = Arc::new(AtomicBool::new(false));
     let started_session_id = Arc::new(Mutex::new(None));
     let transcript_span: Arc<Mutex<Option<loka_shared::transcripts::TranscriptSpan>>> = Arc::new(Mutex::new(None));
-    let pids = Arc::new(Mutex::new(Vec::new()));
-    let keys_changed = Arc::new(Notify::new());
+    let pids = keeper.pids.clone();
+    let keys_changed = keeper.keys_changed.clone();
+    let delivered = keeper.delivered.clone();
     let steering = (matches!(job.kind.as_str(), "task" | "followup" | "direct") && !job.lean && cli::steerable(&job.cli))
         .then(tokio::sync::mpsc::unbounded_channel);
     let (steer_sender, steer_receiver) = match steering {
         Some((sender, receiver)) => (Some(sender), Some(receiver)),
         None => (None, None),
     };
-    let delivered: Arc<Mutex<Vec<Uuid>>> = Arc::new(Mutex::new(Vec::new()));
-    let mut inflight: std::collections::HashMap<Uuid, bool> = std::collections::HashMap::new();
-    let mut acked: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+    if let Some(sender) = steer_sender {
+        *keeper.steer_slot.lock().unwrap() = Some(sender);
+        keeper.nudge.notify_waiters();
+    }
     let mut event_drain = None;
     let job_ref = &job;
     let job_state = JobState {
@@ -1630,9 +2335,10 @@ async fn execute_job(
         started_session_id: started_session_id.clone(),
         transcript_span: transcript_span.clone(),
         pids: pids.clone(),
+        progress: progress.clone(),
         steer: steer_receiver,
         stages,
-        keys_changed: keys_changed.clone(),
+        keys_changed,
         events,
         live: Some(LiveSink::new(api.clone(), job.lease_id)),
         lease_check: gate_lease_check(api),
@@ -1654,112 +2360,18 @@ async fn execute_job(
         }
         outcome
     });
-    let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
-    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    heartbeat.tick().await;
     let started_at = tokio::time::Instant::now();
-    let mut limit_secs = job.timeout_secs;
     let timeout = tokio::time::sleep(Duration::from_secs(job.timeout_secs.max(1)));
     tokio::pin!(timeout);
-    let lease_ttl = Duration::from_secs(RUNNER_LEASE_SECONDS as u64);
-    let outage_limit = Duration::from_secs(loka_shared::runners::away_grace_secs(runner_platform()) as u64);
-    let mut renewed_at = Instant::now();
-    let mut renewed_wall = SystemTime::now();
-    let started_wall = renewed_wall;
-    let deadline = Duration::from_secs(job.timeout_secs.max(1));
     let result = loop {
         tokio::select! {
             result = &mut execution => break result,
-            _ = async {
-                let watch_nudge = steer_sender.is_some() || WORK_KINDS.contains(&job.kind.as_str());
-                tokio::select! {
-                    _ = heartbeat.tick() => {}
-                    _ = nudge.notified(), if watch_nudge => {
-                        if renewed_at.elapsed() < Duration::from_millis(250) {
-                            tokio::time::sleep(Duration::from_millis(250)).await;
-                        }
-                    }
-                }
-            } => {
-                let beat = LeaseBeat {
-                    steer: steer_sender.is_some(),
-                    delivered: delivered.lock().unwrap().iter().filter(|id| !acked.contains(id)).copied().collect(),
-                };
-                let renewal = tokio::time::timeout(HEARTBEAT_INTERVAL, api.heartbeat_lease(job.lease_id, Some(&beat)))
-                    .await
-                    .unwrap_or_else(|_| Err(anyhow!("lease heartbeat timed out")));
-                match renewal {
-                    Ok(Some(LeaseSteers { steers, timeout_secs, keys, apps, host_grants, repo, base_branch, command_rules })) => {
-                        acked.extend(beat.delivered.iter().copied());
-                        if let Some(grants) = host_grants {
-                            crate::host_exec::set_grants(job.lease_id, grants);
-                        }
-                        if let Some(repo) = repo {
-                            crate::github_gate::set_repo(job.lease_id, &repo, base_branch.as_deref());
-                        }
-                        if let Some(policy) = command_rules {
-                            crate::cmd_hub::set_command_rules(job.lease_id, policy);
-                        }
-                        if let Some(on) = apps {
-                            crate::apps::set_granted(root, job.lease_id, on);
-                        }
-                        renewed_at = Instant::now();
-                        renewed_wall = SystemTime::now();
-                        if keys.is_some() && job.keys_version.is_some() && keys != job.keys_version {
-                            info!(lease_id = %job.lease_id, "A key this run uses changed or was revoked, so its MCP servers stop");
-                            keys_changed.notify_one();
-                        }
-                        if let Some(secs) = timeout_secs.filter(|secs| *secs != limit_secs) {
-                            limit_secs = secs;
-                            timeout.as_mut().reset(started_at + Duration::from_secs(secs.max(1)));
-                            info!(lease_id = %job.lease_id, secs, "Job time limit changed");
-                        }
-                        if let Some(sender) = &steer_sender {
-                            for steer in steers {
-                                if let Some(sent_interrupt) = inflight.get(&steer.id).copied() {
-                                    if sent_interrupt || !steer.interrupt {
-                                        continue;
-                                    }
-                                }
-                                inflight.insert(steer.id, steer.interrupt);
-                                let sender = sender.clone();
-                                let delivered = delivered.clone();
-                                let nudge = nudge.clone();
-                                tokio::spawn(async move {
-                                    if cli::deliver(&sender, steer.text, steer.interrupt).await {
-                                        info!(followup = %steer.id, interrupt = steer.interrupt, "Steered follow-up into running job");
-                                        let mut list = delivered.lock().unwrap();
-                                        if !list.contains(&steer.id) {
-                                            list.push(steer.id);
-                                        }
-                                        drop(list);
-                                        nudge.notify_waiters();
-                                    }
-                                });
-                            }
-                        }
-                    }
-                    Ok(None) => {
-                        terminate_processes(&pids).await;
-                        let slept = renewed_wall.elapsed().unwrap_or_default() > renewed_at.elapsed() + lease_ttl;
-                        let past_deadline = started_wall.elapsed().unwrap_or_default() >= deadline;
-                        break Err(anyhow!(match (slept, past_deadline) {
-                            (true, true) => "run reached its time limit while this device was asleep",
-                            (true, false) => "runner lease ended while this device was asleep, so the run was stopped",
-                            (false, _) => "runner lease was cancelled or revoked",
-                        }));
-                    }
-                    Err(error) => {
-                        let unrenewed = renewed_at.elapsed();
-                        if unrenewed < HEARTBEAT_INTERVAL * 2 || unrenewed.as_secs() % OUTAGE_REMINDER.as_secs() < HEARTBEAT_INTERVAL.as_secs() {
-                            warn!(error = %format!("{error:#}"), lease_id = %job.lease_id, unrenewed_secs = unrenewed.as_secs(), "Loka is unreachable, the job keeps running and reports when it is back");
-                        }
-                        if unrenewed >= outage_limit {
-                            terminate_processes(&pids).await;
-                            break Err(anyhow!("runner could not reach Loka for {} minutes, so the run was stopped", outage_limit.as_secs() / 60));
-                        }
-                    }
-                }
+            stopped = &mut keeper.stop_rx => {
+                break Err(stopped.unwrap_or_else(|_| anyhow!("lease heartbeat task ended unexpectedly")));
+            }
+            Ok(()) = keeper.timeout_rx.changed() => {
+                let secs = *keeper.timeout_rx.borrow();
+                timeout.as_mut().reset(started_at + Duration::from_secs(secs.max(1)));
             }
             _ = &mut timeout => {
                 terminate_processes(&pids).await;
@@ -1771,6 +2383,7 @@ async fn execute_job(
             }
         }
     };
+    drop(keeper);
     drop(execution);
     finish_event_drain(&mut event_drain).await;
     close_run_browser_tabs(root, &job).await;
@@ -1856,12 +2469,28 @@ async fn execute_job(
                     captured_span = Some(span);
                 }
             }
+            refresh_git_head(&progress, Duration::from_secs(1)).await;
+            let interrupted = pausing_for_update();
+            let mut cp = progress.lock().unwrap_or_else(|e| e.into_inner()).snapshot(interrupted);
+            if cp.cli_session_id.is_none() {
+                cp.cli_session_id = session_id.clone();
+            }
+            let has_progress = cp.cli_session_id.is_some()
+                || cp.last_tool_seq > 0
+                || cp.partial_output.is_some()
+                || cp.interrupted;
             let mut completion = errored_completion(
                 &error,
                 session_id,
                 workspace_key,
-                pausing_for_update(),
+                interrupted,
             );
+            if has_progress {
+                if let Some(partial) = cp.partial_output.clone() {
+                    completion.output = partial;
+                }
+                completion.checkpoint = cp.encode().ok();
+            }
             completion.transcript_span = captured_span;
             completion
         }
@@ -2010,6 +2639,7 @@ struct JobState {
     started_session_id: Arc<Mutex<Option<String>>>,
     transcript_span: Arc<Mutex<Option<loka_shared::transcripts::TranscriptSpan>>>,
     pids: SpawnedPids,
+    progress: Arc<Mutex<RunProgress>>,
     steer: Option<cli::SteerReceiver>,
     stages: Arc<Mutex<Stages>>,
     keys_changed: Arc<Notify>,
@@ -2100,7 +2730,7 @@ async fn execute_job_inner(
     state: JobState,
     event_drain: &mut Option<tokio::task::JoinHandle<()>>,
 ) -> Result<ExecutionOutcome> {
-    let JobState { state_may_change, checkpointed, started_session_id, transcript_span, pids, steer, stages, keys_changed, events, live, lease_check, repo_check, grant_claim, grant_refresh, rules_refresh } = state;
+    let JobState { state_may_change, checkpointed, started_session_id, transcript_span, pids, progress, steer, stages, keys_changed, events, live, lease_check, repo_check, grant_claim, grant_refresh, rules_refresh } = state;
     let claimed_at = SystemTime::now();
     let prepare_started = Instant::now();
     if CHAT_KINDS.contains(&job.kind.as_str()) {
@@ -2150,6 +2780,10 @@ async fn execute_job_inner(
     } else {
         base_workspace
     };
+    progress
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_workspace(workspace.clone());
     if let ("task" | "followup", Some(repo)) = (job.kind.as_str(), job.workspace.repo.as_deref()) {
         build_cache::seed_quest(&work_root, repo, &workspace).await;
     }
@@ -2183,17 +2817,28 @@ async fn execute_job_inner(
     if let Some(launcher) = &apps_launcher {
         let dir = secure_create_dir(&root.join("skills"), Path::new(&job.session_id.to_string()), false).await?;
         let path = dir.join("apps.md");
-        tokio::fs::write(&path, crate::apps::skill(launcher)).await?;
-        skills.push(path);
+        let body = crate::apps::skill(launcher);
+        tokio::fs::write(&path, &body).await?;
+        skills.push(MaterializedSkill {
+            name: "apps".to_string(),
+            description: skill_description("", &body),
+            path,
+        });
     }
     let screen = !room_answer && storage.is_none() && crate::screen::wanted(&job.kind) && crate::screen::allowed();
     let screen_launcher = if screen { crate::screen::launcher(job.agent_id) } else { None };
     if let Some(launcher) = &screen_launcher {
         let dir = secure_create_dir(&root.join("skills"), Path::new(&job.session_id.to_string()), false).await?;
         let path = dir.join("screen.md");
-        tokio::fs::write(&path, crate::screen::skill(launcher)).await?;
-        skills.push(path);
+        let body = crate::screen::skill(launcher);
+        tokio::fs::write(&path, &body).await?;
+        skills.push(MaterializedSkill {
+            name: "screen".to_string(),
+            description: skill_description("", &body),
+            path,
+        });
     }
+    let skill_paths: Vec<PathBuf> = skills.iter().map(|skill| skill.path.clone()).collect();
     let images = materialize_images(&work_root, job).await?;
     let files_note = materialize_files(&work_root, job).await?;
     let mut sent = job.context_sent.clone();
@@ -2400,11 +3045,17 @@ async fn execute_job_inner(
         secret_values.extend(broker.secret_values());
     }
     let secrets = Redactor::new(secret_values);
+    progress
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_redactor(secrets.clone());
     let _active_job_secrets = crate::transcripts::redact::ActiveJobSecretsGuard::register(job.lease_id, &secrets);
     let event_secrets = secrets.clone();
     let observed_session_id = started_session_id.clone();
     let tool_timing = job.tool_timing;
     let run_kind = job.kind.clone();
+    let drain_pids = pids.clone();
+    let drain_progress = progress.clone();
     *event_drain = Some(tokio::spawn(async move {
         drain_events(
             event_rx,
@@ -2413,7 +3064,8 @@ async fn execute_job_inner(
             run_kind,
             event_secrets,
             observed_session_id,
-            pids,
+            drain_pids,
+            drain_progress,
             tool_timing,
         )
         .await;
@@ -2442,7 +3094,7 @@ async fn execute_job_inner(
         steer: steer.map(cli::SteerSlot::new).unwrap_or_default(),
         omp_models,
         provider_keys: job.provider_keys.clone(),
-        readable_files: readable_files_for_job(job, &skills),
+        readable_files: readable_files_for_job(job, &skill_paths),
     };
     state_may_change.store(true, Ordering::Release);
     stages.lock().unwrap().prepare_ms = Some(prepare_started.elapsed().as_millis());
@@ -2504,13 +3156,13 @@ async fn execute_job_inner(
         }
     };
     let broker_for_redaction = vertex_broker.clone();
-    let mut cli = Box::pin(async {
+    let mut cli = Box::pin(cli::record_spawns(pids.clone(), async {
         match (local_auth, vertex_broker) {
             (Some(auth), _) => auth.run(cli).await,
             (None, Some(plan)) => crate::vertex_broker::scope_plan(plan, cli).await,
             (None, None) => cli.await,
         }
-    });
+    }));
     let outcome = (&mut cli).await;
     drop(cli);
     drop(mcp_lease);
@@ -3085,6 +3737,7 @@ async fn drain_events(
     secrets: Redactor,
     started_session_id: Arc<Mutex<Option<String>>>,
     pids: SpawnedPids,
+    progress: Arc<Mutex<RunProgress>>,
     tool_timing: bool,
 ) {
     let started = Instant::now();
@@ -3105,8 +3758,17 @@ async fn drain_events(
                 match &event {
                     StreamEvent::SessionStarted { session_id } => {
                         *started_session_id.lock().unwrap() = Some(session_id.clone());
+                        progress
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .set_session_id(session_id.clone());
                     }
-                    StreamEvent::Spawned { pid } => pids.lock().unwrap().push((*pid, cli::process_start(*pid))),
+                    StreamEvent::Spawned { pid } => {
+                        let mut list = pids.lock().unwrap();
+                        if !list.iter().any(|(existing, _)| *existing == *pid) {
+                            list.push((*pid, cli::process_start(*pid)));
+                        }
+                    }
                     StreamEvent::Usage(usage) => {
                         if let Some(usage) = usage_throttle.push(*usage) {
                             forward_usage(&sender, usage);
@@ -3126,12 +3788,26 @@ async fn drain_events(
                         continue;
                     }
                     StreamEvent::TextDelta { text, done } => {
+                        progress
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push_text_delta(text);
                         if let (Some(c), Some(sink)) = (coalescer.as_mut(), live.as_ref()) {
                             sink.push(c.push_text(text, *done, elapsed_ms(started)));
                         }
                         continue;
                     }
+                    StreamEvent::AssistantText(text) => {
+                        progress
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push_assistant_text(text);
+                    }
                     StreamEvent::ToolUse { .. } => {
+                        progress
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .on_tool_use();
                         if let (Some(c), Some(sink)) = (coalescer.as_mut(), live.as_ref()) {
                             sink.push(c.on_tool(elapsed_ms(started)));
                         }
@@ -3292,11 +3968,11 @@ fn collect_json_secrets(value: &Value, sensitive: bool, named: bool, values: &mu
     }
 }
 
-async fn listen_for_mcp(api: RunnerApi, root: &Path) -> Result<()> {
-    let path = cli::socket_path(&root.join(MCP_SOCKET))?;
+async fn listen_for_mcp_at(api: RunnerApi, path: PathBuf) -> Result<PathBuf> {
     let _ = tokio::fs::remove_file(&path).await;
     let listener = tokio::net::UnixListener::bind(&path).with_context(|| format!("could not open the runner MCP socket {}", path.display()))?;
     cli::share_with_jobs(&path, 0o666)?;
+    *ACTIVE_MCP_SOCKET.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
     tokio::spawn(async move {
         loop {
             match listener.accept().await {
@@ -3315,16 +3991,24 @@ async fn listen_for_mcp(api: RunnerApi, root: &Path) -> Result<()> {
             }
         }
     });
-    Ok(())
+    Ok(path)
 }
 
 const MAX_MCP_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
 
 async fn relay_mcp(api: &RunnerApi, stream: tokio::net::UnixStream) -> Result<()> {
     let pid = stream.peer_cred()?.pid().context("runner MCP peer has no pid")?;
-    let (lease_id, token, roots, delivery) = lease_for_process(pid as u32)
-        .await
-        .context("runner MCP peer is not part of a running job")?;
+    let mut lease = None;
+    for attempt in 0..10 {
+        if let Some(found) = lease_for_process(pid as u32).await {
+            lease = Some(found);
+            break;
+        }
+        if attempt < 9 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+    let (lease_id, token, roots, delivery) = lease.context("runner MCP peer is not part of a running job")?;
     let (reader, mut writer) = stream.into_split();
     let mut line = String::new();
     BufReader::new(reader.take(MAX_MCP_REQUEST_BYTES)).read_line(&mut line).await?;
@@ -3500,8 +4184,13 @@ fn browser_ready() -> bool {
     crate::browser::available() && browser_socket_ready()
 }
 
+#[cfg(test)]
 fn listen_for_browser(root: &Path) -> Result<()> {
     let path = crate::browser::socket_for(root)?;
+    listen_for_browser_at(root, path)
+}
+
+fn listen_for_browser_at(root: &Path, path: PathBuf) -> Result<()> {
     let mut state = BROWSER_SOCKET_STATE.lock().unwrap();
     state.path = Some((path.clone(), root.to_path_buf()));
     let listener = BrowserListener::bind(path, root.to_path_buf());
@@ -3560,7 +4249,7 @@ fn runner_mcp_servers(job: &RunnerJob, root: &Path) -> Result<serde_json::Map<St
             json!({
                 "command": executable,
                 "args": ["mcp", "runner"],
-                "env": { "WORLD_RUNNER_SOCKET": cli::socket_path(&root.join(MCP_SOCKET))?.to_string_lossy() },
+                "env": { "WORLD_RUNNER_SOCKET": active_mcp_socket(root)?.to_string_lossy() },
             }),
         );
     }
@@ -3579,7 +4268,7 @@ fn exposes_world_tools(job: &RunnerJob) -> bool {
 }
 
 fn world_tools_for(kind: &str, owner_aside: bool) -> bool {
-    matches!(kind, "turn" | "task" | "followup" | "quick") || (kind == "aside" && owner_aside)
+    matches!(kind, "turn" | "task" | "followup" | "review" | "quick") || (kind == "aside" && owner_aside)
 }
 
 fn exposes_slack(kind: &str) -> bool {
@@ -3648,31 +4337,96 @@ fn slack_servers(servers: &mut serde_json::Map<String, Value>, script: &str, key
     }
 }
 
+const MAX_CONCURRENT_MCP_REQUESTS: usize = 32;
+
 pub async fn serve_mcp() -> Result<()> {
     let socket = PathBuf::from(required_env("WORLD_RUNNER_SOCKET")?);
-    let stdin = tokio::io::stdin();
-    let mut lines = BufReader::new(stdin).lines();
-    let mut stdout = tokio::io::stdout();
-    while let Some(line) = lines.next_line().await? {
-        let request: Value = match serde_json::from_str(&line) {
-            Ok(request) => request,
-            Err(_) => continue,
-        };
-        let mut stream = tokio::net::UnixStream::connect(&socket)
-            .await
-            .context("runner MCP socket is gone")?;
-        stream.write_all(format!("{request}\n").as_bytes()).await?;
-        let mut body = Vec::new();
-        stream.read_to_end(&mut body).await?;
-        if body.is_empty() {
-            if request.get("id").is_some() {
-                bail!("runner MCP request failed");
-            }
-            continue;
+    serve_mcp_stdio(socket, tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+async fn forward_mcp_request(socket: &Path, request: &Value) -> Result<Option<Vec<u8>>> {
+    let mut stream = tokio::net::UnixStream::connect(socket)
+        .await
+        .context("runner MCP socket is gone")?;
+    stream.write_all(format!("{request}\n").as_bytes()).await?;
+    let mut body = Vec::new();
+    stream.read_to_end(&mut body).await?;
+    if body.is_empty() {
+        if request.get("id").is_some_and(|id| !id.is_null()) {
+            bail!("runner MCP request failed");
         }
-        stdout.write_all(&body).await?;
-        stdout.write_all(b"\n").await?;
-        stdout.flush().await?;
+        return Ok(None);
+    }
+    Ok(Some(body))
+}
+
+async fn serve_mcp_stdio<R, W>(socket: PathBuf, reader: R, writer: W) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let mut lines = BufReader::new(reader).lines();
+    let writer = Arc::new(tokio::sync::Mutex::new(writer));
+    let limiter = Arc::new(Semaphore::new(MAX_CONCURRENT_MCP_REQUESTS));
+    let mut tasks = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
+                match joined {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => return Err(err),
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            next = lines.next_line() => {
+                let Some(line) = next? else {
+                    break;
+                };
+                let request: Value = match serde_json::from_str(&line) {
+                    Ok(request) => request,
+                    Err(_) => continue,
+                };
+                let permit = limiter.clone().acquire_owned().await?;
+                let socket = socket.clone();
+                let writer = writer.clone();
+                tasks.spawn(async move {
+                    let _permit = permit;
+                    let payload = match forward_mcp_request(&socket, &request).await {
+                        Ok(Some(mut body)) => {
+                            body.push(b'\n');
+                            Some(body)
+                        }
+                        Ok(None) => None,
+                        Err(error) => {
+                            request.get("id").filter(|id| !id.is_null()).map(|id| {
+                                let mut reply = serde_json::to_vec(&json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": { "code": -32000, "message": format!("{error:#}") }
+                                }))
+                                .unwrap_or_default();
+                                reply.push(b'\n');
+                                reply
+                            })
+                        }
+                    };
+                    if let Some(payload) = payload {
+                        let mut out = writer.lock().await;
+                        out.write_all(&payload).await?;
+                        out.flush().await?;
+                    }
+                    Ok::<(), anyhow::Error>(())
+                });
+            }
+        }
+    }
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => return Err(err),
+            Err(err) => return Err(err.into()),
+        }
     }
     Ok(())
 }
@@ -3867,28 +4621,107 @@ async fn git_output(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-async fn materialize_skills(root: &Path, job: &RunnerJob) -> Result<Vec<PathBuf>> {
+const MAX_SKILL_DESCRIPTION_CHARS: usize = 280;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MaterializedSkill {
+    name: String,
+    description: String,
+    path: PathBuf,
+}
+
+fn bounded_skill_description(raw: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= MAX_SKILL_DESCRIPTION_CHARS {
+        return collapsed;
+    }
+    let keep = MAX_SKILL_DESCRIPTION_CHARS.saturating_sub(3);
+    let truncated: String = collapsed.chars().take(keep).collect();
+    format!("{}...", truncated.trim_end())
+}
+
+fn frontmatter_description(body: &str) -> Option<String> {
+    let trimmed = body.trim_start();
+    let rest = trimmed
+        .strip_prefix("---\n")
+        .or_else(|| trimmed.strip_prefix("---\r\n"))?;
+    let mut description = None;
+    let mut closed = false;
+    for raw_line in rest.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line == "---" {
+            closed = true;
+            break;
+        }
+        if let Some(value) = line.strip_prefix("description:") {
+            let value = value.trim();
+            let unquoted = if value.starts_with('"') && value.ends_with('"') && value.len() >= 2 {
+                serde_json::from_str::<String>(value).unwrap_or_else(|_| value[1..value.len() - 1].to_string())
+            } else if value.starts_with('\'') && value.ends_with('\'') && value.len() >= 2 {
+                value[1..value.len() - 1].replace("''", "'")
+            } else {
+                value.to_string()
+            };
+            if !unquoted.is_empty() && !matches!(unquoted.as_str(), "|" | ">") {
+                description = Some(unquoted);
+            }
+        }
+    }
+    closed.then_some(description).flatten()
+}
+
+fn skill_description(explicit: &str, body: &str) -> String {
+    let chosen = if !explicit.trim().is_empty() {
+        explicit.to_string()
+    } else {
+        frontmatter_description(body).unwrap_or_default()
+    };
+    bounded_skill_description(&chosen)
+}
+
+fn format_skill_line(skill: &MaterializedSkill) -> String {
+    let description = bounded_skill_description(&skill.description);
+    let name = skill.name.trim();
+    if !description.is_empty() && !name.is_empty() {
+        format!("- {name}: {description} ({})", skill.path.display())
+    } else if !description.is_empty() {
+        format!("- {description} ({})", skill.path.display())
+    } else {
+        format!("- {}", skill.path.display())
+    }
+}
+
+async fn materialize_skills(root: &Path, job: &RunnerJob) -> Result<Vec<MaterializedSkill>> {
     let skills_root = root.join("skills");
     let dir = secure_create_dir(&skills_root, Path::new(&job.session_id.to_string()), false).await?;
-    let mut paths = Vec::new();
+    let mut materialized = Vec::new();
     for skill in &job.skills {
         let name = validated_file_name(&skill.name)?;
         let path = dir.join(format!("{name}.md"));
         tokio::fs::write(&path, &skill.body).await?;
-        paths.push(path);
+        materialized.push(MaterializedSkill {
+            name: skill.name.clone(),
+            description: skill_description(&skill.description, &skill.body),
+            path,
+        });
     }
-    Ok(paths)
+    Ok(materialized)
 }
 
-async fn materialize_browser(root: &Path, job: &RunnerJob, grant: crate::browser::Grant) -> Result<PathBuf> {
+async fn materialize_browser(root: &Path, job: &RunnerJob, grant: crate::browser::Grant) -> Result<MaterializedSkill> {
     let profiles = secure_create_dir(root, Path::new("browser"), false).await?;
     secure_create_dir(&profiles, Path::new(&crate::browser::Place::of(root, grant.agent_id).profile_name()), false).await?;
     crate::browser::remember_session_run(root, grant);
     let dir = secure_create_dir(&root.join("skills"), Path::new(&job.session_id.to_string()), false).await?;
     let path = dir.join("browser.md");
-    let launcher = crate::browser::launcher(grant.agent_id, grant.session_id).ok_or_else(|| anyhow::anyhow!("the browser launcher path is not usable"))?;
-    tokio::fs::write(&path, crate::browser::skill(&launcher, grant.reach)).await?;
-    Ok(path)
+    let launcher = crate::browser::short_launcher().ok_or_else(|| anyhow::anyhow!("the browser launcher path is not usable"))?;
+    let body = crate::browser::skill(&launcher, grant.reach);
+    tokio::fs::write(&path, &body).await?;
+    Ok(MaterializedSkill {
+        name: "browser".to_string(),
+        description: skill_description("", &body),
+        path,
+    })
 }
 
 async fn materialize_images(root: &Path, job: &RunnerJob) -> Result<Vec<PathBuf>> {
@@ -3941,7 +4774,7 @@ async fn materialize_files(root: &Path, job: &RunnerJob) -> Result<Option<String
     Ok(loka_shared::media::attached_files_note(&saved, &[]))
 }
 
-fn prompt_with_skills(prompt: &str, skills: &[PathBuf], storage: Option<&RunnerStorage>, sent: &mut SentContext) -> String {
+fn prompt_with_skills(prompt: &str, skills: &[MaterializedSkill], storage: Option<&RunnerStorage>, sent: &mut SentContext) -> String {
     if prompt == cli::COMPACT_PROMPT {
         return prompt.to_string();
     }
@@ -3949,7 +4782,7 @@ fn prompt_with_skills(prompt: &str, skills: &[PathBuf], storage: Option<&RunnerS
     if !skills.is_empty() {
         let index = skills
             .iter()
-            .map(|path| format!("- {}", path.display()))
+            .map(format_skill_line)
             .collect::<Vec<_>>()
             .join("\n");
         catalog.push(format!("[skills]\n{index}"));
@@ -3981,17 +4814,19 @@ fn add_gate_environment(
     screen_launcher: Option<String>,
     apps_launcher: Option<String>,
 ) {
+    environment.insert(cli::AGENT_ID_ENV.to_string(), job.agent_id.to_string());
+    environment.insert(cli::SESSION_ID_ENV.to_string(), job.session_id.to_string());
     if browser.is_some() || screen_launcher.is_some() || apps_launcher.is_some() {
         environment.insert(crate::browser::ROOT_ENV.to_string(), root.display().to_string());
     }
-    if let Some((grant, socket)) = browser.zip(crate::browser::socket_for(root).ok()) {
+    if let Some((grant, socket)) = browser.zip(active_browser_socket(root).ok()) {
         for (name, value) in crate::browser::environment(root, grant, &socket) {
             environment.insert(name, value);
         }
     }
     if let Some(launcher) = screen_launcher {
         environment.entry(crate::screen::LAUNCHER_ENV.to_string()).or_insert(launcher);
-        if let Ok(socket) = crate::browser::socket_for(root) {
+        if let Ok(socket) = active_browser_socket(root) {
             environment.insert(crate::screen::SOCKET_ENV.to_string(), socket.display().to_string());
         }
     }
@@ -4609,15 +5444,13 @@ mod tests {
 
     #[test]
     fn turns_tasks_and_owner_asides_receive_world_tools() {
-        for kind in ["turn", "task", "followup"] {
+        for kind in ["turn", "task", "followup", "review"] {
             assert!(world_tools_for(kind, false), "{kind}");
         }
         assert!(world_tools_for("aside", true));
         assert!(!world_tools_for("aside", false));
         assert!(world_tools_for("quick", false));
-        for kind in ["review", "publish"] {
-            assert!(!world_tools_for(kind, true), "{kind}");
-        }
+        assert!(!world_tools_for("publish", true));
     }
 
     #[test]
@@ -4680,8 +5513,14 @@ mod tests {
         let (sender, receiver) = mpsc::unbounded_channel();
         let sink = lane.sink();
         let observed = started.clone();
+        let progress = Arc::new(Mutex::new(RunProgress::new(
+            "tasks/drain/repo".into(),
+            None,
+            Redactor::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        )));
         let mut drain = Some(tokio::spawn(async move {
-            drain_events(receiver, sink, None, "task".into(), Redactor::default(), observed, Arc::new(Mutex::new(Vec::new())), false).await;
+            drain_events(receiver, sink, None, "task".into(), Redactor::default(), observed, Arc::new(Mutex::new(Vec::new())), progress, false).await;
         }));
         sender
             .send(StreamEvent::SessionStarted { session_id: "thread-1".into() })
@@ -4755,7 +5594,7 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "macos")]
-    fn a_read_only_omp_run_gets_no_github_broker_but_a_read_only_claude_run_keeps_it() {
+    fn a_read_only_omp_run_gets_no_github_broker_but_all_supported_clis_broker_github() {
         let environment = BTreeMap::new();
         let job = |cli: &str, approval: &str| {
             let mut job = quest_job("task");
@@ -4763,11 +5602,15 @@ mod tests {
             job.approval = Some(approval.to_string());
             job
         };
+        for cli in ["claude", "omp", "opencode", "cursor", "codex"] {
+            assert!(brokers_github(&job(cli, "full"), false, true, &environment), "{cli} full");
+            assert!(brokers_github(&job(cli, "auto"), false, true, &environment), "{cli} auto");
+        }
         assert!(brokers_github(&job("claude", "read_only"), false, true, &environment));
-        assert!(brokers_github(&job("claude", "full"), false, true, &environment));
-        assert!(brokers_github(&job("omp", "full"), false, true, &environment));
+        assert!(brokers_github(&job("opencode", "read_only"), false, true, &environment));
+        assert!(brokers_github(&job("cursor", "read_only"), false, true, &environment));
+        assert!(brokers_github(&job("codex", "read_only"), false, true, &environment));
         assert!(!brokers_github(&job("omp", "read_only"), false, true, &environment));
-        assert!(!brokers_github(&job("codex", "full"), false, true, &environment));
     }
 
     #[test]
@@ -4798,10 +5641,25 @@ mod tests {
     #[test]
     fn the_skill_catalog_is_sent_once_per_cli_session_and_again_when_it_changes() {
         use loka_shared::context::{SentContext, SKILLS_BLOCK};
-        let skills = vec![PathBuf::from("/runner/skills/s/notes.md"), PathBuf::from("/runner/skills/s/browser.md")];
+        let skills = vec![
+            MaterializedSkill {
+                name: "notes".into(),
+                description: "Durable notes for this agent.".into(),
+                path: PathBuf::from("/runner/skills/s/notes.md"),
+            },
+            MaterializedSkill {
+                name: "browser".into(),
+                description: skill_description("", &crate::browser::skill("loka browser", crate::browser::Reach::Public)),
+                path: PathBuf::from("/runner/skills/s/browser.md"),
+            },
+        ];
         let mut fresh = SentContext::default();
         let first = prompt_with_skills("do it", &skills, None, &mut fresh);
-        assert!(first.starts_with("do it\n\n[skills]\n- /runner/skills/s/notes.md"), "{first}");
+        assert!(
+            first.starts_with("do it\n\n[skills]\n- notes: Durable notes for this agent. (/runner/skills/s/notes.md)\n- browser: "),
+            "{first}"
+        );
+        assert!(first.contains("Browse the web") && first.contains("(/runner/skills/s/browser.md)"), "{first}");
         let mut resumed = fresh.clone();
         assert_eq!(prompt_with_skills("next", &skills, None, &mut resumed), "next", "a resumed session keeps the catalog it got");
         assert_eq!(resumed, fresh);
@@ -4813,6 +5671,27 @@ mod tests {
         assert_eq!(prompt_with_skills(cli::COMPACT_PROMPT, &skills, None, &mut compacted), cli::COMPACT_PROMPT);
         let mut none = SentContext::default();
         assert_eq!(prompt_with_skills("solo", &[], None, &mut none), "solo");
+
+        let bare = vec![MaterializedSkill {
+            name: "plain".into(),
+            description: String::new(),
+            path: PathBuf::from("/runner/skills/s/plain.md"),
+        }];
+        let mut bare_sent = SentContext::default();
+        assert_eq!(
+            prompt_with_skills("go", &bare, None, &mut bare_sent),
+            "go\n\n[skills]\n- /runner/skills/s/plain.md"
+        );
+
+        let from_frontmatter = skill_description("", "---\nname: demo\ndescription: \"Check logs first.\"\n---\n# Body\n");
+        assert_eq!(from_frontmatter, "Check logs first.");
+        let apps_desc = skill_description("", &crate::apps::skill("loka apps"));
+        assert!(apps_desc.contains("accessibility tree"), "{apps_desc}");
+        let screen_desc = skill_description("", &crate::screen::skill("loka screen"));
+        assert!(screen_desc.contains("screenshot"), "{screen_desc}");
+        let huge = "word ".repeat(100);
+        let bounded = bounded_skill_description(&huge);
+        assert!(bounded.chars().count() <= MAX_SKILL_DESCRIPTION_CHARS && bounded.ends_with("..."), "{bounded}");
     }
 
     #[test]
@@ -4905,9 +5784,14 @@ mod tests {
             assert_eq!(apps_only[crate::browser::ROOT_ENV], "/runner");
             assert_eq!(apps_only[crate::apps::LEASE_ENV], job.lease_id.to_string());
         }
+        let none_job = quest_job("task");
         let mut none = BTreeMap::new();
-        add_gate_environment(&mut none, root, &quest_job("task"), None, None, None);
-        assert!(none.is_empty());
+        add_gate_environment(&mut none, root, &none_job, None, None, None);
+        assert!(!none.contains_key(crate::browser::ROOT_ENV));
+        assert!(!none.contains_key(crate::browser::SOCKET_ENV));
+        assert!(!none.contains_key(crate::browser::LAUNCHER_ENV));
+        assert_eq!(none.get(crate::cli::AGENT_ID_ENV).map(String::as_str), Some(none_job.agent_id.to_string().as_str()));
+        assert_eq!(none.get(crate::cli::SESSION_ID_ENV).map(String::as_str), Some(none_job.session_id.to_string().as_str()));
         assert!(!crate::screen::wanted("turn") && !crate::browser::wanted("turn"));
     }
 
@@ -5051,7 +5935,9 @@ mod tests {
             let mut environment = BTreeMap::from([(crate::browser::SOCKET_ENV.to_string(), "/spoofed.sock".to_string())]);
             add_gate_environment(&mut environment, Path::new("/runner"), &job, grant, None, None);
             if let Some(launcher) = environment.get(crate::browser::LAUNCHER_ENV) {
-                assert!(launcher.ends_with(&format!(" browser {} {}", job.agent_id, job.session_id)), "no mode word in {launcher}");
+                assert!(launcher.ends_with(" browser"), "no mode word or ids in {launcher}");
+                assert_eq!(environment.get(crate::cli::AGENT_ID_ENV).map(String::as_str), Some(job.agent_id.to_string().as_str()));
+                assert_eq!(environment.get(crate::cli::SESSION_ID_ENV).map(String::as_str), Some(job.session_id.to_string().as_str()));
             }
             let Some(grant) = grant else {
                 assert_eq!(environment[crate::browser::SOCKET_ENV], "/spoofed.sock", "{kind} gets no runner socket");
@@ -5224,5 +6110,968 @@ providers:
         assert!(vertex_adc_file_in(&gcloud_job, &gcloud_job.environment, true, false, false, Some(&home)).is_err());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+    #[tokio::test]
+    async fn slot_reservations_prevent_overclaiming_and_gate_work_on_disk_low() {
+        let chat = Arc::new(Semaphore::new(2));
+        let work = Arc::new(Semaphore::new(1));
+        let shells = Arc::new(Semaphore::new(1));
+        let terminals = Arc::new(Semaphore::new(1));
+        let views = Arc::new(Semaphore::new(1));
+        let pr_checks = Arc::new(Semaphore::new(1));
+
+        let mut reserved = SlotReservations::reserve(
+            &chat,
+            &work,
+            &shells,
+            &terminals,
+            &views,
+            &pr_checks,
+            SlotDemand { uids: 4, disk_low: false, beat: true, shell_claims: true, terminal_claims: true, shells_on: true },
+        );
+        assert!(reserved.kinds().iter().any(|k| k == "followup"));
+        assert!(reserved.kinds().iter().any(|k| k == "turn"));
+        assert_eq!(work.available_permits(), 0, "work permit reserved before poll");
+        assert_eq!(chat.available_permits(), 1, "chat permit reserved before poll");
+        let taken = reserved.take_job_permit("followup", &chat, &work).await.unwrap();
+        drop(reserved);
+        assert_eq!(chat.available_permits(), 2, "unused chat permit released immediately");
+        assert_eq!(work.available_permits(), 0, "claimed work permit stays held");
+
+        let busy_slots = SlotReservations::reserve(
+            &chat,
+            &work,
+            &shells,
+            &terminals,
+            &views,
+            &pr_checks,
+            SlotDemand { uids: 4, disk_low: false, beat: false, shell_claims: false, terminal_claims: false, shells_on: false },
+        );
+        assert!(!busy_slots.kinds().iter().any(|k| k == "followup"), "exhausted work lane cannot claim followup");
+        assert!(busy_slots.kinds().iter().any(|k| k == "turn"), "open chat lane can still claim turn");
+        drop(busy_slots);
+        drop(taken);
+
+        let low_disk = SlotReservations::reserve(
+            &chat,
+            &work,
+            &shells,
+            &terminals,
+            &views,
+            &pr_checks,
+            SlotDemand { uids: 4, disk_low: true, beat: false, shell_claims: false, terminal_claims: false, shells_on: false },
+        );
+        assert!(!low_disk.kinds().iter().any(|k| k == "task"), "disk_low blocks work claims");
+        assert!(low_disk.kinds().iter().any(|k| k == "turn"), "disk_low still permits chat");
+    }
+
+    #[test]
+    fn busy_runner_never_sleeps_idle_wait_between_heartbeats() {
+        assert_eq!(idle_wait_for(false, false, false), IDLE_WAIT);
+        assert_eq!(idle_wait_for(false, false, true), HEARTBEAT_INTERVAL);
+        assert_eq!(idle_wait_for(true, false, false), HEARTBEAT_INTERVAL);
+        assert_eq!(idle_wait_for(false, true, false), HEARTBEAT_INTERVAL);
+    }
+
+    #[tokio::test]
+    async fn dedicated_lease_keeper_renews_during_slow_startup_prep_and_stops_on_drop() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let beats = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let beats_srv = beats.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let beats_srv = beats_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+                    beats_srv.fetch_add(1, Ordering::SeqCst);
+                    let body = r#"{"steers":[],"timeout_secs":null}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, response.as_bytes()).await;
+                });
+            }
+        });
+        let api = RunnerApi {
+            client: Client::new(),
+            stream_client: Client::new(),
+            base_url: format!("http://127.0.0.1:{port}"),
+            runner_id: Uuid::new_v4(),
+            token: "tok".into(),
+        };
+        let root = std::env::temp_dir().join(format!("loka-keeper-{}", Uuid::new_v4().simple()));
+        let keeper_progress = Arc::new(Mutex::new(RunProgress::new(
+            "tasks/prep/repo".into(),
+            Some("cli-prep-1".into()),
+            Redactor::new(std::iter::empty::<String>()),
+            Arc::new(Mutex::new(Vec::new())),
+        )));
+        let keeper = LeaseKeeper::start(
+            api,
+            root,
+            LeaseKeeperConfig {
+                lease_id: Uuid::new_v4(),
+                job_kind: "followup".into(),
+                keys_version: None,
+                timeout_secs: 600,
+                interval: Duration::from_millis(35),
+                immediate_first_beat: true,
+                pids: Arc::new(Mutex::new(Vec::new())),
+                progress: keeper_progress,
+            },
+            Arc::new(Notify::new()),
+        );
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        let during_prep = beats.load(Ordering::SeqCst);
+        assert!(during_prep >= 3, "expected continuous startup heartbeats, got {during_prep}");
+        drop(keeper);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let after_drop = beats.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(beats.load(Ordering::SeqCst), after_drop, "heartbeats must stop cleanly after drop");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn serve_mcp_stdio_runs_concurrent_requests_without_blocking() {
+        let tag = &Uuid::new_v4().simple().to_string()[..6];
+        let dir = std::env::temp_dir().join(format!("lmcp-{tag}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("m.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let relay = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let (reader, mut writer) = stream.into_split();
+                    let mut line = String::new();
+                    BufReader::new(reader).read_line(&mut line).await.unwrap();
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    let reply = json!({ "jsonrpc": "2.0", "id": req["id"], "result": { "ok": true } });
+                    writer.write_all(&serde_json::to_vec(&reply).unwrap()).await.unwrap();
+                });
+            }
+        });
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"canvas_add_items"}}"#, "\n",
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"canvas_add_items"}}"#, "\n",
+            r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"canvas_add_items"}}"#, "\n",
+        );
+        let (client_out, mut server_read) = tokio::io::duplex(64 * 1024);
+        let started = Instant::now();
+        serve_mcp_stdio(sock.clone(), std::io::Cursor::new(input.as_bytes()), client_out).await.unwrap();
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(300), "parallel runner MCP requests serialized ({elapsed:?})");
+
+        let mut raw = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut server_read, &mut raw).await.unwrap();
+        let mut ids: Vec<i64> = raw
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("valid JSON line")["id"].as_i64().unwrap())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, vec![10, 11, 12]);
+        relay.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn serve_mcp_stdio_writes_jsonrpc_error_immediately_and_reaps_tasks_while_open() {
+        let tag = &Uuid::new_v4().simple().to_string()[..6];
+        let dir = std::env::temp_dir().join(format!("lmcpe-{tag}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("m.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let relay = tokio::spawn(async move {
+            for i in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (reader, mut writer) = stream.into_split();
+                let mut line = String::new();
+                BufReader::new(reader).read_line(&mut line).await.unwrap();
+                if i == 0 {
+                    drop(writer);
+                } else {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let reply = json!({ "jsonrpc": "2.0", "id": req["id"], "result": { "ok": true } });
+                    writer.write_all(&serde_json::to_vec(&reply).unwrap()).await.unwrap();
+                }
+            }
+        });
+        let (mut client_in, server_in) = tokio::io::duplex(4096);
+        let (server_out, client_out) = tokio::io::duplex(4096);
+        let server = tokio::spawn(serve_mcp_stdio(sock.clone(), server_in, server_out));
+        let mut out_lines = BufReader::new(client_out).lines();
+
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}\n").await.unwrap();
+        client_in.flush().await.unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(2), out_lines.next_line())
+            .await
+            .expect("failed request must return JSON-RPC error without waiting for stdin EOF")
+            .unwrap()
+            .unwrap();
+        let first_json: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first_json["id"], 1);
+        assert!(first_json["error"]["message"].as_str().is_some_and(|m| m.contains("runner MCP request failed")), "{first_json}");
+
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\"}\n").await.unwrap();
+        client_in.flush().await.unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(2), out_lines.next_line())
+            .await
+            .expect("subsequent request after error must still succeed")
+            .unwrap()
+            .unwrap();
+        let second_json: Value = serde_json::from_str(&second).unwrap();
+        assert_eq!(second_json["id"], 2);
+        assert_eq!(second_json["result"]["ok"], true);
+
+        drop(client_in);
+        server.await.unwrap().unwrap();
+        relay.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct RecordingDeliver {
+        completions: Arc<Mutex<Vec<(Uuid, RunnerCompletion)>>>,
+    }
+
+    impl Deliver for RecordingDeliver {
+        fn deliver<'a>(&'a self, lease_id: Uuid, batch: &'a Batch) -> futures_util::future::BoxFuture<'a, Sent> {
+            let completions = self.completions.clone();
+            Box::pin(async move {
+                if let Batch::Completion(completion) = batch {
+                    completions.lock().unwrap().push((lease_id, (**completion).clone()));
+                }
+                Sent::Delivered
+            })
+        }
+    }
+
+    fn test_runner_api(base_url: String) -> RunnerApi {
+        RunnerApi {
+            client: Client::new(),
+            stream_client: Client::new(),
+            base_url,
+            runner_id: Uuid::new_v4(),
+            token: "test-token".into(),
+        }
+    }
+
+    async fn spawn_ok_heartbeat_server() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+                    let body = br#"{"status":"online"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                });
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn wind_down_waits_for_finishing_job_without_duplicate_terminal_completion() {
+        let dir = std::env::temp_dir().join(format!("loka-wind-down-ok-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (base_url, server) = spawn_ok_heartbeat_server().await;
+        let api = test_runner_api(base_url);
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let outbox = Outbox::open(&dir, Arc::new(RecordingDeliver { completions: recorded.clone() })).unwrap();
+        let warm = Pool::new(4);
+        let lease_id = Uuid::new_v4();
+        let running = Arc::new(Mutex::new(BTreeMap::from([(lease_id, "agents/a".to_string())])));
+        let active_progress: ActiveProgress = Arc::new(Mutex::new(BTreeMap::from([(
+            lease_id,
+            Arc::new(Mutex::new(RunProgress::new(
+                "agents/a".into(),
+                Some("cli-sess-1".into()),
+                Redactor::new(std::iter::empty::<String>()),
+                Arc::new(Mutex::new(Vec::new())),
+            ))),
+        )])));
+        let freed = Arc::new(Notify::new());
+
+        let running_bg = running.clone();
+        let progress_bg = active_progress.clone();
+        let outbox_bg = outbox.clone();
+        let freed_bg = freed.clone();
+        let finisher = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            running_bg.lock().unwrap().remove(&lease_id);
+            progress_bg.lock().unwrap().remove(&lease_id);
+            let mut normal = failed_completion("agents/a".into(), String::new());
+            normal.exit_code = 0;
+            normal.error = None;
+            normal.output = "finished cleanly".into();
+            normal.session_id = Some("cli-sess-1".into());
+            normal.retryable = false;
+            outbox_bg.complete(lease_id, normal).await;
+            freed_bg.notify_waiters();
+        });
+
+        wind_down(
+            &api,
+            &warm,
+            &running,
+            &active_progress,
+            &outbox,
+            &freed,
+            Duration::from_millis(800),
+            loka_shared::run_causes::UPDATE_PAUSE.to_string(),
+        )
+        .await;
+        finisher.await.unwrap();
+        server.abort();
+
+        assert!(running.lock().unwrap().is_empty());
+        let sent = recorded.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "completed job must not emit a duplicate terminal completion");
+        assert_eq!(sent[0].0, lease_id);
+        assert_eq!(sent[0].1.exit_code, 0);
+        assert_eq!(sent[0].1.session_id.as_deref(), Some("cli-sess-1"));
+        assert!(sent[0].1.error.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wind_down_reports_retryable_failure_contract_for_unfinished_leases() {
+        let dir = std::env::temp_dir().join(format!("loka-wind-down-fail-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (base_url, server) = spawn_ok_heartbeat_server().await;
+        let api = test_runner_api(base_url);
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let outbox = Outbox::open(&dir, Arc::new(RecordingDeliver { completions: recorded.clone() })).unwrap();
+        let warm = Pool::new(4);
+        let lease_a = Uuid::new_v4();
+        let lease_b = Uuid::new_v4();
+        let running = Mutex::new(BTreeMap::from([
+            (lease_a, "tasks/t1/repo".to_string()),
+            (lease_b, "agents/a2".to_string()),
+        ]));
+        let progress_a = Arc::new(Mutex::new(RunProgress::new(
+            "tasks/t1/repo".into(),
+            Some("cli-live-a".into()),
+            Redactor::new(["super-secret-token"]),
+            Arc::new(Mutex::new(Vec::new())),
+        )));
+        {
+            let mut guard = progress_a.lock().unwrap();
+            guard.on_tool_use();
+            guard.on_tool_use();
+            guard.set_git_head(Some("deadbeef1234567890".into()));
+            guard.push_assistant_text("Halfway done with super-secret-token");
+        }
+        let active_progress = Mutex::new(BTreeMap::from([(lease_a, progress_a)]));
+        let freed = Notify::new();
+
+        wind_down(
+            &api,
+            &warm,
+            &running,
+            &active_progress,
+            &outbox,
+            &freed,
+            Duration::from_millis(30),
+            loka_shared::run_causes::UPDATE_PAUSE.to_string(),
+        )
+        .await;
+        server.abort();
+
+        assert!(running.lock().unwrap().is_empty());
+        assert!(active_progress.lock().unwrap().is_empty());
+        let sent = recorded.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        let by_lease: BTreeMap<Uuid, RunnerCompletion> = sent.into_iter().collect();
+        let comp_a = by_lease.get(&lease_a).expect("completion A recorded");
+        assert_eq!(comp_a.workspace_key, "tasks/t1/repo");
+        assert_eq!(comp_a.exit_code, 1);
+        assert!(comp_a.retryable);
+        assert_eq!(comp_a.error.as_deref(), Some(loka_shared::run_causes::UPDATE_PAUSE));
+        assert_eq!(comp_a.session_id.as_deref(), Some("cli-live-a"));
+        assert!(comp_a.output.contains("Halfway done"));
+        assert!(!comp_a.output.contains("super-secret-token"));
+        let cp_a = RunCheckpoint::parse(comp_a.checkpoint.as_deref().expect("checkpoint A")).expect("valid checkpoint A");
+        assert_eq!(cp_a.cli_session_id.as_deref(), Some("cli-live-a"));
+        assert_eq!(cp_a.workspace_key, "tasks/t1/repo");
+        assert_eq!(cp_a.last_tool_seq, 2);
+        assert_eq!(cp_a.git_head.as_deref(), Some("deadbeef1234567890"));
+        assert!(cp_a.interrupted);
+
+        let comp_b = by_lease.get(&lease_b).expect("completion B recorded");
+        assert_eq!(comp_b.workspace_key, "agents/a2");
+        assert_eq!(comp_b.exit_code, 1);
+        assert!(comp_b.retryable);
+        assert!(comp_b.session_id.is_none());
+        let cp_b = RunCheckpoint::parse(comp_b.checkpoint.as_deref().expect("checkpoint B")).expect("valid checkpoint B");
+        assert_eq!(cp_b.workspace_key, "agents/a2");
+        assert!(cp_b.interrupted);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn held_leases_deduplicates_running_and_outbox_finishing_leases() {
+        struct GatedDeliver {
+            entered: Arc<tokio::sync::Barrier>,
+            release: Arc<Notify>,
+        }
+        impl Deliver for GatedDeliver {
+            fn deliver<'a>(&'a self, _lease_id: Uuid, _batch: &'a Batch) -> futures_util::future::BoxFuture<'a, Sent> {
+                let entered = self.entered.clone();
+                let release = self.release.clone();
+                Box::pin(async move {
+                    let notified = release.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    entered.wait().await;
+                    notified.await;
+                    Sent::Delivered
+                })
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("loka-held-leases-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entered = Arc::new(tokio::sync::Barrier::new(3));
+        let release = Arc::new(Notify::new());
+        let outbox = Outbox::open(
+            &dir,
+            Arc::new(GatedDeliver {
+                entered: entered.clone(),
+                release: release.clone(),
+            }),
+        )
+        .unwrap();
+        let lease_a = Uuid::new_v4();
+        let lease_b = Uuid::new_v4();
+        let lease_c = Uuid::new_v4();
+        let running = Mutex::new(BTreeMap::from([
+            (lease_a, "agents/a".to_string()),
+            (lease_b, "agents/b".to_string()),
+        ]));
+        let mut tasks = Vec::new();
+        for (lease_id, ws) in [(lease_a, "agents/a"), (lease_c, "agents/c")] {
+            let outbox = outbox.clone();
+            tasks.push(tokio::spawn(async move {
+                outbox
+                    .complete(lease_id, failed_completion(ws.into(), "pending".into()))
+                    .await;
+            }));
+        }
+        entered.wait().await;
+        let finishing = outbox.finishing();
+        assert!(finishing.contains(&lease_a) && finishing.contains(&lease_c));
+        let held = held_leases(&running, &outbox);
+        assert_eq!(held.len(), 3);
+        assert!(held.contains(&lease_a) && held.contains(&lease_b) && held.contains(&lease_c));
+        release.notify_waiters();
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn lease_keeper_sends_live_checkpoint_with_git_head_on_heartbeat() {
+        let repo = std::env::temp_dir().join(format!("loka-cp-git-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&repo).unwrap();
+        let git_ok = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env_remove("GIT_CONFIG_GLOBAL")
+                .env("GIT_AUTHOR_NAME", "Loka Test")
+                .env("GIT_AUTHOR_EMAIL", "test@loka.local")
+                .env("GIT_COMMITTER_NAME", "Loka Test")
+                .env("GIT_COMMITTER_EMAIL", "test@loka.local")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git_ok(&["init", "-q"]);
+        std::fs::write(repo.join("hello.txt"), "hi\n").unwrap();
+        git_ok(&["add", "hello.txt"]);
+        git_ok(&["commit", "-q", "--no-gpg-sign", "-m", "init"]);
+        let expected_head = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
+
+        let captured: Arc<Mutex<Vec<LeaseBeat>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_srv = captured.clone();
+        let app = axum::Router::new().route(
+            "/api/runner/leases/{lease_id}/heartbeat",
+            axum::routing::post(move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                let captured_srv = captured_srv.clone();
+                async move {
+                    let decoded = if headers.get(axum::http::header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()) == Some("gzip") {
+                        use std::io::Read;
+                        let mut dec = flate2::read::GzDecoder::new(body.as_ref());
+                        let mut out = Vec::new();
+                        dec.read_to_end(&mut out).unwrap();
+                        out
+                    } else {
+                        body.to_vec()
+                    };
+                    if let Ok(beat) = serde_json::from_slice::<LeaseBeat>(&decoded) {
+                        captured_srv.lock().unwrap().push(beat);
+                    }
+                    axum::Json(LeaseSteers::default())
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let api = test_runner_api(format!("http://127.0.0.1:{port}"));
+        let root = std::env::temp_dir().join(format!("loka-cp-keeper-{}", Uuid::new_v4().simple()));
+        let progress = Arc::new(Mutex::new(RunProgress::new(
+            "tasks/cp1/repo".into(),
+            Some("cli-cp-live".into()),
+            Redactor::new(["top-secret-key"]),
+            Arc::new(Mutex::new(Vec::new())),
+        )));
+        {
+            let mut guard = progress.lock().unwrap();
+            guard.set_workspace(repo.clone());
+            guard.on_tool_use();
+            guard.on_tool_use();
+            guard.on_tool_use();
+            guard.push_text_delta("Working with top-secret-key");
+        }
+        let keeper = LeaseKeeper::start(
+            api,
+            root.clone(),
+            LeaseKeeperConfig {
+                lease_id: Uuid::new_v4(),
+                job_kind: "task".into(),
+                keys_version: None,
+                timeout_secs: 600,
+                interval: Duration::from_millis(40),
+                immediate_first_beat: true,
+                pids: Arc::new(Mutex::new(Vec::new())),
+                progress: progress.clone(),
+            },
+            Arc::new(Notify::new()),
+        );
+        for _ in 0..30 {
+            if !captured.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        drop(keeper);
+        server.abort();
+        let beats = captured.lock().unwrap().clone();
+        assert!(!beats.is_empty(), "expected at least one heartbeat");
+        let cp = beats[0].checkpoint.as_ref().expect("heartbeat carries checkpoint");
+        assert_eq!(cp.cli_session_id.as_deref(), Some("cli-cp-live"));
+        assert_eq!(cp.workspace_key, "tasks/cp1/repo");
+        assert_eq!(cp.last_tool_seq, 3);
+        assert_eq!(cp.git_head.as_deref(), Some(expected_head.as_str()));
+        assert!(!cp.interrupted);
+        let partial = cp.partial_output.as_deref().expect("partial output captured");
+        assert!(partial.contains("Working with"));
+        assert!(!partial.contains("top-secret-key"));
+        let _ = std::fs::remove_dir_all(&repo);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn per_job_fault_isolation_keeps_concurrent_jobs_running_on_error_and_panic() {
+        let dir = std::env::temp_dir().join(format!("loka-isolate-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let outbox = Outbox::open(&dir, Arc::new(RecordingDeliver { completions: recorded.clone() })).unwrap();
+        let lease_err = Uuid::new_v4();
+        let lease_panic = Uuid::new_v4();
+        let lease_ok = Uuid::new_v4();
+        let crashed_done = Arc::new(tokio::sync::Barrier::new(3));
+
+        let progress_err = Arc::new(Mutex::new(RunProgress::new(
+            "tasks/err/repo".into(),
+            Some("cli-err".into()),
+            Redactor::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        )));
+        progress_err.lock().unwrap().on_tool_use();
+        progress_err.lock().unwrap().push_assistant_text("before fatal error");
+
+        let progress_panic = Arc::new(Mutex::new(RunProgress::new(
+            "tasks/panic/repo".into(),
+            Some("cli-panic".into()),
+            Redactor::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        )));
+        progress_panic.lock().unwrap().on_tool_use();
+        progress_panic.lock().unwrap().on_tool_use();
+
+        let progress_ok = Arc::new(Mutex::new(RunProgress::new(
+            "tasks/ok/repo".into(),
+            Some("cli-ok".into()),
+            Redactor::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        )));
+
+        let lane_err = outbox.lane(lease_err);
+        let lane_panic = outbox.lane(lease_panic);
+        let lane_ok = outbox.lane(lease_ok);
+
+        let b1 = crashed_done.clone();
+        let task_err = tokio::spawn(async move {
+            let (outcome, _, _) = supervise_job(
+                lease_err,
+                "tasks/err/repo".into(),
+                progress_err,
+                lane_err,
+                Instant::now(),
+                async { Err(anyhow!("uncheckpointed storage error")) },
+            )
+            .await;
+            b1.wait().await;
+            outcome
+        });
+
+        let b2 = crashed_done.clone();
+        let task_panic = tokio::spawn(async move {
+            let (outcome, _, _) = supervise_job(
+                lease_panic,
+                "tasks/panic/repo".into(),
+                progress_panic,
+                lane_panic,
+                Instant::now(),
+                async {
+                    panic!("boom in job B");
+                },
+            )
+            .await;
+            b2.wait().await;
+            outcome
+        });
+
+        let b3 = crashed_done.clone();
+        let task_ok = tokio::spawn(async move {
+            let (outcome, _, _) = supervise_job(
+                lease_ok,
+                "tasks/ok/repo".into(),
+                progress_ok,
+                lane_ok,
+                Instant::now(),
+                async move {
+                    b3.wait().await;
+                    let mut done = failed_completion("tasks/ok/repo".into(), String::new());
+                    done.exit_code = 0;
+                    done.error = None;
+                    done.retryable = false;
+                    done.output = "job C succeeded".into();
+                    done.session_id = Some("cli-ok".into());
+                    Ok(done)
+                },
+            )
+            .await;
+            outcome
+        });
+
+        assert_eq!(task_err.await.unwrap(), "crashed");
+        assert_eq!(task_panic.await.unwrap(), "crashed");
+        assert_eq!(task_ok.await.unwrap(), "ok");
+
+        let by_lease: BTreeMap<Uuid, RunnerCompletion> = recorded.lock().unwrap().clone().into_iter().collect();
+        assert_eq!(by_lease.len(), 3);
+
+        let comp_err = by_lease.get(&lease_err).expect("fatal error job delivered");
+        assert_eq!(comp_err.session_id.as_deref(), Some("cli-err"));
+        assert!(comp_err.error.as_deref().unwrap_or("").contains("uncheckpointed storage error"));
+        assert_eq!(comp_err.output, "before fatal error");
+        let cp_err = RunCheckpoint::parse(comp_err.checkpoint.as_deref().expect("err checkpoint")).unwrap();
+        assert_eq!(cp_err.last_tool_seq, 1);
+
+        let comp_panic = by_lease.get(&lease_panic).expect("panicked job delivered");
+        assert_eq!(comp_panic.session_id.as_deref(), Some("cli-panic"));
+        assert!(comp_panic.error.as_deref().unwrap_or("").contains("boom in job B"));
+        let cp_panic = RunCheckpoint::parse(comp_panic.checkpoint.as_deref().expect("panic checkpoint")).unwrap();
+        assert_eq!(cp_panic.last_tool_seq, 2);
+
+        let comp_ok = by_lease.get(&lease_ok).expect("healthy concurrent job delivered");
+        assert_eq!(comp_ok.exit_code, 0);
+        assert!(comp_ok.error.is_none());
+        assert_eq!(comp_ok.output, "job C succeeded");
+        assert_eq!(comp_ok.session_id.as_deref(), Some("cli-ok"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn drain_until_idle_finishes_in_flight_leases_without_interrupting_and_exits_cleanly() {
+        let dir = std::env::temp_dir().join(format!("loka-drain-idle-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (base_url, server) = spawn_ok_heartbeat_server().await;
+        let api = test_runner_api(base_url);
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let outbox = Outbox::open(&dir, Arc::new(RecordingDeliver { completions: recorded.clone() })).unwrap();
+        let warm = Pool::new(4);
+        let lease_id = Uuid::new_v4();
+        let running = Arc::new(Mutex::new(BTreeMap::from([(lease_id, "tasks/drain-a".to_string())])));
+        let active_progress: ActiveProgress = Arc::new(Mutex::new(BTreeMap::from([(
+            lease_id,
+            Arc::new(Mutex::new(RunProgress::new(
+                "tasks/drain-a".into(),
+                Some("cli-drain-1".into()),
+                Redactor::new(std::iter::empty::<String>()),
+                Arc::new(Mutex::new(Vec::new())),
+            ))),
+        )])));
+        let freed = Arc::new(Notify::new());
+        let (_stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
+        let control_dir = dir.join("workers");
+        std::fs::create_dir_all(&control_dir).unwrap();
+
+        let running_bg = running.clone();
+        let progress_bg = active_progress.clone();
+        let outbox_bg = outbox.clone();
+        let freed_bg = freed.clone();
+        let finisher = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let mut normal = failed_completion("tasks/drain-a".into(), String::new());
+            normal.exit_code = 0;
+            normal.error = None;
+            normal.retryable = false;
+            normal.output = "completed naturally during drain".into();
+            normal.session_id = Some("cli-drain-1".into());
+            outbox_bg.complete(lease_id, normal).await;
+            running_bg.lock().unwrap().remove(&lease_id);
+            progress_bg.lock().unwrap().remove(&lease_id);
+            freed_bg.notify_waiters();
+        });
+
+        drain_until_idle(&api, &dir, &warm, &running, &active_progress, &outbox, &freed, &mut stop_rx, &control_dir)
+            .await
+            .unwrap();
+        finisher.await.unwrap();
+        server.abort();
+
+        let recorded = recorded.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, lease_id);
+        assert_eq!(recorded[0].1.exit_code, 0);
+        assert!(recorded[0].1.error.is_none());
+        assert_eq!(recorded[0].1.output, "completed naturally during drain");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn drain_until_idle_falls_back_to_checkpointed_wind_down_on_explicit_stop() {
+        let dir = std::env::temp_dir().join(format!("loka-drain-stop-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (base_url, server) = spawn_ok_heartbeat_server().await;
+        let api = test_runner_api(base_url);
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let outbox = Outbox::open(&dir, Arc::new(RecordingDeliver { completions: recorded.clone() })).unwrap();
+        let warm = Pool::new(4);
+        let lease_id = Uuid::new_v4();
+        let running = Arc::new(Mutex::new(BTreeMap::from([(lease_id, "tasks/drain-stop".to_string())])));
+        let progress = Arc::new(Mutex::new(RunProgress::new(
+            "tasks/drain-stop".into(),
+            Some("cli-drain-stop".into()),
+            Redactor::new(std::iter::empty::<String>()),
+            Arc::new(Mutex::new(Vec::new())),
+        )));
+        progress.lock().unwrap().push_assistant_text("checkpointed before explicit stop");
+        let active_progress: ActiveProgress = Arc::new(Mutex::new(BTreeMap::from([(lease_id, progress)])));
+        let freed = Arc::new(Notify::new());
+        let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
+        let control_dir = dir.join("workers");
+        std::fs::create_dir_all(&control_dir).unwrap();
+
+        let stopper = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let _ = stop_tx.send(()).await;
+        });
+        std::env::set_var("WORLD_RUNNER_DRAIN_SECS", "0");
+        drain_until_idle(&api, &dir, &warm, &running, &active_progress, &outbox, &freed, &mut stop_rx, &control_dir)
+            .await
+            .unwrap();
+        std::env::remove_var("WORLD_RUNNER_DRAIN_SECS");
+        stopper.await.unwrap();
+        server.abort();
+
+        let recorded = recorded.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, lease_id);
+        assert!(recorded[0].1.retryable);
+        assert_eq!(recorded[0].1.session_id.as_deref(), Some("cli-drain-stop"));
+        assert!(recorded[0].1.output.contains("checkpointed before explicit stop"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn versioned_drain_handoff_stops_old_worker_claims_while_new_worker_claims_concurrently() {
+        use tokio::io::AsyncReadExt as _;
+
+        let dir = std::env::temp_dir().join(format!("loka-handoff-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let control_dir = dir.join("workers");
+        std::fs::create_dir_all(&control_dir).unwrap();
+
+        let old_polls_after_drain = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let new_polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let drained_flag = Arc::new(AtomicBool::new(false));
+        let new_polled_notify = Arc::new(Notify::new());
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let old_polls_srv = old_polls_after_drain.clone();
+        let new_polls_srv = new_polls.clone();
+        let drained_srv = drained_flag.clone();
+        let notify_srv = new_polled_notify.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let old_polls_srv = old_polls_srv.clone();
+                let new_polls_srv = new_polls_srv.clone();
+                let drained_srv = drained_srv.clone();
+                let notify_srv = notify_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let body = if first_line.contains("/poll") {
+                        if req.contains("Runner tok-new") {
+                            new_polls_srv.fetch_add(1, Ordering::SeqCst);
+                            notify_srv.notify_waiters();
+                        } else if drained_srv.load(Ordering::Acquire) {
+                            old_polls_srv.fetch_add(1, Ordering::SeqCst);
+                        }
+                        r#"{"status":"online","retry":false}"#
+                    } else if first_line.contains("/heartbeat") {
+                        r#"{"id":"00000000-0000-0000-0000-000000000000","name":"test","platform":"macos","status":"online","capabilities":{},"last_seen_at":null,"created_at":"2026-01-01T00:00:00Z","agent_count":0,"owner_user_id":null,"shared":false,"owner_name":null}"#
+                    } else {
+                        "{}"
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let make_api = |token: &str| RunnerApi {
+            client: Client::builder().build().unwrap(),
+            stream_client: Client::builder().build().unwrap(),
+            base_url: format!("http://{addr}"),
+            runner_id: Uuid::new_v4(),
+            token: token.to_string(),
+        };
+
+        let old_api = make_api("tok-old");
+        let old_recorded = Arc::new(Mutex::new(Vec::new()));
+        let old_outbox = Outbox::open(&dir, Arc::new(RecordingDeliver { completions: old_recorded.clone() })).unwrap();
+        let old_lease = Uuid::new_v4();
+        let old_running = Arc::new(Mutex::new(BTreeMap::from([(old_lease, "tasks/old-job".to_string())])));
+        let (old_stop_tx, old_stop_rx) = mpsc::channel(1);
+        let old_control = Arc::new(control::ControlHandle::new(
+            "0.6.2".to_string(),
+            "hash-old".to_string(),
+            old_running.clone(),
+            old_outbox.clone(),
+            old_stop_tx,
+        ));
+        old_control.request_drain();
+        drained_flag.store(true, Ordering::Release);
+        assert_eq!(old_control.status().state, control::WorkerState::Draining);
+        assert_eq!(old_control.status().active_leases, 1);
+
+        let old_loop = tokio::spawn(runner_loop(
+            old_api,
+            dir.clone(),
+            None,
+            crate::resources::Budget { cpus: 2, memory_mb: 2048, chat_slots: 1, work_slots: 1, warm_sessions: 1 },
+            old_running.clone(),
+            old_outbox.clone(),
+            old_stop_rx,
+            old_control.clone(),
+            control_dir.clone(),
+        ));
+
+        let new_api = make_api("tok-new");
+        let new_outbox = Outbox::open(&dir, Arc::new(RecordingDeliver { completions: Arc::new(Mutex::new(Vec::new())) })).unwrap();
+        let new_running = Arc::new(Mutex::new(BTreeMap::new()));
+        let (new_stop_tx, new_stop_rx) = mpsc::channel(1);
+        let new_control = Arc::new(control::ControlHandle::new(
+            "0.6.3".to_string(),
+            "hash-new".to_string(),
+            new_running.clone(),
+            new_outbox.clone(),
+            new_stop_tx,
+        ));
+        let new_loop = tokio::spawn(runner_loop(
+            new_api,
+            dir.clone(),
+            None,
+            crate::resources::Budget { cpus: 2, memory_mb: 2048, chat_slots: 1, work_slots: 1, warm_sessions: 1 },
+            new_running.clone(),
+            new_outbox.clone(),
+            new_stop_rx,
+            new_control.clone(),
+            control_dir.clone(),
+        ));
+
+        let waited = new_polled_notify.notified();
+        tokio::pin!(waited);
+        waited.as_mut().enable();
+        if new_polls.load(Ordering::SeqCst) == 0 {
+            tokio::time::timeout(Duration::from_secs(3), waited)
+                .await
+                .expect("new worker claims concurrently while old worker drains");
+        }
+        assert!(new_polls.load(Ordering::SeqCst) >= 1);
+        assert_eq!(old_polls_after_drain.load(Ordering::SeqCst), 0, "draining old worker must not poll for new claims");
+
+        old_running.lock().unwrap().remove(&old_lease);
+        let mut done = failed_completion("tasks/old-job".into(), String::new());
+        done.exit_code = 0;
+        done.error = None;
+        done.output = "old job done".into();
+        old_outbox.complete(old_lease, done).await;
+
+        new_control.request_drain();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            old_loop.await.unwrap().unwrap();
+            new_loop.await.unwrap().unwrap();
+        })
+        .await
+        .expect("both old and new workers exit cleanly once idle");
+        server.abort();
+
+        assert_eq!(old_polls_after_drain.load(Ordering::SeqCst), 0);
+        assert_eq!(old_recorded.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

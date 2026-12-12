@@ -32,7 +32,7 @@ pub const TOO_BIG: &str = "Stroke data is at most 2 MB once saved; send fewer po
 pub const MIN_PREFIX: usize = 8;
 pub const NO_IMAGE_TO_RESEND: &str = "That attempt has no picture, so the coach would have nothing to look at. Press Ready again to send a new attempt.";
 pub const RESEND_SECS: i64 = 30;
-pub const LESSON_REMOVED: &str = "This lesson was removed from the Academy, so it takes no new attempts. Ask an agent to make a new lesson.";
+pub const LESSON_REMOVED: &str = "This exercise was removed from Learn, so it takes no new attempts. Ask an agent to make a new exercise.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -1414,10 +1414,9 @@ mod tests {
 
     #[tokio::test]
     async fn practice_attempts_count_up_and_check_once() -> Result<()> {
-        let Ok(url) = std::env::var("PRACTICE_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string()[..10].to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'Practice tester') RETURNING id").bind(format!("{tag}@practice.test")).fetch_one(&pool).await?;
@@ -1595,10 +1594,9 @@ mod tests {
 
     #[tokio::test]
     async fn migration_folds_old_practice_into_courses_without_losing_attempts() -> Result<()> {
-        let Ok(url) = std::env::var("PRACTICE_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string()[..10].to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'Old practiser') RETURNING id").bind(format!("{tag}@fold.test")).fetch_one(&pool).await?;
@@ -1669,10 +1667,9 @@ mod tests {
 
     #[tokio::test]
     async fn canvas_lessons_grade_into_the_academy() -> Result<()> {
-        let Ok(url) = std::env::var("PRACTICE_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string()[..10].to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'Learner') RETURNING id").bind(format!("{tag}@lesson.test")).fetch_one(&pool).await?;
@@ -1805,10 +1802,9 @@ mod tests {
 
     #[tokio::test]
     async fn practice_this_makes_one_lesson_per_report_and_renames_stay_in_sync() -> Result<()> {
-        let Ok(url) = std::env::var("PRACTICE_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string()[..10].to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'Reader') RETURNING id").bind(format!("{tag}@this.test")).fetch_one(&pool).await?;

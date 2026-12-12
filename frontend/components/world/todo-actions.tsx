@@ -79,7 +79,7 @@ export function ProposalStrip({ todo, agents, onDecided, onOpen }: { todo: Todo;
 }
 
 function describe(p: TodoProposal): string {
-  if (p.kind === "task" && p.title) return `Start a quest: ${p.title}`;
+  if (p.kind === "task" && p.title) return `Start a task: ${p.title}`;
   if ((p.kind === "reply" || p.kind === "message") && p.to && !(p.label ?? "").toLowerCase().includes(p.to.toLowerCase())) return `${p.label || (p.kind === "reply" ? "Reply" : "Message")} to ${p.to}`;
   return p.label || p.title || "Suggested action";
 }
@@ -211,8 +211,8 @@ export function ProposalPanel({ todo, agents, onDecided }: { todo: Todo; agents:
         {current.kind === "task" && (
           <>
             <label className="flex items-center gap-2 text-w-xs text-w-muted">
-              <span className="w-10 shrink-0">Quest</span>
-              <input className={FIELD} value={current.title ?? ""} onChange={(e) => set({ title: e.target.value })} placeholder="Quest title" />
+              <span className="w-10 shrink-0">Task</span>
+              <input className={FIELD} value={current.title ?? ""} onChange={(e) => set({ title: e.target.value })} placeholder="Task title" />
             </label>
             <label className="flex items-center gap-2 text-w-xs text-w-muted">
               <span className="w-10 shrink-0">For</span>
@@ -228,7 +228,7 @@ export function ProposalPanel({ todo, agents, onDecided }: { todo: Todo; agents:
         <textarea
           value={current.body}
           onChange={(e) => set({ body: e.target.value })}
-          aria-label={current.kind === "task" ? "What the quest should do" : "Text to send"}
+          aria-label={current.kind === "task" ? "What the task should do" : "Text to send"}
           rows={Math.min(10, Math.max(3, Math.ceil(current.body.length / 60)))}
           className={cn(FIELD, "resize-y leading-relaxed")}
         />

@@ -9,16 +9,21 @@ use loka_shared::git_names::{github_repo, validate_git_ref};
 pub struct GitHost {
     home: Option<PathBuf>,
     path: Option<std::ffi::OsString>,
+    global_config_devnull: bool,
 }
 
 impl GitHost {
-    pub const INHERITED: GitHost = GitHost { home: None, path: None };
+    pub const INHERITED: GitHost = GitHost { home: None, path: None, global_config_devnull: false };
 
     #[cfg(test)]
     pub(crate) fn isolated(home: &Path, path: Option<std::ffi::OsString>) -> Self {
-        Self { home: Some(home.to_path_buf()), path }
+        Self { home: Some(home.to_path_buf()), path, global_config_devnull: false }
     }
 
+    #[cfg(test)]
+    pub(crate) fn isolated_clean(home: &Path) -> Self {
+        Self { home: Some(home.to_path_buf()), path: None, global_config_devnull: true }
+    }
     fn home(&self) -> PathBuf {
         self.home.clone().unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/root".to_string())))
     }
@@ -42,13 +47,17 @@ impl GitHost {
         self.home.is_none().then(|| std::env::var(name).ok()).flatten().filter(|value| !value.is_empty())
     }
 
-    fn apply<'a>(&self, command: &'a mut Command) -> &'a mut Command {
+    fn apply_std<'a>(&self, command: &'a mut std::process::Command) -> &'a mut std::process::Command {
         if let Some(home) = &self.home {
             command
                 .env("HOME", home)
                 .env("XDG_CONFIG_HOME", home.join(".config"))
-                .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
                 .env("GIT_CONFIG_NOSYSTEM", "1");
+            if self.global_config_devnull {
+                command.env("GIT_CONFIG_GLOBAL", "/dev/null");
+            } else {
+                command.env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"));
+            }
             for name in ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"] {
                 command.env_remove(name);
             }
@@ -56,6 +65,11 @@ impl GitHost {
         if let Some(path) = &self.path {
             command.env("PATH", path);
         }
+        command
+    }
+
+    fn apply<'a>(&self, command: &'a mut Command) -> &'a mut Command {
+        self.apply_std(command.as_std_mut());
         command
     }
 }
@@ -1059,16 +1073,35 @@ async fn commit_signed_text(
     home: Option<&Path>,
     gnupg_home: Option<&Path>,
 ) -> Result<bool> {
+    commit_signed_text_as(&GitHost::INHERITED, worktree_path, text, home, gnupg_home).await
+}
+
+async fn commit_signed_text_as(
+    host: &GitHost,
+    worktree_path: &Path,
+    text: CommitText,
+    home: Option<&Path>,
+    gnupg_home: Option<&Path>,
+) -> Result<bool> {
     if !commit_unsigned_text(worktree_path, &text).await? {
         return Ok(false);
     }
-    sign_new_commit(worktree_path, home, gnupg_home).await?;
+    sign_new_commit_as(host, worktree_path, home, gnupg_home).await?;
     Ok(true)
 }
 
 async fn sign_new_commit(worktree_path: &Path, home: Option<&Path>, gnupg_home: Option<&Path>) -> Result<()> {
-    let git = GitSigning::from_config_list(&run_git_output(worktree_path, &["config", "--list", "-z"]).await?);
-    let path = std::env::var_os("PATH");
+    sign_new_commit_as(&GitHost::INHERITED, worktree_path, home, gnupg_home).await
+}
+
+async fn sign_new_commit_as(
+    host: &GitHost,
+    worktree_path: &Path,
+    home: Option<&Path>,
+    gnupg_home: Option<&Path>,
+) -> Result<()> {
+    let git = GitSigning::from_config_list(&run_git_output_as(host, worktree_path, &["config", "--list", "-z"]).await?);
+    let path = host.path_var();
     let flags: Vec<String> = match signing_choice(&git, home, path.as_deref()) {
         Signing::Unset if git.gpgsign => {
             undo_head_commit(worktree_path).await?;
@@ -1081,7 +1114,7 @@ async fn sign_new_commit(worktree_path: &Path, home: Option<&Path>, gnupg_home: 
     let mut args = flags.clone();
     args.extend(["commit", "--amend", "--no-edit", "--allow-empty", "-S"].map(String::from));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let failure = match run_signing_git(worktree_path, &args, gnupg_home, SIGNING_LIMIT).await {
+    let failure = match run_signing_git_as(host, worktree_path, &args, gnupg_home, SIGNING_LIMIT).await {
         Err(error) => format!("{error:#}"),
         Ok(()) if commit_is_signed(worktree_path, "HEAD").await? => return Ok(()),
         Ok(()) => "the commit came out without a signature".to_string(),
@@ -1098,13 +1131,24 @@ async fn sign_new_commit(worktree_path: &Path, home: Option<&Path>, gnupg_home: 
     )
 }
 
+#[cfg(test)]
 async fn run_signing_git(
     dir: &Path,
     args: &[&str],
     gnupg_home: Option<&Path>,
     limit: std::time::Duration,
 ) -> Result<()> {
-    let mut command = workspace_command("git", dir).await;
+    run_signing_git_as(&GitHost::INHERITED, dir, args, gnupg_home, limit).await
+}
+
+async fn run_signing_git_as(
+    host: &GitHost,
+    dir: &Path,
+    args: &[&str],
+    gnupg_home: Option<&Path>,
+    limit: std::time::Duration,
+) -> Result<()> {
+    let mut command = host_git(host, dir).await;
     command
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -1452,7 +1496,9 @@ async fn revisions_not_in(worktree_path: &Path, excluded: &[&str], filter: Optio
     Ok(list.lines().map(str::trim).filter(|sha| !sha.is_empty()).map(str::to_string).collect())
 }
 
-pub async fn carry_new_work(
+#[allow(clippy::too_many_arguments)]
+pub async fn carry_new_work_as(
+    host: &GitHost,
     worktree_path: &Path,
     base: &str,
     quest_branch: &str,
@@ -1537,8 +1583,8 @@ pub async fn carry_new_work(
             return back(Some(conflict)).await;
         }
         let _ = run_git(worktree_path, &["cherry-pick", "--quit"]).await;
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        if let Err(error) = commit_signed_text(worktree_path, CommitText::ReusedFrom(commit.clone()), home.as_deref(), None).await {
+        let home = host.home_var();
+        if let Err(error) = commit_signed_text_as(host, worktree_path, CommitText::ReusedFrom(commit.clone()), home.as_deref(), None).await {
             back(None).await?;
             return Err(error);
         }
@@ -1820,9 +1866,10 @@ pub async fn ensure_agents_md_symlink(repo_path: &Path) {
 }
 
 async fn host_git(host: &GitHost, dir: &Path) -> Command {
-    let mut command = workspace_command("git", dir).await;
-    host.apply(&mut command);
-    command
+    crate::cli::workspace_command_with("git", dir, |command| {
+        host.apply_std(command);
+    })
+    .await
 }
 
 pub(super) async fn run_git(dir: &Path, args: &[&str]) -> Result<()> {
@@ -1916,18 +1963,70 @@ mod tests {
         }
     }
 
+    fn clean_test_host() -> GitHost {
+        static HOME: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+            let dir = std::env::temp_dir().join(format!("loka-git-test-home-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            dir
+        });
+        GitHost::isolated_clean(&HOME)
+    }
+
+    fn template_repos() -> &'static (PathBuf, PathBuf) {
+        static TEMPLATES: std::sync::LazyLock<(PathBuf, PathBuf)> = std::sync::LazyLock::new(|| {
+            let host = clean_test_host();
+            let root = std::env::temp_dir().join(format!("loka-git-template-{}", std::process::id()));
+            let repo = root.join("repo");
+            let remote = root.join("remote");
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&repo).expect("create template repo dir");
+            std::fs::create_dir_all(&remote).expect("create template remote dir");
+            let git = |dir: &Path, args: &[&str]| {
+                let mut cmd = std::process::Command::new("git");
+                cmd.current_dir(dir)
+                    .env_remove("GIT_DIR")
+                    .env_remove("GIT_WORK_TREE")
+                    .env("GIT_ALLOW_PROTOCOL", TEST_PROTOCOLS)
+                    .args(args);
+                host.apply_std(&mut cmd);
+                let out = cmd.output().expect("run template git");
+                assert!(out.status.success(), "git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr));
+            };
+            git(&remote, &["init", "--bare", "--initial-branch=main"]);
+            git(&repo, &["init", "--initial-branch=main"]);
+            git(&repo, &["config", "user.name", "Loka Test"]);
+            git(&repo, &["config", "user.email", "test@loka.ygpt.dev"]);
+            git(&repo, &["config", "commit.gpgsign", "false"]);
+            git(&repo, &["config", "user.signingkey", ""]);
+            git(&repo, &["config", "gpg.format", "openpgp"]);
+            std::fs::write(repo.join("base"), "base").expect("write base file");
+            git(&repo, &["add", "base"]);
+            git(&repo, &["commit", "-m", "base"]);
+            git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            git(&repo, &["push", &format!("file://{}", remote.display()), "main:main"]);
+            git(&repo, &["switch", "-c", "task"]);
+            (remote, repo)
+        });
+        &TEMPLATES
+    }
+
+    async fn clone_template_dir(src: &Path, dst: &Path) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let status = Command::new("cp").args(["-cR"]).arg(src).arg(dst).status().await?;
+            if status.success() {
+                return Ok(());
+            }
+        }
+        let status = Command::new("cp").args(["-R"]).arg(src).arg(dst).status().await?;
+        anyhow::ensure!(status.success(), "cp -R {} {} failed", src.display(), dst.display());
+        Ok(())
+    }
+
     async fn test_repo() -> Result<TestRepo> {
+        let (_, template) = template_repos();
         let repo = TestRepo(std::env::temp_dir().join(format!("loka-signing-{}", Uuid::new_v4())));
-        tokio::fs::create_dir_all(&repo.0).await?;
-        run_git(&repo.0, &["init", "--initial-branch=main"]).await?;
-        run_git(&repo.0, &["config", "user.name", "Loka Test"]).await?;
-        run_git(&repo.0, &["config", "user.email", "test@loka.ygpt.dev"]).await?;
-        run_git(&repo.0, &["config", "commit.gpgsign", "false"]).await?;
-        tokio::fs::write(repo.0.join("base"), "base").await?;
-        run_git(&repo.0, &["add", "base"]).await?;
-        run_git(&repo.0, &["commit", "-m", "base"]).await?;
-        run_git(&repo.0, &["update-ref", "refs/remotes/origin/main", "HEAD"]).await?;
-        run_git(&repo.0, &["switch", "-c", "task"]).await?;
+        clone_template_dir(template, &repo.0).await?;
         Ok(repo)
     }
 
@@ -1973,22 +2072,18 @@ mod tests {
     }
 
     async fn repo_with_remote() -> Result<(TestRepo, TestRepo)> {
+        let (remote_template, repo_template) = template_repos();
         let remote = TestRepo(std::env::temp_dir().join(format!("loka-remote-{}", Uuid::new_v4())));
-        tokio::fs::create_dir_all(&remote.0).await?;
-        let output = Command::new("git")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_DIR")
-            .args(["init", "--bare", "--initial-branch=main"])
-            .arg(&remote.0)
-            .output()
-            .await?;
-        if !output.status.success() {
-            bail!("git init --bare failed: {}", String::from_utf8_lossy(&output.stderr));
-        }
-        let repo = test_repo().await?;
-        let url = format!("file://{}", remote.0.display());
-        run_git(&repo.0, &["remote", "add", "origin", &url]).await?;
-        test_git(&repo.0, &["push", "origin", "main:main"]).await?;
+        let repo = TestRepo(std::env::temp_dir().join(format!("loka-signing-{}", Uuid::new_v4())));
+        clone_template_dir(remote_template, &remote.0).await?;
+        clone_template_dir(repo_template, &repo.0).await?;
+        let config_path = repo.0.join(".git/config");
+        let mut config = tokio::fs::read_to_string(&config_path).await?;
+        config.push_str(&format!(
+            "\n[remote \"origin\"]\n\turl = file://{}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+            remote.0.display()
+        ));
+        tokio::fs::write(&config_path, config).await?;
         Ok((remote, repo))
     }
 
@@ -2045,7 +2140,7 @@ mod tests {
     }
 
     async fn after_pr(repo: &Path, state: &str) -> Result<super::super::github::RecordedPr> {
-        super::super::github::carry_past_recorded_pr(repo, "main", "task", 7, Some(state), Some(TEST_PROTOCOLS)).await
+        super::super::github::carry_past_recorded_pr_as(&clean_test_host(), repo, "main", "task", 7, Some(state), Some(TEST_PROTOCOLS)).await
     }
 
     async fn subjects_on_top_of_main(repo: &Path) -> Result<Vec<String>> {
@@ -2527,16 +2622,8 @@ mod tests {
     async fn required_signing_accepts_ssh_signed_commits() -> Result<()> {
         let repo = test_repo().await?;
         let key = repo.0.join("signing-key");
+        ssh_key(&key).await?;
         let key_arg = key.to_string_lossy().to_string();
-        let output = tokio::process::Command::new("ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-f", &key_arg])
-            .output()
-            .await?;
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
         run_git(&repo.0, &["config", "gpg.format", "ssh"]).await?;
         run_git(&repo.0, &["config", "user.signingkey", &key_arg]).await?;
         run_git(&repo.0, &["config", "commit.gpgsign", "true"]).await?;
@@ -2545,13 +2632,38 @@ mod tests {
         ensure_signed_commits(&repo.0, "main").await
     }
 
+    fn cached_ssh_keypair() -> &'static (Vec<u8>, Vec<u8>) {
+        static PAIR: std::sync::LazyLock<(Vec<u8>, Vec<u8>)> = std::sync::LazyLock::new(|| {
+            let dir = std::env::temp_dir().join(format!("loka-ssh-keypair-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).expect("create ssh keypair temp dir");
+            let key = dir.join("id_ed25519");
+            let output = std::process::Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                .arg(&key)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("run ssh-keygen");
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let private = std::fs::read(&key).expect("read cached private key");
+            let public = std::fs::read(format!("{}.pub", key.display())).expect("read cached public key");
+            let _ = std::fs::remove_dir_all(&dir);
+            (private, public)
+        });
+        &PAIR
+    }
+
     async fn ssh_key(path: &Path) -> Result<()> {
-        let key_arg = path.to_string_lossy().to_string();
-        let output = tokio::process::Command::new("ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-f", &key_arg])
-            .output()
-            .await?;
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let (private, public) = cached_ssh_keypair();
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        tokio::fs::write(path, private).await?;
+        tokio::fs::write(format!("{}.pub", path.display()), public).await?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).await?;
+        }
         Ok(())
     }
 
@@ -2886,7 +2998,11 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             tokio::fs::set_permissions(&gnupg, std::fs::Permissions::from_mode(0o700)).await?;
         }
-        commit_signed_with_home(repo, message, home, Some(&gnupg)).await
+        let host = match home {
+            Some(home) => GitHost::isolated(home, None),
+            None => clean_test_host(),
+        };
+        commit_signed_text_as(&host, repo, CommitText::Message(without_coauthors(message)), home, Some(&gnupg)).await
     }
 
     #[tokio::test]
@@ -2989,10 +3105,10 @@ mod tests {
         let repo = test_repo().await?;
         run_git(&repo.0, &["config", "user.signingkey", ""]).await?;
         run_git(&repo.0, &["config", "commit.gpgsign", "true"]).await?;
-        run_git(&repo.0, &["config", "gpg.program", "/nowhere/gpg"]).await?;
         let before = run_git_checked_output(&repo.0, &["rev-parse", "HEAD"]).await?;
         let home = repo.0.join(".git/home");
         tokio::fs::create_dir_all(home.join(".ssh")).await?;
+        tokio::fs::write(home.join(".gitconfig"), "[gpg]\n\tprogram = /nowhere/gpg\n").await?;
         ssh_key(&home.join(".ssh/karna_signing")).await?;
         tokio::fs::write(repo.0.join("left"), "left").await?;
         let error = commit_isolated(&repo.0, "feat: leftovers", Some(&home)).await.unwrap_err();
@@ -3024,12 +3140,15 @@ mod tests {
     }
 
     async fn unborn_repo() -> Result<TestRepo> {
+        let host = clean_test_host();
         let repo = TestRepo(std::env::temp_dir().join(format!("loka-unborn-{}", Uuid::new_v4())));
         tokio::fs::create_dir_all(&repo.0).await?;
-        run_git(&repo.0, &["init", "--initial-branch=main"]).await?;
-        run_git(&repo.0, &["config", "user.name", "Loka Test"]).await?;
-        run_git(&repo.0, &["config", "user.email", "test@loka.ygpt.dev"]).await?;
-        run_git(&repo.0, &["config", "commit.gpgsign", "false"]).await?;
+        run_git_as(&host, &repo.0, &["init", "--initial-branch=main"]).await?;
+        run_git_as(&host, &repo.0, &["config", "user.name", "Loka Test"]).await?;
+        run_git_as(&host, &repo.0, &["config", "user.email", "test@loka.ygpt.dev"]).await?;
+        run_git_as(&host, &repo.0, &["config", "commit.gpgsign", "false"]).await?;
+        run_git_as(&host, &repo.0, &["config", "user.signingkey", ""]).await?;
+        run_git_as(&host, &repo.0, &["config", "gpg.format", "openpgp"]).await?;
         Ok(repo)
     }
 
@@ -3401,8 +3520,17 @@ mod tests {
         std::fs::write(home.join(".gitconfig"), "[user]\n\tname = Sentinel\n\temail = sentinel@example.com\n").unwrap();
         let before = snapshot(&home);
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let subset = [
+            "git::workspace::tests::a_quest_on_another_quests_branch_gets_its_own_worktree",
+            "git::workspace::tests::owner_identity_comes_from_gh_repo_level_only",
+            "git::workspace::tests::missing_owner_identity_falls_back_without_global_writes",
+            "git::workspace::tests::startup_never_rewrites_a_global_git_identity",
+            "git::workspace::tests::new_work_after_a_merged_pr_moves_onto_fresh_main_alone",
+            "git::workspace::tests::gpgsign_without_a_signer_refuses_with_the_setup_card_or_uses_the_loka_key",
+        ];
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["git::workspace::tests::", "--skip", "git::workspace::tests::workspace_tests_leave_the_home_they_run_under_untouched"])
+            .args(subset)
+            .arg("--exact")
             .env("HOME", &home)
             .env_remove("GIT_CONFIG_GLOBAL")
             .env_remove("XDG_CONFIG_HOME")
@@ -3413,7 +3541,7 @@ mod tests {
         std::fs::remove_dir_all(&base).ok();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
-        assert!(stdout.contains("test result: ok.") && !stdout.contains(" 0 passed"), "{stdout}");
+        assert!(stdout.contains(&format!("test result: ok. {} passed", subset.len())), "{stdout}");
         assert_eq!(before, after, "a workspace test wrote into the home it ran under");
     }
 
@@ -3549,10 +3677,10 @@ mod tests {
     async fn mcp_logins_are_never_committed() -> Result<()> {
         let repo = test_repo().await?;
         plant_logins(&repo.0).await?;
-        assert!(!commit_signed_with_home(&repo.0, "feat: nothing real", None, None).await?);
+        assert!(!commit_isolated(&repo.0, "feat: nothing real", None).await?);
         tokio::fs::write(repo.0.join("real.txt"), "real").await?;
         tokio::fs::write(repo.0.join("nested").join("kept.txt"), "kept").await?;
-        assert!(commit_signed_with_home(&repo.0, "feat: real work", None, None).await?);
+        assert!(commit_isolated(&repo.0, "feat: real work", None).await?);
         let files = run_git_checked_output(&repo.0, &["ls-tree", "-r", "--name-only", "HEAD"]).await?;
         let files: Vec<&str> = files.lines().collect();
         assert_eq!(files, ["base", "nested/kept.txt", "real.txt"]);

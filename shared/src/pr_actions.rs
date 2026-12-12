@@ -1018,7 +1018,7 @@ mod tests {
 
     #[tokio::test]
     async fn loka_defaults_can_be_switched_off_edited_and_reset_and_care_follows_the_repo() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let q = quest(&url).await?;
@@ -1050,7 +1050,7 @@ mod tests {
     #[tokio::test]
     async fn rules_name_only_reachable_targets_and_switch_off_when_their_last_target_goes() -> anyhow::Result<()> {
         use crate::world::RuleTargets;
-        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let q = quest(&url).await?;
@@ -1080,7 +1080,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_an_enabled_allow_rule_naming_the_repo_grants_actions() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let q = quest(&url).await?;
@@ -1111,10 +1111,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_record_holds_only_a_review_and_publish_newer_than_the_last_change() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(1).await? else {
             return Ok(());
         };
-        let q = quest(&url).await?;
+        let q = quest_in(db.pool().clone()).await?;
         let empty = q.store.quest_record(q.task).await?.unwrap();
         assert!(empty.review_output.is_none() && empty.published_head.is_none() && empty.report_output.is_none());
         q.run(q.session, "task", "done\n<!-- report {\"status\": \"done\", \"checks\": [{\"check\": \"tests\", \"result\": \"pass\"}]} report -->").await?;
@@ -1148,7 +1148,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_action_is_queued_once_and_settled_once_with_one_wake() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let q = quest(&url).await?;
@@ -1191,7 +1191,7 @@ mod tests {
 
     #[tokio::test]
     async fn quest_events_fire_waiting_actions_and_a_cancel_skips_them() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let q = quest(&url).await?;
@@ -1223,7 +1223,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_on_finished_and_delete_branch_on_merged_both_act_in_turn() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let q = quest(&url).await?;
@@ -1251,7 +1251,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_finished_wait_fires_on_any_review_ending_but_never_a_compare_review() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let q = quest(&url).await?;
@@ -1282,7 +1282,7 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_a_queued_action_cancels_its_run_and_its_prompt_cannot_change() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let q = quest(&url).await?;
@@ -1304,7 +1304,7 @@ mod tests {
 
     #[tokio::test]
     async fn quiet_on_success_suppresses_ran_wake_but_wakes_on_skip_and_fail() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let q = quest(&url).await?;

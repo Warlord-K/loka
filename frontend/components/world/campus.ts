@@ -73,11 +73,11 @@ export function hallRoom(data: CampusData): PlaceRoom {
     { kind: "room", room: `class:${r.skill}` },
   ]);
   items.push(
-    [{ id: "reception", kind: "counter", x: mid - 1, y: 5, label: "Reception: all challenges and progress", colors: ["#fbf3e0", "#e8b64a", "#7ee0d2", "#c39bff"] }, { kind: "academy" }],
+    [{ id: "reception", kind: "counter", x: mid - 1, y: 5, label: "Reception: all exercises and progress", colors: ["#fbf3e0", "#e8b64a", "#7ee0d2", "#c39bff"] }, { kind: "academy" }],
     [{ id: "plant-a", kind: "plant", x: 1, y: 7 }, null],
     [{ id: "plant-b", kind: "plant", x: w - 2, y: 7 }, null],
   );
-  return build("campus:hall", "University", w, h, items);
+  return build("campus:hall", "Learn", w, h, items);
 }
 
 const DESKS: [number, number][] = [[2, 5], [5, 5], [8, 5], [2, 7], [8, 7], [10, 5]];
@@ -97,7 +97,7 @@ export function classRoom(skill: string, data: CampusData): PlaceRoom {
     const [x, y] = DESKS[i];
     items.push([{ id: `desk:${c.id}`, kind: "desk", x, y, label: `${c.title}${c.state === "passed" ? " (passed)" : ""}` }, { kind: "academy", challengeId: c.id }]);
   });
-  if (!cards.length) items.push([{ id: "desk:none", kind: "desk", x: 5, y: 5, label: "No challenges here yet" }, { kind: "academy" }]);
+  if (!cards.length) items.push([{ id: "desk:none", kind: "desk", x: 5, y: 5, label: "No exercises here yet" }, { kind: "academy" }]);
   data.mentors
     .filter((m) => m.skill === skill)
     .slice(0, 2)

@@ -176,11 +176,23 @@ pub(crate) async fn carry_past_recorded_pr(
     state: Option<&str>,
     protocols: Option<&str>,
 ) -> Result<RecordedPr> {
+    carry_past_recorded_pr_as(&crate::git::workspace::GitHost::INHERITED, worktree_path, base, quest_branch, number, state, protocols).await
+}
+
+pub(crate) async fn carry_past_recorded_pr_as(
+    host: &crate::git::workspace::GitHost,
+    worktree_path: &Path,
+    base: &str,
+    quest_branch: &str,
+    number: i64,
+    state: Option<&str>,
+    protocols: Option<&str>,
+) -> Result<RecordedPr> {
     let Some(state) = state.filter(|state| is_final_pr_state(state)) else {
         return Ok(RecordedPr::Open);
     };
     let head = crate::git::workspace::fetch_pr_head(worktree_path, number, protocols).await;
-    let carry = crate::git::workspace::carry_new_work(worktree_path, base, quest_branch, number, head.as_deref(), state == "MERGED", protocols).await?;
+    let carry = crate::git::workspace::carry_new_work_as(host, worktree_path, base, quest_branch, number, head.as_deref(), state == "MERGED", protocols).await?;
     let state = state.to_lowercase();
     match carry {
         crate::git::workspace::Carry::Nothing => Ok(RecordedPr::Final { state, carried: None }),

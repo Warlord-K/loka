@@ -164,10 +164,9 @@ mod tests {
 
     #[tokio::test]
     async fn fork_copies_profile_kit_and_memory() -> Result<()> {
-        let Ok(url) = std::env::var("TRANSFER_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let ana: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Ana', 'write') RETURNING id")

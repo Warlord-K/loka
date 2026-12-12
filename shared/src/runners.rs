@@ -22,6 +22,11 @@ pub const RUNNER_OUTAGE_GRACE_SECONDS: i64 = 3600;
 pub const RUNNER_ASLEEP_ERROR: &str = "runner lease expired: the device was asleep or offline for over 3 hours";
 pub const WORK_RUN_KINDS: [&str; 4] = ["task", "followup", "review", "publish"];
 pub const RUNNER_UNREACHABLE_ERROR: &str = "runner lease expired: the runner could not reach Loka for over an hour";
+pub const RUNNER_INTERRUPTED_ERROR: &str = "runner stopped before the job finished";
+pub const MAX_CHECKPOINT_PARTIAL_OUTPUT_BYTES: usize = 8 * 1024;
+pub const MAX_CHECKPOINT_PARTIAL_OUTPUT_CHARS: usize = 4_000;
+pub const MAX_CHECKPOINT_RECOVERIES: i64 = 2;
+pub const CHECKPOINT_RECOVERY_CAUSE: &str = "checkpoint_recovery";
 const AWAY_GRACE: &str = "make_interval(secs => CASE WHEN w.platform = 'macos' THEN $1::double precision ELSE $2::double precision END)";
 const RUNNER_AWAY: &str = "(l.expires_at <= NOW() AND (w.last_seen_at IS NULL OR w.last_seen_at < l.expires_at)
                  AND l.expires_at > NOW() - __GRACE__)";
@@ -462,6 +467,8 @@ pub struct RunnerPriorWorkspace {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunnerSkill {
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub body: String,
 }
 
@@ -742,12 +749,100 @@ pub struct RunnerCompletion {
     pub transcript_span: Option<crate::transcripts::TranscriptSpan>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunCheckpoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_session_id: Option<String>,
+    pub workspace_key: String,
+    #[serde(default)]
+    pub last_tool_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_output: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub interrupted: bool,
+}
+
+impl RunCheckpoint {
+    pub fn valid(&self) -> bool {
+        let workspace_ok = !self.workspace_key.is_empty()
+            && self.workspace_key.len() <= 512
+            && !self.workspace_key.chars().any(char::is_control);
+        let session_ok = self.cli_session_id.as_deref().is_none_or(|id| {
+            !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+        });
+        let head_ok = self.git_head.as_deref().is_none_or(|head| {
+            !head.is_empty()
+                && head.len() <= 128
+                && head.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+        let output_ok = self
+            .partial_output
+            .as_deref()
+            .is_none_or(|output| output.len() <= MAX_CHECKPOINT_PARTIAL_OUTPUT_BYTES);
+        workspace_ok && session_ok && head_ok && output_ok
+    }
+
+    pub fn has_resumable_session(&self) -> bool {
+        self.valid() && self.cli_session_id.as_deref().is_some_and(|id| !id.is_empty())
+    }
+
+    pub fn encode(&self) -> Result<String> {
+        Ok(serde_json::to_string(self)?)
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        if !raw.trim_start().starts_with('{') {
+            return None;
+        }
+        serde_json::from_str::<Self>(raw).ok().filter(Self::valid)
+    }
+
+    pub fn clip_partial_output(text: &str) -> Option<String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let chars = trimmed.chars().count();
+        let mut clipped: String = if chars > MAX_CHECKPOINT_PARTIAL_OUTPUT_CHARS {
+            trimmed
+                .chars()
+                .skip(chars - MAX_CHECKPOINT_PARTIAL_OUTPUT_CHARS)
+                .collect()
+        } else {
+            trimmed.to_string()
+        };
+        if clipped.len() > MAX_CHECKPOINT_PARTIAL_OUTPUT_BYTES {
+            let from = clipped.len() - MAX_CHECKPOINT_PARTIAL_OUTPUT_BYTES;
+            let cut = (from..clipped.len())
+                .find(|idx| clipped.is_char_boundary(*idx))
+                .unwrap_or(clipped.len());
+            clipped.drain(..cut);
+        }
+        let clipped = clipped.trim();
+        (!clipped.is_empty()).then(|| clipped.to_string())
+    }
+
+    pub fn redacted(&self, redactor: &crate::redaction::Redactor) -> Self {
+        let mut next = self.clone();
+        next.partial_output = next
+            .partial_output
+            .as_deref()
+            .map(|value| redactor.redact(value))
+            .and_then(|value| Self::clip_partial_output(&value));
+        next
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LeaseBeat {
     #[serde(default)]
     pub steer: bool,
     #[serde(default)]
     pub delivered: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<RunCheckpoint>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1133,16 +1228,26 @@ impl RunnerStore {
         .await?;
         let mut stopped = Vec::new();
         if runner.is_some() && request.paused == Some(true) {
-            stopped = sqlx::query_scalar::<_, Uuid>(
-                "UPDATE runner_leases l SET status = 'cancelled', finished_at = NOW()
-                 FROM session_runs r
-                 WHERE l.runner_id = $1 AND l.status IN ('active', 'finishing')
-                   AND r.id = l.run_id AND r.status = 'running'
-                 RETURNING l.run_id",
+            let active_leases = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM runner_leases
+                 WHERE runner_id = $1 AND status IN ('active', 'finishing')
+                 ORDER BY id FOR UPDATE",
             )
             .bind(id)
             .fetch_all(&mut *tx)
             .await?;
+            if !active_leases.is_empty() {
+                stopped = sqlx::query_scalar::<_, Uuid>(
+                    "UPDATE runner_leases l SET status = 'cancelled', finished_at = NOW()
+                     FROM session_runs r
+                     WHERE l.id = ANY($1) AND l.status IN ('active', 'finishing')
+                       AND r.id = l.run_id AND r.status = 'running'
+                     RETURNING l.run_id",
+                )
+                .bind(&active_leases)
+                .fetch_all(&mut *tx)
+                .await?;
+            }
             if !stopped.is_empty() {
                 sqlx::query(
                     "UPDATE session_runs SET status = 'failed', error = 'runner was paused', finished_at = NOW()
@@ -1990,14 +2095,37 @@ impl RunnerStore {
     }
 
     pub async fn heartbeat_lease(&self, runner_id: Uuid, lease_id: Uuid) -> Result<Option<RenewedLease>> {
-        Ok(self.heartbeat_leases(runner_id, &[lease_id]).await?.into_iter().next())
+        self.heartbeat_lease_with_checkpoint(runner_id, lease_id, None).await
+    }
+
+    pub async fn heartbeat_lease_with_checkpoint(
+        &self,
+        runner_id: Uuid,
+        lease_id: Uuid,
+        checkpoint: Option<&str>,
+    ) -> Result<Option<RenewedLease>> {
+        Ok(self
+            .heartbeat_leases_inner(runner_id, &[lease_id], checkpoint)
+            .await?
+            .into_iter()
+            .next())
     }
 
     pub async fn heartbeat_leases(&self, runner_id: Uuid, lease_ids: &[Uuid]) -> Result<Vec<RenewedLease>> {
+        self.heartbeat_leases_inner(runner_id, lease_ids, None).await
+    }
+
+    async fn heartbeat_leases_inner(
+        &self,
+        runner_id: Uuid,
+        lease_ids: &[Uuid],
+        checkpoint: Option<&str>,
+    ) -> Result<Vec<RenewedLease>> {
         if lease_ids.is_empty() {
             return Ok(Vec::new());
         }
         let expires = Utc::now() + Duration::seconds(RUNNER_LEASE_SECONDS);
+        let checkpoint = checkpoint.filter(|value| !value.is_empty());
         Ok(sqlx::query_as::<_, RenewedLease>(
             &serving("WITH renewed AS (
                UPDATE runner_leases l SET heartbeat_at = NOW(), expires_at = $3
@@ -2012,7 +2140,10 @@ impl RunnerStore {
                RETURNING l.id AS lease_id, l.run_id, l.runner_id, r.agent_id, r.session_id, a.owner_user_id,
                  r.kind, r.timeout_secs
              ), runs AS (
-               UPDATE session_runs s SET heartbeat_at = NOW(), lease_expires_at = $3
+               UPDATE session_runs s
+               SET heartbeat_at = NOW(),
+                   lease_expires_at = $3,
+                   checkpoint = COALESCE($4, s.checkpoint)
                FROM renewed
                WHERE s.lease_id = renewed.lease_id AND s.status = 'running'
              )
@@ -2022,6 +2153,7 @@ impl RunnerStore {
         .bind(lease_ids)
         .bind(runner_id)
         .bind(expires)
+        .bind(checkpoint)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -2186,7 +2318,7 @@ impl RunnerStore {
              JOIN users u ON u.id = w.owner_user_id
              WHERE l.mcp_token_hash = $1 AND l.status = 'active'
                AND r.status = 'running' AND r.lease_id = l.id AND __HOME__
-               AND (r.kind IN ('turn', 'task', 'followup', 'quick') OR (r.kind = 'aside' AND COALESCE((s.asked_by->>'guest')::boolean, FALSE) = FALSE AND COALESCE((s.asked_by->>'lean')::boolean, FALSE) = FALSE))
+              AND (r.kind IN ('turn', 'task', 'followup', 'quick', 'review') OR (r.kind = 'aside' AND COALESCE((s.asked_by->>'guest')::boolean, FALSE) = FALSE AND COALESCE((s.asked_by->>'lean')::boolean, FALSE) = FALSE))
                AND r.started_at + make_interval(secs => r.timeout_secs::double precision) > NOW()
                AND __SERVES__ AND w.status NOT IN ('paused', 'revoked')
                AND u.world_role IN ('write', 'admin')"),
@@ -2385,17 +2517,41 @@ impl RunnerStore {
         cli_session_id: Option<&str>,
         reported: Option<&Reported>,
     ) -> Result<ApplyCompletion> {
+        self.apply_failure_with_checkpoint(lease, error, cli_session_id, reported, None, None)
+            .await
+    }
+
+    pub async fn apply_failure_with_checkpoint(
+        &self,
+        lease: &LeaseContext,
+        error: &str,
+        cli_session_id: Option<&str>,
+        reported: Option<&Reported>,
+        checkpoint: Option<&str>,
+        partial_output: Option<&str>,
+    ) -> Result<ApplyCompletion> {
         let mut tx = self.pool.begin().await?;
         if !lock_finishing_lease(&mut tx, lease).await? {
             return Ok(ApplyCompletion::Stopped);
         }
-        let live = sqlx::query_scalar::<_, bool>("SELECT status = 'running' AND lease_id = $2 FROM session_runs WHERE id = $1 FOR UPDATE")
-            .bind(lease.run_id)
-            .bind(lease.lease_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .unwrap_or(false);
+        let row = sqlx::query_as::<_, (bool, Option<String>)>(
+            "SELECT status = 'running' AND lease_id = $2, checkpoint FROM session_runs WHERE id = $1 FOR UPDATE",
+        )
+        .bind(lease.run_id)
+        .bind(lease.lease_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (live, existing_checkpoint) = row.unwrap_or((false, None));
         if live {
+            let checkpoint = checkpoint.filter(|value| !value.is_empty());
+            let partial_output = partial_output.map(str::trim).filter(|value| !value.is_empty());
+            let fallback_session_id = checkpoint
+                .and_then(RunCheckpoint::parse)
+                .or_else(|| existing_checkpoint.as_deref().and_then(RunCheckpoint::parse))
+                .and_then(|cp| cp.cli_session_id);
+            let effective_session_id = cli_session_id
+                .filter(|value| !value.is_empty())
+                .or(fallback_session_id.as_deref());
             let held = sqlx::query_as::<_, (String, String, Value)>(
                 "SELECT backend, model, usage_baseline FROM agent_sessions WHERE id = $1 FOR UPDATE",
             )
@@ -2410,10 +2566,10 @@ impl RunnerStore {
                 }
                 _ => (None, None),
             };
-            if cli_session_id.is_some() {
+            if effective_session_id.is_some() {
                 sqlx::query("UPDATE agent_sessions SET cli_session_id = COALESCE($2, cli_session_id) WHERE id = $1")
                     .bind(lease.session_id)
-                    .bind(cli_session_id)
+                    .bind(effective_session_id)
                     .execute(&mut *tx)
                     .await?;
             }
@@ -2431,7 +2587,11 @@ impl RunnerStore {
                        WHEN cache_usage_measured AND input_tokens >= $4 AND cached_input_tokens >= $5 THEN true
                        WHEN $8 AND $4 >= input_tokens AND $5 >= cached_input_tokens THEN true
                        ELSE false END,
-                   output_tokens = GREATEST(output_tokens, $6), finished_at = NOW()
+                   output_tokens = GREATEST(output_tokens, $6),
+                   checkpoint = COALESCE($9, checkpoint),
+                   output = CASE WHEN $10 IS NOT NULL AND $10 <> '' THEN $10 ELSE output END,
+                   cli_session_id = COALESCE(cli_session_id, $11),
+                   finished_at = NOW()
                  WHERE id = $1",
             )
             .bind(lease.run_id)
@@ -2442,6 +2602,9 @@ impl RunnerStore {
             .bind(billed.as_ref().map_or(0, |billed| billed.output_tokens))
             .bind(billed.as_ref().and_then(|billed| billed.cache_write_input_tokens))
             .bind(billed.as_ref().is_some_and(|billed| billed.cache_usage_measured))
+            .bind(checkpoint)
+            .bind(partial_output)
+            .bind(effective_session_id)
             .execute(&mut *tx)
             .await?;
             sqlx::query(
@@ -2449,7 +2612,7 @@ impl RunnerStore {
                    usage_baseline = COALESCE($3, usage_baseline), updated_at = NOW() WHERE id = $1",
             )
             .bind(lease.session_id)
-            .bind(cli_session_id)
+            .bind(effective_session_id)
             .bind(next_baseline)
             .execute(&mut *tx)
             .await?;
@@ -3014,6 +3177,51 @@ impl RunnerStore {
         }
         run_ids.extend(timed_out);
         if !run_ids.is_empty() {
+            let checkpointed = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, Option<String>)>(
+                "SELECT r.id, r.session_id, r.checkpoint, s.working_dir
+                 FROM session_runs r
+                 JOIN agent_sessions s ON s.id = r.session_id
+                 WHERE r.id = ANY($1) AND r.checkpoint IS NOT NULL",
+            )
+            .bind(&run_ids)
+            .fetch_all(&mut *tx)
+            .await?;
+            for (run_id, session_id, raw_checkpoint, working_dir) in checkpointed {
+                let Some(cp) = raw_checkpoint.as_deref().and_then(RunCheckpoint::parse) else {
+                    continue;
+                };
+                if !cp.has_resumable_session() {
+                    continue;
+                }
+                if let Some(dir) = working_dir.as_deref().filter(|dir| !dir.is_empty()) {
+                    if dir != cp.workspace_key {
+                        continue;
+                    }
+                }
+                let Some(cli_session_id) = cp.cli_session_id.as_deref() else {
+                    continue;
+                };
+                sqlx::query(
+                    "UPDATE agent_sessions
+                     SET cli_session_id = COALESCE($2, cli_session_id), updated_at = NOW()
+                     WHERE id = $1",
+                )
+                .bind(session_id)
+                .bind(cli_session_id)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE session_runs
+                     SET cli_session_id = COALESCE(cli_session_id, $2),
+                         output = CASE WHEN COALESCE(output, '') = '' AND $3 IS NOT NULL THEN $3 ELSE output END
+                     WHERE id = $1",
+                )
+                .bind(run_id)
+                .bind(cli_session_id)
+                .bind(cp.partial_output.as_deref())
+                .execute(&mut *tx)
+                .await?;
+            }
             let runners: Vec<Uuid> = sqlx::query_scalar(
                 "SELECT DISTINCT runner_id FROM session_runs WHERE id = ANY($1) AND runner_id IS NOT NULL",
             )
@@ -3080,7 +3288,6 @@ fn default_platform() -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-    use sqlx::postgres::PgPoolOptions;
 
     fn usage(input: u64, cached: u64, output: u64) -> RunnerUsage {
         RunnerUsage {
@@ -3366,14 +3573,8 @@ mod tests {
     }
 
     async fn pool() -> Option<PgPool> {
-        let url = std::env::var("TEST_DATABASE_URL").ok()?;
-        Some(
-            PgPoolOptions::new()
-                .max_connections(std::env::var("DATABASE_MAX_CONNECTIONS").ok().and_then(|n| n.parse().ok()).unwrap_or(8))
-                .connect(&url)
-                .await
-                .unwrap(),
-        )
+        let max = std::env::var("DATABASE_MAX_CONNECTIONS").ok().and_then(|n| n.parse().ok()).unwrap_or(8);
+        crate::test_db::connect_with_max(max).await.unwrap()
     }
 
     async fn user(pool: &PgPool) -> Uuid {
@@ -4083,7 +4284,7 @@ mod tests {
         assert_eq!(store.agent_runner(owner, agent_id).await.unwrap().map(|r| r.id), Some(mac.runner.id));
         let worker = {
             use sqlx::ConnectOptions;
-            let url = std::env::var("TEST_DATABASE_URL").unwrap();
+            let url = crate::test_db::url().await.unwrap().unwrap();
             url.parse::<sqlx::postgres::PgConnectOptions>().unwrap().application_name(WORLD_WORKER_APP).connect().await.unwrap()
         };
         assert!(store.cloud_online().await.unwrap());
@@ -4548,8 +4749,8 @@ mod tests {
 
     #[tokio::test]
     async fn stranded_agents_move_to_an_online_runner() {
-        let _global = global_state().lock().await;
-        let Some(pool) = pool().await else { return };
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(4).await.unwrap() else { return };
+        let pool = db.pool().clone();
         let owner = user(&pool).await;
         let store = RunnerStore::new(pool.clone());
         let registration = registration(&store, owner, "Adopting Mac").await;
@@ -4581,7 +4782,7 @@ mod tests {
             assert_eq!(runner_id, (id == fresh).then_some(runner), "agent {id}");
         }
         use sqlx::ConnectOptions;
-        let url = std::env::var("TEST_DATABASE_URL").unwrap();
+        let url = db.url().to_string();
         let worker = url.parse::<sqlx::postgres::PgConnectOptions>().unwrap().application_name(WORLD_WORKER_APP).connect().await.unwrap();
         sqlx::query("UPDATE agent_profiles SET runner_id = NULL WHERE id = $1").bind(fresh).execute(&pool).await.unwrap();
         assert!(store.cloud_online().await.unwrap());
@@ -4770,7 +4971,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let mut listener = sqlx::postgres::PgListener::connect(&std::env::var("TEST_DATABASE_URL").unwrap()).await.unwrap();
+        let mut listener = sqlx::postgres::PgListener::connect(&crate::test_db::url().await.unwrap().unwrap()).await.unwrap();
         listener.listen("runner_jobs").await.unwrap();
         sqlx::query("UPDATE agent_profiles SET runner_id = $2 WHERE id = $1").bind(waiting).bind(runner).execute(&pool).await.unwrap();
         let wanted = runner.to_string();
@@ -5716,7 +5917,7 @@ mod tests {
 
         let (agent, _, cancelled) = work_run(&pool, owner, runner, "task").await;
         let task = Uuid::new_v4();
-        sqlx::query("INSERT INTO agent_tasks (id, user_id, title, repo, status, assigned_agent_id) VALUES ($1, $2, 'Gone', 'owner/repo', 'cancelled', $3)")
+        sqlx::query("INSERT INTO agent_tasks (id, user_id, title, repo, status, assigned_agent_id) VALUES ($1, $2, 'Gone', 'owner/repo', 'in_progress', $3)")
             .bind(task)
             .bind(owner)
             .bind(agent)
@@ -5724,7 +5925,15 @@ mod tests {
             .await
             .unwrap();
         sqlx::query("UPDATE session_runs SET task_id = $2 WHERE id = $1").bind(cancelled).bind(task).execute(&pool).await.unwrap();
-        let (_, requeued) = refuse_at_start(&store, runner, NO_SPACE).await;
+        let claim = store.claim_kinds(runner, &token(&format!("mcp-space-{}", Uuid::new_v4())), &WORK_RUN_KINDS.map(String::from)).await.unwrap().unwrap();
+        sqlx::query("UPDATE agent_tasks SET status = 'cancelled' WHERE id = $1").bind(task).execute(&pool).await.unwrap();
+        let mut refused = completion(format!("agents/{}", claim.agent_id));
+        refused.exit_code = 1;
+        refused.error = Some(NO_SPACE.to_string());
+        let hash = token_hash(&format!("space-{}", claim.lease_id));
+        assert_eq!(store.begin_completion(runner, claim.lease_id, &hash, &refused).await.unwrap(), BeginCompletion::Begun);
+        let lease = store.lease_for_completion(runner, claim.lease_id).await.unwrap().unwrap();
+        let requeued = store.requeue_for_space(&lease, NO_SPACE).await.unwrap();
         assert!(!requeued, "a cancelled quest never waits for room");
     }
 
@@ -5859,7 +6068,8 @@ mod tests {
 
     #[tokio::test]
     async fn one_writer_holds_a_quest_folder_on_a_runner() {
-        let Some(pool) = pool().await else { return };
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(4).await.unwrap() else { return };
+        let pool = db.pool().clone();
         let owner = user(&pool).await;
         let store = RunnerStore::new(pool.clone());
         let runner = registration(&store, owner, "Folder Mac").await.runner.id;
@@ -5918,7 +6128,7 @@ mod tests {
         assert!(!started.contains(&second), "a second writer waits for the folder on the device");
         assert!(!store.has_work(runner).await.unwrap(), "has_work skips the writer the claim skips");
 
-        let mut listener = sqlx::postgres::PgListener::connect(&std::env::var("TEST_DATABASE_URL").unwrap()).await.unwrap();
+        let mut listener = sqlx::postgres::PgListener::connect(db.url()).await.unwrap();
         listener.listen(CHANNEL_RUNNER_JOBS).await.unwrap();
         sqlx::query("UPDATE session_runs SET status = 'completed', finished_at = NOW() WHERE id = $1").bind(first).execute(&pool).await.unwrap();
         assert_eq!(next_wake(&mut listener).await, runner.to_string(), "the end of a writer wakes the device");

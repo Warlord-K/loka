@@ -173,7 +173,7 @@ export function StarterTeamCard({ agentCount, className }: { agentCount: number;
           <p className="text-w-md font-semibold leading-tight text-w-strong">{first ? "Starter team" : "Finish your starter team"}</p>
           <p className="mt-0.5 text-w-sm leading-snug text-w-muted">
             {first
-              ? `A ready-made crew in one click. ${plan.coordinator ?? "Your main agent"} stays your coordinator.`
+              ? `A ready-made team in one click. ${plan.coordinator ?? "Your main agent"} stays your coordinator.`
               : "Some of your starter team is missing. These would move in."}
           </p>
         </div>

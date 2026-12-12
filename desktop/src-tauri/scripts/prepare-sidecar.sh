@@ -44,10 +44,11 @@ fetch() {
   mv "$cache/$file.part" "$cache/$file"
 }
 
-cargo build --manifest-path "$project_root/Cargo.toml" --package loka-agent --package loka-api --release
+target_dir="${CARGO_TARGET_DIR:-$project_root/target}"
+cargo build --manifest-path "$project_root/Cargo.toml" --package loka-agent --package loka-api --release --locked
 mkdir -p "$tauri_dir/binaries"
-install -m 0755 "$project_root/target/release/loka-agent" "$tauri_dir/binaries/loka-agent-$target_triple"
-install -m 0755 "$project_root/target/release/loka-api" "$tauri_dir/binaries/loka-api-$target_triple"
+install -m 0755 "$target_dir/release/loka-agent" "$tauri_dir/binaries/loka-agent-$target_triple"
+install -m 0755 "$target_dir/release/loka-api" "$tauri_dir/binaries/loka-api-$target_triple"
 mkdir -p "$tauri_dir/icons"
 if [ ! -f "$tauri_dir/icons/icon-rgba.png" ]; then
   cp "$project_root/frontend/public/logo-192.png" "$tauri_dir/icons/icon-rgba.png"

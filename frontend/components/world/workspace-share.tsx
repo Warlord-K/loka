@@ -129,7 +129,7 @@ export function ShareDialog({
                 )}
                 <WSelect value={role} onChange={(v) => setRole(v === "view" ? "view" : "edit")} options={ROLE_OPTIONS} ariaLabel="Access for the person you add" className="w-32" />
               </div>
-              <p className="text-w-xs text-w-muted">People who can edit move and change things on the board, leave marks and guide its quest. People who can view only look.</p>
+              <p className="text-w-xs text-w-muted">People who can edit move and change things on the board, leave marks and guide its task. People who can view only look.</p>
             </section>
           )}
 

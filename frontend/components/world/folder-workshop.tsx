@@ -183,7 +183,7 @@ export function FolderWorkshop({
 
   const open = async (detail: { sessionId: string; agentId: string }) => {
     if ((await workbenchSupport()) !== "ready") {
-      setProblem("Update the Loka app to open the workshop.");
+      setProblem("Update the Loka app to open folders.");
       return;
     }
     requestWorkshop(detail);
@@ -232,10 +232,10 @@ export function FolderWorkshop({
   const nativeAdd = desktop && !!local?.runner && macs.some((m) => m.id === local.runner) && !needsUpdate;
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Workshop" className={cn(WINDOW, "@container pointer-events-auto relative flex h-full w-full flex-col overflow-hidden")}>
+    <div role="dialog" aria-modal="true" aria-label="Folders" className={cn(WINDOW, "@container pointer-events-auto relative flex h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
-        title="Workshop"
-        subtitle="Quick questions and edits in a folder on your Mac. No quest, branch or review"
+        title="Folders"
+        subtitle="Quick questions and edits in a folder on your Mac. No task, branch or review"
         onClose={onClose}
         className="group-data-tabs/app:@6xl:absolute group-data-tabs/app:@6xl:top-0 group-data-tabs/app:@6xl:right-0 group-data-tabs/app:@6xl:z-10"
         actions={
@@ -247,7 +247,7 @@ export function FolderWorkshop({
       />
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <Loaded ready={ready} label="Opening the Workshop" className="mx-auto grid w-full max-w-4xl gap-8 px-4 py-6 sm:px-6 sm:py-8">
+        <Loaded ready={ready} label="Opening Folders" className="mx-auto grid w-full max-w-4xl gap-8 px-4 py-6 sm:px-6 sm:py-8">
           {recent && recent.length > 0 && (
             <section>
               <StepTitle title="Pick up where you left off" />
@@ -283,7 +283,7 @@ export function FolderWorkshop({
             ) : macs.length === 0 ? (
               <EmptyState icon={Desktop} title="No Mac paired yet" description="Folder sessions run on this Mac. Connect it in Settings, under Devices." />
             ) : mine.length === 0 ? (
-              <EmptyState icon={UsersThree} title="You have no agents yet" description="Make one from the quest board first." />
+              <EmptyState icon={UsersThree} title="You have no agents yet" description="Make one from the task board first." />
             ) : (
               <div className="grid grid-cols-1 gap-2 @md:grid-cols-2 @3xl:grid-cols-3">
                 {mine.map((a) => {
@@ -379,7 +379,7 @@ export function FolderWorkshop({
 
           {agent && folders.length > 0 && (
             <section>
-              <StepTitle step={3} title="First message" description="Optional. You can also start empty and type in the workshop." />
+              <StepTitle step={3} title="First message" description="Optional. You can also start empty and type in the folder." />
               <textarea
                 value={text}
                 onChange={(e) => setText(e.target.value)}
@@ -419,7 +419,7 @@ export function FolderWorkshop({
           className={BTN_PRIMARY}
         >
           <Hammer size={16} weight="bold" />
-          {busy ? <Shimmer>Opening</Shimmer> : "Open workshop"}
+          {busy ? <Shimmer>Opening</Shimmer> : "Open folder"}
         </button>
       </div>
     </div>

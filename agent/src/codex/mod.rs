@@ -356,104 +356,27 @@ async fn run_exec(opts: CliOptions<'_>) -> Result<CliResult> {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(30), lines.get_mut().fill_buf()).await;
     drop(state);
 
-    let mut last_agent_message = String::new();
-    let mut total_input_tokens: u64 = 0;
-    let mut total_cached_tokens: u64 = 0;
-    let mut cache_usage_measured = false;
-    let mut total_output_tokens: u64 = 0;
-    let mut session_id: Option<String> = None;
-    let mut completed = false;
-    let mut tool_timings = crate::cli::ToolTimings::default();
+    let mut reader = CodexStreamReader::default();
 
     while let Some(line) = lines.next_line().await? {
         let Ok(json) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-
-        let event_type = json.get("type").and_then(|v| v.as_str()).unwrap_or("");
-
-        if session_id.is_none() {
-            if let Some(sid) = session_id_from_init("codex", &json) {
-                session_id = Some(sid.to_string());
-                if let Some(tx) = &opts.event_tx {
-                    let _ = tx.send(StreamEvent::SessionStarted {
-                        session_id: sid.to_string(),
-                    });
-                }
-            }
-        }
-
-        match event_type {
-            "item.started" | "item.completed" => {
-                if let Some(item) = json.get("item") {
-                    let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
-
-                    if let Some(tx) = &opts.event_tx {
-                        emit_item_events(
-                            tx,
-                            item_type,
-                            event_type,
-                            item,
-                            &mut last_agent_message,
-                            &mut tool_timings,
-                        );
-                    }
-
-                    if item_type == "agent_message" && event_type == "item.completed" {
-                        if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
-                            if !text.trim().is_empty() {
-                                last_agent_message = text.to_string();
-                            }
-                        }
-                    }
-                }
-            }
-            "turn.completed" => {
-                if let Some(usage) = json.get("usage") {
-                    cache_usage_measured = usage.get("input_tokens").and_then(|v| v.as_u64()).is_some()
-                        && usage.get("cached_input_tokens").and_then(|v| v.as_u64()).is_some();
-                    total_input_tokens += usage
-                        .get("input_tokens")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                    total_cached_tokens += usage
-                        .get("cached_input_tokens")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                    total_output_tokens += usage
-                        .get("output_tokens")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                }
-                completed = true;
-                break;
-            }
-            "turn.failed" => {
-                let error_msg = json
-                    .pointer("/error/message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown error");
-                if let Some(tx) = &opts.event_tx {
-                    let _ = tx.send(StreamEvent::Error(error_msg.to_string()));
-                }
-            }
-            _ => {}
+        if reader.feed(&json, opts.event_tx.as_ref()) {
+            break;
         }
     }
 
+    let completed = reader.completed;
+    let total_input_tokens = reader.total_input_tokens;
+    let total_output_tokens = reader.total_output_tokens;
+    let session_id = reader.session_id.clone();
     let context_tokens = match session_id.clone() {
         Some(thread) if completed => tokio::task::spawn_blocking(move || rollout_context_tokens(&thread)).await.ok().flatten().unwrap_or(0),
         _ => 0,
     };
-    let usage = crate::cli::Usage {
-        input_tokens: total_input_tokens.saturating_sub(total_cached_tokens),
-        cached_input_tokens: total_cached_tokens,
-        cache_usage_measured,
-        cache_write_input_tokens: None,
-        output_tokens: total_output_tokens,
-        context_tokens,
-    };
-
+    let usage = reader.usage(context_tokens);
+    let last_agent_message = reader.last_agent_message;
     if completed && !last_agent_message.is_empty() {
         let uid = crate::cli::JobUid::current();
         tokio::spawn(async move {
@@ -1618,4 +1541,122 @@ mod redaction_tests {
         }
         assert_eq!(seen, ["think:Inspecting tests:true", "sub:Running checks now.:true"]);
     }
+}
+
+#[derive(Default)]
+struct CodexStreamReader {
+    last_agent_message: String,
+    total_input_tokens: u64,
+    total_cached_tokens: u64,
+    cache_usage_measured: bool,
+    total_output_tokens: u64,
+    session_id: Option<String>,
+    completed: bool,
+    tool_timings: crate::cli::ToolTimings,
+}
+
+impl CodexStreamReader {
+    fn feed(&mut self, json: &serde_json::Value, event_tx: Option<&crate::cli::EventSender>) -> bool {
+        let event_type = json.get("type").and_then(|v| v.as_str()).unwrap_or("");
+
+        if self.session_id.is_none() {
+            if let Some(sid) = session_id_from_init("codex", json) {
+                self.session_id = Some(sid.to_string());
+                if let Some(tx) = event_tx {
+                    let _ = tx.send(StreamEvent::SessionStarted {
+                        session_id: sid.to_string(),
+                    });
+                }
+            }
+        }
+
+        match event_type {
+            "item.started" | "item.completed" => {
+                if let Some(item) = json.get("item") {
+                    let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+
+                    if let Some(tx) = event_tx {
+                        emit_item_events(
+                            tx,
+                            item_type,
+                            event_type,
+                            item,
+                            &mut self.last_agent_message,
+                            &mut self.tool_timings,
+                        );
+                    }
+
+                    if item_type == "agent_message" && event_type == "item.completed" {
+                        if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
+                            if !text.trim().is_empty() {
+                                self.last_agent_message = text.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+            "turn.completed" => {
+                if let Some(usage) = json.get("usage") {
+                    self.cache_usage_measured = usage.get("input_tokens").and_then(|v| v.as_u64()).is_some()
+                        && usage.get("cached_input_tokens").and_then(|v| v.as_u64()).is_some();
+                    self.total_input_tokens += usage
+                        .get("input_tokens")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    self.total_cached_tokens += usage
+                        .get("cached_input_tokens")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    self.total_output_tokens += usage
+                        .get("output_tokens")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                }
+                self.completed = true;
+                return true;
+            }
+            "turn.failed" => {
+                let error_msg = json
+                    .pointer("/error/message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown error");
+                if let Some(tx) = event_tx {
+                    let _ = tx.send(StreamEvent::Error(error_msg.to_string()));
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn usage(&self, context_tokens: u64) -> crate::cli::Usage {
+        crate::cli::Usage {
+            input_tokens: self.total_input_tokens.saturating_sub(self.total_cached_tokens),
+            cached_input_tokens: self.total_cached_tokens,
+            cache_usage_measured: self.cache_usage_measured,
+            cache_write_input_tokens: None,
+            output_tokens: self.total_output_tokens,
+            context_tokens,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn parse_contract_stream(lines: &[String]) -> (Vec<StreamEvent>, Option<String>, crate::cli::Usage) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut reader = CodexStreamReader::default();
+    for line in lines {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(line) {
+            if reader.feed(&json, Some(&tx)) {
+                break;
+            }
+        }
+    }
+    drop(tx);
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    let usage = reader.usage(reader.total_input_tokens);
+    (events, reader.session_id, usage)
 }

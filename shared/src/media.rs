@@ -349,10 +349,9 @@ mod tests {
 
     #[tokio::test]
     async fn rollback_agent_media_deletes_only_orphans() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL").or_else(|_| std::env::var("STEER_TEST_DATABASE_URL")) else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let org = crate::orgs::DEFAULT_ORG;

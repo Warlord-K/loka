@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CaretDown, ArrowSquareOut, CaretRight, Check, ClockCounterClockwise, Hourglass, Link as LinkIcon, Play, Robot, Scales, TerminalWindow } from "@phosphor-icons/react";
 import { AgentFace, PersonAvatar } from "./channel-ui";
+import { RelativeTime } from "./relative-time";
 import { cn } from "@/lib/utils";
 import { causeLabel, formatUsage, WAITING_FOR_DISK, worldApi, WorldApiError, type AgentMessage, type Person, type QuestPart, type QuestRoomPage, type QuestRoomTask, type QuestTiming, type RunEvent, type SessionBrief, type SessionRun, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { APP_HIDE, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, ICON_BTN, ICON_BTN_MD, ITEM_CARD, WINDOW } from "./styles";
@@ -68,10 +69,10 @@ export interface QuestRail {
 
 const KEEP_OPEN = () => {};
 
-export const QUIET_EVENTS = /^(room\.part_added$|run\.(?!failed$|timed_out$|retrying$)|session\.|agent\.)/;
+export const QUIET_EVENTS = /^(room\.part_added$|quest\.wait_checked$|run\.(?!failed$|timed_out$|retrying$)|session\.|agent\.)/;
 
 const RUN_LABEL: Record<string, string> = {
-  task: "worked on the quest",
+  task: "worked on the task",
   followup: "took a follow-up",
   review: "reviewed the work",
   publish: "published the work",
@@ -112,8 +113,8 @@ export function eventLine(e: WorldEvent, who: string): string {
     const timing = formatTiming(p.timing as QuestTiming | undefined);
     const why = str(p.cause) ? `${causeLabel(str(p.cause))}. ${str(p.reason)}` : str(p.error);
     const miss = reviewMiss(p.review);
-    const done = str(p.pr_url) ? `${who} finished and opened a PR` : `${who} finished the quest`;
-    const line = why ? `The quest needs attention. ${why}` : miss ? `${done}, but the review ${miss}` : done;
+    const done = str(p.pr_url) ? `${who} finished and opened a PR` : `${who} finished the task`;
+    const line = why ? `The task needs attention. ${why}` : miss ? `${done}, but the review ${miss}` : done;
     return timing ? `${line}. Took ${timing}` : line;
   }
   if (isGithubEvent(e.type)) return githubLine(e);
@@ -126,9 +127,9 @@ export function eventLine(e: WorldEvent, who: string): string {
     case "run.timed_out":
       return `${who}'s run stopped. ${str(p.cause) ? `${causeLabel(str(p.cause))}. ${str(p.reason)}` : str(p.error)}${p.auto_retried ? " Loka had already tried again once." : ""}`;
     case "task.started":
-      return p.resumed ? `${who} picked the quest back up` : `${who} started the quest`;
+      return p.resumed ? `${who} picked the task back up` : `${who} started the task`;
     case "task.merged":
-      return "The PR was merged. Quest done.";
+      return "The PR was merged. Task done.";
     case "action.scheduled":
       return `${who} set up a pull request action: ${str(p.line)}`;
     case "action.ran":
@@ -138,11 +139,11 @@ export function eventLine(e: WorldEvent, who: string): string {
     case "task.pr_closed":
       return "The PR was closed without merging";
     case "task.cancelled":
-      return `Quest cancelled${str(p.by) ? ` by ${str(p.by)}` : ""}${str(p.reason) ? `: ${str(p.reason)}` : ""}`;
+      return `Task cancelled${str(p.by) ? ` by ${str(p.by)}` : ""}${str(p.reason) ? `: ${str(p.reason)}` : ""}`;
     case "task.updated":
-      return str(p.status) ? `Status changed to ${statusLabel(str(p.status))}` : "Quest details changed";
+      return str(p.status) ? `Status changed to ${statusLabel(str(p.status))}` : "Task details changed";
     case "task.assigned":
-      return `${who} was given the quest`;
+      return `${who} was given the task`;
     case "task.review_feedback":
       return "New review comments on the PR went back to the executor";
     case "task.ci_failed": {
@@ -172,6 +173,14 @@ export function eventLine(e: WorldEvent, who: string): string {
       return "Milestones updated";
     case "attention.requested":
       return `${who} needs your decision: ${str(p.text)}`;
+    case "quest.waiting":
+      return `${who} paused to wait: ${str(p.reason) || "condition"}`;
+    case "quest.wait_resumed":
+      return p.matched
+        ? `Condition matched (${str(p.reason) || "wait"}), resuming quest`
+        : `Wait timed out (${str(p.reason) || "wait"}), resuming quest`;
+    case "quest.wait_cancelled":
+      return `Condition wait cancelled${str(p.cancelled_reason) ? `: ${str(p.cancelled_reason)}` : ""}`;
     default:
       return `${who}: ${e.type.replace(/[._]/g, " ")}`;
   }
@@ -456,7 +465,7 @@ function ClarificationComposer({ taskId, card, onSettled }: { taskId: string; ca
           <VoiceField
             composer
             placeholder="Type your answer"
-            ariaLabel="Answer for the quest"
+            ariaLabel="Answer for the task"
             value={text}
             onChange={setText}
             tools={{
@@ -498,7 +507,7 @@ function QuestComposer({ taskId, canonicalTaskId, targets, executor, main, roomR
         hint: entry.role === "lead" ? "Lead" : entry.kind === "session" ? "Helper" : "",
         icon: agent ? <AgentFace agent={agent} size={24} /> : entry.kind === "person" ? <PersonAvatar id={entry.id} name={entry.name} size={24} soft /> : <span className="grid h-6 w-6 place-items-center rounded-md bg-w-sand"><Robot size={15} weight="duotone" className="text-w-muted" /></span>,
         member: true,
-        section: entry.kind === "person" ? "People" : "Crew",
+        section: entry.kind === "person" ? "People" : "Swarm",
       };
     });
   }, [crew, byId]);
@@ -577,7 +586,7 @@ function QuestComposer({ taskId, canonicalTaskId, targets, executor, main, roomR
                         ? "Message executor"
                         : "Message agent"
               }
-              ariaLabel="Message for the quest"
+              ariaLabel="Message for the task"
               value={text}
               onChange={setText}
               inputRef={inputRef}
@@ -587,7 +596,7 @@ function QuestComposer({ taskId, canonicalTaskId, targets, executor, main, roomR
           </div>
         </>
       ) : ready ? (
-        <p className="text-w-xs text-w-muted">No agent holds this quest yet, so there is no one to talk to here.</p>
+        <p className="text-w-xs text-w-muted">No agent holds this task yet, so there is no one to talk to here.</p>
       ) : null}
       {note && <p className="text-w-xs text-w-text2">{note}</p>}
     </div>
@@ -783,7 +792,7 @@ export function QuestRoom({
       .catch((error: unknown) => {
         if (!intent.current()) return;
         if (error instanceof WorldApiError && (error.status === 403 || error.status === 404)) {
-          clearUnavailableRoom(error.status === 403 ? "You cannot open this quest's room." : "This quest no longer exists.", error.status === 404);
+          clearUnavailableRoom(error.status === 403 ? "You cannot open this task's room." : "This task no longer exists.", error.status === 404);
           return;
         }
         setFailed("Could not load the room. It will retry on the next update.");
@@ -1100,7 +1109,7 @@ export function QuestRoom({
         const target = decisionTarget(thread);
         const sent = await worldApi.send(recipient, text, [], undefined, undefined, undefined, scope.canonicalTaskId, undefined, {
           text: pairQuote(thread, askerOf(thread)).slice(0, 2000),
-          label: `Decision in quest "${task?.title ?? ""}"`.slice(0, 120),
+          label: `Decision in task "${task?.title ?? ""}"`.slice(0, 120),
           source: `msg:${target}`,
         }, target);
         setMessages((prev) => mergeRoomMessages(prev, [sent]));
@@ -1165,9 +1174,9 @@ export function QuestRoom({
     const list: ComposerTarget[] = [];
     if (roomReady) list.push({ value: "room", label: "Room", hint: "everyone here can follow along" });
     if (executor && executor.status !== "archived")
-      list.push({ value: executor.id, label: executor.running ? "Steer the executor" : "Follow up with the executor", hint: executor.running ? "goes into the running work" : "reopens the quest's session" });
+      list.push({ value: executor.id, label: executor.running ? "Steer the executor" : "Follow up with the executor", hint: executor.running ? "goes into the running work" : "reopens the task's session" });
     if (reviewer && reviewer.status !== "archived") list.push({ value: reviewer.id, label: "Ask the reviewer", hint: byId.get(reviewer.agent_id)?.name });
-    if (main) list.push({ value: "main", label: `Message ${main.name}`, hint: "main mind, with this quest linked" });
+    if (main) list.push({ value: "main", label: `Message ${main.name}`, hint: "main conversation, with this task linked" });
     if (roomReady) {
       for (const entry of crew) {
         if (entry.kind !== "agent" || entry.id === main?.id || !byId.has(entry.id)) continue;
@@ -1194,15 +1203,32 @@ export function QuestRoom({
     try {
       const outcome = await worldApi.resumeQuest(taskId);
       if (goneRef.current) return;
-      setResumeNote(outcome.result === "resumed" ? "Picking the quest back up." : `${main?.name ?? "The agent"} is opening a fresh session to carry on.`);
+      setResumeNote(outcome.result === "resumed" ? "Picking the task back up." : `${main?.name ?? "The agent"} is opening a fresh session to carry on.`);
       refresh();
     } catch (error) {
-      if (!goneRef.current) setResumeNote(error instanceof WorldApiError ? error.message : "Could not resume the quest.");
+      if (!goneRef.current) setResumeNote(error instanceof WorldApiError ? error.message : "Could not resume the task.");
     } finally {
       setResuming(false);
     }
   };
 
+  const [cancellingWait, setCancellingWait] = useState(false);
+  const activeWait = !liveRun ? task?.active_wait ?? null : null;
+  const cancelWait = async () => {
+    if (goneRef.current || cancellingWait || !activeWait) return;
+    setCancellingWait(true);
+    setNote(null);
+    try {
+      await worldApi.cancelQuestWait(taskId);
+      if (goneRef.current) return;
+      setNote("Cancelled the condition wait.");
+      refresh();
+    } catch (error) {
+      if (!goneRef.current) setNote(error instanceof WorldApiError ? error.message : "Could not cancel the wait.");
+    } finally {
+      setCancellingWait(false);
+    }
+  };
   const [stopping, setStopping] = useState<"step" | "run" | null>(null);
   const stop = async (mode: "step" | "run") => {
     if (goneRef.current || !liveRun || liveRun.status !== "running" || stopping) return;
@@ -1273,7 +1299,7 @@ export function QuestRoom({
     <div className="space-y-2">
       {failed && <p className="text-w-sm text-w-danger">{failed}</p>}
       {!task && !gone && !failed && <ChatSkeleton rows={3} label="Opening the room" className="px-0" />}
-      {task && entries.length === 0 && !clarification && <EmptyState icon={Hourglass} title="Nothing has happened on this quest yet" description="Messages, work and reviews show up here as they happen." />}
+      {task && entries.length === 0 && !clarification && <EmptyState icon={Hourglass} title="Nothing has happened on this task yet" description="Messages, work and reviews show up here as they happen." />}
       {entries.map((entry, i) => {
         const previous = entries[i - 1]?.at;
         const divider = <DayDivider at={entry.at} previous={previous} />;
@@ -1304,7 +1330,7 @@ export function QuestRoom({
                 onAnswer={answerQuestion}
                 onPark={park}
                 parking={parking.has(entry.thread.question.id)}
-                questTitle={task?.title ?? "this quest"}
+                questTitle={task?.title ?? "this task"}
               />
             </div>
           );
@@ -1356,7 +1382,7 @@ export function QuestRoom({
       })}
       {clarification && (
         <div className="max-w-[min(92%,40rem)] rounded-xl border-2 border-w-teal bg-w-aqua/50 px-3 py-2.5">
-          <p className="text-w-xs font-semibold text-w-link">Your answer is needed before this quest continues</p>
+          <p className="text-w-xs font-semibold text-w-link">Your answer is needed before this task continues</p>
           <div className="mt-1 text-w-sm text-w-text">
             <RichText text={clarification.body} handles={handles} onOpenAgent={onOpenAgent} />
           </div>
@@ -1400,16 +1426,16 @@ export function QuestRoom({
       setRailJump(questionId);
     };
     return (
-      <section aria-label="Quest room" className="flex min-h-0 flex-1 flex-col">
+      <section aria-label="Task room" className="flex min-h-0 flex-1 flex-col">
         <div className="shrink-0 border-b-2 border-dashed border-w-line2 px-3 py-2">
           <p className="flex items-center gap-1.5 text-w-xs font-semibold text-w-muted">
             {task && <StatusIcon status={task.status} size={12} />}
-            Quest room{task ? ` · ${statusLabel(task.status)}` : ""}
+            Task room{task ? ` · ${statusLabel(task.status)}` : ""}
           </p>
           <div className="mt-0.5 flex items-center gap-2">
-            <h3 className="min-w-0 flex-1 truncate text-w-base font-semibold text-w-strong">{gone ? "Quest unavailable" : task?.title ?? <span className="inline-block motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]"><Shimmer>Opening the room</Shimmer></span>}</h3>
+            <h3 className="min-w-0 flex-1 truncate text-w-base font-semibold text-w-strong">{gone ? "Task unavailable" : task?.title ?? <span className="inline-block motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]"><Shimmer>Opening the room</Shimmer></span>}</h3>
             {!gone && (
-              <button type="button" onClick={rail.onOpenFull} title="Open the full quest room" aria-label="Open the full quest room" className={ICON_BTN}>
+              <button type="button" onClick={rail.onOpenFull} title="Open the full task room" aria-label="Open the full task room" className={ICON_BTN}>
                 <ArrowSquareOut size={14} weight="bold" />
               </button>
             )}
@@ -1464,7 +1490,7 @@ export function QuestRoom({
                 {board.decisions.length > 0 ? (
                   <DecisionsList decisions={board.decisions} askerOf={askerOf} lead={leadName} canAct={owner} onJump={openDecision} onChange={changeDecision} />
                 ) : (
-                  <p className="text-w-xs text-w-muted">Decisions show up here as the quest makes them.</p>
+                  <p className="text-w-xs text-w-muted">Decisions show up here as the task makes them.</p>
                 )}
               </section>
             )}
@@ -1476,7 +1502,7 @@ export function QuestRoom({
             {!gone && board.needsYou.length > 0 ? (
               <NeedsYouStrip items={board.needsYou} threads={board.all} byId={byId} meId={rail.readOnly ? null : meId} focus={focus} onAnswer={answerRoomCard} onPark={park} parking={parking} onOpenAgent={onOpenAgent} handles={handles} />
             ) : (
-              !gone && <ListEmpty className="px-0 py-1 text-w-xs">Questions this quest needs you to answer show up here.</ListEmpty>
+              !gone && <ListEmpty className="px-0 py-1 text-w-xs">Questions this task needs you to answer show up here.</ListEmpty>
             )}
             {!gone && <CrewCard stats={stats} crew={crew} byId={byId} sessions={sessions} progress={steps} handles={handles} onOpenAgent={onOpenAgent} />}
             {!gone && <MembersBar crew={crew} byId={byId} canRemove={false} onOpenAgent={onOpenAgent} onOpenSession={onOpenSession} onRemove={() => {}} />}
@@ -1581,7 +1607,7 @@ export function QuestRoom({
           {countedMilestones.length > 0 && (
             <div
               role="progressbar"
-              aria-label="Quest checklist progress"
+              aria-label="Task checklist progress"
               aria-valuemin={0}
               aria-valuemax={countedMilestones.length}
               aria-valuenow={completedMilestones}
@@ -1635,22 +1661,22 @@ export function QuestRoom({
     </>
   ) : null;
 
-  const resumeText = resumeNote ?? (task?.resume?.mode === "fresh" ? "Its session is gone. Resuming opens a fresh one on the same branch and hands over the last report." : "Resuming carries on in the same session and quest folder.");
+  const resumeText = resumeNote ?? (task?.resume?.mode === "fresh" ? "Its session is gone. Resuming opens a fresh one on the same branch and hands over the last report." : "Resuming carries on in the same session and task folder.");
   return (
-    <div role={pane ? "region" : "dialog"} aria-modal={pane ? undefined : true} aria-label="Quest room" className={cn(WINDOW, "pointer-events-auto flex h-full w-full min-w-0 flex-col overflow-hidden", pane && "border-0 shadow-none ring-0")}>
+    <div role={pane ? "region" : "dialog"} aria-modal={pane ? undefined : true} aria-label="Task room" className={cn(WINDOW, "pointer-events-auto flex h-full w-full min-w-0 flex-col overflow-hidden", pane && "border-0 shadow-none ring-0")}>
       <header className={cn("flex shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2", pane ? "h-14 px-3" : "px-4 py-3 sm:px-5")}>
         <div className="min-w-0 flex-1">
           <p className="flex min-w-0 items-center gap-1.5 text-w-xs font-medium text-w-muted">
             {task && <StatusIcon status={task.status} size={12} />}
-            <span className="truncate"><span className="hidden sm:inline">Quest room{task ? " · " : ""}</span>{task ? statusLabel(task.status) : <span className="sm:hidden">Quest room</span>}{task?.repo ? ` · ${task.repo}` : ""}</span>
+            <span className="truncate"><span className="hidden sm:inline">Task room{task ? " · " : ""}</span>{task ? statusLabel(task.status) : <span className="sm:hidden">Task room</span>}{task?.repo ? ` · ${task.repo}` : ""}</span>
           </p>
-          <h2 className={cn("truncate font-semibold leading-tight text-w-strong", pane ? "text-w-sm" : "mt-0.5 text-w-xl")}>{gone ? "Quest unavailable" : task?.title ?? <span className="inline-block motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]"><Shimmer>Opening the room</Shimmer></span>}</h2>
+          <h2 className={cn("truncate font-semibold leading-tight text-w-strong", pane ? "text-w-sm" : "mt-0.5 text-w-xl")}>{gone ? "Task unavailable" : task?.title ?? <span className="inline-block motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]"><Shimmer>Opening the room</Shimmer></span>}</h2>
         </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {!gone && (
               <>
                 {main && meId && main.owner_user_id === meId && browserFeature?.state === "ready" && <WatchBrowserButton agentId={main.id} questId={taskId} questTitle={task?.title} className={cn(BTN_SECONDARY_SM, "hidden! sm:inline-flex!")} />}
-                {workshopSession && <OpenWorkshop detail={{ sessionId: executor?.id ?? null, taskId, agentId: workshopSession.agent_id }} label="Workshop" className="hidden! h-10 rounded-lg px-2.5 text-w-xs sm:inline-flex!" />}
+                {workshopSession && <OpenWorkshop detail={{ sessionId: executor?.id ?? null, taskId, agentId: workshopSession.agent_id }} label="Folder" className="hidden! h-10 rounded-lg px-2.5 text-w-xs sm:inline-flex!" />}
                 {meId && (owner || main?.runner_id) && (
                   <button
                     type="button"
@@ -1662,7 +1688,7 @@ export function QuestRoom({
                     <TerminalWindow size={16} weight="bold" />
                   </button>
                 )}
-                <button type="button" onClick={() => void copyLink(worldUrl("quest", taskId))} title={linkCopied ? "Link copied" : "Copy a link to this quest"} aria-label={linkCopied ? "Link copied" : "Copy a link to this quest"} className={ICON_BTN_MD}>
+                <button type="button" onClick={() => void copyLink(worldUrl("quest", taskId))} title={linkCopied ? "Link copied" : "Copy a link to this task"} aria-label={linkCopied ? "Link copied" : "Copy a link to this task"} className={ICON_BTN_MD}>
                   {linkCopied ? <Check size={16} weight="bold" className="text-w-ok" /> : <LinkIcon size={16} weight="bold" />}
                 </button>
                 {executor && (
@@ -1708,7 +1734,52 @@ export function QuestRoom({
           </StatusNotice>
         )}
 
-        {resumable && task?.status !== "done" && (
+        {activeWait && (
+          <div className="mt-2 rounded-lg border-2 border-w-line bg-w-card/70 px-3 py-2" role="status" aria-live="polite">
+            <div className="flex flex-wrap items-center gap-2">
+              <Hourglass size={15} weight="duotone" className="shrink-0 text-w-link" aria-hidden />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-w-sm font-semibold text-w-strong">
+                  Waiting: {activeWait.reason}
+                </p>
+                <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-w-xs text-w-text2 tabular-nums">
+                  <span>0 AI turns</span>
+                  <span>·</span>
+                  <span>
+                    {activeWait.checks_run} {activeWait.checks_run === 1 ? "check" : "checks"}
+                  </span>
+                  <span>·</span>
+                  <span>
+                    {activeWait.last_checked_at ? (
+                      <RelativeTime at={activeWait.last_checked_at} prefix="checked " />
+                    ) : (
+                      "first check pending"
+                    )}
+                  </span>
+                  <span>·</span>
+                  <span>
+                    <RelativeTime at={activeWait.expires_at} prefix="expires " />
+                  </span>
+                </p>
+                {activeWait.condition_summary && (
+                  <p className="mt-0.5 truncate font-mono text-w-2xs text-w-muted">{activeWait.condition_summary}</p>
+                )}
+              </div>
+              {owner && (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button type="button" onClick={() => void resume()} disabled={resuming || cancellingWait} className={BTN_PRIMARY_SM}>
+                    <Play size={12} weight="fill" />
+                    {resuming ? <Shimmer>Resuming</Shimmer> : "Resume now"}
+                  </button>
+                  <button type="button" onClick={() => void cancelWait()} disabled={cancellingWait || resuming} className={BTN_SECONDARY_SM}>
+                    {cancellingWait ? <Shimmer>Cancelling</Shimmer> : "Cancel wait"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+        {!activeWait && resumable && task?.status !== "done" && (
           <div className="mt-2 rounded-lg border-2 border-w-line bg-w-card/70 px-2.5 py-1.5">
             <div className="flex items-center gap-2">
               <button
@@ -1723,7 +1794,7 @@ export function QuestRoom({
               </button>
               <button type="button" onClick={() => void resume()} disabled={resuming} className={BTN_PRIMARY_SM}>
                 <Play size={12} weight="fill" />
-                {resuming ? <Shimmer>Resuming</Shimmer> : "Resume quest"}
+                {resuming ? <Shimmer>Resuming</Shimmer> : "Resume task"}
               </button>
             </div>
             <div className={cn("grid transition-[grid-template-rows,opacity] duration-300 ease-w-out motion-reduce:transition-none @lg:hidden", resumeOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}>
@@ -1743,7 +1814,7 @@ export function QuestRoom({
               <Shimmer>{nowText}</Shimmer>
             </span>
             {liveRun?.status === "running" && (liveRun.kind === "task" || liveRun.kind === "followup") && (
-              <button type="button" onClick={() => void stop("step")} disabled={!!stopping} title="Stop the current step, keep the quest going" className={BTN_SECONDARY_SM}>
+              <button type="button" onClick={() => void stop("step")} disabled={!!stopping} title="Stop the current step, keep the task going" className={BTN_SECONDARY_SM}>
                 {stopping === "step" ? <Shimmer>Stopping</Shimmer> : "Stop step"}
               </button>
             )}
@@ -1763,7 +1834,7 @@ export function QuestRoom({
         <div ref={feedRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
           {!gone && task && !wide && (
             <details className="mb-4 rounded-xl border-2 border-w-line bg-w-card/70 px-3.5 py-2.5">
-              <summary className="cursor-pointer text-w-sm font-semibold text-w-text2">Quest details</summary>
+              <summary className="cursor-pointer text-w-sm font-semibold text-w-text2">Task details</summary>
               <div className="mt-3 space-y-5">{details}</div>
             </details>
           )}
@@ -1778,7 +1849,7 @@ export function QuestRoom({
       </div>}
         </div>
         {!gone && task && wide && (
-          <aside aria-label="Quest details" className="w-84 shrink-0 space-y-6 overflow-y-auto border-l-2 border-w-line bg-w-sand/30 px-5 py-4">
+          <aside aria-label="Task details" className="w-84 shrink-0 space-y-6 overflow-y-auto border-l-2 border-w-line bg-w-sand/30 px-5 py-4">
             {details}
           </aside>
         )}

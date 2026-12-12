@@ -51,7 +51,7 @@ const TONE: Record<GlyphTone, string> = {
 export function eventGlyph(type: string, error = false): EventGlyph {
   switch (type) {
     case "task.finished":
-      return error ? { icon: CloudLightning, tone: "danger", label: "Quest ran into trouble" } : { icon: Confetti, tone: "ok", label: "Quest finished" };
+      return error ? { icon: CloudLightning, tone: "danger", label: "Task ran into trouble" } : { icon: Confetti, tone: "ok", label: "Task finished" };
     case "task.merged":
       return { icon: GitMerge, tone: "ok", label: "Merged" };
     case "task.pr_closed":

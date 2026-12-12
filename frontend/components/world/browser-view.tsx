@@ -420,7 +420,7 @@ function readViewWidth(): number {
 }
 
 function usePinTarget(): string | null {
-  return useSyncExternalStore(watchPinTargets, pinTargetId, () => null);
+  return useSyncExternalStore(watchPinTargets, () => pinTargetId("browser"), () => null);
 }
 
 function PinButton({ agentId, questId, questTitle }: { agentId: string; questId: string | null; questTitle: string | null }) {

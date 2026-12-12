@@ -754,7 +754,7 @@ export function QuestContextPicker({
   includeDefault = false,
   disabled = false,
   busy = false,
-  ariaLabel = "Quest carryover context",
+  ariaLabel = "Task carryover context",
   className,
 }: {
   value: string;
@@ -837,7 +837,7 @@ export function QuestContextPill({
           }}
           className={cn(MENU, "w-[min(16rem,calc(100vw-1rem),var(--radix-popover-content-available-width))] p-2.5 text-left")}
         >
-          <p className="text-w-xs font-semibold text-w-strong">Quest context: {meta.label}</p>
+          <p className="text-w-xs font-semibold text-w-strong">Task context: {meta.label}</p>
           <p className="mt-0.5 text-w-xs leading-snug text-w-muted">{meta.hint}.</p>
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>

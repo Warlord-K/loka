@@ -7,7 +7,7 @@ import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { RelativeTime } from "./relative-time";
 import { ownsQuest, ScopeToggle, useEveryone } from "./scope";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, BellSimple, ChatCircleText, ClockCounterClockwise, CaretRight, Check, Flag, GitPullRequest, Plus, WarningCircle } from "@phosphor-icons/react";
+import { ArrowLeft, BellSimple, ChatCircleText, ClockCounterClockwise, CaretRight, Check, Flag, GitPullRequest, Hourglass, Plus, WarningCircle } from "@phosphor-icons/react";
 import { parseStatusError } from "./error-ui";
 import { TodoNudgeActions, focusTodo } from "./todos-ui";
 import { EventMark, eventGlyph } from "./event-glyphs";
@@ -137,10 +137,10 @@ function runRequest(run: SessionRun, session: SessionBrief, agentName: string): 
       return { from: asked.from ?? "Reviewer", text: `Please fix the review findings on **${title}**.\n\n\`\`\`json\n${asked.findings}\n\`\`\``, notes: ["Fix round", ...notes] };
     }
     const lines = [title && `**${title}**`, asked.text, asked.brief && `**Brief:** ${asked.brief}`].filter(Boolean);
-    return { from: "Quest", text: lines.join("\n\n"), notes };
+    return { from: "Task", text: lines.join("\n\n"), notes };
   }
   if (run.kind === "review") {
-    const lines = [title ? `Review the work on **${title}**.` : "Review the work in this quest folder.", asked.focus && `**Focus:** ${asked.focus}`].filter(Boolean);
+    const lines = [title ? `Review the work on **${title}**.` : "Review the work in this task folder.", asked.focus && `**Focus:** ${asked.focus}`].filter(Boolean);
     return { from: "Review request", text: lines.join("\n\n"), notes };
   }
   if (run.kind === "turn") {
@@ -879,7 +879,7 @@ export function RunTurn({
           <span>
             {run.retry_mode === "resume"
               ? "Continues in the same CLI session with its previous conversation context."
-              : "Starts a new CLI session in the same quest folder, with its saved files still available."}
+              : "Starts a new CLI session in the same task folder, with its saved files still available."}
           </span>
         </div>
       )}
@@ -1190,9 +1190,9 @@ export function SessionDetail({
       <div className="border-b-2 border-dashed border-w-line px-4 py-3">
         <div className="flex items-center gap-2">
           <h3 className="min-w-0 flex-1 truncate text-w-lg font-semibold text-w-strong">{sessionTitle(session, agent?.name)}</h3>
-          {workshop && session.role === "direct" && <OpenWorkshop detail={{ sessionId: session.id, agentId: session.agent_id }} label="Workshop" />}
+          {workshop && session.role === "direct" && <OpenWorkshop detail={{ sessionId: session.id, agentId: session.agent_id }} label="Folder" />}
           {workshop && (session.role === "task" || session.role === "review") && (
-            <OpenWorkshop detail={{ sessionId: session.role === "task" ? session.id : null, taskId: session.task_id, agentId: session.agent_id }} label="Workshop" />
+            <OpenWorkshop detail={{ sessionId: session.role === "task" ? session.id : null, taskId: session.task_id, agentId: session.agent_id }} label="Folder" />
           )}
         </div>
         <p className="mt-0.5 truncate text-w-xs text-w-text2">
@@ -1208,7 +1208,7 @@ export function SessionDetail({
                 type="button"
                 onClick={() => void stop("step")}
                 disabled={!!stopping}
-                title="Stop the current step, keep the quest going"
+                title="Stop the current step, keep the task going"
                 className={BTN_SECONDARY_SM}
               >
                 {stopping === "step" ? <Shimmer>Stopping</Shimmer> : "Stop step"}
@@ -1458,7 +1458,7 @@ export function HistoryPanel({
       aria-label="Session history"
       className={cn(!embedded && WINDOW, pane && "rounded-none border-0 shadow-none ring-0", "@container/history pointer-events-auto flex h-full min-h-0 w-full flex-col overflow-hidden")}
     >
-      {!embedded && <WindowHeader title="Session history" subtitle="Every main session, quest, review and aside." actions={sideToggle} onClose={onClose} />}
+      {!embedded && <WindowHeader title="Session history" subtitle="Every main conversation, task, review and aside." actions={sideToggle} onClose={onClose} />}
       <div className="flex min-h-0 flex-1 flex-col @2xl/history:flex-row">
         <div
           style={historyPane.style}
@@ -1488,7 +1488,7 @@ export function HistoryPanel({
             {!listed && <li><ListSkeleton rows={6} compact label="Loading sessions" /></li>}
             {listed && filter && !shown.length && <ListEmpty as="li" search>No sessions match.</ListEmpty>}
             {listed && !filter && !sessions.length && (
-              <ListEmpty as="li">{effectiveAgentId ? "No sessions for this agent yet. They appear once it replies or starts a quest." : "No sessions yet. They appear once an agent replies or starts a quest."}</ListEmpty>
+              <ListEmpty as="li">{effectiveAgentId ? "No sessions for this agent yet. They appear once it replies or starts a task." : "No sessions yet. They appear once an agent replies or starts a task."}</ListEmpty>
             )}
             {shown.map((s) => {
               const usage = formatUsage(s.cost_usd, s.tokens, false, {
@@ -1546,7 +1546,7 @@ export function HistoryPanel({
                 title={missing ? "Not started yet" : "Pick a session"}
                 description={
                   missing
-                    ? "This quest has not started a session yet. It shows up here once its agent picks it up."
+                    ? "This task has not started a session yet. It shows up here once its agent picks it up."
                     : "Read any session as a conversation, with every tool step one click away."
                 }
               />
@@ -1559,12 +1559,12 @@ export function HistoryPanel({
 }
 
 const COLUMN_EMPTY: Record<string, string> = {
-  todo: "New quests wait here until an agent starts",
-  in_progress: "Quests an agent is working on show here",
+  todo: "New tasks wait here until an agent starts",
+  in_progress: "Tasks an agent is working on show here",
   review: "Anything that needs your answer shows here",
-  done: "Finished quests land here",
-  failed: "Quests that get stuck show here",
-  cancelled: "Quests you cancel move here",
+  done: "Finished tasks land here",
+  failed: "Tasks that get stuck show here",
+  cancelled: "Tasks you cancel move here",
 };
 
 type QuestWho = "all" | "agents" | "people" | "mine";
@@ -1596,7 +1596,7 @@ function PeopleStrip({ tasks, people, person, onPick }: { tasks: TaskBrief[]; pe
   }
   const shown = people.filter((p) => counts.has(p.id)).sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0) || personName(a).localeCompare(personName(b)));
   if (shown.length === 0)
-    return <p className="px-4 pt-2 text-w-xs text-w-muted sm:px-5">No open quests are assigned to people yet. Pick a person in a quest&apos;s assignee menu to give it to them.</p>;
+    return <p className="px-4 pt-2 text-w-xs text-w-muted sm:px-5">No open tasks are assigned to people yet. Pick a person in a task&apos;s assignee menu to give it to them.</p>;
   return (
     <div role="radiogroup" aria-label="Person" className="flex gap-1.5 overflow-x-auto px-4 pt-2.5 sm:px-5">
       {[null, ...shown].map((p) => {
@@ -1657,7 +1657,7 @@ export function QuestBoard({
       (t) =>
         (everyone || who !== "agents" || ownsQuest(t, byId, viewer?.id)) &&
         (who === "all" ? everyone || ownsQuest(t, byId, viewer?.id) : who === "agents" ? !!t.assigned_agent_id : who === "people" ? !t.assigned_agent_id && !!t.assignee_user_id && (!person || t.assignee_user_id === person) : !t.assigned_agent_id && t.assignee_user_id === viewer?.id) &&
-        matchesQuery(filter, t.title, t.repo, t.handoff_note, statusLabel(t.status), t.assigned_agent_id ? byId.get(t.assigned_agent_id)?.name : null),
+        matchesQuery(filter, t.title, t.repo, t.handoff_note, t.active_wait?.reason, statusLabel(t.status), t.assigned_agent_id ? byId.get(t.assigned_agent_id)?.name : null),
     );
   }, [tasks, byId, filter, everyone, viewer?.id, who, person]);
   const columns = useMemo(
@@ -1725,9 +1725,9 @@ export function QuestBoard({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-4 sm:px-5">
-        <FilterField value={filter} onChange={setFilter} placeholder="Filter quests" className="w-full max-w-xs" />
+        <FilterField value={filter} onChange={setFilter} placeholder="Filter tasks" className="w-full max-w-xs" />
         {filter && <span className="shrink-0 text-w-xs tabular-nums text-w-muted">{shown.length} of {tasks.length}</span>}
-        {!SOLO && <div role="radiogroup" aria-label="Whose quests" className={cn(SEGMENT, "ml-auto")}>
+        {!SOLO && <div role="radiogroup" aria-label="Whose tasks" className={cn(SEGMENT, "ml-auto")}>
           {WHO.map(([value, label]) => (
             <button key={value} type="button" role="radio" aria-checked={who === value} onClick={() => pickWho(value)} className={cn(SEGMENT_ITEM, who === value ? SEGMENT_ON : SEGMENT_OFF)}>
               {label}
@@ -1847,7 +1847,7 @@ export function QuestBoard({
                         <button
                           type="button"
                           onClick={() => onOpenQuest(t)}
-                          title="Open the quest"
+                          title="Open the task"
                           className="min-w-0 flex-1 rounded text-left outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal disabled:cursor-default"
                           disabled={!a && !t.assignee_user_id}
                         >
@@ -1858,8 +1858,16 @@ export function QuestBoard({
                             </span>
                           )}
                           {questNeedsYou(t) && (
-                            <span className={cn(PILL_WARN, "mt-1")} title="This quest is waiting for you">
+                            <span className={cn(PILL_WARN, "mt-1")} title="This task is waiting for you">
                               Needs you
+                            </span>
+                          )}
+                          {!done && t.active_wait && (
+                            <span className="mt-1 flex items-center gap-1.5 text-w-xs text-w-text2 tabular-nums" title={`Waiting on condition (${t.active_wait.condition_summary})`}>
+                              <Hourglass size={11} weight="duotone" className="shrink-0 text-w-link" aria-hidden />
+                              <span className="truncate">
+                                Waiting: {t.active_wait.reason} · 0 AI turns ({t.active_wait.checks_run} {t.active_wait.checks_run === 1 ? "check" : "checks"})
+                              </span>
                             </span>
                           )}
                           {progress && (
@@ -1877,7 +1885,7 @@ export function QuestBoard({
                           <button
                             type="button"
                             onClick={() => q.toggle(t.id)}
-                            aria-label={picked ? "Deselect quest" : "Select quest"}
+                            aria-label={picked ? "Deselect task" : "Select task"}
                             aria-pressed={picked}
                             title="Select (X)"
                             className={cn(
@@ -1974,15 +1982,15 @@ export function describeNotification(e: WorldEvent, names: Map<string, string>):
     case "message.created":
       return `${who}: ${str("body").slice(0, 160)}`;
     case "task.finished": {
-      if (str("error")) return `${who}'s quest needs attention: ${str("error")}`;
+      if (str("error")) return `${who}'s task needs attention: ${str("error")}`;
       const report = p.report as Record<string, unknown> | undefined;
       const summary = typeof report?.summary === "string" ? report.summary : "";
-      return `${who} finished a quest${str("pr_url") ? " and opened a PR for you to review" : ""}. ${summary.slice(0, 140)}`;
+      return `${who} finished a task${str("pr_url") ? " and opened a PR for you to review" : ""}. ${summary.slice(0, 140)}`;
     }
     case "task.merged":
-      return `${who}'s quest is done: the PR for "${str("title")}" was merged`;
+      return `${who}'s task is done: the PR for "${str("title")}" was merged`;
     case "task.pr_closed":
-      return `The PR for ${who}'s quest "${str("title")}" was closed without merging`;
+      return `The PR for ${who}'s task "${str("title")}" was closed without merging`;
     case "task.assigned":
       if (typeof p.assignee_user_id === "string") {
         const by = str("by") || who;
@@ -2197,7 +2205,7 @@ export function NotificationsPanel({
         ) : list.length === 0 && (
           <li className="p-4">
             {view === "open" ? (
-              <EmptyState icon={BellSimple} title="Nothing needs you" description="Questions wait here until you answer them. Messages, mentions, reminders and quest results clear once you open the bell." />
+              <EmptyState icon={BellSimple} title="Nothing needs you" description="Questions wait here until you answer them. Messages, mentions, reminders and task results clear once you open the bell." />
             ) : (
               <EmptyState icon={ClockCounterClockwise} title="Nothing cleared yet" description="Items you answer, open or clear move here." />
             )}

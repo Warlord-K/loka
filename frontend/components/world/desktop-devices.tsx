@@ -180,7 +180,7 @@ export function DevicesPanel({ controlPlane, embedded = false, focusId }: { cont
       </div>
 
       {unsupported ? (
-        <p role="alert" className="mt-3 rounded-lg border-2 border-[#e0a08a] bg-w-rose p-3 text-w-sm text-w-danger">The server needs the desktop runner update before devices can connect.</p>
+        <p role="alert" className="mt-3 rounded-lg border-2 border-w-coral bg-w-rose p-3 text-w-sm text-w-danger">The server needs the desktop runner update before devices can connect.</p>
       ) : (
         <ul className="mt-3 space-y-2">
           {loadingRunners && <li className="rounded-lg border-2 border-dashed border-w-line2 p-3 text-w-sm text-w-muted">Loading devices...</li>}
@@ -276,15 +276,15 @@ const ACCESS = [
     key: "screen_access",
     capability: "screen",
     icon: Monitor,
-    title: "Let quests see this screen",
-    body: "Quests can take a screenshot or short recording to show you what they did. macOS asks you to allow Loka under Screen Recording.",
+    title: "Let tasks see this screen",
+    body: "Tasks can take a screenshot or short recording to show you what they did. macOS asks you to allow Loka under Screen Recording.",
   },
   {
     key: "app_control",
     capability: "apps",
     icon: AppWindow,
-    title: "Let quests use apps on this Mac",
-    body: "Quests can open and click through apps like Xcode or Simulator, after asking you first. macOS asks you to allow Loka under Accessibility.",
+    title: "Let tasks use apps on this Mac",
+    body: "Tasks can open and click through apps like Xcode or Simulator, after asking you first. macOS asks you to allow Loka under Accessibility.",
   },
 ] as const;
 
@@ -341,22 +341,16 @@ function SlackCapture({ slack, busy, onToggle }: { slack: DesktopSlack; busy: bo
           ? "Connecting to Slack..."
           : "Not running";
   return (
-    <div className="rounded-lg border-2 border-w-line bg-w-card p-3">
-      <label className="flex items-center gap-2 text-w-sm">
-        <input type="checkbox" checked={slack.enabled} disabled={busy} onChange={(event) => onToggle(event.target.checked)} className="h-4 w-4 accent-w-teal" />
-        <ChatsCircle size={15} weight="bold" className="text-w-link" />
-        <span className="font-semibold">Capture Slack notifications</span>
-        <span className="ml-auto inline-flex items-center gap-1.5 text-w-xs text-w-text2">
-          <ConnectionMark state={!slack.enabled ? "disabled" : watching ? "ok" : slack.last_error || !slack.running ? "off" : "connecting"} />
-          {state}
-        </span>
-      </label>
-      <p className="mt-1.5 text-w-xs text-w-muted">
-        Reads the Slack desktop app signed in on this Mac and adds your DMs, mentions, keyword highlights and thread replies to the bell. Your Slack sign-in never leaves this Mac.
-        {slack.enabled && slack.delivered > 0 ? ` ${slack.delivered} captured since Loka started.` : ""}
-      </p>
-      {slack.enabled && slack.last_error && <p role="alert" className="mt-1.5 text-w-xs text-w-danger">{slack.last_error}</p>}
-    </div>
+    <ToggleRow
+      icon={ChatsCircle}
+      title="Capture Slack notifications"
+      status={<><ConnectionMark state={!slack.enabled ? "disabled" : watching ? "ok" : slack.last_error || !slack.running ? "off" : "connecting"} />{state}</>}
+      body={`Adds your Slack DMs, mentions and thread replies to the bell. Your Slack sign-in never leaves this Mac.${slack.enabled && slack.delivered > 0 ? ` ${slack.delivered} captured since Loka started.` : ""}`}
+      problem={slack.enabled ? slack.last_error : null}
+      checked={slack.enabled}
+      disabled={busy}
+      onChange={onToggle}
+    />
   );
 }
 
@@ -450,7 +444,7 @@ export function AgentRunnerSelector({ agentId, cli: initialCli, model: initialMo
   return (
     <div className="space-y-2 rounded-lg border-2 border-w-line2 bg-w-card p-3 text-w-sm">
       <div className="flex flex-col items-stretch gap-2.5 sm:flex-row sm:items-center sm:gap-3">
-        <span className="min-w-0 flex-1"><span className="block text-w-sm font-semibold text-w-strong">Execution device</span><span className="text-w-xs text-w-muted">New quests and follow-ups run on this device.</span></span>
+        <span className="min-w-0 flex-1"><span className="block text-w-sm font-semibold text-w-strong">Execution device</span><span className="text-w-xs text-w-muted">New tasks and follow-ups run on this device.</span></span>
         <DevicePicker
           disabled={busy}
           loading={busy && runners.length === 0}
@@ -467,7 +461,7 @@ export function AgentRunnerSelector({ agentId, cli: initialCli, model: initialMo
       {handoffRunner && (
         <form onSubmit={handoff} className="space-y-2 border-t-2 border-w-line pt-3">
           <p className="text-w-sm font-semibold text-w-strong">Hand off to {handoffRunner.name}</p>
-          <p className="text-w-xs text-w-muted">The current sessions stay in history. A fresh main session starts on the new device with the memory you provide.</p>
+          <p className="text-w-xs text-w-muted">The current sessions stay in history. A fresh main conversation starts on the new device with the memory you provide.</p>
           <div className="flex flex-wrap gap-2">
             <CliPicker
               disabled={busy}

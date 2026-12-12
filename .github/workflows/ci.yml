@@ -17,6 +17,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Start Postgres
+        run: |
+          docker run -d --name postgres \
+            --tmpfs /var/lib/postgresql/data:rw,size=512m \
+            -e POSTGRES_USER=loka -e POSTGRES_PASSWORD=loka -e POSTGRES_DB=loka_test \
+            -p 127.0.0.1:5432:5432 \
+            --health-cmd="pg_isready -h 127.0.0.1 -p 5432 -U loka -d loka_test" \
+            --health-interval=2s --health-timeout=2s --health-retries=15 \
+            postgres:16-alpine \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200
+          for _ in $(seq 1 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' postgres)" = healthy ] && exit 0
+            sleep 2
+          done
+          docker logs postgres
+          exit 1
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -30,7 +47,10 @@ jobs:
         run: cargo clippy --workspace -- -D warnings
 
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
+        env:
+          TEST_DATABASE_URL: postgres://loka:loka@127.0.0.1:5432/loka_test
+          REQUIRE_TEST_DB: "1"
 
   frontend:
     name: Frontend (Next.js)

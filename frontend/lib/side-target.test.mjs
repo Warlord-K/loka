@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { channelSide, dmPeerId, formatDmTitle, reachableSideChannels, sideQuoteTarget, sideTarget } from "./side-target.ts";
+import { channelSide, dmPeerId, formatDmTitle, reachableSideChannels, resolveQuoteTarget, sideQuoteTarget, sideTarget } from "./side-target.ts";
+import { EMPTY_COMPANION, makeTab, makeViewTab, openBeside, openTab } from "./companion.ts";
 
 test("a side target is an agent id or a channel", () => {
   assert.deepEqual(sideTarget("a1"), { kind: "agent", id: "a1" });
@@ -52,4 +53,107 @@ test("direct messages show only the other person's name and avatar id", () => {
   ];
   assert.equal(dmPeerId({ id: "dm-channel-1", peers: "Ana Lima" }, null, "u-ben", people), "u-ana");
   assert.equal(dmPeerId({ id: "dm-channel-1", peers: "ben" }, null, "u-ana", people), "u-ben");
+});
+const MAIN = "00000000-0000-4000-8000-000000000001";
+const FORGE = "00000000-0000-4000-8000-000000000002";
+const PRIYA = "00000000-0000-4000-8000-000000000003";
+const REPORT = "00000000-0000-4000-8000-000000000004";
+const CHANNEL = "00000000-0000-4000-8000-000000000005";
+
+function baseState(overrides = {}) {
+  return {
+    companion: EMPTY_COMPANION,
+    companionHost: true,
+    lastChatTabKey: null,
+    chatViewTarget: null,
+    roomChannels: {},
+    openDialogAgentId: null,
+    chatOpenTarget: null,
+    sideHost: false,
+    wide: true,
+    mainAgentId: MAIN,
+    ...overrides,
+  };
+}
+
+test("quoting from a page split beside a non-main agent targets that open agent without switching", () => {
+  const agentTab = makeTab("agent", FORGE, "Forge");
+  const pageTab = makeTab("report", REPORT, "Design Doc");
+  let companion = openTab(EMPTY_COMPANION, agentTab, 1);
+  companion = openBeside(companion, pageTab, "right", 1);
+  const resolved = resolveQuoteTarget(baseState({ companion }));
+  assert.deepEqual(resolved, { quoteTarget: `agent:${FORGE}`, open: { kind: "none", pane: 1 } });
+});
+
+test("quoting from a page with a non-main agent tab in the same pane targets that agent tab", () => {
+  const agentTab = makeTab("agent", FORGE, "Forge");
+  const pageTab = makeTab("report", REPORT, "Design Doc");
+  let companion = openTab(EMPTY_COMPANION, agentTab, 1);
+  companion = openTab(companion, pageTab, 1);
+  const resolved = resolveQuoteTarget(baseState({ companion }));
+  assert.deepEqual(resolved, {
+    quoteTarget: `agent:${FORGE}`,
+    open: { kind: "tab", tabKey: `agent:${FORGE}`, pane: 1, splitBeside: true },
+  });
+});
+
+test("quoting prefers the most recently focused agent pane when multiple agent splits are open", () => {
+  const mainTab = makeTab("agent", MAIN, "Main");
+  const priyaTab = makeTab("agent", PRIYA, "Priya");
+  const pageTab = makeTab("report", REPORT, "Notes");
+  let companion = openTab(EMPTY_COMPANION, mainTab, 1);
+  companion = openBeside(companion, priyaTab, "right", 1);
+  companion = openBeside(companion, pageTab, "right", 2);
+  const resolved = resolveQuoteTarget(baseState({ companion, lastChatTabKey: `agent:${PRIYA}` }));
+  assert.deepEqual(resolved, { quoteTarget: `agent:${PRIYA}`, open: { kind: "none", pane: 2 } });
+});
+
+test("quoting targets an open channel or workspace room split beside a page", () => {
+  const roomTab = makeTab("room", REPORT, "Board room");
+  const pageTab = makeTab("report", REPORT, "Board");
+  let companion = openTab(EMPTY_COMPANION, roomTab, 1);
+  companion = openBeside(companion, pageTab, "right", 1);
+  const resolved = resolveQuoteTarget(baseState({ companion, roomChannels: { [REPORT]: CHANNEL } }));
+  assert.deepEqual(resolved, { quoteTarget: `channel:${CHANNEL}`, open: { kind: "none", pane: 1 } });
+});
+
+test("quoting targets the main agent when the main agent panel is open", () => {
+  const mainTab = makeTab("agent", MAIN, "Main");
+  const pageTab = makeTab("report", REPORT, "Spec");
+  let companion = openTab(EMPTY_COMPANION, mainTab, 1);
+  companion = openBeside(companion, pageTab, "right", 1);
+  const resolved = resolveQuoteTarget(baseState({ companion }));
+  assert.deepEqual(resolved, { quoteTarget: `agent:${MAIN}`, open: { kind: "none", pane: 1 } });
+});
+
+test("quoting targets an open standalone agent dialog without switching away", () => {
+  const resolved = resolveQuoteTarget(baseState({ companionHost: false, openDialogAgentId: FORGE }));
+  assert.deepEqual(resolved, { quoteTarget: `agent:${FORGE}`, open: { kind: "none" } });
+});
+
+test("quoting falls back to the main agent only when no agent or chat panel is open", () => {
+  const pageTab = makeTab("report", REPORT, "Spec");
+  const companion = openTab(EMPTY_COMPANION, pageTab, 1);
+  assert.deepEqual(resolveQuoteTarget(baseState({ companion, wide: true })), {
+    quoteTarget: `agent:${MAIN}`,
+    open: { kind: "beside", sideTarget: MAIN },
+  });
+  assert.deepEqual(resolveQuoteTarget(baseState({ companion, wide: false })), {
+    quoteTarget: `agent:${MAIN}`,
+    open: { kind: "agent", agentId: MAIN },
+  });
+  assert.deepEqual(resolveQuoteTarget(baseState({ companionHost: false, sideHost: false, wide: true })), {
+    quoteTarget: `agent:${MAIN}`,
+    open: { kind: "agent", agentId: MAIN },
+  });
+  assert.equal(resolveQuoteTarget(baseState({ companion, mainAgentId: null })), null);
+});
+
+test("quoting targets the active chat view when Chat is open beside a page", () => {
+  const chatTab = makeViewTab("chat", "Forge");
+  const pageTab = makeTab("report", REPORT, "Spec");
+  let companion = openTab(EMPTY_COMPANION, chatTab, 1);
+  companion = openBeside(companion, pageTab, "right", 1);
+  const resolved = resolveQuoteTarget(baseState({ companion, chatViewTarget: `agent:${FORGE}` }));
+  assert.deepEqual(resolved, { quoteTarget: `agent:${FORGE}`, open: { kind: "none", pane: 1 } });
 });

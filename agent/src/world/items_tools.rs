@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration, Utc};
 use loka_shared::items::{NewItem, NewList};
-use loka_shared::todos::{age_label, clean_proposals, priority_from, NewTodo, Todo, TodoActor, PRIORITIES};
+use loka_shared::todos::{age_label, parse_proposals, priority_from, NewTodo, Proposal, Todo, TodoActor, PRIORITIES};
 use loka_shared::world::{WorldAgent, WorldStore};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -107,7 +107,7 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, name: &str, args: &Va
     let owner = caller.owner_user_id;
     let region = match (arg("region"), owner) {
         (None, _) => None,
-        (Some(key), _) if key.eq_ignore_ascii_case("hearth") => None,
+        (Some(key), _) if key.eq_ignore_ascii_case("home") || key.eq_ignore_ascii_case("hearth") => None,
         (Some(key), Some(owner)) => Some(store.find_region(owner, caller.org_id, key).await?.ok_or_else(|| anyhow!("no region called {key}; see list_regions"))?),
         (Some(_), None) => bail!("you have no person whose Loka you could build in"),
     };
@@ -345,7 +345,7 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, name: &str, args: &Va
                         set(&mut data, "label", json!(l), &mut changed);
                     }
                     if let Some(to) = arg("to") {
-                        let dest = if to.eq_ignore_ascii_case("hearth") {
+                        let dest = if to.eq_ignore_ascii_case("home") || to.eq_ignore_ascii_case("hearth") {
                             None
                         } else {
                             Some(store.find_region(owner_id, caller.org_id, to).await?.ok_or_else(|| anyhow!("no region called {to}; see list_regions"))?)
@@ -447,7 +447,7 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, name: &str, args: &Va
                     due_at: parse_time(arg("due_at"))?,
                     nudge_at,
                     repeat_nudge: args.get("repeat").and_then(Value::as_bool),
-                    proposals: args.get("actions").map(clean_proposals).unwrap_or_default(),
+                    proposals: parse_todo_actions(args)?.unwrap_or_default(),
                 })
                 .await?;
             let ping = todo.nudge_at.map(|n| format!(" They get a ping at {} UTC.", n.format("%Y-%m-%d %H:%M"))).unwrap_or_default();
@@ -458,7 +458,7 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, name: &str, args: &Va
             let owner = owner.ok_or_else(|| anyhow!("you have no person to keep a list for"))?;
             let key = arg("todo").ok_or_else(|| anyhow!("todo is required"))?;
             let todo = store.find_todo(owner, key).await?.ok_or_else(|| anyhow!("no to-do matches {key}"))?;
-            let proposals = args.get("actions").map(clean_proposals).unwrap_or_default();
+            let proposals = parse_todo_actions(args)?.unwrap_or_default();
             let by = TodoActor { agent: Some(caller.id), user: None };
             let todo = store.set_todo_proposals(todo.id, &proposals, by).await?.ok_or_else(|| anyhow!("that to-do is gone"))?;
             Ok(if proposals.is_empty() {
@@ -510,6 +510,8 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, name: &str, args: &Va
                     Some(v) => Ok(Some(parse_time(Some(v))?)),
                 }
             };
+            let actions = parse_todo_actions(args)?;
+            let actions_cleared = actions.as_ref().is_some_and(Vec::is_empty);
             let patch = loka_shared::todos::TodoPatch {
                 text: arg("text").map(String::from),
                 priority: match args.get("priority") {
@@ -520,11 +522,12 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, name: &str, args: &Va
                 nudge_at: clearable("nudge_at")?,
                 repeat_nudge: None,
                 started: None,
+                proposals: actions.map(|list| Some(json!(list))),
             };
             let reopen = flag("reopen");
             let position = args.get("position").and_then(Value::as_i64);
-            if patch.text.is_none() && patch.priority.is_none() && patch.due_at.is_none() && patch.nudge_at.is_none() && !reopen && position.is_none() {
-                bail!("give text, priority, due_at, nudge_at, position, drop or reopen");
+            if patch.text.is_none() && patch.priority.is_none() && patch.due_at.is_none() && patch.nudge_at.is_none() && patch.proposals.is_none() && !reopen && position.is_none() {
+                bail!("give text, priority, due_at, nudge_at, actions, position, drop or reopen");
             }
             if reopen {
                 store.set_todo_status(todo.id, "open", by).await?;
@@ -534,7 +537,14 @@ pub async fn call(store: &WorldStore, caller: &WorldAgent, name: &str, args: &Va
                 let open: Vec<Uuid> = store.todos_for(owner, 0).await?.into_iter().filter(|t| t.status == "open").map(|t| t.id).collect();
                 store.reorder_todos(owner, &move_to_position(&open, updated.id, position)).await?;
             }
-            Ok(format!("Updated \"{}\".", updated.text))
+            let action_note = if actions_cleared {
+                " Cleared its suggested actions.".to_string()
+            } else if patch.proposals.is_some() {
+                proposal_note(&updated)
+            } else {
+                String::new()
+            };
+            Ok(format!("Updated \"{}\".{action_note}", updated.text))
         }
         other => bail!("unknown tool {other}"),
     }
@@ -548,6 +558,25 @@ fn move_to_position(order: &[Uuid], id: Uuid, position: i64) -> Vec<Uuid> {
     let at = (position.max(1) as usize - 1).min(ids.len());
     ids.insert(at, id);
     ids
+}
+
+fn parse_todo_actions(args: &Value) -> Result<Option<Vec<Proposal>>> {
+    if let Some(raw) = args.get("actions") {
+        if raw.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("none")) {
+            return Ok(Some(Vec::new()));
+        }
+        return parse_proposals(raw).map(Some);
+    }
+    if let Some(raw) = args.get("action") {
+        if raw.is_null() || raw.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("none")) {
+            return Ok(Some(Vec::new()));
+        }
+        if raw.is_object() {
+            return parse_proposals(&Value::Array(vec![raw.clone()])).map(Some);
+        }
+        return parse_proposals(raw).map(Some);
+    }
+    Ok(None)
 }
 
 fn note_style(args: &Value, current: &Value) -> Result<Value> {
@@ -585,5 +614,35 @@ mod tests {
         assert_eq!(move_to_position(&ids, ids[2], 0), vec![ids[2], ids[0], ids[1], ids[3]]);
         let fresh = Uuid::new_v4();
         assert_eq!(move_to_position(&ids[..1], fresh, 1), vec![fresh, ids[0]]);
+    }
+
+    #[test]
+    fn parse_todo_actions_edits_clears_and_rejects_invalid() {
+        assert_eq!(parse_todo_actions(&json!({ "todo": "1", "text": "Keep" })).unwrap(), None);
+        let edited = parse_todo_actions(&json!({
+            "actions": [{ "kind": "reply", "to": "Sam", "via": "slack", "body": "On it" }]
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!(edited.len(), 1);
+        assert_eq!(edited[0].kind, "reply");
+        assert_eq!(edited[0].body, "On it");
+
+        let single = parse_todo_actions(&json!({
+            "action": { "kind": "task", "title": "Fix build", "body": "Check CI" }
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].kind, "task");
+
+        assert_eq!(parse_todo_actions(&json!({ "actions": [] })).unwrap(), Some(Vec::new()));
+        assert_eq!(parse_todo_actions(&json!({ "actions": null })).unwrap(), Some(Vec::new()));
+        assert_eq!(parse_todo_actions(&json!({ "actions": "none" })).unwrap(), Some(Vec::new()));
+        assert_eq!(parse_todo_actions(&json!({ "action": null })).unwrap(), Some(Vec::new()));
+
+        assert!(parse_todo_actions(&json!({ "actions": [{ "kind": "invalid", "body": "Nope" }] })).is_err());
+        assert!(parse_todo_actions(&json!({ "actions": [{ "kind": "reply", "body": "" }] })).is_err());
+        assert!(parse_todo_actions(&json!({ "actions": "bad" })).is_err());
     }
 }

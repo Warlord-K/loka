@@ -55,6 +55,8 @@ pub struct CreateTodo {
     nudge_at: Option<DateTime<Utc>>,
     repeat_nudge: Option<bool>,
     source: Option<Value>,
+    #[serde(default, alias = "actions")]
+    proposals: Option<Value>,
 }
 
 pub async fn create(
@@ -65,6 +67,10 @@ pub async fn create(
     if body.text.trim().is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let proposals = match body.proposals.as_ref() {
+        Some(raw) => loka_shared::todos::parse_proposals(raw).map_err(|_| StatusCode::BAD_REQUEST)?,
+        None => Vec::new(),
+    };
     state
         .world
         .add_todo(NewTodo {
@@ -76,6 +82,7 @@ pub async fn create(
             due_at: body.due_at,
             nudge_at: body.nudge_at,
             repeat_nudge: body.repeat_nudge,
+            proposals,
             ..Default::default()
         })
         .await
@@ -103,7 +110,7 @@ pub async fn update(
     let by = TodoActor { agent: None, user: Some(user.0) };
     let p = &body.patch;
     let mut current = todo;
-    if p.text.is_some() || p.priority.is_some() || p.due_at.is_some() || p.nudge_at.is_some() || p.repeat_nudge.is_some() || p.started.is_some() {
+    if p.text.is_some() || p.priority.is_some() || p.due_at.is_some() || p.nudge_at.is_some() || p.repeat_nudge.is_some() || p.started.is_some() || p.proposals.is_some() {
         current = state.world.update_todo(id, p, by).await.map_err(|_| StatusCode::BAD_REQUEST)?.ok_or(StatusCode::NOT_FOUND)?;
     }
     if let Some(status) = body.status.as_deref() {

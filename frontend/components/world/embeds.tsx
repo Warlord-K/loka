@@ -378,7 +378,7 @@ function QuestBadge({ quest }: { quest: TaskBrief }) {
   const text = QUEST_STAGE_LABEL[stage];
   return (
     <span className="flex min-w-0 items-center gap-1">
-      <span>Quest ·</span>
+      <span>Task ·</span>
       <span className={cn("shrink-0", stage === "needs_you" ? "text-w-alert" : stage === "stuck" ? "text-w-danger" : undefined)}>
         {stage === "working" ? <Shimmer>{text}</Shimmer> : text}
       </span>
@@ -390,9 +390,9 @@ function QuestBadge({ quest }: { quest: TaskBrief }) {
 function QuestEmbed({ refId, label, card }: { refId: string; label?: string; card: boolean }) {
   const quests = useLiveQuests();
   const agents = useLoaded(agentsOnce, "agents");
-  if (!quests) return <Shell card={card} loading icon={<StatusIcon status="todo" size={12} />} label={label || "quest"} />;
+  if (!quests) return <Shell card={card} loading icon={<StatusIcon status="todo" size={12} />} label={label || "task"} />;
   const quest = quests.find((q) => matchesId(q.id, refId));
-  if (!quest) return <Missing label={label || "a quest you cannot open"} />;
+  if (!quest) return <Missing label={label || "a task you cannot open"} />;
   const lead = agents?.find((a) => a.id === quest.assigned_agent_id)?.name;
   const summary = summaryText(quest.decisions, lead);
   const progress = milestoneProgress(quest.milestones);

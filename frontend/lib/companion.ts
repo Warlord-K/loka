@@ -73,13 +73,13 @@ const VIEW_LABELS: Record<ViewId, string> = {
   lists: "Lists",
   pages: "Pages",
   workspaces: "Workspaces",
-  quests: "Quests",
+  quests: "Tasks",
   people: "People",
   admin: "Admin",
   settings: "Settings",
   quick: "Quick chat",
-  workshop: "Workshop",
-  academy: "Academy",
+  workshop: "Folders",
+  academy: "Learn",
   schedules: "Schedules",
   usage: "Usage",
   feeds: "Feeds",
@@ -531,7 +531,7 @@ export function tabShown(state: Companion, key: string): boolean {
 export function tabLabel(tab: CompanionTab): string {
   if (tab.title) return tab.title;
   if (tab.kind === "view" && isViewId(tab.id)) return VIEW_LABELS[tab.id];
-  const labels: Record<CompanionKind, string> = { main: "Main", view: "View", report: "Page", quest: "Quest", browser: "Browser", terminal: "Terminal", patch: "Patch", agent: "Agent", channel: "Channel", thread: "Thread", agentbrowser: "Agent browser", web: "New tab", session: "Session", room: "Room" };
+  const labels: Record<CompanionKind, string> = { main: "Main", view: "View", report: "Page", quest: "Task", browser: "Browser", terminal: "Terminal", patch: "Patch", agent: "Agent", channel: "Channel", thread: "Thread", agentbrowser: "Agent browser", web: "New tab", session: "Session", room: "Room" };
   return labels[tab.kind];
 }
 

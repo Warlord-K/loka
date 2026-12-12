@@ -166,6 +166,16 @@ fn is_shims_dir(dir: &Path) -> bool {
         && dir.parent().and_then(Path::file_name).and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(TEMP_PREFIX))
 }
 
+pub fn path_without_stale_shims(path: Option<&std::ffi::OsStr>) -> Option<OsString> {
+    let path = path?;
+    let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+    if !dirs.iter().any(|dir| is_shims_dir(dir)) {
+        return None;
+    }
+    let cleaned: Vec<PathBuf> = dirs.into_iter().filter(|dir| !is_shims_dir(dir)).collect();
+    Some(std::env::join_paths(cleaned).unwrap_or_default())
+}
+
 pub fn path_with_shims(shims: &str, path: Option<&std::ffi::OsStr>) -> OsString {
     let mut dirs = vec![PathBuf::from(shims)];
     if let Some(path) = path {
@@ -175,11 +185,16 @@ pub fn path_with_shims(shims: &str, path: Option<&std::ffi::OsStr>) -> OsString 
 }
 
 pub fn give_shims(cmd: &mut tokio::process::Command, environment: &BTreeMap<String, String>) -> bool {
-    let Some(shims) = environment.get(SHIMS_ENV) else {
+    let existing = cmd.as_std().get_envs().find(|(name, _)| *name == "PATH").and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string));
+    let host = std::env::var_os("PATH");
+    let current = existing.as_deref().or(host.as_deref());
+    let Some(shims) = environment.get(SHIMS_ENV).map(String::as_str).filter(|s| !s.is_empty()) else {
+        if let Some(cleaned) = path_without_stale_shims(current) {
+            cmd.env("PATH", cleaned);
+        }
         return false;
     };
-    let path = cmd.as_std().get_envs().find(|(name, _)| *name == "PATH").and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string));
-    let path = path_with_shims(shims, path.as_deref().or(std::env::var_os("PATH").as_deref()));
+    let path = path_with_shims(shims, current);
     cmd.env("PATH", path).env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN");
     true
 }
@@ -198,7 +213,7 @@ pub async fn start(root: &Path) -> Result<()> {
         return Ok(());
     }
     let spaced = |path: &Path| path.to_string_lossy().chars().any(char::is_whitespace);
-    let wanted = root.join("github");
+    let wanted = root.join(format!("github-{}", std::process::id()));
     let dir = if spaced(&wanted) || wanted.as_os_str().len() > 80 { std::env::temp_dir().join(format!("{TEMP_PREFIX}{}", std::process::id())) } else { wanted };
     let shims = dir.join("bin");
     std::fs::create_dir_all(&shims)?;

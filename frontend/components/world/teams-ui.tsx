@@ -108,7 +108,7 @@ function TeamEditor({
     <form onSubmit={submit} className={cn(SURFACE, "animate-[fade-in_180ms_ease-out] space-y-4 p-4 motion-reduce:animate-none sm:p-5")}>
       <div>
         <p className="text-w-md font-semibold text-w-strong">{team ? `Edit ${team.name}` : "New team"}</p>
-        <p className="mt-0.5 text-w-xs text-w-muted">Pick who is on it and who leads. The lead splits quests and coordinates in the team channel.</p>
+        <p className="mt-0.5 text-w-xs text-w-muted">Pick who is on it and who leads. The lead splits tasks and coordinates in the team channel.</p>
       </div>
       <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_14rem]">
         <input className={INPUT} placeholder="Name, like Research" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} aria-label="Team name" />
@@ -216,15 +216,15 @@ function QuestForm({ team, onDone }: { team: Team; onDone: () => void }) {
       await teamsApi.createQuest(team.id, title.trim(), description.trim() || title.trim());
       onDone();
     } catch {
-      setError("Could not give the quest to the team. Does it have agents?");
+      setError("Could not give the task to the team. Does it have agents?");
     } finally {
       setBusy(false);
     }
   };
   return (
     <form onSubmit={submit} className="mt-3 animate-[fade-in_180ms_ease-out] space-y-2 border-t-2 border-w-line pt-3 motion-reduce:animate-none">
-      <input className={cn(INPUT, "w-full")} placeholder="Quest title" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Quest title" />
-      <textarea className={cn(INPUT, "block min-h-14 w-full")} placeholder="What done looks like" value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Quest description" />
+      <input className={cn(INPUT, "w-full")} placeholder="Task title" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Task title" />
+      <textarea className={cn(INPUT, "block min-h-14 w-full")} placeholder="What done looks like" value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Task description" />
       {error && <p role="alert" className="text-w-sm text-w-danger">{error}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onDone} className={BTN_SECONDARY}>
@@ -335,10 +335,10 @@ function TeamCard({
         )}
         <span className="flex items-center gap-1">
           <Sword size={12} weight="bold" />
-          {team.open_quests} open {team.open_quests === 1 ? "quest" : "quests"}
+          {team.open_quests} open {team.open_quests === 1 ? "task" : "tasks"}
           {busy > 0 ? `, ${busy} at work` : ""}
         </span>
-        <span className="flex items-center gap-1" title="Everything the team's agents spent, team quests or not">
+        <span className="flex items-center gap-1" title="Everything the team's agents spent, team tasks or not">
           <Coins size={12} weight="bold" />
           {money(team.cost_today_usd)} today, {money(team.cost_week_usd)} this week
         </span>

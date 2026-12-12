@@ -248,7 +248,7 @@ export function NeedsYouStrip({
           </span>
         )}
       </div>
-      <div {...quoteProps(`msg:${card.id}`, `Question for you in ${agent?.name ?? "the agent"}'s quest`)} className="mt-1 max-h-24 select-text overflow-y-auto text-w-base text-w-text">
+      <div {...quoteProps(`msg:${card.id}`, `Question for you in ${agent?.name ?? "the agent"}'s task`)} className="mt-1 max-h-24 select-text overflow-y-auto text-w-base text-w-text">
         <RichText text={thread?.question.body || card.body} handles={handles} onOpenAgent={onOpenAgent} />
       </div>
       {suggestion && (
@@ -396,7 +396,7 @@ export function QuestionThread({
   const quote = () =>
     sendQuote(MAIN_TARGET, {
       text: pairQuote(thread, asker).slice(0, 2000),
-      label: `Question in quest "${questTitle}"`.slice(0, 120),
+      label: `Question in task "${questTitle}"`.slice(0, 120),
       source: `msg:${q.id}`,
     });
   const settledTone = thread.status === "assumed" ? "border-w-warn/50 bg-w-lemon/50" : thread.status === "passed_up" ? "border-w-alert/50 bg-w-card" : "border-w-line bg-w-field/50";
@@ -405,7 +405,7 @@ export function QuestionThread({
       id={`question-${q.id}`}
       data-message-id={q.id}
       aria-label={`${asker} asks ${to}`}
-      {...quoteProps(`msg:${q.id}`, `Question in quest "${questTitle}"`)}
+      {...quoteProps(`msg:${q.id}`, `Question in task "${questTitle}"`)}
       className={cn("group relative max-w-[min(96%,44rem)] select-text rounded-lg border-2 border-w-line2 bg-w-card px-3 py-2 text-w-base", highlighted && HIGHLIGHT)}
     >
       <MessageToolbar actions={{ onQuote: quote, copy: pairQuote(thread, asker), link: q.id }} className="right-2" />
@@ -551,9 +551,9 @@ export function CrewCard({
   const spec = useMemo(() => crewCardSpec(stats, formatUsage(stats.costUsd, 0).replace(/^Cost /, "") || "$0"), [stats]);
   const helpers = crew.filter((c) => c.kind === "session" || c.role === "helper");
   return (
-    <section aria-label="Crew status" className="rounded-lg border-2 border-w-line2 bg-w-card px-3 py-2">
+    <section aria-label="Swarm status" className="rounded-lg border-2 border-w-line2 bg-w-card px-3 py-2">
       <p className="mb-1.5 flex items-center gap-1.5 text-w-xs font-semibold text-w-muted">
-        <UsersThree size={14} weight="duotone" /> Crew
+        <UsersThree size={14} weight="duotone" /> Swarm
       </p>
       <UiCard spec={spec} stateKey="quest-crew" handles={handles} onOpenAgent={onOpenAgent} canAnswer={false} answered={false} onAnswer={async () => false} />
       {helpers.length > 0 && (

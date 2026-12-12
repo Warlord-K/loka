@@ -225,7 +225,7 @@ function dirOf(dx: number, dy: number): Dir {
   return Math.abs(dx) > Math.abs(dy) + 0.01 ? (dx > 0 ? "right" : "left") : dy > 0 ? "down" : "up";
 }
 
-const SMALL_TALK = ["Morning!", "How is your quest going?", "Seen the ducks today?", "Coffee later?", "Nice weather for it.", "Any good PRs lately?", "I could use a break.", "The river looks calm.", "Back to it soon.", "Did the build pass?"];
+const SMALL_TALK = ["Morning!", "How is your task going?", "Seen the ducks today?", "Coffee later?", "Nice weather for it.", "Any good PRs lately?", "I could use a break.", "The river looks calm.", "Back to it soon.", "Did the build pass?"];
 
 function shortSay(text: string): string {
   const flat = text.replace(/[`*_#>\[\]]/g, "").replace(/\s+/g, " ").trim();

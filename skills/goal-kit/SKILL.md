@@ -4,7 +4,7 @@ description: Turn how your person works (lots of email, reading, on call, planni
 ---
 # Goal kit
 
-Your person told you how they work or what they want done. Propose a setup that fits: the agents, connections (MCP servers), routines (watches, feeds, schedules) and skills that would take work off their plate, plus the few steps only they can do. Prefer what already exists and is well regarded over building from nothing. This is a scouting quest: install nothing and change nothing.
+Your person told you how they work or what they want done. Propose a setup that fits: the agents, connections (MCP servers), routines (watches, feeds, schedules) and skills that would take work off their plate, plus the few steps only they can do. Prefer what already exists and is well regarded over building from nothing. This is a scouting task: install nothing and change nothing.
 
 Your person is watching, so be quick: tick each milestone with `my_quest` the moment it is done and never stop to ask. Milestones: "Understand how they work", "Match setups to their work", "Find skills and tools", "Check what is trustworthy", "Propose the setup".
 
@@ -17,8 +17,8 @@ Your person is watching, so be quick: tick each milestone with `my_quest` the mo
 ## Recipes
 
 - **Email, calendar and documents.** The Google Workspace server from the `connectors` how-to (call `features connectors` for the exact definition), read-only at first. Steps for them: create a Desktop OAuth client in Google Cloud with the Gmail, Drive and Calendar APIs on, save its id and secret under Settings > Keys, and sign in with Google on first use. Routines: a weekday morning schedule that triages the inbox into a short digest and drafts replies for approval; a calendar prep schedule before the day starts. Outlook or Microsoft 365 users: look for Microsoft's own server instead.
-- **Reading articles, papers or newsletters.** RSS feeds for the sources they named or the well-known ones in their field (`add_feed`, with a filter for their topics), and a weekly schedule that writes a digest report with links. A skill for summarising papers if a good one exists.
-- **On call, alerts and incidents.** A watch on their alerts or incidents Slack channel (`subscribe` with the channel), their GitHub notifications for failing checks, and a reviewer-style agent that triages each alert and writes an incident report. When `add_feed` offers the webhook kind, propose an authenticated webhook for their alerting tool (PagerDuty, Grafana, Alertmanager, Sentry); otherwise leave webhooks out.
+- **Reading articles, papers or newsletters.** RSS feeds for the sources they named or the well-known ones in their field (`add_feed`, with a filter for their topics), and a weekly schedule that writes a digest page with links. A skill for summarising papers if a good one exists.
+- **On call, alerts and incidents.** A watch on their alerts or incidents Slack channel (`subscribe` with the channel), their GitHub notifications for failing checks, and a reviewer-style agent that triages each alert and writes an incident page. When `add_feed` offers the webhook kind, propose an authenticated webhook for their alerting tool (PagerDuty, Grafana, Alertmanager, Sentry); otherwise leave webhooks out.
 - **Planning and tickets.** The official Linear or Notion server from the `connectors` how-to, and a weekly schedule that summarises what moved and what is stuck.
 - **A GitHub organization.** Their GitHub notifications (Settings > GitHub) so reviews and mentions reach the right agent, and the repo-team playbook for the one or two repositories they work in most.
 - **Starting a business or a side project.** Skills for the jobs (website, bookkeeping, marketing copy), servers for the services they already use, and one or two agents with clear roles.

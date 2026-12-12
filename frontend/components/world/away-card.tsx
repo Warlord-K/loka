@@ -194,7 +194,7 @@ export function AwayCard({ meId, agents, ready, hold, onAway, openRequest = 0 }:
               )}
 
               {order.length > 0 && (
-                <Section index={next()} title="Quests" count={order.length} rows>
+                <Section index={next()} title="Tasks" count={order.length} rows>
                   {order.map((q) => (
                     <Row
                       key={q.id}

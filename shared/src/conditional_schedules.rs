@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
@@ -35,6 +36,15 @@ pub const MAX_REGEX_CHARS: usize = 512;
 pub const MAX_REGEX_SIZE_BYTES: usize = 65_536;
 pub const MAX_SUMMARY_CHARS: usize = 400;
 pub const MAX_COOLDOWN_MINUTES: i32 = 10_080;
+pub const MIN_WAIT_INTERVAL_SECS: i32 = 30;
+pub const MAX_WAIT_INTERVAL_SECS: i32 = 3600;
+pub const DEFAULT_WAIT_INTERVAL_SECS: i32 = 120;
+pub const MIN_WAIT_MAX_MINUTES: i32 = 1;
+pub const DEFAULT_WAIT_MAX_MINUTES: i32 = 120;
+pub const MAX_WAIT_MAX_MINUTES: i32 = 1440;
+pub const MAX_WAIT_REASON_CHARS: usize = 240;
+pub const MAX_WAIT_SNIPPET_CHARS: usize = 2000;
+pub const WAIT_STATE_WAITING: &str = "waiting";
 
 fn default_http_method() -> String {
     "GET".to_string()
@@ -351,6 +361,7 @@ pub enum JsonOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Condition {
+    #[serde(alias = "output_diff")]
     OnChange,
     NonEmpty,
     StartsWith {
@@ -370,6 +381,7 @@ pub enum Condition {
         #[serde(default)]
         case_insensitive: bool,
     },
+    #[serde(alias = "json_predicate")]
     Json {
         path: String,
         op: JsonOp,
@@ -387,6 +399,10 @@ pub enum Condition {
         max: Option<u16>,
     },
     NonZeroExit,
+    ExitCode {
+        #[serde(default)]
+        value: i32,
+    },
     All {
         conditions: Vec<Condition>,
     },
@@ -413,7 +429,7 @@ impl Condition {
             bail!("condition has more than {MAX_CONDITION_NODES} predicates");
         }
         match self {
-            Condition::OnChange | Condition::NonEmpty | Condition::NonZeroExit => Ok(()),
+            Condition::OnChange | Condition::NonEmpty | Condition::NonZeroExit | Condition::ExitCode { .. } => Ok(()),
             Condition::StartsWith { value, .. } | Condition::Contains { value, .. } => {
                 if value.is_empty() || value.len() > 512 {
                     bail!("text condition value must be 1 to 512 bytes");
@@ -544,6 +560,7 @@ impl Condition {
                 }
             }
             Condition::NonZeroExit => "exit code != 0".into(),
+            Condition::ExitCode { value } => format!("exit code == {value}"),
             Condition::All { conditions } => conditions.iter().map(Condition::summary).collect::<Vec<_>>().join(" AND "),
             Condition::Any { conditions } => conditions.iter().map(Condition::summary).collect::<Vec<_>>().join(" OR "),
             Condition::Not { condition } => format!("NOT ({})", condition.summary()),
@@ -806,6 +823,7 @@ pub fn evaluate_condition(condition: &Condition, outcome: &CheckOutcome, previou
             }
         }
         Condition::NonZeroExit => outcome.exit_code.is_some_and(|code| code != 0),
+        Condition::ExitCode { value } => outcome.exit_code == Some(*value),
         Condition::All { conditions } => conditions.iter().all(|c| evaluate_condition(c, outcome, previous_hash)),
         Condition::Any { conditions } => conditions.iter().any(|c| evaluate_condition(c, outcome, previous_hash)),
         Condition::Not { condition } => !evaluate_condition(condition, outcome, previous_hash),
@@ -1241,6 +1259,191 @@ pub struct ConditionalSchedulePatch<'a> {
     pub check_config: Option<&'a CheckConfig>,
     pub script: Option<&'a ScriptSpec>,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestWaitView {
+    pub id: Uuid,
+    pub task_id: Uuid,
+    pub session_id: Uuid,
+    pub reason: String,
+    pub kind: String,
+    pub interval_secs: i32,
+    pub checks_run: i32,
+    pub last_checked_at: Option<DateTime<Utc>>,
+    pub last_signal_state: String,
+    pub last_signal_summary: Option<String>,
+    pub condition_summary: String,
+    pub expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+struct QuestWaitRow {
+    id: Uuid,
+    task_id: Uuid,
+    session_id: Uuid,
+    reason: String,
+    kind: String,
+    interval_secs: i32,
+    checks_run: i32,
+    last_checked_at: Option<DateTime<Utc>>,
+    last_signal_state: String,
+    last_signal_summary: Option<String>,
+    condition: Option<Value>,
+    expires_at: DateTime<Utc>,
+    created_at: DateTime<Utc>,
+}
+
+impl From<QuestWaitRow> for QuestWaitView {
+    fn from(row: QuestWaitRow) -> Self {
+        let condition_summary = row
+            .condition
+            .as_ref()
+            .and_then(|raw| serde_json::from_value::<Condition>(raw.clone()).ok())
+            .unwrap_or_else(|| Condition::default_for(&row.kind))
+            .summary();
+        Self {
+            id: row.id,
+            task_id: row.task_id,
+            session_id: row.session_id,
+            reason: row.reason,
+            kind: row.kind,
+            interval_secs: row.interval_secs,
+            checks_run: row.checks_run,
+            last_checked_at: row.last_checked_at,
+            last_signal_state: row.last_signal_state,
+            last_signal_summary: row.last_signal_summary,
+            condition_summary,
+            expires_at: row.expires_at,
+            created_at: row.created_at,
+        }
+    }
+}
+
+pub struct NewQuestWait<'a> {
+    pub user_id: Uuid,
+    pub agent_id: Uuid,
+    pub task_id: Uuid,
+    pub session_id: Uuid,
+    pub source_run_id: Option<Uuid>,
+    pub reason: &'a str,
+    pub interval_secs: i32,
+    pub max_wait_minutes: i32,
+    pub kind: &'a str,
+    pub script: Option<&'a ScriptSpec>,
+    pub check_config: Option<&'a CheckConfig>,
+    pub condition: &'a Condition,
+}
+
+type SessionRoleRow = (String, String, Option<Uuid>, Option<i16>, Option<Value>);
+type CancelledWaitRow = (Uuid, Uuid, Option<Uuid>, Option<Uuid>, Option<String>);
+
+pub fn format_wait_duration(secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 60 {
+        return format!("{secs}s");
+    }
+    let mins = secs / 60;
+    let rem = secs % 60;
+    if mins < 60 {
+        if rem == 0 {
+            format!("{mins}m")
+        } else {
+            format!("{mins}m {rem}s")
+        }
+    } else {
+        let hours = mins / 60;
+        let rem_mins = mins % 60;
+        if rem_mins == 0 {
+            format!("{hours}h")
+        } else {
+            format!("{hours}h {rem_mins}m")
+        }
+    }
+}
+
+pub fn format_wait_line(wait: &QuestWaitView) -> String {
+    let checked = match wait.last_checked_at {
+        Some(at) => format!("last checked {}", at.format("%H:%M UTC")),
+        None => "first check pending".to_string(),
+    };
+    format!(
+        "waiting on \"{}\" (0 AI turns, {} {}, {}, expires {})",
+        wait.reason,
+        wait.checks_run,
+        if wait.checks_run == 1 { "check" } else { "checks" },
+        checked,
+        wait.expires_at.format("%H:%M UTC"),
+    )
+}
+
+fn clip_snippet(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    out.push_str("... [truncated]");
+    out
+}
+
+pub fn build_quest_wait_resume_prompt(
+    reason: &str,
+    condition_summary: &str,
+    matched: bool,
+    elapsed_secs: i64,
+    checks_run: i32,
+    outcome: Option<&CheckOutcome>,
+) -> (String, Value) {
+    let status = if matched { "matched" } else { "timed_out" };
+    let elapsed = format_wait_duration(elapsed_secs);
+    let snippet = outcome.map(|o| clip_snippet(&o.output, MAX_WAIT_SNIPPET_CHARS)).filter(|s| !s.is_empty());
+    let error = outcome.and_then(|o| o.error.as_deref()).map(|e| clip_snippet(e, 500)).filter(|s| !s.is_empty());
+    let exit_code = outcome.and_then(|o| o.exit_code);
+    let status_code = outcome.and_then(|o| o.status_code);
+    let payload = json!({
+        "status": status,
+        "matched": matched,
+        "timed_out": !matched,
+        "reason": reason,
+        "condition": condition_summary,
+        "elapsed_secs": elapsed_secs,
+        "elapsed": elapsed,
+        "checks_run": checks_run,
+        "exit_code": exit_code,
+        "status_code": status_code,
+        "output_snippet": snippet,
+        "error": error,
+    });
+    let header = if matched {
+        format!("[condition met: {reason}]")
+    } else {
+        format!("[condition wait timed out: {reason}]")
+    };
+    let mut lines = vec![
+        header,
+        format!(
+            "Status: {status} | Elapsed: {elapsed} | Checks run: {checks_run} (0 AI turns) | Condition: {condition_summary}"
+        ),
+    ];
+    if let Some(code) = status_code {
+        lines.push(format!("HTTP status: {code}"));
+    }
+    if let Some(code) = exit_code {
+        lines.push(format!("Exit code: {code}"));
+    }
+    if let Some(err) = error {
+        lines.push(format!("Last check error: {err}"));
+    }
+    if let Some(out) = snippet {
+        lines.push(format!("Latest output:\n{out}"));
+    }
+    if matched {
+        lines.push("The condition you waited for is now met. Continue the quest and end with the report block when finished (or call wait_for_condition again if you need another wait).".to_string());
+    } else {
+        lines.push("The condition wait reached its time limit before matching. Inspect the current state, decide whether to continue, wait again with wait_for_condition, or finish and report status done or blocked.".to_string());
+    }
+    (lines.join("\n"), payload)
+}
 
 impl WorldStore {
     pub async fn agent_is_cloud_http(&self, runner_id: Option<Uuid>) -> Result<bool> {
@@ -1321,9 +1524,10 @@ impl WorldStore {
             "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, enabled, kind, task_id, expires_at,
                     action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged,
                     check_config, condition, notify_mode, notify_recovery, cooldown_minutes,
-                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered
+                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered,
+                    target_session_id, wait_reason, wait_interval_secs, one_shot, wait_state, created_at
              FROM schedules
-             WHERE id = $2 AND agent_id = $1 AND kind <> 'action'
+             WHERE id = $2 AND agent_id = $1 AND kind <> 'action' AND target_session_id IS NULL
              FOR UPDATE",
         )
         .bind(agent_id)
@@ -1395,6 +1599,7 @@ impl WorldStore {
         let row = sqlx::query_as::<_, (Uuid, String, Value)>(
             "SELECT agent_id, kind, check_config FROM schedules
              WHERE id = $1 AND kind IN ('http', 'tool') AND enabled = TRUE AND run_id IS NULL AND check_config IS NOT NULL
+               AND (target_session_id IS NULL OR (wait_state = 'waiting' AND (expires_at IS NULL OR expires_at > NOW())))
              FOR UPDATE",
         )
         .bind(schedule.id)
@@ -1405,8 +1610,8 @@ impl WorldStore {
         };
         let cfg: CheckConfig = serde_json::from_value(raw_config)?;
         let session_id = sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO agent_sessions (agent_id, role, backend, model, status)
-             VALUES ($1, 'check', 'check', 'check', 'active')
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, status, working_dir)
+             VALUES ($1, 'check', 'check', 'check', 'active', 'agents/' || $1::text)
              RETURNING id",
         )
         .bind(agent_id)
@@ -1439,7 +1644,8 @@ impl WorldStore {
             "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, enabled, kind, task_id, expires_at,
                     action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged,
                     check_config, condition, notify_mode, notify_recovery, cooldown_minutes,
-                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered
+                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered,
+                    target_session_id, wait_reason, wait_interval_secs, one_shot, wait_state, created_at
              FROM schedules WHERE run_id = $1 AND kind IN ('script', 'http', 'tool')",
         )
         .bind(run_id)
@@ -1457,7 +1663,8 @@ impl WorldStore {
             "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, enabled, kind, task_id, expires_at,
                     action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged,
                     check_config, condition, notify_mode, notify_recovery, cooldown_minutes,
-                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered
+                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered,
+                    target_session_id, wait_reason, wait_interval_secs, one_shot, wait_state, created_at
              FROM schedules
              WHERE run_id = $1 AND kind IN ('script', 'http', 'tool')
              FOR UPDATE",
@@ -1472,6 +1679,11 @@ impl WorldStore {
             Some(raw) => serde_json::from_value::<Condition>(raw.clone()).unwrap_or_else(|_| Condition::default_for(&schedule.kind)),
             None => Condition::default_for(&schedule.kind),
         };
+        if schedule.target_session_id.is_some() {
+            let res = settle_quest_wait_in(&mut tx, &schedule, &condition, outcome, run_id, Utc::now()).await?;
+            tx.commit().await?;
+            return Ok(res);
+        }
         let notify_mode = NotifyMode::parse(&schedule.notify_mode).unwrap_or_default();
         let prev_state = SignalState::parse_lossy(Some(&schedule.last_signal_state));
         let now = Utc::now();
@@ -1582,6 +1794,579 @@ impl WorldStore {
         tx.commit().await?;
         Ok(Some(result))
     }
+
+    pub async fn create_quest_wait(&self, input: NewQuestWait<'_>) -> Result<AgentSchedule> {
+        let reason = input.reason.trim();
+        if reason.is_empty() || reason.chars().count() > MAX_WAIT_REASON_CHARS {
+            bail!("reason must be 1 to {MAX_WAIT_REASON_CHARS} characters");
+        }
+        if !(MIN_WAIT_INTERVAL_SECS..=MAX_WAIT_INTERVAL_SECS).contains(&input.interval_secs) {
+            bail!("wait interval must be between {MIN_WAIT_INTERVAL_SECS} and {MAX_WAIT_INTERVAL_SECS} seconds");
+        }
+        if !(MIN_WAIT_MAX_MINUTES..=MAX_WAIT_MAX_MINUTES).contains(&input.max_wait_minutes) {
+            bail!("max_wait_minutes must be between {MIN_WAIT_MAX_MINUTES} and {MAX_WAIT_MAX_MINUTES}");
+        }
+        input.condition.validate()?;
+        let (script_json, config_json) = match input.kind {
+            KIND_SCRIPT => {
+                let spec = input.script.ok_or_else(|| anyhow!("script wait requires check_command"))?;
+                (Some(serde_json::to_value(spec)?), None)
+            }
+            KIND_HTTP => {
+                let cfg = input.check_config.ok_or_else(|| anyhow!("http wait requires check_http"))?;
+                if cfg.kind() != KIND_HTTP {
+                    bail!("check_http config mismatch");
+                }
+                (None, Some(serde_json::to_value(cfg)?))
+            }
+            other => bail!("quest waits support script or http checks, not {other}"),
+        };
+        let cond_json = serde_json::to_value(input.condition)?;
+        let mut tx = self.pool().begin().await?;
+        let task_status: Option<(String, Option<Uuid>)> = sqlx::query_as(
+            "SELECT status, assigned_agent_id FROM agent_tasks WHERE id = $1 FOR SHARE",
+        )
+        .bind(input.task_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((status, assigned)) = task_status else {
+            bail!("quest not found");
+        };
+        if matches!(status.as_str(), "done" | "cancelled") {
+            bail!("cannot wait on a closed quest");
+        }
+        if assigned.is_some() && assigned != Some(input.agent_id) {
+            bail!("this quest is assigned to another agent");
+        }
+        let session_row: Option<SessionRoleRow> = sqlx::query_as(
+            "SELECT role, status, task_id, attempt, asked_by FROM agent_sessions WHERE id = $1 FOR UPDATE",
+        )
+        .bind(input.session_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((role, sess_status, sess_task, attempt, asked_by)) = session_row else {
+            bail!("quest session not found");
+        };
+        if role != "task" || sess_task != Some(input.task_id) || sess_status == "archived" {
+            bail!("wait_for_condition is only available in an active quest task session");
+        }
+        if attempt.is_some() || crate::quests::is_best_of_prework(asked_by.as_ref()) {
+            bail!("wait_for_condition is not available inside multi-attempt quest sessions");
+        }
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM schedules WHERE target_session_id = $1 AND wait_state = 'waiting' LIMIT 1",
+        )
+        .bind(input.session_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if existing.is_some() {
+            bail!("a condition wait is already active for this quest session; end your turn now without a report block so Loka can pause and watch it");
+        }
+        let now = Utc::now();
+        let expires_at = now + Duration::minutes(i64::from(input.max_wait_minutes));
+        let next_run_at = (now + Duration::seconds(i64::from(input.interval_secs))).min(expires_at);
+        let short_name: String = reason.chars().take(80).collect();
+        let name = format!("Wait: {short_name}");
+        let schedule = sqlx::query_as::<_, AgentSchedule>(
+            "INSERT INTO schedules (
+               user_id, agent_id, name, prompt, next_run_at, enabled, kind, task_id, expires_at,
+               script, check_config, condition, notify_mode, notify_recovery,
+               target_session_id, wait_reason, wait_interval_secs, one_shot, wait_state
+             )
+             VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7, $8, $9, $10, $11, 'on_transition', FALSE, $12, $13, $14, TRUE, 'waiting')
+             RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, enabled, kind, task_id, expires_at,
+                       action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged,
+                       check_config, condition, notify_mode, notify_recovery, cooldown_minutes,
+                       last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered,
+                       target_session_id, wait_reason, wait_interval_secs, one_shot, wait_state, created_at",
+        )
+        .bind(input.user_id)
+        .bind(input.agent_id)
+        .bind(&name)
+        .bind(reason)
+        .bind(next_run_at)
+        .bind(input.kind)
+        .bind(input.task_id)
+        .bind(expires_at)
+        .bind(script_json)
+        .bind(config_json)
+        .bind(cond_json)
+        .bind(input.session_id)
+        .bind(reason)
+        .bind(input.interval_secs)
+        .fetch_one(&mut *tx)
+        .await?;
+        let mut event = NewEvent::new("quest.waiting")
+            .agent(input.agent_id)
+            .session(input.session_id)
+            .task(Some(input.task_id))
+            .payload(json!({
+                "schedule_id": schedule.id,
+                "task_id": input.task_id,
+                "session_id": input.session_id,
+                "reason": reason,
+                "kind": input.kind,
+                "condition": input.condition.summary(),
+                "interval_secs": input.interval_secs,
+                "expires_at": expires_at,
+                "quiet": true,
+            }));
+        if let Some(run_id) = input.source_run_id {
+            event = event.run(run_id);
+        }
+        crate::world::emit_in(&mut tx, &event, None).await?;
+        tx.commit().await?;
+        Ok(schedule)
+    }
+
+    pub async fn active_quest_wait_for_session(&self, session_id: Uuid) -> Result<Option<QuestWaitView>> {
+        let row = sqlx::query_as::<_, QuestWaitRow>(
+            "SELECT id, task_id, target_session_id AS session_id, wait_reason AS reason, kind,
+                    wait_interval_secs AS interval_secs, checks_run, last_checked_at,
+                    last_signal_state, last_signal_summary, condition, expires_at, created_at
+             FROM schedules
+             WHERE target_session_id = $1 AND wait_state = 'waiting' AND enabled = TRUE
+             LIMIT 1",
+        )
+        .bind(session_id)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(row.map(QuestWaitView::from))
+    }
+
+    pub async fn active_quest_wait_for_task(&self, task_id: Uuid) -> Result<Option<QuestWaitView>> {
+        let row = sqlx::query_as::<_, QuestWaitRow>(
+            "SELECT id, task_id, target_session_id AS session_id, wait_reason AS reason, kind,
+                    wait_interval_secs AS interval_secs, checks_run, last_checked_at,
+                    last_signal_state, last_signal_summary, condition, expires_at, created_at
+             FROM schedules
+             WHERE task_id = $1 AND target_session_id IS NOT NULL AND wait_state = 'waiting' AND enabled = TRUE
+             ORDER BY created_at DESC
+             LIMIT 1",
+        )
+        .bind(task_id)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(row.map(QuestWaitView::from))
+    }
+
+    pub async fn active_quest_waits_for_tasks(&self, task_ids: &[Uuid]) -> Result<HashMap<Uuid, QuestWaitView>> {
+        if task_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query_as::<_, QuestWaitRow>(
+            "SELECT DISTINCT ON (task_id)
+                    id, task_id, target_session_id AS session_id, wait_reason AS reason, kind,
+                    wait_interval_secs AS interval_secs, checks_run, last_checked_at,
+                    last_signal_state, last_signal_summary, condition, expires_at, created_at
+             FROM schedules
+             WHERE task_id = ANY($1) AND target_session_id IS NOT NULL AND wait_state = 'waiting' AND enabled = TRUE
+             ORDER BY task_id, created_at DESC",
+        )
+        .bind(task_ids)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().map(QuestWaitView::from).map(|w| (w.task_id, w)).collect())
+    }
+
+    pub async fn active_quest_waits_for_sessions(&self, session_ids: &[Uuid]) -> Result<HashMap<Uuid, QuestWaitView>> {
+        if session_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query_as::<_, QuestWaitRow>(
+            "SELECT id, task_id, target_session_id AS session_id, wait_reason AS reason, kind,
+                    wait_interval_secs AS interval_secs, checks_run, last_checked_at,
+                    last_signal_state, last_signal_summary, condition, expires_at, created_at
+             FROM schedules
+             WHERE target_session_id = ANY($1) AND wait_state = 'waiting' AND enabled = TRUE",
+        )
+        .bind(session_ids)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().map(QuestWaitView::from).map(|w| (w.session_id, w)).collect())
+    }
+
+    pub async fn run_yielded_to_wait(
+        &self,
+        session_id: Uuid,
+        run_id: Uuid,
+        run_created_at: DateTime<Utc>,
+    ) -> Result<bool> {
+        if self.active_quest_wait_for_session(session_id).await?.is_some() {
+            return Ok(true);
+        }
+        Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+               SELECT 1 FROM world_events
+               WHERE run_id = $1 AND type = 'quest.waiting'
+             ) AND EXISTS (
+               SELECT 1 FROM session_runs
+               WHERE session_id = $2 AND kind = 'followup'
+                 AND status IN ('queued', 'running') AND created_at > $3
+             )",
+        )
+        .bind(run_id)
+        .bind(session_id)
+        .bind(run_created_at)
+        .fetch_one(self.pool())
+        .await?)
+    }
+
+    pub async fn expire_due_quest_waits(&self, runner: bool) -> Result<usize> {
+        let mut tx = self.pool().begin().await?;
+        let due = sqlx::query_as::<_, AgentSchedule>(
+            "SELECT s.id, s.agent_id, s.name, s.prompt, s.cron_expression, s.run_at, s.next_run_at, s.enabled, s.kind, s.task_id, s.expires_at,
+                    s.action, s.on_event, s.fired, s.outcome, s.run_id, s.script, s.last_output_hash, s.consecutive_unchanged,
+                    s.check_config, s.condition, s.notify_mode, s.notify_recovery, s.cooldown_minutes,
+                    s.last_checked_at, s.last_signal_state, s.last_signal_at, s.last_signal_summary, s.checks_run, s.wakes_triggered,
+                    s.target_session_id, s.wait_reason, s.wait_interval_secs, s.one_shot, s.wait_state, s.created_at
+             FROM schedules s
+             JOIN agent_profiles a ON a.id = s.agent_id
+             WHERE s.target_session_id IS NOT NULL
+               AND s.wait_state = 'waiting'
+               AND s.enabled = TRUE
+               AND s.expires_at <= NOW()
+               AND (a.runner_id IS NOT NULL) = $1
+             FOR UPDATE OF s SKIP LOCKED",
+        )
+        .bind(runner)
+        .fetch_all(&mut *tx)
+        .await?;
+        let now = Utc::now();
+        let mut count = 0usize;
+        for schedule in &due {
+            if let Some(check_run_id) = schedule.run_id {
+                cancel_wait_check_run_in(&mut tx, check_run_id, "Condition wait timed out").await?;
+            }
+            let condition = match schedule.condition.as_ref() {
+                Some(raw) => serde_json::from_value::<Condition>(raw.clone()).unwrap_or_else(|_| Condition::default_for(&schedule.kind)),
+                None => Condition::default_for(&schedule.kind),
+            };
+            if fire_quest_wait_resume_in(&mut tx, schedule, &condition, false, None, now).await? {
+                count += 1;
+            }
+        }
+        tx.commit().await?;
+        Ok(count)
+    }
+
+    pub async fn cancel_quest_wait_by_task(&self, task_id: Uuid, by: &str) -> Result<bool> {
+        let mut tx = self.pool().begin().await?;
+        let reason = format!("Wait cancelled by {by}");
+        let n = cancel_quest_waits_in(&mut tx, task_id, None, &reason).await?;
+        tx.commit().await?;
+        Ok(n > 0)
+    }
+}
+
+async fn cancel_wait_check_run_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    check_run_id: Uuid,
+    note: &str,
+) -> Result<()> {
+    sqlx::query(
+        "WITH cancelled AS (
+           UPDATE session_runs SET status = 'cancelled', error = $2, finished_at = NOW(), waiting_for = NULL
+           WHERE id = $1 AND status = 'queued' AND kind IN ('script', 'check')
+           RETURNING session_id
+         )
+         UPDATE agent_sessions SET status = 'archived', updated_at = NOW()
+         WHERE id IN (SELECT session_id FROM cancelled)",
+    )
+    .bind(check_run_id)
+    .bind(note)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn cancel_quest_waits_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    task_id: Uuid,
+    session_id: Option<Uuid>,
+    reason: &str,
+) -> Result<u64> {
+    let rows: Vec<CancelledWaitRow> = sqlx::query_as(
+        "DELETE FROM schedules
+         WHERE target_session_id IS NOT NULL
+           AND task_id = $1
+           AND ($2::uuid IS NULL OR target_session_id = $2)
+         RETURNING id, agent_id, target_session_id, run_id, wait_reason",
+    )
+    .bind(task_id)
+    .bind(session_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let count = rows.len() as u64;
+    for (schedule_id, agent_id, target_session, check_run_id, wait_reason) in rows {
+        if let Some(run_id) = check_run_id {
+            cancel_wait_check_run_in(tx, run_id, reason).await?;
+        }
+        let mut event = NewEvent::new("quest.wait_cancelled")
+            .agent(agent_id)
+            .task(Some(task_id))
+            .payload(json!({
+                "schedule_id": schedule_id,
+                "task_id": task_id,
+                "session_id": target_session,
+                "reason": wait_reason,
+                "cancelled_reason": reason,
+                "quiet": true,
+            }));
+        if let Some(sid) = target_session {
+            event = event.session(sid);
+        }
+        crate::world::emit_in(tx, &event, None).await?;
+    }
+    Ok(count)
+}
+
+pub(crate) async fn cancel_quest_waits_for_run_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run_id: Uuid,
+    reason: &str,
+) -> Result<u64> {
+    let target: Option<(Option<Uuid>, Uuid)> = sqlx::query_as(
+        "SELECT task_id, session_id FROM session_runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let mut cancelled = 0u64;
+    if let Some((Some(task_id), session_id)) = target {
+        cancelled += cancel_quest_waits_in(tx, task_id, Some(session_id), reason).await?;
+    }
+    let direct: Vec<CancelledWaitRow> = sqlx::query_as(
+        "DELETE FROM schedules
+         WHERE target_session_id IS NOT NULL AND run_id = $1
+         RETURNING id, agent_id, task_id, target_session_id, wait_reason",
+    )
+    .bind(run_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    cancelled += direct.len() as u64;
+    for (schedule_id, agent_id, task_id, target_session, wait_reason) in direct {
+        let mut event = NewEvent::new("quest.wait_cancelled")
+            .agent(agent_id)
+            .task(task_id)
+            .payload(json!({
+                "schedule_id": schedule_id,
+                "task_id": task_id,
+                "session_id": target_session,
+                "reason": wait_reason,
+                "cancelled_reason": reason,
+                "quiet": true,
+            }));
+        if let Some(sid) = target_session {
+            event = event.session(sid);
+        }
+        crate::world::emit_in(tx, &event, None).await?;
+    }
+    Ok(cancelled)
+}
+
+async fn settle_quest_wait_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schedule: &AgentSchedule,
+    condition: &Condition,
+    outcome: &CheckOutcome,
+    run_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Option<TransitionResult>> {
+    sqlx::query(
+        "UPDATE agent_sessions SET status = 'archived', updated_at = NOW()
+         WHERE id = (SELECT session_id FROM session_runs WHERE id = $1) AND role IN ('script', 'check')",
+    )
+    .bind(run_id)
+    .execute(&mut **tx)
+    .await?;
+
+    if schedule.wait_state.as_deref() != Some(WAIT_STATE_WAITING) || !schedule.enabled {
+        sqlx::query("UPDATE schedules SET run_id = NULL WHERE id = $1")
+            .bind(schedule.id)
+            .execute(&mut **tx)
+            .await?;
+        return Ok(None);
+    }
+
+    let matched = outcome.ok && evaluate_condition(condition, outcome, schedule.last_output_hash.as_deref());
+    let expired = schedule.expires_at.is_some_and(|exp| exp <= now);
+    let summary = compact_summary(
+        outcome.error.as_deref().unwrap_or(&outcome.output),
+        outcome.status_code,
+        outcome.exit_code,
+        !outcome.ok,
+    );
+
+    if !matched && !expired {
+        let next_hash = if outcome.ok {
+            Some(outcome.output_hash.as_str())
+        } else {
+            schedule.last_output_hash.as_deref()
+        };
+        let signal_state = if outcome.ok { SignalState::Ok } else { SignalState::Error };
+        let interval = schedule.wait_interval_secs.unwrap_or(DEFAULT_WAIT_INTERVAL_SECS);
+        let next_run_at = match schedule.expires_at {
+            Some(exp) => (now + Duration::seconds(i64::from(interval))).min(exp),
+            None => now + Duration::seconds(i64::from(interval)),
+        };
+        sqlx::query(
+            "UPDATE schedules
+             SET run_id = NULL,
+                 last_output_hash = $2,
+                 last_checked_at = $3,
+                 last_signal_state = $4,
+                 last_signal_summary = $5,
+                 checks_run = checks_run + 1,
+                 next_run_at = COALESCE(next_run_at, $6)
+             WHERE id = $1",
+        )
+        .bind(schedule.id)
+        .bind(next_hash)
+        .bind(now)
+        .bind(signal_state.as_str())
+        .bind(&summary)
+        .bind(next_run_at)
+        .execute(&mut **tx)
+        .await?;
+        let mut event = NewEvent::new("quest.wait_checked")
+            .agent(schedule.agent_id)
+            .run(run_id)
+            .task(schedule.task_id)
+            .payload(json!({
+                "schedule_id": schedule.id,
+                "task_id": schedule.task_id,
+                "session_id": schedule.target_session_id,
+                "reason": schedule.wait_reason,
+                "checks_run": schedule.checks_run + 1,
+                "last_checked_at": now,
+                "signal_state": signal_state.as_str(),
+                "summary": summary,
+                "quiet": true,
+            }));
+        if let Some(sid) = schedule.target_session_id {
+            event = event.session(sid);
+        }
+        crate::world::emit_in(tx, &event, None).await?;
+        return Ok(Some(TransitionResult {
+            matched: false,
+            next_state: signal_state,
+            action: TransitionAction::Silent,
+            summary,
+        }));
+    }
+
+    let resumed = fire_quest_wait_resume_in(tx, schedule, condition, matched, Some(outcome), now).await?;
+    if !resumed {
+        return Ok(None);
+    }
+    Ok(Some(TransitionResult {
+        matched,
+        next_state: if matched { SignalState::Triggered } else { SignalState::Error },
+        action: TransitionAction::Triggered,
+        summary,
+    }))
+}
+
+async fn fire_quest_wait_resume_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schedule: &AgentSchedule,
+    condition: &Condition,
+    matched: bool,
+    outcome: Option<&CheckOutcome>,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let deleted = sqlx::query(
+        "DELETE FROM schedules WHERE id = $1 AND wait_state = 'waiting'",
+    )
+    .bind(schedule.id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if deleted == 0 {
+        return Ok(false);
+    }
+    let (Some(task_id), Some(session_id)) = (schedule.task_id, schedule.target_session_id) else {
+        return Ok(false);
+    };
+    let task_open = sqlx::query_scalar::<_, bool>(
+        "SELECT status NOT IN ('done', 'cancelled') FROM agent_tasks WHERE id = $1 FOR NO KEY UPDATE",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or(false);
+    let session_open = sqlx::query_scalar::<_, bool>(
+        "SELECT status <> 'archived' FROM agent_sessions WHERE id = $1 FOR UPDATE",
+    )
+    .bind(session_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or(false);
+    if !task_open || !session_open {
+        return Ok(false);
+    }
+    let checks_run = schedule.checks_run + if outcome.is_some() { 1 } else { 0 };
+    let elapsed_secs = schedule
+        .created_at
+        .map(|created| (now - created).num_seconds().max(0))
+        .unwrap_or(0);
+    let reason = schedule.wait_reason.as_deref().unwrap_or(&schedule.name);
+    let (prompt, wake_payload) = build_quest_wait_resume_prompt(
+        reason,
+        &condition.summary(),
+        matched,
+        elapsed_secs,
+        checks_run,
+        outcome,
+    );
+    let activity = if matched {
+        format!("Condition met: {reason}")
+    } else {
+        format!("Wait timed out: {reason}")
+    };
+    let request = json!({
+        "from": "Loka",
+        "text": activity,
+        "wait": wake_payload,
+    });
+    sqlx::query("UPDATE agent_sessions SET status = 'active', updated_at = NOW() WHERE id = $1")
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await?;
+    let resume_run_id = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt, timeout_secs, activity, request)
+         VALUES ($1, $2, $3, 'followup', 'queued', $4, $5, $6, $7)
+         RETURNING id",
+    )
+    .bind(session_id)
+    .bind(schedule.agent_id)
+    .bind(task_id)
+    .bind(&prompt)
+    .bind(crate::world::default_task_timeout_secs())
+    .bind(&activity)
+    .bind(&request)
+    .fetch_one(&mut **tx)
+    .await?;
+    let event = NewEvent::new("quest.wait_resumed")
+        .agent(schedule.agent_id)
+        .session(session_id)
+        .run(resume_run_id)
+        .task(Some(task_id))
+        .payload(json!({
+            "schedule_id": schedule.id,
+            "task_id": task_id,
+            "session_id": session_id,
+            "run_id": resume_run_id,
+            "status": if matched { "matched" } else { "timed_out" },
+            "matched": matched,
+            "reason": reason,
+            "checks_run": checks_run,
+            "elapsed_secs": elapsed_secs,
+            "quiet": true,
+        }));
+    crate::world::emit_in(tx, &event, None).await?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -1873,5 +2658,334 @@ mod tests {
             deep = Condition::Not { condition: Box::new(deep) };
         }
         assert!(deep.validate().is_err());
+    }
+
+    #[test]
+    fn exit_code_and_condition_aliases_work() {
+        let ok_zero = CheckOutcome::ok("drained".into(), None, Some(0), false);
+        let exit_one = CheckOutcome::ok("still draining".into(), None, Some(1), false);
+        let cond_zero: Condition = serde_json::from_value(json!({"type": "exit_code", "value": 0})).unwrap();
+        assert!(evaluate_condition(&cond_zero, &ok_zero, None));
+        assert!(!evaluate_condition(&cond_zero, &exit_one, None));
+        assert_eq!(cond_zero.summary(), "exit code == 0");
+
+        let diff: Condition = serde_json::from_value(json!({"type": "output_diff"})).unwrap();
+        assert_eq!(diff, Condition::OnChange);
+        let jp: Condition = serde_json::from_value(json!({"type": "json_predicate", "path": "$.state", "op": "eq", "value": "READY"})).unwrap();
+        assert!(matches!(jp, Condition::Json { .. }));
+    }
+
+    #[test]
+    fn quest_wait_resume_prompt_covers_match_and_timeout() {
+        let outcome = CheckOutcome::ok("node ready: 0 allocs remaining\n".into(), None, Some(0), false);
+        let (prompt, meta) = build_quest_wait_resume_prompt(
+            "Waiting for host drain",
+            "exit code == 0",
+            true,
+            185,
+            4,
+            Some(&outcome),
+        );
+        assert!(prompt.contains("[condition met: Waiting for host drain]"), "{prompt}");
+        assert!(prompt.contains("Status: matched"), "{prompt}");
+        assert!(prompt.contains("3m 5s"), "{prompt}");
+        assert!(prompt.contains("Checks run: 4"), "{prompt}");
+        assert!(prompt.contains("0 allocs remaining"), "{prompt}");
+        assert_eq!(meta["matched"], json!(true));
+        assert_eq!(meta["checks_run"], json!(4));
+
+        let (timeout_prompt, timeout_meta) = build_quest_wait_resume_prompt(
+            "Waiting for CodeBuild",
+            "contains \"SUCCEEDED\"",
+            false,
+            7200,
+            60,
+            None,
+        );
+        assert!(timeout_prompt.contains("[condition wait timed out: Waiting for CodeBuild]"), "{timeout_prompt}");
+        assert!(timeout_prompt.contains("Status: timed_out"), "{timeout_prompt}");
+        assert!(timeout_prompt.contains("2h"), "{timeout_prompt}");
+        assert_eq!(timeout_meta["matched"], json!(false));
+        assert_eq!(timeout_meta["status"], json!("timed_out"));
+    }
+
+    #[test]
+    fn quest_wait_view_serializes_every_client_field_including_condition_summary() {
+        let now = Utc::now();
+        let row = QuestWaitRow {
+            id: Uuid::new_v4(),
+            task_id: Uuid::new_v4(),
+            session_id: Uuid::new_v4(),
+            reason: "Waiting for host drain".into(),
+            kind: KIND_SCRIPT.into(),
+            interval_secs: 120,
+            checks_run: 3,
+            last_checked_at: Some(now),
+            last_signal_state: "ok".into(),
+            last_signal_summary: Some("still draining".into()),
+            condition: Some(json!({ "type": "exit_code", "value": 0 })),
+            expires_at: now + chrono::Duration::minutes(30),
+            created_at: now,
+        };
+        let view = QuestWaitView::from(row);
+        assert_eq!(view.condition_summary, "exit code == 0");
+        let encoded = serde_json::to_value(&view).unwrap();
+        for key in [
+            "id",
+            "task_id",
+            "session_id",
+            "reason",
+            "kind",
+            "interval_secs",
+            "checks_run",
+            "last_checked_at",
+            "last_signal_state",
+            "last_signal_summary",
+            "condition_summary",
+            "expires_at",
+            "created_at",
+        ] {
+            assert!(encoded.get(key).is_some(), "missing serialized QuestWaitView key {key}");
+        }
+        assert_eq!(encoded["condition_summary"], json!("exit code == 0"));
+    }
+
+    #[tokio::test]
+    async fn quest_wait_single_fire_timeout_and_auto_cleanup() {
+        let Some(pool) = crate::test_db::connect_with_max(4).await.unwrap() else {
+            return;
+        };
+        let store = WorldStore::new(pool.clone());
+        let user_id = Uuid::new_v4();
+        let org_id = Uuid::new_v4();
+        let agent_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        let slug = format!("wait-agent-{}", &agent_id.to_string()[..8]);
+
+        sqlx::query("INSERT INTO orgs (id, name, slug) VALUES ($1, 'Wait Test Org', $2)")
+            .bind(org_id)
+            .bind(format!("wait-org-{}", &org_id.to_string()[..8]))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO users (id, email, name, world_role) VALUES ($1, $2, 'Wait Owner', 'admin')")
+            .bind(user_id)
+            .bind(format!("wait-{}@example.test", &user_id.to_string()[..8]))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'owner')")
+            .bind(org_id)
+            .bind(user_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO agent_profiles (id, slug, name, owner_user_id, org_id, cli, model) VALUES ($1, $2, 'Waiter', $3, $4, 'claude', 'sonnet')")
+            .bind(agent_id)
+            .bind(&slug)
+            .bind(user_id)
+            .bind(org_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO agent_tasks (id, title, status, assigned_agent_id, user_id, org_id) VALUES ($1, 'Wait lifecycle quest', 'in_progress', $2, $3, $4)")
+            .bind(task_id)
+            .bind(agent_id)
+            .bind(user_id)
+            .bind(org_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO agent_sessions (id, agent_id, role, backend, model, task_id, status, cli_session_id) VALUES ($1, $2, 'task', 'claude', 'sonnet', $3, 'active', 'cli-wait-1')")
+            .bind(session_id)
+            .bind(agent_id)
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let source_run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt) VALUES ($1, $2, $3, 'task', 'running', 'initial work') RETURNING id",
+        )
+        .bind(session_id)
+        .bind(agent_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let source_created: DateTime<Utc> = sqlx::query_scalar("SELECT created_at FROM session_runs WHERE id = $1")
+            .bind(source_run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        let script = ScriptSpec::validated("echo checking", None, Some(30), Some("drain")).unwrap();
+        let cond = Condition::Contains { value: "DRAINED".into(), case_insensitive: false };
+        let wait = store
+            .create_quest_wait(NewQuestWait {
+                user_id,
+                agent_id,
+                task_id,
+                session_id,
+                source_run_id: Some(source_run_id),
+                reason: "Waiting for host drain",
+                interval_secs: 60,
+                max_wait_minutes: 30,
+                kind: KIND_SCRIPT,
+                script: Some(&script),
+                check_config: None,
+                condition: &cond,
+            })
+            .await
+            .unwrap();
+        assert!(store.run_yielded_to_wait(session_id, source_run_id, source_created).await.unwrap());
+        let view = store.active_quest_wait_for_task(task_id).await.unwrap().expect("active wait view");
+        assert_eq!(view.reason, "Waiting for host drain");
+        assert_eq!(view.condition_summary, "contains \"DRAINED\"");
+        assert_eq!(view.checks_run, 0);
+
+        sqlx::query("UPDATE session_runs SET status = 'completed', finished_at = NOW() WHERE id = $1")
+            .bind(source_run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let waiting_agent = store.get_agent(agent_id).await.unwrap().expect("agent while waiting");
+        let waiting_jobs = waiting_agent.jobs.as_array().expect("jobs array while waiting");
+        assert_eq!(waiting_jobs.len(), 1, "active wait_for_condition quest stays visible in agent.jobs");
+        assert_eq!(waiting_jobs[0]["task_id"], json!(task_id));
+        assert_eq!(waiting_jobs[0]["activity"], json!("Waiting: Waiting for host drain"));
+        let miss = CheckOutcome::ok("still draining".into(), None, Some(0), false);
+        let miss_run = store.queue_script_schedule(&wait).await.unwrap().expect("first check run queued");
+        let miss_dir: Option<String> = sqlx::query_scalar(
+            "SELECT s.working_dir FROM session_runs r JOIN agent_sessions s ON s.id = r.session_id WHERE r.id = $1",
+        )
+        .bind(miss_run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(miss_dir.as_deref(), Some(format!("agents/{agent_id}").as_str()));
+        let settled_miss = store.settle_conditional_schedule(miss_run, &miss).await.unwrap().unwrap();
+        assert!(!settled_miss.matched);
+        assert_eq!(store.active_quest_wait_for_task(task_id).await.unwrap().unwrap().checks_run, 1);
+        let queued_after_miss: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_runs WHERE session_id = $1 AND kind = 'followup'")
+            .bind(session_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(queued_after_miss, 0);
+
+        let hit = CheckOutcome::ok("host DRAINED cleanly".into(), None, Some(0), false);
+        let hit_run = store.queue_script_schedule(&wait).await.unwrap().expect("second check run queued");
+        let settled_hit = store.settle_conditional_schedule(hit_run, &hit).await.unwrap().unwrap();
+        assert!(settled_hit.matched);
+        assert!(store.active_quest_wait_for_task(task_id).await.unwrap().is_none());
+
+        let duplicate = store.settle_conditional_schedule(hit_run, &hit).await.unwrap();
+        assert!(duplicate.is_none(), "one-shot wait must strictly single-fire");
+        let followups: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, prompt FROM session_runs WHERE session_id = $1 AND kind = 'followup'")
+            .bind(session_id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(followups.len(), 1);
+        assert!(followups[0].1.contains("[condition met:"));
+        assert!(followups[0].1.contains("host DRAINED cleanly"));
+        assert!(store.run_yielded_to_wait(session_id, source_run_id, source_created).await.unwrap());
+        sqlx::query("UPDATE session_runs SET status = 'completed', finished_at = NOW() WHERE id = $1")
+            .bind(followups[0].0)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let wait2 = store
+            .create_quest_wait(NewQuestWait {
+                user_id,
+                agent_id,
+                task_id,
+                session_id,
+                source_run_id: None,
+                reason: "Waiting for CodeBuild",
+                interval_secs: 60,
+                max_wait_minutes: 10,
+                kind: KIND_SCRIPT,
+                script: Some(&script),
+                check_config: None,
+                condition: &cond,
+            })
+            .await
+            .unwrap();
+        sqlx::query("UPDATE schedules SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1")
+            .bind(wait2.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let expired = store.expire_due_quest_waits(false).await.unwrap();
+        assert!(expired >= 1);
+        assert!(store.active_quest_wait_for_task(task_id).await.unwrap().is_none());
+        let timeout_prompt: String = sqlx::query_scalar(
+            "SELECT prompt FROM session_runs WHERE session_id = $1 AND kind = 'followup' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(session_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(timeout_prompt.contains("[condition wait timed out:"), "{timeout_prompt}");
+        sqlx::query("UPDATE session_runs SET status = 'completed', finished_at = NOW() WHERE session_id = $1 AND status = 'queued'")
+            .bind(session_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        store
+            .create_quest_wait(NewQuestWait {
+                user_id,
+                agent_id,
+                task_id,
+                session_id,
+                source_run_id: None,
+                reason: "Waiting for manual steer test",
+                interval_secs: 60,
+                max_wait_minutes: 30,
+                kind: KIND_SCRIPT,
+                script: Some(&script),
+                check_config: None,
+                condition: &cond,
+            })
+            .await
+            .unwrap();
+        let session = store.get_session(session_id).await.unwrap().unwrap();
+        store.start_followup(&session, "skip waiting and continue", "Owner", false).await.unwrap();
+        assert!(store.active_quest_wait_for_task(task_id).await.unwrap().is_none(), "manual steer must cancel active wait");
+        sqlx::query("UPDATE session_runs SET status = 'running' WHERE session_id = $1 AND status = 'queued'")
+            .bind(session_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let running_id: Uuid = sqlx::query_scalar("SELECT id FROM session_runs WHERE session_id = $1 AND status = 'running' LIMIT 1")
+            .bind(session_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        store
+            .create_quest_wait(NewQuestWait {
+                user_id,
+                agent_id,
+                task_id,
+                session_id,
+                source_run_id: Some(running_id),
+                reason: "Waiting for stop_run test",
+                interval_secs: 60,
+                max_wait_minutes: 30,
+                kind: KIND_SCRIPT,
+                script: Some(&script),
+                check_config: None,
+                condition: &cond,
+            })
+            .await
+            .unwrap();
+        let stopped = store.request_stop(running_id, "Owner").await.unwrap();
+        assert!(stopped.is_some());
+        assert!(store.active_quest_wait_for_task(task_id).await.unwrap().is_none(), "request_stop must cancel active wait");
     }
 }

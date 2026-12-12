@@ -2435,7 +2435,7 @@ export function ReportsPanel({
             editor
           ) : lessonRedirect ? (
             <div className="grid h-full place-items-center p-6 text-w-base text-w-muted motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">
-              <Shimmer>Opening the lesson in the Academy</Shimmer>
+              <Shimmer>Opening the lesson in Learn</Shimmer>
             </div>
           ) : detail && report?.practice && mode !== "history" ? (
             <PracticeView

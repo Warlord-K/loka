@@ -432,7 +432,7 @@ impl QuestOptions {
     }
 
     pub fn reports_back(&self) -> bool {
-        !self.quick() && !self.urgent()
+        true
     }
 
     pub fn effort_for(&self, backend: &str) -> Option<String> {
@@ -870,6 +870,17 @@ pub fn attempts_outcome(rows: &[(Uuid, String)]) -> AttemptsOutcome {
 pub fn compare_candidates(review: &AgentSession) -> Option<Vec<Uuid>> {
     let ids = review.asked_by.as_ref()?.get("compare")?.as_array()?;
     Some(ids.iter().filter_map(|v| v.as_str()?.parse().ok()).collect())
+}
+pub fn compare_labels(review: &AgentSession) -> Vec<(String, i16)> {
+    let Some(map) = review.asked_by.as_ref().and_then(|v| v.get("labels")).and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, i16)> = map
+        .iter()
+        .filter_map(|(label, num)| num.as_i64().and_then(|n| i16::try_from(n).ok()).map(|n| (label.clone(), n)))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -3387,11 +3398,10 @@ impl WorldStore {
 }
 pub fn refresh_task_prompt(prompt: &str, title: &str, description: Option<&str>) -> Option<String> {
     let start_marker = "\n\nTask: ";
-    let end_marker = "\n\nQuest folder:";
     let start = prompt.find(start_marker)?;
     let body_start = start + start_marker.len();
     let rest = &prompt[body_start..];
-    let rel_end = rest.find(end_marker)?;
+    let rel_end = ["\n\nTask folder:", "\n\nQuest folder:"].iter().filter_map(|marker| rest.find(marker)).min()?;
     let replacement = format!("{title}\n{}", description.unwrap_or(""));
     if rest[..rel_end] == replacement {
         return None;
@@ -3433,7 +3443,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_clarification_answer_resumes_once() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let options = url.parse::<PgConnectOptions>()?.statement_cache_capacity(0);
@@ -3842,7 +3852,7 @@ mod tests {
 
     #[tokio::test]
     async fn quest_options_guard_closed_state() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -3944,7 +3954,7 @@ mod tests {
 
     #[tokio::test]
     async fn quest_options_cards_answer_only_by_owner() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -3997,7 +4007,7 @@ mod tests {
 
     #[tokio::test]
     async fn best_of_prework_approves_and_fans_out_once() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let options = url.parse::<PgConnectOptions>()?.statement_cache_capacity(0);
@@ -4321,7 +4331,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_best_of_prework_retries_once_then_fails() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let options = url.parse::<PgConnectOptions>()?.statement_cache_capacity(0);
@@ -4468,7 +4478,7 @@ mod tests {
 
     #[tokio::test]
     async fn plan_first_off_builds_the_waiting_plan() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let options = url.parse::<PgConnectOptions>()?.statement_cache_capacity(0);
@@ -4620,7 +4630,7 @@ mod tests {
 
     #[tokio::test]
     async fn quest_options_plan_attempts_and_ci_dedupe() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -4734,7 +4744,7 @@ mod tests {
 
     #[tokio::test]
     async fn quest_pace_claims_assignments_and_timing() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -4771,7 +4781,7 @@ mod tests {
         let urgent = QuestChoice { pace: Some("urgent".into()), ..Default::default() }.validate().map_err(anyhow::Error::msg)?;
         store.set_quest_options(rush, &urgent).await?;
         let options = store.quest_options(rush).await?;
-        assert!(options.urgent() && !options.reports_back() && options.fast_for("claude") && !options.fast_for("codex"));
+        assert!(options.urgent() && options.reports_back() && options.fast_for("claude") && !options.fast_for("codex"));
         store.set_quest_options(calm, &ValidChoice { pace: Some("quick".into()), ..Default::default() }).await?;
         assert_eq!(store.quest_options(calm).await?.effort_for("claude").as_deref(), Some("medium"));
         assert!(store.set_quest_options(calm, &ValidChoice { plan_first: Some(true), ..Default::default() }).await.is_err());
@@ -4835,7 +4845,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_decided_plan_approval() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -5255,7 +5265,7 @@ mod tests {
 
     #[tokio::test]
     async fn resuming_a_quest_from_every_starting_state() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -5475,7 +5485,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_archived_session_can_still_be_reviewed_and_explains_how_to_resume() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -5546,7 +5556,7 @@ mod tests {
 
     #[tokio::test]
     async fn quest_caps_enforce_wake_and_spend_limits_with_idempotent_handoff() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(1).connect(&url).await?;
@@ -5655,7 +5665,7 @@ mod tests {
 
     #[tokio::test]
     async fn slice4_db_continue_from_capability_narrowing_and_budget_handoff() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let options = url.parse::<PgConnectOptions>()?.statement_cache_capacity(0);
@@ -5880,11 +5890,13 @@ mod tests {
 
     #[test]
     fn refresh_task_prompt_updates_title_and_description_without_touching_followups() {
-        let prompt = "[task session] Header.\n\nTask: Old title\nOld description\n\nQuest folder: tasks/1/repo\n\n[follow-up from Ana]\nKeep this note.";
-        let updated = refresh_task_prompt(prompt, "New title", Some("Fresh details")).expect("should refresh");
-        assert!(updated.contains("\n\nTask: New title\nFresh details\n\nQuest folder: tasks/1/repo"));
-        assert!(updated.ends_with("[follow-up from Ana]\nKeep this note."));
-        assert_eq!(refresh_task_prompt(&updated, "New title", Some("Fresh details")), None);
+        for marker in ["Task folder:", "Quest folder:"] {
+            let prompt = format!("[task session] Header.\n\nTask: Old title\nOld description\n\n{marker} tasks/1/repo\n\n[follow-up from Ana]\nKeep this note.");
+            let updated = refresh_task_prompt(&prompt, "New title", Some("Fresh details")).expect("should refresh");
+            assert!(updated.contains(&format!("\n\nTask: New title\nFresh details\n\n{marker} tasks/1/repo")));
+            assert!(updated.ends_with("[follow-up from Ana]\nKeep this note."));
+            assert_eq!(refresh_task_prompt(&updated, "New title", Some("Fresh details")), None);
+        }
         assert_eq!(refresh_task_prompt("Unrelated prompt", "New title", Some("Fresh details")), None);
     }
 }

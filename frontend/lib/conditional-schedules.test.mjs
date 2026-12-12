@@ -33,6 +33,8 @@ describe("conditional schedule payload contract", () => {
     assert.equal(summarizeCondition(null, "http"), "HTTP status >= 400 or output changes");
     assert.equal(summarizeCondition(null, "tool"), "output changes");
     assert.equal(summarizeCondition(null, "script"), "exit code != 0 or output changes");
+    assert.equal(summarizeCondition({ type: "exit_code", value: 0 }, "script"), "exit code == 0");
+    assert.equal(summarizeCondition({ type: "exit_code", value: 2 }, "script"), "exit code == 2");
   });
 });
 

@@ -181,7 +181,7 @@ impl WorldStore {
             bail!("pick a model for {}", o.choice.cli.as_deref().unwrap_or_default());
         }
         let fresh = switches
-            || self.inherited_context_tokens(&main).await? >= crate::context::auto_fork_limit(&main.backend, &main.model);
+            || Self::inherited_context_tokens_in(&mut tx, &main).await? >= crate::context::auto_fork_limit(&main.backend, &main.model);
         let (backend, model, baseline) = if switches {
             (o.choice.cli.clone().unwrap_or(cli), o.choice.model.clone().unwrap_or(model), json!({}))
         } else {
@@ -678,10 +678,9 @@ mod tests {
 
     #[tokio::test]
     async fn quick_chats_fork_answer_and_remember_only_on_yes() -> Result<()> {
-        let Ok(url) = std::env::var("QUICK_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(3).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(3).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Sam', 'write') RETURNING id")
@@ -792,10 +791,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_finished_run_without_a_reply_is_found_in_every_starting_state() -> Result<()> {
-        let Ok(url) = std::env::var("QUICK_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Sam', 'write') RETURNING id")
@@ -914,10 +912,9 @@ mod tests {
 
     #[tokio::test]
     async fn two_deliveries_of_one_runs_reply_post_one_message() -> Result<()> {
-        let Ok(url) = std::env::var("QUICK_RACE_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(6).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(6).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Sam', 'write') RETURNING id")

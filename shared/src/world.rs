@@ -592,6 +592,10 @@ pub const VERDICT_NUDGE: &str = "[verdict missing]\nYour last message ended with
 
 pub const VERDICT_NUDGE_MARK: &str = "[verdict missing]";
 
+pub const REPORT_SUBMITTED_EVENT: &str = "run.report_submitted";
+pub const VERDICT_SUBMITTED_EVENT: &str = "run.verdict_submitted";
+pub const HARNESS_ISSUE_EVENT: &str = "harness.issue";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nudge {
     Queued(Uuid),
@@ -905,6 +909,13 @@ pub struct RunClone<'a> {
     pub retry_cause: Option<&'a str>,
     pub not_before: Option<DateTime<Utc>>,
     pub retry: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointRecovery {
+    NotApplicable,
+    Scheduled(Uuid),
+    Exhausted,
 }
 
 pub async fn clone_run(tx: &mut Transaction<'_, Postgres>, source: Uuid, clone: RunClone<'_>) -> Result<SessionRun> {
@@ -1844,6 +1855,24 @@ pub struct AgentSchedule {
     #[sqlx(default)]
     #[serde(default)]
     pub wakes_triggered: i32,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_id: Option<Uuid>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<String>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_interval_secs: Option<i32>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub one_shot: bool,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_state: Option<String>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 fn default_notify_mode() -> String {
@@ -1889,6 +1918,10 @@ impl AgentSchedule {
 
     pub fn is_conditional(&self) -> bool {
         self.is_script() || self.is_http() || self.is_tool()
+    }
+
+    pub fn is_quest_wait(&self) -> bool {
+        self.target_session_id.is_some()
     }
 }
 
@@ -2113,6 +2146,9 @@ pub struct TaskBrief {
     pub milestones: Vec<crate::milestones::Milestone>,    #[sqlx(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decisions: Option<crate::quest_questions::DecisionSummary>,
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_wait: Option<crate::conditional_schedules::QuestWaitView>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
@@ -2652,17 +2688,44 @@ const AGENT_COLUMNS: &str = "id, slug, name, avatar_emoji, cli, model, system_pr
     (EXISTS (SELECT 1 FROM users u WHERE u.main_agent_id = agent_profiles.id) OR EXISTS (SELECT 1 FROM org_members om WHERE om.main_agent_id = agent_profiles.id)) AS is_main,
     agent_profiles.runner_id,
     (SELECT r.name FROM world_runners r WHERE r.id = agent_profiles.runner_id) AS runner_name,
-    COALESCE((SELECT jsonb_agg(jsonb_build_object(
-        'run_id', jr.id, 'session_id', jr.session_id, 'task_id', jr.task_id, 'kind', jr.kind, 'status', jr.status,
-        'title', COALESCE(jt.title, js.title), 'activity', jr.activity,
-        'waiting', CASE WHEN jr.status = 'queued' AND (jr.runner_id IS NULL OR EXISTS (SELECT 1 FROM world_runners wr WHERE wr.id = jr.runner_id AND wr.last_seen_at > NOW() - INTERVAL '75 seconds')) THEN jr.waiting_for END,
-        'started_at', COALESCE(jr.started_at, jr.created_at)) ORDER BY jr.created_at)
+    COALESCE((SELECT jsonb_agg(job ORDER BY started_at) FROM (
+      SELECT jsonb_build_object(
+          'run_id', jr.id, 'session_id', jr.session_id, 'task_id', jr.task_id, 'kind', jr.kind, 'status', jr.status,
+          'title', COALESCE(jt.title, js.title), 'activity', jr.activity,
+          'waiting', CASE WHEN jr.status = 'queued' AND (jr.runner_id IS NULL OR EXISTS (SELECT 1 FROM world_runners wr WHERE wr.id = jr.runner_id AND wr.last_seen_at > NOW() - INTERVAL '75 seconds')) THEN jr.waiting_for END,
+          'started_at', COALESCE(jr.started_at, jr.created_at)) AS job,
+        jr.created_at AS started_at
       FROM session_runs jr
       JOIN agent_sessions js ON js.id = jr.session_id
       LEFT JOIN agent_tasks jt ON jt.id = jr.task_id
       WHERE jr.agent_id = agent_profiles.id
         AND jr.kind IN ('task', 'review', 'followup', 'publish')
-        AND jr.status IN ('queued', 'running')), '[]'::jsonb) AS jobs";
+        AND jr.status IN ('queued', 'running')
+      UNION ALL
+      SELECT jsonb_build_object(
+          'run_id', ws.id, 'session_id', ws.target_session_id, 'task_id', ws.task_id, 'kind', 'task', 'status', 'running',
+          'title', COALESCE(jt.title, js.title),
+          'activity', CASE WHEN NULLIF(BTRIM(ws.wait_reason), '') IS NOT NULL THEN 'Waiting: ' || BTRIM(ws.wait_reason) ELSE 'Waiting for condition' END,
+          'waiting', NULL,
+          'started_at', ws.created_at) AS job,
+        ws.created_at AS started_at
+      FROM schedules ws
+      JOIN agent_sessions js ON js.id = ws.target_session_id
+      JOIN agent_tasks jt ON jt.id = ws.task_id
+      WHERE ws.agent_id = agent_profiles.id
+        AND ws.enabled = TRUE
+        AND ws.wait_state = 'waiting'
+        AND ws.target_session_id IS NOT NULL
+        AND (ws.expires_at IS NULL OR ws.expires_at > NOW())
+        AND jt.status NOT IN ('done', 'cancelled')
+        AND NOT EXISTS (
+          SELECT 1 FROM session_runs jr2
+          WHERE jr2.agent_id = agent_profiles.id
+            AND jr2.kind IN ('task', 'review', 'followup', 'publish')
+            AND jr2.status IN ('queued', 'running')
+            AND (jr2.session_id = ws.target_session_id OR jr2.task_id = ws.task_id)
+        )
+    ) active_jobs), '[]'::jsonb) AS jobs";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2717,7 +2780,7 @@ mod before_big_work_tests {
 
     #[tokio::test]
     async fn preference_defaults_and_changes() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let options = url.parse::<sqlx::postgres::PgConnectOptions>()?.statement_cache_capacity(0);
@@ -2953,6 +3016,7 @@ impl WorldStore {
         .bind(error)
         .execute(&mut *tx)
         .await?;
+        crate::conditional_schedules::cancel_quest_waits_in(&mut tx, task_id, None, "Quest completed").await?;
         tx.commit().await?;
         Ok(Some((status, watching)))
     }
@@ -3110,7 +3174,7 @@ impl WorldStore {
     }
 
     pub async fn drop_expired_schedules(&self) -> Result<u64> {
-        Ok(sqlx::query("DELETE FROM schedules WHERE expires_at <= NOW()").execute(&self.pool).await?.rows_affected())
+        Ok(sqlx::query("DELETE FROM schedules WHERE expires_at <= NOW() AND target_session_id IS NULL").execute(&self.pool).await?.rows_affected())
     }
 
     pub async fn update_agent_schedule(
@@ -3125,7 +3189,7 @@ impl WorldStore {
                     cron_expression = CASE WHEN $4::TEXT IS NULL THEN cron_expression ELSE $4 END,
                     run_at = CASE WHEN $4::TEXT IS NULL THEN run_at ELSE NULL END,
                     next_run_at = NULL
-             WHERE id = $2 AND agent_id = $1 AND kind NOT IN ('action', 'script')",
+             WHERE id = $2 AND agent_id = $1 AND kind NOT IN ('action', 'script') AND target_session_id IS NULL",
         )
         .bind(agent_id)
         .bind(id)
@@ -3183,7 +3247,8 @@ impl WorldStore {
             "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, enabled, kind, task_id, expires_at,
                     action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged,
                     check_config, condition, notify_mode, notify_recovery, cooldown_minutes,
-                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered
+                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered,
+                    target_session_id, wait_reason, wait_interval_secs, one_shot, wait_state, created_at
              FROM schedules
              WHERE agent_id = $1 AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at",
         )
@@ -3197,7 +3262,8 @@ impl WorldStore {
             "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, enabled, kind, task_id, expires_at,
                     action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged,
                     check_config, condition, notify_mode, notify_recovery, cooldown_minutes,
-                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered
+                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered,
+                    target_session_id, wait_reason, wait_interval_secs, one_shot, wait_state, created_at
              FROM schedules
              WHERE id = $1 AND (expires_at IS NULL OR expires_at > NOW())",
         )
@@ -3208,7 +3274,7 @@ impl WorldStore {
 
     pub async fn set_agent_schedule_enabled(&self, agent_id: Uuid, id: Uuid, enabled: bool) -> Result<bool> {
         let done = sqlx::query(
-            "UPDATE schedules SET enabled = $3, next_run_at = NULL WHERE id = $2 AND agent_id = $1",
+            "UPDATE schedules SET enabled = $3, next_run_at = NULL WHERE id = $2 AND agent_id = $1 AND target_session_id IS NULL",
         )
         .bind(agent_id)
         .bind(id)
@@ -3224,7 +3290,8 @@ impl WorldStore {
                     s.next_run_at, s.enabled, s.kind, s.task_id, s.expires_at, s.action, s.on_event, s.fired, s.outcome, s.run_id,
                     s.script, s.last_output_hash, s.consecutive_unchanged,
                     s.check_config, s.condition, s.notify_mode, s.notify_recovery, s.cooldown_minutes,
-                    s.last_checked_at, s.last_signal_state, s.last_signal_at, s.last_signal_summary, s.checks_run, s.wakes_triggered
+                    s.last_checked_at, s.last_signal_state, s.last_signal_at, s.last_signal_summary, s.checks_run, s.wakes_triggered,
+                    s.target_session_id, s.wait_reason, s.wait_interval_secs, s.one_shot, s.wait_state, s.created_at
              FROM schedules s JOIN agent_profiles a ON a.id = s.agent_id
              WHERE a.owner_user_id = $1 AND (s.expires_at IS NULL OR s.expires_at > NOW())
              ORDER BY a.name, s.created_at",
@@ -3248,12 +3315,32 @@ impl WorldStore {
         .bind(id)
         .execute(&self.pool)
         .await?;
-        let done = sqlx::query("DELETE FROM schedules WHERE id = $2 AND agent_id = $1")
-            .bind(agent_id)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(done.rows_affected() > 0)
+        let mut tx = self.pool.begin().await?;
+        let deleted: Option<(Option<Uuid>, Option<Uuid>, Option<String>)> = sqlx::query_as(
+            "DELETE FROM schedules WHERE id = $2 AND agent_id = $1
+             RETURNING task_id, target_session_id, wait_reason",
+        )
+        .bind(agent_id)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((task_id, Some(target_session), ref wait_reason)) = deleted {
+            let event = NewEvent::new("quest.wait_cancelled")
+                .agent(agent_id)
+                .session(target_session)
+                .task(task_id)
+                .payload(json!({
+                    "schedule_id": id,
+                    "task_id": task_id,
+                    "session_id": target_session,
+                    "reason": wait_reason,
+                    "cancelled_reason": "Wait schedule deleted",
+                    "quiet": true,
+                }));
+            emit_in(&mut tx, &event, None).await?;
+        }
+        tx.commit().await?;
+        Ok(deleted.is_some())
     }
 
     pub async fn rules_for(&self, owner: Option<Uuid>, org: Option<Uuid>) -> Result<Vec<WorldRule>> {
@@ -5153,6 +5240,11 @@ impl WorldStore {
                 adopt_saved_clarifications(&mut tx, run.id, session.id, session.agent_id, task_id).await?;
             }
         }
+        if current.0 == "task" {
+            if let Some(task_id) = current.3 {
+                crate::conditional_schedules::cancel_quest_waits_in(&mut tx, task_id, Some(session.id), &format!("Resumed manually by {from}")).await?;
+            }
+        }
         if reopened_session {
             reopen_quest(&mut tx, current.3).await?;
         }
@@ -5604,6 +5696,208 @@ impl WorldStore {
         Ok(Some(id))
     }
 
+    pub async fn run_checkpoint(&self, run_id: Uuid) -> Result<Option<crate::runners::RunCheckpoint>> {
+        let raw: Option<String> = sqlx::query_scalar("SELECT checkpoint FROM session_runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .flatten();
+        Ok(raw.as_deref().and_then(crate::runners::RunCheckpoint::parse))
+    }
+
+    pub async fn recover_checkpointed_run(
+        &self,
+        run_id: Uuid,
+        error: &str,
+        timed_out: bool,
+        diagnosis: Option<&crate::run_causes::Diagnosis>,
+    ) -> Result<CheckpointRecovery> {
+        if timed_out {
+            return Ok(CheckpointRecovery::NotApplicable);
+        }
+        let mut tx = self.pool.begin().await?;
+        let run = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>, String, Option<String>, Option<Uuid>)>(
+            "SELECT session_id, agent_id, task_id, kind, checkpoint, retried_as
+             FROM session_runs WHERE id = $1 FOR UPDATE",
+        )
+        .bind(run_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((session_id, agent_id, task_id, kind, raw_checkpoint, retried_as)) = run else {
+            return Ok(CheckpointRecovery::NotApplicable);
+        };
+        if !matches!(kind.as_str(), "task" | "followup" | "review" | "direct" | "quick") {
+            return Ok(CheckpointRecovery::NotApplicable);
+        }
+        let Some(cp) = raw_checkpoint.as_deref().and_then(crate::runners::RunCheckpoint::parse) else {
+            return Ok(CheckpointRecovery::NotApplicable);
+        };
+        if !cp.has_resumable_session() || !crate::run_causes::is_recoverable_interruption(error, &cp) {
+            return Ok(CheckpointRecovery::NotApplicable);
+        }
+        let Some(saved_cli_session_id) = cp.cli_session_id.as_deref() else {
+            return Ok(CheckpointRecovery::NotApplicable);
+        };
+        if let Some(existing) = retried_as {
+            return Ok(CheckpointRecovery::Scheduled(existing));
+        }
+        let update = crate::run_causes::update_pause(error);
+        if let Some(task_id) = task_id {
+            lock_quest(&mut tx, task_id).await?;
+            let status = sqlx::query_as::<_, (String, bool)>(&format!(
+                "SELECT t.status, {QUEST_HELD} FROM agent_tasks t WHERE t.id = $1"
+            ))
+            .bind(task_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if !status.is_some_and(|(status, held)| !held && !matches!(status.as_str(), "cancelled" | "done")) {
+                return Ok(CheckpointRecovery::NotApplicable);
+            }
+            if !update {
+                if let Some(breach) = crate::quests::quest_cap_breached_in(&mut tx, task_id).await? {
+                    crate::quests::record_quest_cap_handoff_in(&mut tx, task_id, agent_id, "resuming from checkpoint", &breach).await?;
+                    tx.commit().await?;
+                    return Ok(CheckpointRecovery::Exhausted);
+                }
+            }
+        }
+        let session = sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>, Option<Value>)>(
+            "SELECT status, cli_session_id, working_dir, plan_state, asked_by
+             FROM agent_sessions WHERE id = $1 FOR UPDATE",
+        )
+        .bind(session_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((session_status, _existing_cli_id, working_dir, plan_state, asked_by)) = session else {
+            return Ok(CheckpointRecovery::NotApplicable);
+        };
+        if session_status == "archived" {
+            return Ok(CheckpointRecovery::NotApplicable);
+        }
+        if let Some(dir) = working_dir.as_deref().filter(|dir| !dir.is_empty()) {
+            if dir != cp.workspace_key {
+                return Ok(CheckpointRecovery::NotApplicable);
+            }
+        }
+        sqlx::query(
+            "UPDATE agent_sessions
+             SET cli_session_id = COALESCE($2, cli_session_id), updated_at = NOW()
+             WHERE id = $1",
+        )
+        .bind(session_id)
+        .bind(saved_cli_session_id)
+        .execute(&mut *tx)
+        .await?;
+        let already_active: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM session_runs
+             WHERE session_id = $1 AND id <> $2 AND status IN ('queued', 'running')
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(session_id)
+        .bind(run_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(existing) = already_active {
+            tx.commit().await?;
+            return Ok(CheckpointRecovery::Scheduled(existing));
+        }
+        let prior_recoveries: i64 = if update {
+            0
+        } else {
+            sqlx::query_scalar(
+                "SELECT COUNT(*) FROM session_runs
+                 WHERE session_id = $1 AND retry_cause = $2
+                   AND (created_at, id) > COALESCE(
+                     (SELECT (created_at, id) FROM session_runs
+                      WHERE session_id = $1 AND status = 'completed'
+                      ORDER BY created_at DESC, id DESC LIMIT 1),
+                     ('-infinity'::timestamptz, '00000000-0000-0000-0000-000000000000'::uuid)
+                   )",
+            )
+            .bind(session_id)
+            .bind(crate::runners::CHECKPOINT_RECOVERY_CAUSE)
+            .fetch_one(&mut *tx)
+            .await?
+        };
+        if !update && prior_recoveries >= crate::runners::MAX_CHECKPOINT_RECOVERIES {
+            tx.commit().await?;
+            return Ok(CheckpointRecovery::Exhausted);
+        }
+        let source_is_task = kind == "task";
+        let next_kind = if source_is_task { Some("followup") } else { None };
+        let prompt = crate::run_causes::checkpoint_recovery_prompt(&kind, update, &cp);
+        let answer_prework = task_id.is_some()
+            && crate::quests::single_prework_phase(asked_by.as_ref()).is_some()
+            && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM agent_messages WHERE run_id = $1 AND meta ? 'answers')")
+                .bind(run_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let retry_prework = task_id.is_some()
+            && crate::quests::single_prework_phase(asked_by.as_ref()).is_some()
+            && (source_is_task
+                || plan_state.as_deref() == Some("planning")
+                || answer_prework
+                || crate::quests::single_prework_retry(asked_by.as_ref(), run_id));
+        let cloned = clone_run(
+            &mut tx,
+            run_id,
+            RunClone {
+                kind: next_kind,
+                fork_from: None,
+                prompt: &prompt,
+                activity: Some(if update { "Picking up after the update" } else { "Resuming from checkpoint" }),
+                retry_cause: Some(if update { "update" } else { crate::runners::CHECKPOINT_RECOVERY_CAUSE }),
+                not_before: None,
+                retry: !update,
+            },
+        )
+        .await?;
+        if retry_prework {
+            sqlx::query(
+                "UPDATE agent_sessions
+                 SET asked_by = jsonb_set(asked_by, '{before_big_work_retry}', to_jsonb($2::text)), updated_at = NOW()
+                 WHERE id = $1 AND asked_by->>'before_big_work_phase' IN ('pending', 'planning')",
+            )
+            .bind(session_id)
+            .bind(cloned.id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        if task_id.is_some() {
+            transfer_retry_clarification_resources(&mut tx, run_id, cloned.id).await?;
+        }
+        sqlx::query("UPDATE agent_sessions SET status = 'active', updated_at = NOW() WHERE id = $1")
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let mut payload = json!({
+            "task_id": task_id,
+            "session_id": session_id,
+            "failed_run_id": run_id,
+            "retry_run_id": cloned.id,
+            "retry_at": Utc::now(),
+            "checkpoint_recovery": true,
+            "recovery_attempt": prior_recoveries + 1,
+            "max_recoveries": crate::runners::MAX_CHECKPOINT_RECOVERIES,
+            "quiet": true,
+        });
+        if let Some(diagnosis) = diagnosis {
+            diagnosis.merge_into(&mut payload);
+        }
+        self.emit(
+            NewEvent::new("run.retrying")
+                .agent(agent_id)
+                .session(session_id)
+                .run(cloned.id)
+                .task(task_id)
+                .payload(payload),
+            None,
+        )
+        .await?;
+        Ok(CheckpointRecovery::Scheduled(cloned.id))
+    }
+
     pub async fn disk_waiting(&self, by: DiskWaitKey, ids: &[Uuid]) -> Result<std::collections::HashSet<Uuid>> {
         if ids.is_empty() {
             return Ok(Default::default());
@@ -5777,9 +6071,14 @@ impl WorldStore {
                 }
                 return Ok(TaskResume::AwaitingClarification);
             }
-            crate::quests::ResumePlan::Fresh => return Ok(TaskResume::Fresh),
+            crate::quests::ResumePlan::Fresh => {
+                crate::conditional_schedules::cancel_quest_waits_in(&mut tx, task_id, None, &format!("Resumed manually by {from}")).await?;
+                tx.commit().await?;
+                return Ok(TaskResume::Fresh);
+            }
             crate::quests::ResumePlan::Resume { session_id, plan_skipped } => (session_id, plan_skipped),
         };
+        crate::conditional_schedules::cancel_quest_waits_in(&mut tx, task_id, None, &format!("Resumed manually by {from}")).await?;
         if plan_skipped {
             sqlx::query("UPDATE agent_sessions SET plan_state = 'approved' WHERE id = $1")
                 .bind(session_id)
@@ -6184,6 +6483,7 @@ impl WorldStore {
         .execute(&mut *tx)
         .await?;
         notify_run_channels(&mut tx, run_id, runner_id).await?;
+        crate::conditional_schedules::cancel_quest_waits_for_run_in(&mut tx, run_id, &withdrawn_note(by)).await?;
         tx.commit().await?;
         crate::withdraw::announce_stopped(&self.pool, &crate::withdraw::StoppedWork { runs: vec![run_id], ..Default::default() }).await;
         Ok(true)
@@ -6231,6 +6531,7 @@ impl WorldStore {
     }
 
     pub async fn request_stop(&self, run_id: Uuid, by: &str) -> Result<Option<bool>> {
+        let mut tx = self.pool.begin().await?;
         let Some(on_runner) = sqlx::query_scalar::<_, bool>(
             "UPDATE session_runs SET stop_requested_by = $2
              WHERE id = $1 AND status = 'running'
@@ -6238,15 +6539,17 @@ impl WorldStore {
         )
         .bind(run_id)
         .bind(by)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?
         else {
             return Ok(None);
         };
+        crate::conditional_schedules::cancel_quest_waits_for_run_in(&mut tx, run_id, &format!("Stopped by {by}")).await?;
         sqlx::query("SELECT pg_notify('session_runs', $1)")
             .bind(run_id.to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(Some(on_runner))
     }
 
@@ -6280,6 +6583,7 @@ impl WorldStore {
         .bind(run_id)
         .execute(&mut *tx)
         .await?;
+        crate::conditional_schedules::cancel_quest_waits_for_run_in(&mut tx, run_id, error).await?;
         notify_run_channels(&mut tx, run_id, runner_id).await?;
         tx.commit().await?;
         Ok(true)
@@ -7364,7 +7668,11 @@ impl WorldStore {
                 if matches!(status.as_str(), "todo" | "planning" | "plan_review" | "review" | "failed") {
                     clarification_agents.extend(settle_task_clarifications(&mut tx, task_id, None, None, None, &note).await?);
                 }
+                crate::conditional_schedules::cancel_quest_waits_in(&mut tx, task_id, None, &note).await?;
             }
+        }
+        if agent != from_agent {
+            crate::conditional_schedules::cancel_quest_waits_in(&mut tx, task_id, None, &format!("Quest reassigned by {by}")).await?;
         }
         let mut event = NewEvent::new("task.updated");
         event.agent_id = agent.or(from_agent);
@@ -8860,6 +9168,130 @@ impl WorldStore {
             > 0)
     }
 
+    pub async fn record_submitted_report(
+        &self,
+        agent_id: Uuid,
+        session_id: Uuid,
+        run_id: Uuid,
+        task_id: Option<Uuid>,
+        report: &Value,
+    ) -> Result<()> {
+        let event = NewEvent::new(REPORT_SUBMITTED_EVENT)
+            .agent(agent_id)
+            .session(session_id)
+            .run(run_id)
+            .task(task_id)
+            .payload(json!({ "report": report, "quiet": true }));
+        self.emit(event, None).await?;
+        Ok(())
+    }
+
+    pub async fn submitted_run_report(&self, run_id: Uuid) -> Result<Option<Value>> {
+        Ok(sqlx::query_scalar::<_, Option<Value>>(
+            "SELECT payload->'report'
+             FROM world_events
+             WHERE run_id = $1 AND type = $2
+             ORDER BY seq DESC
+             LIMIT 1",
+        )
+        .bind(run_id)
+        .bind(REPORT_SUBMITTED_EVENT)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten())
+    }
+
+    pub async fn record_submitted_verdict(
+        &self,
+        agent_id: Uuid,
+        session_id: Uuid,
+        run_id: Uuid,
+        task_id: Option<Uuid>,
+        verdict: &Value,
+    ) -> Result<()> {
+        let event = NewEvent::new(VERDICT_SUBMITTED_EVENT)
+            .agent(agent_id)
+            .session(session_id)
+            .run(run_id)
+            .task(task_id)
+            .payload(json!({ "verdict": verdict, "quiet": true }));
+        self.emit(event, None).await?;
+        Ok(())
+    }
+
+    pub async fn submitted_run_verdict(&self, run_id: Uuid) -> Result<Option<Value>> {
+        Ok(sqlx::query_scalar::<_, Option<Value>>(
+            "SELECT payload->'verdict'
+             FROM world_events
+             WHERE run_id = $1 AND type = $2
+             ORDER BY seq DESC
+             LIMIT 1",
+        )
+        .bind(run_id)
+        .bind(VERDICT_SUBMITTED_EVENT)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_harness_issue(
+        &self,
+        agent_id: Uuid,
+        session_id: Option<Uuid>,
+        run_id: Option<Uuid>,
+        task_id: Option<Uuid>,
+        owner_user_id: Option<Uuid>,
+        category: &str,
+        summary: &str,
+        repro: Option<&str>,
+        exit_code: Option<i64>,
+        fingerprint: &str,
+    ) -> Result<Option<i64>> {
+        let existing: Option<i64> = sqlx::query_scalar(
+            "SELECT seq
+             FROM world_events
+             WHERE type = $1
+               AND agent_id = $2
+               AND created_at > NOW() - INTERVAL '24 hours'
+               AND payload->>'fingerprint' = $3
+             ORDER BY seq DESC
+             LIMIT 1",
+        )
+        .bind(HARNESS_ISSUE_EVENT)
+        .bind(agent_id)
+        .bind(fingerprint)
+        .fetch_optional(&self.pool)
+        .await?;
+        if existing.is_some() {
+            return Ok(None);
+        }
+        let mut payload = json!({
+            "category": category,
+            "summary": summary,
+            "fingerprint": fingerprint,
+            "quiet": true,
+        });
+        if let Some(owner) = owner_user_id {
+            payload["owner_user_id"] = json!(owner);
+        }
+        if let Some(repro) = repro {
+            payload["repro"] = json!(repro);
+        }
+        if let Some(code) = exit_code {
+            payload["exit_code"] = json!(code);
+        }
+        let mut event = NewEvent::new(HARNESS_ISSUE_EVENT).agent(agent_id).task(task_id).payload(payload);
+        if let Some(session_id) = session_id {
+            event = event.session(session_id);
+        }
+        if let Some(run_id) = run_id {
+            event = event.run(run_id);
+        }
+        let seq = self.emit(event, None).await?;
+        Ok(Some(seq))
+    }
+
     pub async fn bump_review_round(&self, id: Uuid) -> Result<i32> {
         Ok(sqlx::query_scalar::<_, i32>(
             "UPDATE agent_sessions SET review_rounds = review_rounds + 1, updated_at = NOW()
@@ -9992,15 +10424,20 @@ impl WorldStore {
                 .bind(dropped_at)
                 .fetch_optional(&mut *tx)
                 .await?;
-                rewind = Some(match (kept, main.backend.as_str()) {
-                    (None, _) => json!({ "fresh": true }),
-                    (Some((Some(at),)), "claude" | "cursor" | "opencode") => json!({ "from": main.cli_session_id, "at": at, "before": dropped_at }),
-                    (Some(_), "codex" | "omp") => json!({
+                let kept_anchor = kept
+                    .as_ref()
+                    .and_then(|(raw,)| raw.as_deref())
+                    .filter(|raw| crate::runners::RunCheckpoint::parse(raw).is_none())
+                    .map(str::to_string);
+                rewind = Some(match (&kept, kept_anchor, main.backend.as_str()) {
+                    (None, _, _) => json!({ "fresh": true }),
+                    (Some(_), Some(at), "claude" | "cursor" | "opencode") => json!({ "from": main.cli_session_id, "at": at, "before": dropped_at }),
+                    (Some(_), _, "codex" | "omp") => json!({
                         "from": main.cli_session_id,
                         "drop": dropped_prompt.chars().take(400).collect::<String>(),
                         "before": dropped_at,
                     }),
-                    (Some(_), _) => json!({ "fresh": true, "memory": kept_memory(&mut tx, main.id, dropped_at).await? }),
+                    (Some(_), _, _) => json!({ "fresh": true, "memory": kept_memory(&mut tx, main.id, dropped_at).await? }),
                 });
             }
         }
@@ -10439,7 +10876,13 @@ impl WorldStore {
 
     pub async fn next_schedule_at(&self) -> Result<Option<DateTime<Utc>>> {
         Ok(sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
-            "SELECT MIN(s.next_run_at) FROM schedules s
+            "SELECT MIN(
+               CASE
+                 WHEN s.target_session_id IS NOT NULL AND s.expires_at IS NOT NULL
+                 THEN LEAST(COALESCE(s.next_run_at, s.expires_at), s.expires_at)
+                 ELSE s.next_run_at
+               END
+             ) FROM schedules s
              JOIN agent_profiles a ON a.id = s.agent_id
              WHERE s.agent_id IS NOT NULL AND s.enabled = true AND a.runner_id IS NULL",
         )
@@ -10449,7 +10892,13 @@ impl WorldStore {
 
     pub async fn next_runner_schedule_at(&self) -> Result<Option<DateTime<Utc>>> {
         Ok(sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
-            "SELECT MIN(s.next_run_at) FROM schedules s
+            "SELECT MIN(
+               CASE
+                 WHEN s.target_session_id IS NOT NULL AND s.expires_at IS NOT NULL
+                 THEN LEAST(COALESCE(s.next_run_at, s.expires_at), s.expires_at)
+                 ELSE s.next_run_at
+               END
+             ) FROM schedules s
              JOIN agent_profiles a ON a.id = s.agent_id
              JOIN world_runners r ON r.id = a.runner_id
              JOIN users u ON u.id = r.owner_user_id
@@ -10463,7 +10912,7 @@ impl WorldStore {
 
     pub async fn schedules_missing_next_run(&self) -> Result<Vec<AgentSchedule>> {
         Ok(sqlx::query_as::<_, AgentSchedule>(
-            "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind FROM schedules
+            "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, expires_at, target_session_id, wait_interval_secs FROM schedules
              WHERE agent_id IS NOT NULL AND enabled = true AND next_run_at IS NULL
                AND EXISTS (SELECT 1 FROM agent_profiles a WHERE a.id = schedules.agent_id AND a.runner_id IS NULL)",
         )
@@ -10473,7 +10922,7 @@ impl WorldStore {
 
     pub async fn runner_schedules_missing_next_run(&self) -> Result<Vec<AgentSchedule>> {
         Ok(sqlx::query_as::<_, AgentSchedule>(
-            "SELECT s.id, s.agent_id, s.name, s.prompt, s.cron_expression, s.run_at, s.next_run_at, s.kind
+            "SELECT s.id, s.agent_id, s.name, s.prompt, s.cron_expression, s.run_at, s.next_run_at, s.kind, s.expires_at, s.target_session_id, s.wait_interval_secs
              FROM schedules s
              JOIN agent_profiles a ON a.id = s.agent_id
              JOIN world_runners r ON r.id = a.runner_id
@@ -10505,10 +10954,12 @@ impl WorldStore {
              WHERE id IN (
                SELECT id FROM schedules
                WHERE agent_id IS NOT NULL AND enabled = true AND next_run_at <= NOW()
+                 AND (target_session_id IS NULL OR (wait_state = 'waiting' AND expires_at > NOW()
+                   AND NOT EXISTS (SELECT 1 FROM session_runs r WHERE r.session_id = schedules.target_session_id AND r.status = 'running')))
                  AND EXISTS (SELECT 1 FROM agent_profiles a WHERE a.id = schedules.agent_id AND a.runner_id IS NULL)
                FOR UPDATE SKIP LOCKED
              )
-           RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, task_id, action, on_event, fired, script, last_output_hash, consecutive_unchanged, check_config, condition, notify_mode, notify_recovery, cooldown_minutes, last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered",
+           RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, task_id, expires_at, action, on_event, fired, script, last_output_hash, consecutive_unchanged, check_config, condition, notify_mode, notify_recovery, cooldown_minutes, last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered, target_session_id, wait_reason, wait_interval_secs, one_shot, wait_state, created_at",
         )
         .fetch_all(&self.pool)
         .await?)
@@ -10524,11 +10975,13 @@ impl WorldStore {
                JOIN world_runners r ON r.id = a.runner_id
                JOIN users u ON u.id = r.owner_user_id
                WHERE s.agent_id IS NOT NULL AND s.enabled = true AND s.next_run_at <= NOW()
+                 AND (s.target_session_id IS NULL OR (s.wait_state = 'waiting' AND s.expires_at > NOW()
+                   AND NOT EXISTS (SELECT 1 FROM session_runs sr WHERE sr.session_id = s.target_session_id AND sr.status = 'running')))
                  AND a.owner_user_id = r.owner_user_id AND r.status NOT IN ('paused', 'revoked')
                  AND u.world_role IN ('write', 'admin')
                FOR UPDATE OF s SKIP LOCKED
              )
-           RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, task_id, action, on_event, fired, script, last_output_hash, consecutive_unchanged, check_config, condition, notify_mode, notify_recovery, cooldown_minutes, last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered",
+           RETURNING id, agent_id, name, prompt, cron_expression, run_at, next_run_at, kind, task_id, expires_at, action, on_event, fired, script, last_output_hash, consecutive_unchanged, check_config, condition, notify_mode, notify_recovery, cooldown_minutes, last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered, target_session_id, wait_reason, wait_interval_secs, one_shot, wait_state, created_at",
         )
         .fetch_all(&self.pool)
         .await?)
@@ -10853,6 +11306,7 @@ async fn halt_task_runs(tx: &mut Transaction<'_, Postgres>, task_id: Uuid, note:
     .bind(task_id)
     .fetch_all(&mut **tx)
     .await?;
+    crate::conditional_schedules::cancel_quest_waits_in(tx, task_id, None, note).await?;
     Ok((dropped, running))
 }
 
@@ -11368,7 +11822,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn retry_lifecycle_is_atomic() -> anyhow::Result<()> {
-        let Ok(database_url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(database_url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -11600,7 +12054,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn finished_reports_dedupe_against_the_latest_one() -> anyhow::Result<()> {
-        let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        let Some(database_url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let admin = PgPoolOptions::new().max_connections(1).connect(&database_url).await?;
@@ -11657,7 +12111,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn agent_cost_totals_follow_every_run_change() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -11743,7 +12197,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn compaction_that_cannot_help_waits_for_growth() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -11797,7 +12251,7 @@ pub(crate) mod tests {
             AUTO_TOKENS_OVER_MAX, COMPACT_INBOX_KIND,
         };
         use serde_json::{json, Value};
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -12005,7 +12459,7 @@ pub(crate) mod tests {
         use crate::context::{ForkChoice, COMPACT_INBOX_KIND};
         use crate::context_budget::RECOVERY_CAUSE;
         use crate::run_causes::{diagnose, RunEnd};
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -12244,7 +12698,7 @@ pub(crate) mod tests {
     async fn a_cli_session_that_was_never_saved_starts_over_from_notes() -> anyhow::Result<()> {
         use crate::context::StartOver;
         use crate::run_causes::LOST_SESSION_CAUSE;
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -12472,7 +12926,7 @@ pub(crate) mod tests {
         use crate::context::{ForkChoice, QuestContext};
         use crate::context_budget::RECOVERY_CAUSE;
         use crate::run_causes::{diagnose, RunEnd};
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -12576,7 +13030,7 @@ pub(crate) mod tests {
         use crate::context_budget::RECOVERY_CAUSE;
         use crate::world::COMPACT_PROMPT;
         use serde_json::json;
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -12833,7 +13287,7 @@ pub(crate) mod tests {
     async fn message_pages_and_channel_scope_match_the_full_queries() -> anyhow::Result<()> {
         use super::WorldEvent;
         use serde_json::json;
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -12952,7 +13406,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn owner_asked_now_needs_the_owner_speaking() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -13036,7 +13490,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn tidy_drops_only_empty_failed_turns_and_runs_page() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -13103,7 +13557,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn cancel_task_and_delete_task_clean_up_quests() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -14111,7 +14565,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_new_request_in_a_completed_quest_can_ask_without_reopening_it() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -14296,7 +14750,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn an_unbound_clarification_binds_once_to_the_selected_open_quest() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -14643,7 +15097,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn legacy_task_delete_waits_behind_organization_delete() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -14702,7 +15156,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn limit_errors_defer_turns_without_burning_attempts() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("LIMITS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(test_connections()).connect(&url).await?;
@@ -14761,7 +15215,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn daily_budget_warns_pauses_and_releases() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("LIMITS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(test_connections()).connect(&url).await?;
@@ -14840,7 +15294,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn usage_is_never_counted_twice() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("LIMITS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -14906,7 +15360,7 @@ pub(crate) mod tests {
         assert!(store.finish_run(run, stop(0.0, 0, 0)).await?);
         assert_eq!(
             baseline_of(thread).await?,
-            serde_json::json!({ "input_tokens": 140, "cached_input_tokens": 60, "output_tokens": 8, "cost_usd": 0.0 }),
+            serde_json::json!({ "input_tokens": 140, "cached_input_tokens": 60, "cache_usage_measured": false, "output_tokens": 8, "cost_usd": 0.0 }),
             "the next run of the thread does not count what the stopped run already recorded"
         );
         assert!(!store.finish_run(run, stop(0.0, 55, 3)).await?);
@@ -14933,7 +15387,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn replay_gap_counts_only_the_orgs_own_missed_events() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -14976,7 +15430,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn budgets_count_live_spend_and_stop_running_work() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("LIMITS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -15082,7 +15536,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn rejected_model_key_pauses_once_and_resumes_on_key_update() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("LIMITS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(test_connections()).connect(&url).await?;
@@ -15133,7 +15587,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn every_retry_path_keeps_what_the_run_was_asked() -> anyhow::Result<()> {
         use crate::run_causes::{diagnose, RunEnd};
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -15261,7 +15715,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn run_causes_retry_once_and_only_nudge_real_work() -> anyhow::Result<()> {
         use crate::run_causes::Cause;
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -15477,7 +15931,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_review_without_a_verdict_is_resumed_once_then_failed_with_its_cause() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -15545,7 +15999,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn every_run_with_a_contract_emits_exactly_one_terminal_event() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -15560,13 +16014,6 @@ pub(crate) mod tests {
             .bind(format!("ends-{tag}@test.dev"))
             .fetch_one(&pool)
             .await?;
-        let task: Uuid = sqlx::query_scalar(
-            "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id) VALUES ($1, 'end once', 'in_progress', $2) RETURNING id",
-        )
-        .bind(user)
-        .bind(agent)
-        .fetch_one(&pool)
-        .await?;
         let ends = |run: Uuid| {
             let pool = pool.clone();
             async move {
@@ -15577,9 +16024,17 @@ pub(crate) mod tests {
                     .await
             }
         };
-        let parent = Uuid::new_v4();
-        insert_session(&pool, parent, agent, "task", "active", Some(task), None, Some("author"), None, None).await?;
         for (kind, required) in [("task", Required::Report), ("followup", Required::Report), ("review", Required::Verdict)] {
+            let task: Uuid = sqlx::query_scalar(
+                "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id) VALUES ($1, $2, 'in_progress', $3) RETURNING id",
+            )
+            .bind(user)
+            .bind(format!("end once {kind}"))
+            .bind(agent)
+            .fetch_one(&pool)
+            .await?;
+            let parent = Uuid::new_v4();
+            insert_session(&pool, parent, agent, "task", "active", Some(task), None, Some("author"), None, None).await?;
             let session = match required {
                 Required::Report => parent,
                 Required::Verdict => {
@@ -15632,7 +16087,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn report_nudges_and_task_resume_never_duplicate_work() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -15736,7 +16191,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn clarification_answers_join_followups_in_both_orders() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -15905,7 +16360,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn steer_queue_delivers_direct_messages_into_running_folder_work() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -15952,7 +16407,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn steer_queue_delivers_followups_into_running_work() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -16030,7 +16485,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn followups_are_refused_only_while_a_review_is_really_running() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -16081,7 +16536,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn followups_wait_for_a_publish_and_for_racing_attempts() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -16144,7 +16599,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_cancelled_review_puts_its_quest_back_in_review() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -16243,7 +16698,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn quests_with_a_merged_pr_settle_as_done_unless_work_is_running() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -16333,7 +16788,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn automatic_terminal_status_settles_clarifications_once() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -16487,7 +16942,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn child_completion_settles_only_newly_closed_parent_clarifications() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -16574,7 +17029,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn legacy_delete_settles_clarifications_before_cascading() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -16693,7 +17148,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn confirmed_pr_results_settle_every_quest_state_once() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -17449,7 +17904,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn agents_and_calls_read_activity_without_quiet_notes() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().read().await;
@@ -17509,7 +17964,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn every_change_a_quest_card_shows_announces_itself() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -17659,7 +18114,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn quest_card_events_keep_initial_and_final_viewers_separate() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -18123,7 +18578,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn cancelled_work_runs_fail_their_quest_so_it_can_be_resumed() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -18297,7 +18752,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_quest_counts_as_merged_only_with_evidence_for_its_recorded_pr() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -18380,7 +18835,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn pr_replacement_and_scoped_terminal_updates_are_atomic() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -18599,7 +19054,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn handle_renames_take_over_and_keep_aliases() -> anyhow::Result<()> {
         use super::{HandleRename, RenameHandleError};
-        let Ok(url) = std::env::var("HANDLE_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(test_connections()).connect(&url).await?;
@@ -18678,7 +19133,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn handles_aliases_and_notes_are_isolated_per_org() -> anyhow::Result<()> {
         use super::{HandleRename, NewAgent, RenameHandleError};
-        let Ok(url) = std::env::var("HANDLE_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(test_connections()).connect(&url).await?;
@@ -18827,7 +19282,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_person_name_resolves_to_their_main_agent() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("HANDLE_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(test_connections()).connect(&url).await?;
@@ -18878,7 +19333,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn one_writer_holds_a_quest_folder_on_the_local_worker() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = steer_db().write().await;
@@ -19075,7 +19530,7 @@ mod heartbeat_tests {
 
     #[tokio::test]
     async fn heartbeat_is_one_per_agent_and_skips_while_pending() -> Result<()> {
-        let Ok(url) = std::env::var("HEARTBEAT_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = sqlx::postgres::PgPoolOptions::new().max_connections(super::tests::test_connections()).connect(&url).await?;
@@ -19134,7 +19589,7 @@ mod heartbeat_tests {
 
     #[tokio::test]
     async fn follow_up_schedules_end_with_their_quest_or_expiry() -> Result<()> {
-        let Ok(url) = std::env::var("HEARTBEAT_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = sqlx::postgres::PgPoolOptions::new().max_connections(super::tests::test_connections()).connect(&url).await?;
@@ -19207,7 +19662,7 @@ mod heartbeat_tests {
     async fn context_reset_flow() -> anyhow::Result<()> {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
         use std::str::FromStr;
-        let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        let Some(database_url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let admin = PgPoolOptions::new().max_connections(1).connect(&database_url).await?;
@@ -19451,10 +19906,10 @@ mod bell_tests {
 
     #[tokio::test]
     async fn bell_holds_what_needs_you_and_clears_itself() -> Result<()> {
-        let Ok(url) = std::env::var("BELL_TEST_DATABASE_URL") else {
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(super::tests::test_connections()).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(super::tests::test_connections()).connect(&url).await?;
+        let pool = db.pool().clone();
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let user: Uuid = sqlx::query_scalar("INSERT INTO users (email, world_role) VALUES ($1, 'write') RETURNING id")
@@ -19496,7 +19951,7 @@ mod bell_tests {
         kinds.sort_unstable();
         assert_eq!(kinds, vec!["ask", "message", "quest"]);
         assert_eq!(bell.unread, 3);
-        assert_eq!(bell.by_agent.get(&agent), Some(&3));
+        assert_eq!(bell.by_agent.get(&agent), Some(&2));
         assert_eq!(bell.events.len(), 3);
 
         sqlx::query("INSERT INTO agent_messages (agent_id, author_kind, author_user_id, body, meta) VALUES ($1, 'user', $2, 'A', $3)")
@@ -19567,7 +20022,7 @@ mod bell_tests {
 
     #[tokio::test]
     async fn pg_notify_wakes_on_inbox_insert_requeue_resume_and_report_subscriptions() -> Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = super::tests::steer_db().read().await;
@@ -19695,7 +20150,7 @@ mod bell_tests {
 
     #[tokio::test]
     async fn sweep_stale_fails_crashed_local_turns_and_preserves_heartbeated_ones() -> Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = super::tests::steer_db().write().await;
@@ -19811,7 +20266,7 @@ mod bell_tests {
 
     #[tokio::test]
     async fn unified_run_queue_steering_step_stop_wakeup_and_hygiene() -> Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = super::tests::steer_db().write().await;
@@ -20045,7 +20500,7 @@ mod bell_tests {
     }
     #[tokio::test]
     async fn person_task_handoff_bell_and_search() -> Result<()> {
-        let Ok(url) = std::env::var("QUESTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let options = url.parse::<sqlx::postgres::PgConnectOptions>()?.statement_cache_capacity(0);

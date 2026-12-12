@@ -876,7 +876,7 @@ mod tests {
 
     #[tokio::test]
     async fn regions_and_their_items_stay_with_their_owner() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("LOKA_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -953,10 +953,9 @@ mod tests {
 
     #[tokio::test]
     async fn npc_talk_and_grading_run_as_lean_asides() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("LOKA_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(4).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let me = person(&pool, "Cleo").await?;
         let stranger = person(&pool, "Dev").await?;
@@ -1026,10 +1025,9 @@ mod tests {
 
     #[tokio::test]
     async fn staffed_characters_message_their_agent() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("LOKA_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(4).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let me = person(&pool, "Esme").await?;
         let other = person(&pool, "Finn").await?;

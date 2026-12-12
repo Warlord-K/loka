@@ -22,7 +22,7 @@ export interface QuestViewer {
 
 export const QUEST_STATUSES: { id: string; label: string; match: string[] }[] = [
   { id: "todo", label: "To do", match: ["todo", "planning", "plan_review"] },
-  { id: "in_progress", label: "On a quest", match: ["in_progress"] },
+  { id: "in_progress", label: "In progress", match: ["in_progress"] },
   { id: "review", label: "Needs you", match: ["review"] },
   { id: "done", label: "Done", match: ["done"] },
   { id: "failed", label: "Stuck", match: ["failed"] },
@@ -322,7 +322,7 @@ export function useQuestControls({
       const failed = targets.filter((_, i) => results[i].status === "rejected");
       if (!failed.length) return;
       setTasks((prev) => prev.map((t) => before.get(t.id) && failed.some((f) => f.id === t.id) ? (before.get(t.id) as TaskBrief) : t));
-      setNotice(failed.length === 1 ? `Could not update "${failed[0].title}".` : `Could not update ${failed.length} quests.`);
+      setNotice(failed.length === 1 ? `Could not update "${failed[0].title}".` : `Could not update ${failed.length} tasks.`);
     },
     [editable, setTasks],
   );
@@ -465,7 +465,7 @@ export function useQuestControls({
       {active && picker && (
         <Picker
           key={`${picker.kind}:${picker.ids.join(",")}`}
-          title={picker.kind === "status" ? (picker.ids.length > 1 ? `Status for ${picker.ids.length} quests` : "Change status") : picker.ids.length > 1 ? `Assign ${picker.ids.length} quests` : "Assign to"}
+          title={picker.kind === "status" ? (picker.ids.length > 1 ? `Status for ${picker.ids.length} tasks` : "Change status") : picker.ids.length > 1 ? `Assign ${picker.ids.length} tasks` : "Assign to"}
           options={picker.kind === "status" ? statusOptions : assigneeOptions}
           current={picker.kind === "status" ? (single ? statusGroup(single.status) : null) : currentAssignee}
           anchor={picker.anchor}

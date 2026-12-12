@@ -12,8 +12,6 @@ use crate::world::{clone_run, AgentSession, NewEvent, RunClone, WorldAgent, Worl
 pub const RESERVE_PERCENT: i64 = 15;
 pub const RESERVE_MIN_TOKENS: i64 = 16_384;
 pub const RECOVERY_CAUSE: &str = "context_recovery";
-pub const DEFAULT_HANDOFF_TURNS: i64 = 6;
-pub const DEFAULT_HANDOFF_SPEND_SHARE: f64 = 0.5;
 pub const RECOVERY_CAUSES: [&str; 2] = [RECOVERY_CAUSE, FRESH_RETRY_CAUSE];
 pub const RESUMED_KINDS: [&str; 4] = ["followup", "review", "quick", "direct"];
 pub const RECOVERED_KINDS: [&str; 6] = ["task", "followup", "review", "quick", "direct", "aside"];
@@ -61,6 +59,17 @@ pub fn request_budget_with(kind: &str, window: Option<i64>, fixed: Option<i64>) 
 pub fn main_compact_limit(cli: &str, model: &str) -> Option<i64> {
     (fixed_limit() != Some(0)).then(|| budget(cli, model))
 }
+pub fn compacts(backend: &str) -> bool {
+    matches!(backend, "claude" | "codex" | "omp")
+}
+
+pub fn auto_compaction_active_with(backend: &str, fixed: Option<i64>) -> bool {
+    compacts(backend) && fixed != Some(0)
+}
+
+pub fn auto_compaction_active(backend: &str) -> bool {
+    auto_compaction_active_with(backend, fixed_limit())
+}
 
 pub fn need(used: i64, incoming_bytes: i64) -> i64 {
     used.max(0) + estimated_tokens(0, incoming_bytes)
@@ -89,30 +98,15 @@ pub fn effective_handoff_turns(task_override: Option<i32>, env_override: Option<
     if let Some(turns) = task_override {
         return (turns > 0).then_some(i64::from(turns));
     }
-    match env_override {
-        Some(v) if v <= 0 => None,
-        Some(v) => Some(v),
-        None => Some(DEFAULT_HANDOFF_TURNS),
-    }
+    env_override.filter(|v| *v > 0)
 }
 
-pub fn effective_handoff_spend_usd(
-    task_override: Option<f64>,
-    quest_max_spend_usd: Option<f64>,
-    env_override: Option<f64>,
-) -> Option<f64> {
+pub fn effective_handoff_spend_usd(task_override: Option<f64>, env_override: Option<f64>) -> Option<f64> {
     if let Some(usd) = task_override {
         return (usd.is_finite() && usd > 0.0).then_some(usd);
     }
-    match env_override {
-        Some(v) if !v.is_finite() || v <= 0.0 => None,
-        Some(v) => Some(v),
-        None => quest_max_spend_usd
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .map(|max| max * DEFAULT_HANDOFF_SPEND_SHARE),
-    }
+    env_override.filter(|v| v.is_finite() && *v > 0.0)
 }
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BudgetHandoffTrigger {
     pub turns_since_handoff: i64,
@@ -509,22 +503,20 @@ impl WorldStore {
         let Some(task_id) = run.task_id.or(session.task_id) else {
             return Ok(None);
         };
-        let task_row = sqlx::query_as::<_, (String, Option<f64>, Option<i32>, Option<f64>)>(
-            "SELECT pace, max_spend_usd, handoff_max_turns, handoff_spend_usd FROM agent_tasks WHERE id = $1",
+        let task_row = sqlx::query_as::<_, (Option<i32>, Option<f64>)>(
+            "SELECT handoff_max_turns, handoff_spend_usd FROM agent_tasks WHERE id = $1",
         )
         .bind(task_id)
         .fetch_optional(self.pool())
         .await?;
-        let Some((pace, max_spend_usd, handoff_max_turns, handoff_spend_usd)) = task_row else {
+        let Some((handoff_max_turns, handoff_spend_usd)) = task_row else {
             return Ok(None);
         };
-        let quest_max_spend = max_spend_usd.unwrap_or_else(|| crate::quests::default_max_spend_usd_for_pace(&pace));
         let turn_limit = effective_handoff_turns(handoff_max_turns, handoff_turn_limit_env());
-        let spend_limit_usd = effective_handoff_spend_usd(
-            handoff_spend_usd,
-            Some(quest_max_spend),
-            handoff_spend_limit_env(),
-        );
+        let spend_limit_usd = effective_handoff_spend_usd(handoff_spend_usd, handoff_spend_limit_env());
+        if turn_limit.is_none() && spend_limit_usd.is_none() {
+            return Ok(None);
+        }
         let (turns_since_handoff, spend_since_handoff_usd): (i64, f64) = sqlx::query_as(
             "SELECT COUNT(*), COALESCE(SUM(r.cost_usd), 0.0)::float8
              FROM session_runs r
@@ -1439,7 +1431,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_resumed_session_over_budget_compacts_natively_once_then_continues_from_a_checkpoint() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = crate::world::tests::steer_db().read().await;
@@ -1505,7 +1497,7 @@ mod tests {
     #[tokio::test]
     async fn an_overflow_at_any_turn_recovers_once_in_a_fresh_session_for_every_kind() -> anyhow::Result<()> {
         use crate::run_causes::{diagnose, RunEnd};
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = crate::world::tests::steer_db().read().await;
@@ -1588,7 +1580,7 @@ mod tests {
     async fn a_main_session_that_overflows_compacts_first_and_resets_when_that_did_not_help() -> anyhow::Result<()> {
         use crate::context::COMPACT_INBOX_KIND;
         use crate::world::RESET_INBOX_KIND;
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = crate::world::tests::steer_db().read().await;
@@ -1624,7 +1616,7 @@ mod tests {
     async fn a_report_reminder_still_counts_after_a_checkpoint_rewrote_its_prompt() -> anyhow::Result<()> {
         use crate::run_causes::Required;
         use crate::world::{Nudge, REPORT_NUDGE, REPORT_NUDGE_LAST, REPORT_NUDGE_MARK};
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = crate::world::tests::steer_db().read().await;
@@ -1655,7 +1647,7 @@ mod tests {
 
     #[tokio::test]
     async fn auto_cleanup_and_session_context_account_for_fallback_and_post_completion_growth() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let _db = crate::world::tests::steer_db().read().await;
@@ -1780,16 +1772,49 @@ mod tests {
             (RequestPlan::Checkpoint, Some(HandoffReason::Spend { spend_usd: 7.5, limit_usd: 7.5 }))
         );
 
-        assert_eq!(effective_handoff_turns(None, None), Some(DEFAULT_HANDOFF_TURNS));
+        assert_eq!(effective_handoff_turns(None, None), None);
+        assert_eq!(effective_handoff_turns(None, Some(8)), Some(8));
         assert_eq!(effective_handoff_turns(Some(4), Some(10)), Some(4));
         assert_eq!(effective_handoff_turns(None, Some(0)), None);
-        assert_eq!(effective_handoff_spend_usd(None, Some(15.0), None), Some(7.5));
-        assert_eq!(effective_handoff_spend_usd(Some(2.0), Some(15.0), Some(5.0)), Some(2.0));
-        assert_eq!(effective_handoff_spend_usd(None, Some(15.0), Some(0.0)), None);
+        assert_eq!(effective_handoff_spend_usd(None, None), None);
+        assert_eq!(effective_handoff_spend_usd(None, Some(5.0)), Some(5.0));
+        assert_eq!(effective_handoff_spend_usd(Some(2.0), Some(5.0)), Some(2.0));
+        assert_eq!(effective_handoff_spend_usd(None, Some(0.0)), None);
 
         let turns_note = json!({ "handoff_reason": "turns", "turns_since_handoff": 6, "turn_limit": 6 });
         assert!(context_line("checkpoint", &turns_note).unwrap().contains("after 6 runs (threshold 6)"));
         let spend_note = json!({ "handoff_reason": "spend", "spend_since_handoff_usd": 7.5, "spend_limit_usd": 7.5 });
         assert!(context_line("checkpoint", &spend_note).unwrap().contains("$7.50 spent"));
+    }
+
+    #[test]
+    fn default_low_context_followups_keep_warm_session_without_explicit_handoff_limits() {
+        let default_trigger = BudgetHandoffTrigger {
+            turns_since_handoff: 12,
+            turn_limit: effective_handoff_turns(None, None),
+            spend_since_handoff_usd: 11.25,
+            spend_limit_usd: effective_handoff_spend_usd(None, None),
+        };
+        assert_eq!(default_trigger.reason(), None);
+        assert_eq!(
+            request_plan_with_budget(40_000, 140_000, true, false, Some(&default_trigger)),
+            (RequestPlan::Send, None)
+        );
+        assert_eq!(
+            request_plan_with_budget(40_000, 140_000, true, false, None),
+            (RequestPlan::Send, None)
+        );
+        assert_eq!(
+            request_plan_with_budget(150_000, 140_000, true, false, Some(&default_trigger)),
+            (RequestPlan::Compact, None)
+        );
+        assert_eq!(
+            request_plan_with_budget(150_000, 140_000, false, false, Some(&default_trigger)),
+            (RequestPlan::Checkpoint, Some(HandoffReason::Context))
+        );
+        assert_eq!(
+            request_plan_with_budget(150_000, 140_000, true, true, Some(&default_trigger)),
+            (RequestPlan::Checkpoint, Some(HandoffReason::Context))
+        );
     }
 }

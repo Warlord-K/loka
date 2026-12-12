@@ -53,10 +53,10 @@ impl CleanupKind {
         match self {
             Self::RunLogs => "step logs, prompts and raw output of finished runs (cost and run history stay)",
             Self::Chats => "chat messages with your agents",
-            Self::Quests => "finished, failed and cancelled quests with their sessions, runs and logs (lifetime cost stays)",
+            Self::Quests => "finished, failed and cancelled tasks with their sessions, runs and logs (lifetime cost stays)",
             Self::Activity => "activity feed events, including cleared bell items",
-            Self::QuestFolders => "folders and temp folders of closed quests on your devices (worktrees, test databases and scratch files; branches, commits and pull requests stay)",
-            Self::Caches => "rebuildable build caches on your devices: the cargo target, node_modules and .next folders of every quest that is not building right now, plus the shared dependency caches (source, branches, commits and unsaved work are never touched; the next build is just slower)",
+            Self::QuestFolders => "folders and temp folders of closed tasks on your devices (worktrees, test databases and scratch files; branches, commits and pull requests stay)",
+            Self::Caches => "rebuildable build caches on your devices: the cargo target, node_modules and .next folders of every task that is not building right now, plus the shared dependency caches (source, branches, commits and unsaved work are never touched; the next build is just slower)",
         }
     }
 }
@@ -540,10 +540,9 @@ mod tests {
 
     #[tokio::test]
     async fn cleanups_preview_then_remove_only_old_data_and_keep_totals() -> Result<()> {
-        let Ok(url) = std::env::var("CLEANUP_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, world_role) VALUES ($1, 'write') RETURNING id")
@@ -741,10 +740,9 @@ mod tests {
 
     #[tokio::test]
     async fn run_logs_keep_what_the_fork_size_estimate_reads() -> Result<()> {
-        let Ok(url) = std::env::var("CLEANUP_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, world_role) VALUES ($1, 'write') RETURNING id")

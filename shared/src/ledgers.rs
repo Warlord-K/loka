@@ -37,9 +37,9 @@ impl PromptScaffold {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScaffoldMode {
-    #[default]
     Standard,
     Frontier,
+    #[default]
     Ab,
 }
 
@@ -55,7 +55,7 @@ impl ScaffoldMode {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "standard" | "off" | "0" | "false" => Some(Self::Standard),
-            "frontier" | "on" | "1" | "true" => Some(Self::Frontier),
+            "frontier" | "lean" | "on" | "1" | "true" => Some(Self::Frontier),
             "ab" | "a/b" | "split" | "experiment" => Some(Self::Ab),
             _ => None,
         }
@@ -435,8 +435,10 @@ pub fn aggregate_scaffold_comparison(samples: &[ScaffoldSample], frontier_models
 pub struct RunMeter {
     pub tool_calls: Option<u64>,
     pub context_pct: Option<u8>,
+    pub compaction_active: bool,
     pub cost_usd: Option<f64>,
     pub elapsed_secs: Option<i64>,
+    pub timeout_secs: Option<i64>,
     pub budget_left_usd: Option<f64>,
     pub wakes_left: Option<i64>,
 }
@@ -459,20 +461,78 @@ fn format_elapsed(secs: i64) -> String {
     }
 }
 
+fn format_elapsed_short(secs: i64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 && secs % 60 == 0 {
+        format!("{}m", secs / 60)
+    } else {
+        format_elapsed(secs)
+    }
+}
+
+fn format_timeout_limit(secs: i64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs <= 3600 && secs % 60 == 0 {
+        format!("{}m", secs / 60)
+    } else if secs % 3600 == 0 {
+        format!("{}h", secs / 3600)
+    } else {
+        format_elapsed(secs)
+    }
+}
+
+pub fn meter_under_pressure(meter: &RunMeter) -> bool {
+    let time_pressure = match (meter.elapsed_secs.filter(|&s| s > 0), meter.timeout_secs.filter(|&t| t > 0)) {
+        (Some(elapsed), Some(limit)) => elapsed.saturating_mul(100) / limit >= 60 || limit.saturating_sub(elapsed) <= 600,
+        _ => false,
+    };
+    let spend_pressure = match meter.budget_left_usd.filter(|v| v.is_finite() && *v >= 0.0) {
+        Some(left) if left <= 2.0 => true,
+        Some(left) => meter
+            .cost_usd
+            .filter(|c| c.is_finite() && *c > 0.0)
+            .is_some_and(|spent| left / (spent + left) <= 0.25),
+        None => false,
+    };
+    let wake_pressure = meter.wakes_left.is_some_and(|w| w <= 1);
+    let context_pressure = !meter.compaction_active && meter.context_pct.is_some_and(|p| p >= 70);
+    time_pressure || spend_pressure || wake_pressure || context_pressure
+}
+
+pub fn should_emit_meter(meter: &RunMeter, prev_tools: Option<u64>, elapsed_since_last_secs: Option<u64>) -> bool {
+    let Some(prev) = prev_tools else {
+        return true;
+    };
+    if meter_under_pressure(meter) {
+        return elapsed_since_last_secs.is_none_or(|s| s >= 30);
+    }
+    if elapsed_since_last_secs.is_some_and(|s| s >= 120) {
+        return true;
+    }
+    meter.tool_calls.is_some_and(|now| now >= prev.saturating_add(10))
+}
+
 pub fn format_meter(meter: &RunMeter) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(tools) = meter.tool_calls.filter(|&n| n > 0) {
         let unit = if tools == 1 { "tool" } else { "tools" };
         parts.push(format!("{tools} {unit}"));
     }
-    if let Some(pct) = meter.context_pct.filter(|&p| p > 0) {
-        parts.push(format!("ctx {}%", pct.min(100)));
+    if !meter.compaction_active {
+        if let Some(pct) = meter.context_pct.filter(|&p| p > 0) {
+            parts.push(format!("ctx {}%", pct.min(100)));
+        }
     }
     if let Some(cost) = meter.cost_usd.filter(|c| c.is_finite() && *c > 0.0) {
         parts.push(format_usd(cost));
     }
-    if let Some(secs) = meter.elapsed_secs.filter(|&s| s > 0) {
-        parts.push(format_elapsed(secs));
+    match (meter.elapsed_secs.filter(|&s| s > 0), meter.timeout_secs.filter(|&t| t > 0)) {
+        (Some(secs), Some(limit)) => parts.push(format!("{}/{}", format_elapsed_short(secs), format_timeout_limit(limit))),
+        (None, Some(limit)) => parts.push(format!("0s/{}", format_timeout_limit(limit))),
+        (Some(secs), None) => parts.push(format_elapsed(secs)),
+        (None, None) => {}
     }
     let left_usd = meter.budget_left_usd.filter(|v| v.is_finite() && *v >= 0.0);
     let left_wakes = meter.wakes_left.filter(|&w| w >= 0);
@@ -817,6 +877,7 @@ impl WorldStore {
             context_tokens: i64,
             cost_usd: f64,
             elapsed_secs: Option<i64>,
+            timeout_secs: i64,
             tool_calls: i64,
             live_bytes: i64,
         }
@@ -828,9 +889,10 @@ impl WorldStore {
                    s.model,
                    s.context_tokens,
                    r.cost_usd::float8 AS cost_usd,
-                   CASE WHEN r.started_at IS NOT NULL THEN GREATEST(EXTRACT(EPOCH FROM COALESCE(r.finished_at, NOW()) - r.started_at)::bigint, 0) ELSE NULL END AS elapsed_secs,
-                   (SELECT COUNT(*)::bigint FROM session_run_events e WHERE e.run_id = r.id AND e.kind = 'tool') AS tool_calls,
-                   (octet_length(COALESCE(r.prompt, '')) + COALESCE((SELECT SUM(GREATEST(COALESCE(e.raw_bytes, 0), octet_length(e.body))) FROM session_run_events e WHERE e.run_id = r.id AND e.kind IN ('text', 'tool', 'result', 'error')), 0))::bigint AS live_bytes
+                  CASE WHEN r.started_at IS NOT NULL THEN GREATEST(EXTRACT(EPOCH FROM COALESCE(r.finished_at, NOW()) - r.started_at)::bigint, 0) ELSE NULL END AS elapsed_secs,
+                  r.timeout_secs::bigint AS timeout_secs,
+                  (SELECT COUNT(*)::bigint FROM session_run_events e WHERE e.run_id = r.id AND e.kind = 'tool') AS tool_calls,
+                  (octet_length(COALESCE(r.prompt, '')) + COALESCE((SELECT SUM(GREATEST(COALESCE(e.raw_bytes, 0), octet_length(e.body))) FROM session_run_events e WHERE e.run_id = r.id AND e.kind IN ('text', 'tool', 'result', 'error')), 0))::bigint AS live_bytes
                  FROM session_runs r
                  JOIN agent_sessions s ON s.id = r.session_id
                  WHERE r.id = $1",
@@ -846,9 +908,10 @@ impl WorldStore {
                    s.model,
                    s.context_tokens,
                    r.cost_usd::float8 AS cost_usd,
-                   CASE WHEN r.started_at IS NOT NULL THEN GREATEST(EXTRACT(EPOCH FROM COALESCE(r.finished_at, NOW()) - r.started_at)::bigint, 0) ELSE NULL END AS elapsed_secs,
-                   (SELECT COUNT(*)::bigint FROM session_run_events e WHERE e.run_id = r.id AND e.kind = 'tool') AS tool_calls,
-                   (octet_length(COALESCE(r.prompt, '')) + COALESCE((SELECT SUM(GREATEST(COALESCE(e.raw_bytes, 0), octet_length(e.body))) FROM session_run_events e WHERE e.run_id = r.id AND e.kind IN ('text', 'tool', 'result', 'error')), 0))::bigint AS live_bytes
+                  CASE WHEN r.started_at IS NOT NULL THEN GREATEST(EXTRACT(EPOCH FROM COALESCE(r.finished_at, NOW()) - r.started_at)::bigint, 0) ELSE NULL END AS elapsed_secs,
+                  r.timeout_secs::bigint AS timeout_secs,
+                  (SELECT COUNT(*)::bigint FROM session_run_events e WHERE e.run_id = r.id AND e.kind = 'tool') AS tool_calls,
+                  (octet_length(COALESCE(r.prompt, '')) + COALESCE((SELECT SUM(GREATEST(COALESCE(e.raw_bytes, 0), octet_length(e.body))) FROM session_run_events e WHERE e.run_id = r.id AND e.kind IN ('text', 'tool', 'result', 'error')), 0))::bigint AS live_bytes
                  FROM session_runs r
                  JOIN agent_sessions s ON s.id = r.session_id
                  WHERE r.session_id = $1 AND r.status = 'running'
@@ -876,13 +939,18 @@ impl WorldStore {
         } else {
             0
         };
-        let context_pct = crate::context::window(&row.backend, &row.model).and_then(|win| {
-            if win <= 0 || used_tokens <= 0 {
-                return None;
-            }
-            let pct = ((used_tokens.saturating_mul(100)) / win).min(100);
-            (pct > 0).then_some(pct as u8)
-        });
+        let compaction_active = crate::context_budget::auto_compaction_active(&row.backend);
+        let context_pct = if compaction_active {
+            None
+        } else {
+            crate::context::window(&row.backend, &row.model).and_then(|win| {
+                if win <= 0 || used_tokens <= 0 {
+                    return None;
+                }
+                let pct = ((used_tokens.saturating_mul(100)) / win).min(100);
+                (pct > 0).then_some(pct as u8)
+            })
+        };
         let raw_cost = if row.cost_usd > 0.0 {
             row.cost_usd
         } else {
@@ -891,8 +959,10 @@ impl WorldStore {
         Ok(Some(RunMeter {
             tool_calls: (row.tool_calls > 0).then_some(row.tool_calls as u64),
             context_pct,
+            compaction_active,
             cost_usd: (raw_cost.is_finite() && raw_cost > 0.0).then_some(raw_cost),
             elapsed_secs: row.elapsed_secs.filter(|&s| s > 0),
+            timeout_secs: (row.timeout_secs > 0).then_some(row.timeout_secs),
             budget_left_usd: budget.as_ref().map(|b| (b.max_spend_usd - b.spend_usd).max(0.0)),
             wakes_left: budget.as_ref().map(|b| (i64::from(b.max_wakes) - b.wakes_used).max(0)),
         }))
@@ -1064,7 +1134,7 @@ mod tests {
 
     #[tokio::test]
     async fn ledgers_and_scoped_rules_round_trip_in_postgres() {
-        let Ok(url) = std::env::var("LEDGERS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await.expect("test database") else {
             return;
         };
         let options = url
@@ -1374,9 +1444,18 @@ mod tests {
 
     #[test]
     fn model_tier_and_scaffold_ab_selection() {
-        use crate::starter_team::{is_frontier_model, model_tier, ModelTier};
+        use crate::starter_team::{is_frontier_model, model_tier, ModelTier, CLAUDE_FRONTIER_SUBSTRINGS, FRONTIER_SUBSTRINGS};
 
-        for model in ["opus", "claude-opus-4-6", "sonnet", "gpt-5.4", "gpt-5.3-codex", "google-vertex/gemini-4-neon", "gemini-3-pro", "o3", "openai/o4", "fal/kimi-k3", "composer-2.5"] {
+        for prefix in CLAUDE_FRONTIER_SUBSTRINGS {
+            assert!(FRONTIER_SUBSTRINGS.contains(prefix), "{prefix} missing from FRONTIER_SUBSTRINGS");
+        }
+        assert_eq!(ScaffoldMode::default(), ScaffoldMode::Ab);
+        assert_eq!(ScaffoldMode::parse("standard"), Some(ScaffoldMode::Standard));
+        assert_eq!(ScaffoldMode::parse("lean"), Some(ScaffoldMode::Frontier));
+        assert_eq!(ScaffoldMode::parse("frontier"), Some(ScaffoldMode::Frontier));
+        assert_eq!(ScaffoldMode::parse("ab"), Some(ScaffoldMode::Ab));
+
+        for model in ["opus", "claude-opus-4-6", "sonnet", "fable", "claude-fable-5-1", "mythos", "claude-mythos-5", "gpt-5.4", "gpt-5.3-codex", "google-vertex/gemini-4-neon", "gemini-3-pro", "o3", "openai/o4", "fal/kimi-k3", "composer-2.5"] {
             assert_eq!(model_tier(model), ModelTier::Frontier, "{model}");
             assert!(is_frontier_model(model), "{model}");
         }
@@ -1388,12 +1467,13 @@ mod tests {
         let task = Uuid::parse_str("785c9c11-25aa-4cd7-8e61-5cae7e176e4f").unwrap();
         assert_eq!(choose_prompt_scaffold(ScaffoldMode::Standard, "opus", task), (PromptScaffold::Standard, ModelTier::Frontier));
         assert_eq!(choose_prompt_scaffold(ScaffoldMode::Frontier, "opus", task), (PromptScaffold::Frontier, ModelTier::Frontier));
+        assert_eq!(choose_prompt_scaffold(ScaffoldMode::Frontier, "fable", task), (PromptScaffold::Frontier, ModelTier::Frontier));
+        assert_eq!(choose_prompt_scaffold(ScaffoldMode::Frontier, "mythos", task), (PromptScaffold::Frontier, ModelTier::Frontier));
         assert_eq!(choose_prompt_scaffold(ScaffoldMode::Frontier, "haiku", task), (PromptScaffold::Standard, ModelTier::Standard));
         assert_eq!(choose_prompt_scaffold(ScaffoldMode::Ab, "gpt-5.4-mini", task), (PromptScaffold::Standard, ModelTier::Standard));
 
         let first = choose_prompt_scaffold(ScaffoldMode::Ab, "opus", task);
         assert_eq!(first, choose_prompt_scaffold(ScaffoldMode::Ab, "opus", task));
-
         let mut frontier_count = 0usize;
         for i in 0u128..200 {
             let id = Uuid::from_u128(0x019a_0000_0000_7000_8000_0000_0000_0000 + i);
@@ -1409,21 +1489,40 @@ mod tests {
         let full = RunMeter {
             tool_calls: Some(4),
             context_pct: Some(28),
+            compaction_active: false,
             cost_usd: Some(0.42),
             elapsed_secs: Some(372),
+            timeout_secs: Some(3600),
             budget_left_usd: Some(4.58),
             wakes_left: Some(6),
         };
         assert_eq!(
             format_meter(&full).as_deref(),
-            Some("[meter: 4 tools · ctx 28% · $0.42 · 6m12s · budget $4.58 / 6 wakes left]")
+            Some("[meter: 4 tools · ctx 28% · $0.42 · 6m12s/60m · budget $4.58 / 6 wakes left]")
+        );
+
+        let compacted = RunMeter {
+            tool_calls: Some(12),
+            context_pct: Some(68),
+            compaction_active: true,
+            cost_usd: Some(0.42),
+            elapsed_secs: Some(720),
+            timeout_secs: Some(3600),
+            budget_left_usd: Some(14.58),
+            wakes_left: Some(7),
+        };
+        assert_eq!(
+            format_meter(&compacted).as_deref(),
+            Some("[meter: 12 tools · $0.42 · 12m/60m · budget $14.58 / 7 wakes left]")
         );
 
         let partial = RunMeter {
             tool_calls: Some(1),
             context_pct: Some(0),
+            compaction_active: true,
             cost_usd: Some(0.0),
             elapsed_secs: Some(45),
+            timeout_secs: None,
             budget_left_usd: Some(15.0),
             wakes_left: Some(1),
         };
@@ -1435,17 +1534,44 @@ mod tests {
         let long = RunMeter {
             tool_calls: Some(12),
             context_pct: Some(105),
+            compaction_active: false,
             cost_usd: Some(0.0042),
             elapsed_secs: Some(3900),
+            timeout_secs: Some(7200),
             budget_left_usd: None,
             wakes_left: None,
         };
         assert_eq!(
             format_meter(&long).as_deref(),
-            Some("[meter: 12 tools · ctx 100% · $0.0042 · 1h05m]")
+            Some("[meter: 12 tools · ctx 100% · $0.0042 · 1h05m/2h]")
         );
 
         assert_eq!(format_meter(&RunMeter::default()), None);
+    }
+
+    #[test]
+    fn meter_emission_cadence_suppresses_noise_until_threshold_or_pressure() {
+        let calm = RunMeter {
+            tool_calls: Some(5),
+            context_pct: Some(85),
+            compaction_active: true,
+            cost_usd: Some(0.20),
+            elapsed_secs: Some(60),
+            timeout_secs: Some(3600),
+            budget_left_usd: Some(14.80),
+            wakes_left: Some(7),
+        };
+        assert!(!meter_under_pressure(&calm));
+        assert!(should_emit_meter(&calm, None, None));
+        assert!(!should_emit_meter(&calm, Some(5), Some(15)));
+        assert!(should_emit_meter(&calm, Some(5), Some(125)));
+        let ten_more = RunMeter { tool_calls: Some(15), ..calm.clone() };
+        assert!(should_emit_meter(&ten_more, Some(5), Some(20)));
+
+        let low_time = RunMeter { elapsed_secs: Some(3100), ..calm.clone() };
+        assert!(meter_under_pressure(&low_time));
+        assert!(!should_emit_meter(&low_time, Some(5), Some(10)));
+        assert!(should_emit_meter(&low_time, Some(5), Some(35)));
     }
 
     #[test]

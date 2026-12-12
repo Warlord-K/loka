@@ -442,10 +442,9 @@ mod tests {
 
     #[tokio::test]
     async fn guests_go_to_asides_and_the_board() -> Result<()> {
-        let Ok(url) = std::env::var("GUESTS_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(4).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string()[..10].to_string();
         let user = |name: &str| {

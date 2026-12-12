@@ -3,7 +3,7 @@
 import { useCallback, useRef, useState } from "react";
 import { LOKA_ROUTES, openAcademy, type Practiced } from "@/lib/loka";
 
-export const PRACTICE_THIS_HINT = "Practice this in the Academy: a lesson with a coach, made once and opened again later";
+export const PRACTICE_THIS_HINT = "Practice this in Learn: a lesson with a coach, made once and opened again later";
 
 export async function practiceThis(reportId: string): Promise<Practiced> {
   const res = await fetch(LOKA_ROUTES.practiceThis(reportId), { method: "POST", cache: "no-store" });

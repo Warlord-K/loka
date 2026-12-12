@@ -149,10 +149,9 @@ mod tests {
 
     #[tokio::test]
     async fn chat_replies_stay_in_their_thread() -> Result<()> {
-        let Ok(url) = std::env::var("CHANNELS_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string()[..10].to_string();
         let mut people = Vec::new();

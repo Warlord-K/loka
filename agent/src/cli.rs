@@ -821,15 +821,27 @@ fn neutralised_git_programs(listed: &str) -> Vec<(String, String)> {
     config
 }
 
-pub(crate) async fn workspace_command(program: &str, dir: &Path) -> tokio::process::Command {
-    let listed = tokio::process::Command::from(workspace_std_command("git", dir, &[]))
+pub(crate) async fn workspace_command_with(
+    program: &str,
+    dir: &Path,
+    apply: impl Fn(&mut std::process::Command),
+) -> tokio::process::Command {
+    let mut probe = workspace_std_command("git", dir, &[]);
+    apply(&mut probe);
+    let listed = tokio::process::Command::from(probe)
         .args(["config", "-z", "--show-scope", "--get-regexp", REPO_GIT_COMMANDS])
         .stdin(std::process::Stdio::null())
         .output()
         .await
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
         .unwrap_or_default();
-    workspace_std_command(program, dir, &neutralised_git_programs(&listed)).into()
+    let mut command = workspace_std_command(program, dir, &neutralised_git_programs(&listed));
+    apply(&mut command);
+    command.into()
+}
+
+pub(crate) async fn workspace_command(program: &str, dir: &Path) -> tokio::process::Command {
+    workspace_command_with(program, dir, |_| {}).await
 }
 
 pub(crate) fn give_to_job_user(path: &Path) -> std::io::Result<()> {
@@ -882,22 +894,79 @@ pub(crate) struct GatePaths {
     pub sockets: Vec<PathBuf>,
 }
 
-pub(crate) fn gate_paths() -> GatePaths {
-    let root = std::env::var_os("WORLD_RUNNER_ROOT").filter(|root| !root.is_empty()).map(PathBuf::from);
-    let alias = launcher_alias_dir();
-    let mut gates = gate_paths_for(root.as_deref(), alias.clone(), crate::github_gate::shims_and_socket());
-    if alias.is_some() {
-        if let Ok(exe) = std::env::current_exe() {
-            gates.readable.extend(both_spellings(&exe));
+fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        if !out.contains(&path) {
+            out.push(path);
         }
     }
+    out
+}
+
+fn runner_sockets_for(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(browser) = crate::browser::socket_for(root) {
+        out.push(browser);
+    }
+    for rel in ["leases/mcp.sock", "leases/mcp-hub.sock", "leases/cmd-hub.sock"] {
+        if let Ok(sock) = socket_path(&root.join(rel)) {
+            out.push(sock);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+pub(crate) fn gate_paths() -> GatePaths {
+    gate_paths_for_run(&BTreeMap::new())
+}
+
+pub(crate) fn gate_paths_for_run(granted: &BTreeMap<String, String>) -> GatePaths {
+    let root = granted
+        .get(crate::browser::ROOT_ENV)
+        .filter(|root| !root.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("WORLD_RUNNER_ROOT").filter(|root| !root.is_empty()).map(PathBuf::from));
+    let alias = launcher_alias_dir();
+    let mut gates = gate_paths_for(root.as_deref(), alias, crate::github_gate::shims_and_socket());
+    if let Ok(exe) = std::env::current_exe() {
+        gates.readable.extend(both_spellings(&exe));
+    }
+    if let Some(mcp_sock) = crate::remote_runner::active_mcp_socket_path() {
+        let spellings = both_spellings(&mcp_sock);
+        gates.sockets.extend(spellings.iter().cloned());
+        gates.readable.extend(spellings);
+    }
+    if let Some(hub) = crate::mcp_hub::get() {
+        let spellings = both_spellings(hub.socket());
+        gates.sockets.extend(spellings.iter().cloned());
+        gates.readable.extend(spellings);
+    }
+    if let Some(hub) = crate::cmd_hub::get() {
+        let spellings = both_spellings(hub.socket());
+        gates.sockets.extend(spellings.iter().cloned());
+        gates.readable.extend(spellings);
+    }
+    if let Some(shims) = granted.get(crate::github_gate::SHIMS_ENV).filter(|v| !v.is_empty()) {
+        gates.readable.extend(both_spellings(Path::new(shims)));
+    }
+    for key in [crate::github_gate::SOCKET_ENV, crate::browser::SOCKET_ENV, crate::screen::SOCKET_ENV] {
+        if let Some(sock) = granted.get(key).filter(|v| !v.is_empty()) {
+            let spellings = both_spellings(Path::new(sock));
+            gates.sockets.extend(spellings.iter().cloned());
+            gates.readable.extend(spellings);
+        }
+    }
+    gates.sockets = dedup_paths(gates.sockets);
+    gates.readable = dedup_paths(gates.readable);
     gates
 }
 
 pub(crate) fn gate_paths_for(runner_root: Option<&Path>, launcher_alias: Option<PathBuf>, github: Option<(&Path, &Path)>) -> GatePaths {
     let sockets: Vec<PathBuf> = runner_root
-        .and_then(|root| crate::browser::socket_for(root).ok())
         .into_iter()
+        .flat_map(runner_sockets_for)
         .chain(github.map(|(_, socket)| socket.to_path_buf()))
         .flat_map(|socket| both_spellings(&socket))
         .collect();
@@ -907,7 +976,7 @@ pub(crate) fn gate_paths_for(runner_root: Option<&Path>, launcher_alias: Option<
         .flat_map(|dir| both_spellings(&dir))
         .chain(sockets.iter().cloned())
         .collect();
-    GatePaths { readable, sockets }
+    GatePaths { readable: dedup_paths(readable), sockets: dedup_paths(sockets) }
 }
 
 fn shell_safe_exe(exe: &Path, temp: &Path) -> Option<String> {
@@ -1428,7 +1497,12 @@ pub fn note_spawn(event_tx: Option<&EventSender>, pid: Option<u32>) {
     let Some(pid) = pid else {
         return;
     };
-    let _ = SPAWN_SINK.try_with(|pids| pids.lock().unwrap().push((pid, process_start(pid))));
+    let _ = SPAWN_SINK.try_with(|pids| {
+        let mut list = pids.lock().unwrap();
+        if !list.iter().any(|(existing, _)| *existing == pid) {
+            list.push((pid, process_start(pid)));
+        }
+    });
     if let Some(tx) = event_tx {
         let _ = tx.send(StreamEvent::Spawned { pid });
     }
@@ -1835,7 +1909,12 @@ pub fn shell_environment_patterns(granted: &BTreeMap<String, String>) -> (Vec<St
         .map(String::from)
         .chain(HOST_SESSION_ENV.iter().map(|name| name.to_string()))
         .chain(HOST_SESSION_PREFIXES.iter().map(|prefix| format!("{prefix}*")))
-        .chain(loka_shared::loka_env::RESERVED_PREFIXES[1..].iter().map(|prefix| format!("{prefix}*")))
+        .chain(
+            loka_shared::loka_env::RESERVED_PREFIXES
+                .iter()
+                .filter(|prefix| !granted.keys().any(|key| key.starts_with(**prefix)))
+                .map(|prefix| format!("{prefix}*")),
+        )
         .collect();
     (include, exclude)
 }
@@ -1855,7 +1934,7 @@ pub(crate) fn passed_on(name: &str) -> bool {
     inherits(name, &loka_shared::providers::env_names().collect::<Vec<_>>(), true)
 }
 
-const RUNTIME_ENV: [&str; 16] = [
+const RUNTIME_ENV: [&str; 18] = [
     crate::browser::LAUNCHER_ENV,
     crate::browser::ROOT_ENV,
     crate::browser::SOCKET_ENV,
@@ -1872,9 +1951,13 @@ const RUNTIME_ENV: [&str; 16] = [
     OUTPUTS_ENV,
     PRIOR_QUEST_DIR_ENV,
     crate::cmd_hub::HOST_EXEC_ENV,
+    AGENT_ID_ENV,
+    SESSION_ID_ENV,
 ];
 pub const WRITABLE_ENV: &str = "LOKA_WRITABLE_PATHS";
 pub const OUTPUTS_ENV: &str = "LOKA_OUTPUTS_DIR";
+pub const AGENT_ID_ENV: &str = "LOKA_AGENT_ID";
+pub const SESSION_ID_ENV: &str = "LOKA_SESSION_ID";
 pub use loka_shared::quests::{prior_quest_prompt_note, PRIOR_QUEST_DIR_ENV};
 
 pub(crate) fn extra_readonly(environment: &BTreeMap<String, String>) -> Vec<PathBuf> {
@@ -2138,6 +2221,7 @@ pub fn configure_child_environment(
         );
         cmd.env(name, value);
     }
+    crate::github_gate::give_shims(cmd, environment);
     Ok(())
 }
 
@@ -2999,7 +3083,17 @@ mod tests {
                 assert!(gates.paths.readable.contains(&spelling), "{} missing in {:?}", spelling.display(), gates.paths.readable);
             }
         }
-        assert_eq!(gates.paths.sockets, [super::both_spellings(&gates.socket), super::both_spellings(&gates.github.join("gate.sock"))].concat());
+        let root = gates.base.join("Application Support").join("runner");
+        let mut expected = super::runner_sockets_for(&root)
+            .into_iter()
+            .chain(std::iter::once(gates.github.join("gate.sock")))
+            .flat_map(|path| super::both_spellings(&path))
+            .collect::<Vec<_>>();
+        let expected = super::dedup_paths(std::mem::take(&mut expected));
+        assert_eq!(gates.paths.sockets, expected);
+        for name in ["browser.sock", "mcp.sock", "mcp-hub.sock", "cmd-hub.sock", "gate.sock"] {
+            assert!(gates.paths.sockets.iter().any(|path| path.file_name().and_then(|n| n.to_str()) == Some(name)), "missing {name}");
+        }
         assert!(!gates.paths.sockets.contains(&gates.alias));
         assert_eq!(super::gate_paths_for(None, None, None), super::GatePaths::default());
     }
@@ -3743,5 +3837,485 @@ pub(crate) mod straddle {
             events.push(event);
         }
         events
+    }
+}
+
+#[cfg(test)]
+mod sandbox_github_gate_matrix_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write_shim(dir: &Path, name: &str) {
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\necho shim\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn resolve_in_path(path_env: &std::ffi::OsStr, tool: &str) -> Option<PathBuf> {
+        std::env::split_paths(path_env)
+            .map(|dir| dir.join(tool))
+            .find(|candidate| candidate.is_file())
+    }
+
+    fn synthetic_pair(path: &Path) -> (PathBuf, PathBuf) {
+        let raw = path.display().to_string();
+        if let Some(rest) = raw.strip_prefix("/private/var/") {
+            (PathBuf::from(format!("/var/{rest}")), path.to_path_buf())
+        } else if let Some(rest) = raw.strip_prefix("/var/") {
+            (path.to_path_buf(), PathBuf::from(format!("/private/var/{rest}")))
+        } else if let Some(rest) = raw.strip_prefix("/private/tmp/") {
+            (PathBuf::from(format!("/tmp/{rest}")), path.to_path_buf())
+        } else if let Some(rest) = raw.strip_prefix("/tmp/") {
+            (path.to_path_buf(), PathBuf::from(format!("/private/tmp/{rest}")))
+        } else {
+            (path.to_path_buf(), path.to_path_buf())
+        }
+    }
+
+    #[test]
+    fn unified_github_gate_and_sandbox_matrix_across_all_clis_and_lifecycles() {
+        let tag = &uuid::Uuid::new_v4().simple().to_string()[..6];
+        let base = std::env::temp_dir().join(format!("lm-{tag}"));
+        let work = base.join("w");
+        let root = base.join("Application Support").join("runner");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(root.join("leases")).unwrap();
+
+        let clis = ["claude", "omp", "opencode", "cursor", "codex"];
+        let lifecycles = ["fresh", "resumed", "rotated_handoff"];
+        let stale_a = "/var/folders/zz/old/T/loka-github-11111/bin";
+        let stale_b = "/private/var/folders/zz/old/T/loka-github-22222/bin";
+
+        for (ci, &cli) in clis.iter().enumerate() {
+            for (li, &lifecycle) in lifecycles.iter().enumerate() {
+                let run_gate_dir = base.join(format!("loka-github-{ci}{li}"));
+                let shims = run_gate_dir.join("bin");
+                std::fs::create_dir_all(&shims).unwrap();
+                write_shim(&shims, "gh");
+                write_shim(&shims, "git");
+                let sock = run_gate_dir.join("s.sock");
+                let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+
+                let (shims_var, shims_priv) = synthetic_pair(&shims);
+                let (sock_var, sock_priv) = synthetic_pair(&sock);
+
+                let mut env = BTreeMap::new();
+                env.insert(crate::github_gate::SHIMS_ENV.to_string(), shims_var.display().to_string());
+                env.insert(crate::github_gate::SOCKET_ENV.to_string(), sock_var.display().to_string());
+                env.insert(crate::browser::ROOT_ENV.to_string(), root.display().to_string());
+                env.insert(AGENT_ID_ENV.to_string(), uuid::Uuid::new_v4().to_string());
+                env.insert(SESSION_ID_ENV.to_string(), uuid::Uuid::new_v4().to_string());
+
+                let incoming_path = match lifecycle {
+                    "fresh" => "/usr/bin:/bin".to_string(),
+                    "resumed" => format!("{stale_a}:/usr/bin:/bin"),
+                    "rotated_handoff" => format!("{stale_a}:{stale_b}:/usr/bin:/bin"),
+                    _ => unreachable!(),
+                };
+                let mut cmd = tokio::process::Command::new(cli);
+                cmd.current_dir(&work).env("PATH", &incoming_path);
+                if lifecycle != "fresh" {
+                    cmd.env("GH_TOKEN", "leaked-token").env("GITHUB_TOKEN", "leaked-token-2");
+                }
+                configure_child_environment(&mut cmd, &env).unwrap();
+
+                let applied: BTreeMap<std::ffi::OsString, Option<std::ffi::OsString>> = cmd
+                    .as_std()
+                    .get_envs()
+                    .map(|(k, v)| (k.to_owned(), v.map(std::ffi::OsStr::to_os_string)))
+                    .collect();
+                let path_val = applied.get(std::ffi::OsStr::new("PATH")).and_then(|v| v.as_ref()).expect("PATH set");
+                let path_dirs: Vec<PathBuf> = std::env::split_paths(path_val).collect();
+                assert_eq!(path_dirs.first().map(PathBuf::as_path), Some(shims_var.as_path()), "{cli}/{lifecycle}: current shims first in PATH");
+                assert!(!path_dirs.iter().any(|d| d == Path::new(stale_a) || d == Path::new(stale_b)), "{cli}/{lifecycle}: stale loka-github-* stripped");
+                assert_eq!(resolve_in_path(path_val, "gh").as_deref(), Some(shims_var.join("gh").as_path()), "{cli}/{lifecycle}: gh resolves to current shim");
+                assert_eq!(resolve_in_path(path_val, "git").as_deref(), Some(shims_var.join("git").as_path()), "{cli}/{lifecycle}: git resolves to current shim");
+                assert_eq!(applied.get(std::ffi::OsStr::new("GH_TOKEN")).and_then(|v| v.as_ref()), None, "{cli}/{lifecycle}: GH_TOKEN cleared");
+                assert_eq!(applied.get(std::ffi::OsStr::new("GITHUB_TOKEN")).and_then(|v| v.as_ref()), None, "{cli}/{lifecycle}: GITHUB_TOKEN cleared");
+
+                if lifecycle == "rotated_handoff" {
+                    let mut unbrokered = tokio::process::Command::new(cli);
+                    unbrokered.current_dir(&work).env("PATH", &incoming_path);
+                    configure_child_environment(&mut unbrokered, &BTreeMap::new()).unwrap();
+                    let unbrokered_path = unbrokered
+                        .as_std()
+                        .get_envs()
+                        .find(|(k, _)| *k == "PATH")
+                        .and_then(|(_, v)| v.map(std::ffi::OsStr::to_os_string))
+                        .expect("unbrokered PATH cleaned");
+                    let unbrokered_dirs: Vec<PathBuf> = std::env::split_paths(&unbrokered_path).collect();
+                    assert!(!unbrokered_dirs.iter().any(|d| d == Path::new(stale_a) || d == Path::new(stale_b)), "{cli}/{lifecycle}: stale stripped even unbrokered");
+                }
+
+                let gates = gate_paths_for_run(&env);
+                let mcp_sock = socket_path(&root.join("leases/mcp.sock")).unwrap();
+                assert!(mcp_sock.starts_with(std::env::temp_dir()), "spaced macOS runner root relocates mcp.sock into temp_dir");
+                assert!(gates.sockets.iter().any(|s| s == &mcp_sock), "{cli}/{lifecycle}: leases/mcp.sock in gate sockets");
+                assert!(gates.readable.iter().any(|r| r == &mcp_sock), "{cli}/{lifecycle}: leases/mcp.sock in gate readable");
+                for spelling in [&shims_var, &shims_priv] {
+                    assert!(gates.readable.contains(spelling), "{cli}/{lifecycle}: gate_paths readable missing {}", spelling.display());
+                }
+                for spelling in [&sock_var, &sock_priv] {
+                    assert!(gates.sockets.contains(spelling), "{cli}/{lifecycle}: gate_paths sockets missing {}", spelling.display());
+                    assert!(gates.readable.contains(spelling), "{cli}/{lifecycle}: gate_paths readable missing {}", spelling.display());
+                }
+
+                match cli {
+                    "claude" => {
+                        let settings = crate::claude::sandbox::settings(
+                            crate::claude::sandbox::Mode::Auto,
+                            &env,
+                            None,
+                            &[work.display().to_string()],
+                            false,
+                        )
+                        .unwrap();
+                        let allow_read: Vec<&str> = settings["sandbox"]["filesystem"]["allowRead"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+                        let allow_write: Vec<&str> = settings["sandbox"]["filesystem"]["allowWrite"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+                        let unix_sockets: Vec<&str> = settings["sandbox"]["network"]["allowUnixSockets"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+                        let deny_read: Vec<&str> = settings["sandbox"]["filesystem"]["denyRead"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+                        for spelling in [&shims_var, &shims_priv] {
+                            let s = spelling.display().to_string();
+                            assert!(allow_read.contains(&s.as_str()), "claude/{lifecycle}: allowRead missing {s}");
+                            assert!(!allow_write.contains(&s.as_str()), "claude/{lifecycle}: shims must not be writable {s}");
+                        }
+                        for spelling in [&sock_var, &sock_priv] {
+                            let s = spelling.display().to_string();
+                            assert!(unix_sockets.contains(&s.as_str()), "claude/{lifecycle}: allowUnixSockets missing {s}");
+                            assert!(allow_read.contains(&s.as_str()), "claude/{lifecycle}: allowRead missing socket {s}");
+                            assert!(!allow_write.contains(&s.as_str()), "claude/{lifecycle}: socket must not be writable {s}");
+                        }
+                        for login in crate::github_gate::HIDDEN_LOGINS {
+                            assert!(deny_read.contains(login), "claude/{lifecycle}: denyRead missing {login}");
+                        }
+                    }
+                    "omp" | "opencode" => {
+                        let spec = crate::sandbox_wrap::Spec {
+                            working_dir: work.clone(),
+                            read_only: false,
+                            readable: Vec::new(),
+                            hidden: Vec::new(),
+                            hide_github_logins: true,
+                            state: Vec::new(),
+                        };
+                        let paths = crate::sandbox_wrap::paths(&spec, &env, None);
+                        let profile = crate::sandbox_wrap::seatbelt_profile(&paths);
+                        assert!(!paths.writable.iter().any(|w| w.starts_with(&shims_priv) || w.starts_with(&sock_priv)), "{cli}/{lifecycle}: gate paths must never be writable");
+                        let (mcp_var, mcp_priv) = synthetic_pair(&mcp_sock);
+                        assert!(
+                            paths.readable.iter().any(|r| r == &mcp_var || r == &mcp_priv)
+                                && paths.sockets.iter().any(|s| s == &mcp_var || s == &mcp_priv),
+                            "{cli}/{lifecycle}: sandbox_wrap must re-open relocated leases/mcp.sock out of hidden temp_dir"
+                        );
+                        for spelling in [&shims_var, &shims_priv] {
+                            let s = format!("(subpath \"{}\")", spelling.display());
+                            assert!(profile.contains(&s), "{cli}/{lifecycle}: seatbelt missing readable shims {s}");
+                        }
+                        for spelling in [&sock_var, &sock_priv, &mcp_var, &mcp_priv] {
+                            let s = format!("(subpath \"{}\")", spelling.display());
+                            assert!(profile.contains("(allow network-outbound (remote unix-socket"), "{cli}/{lifecycle}: seatbelt missing unix-socket rule");
+                            assert!(profile.contains(&s), "{cli}/{lifecycle}: seatbelt missing socket {s}");
+                        }
+                    }
+                    "cursor" => {
+                        let policy = crate::cursor::sandbox::policy_for_run(
+                            crate::claude::sandbox::Mode::Auto,
+                            &work,
+                            crate::cursor::sandbox::PolicyInputs {
+                                readable: &[],
+                                temp: None,
+                                extra_writable: &[],
+                                extra_readonly: &[],
+                                approved_domains: &[],
+                            },
+                            &env,
+                        )
+                        .unwrap();
+                        let read_paths: Vec<&str> = policy["additionalReadPaths"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+                        let write_paths: Vec<&str> = policy["additionalReadwritePaths"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+                        for spelling in [&shims_var, &shims_priv, &sock_var, &sock_priv] {
+                            let s = spelling.display().to_string();
+                            assert!(read_paths.contains(&s.as_str()), "cursor/{lifecycle}: additionalReadPaths missing {s}");
+                            assert!(!write_paths.contains(&s.as_str()), "cursor/{lifecycle}: gate path must not be writable {s}");
+                        }
+                    }
+                    "codex" => {
+                        let (include, exclude) = shell_environment_patterns(&env);
+                        for key in [crate::github_gate::SHIMS_ENV, crate::github_gate::SOCKET_ENV, AGENT_ID_ENV, SESSION_ID_ENV] {
+                            assert!(include.iter().any(|p| p == key), "codex/{lifecycle}: include_only missing {key}");
+                        }
+                        assert!(!exclude.iter().any(|p| p == "WORLD_*"), "codex/{lifecycle}: WORLD_* must not block granted WORLD_GITHUB_*");
+                        assert!(!exclude.iter().any(|p| p == "LOKA_*"), "codex/{lifecycle}: LOKA_* must not block granted LOKA_AGENT_ID/LOKA_SESSION_ID");
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod five_cli_contract_matrix_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    const ALL_CLIS: [&str; 5] = ["claude", "codex", "cursor", "omp", "opencode"];
+
+    fn write_fake_cli(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn canonical_stream_lines(backend: &str) -> Vec<&'static str> {
+        match backend {
+            "claude" => vec![
+                r#"{"type":"system","subtype":"init","session_id":"claude-s1"}"#,
+                r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"echo ok"}}],"usage":{"input_tokens":120,"cache_read_input_tokens":80,"cache_creation_input_tokens":20,"output_tokens":30}}}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu1","content":"ok"}]}}"#,
+                r#"{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"All checks passed."}]}}"#,
+                r#"{"type":"result","session_id":"claude-s1","result":"All checks passed.","total_cost_usd":0.02,"usage":{"input_tokens":120,"cache_read_input_tokens":80,"cache_creation_input_tokens":20,"output_tokens":30}}"#,
+            ],
+            "codex" => vec![
+                r#"{"type":"thread.started","thread_id":"codex-s1"}"#,
+                r#"{"type":"item.started","item":{"id":"cmd1","type":"command_execution","command":"echo ok"}}"#,
+                r#"{"type":"item.completed","item":{"id":"cmd1","type":"command_execution","command":"echo ok","output":"ok"}}"#,
+                r#"{"type":"item.completed","item":{"id":"msg1","type":"agent_message","text":"All checks passed."}}"#,
+                r#"{"type":"turn.completed","usage":{"input_tokens":200,"cached_input_tokens":80,"output_tokens":30}}"#,
+            ],
+            "cursor" => vec![
+                r#"{"type":"system","subtype":"init","session_id":"cursor-s1"}"#,
+                r#"{"type":"tool_call","subtype":"started","call_id":"c1","tool_call":{"shellToolCall":{"args":{"command":"echo ok"}}}}"#,
+                r#"{"type":"tool_call","subtype":"completed","call_id":"c1","tool_call":{"shellToolCall":{"args":{"command":"echo ok"},"result":{"stdout":"ok"}}}}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"All checks passed."}]}}"#,
+                r#"{"type":"result","session_id":"cursor-s1","result":"All checks passed.","usage":{"inputTokens":120,"cacheReadTokens":80,"cacheWriteTokens":20,"outputTokens":30}}"#,
+            ],
+            "omp" => vec![
+                r#"{"type":"session","id":"omp-s1"}"#,
+                r#"{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{"command":"echo ok"}}"#,
+                r#"{"type":"tool_execution_end","toolCallId":"t1","toolName":"bash","result":{"content":[{"type":"text","text":"ok"}]}}"#,
+                r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"All checks passed."}],"usage":{"input":120,"cacheRead":80,"cacheWrite":20,"output":30,"cost":{"total":0.02}}}}"#,
+            ],
+            "opencode" => vec![
+                r#"{"type":"tool_use","sessionID":"opencode-s1","part":{"tool":"Bash","state":{"input":{"command":"echo ok"},"output":"ok"}}}"#,
+                r#"{"type":"text","sessionID":"opencode-s1","part":{"messageID":"m1","text":"All checks passed."}}"#,
+                r#"{"type":"step_finish","sessionID":"opencode-s1","part":{"messageID":"m1","cost":0.02,"tokens":{"input":120,"output":30,"reasoning":0,"cache":{"read":80,"write":20}}}}"#,
+            ],
+            _ => unreachable!(),
+        }
+    }
+
+    fn parse_for_backend(backend: &str, lines: &[String]) -> (Vec<StreamEvent>, Option<String>, Usage) {
+        match backend {
+            "claude" => crate::claude::parse_contract_stream(lines),
+            "codex" => crate::codex::parse_contract_stream(lines),
+            "cursor" => crate::cursor::parse_contract_stream(lines),
+            "omp" => crate::omp::parse_contract_stream(lines),
+            "opencode" => crate::opencode::parse_contract_stream(lines),
+            _ => unreachable!(),
+        }
+    }
+
+    #[tokio::test]
+    async fn five_cli_fake_binaries_normalize_stream_events_and_usage_accounting() {
+        let base = std::env::temp_dir().join(format!("loka-5cli-stream-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+
+        for backend in ALL_CLIS {
+            let payload = canonical_stream_lines(backend).join("\n");
+            let payload_path = base.join(format!("{backend}.ndjson"));
+            std::fs::write(&payload_path, format!("{payload}\n")).unwrap();
+            let bin = write_fake_cli(&base, backend, &format!("cat '{}'", payload_path.display()));
+
+            let mut cmd = tokio::process::Command::new(&bin);
+            configure_child_environment(&mut cmd, &BTreeMap::new()).unwrap();
+            let out = cmd.output().await.unwrap();
+            assert!(out.status.success(), "{backend} fake binary failed");
+            let lines: Vec<String> = String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .map(ToString::to_string)
+                .collect();
+
+            let (events, session_id, usage) = parse_for_backend(backend, &lines);
+            assert_eq!(session_id.as_deref(), Some(format!("{backend}-s1").as_str()), "{backend}: session_id");
+            assert!(
+                events.iter().any(|e| matches!(e, StreamEvent::SessionStarted { session_id } if session_id == &format!("{backend}-s1"))),
+                "{backend}: missing SessionStarted in {events:?}"
+            );
+            assert!(
+                events.iter().any(|e| matches!(e, StreamEvent::ToolUse { .. })),
+                "{backend}: missing ToolUse in {events:?}"
+            );
+            assert!(
+                events.iter().any(|e| matches!(e, StreamEvent::ToolResult { output, .. } if output.contains("ok"))),
+                "{backend}: missing ToolResult in {events:?}"
+            );
+            assert!(
+                events.iter().any(|e| matches!(e, StreamEvent::AssistantText(text) | StreamEvent::TextDelta { text, .. } if text.contains("All checks passed."))),
+                "{backend}: missing assistant text event in {events:?}"
+            );
+            assert!(usage.input_tokens > 0, "{backend}: input_tokens must be positive");
+            assert!(usage.cached_input_tokens > 0, "{backend}: cached_input_tokens must be positive");
+            assert!(usage.output_tokens > 0, "{backend}: output_tokens must be positive");
+            assert!(usage.cache_usage_measured, "{backend}: cache_usage_measured must be true");
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn five_cli_fake_binaries_classify_nonzero_errors_consistently() {
+        let base = std::env::temp_dir().join(format!("loka-5cli-errors-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        let cases = [
+            ("rate_limit", 1, "HTTP 429: rate limit exceeded, please retry later", loka_shared::cli_errors::FailureKind::RateLimited),
+            ("auth", 1, "401 Unauthorized: invalid api key", loka_shared::cli_errors::FailureKind::Auth),
+            ("context", 1, "prompt is too long: maximum context length exceeded", loka_shared::cli_errors::FailureKind::ContextTooLong),
+            ("session_missing", 1, "Error: Session \"ses-missing-1\" not found", loka_shared::cli_errors::FailureKind::SessionMissing),
+        ];
+
+        for backend in ALL_CLIS {
+            for (label, code, message, expected_kind) in cases {
+                let bin = write_fake_cli(
+                    &base,
+                    &format!("{backend}-{label}"),
+                    &format!("printf '%s\\n' \"{message}\" >&2\nexit {code}"),
+                );
+                let mut cmd = tokio::process::Command::new(&bin);
+                configure_child_environment(&mut cmd, &BTreeMap::new()).unwrap();
+                let out = cmd.output().await.unwrap();
+                assert_eq!(out.status.code(), Some(code), "{backend}/{label}: exit code");
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let classified = loka_shared::cli_errors::classify(&format!("{backend} exited with code {code}: {stderr}"));
+                assert_eq!(
+                    classified.as_ref().map(|f| f.kind),
+                    Some(expected_kind),
+                    "{backend}/{label}: classified={classified:?} stderr={stderr}"
+                );
+                if expected_kind == loka_shared::cli_errors::FailureKind::SessionMissing {
+                    assert!(loka_shared::cli_errors::is_session_missing(&stderr), "{backend}: session_missing helper");
+                }
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn five_cli_world_mcp_mounting_and_gh_gate_and_vertex_broker_env_matrix() {
+        let base = std::env::temp_dir().join(format!("loka-5cli-env-{}", uuid::Uuid::new_v4().simple()));
+        let work = base.join("work");
+        let shims = base.join("shims");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&shims).unwrap();
+        let mcp_json = serde_json::json!({
+            "mcpServers": {
+                "world": {
+                    "command": "/usr/local/bin/loka-agent",
+                    "args": ["mcp", "runner"],
+                    "env": { "WORLD_RUNNER_URL": "http://127.0.0.1:9999" }
+                }
+            }
+        })
+        .to_string();
+
+        let mut granted = BTreeMap::new();
+        granted.insert(crate::github_gate::SHIMS_ENV.to_string(), shims.display().to_string());
+        granted.insert(crate::github_gate::SOCKET_ENV.to_string(), base.join("gh.sock").display().to_string());
+        granted.insert("GOOGLE_CLOUD_PROJECT".to_string(), "loka-vertex-proj".to_string());
+        granted.insert("GOOGLE_CLOUD_LOCATION".to_string(), "global".to_string());
+        granted.insert("ANTHROPIC_VERTEX_BASE_URL".to_string(), "http://127.0.0.1:43210".to_string());
+        granted.insert("CLAUDE_CODE_USE_VERTEX".to_string(), "1".to_string());
+
+        let mut opts = CliOptions {
+            working_dir: &work,
+            prompt: "contract check",
+            system_prompt: None,
+            allowed_tools: None,
+            max_turns: 4,
+            model: "sonnet",
+            mcp_config_json: Some(mcp_json.clone()),
+            session_id: None,
+            resume: false,
+            event_tx: None,
+            image_paths: Vec::new(),
+            fork: false,
+            lean: false,
+            effort: None,
+            fast: false,
+            environment: granted.clone(),
+            mcp_has_secrets: false,
+            sensitive: false,
+            rewind_to: None,
+            approval: Approval::Full,
+            steer: SteerSlot::default(),
+            omp_models: None,
+            provider_keys: BTreeMap::new(),
+            readable_files: Vec::new(),
+        };
+
+        for backend in ALL_CLIS {
+            match backend {
+                "claude" => {
+                    assert_eq!(crate::claude::mcp_server_rules(Some(&mcp_json)), "mcp__world");
+                }
+                "codex" => {
+                    let mut cmd = tokio::process::Command::new("codex");
+                    crate::codex::mcp_args(&mut cmd, &opts).unwrap();
+                    let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+                    assert!(args.iter().any(|a| a.contains("mcp_servers.world.command")), "codex args={args:?}");
+                }
+                "cursor" => {
+                    let cli_cfg = crate::cursor::contract_mount_world_mcp(&work, &mcp_json).await.unwrap();
+                    let allowed = cli_cfg.pointer("/permissions/allow").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                    assert!(
+                        allowed.iter().any(|v| v.as_str() == Some("Mcp(plugin-loka-world-world:*)")),
+                        "cursor cli.json missing world MCP permission: {cli_cfg}"
+                    );
+                }
+                "omp" => {
+                    let built = crate::omp::contract_mount_world_mcp(&mcp_json).unwrap();
+                    let parsed: serde_json::Value = serde_json::from_str(&built).unwrap();
+                    assert_eq!(parsed["mcpServers"]["world"]["command"], "/usr/local/bin/loka-agent");
+                }
+                "opencode" => {
+                    let parsed = crate::opencode::contract_mount_world_mcp(&mcp_json).unwrap();
+                    assert_eq!(parsed["mcp"]["world"]["enabled"], true);
+                    assert_eq!(parsed["mcp"]["world"]["type"], "local");
+                }
+                _ => unreachable!(),
+            }
+
+            let bin = write_fake_cli(
+                &base,
+                &format!("env-{backend}"),
+                "printf 'PATH=%s\\nSOCK=%s\\nGH=%s\\nPROJ=%s\\nLOC=%s\\nBASE=%s\\nVERTEX=%s\\n' \"$PATH\" \"$WORLD_GITHUB_GATE\" \"${GH_TOKEN:-}\" \"$GOOGLE_CLOUD_PROJECT\" \"$GOOGLE_CLOUD_LOCATION\" \"$ANTHROPIC_VERTEX_BASE_URL\" \"$CLAUDE_CODE_USE_VERTEX\"",
+            );
+            let mut cmd = tokio::process::Command::new(&bin);
+            cmd.env("GH_TOKEN", "leaked-host-token");
+            opts.environment = granted.clone();
+            configure_child_environment(&mut cmd, &opts.child_environment()).unwrap();
+            let out = cmd.output().await.unwrap();
+            assert!(out.status.success(), "{backend}: env probe failed");
+            let stdout = String::from_utf8(out.stdout).unwrap();
+            let first_path = stdout
+                .lines()
+                .find_map(|line| line.strip_prefix("PATH="))
+                .and_then(|path| path.split(':').next())
+                .unwrap_or("");
+            assert_eq!(first_path, shims.display().to_string(), "{backend}: gh gate shim dir must be first in PATH");
+            assert!(stdout.contains(&format!("SOCK={}", base.join("gh.sock").display())), "{backend}: missing gh gate socket");
+            assert!(stdout.contains("GH=\n"), "{backend}: GH_TOKEN must be stripped");
+            assert!(stdout.contains("PROJ=loka-vertex-proj\n"), "{backend}: missing GOOGLE_CLOUD_PROJECT");
+            assert!(stdout.contains("LOC=global\n"), "{backend}: missing GOOGLE_CLOUD_LOCATION");
+            assert!(stdout.contains("BASE=http://127.0.0.1:43210\n"), "{backend}: missing ANTHROPIC_VERTEX_BASE_URL");
+            assert!(stdout.contains("VERTEX=1\n"), "{backend}: missing CLAUDE_CODE_USE_VERTEX");
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

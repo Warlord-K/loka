@@ -1051,7 +1051,7 @@ export function ChatPanel({
     const questJobs = dedupeAgentJobs(a.jobs);
     const working = questJobs.length > 0;
     const dot = a.status === "error" || a.status === "waiting" || working;
-    const state = a.status === "error" ? "Needs a fix" : a.status === "waiting" ? "Needs you" : a.status === "thinking" ? "Thinking" : working ? `${questJobs.length > 1 ? `${questJobs.length} quests` : "On a quest"}` : "Free";
+    const state = a.status === "error" ? "Needs a fix" : a.status === "waiting" ? "Needs you" : a.status === "thinking" ? "Thinking" : working ? `${questJobs.length > 1 ? `${questJobs.length} tasks` : "On a task"}` : "Free";
     return (
       <li key={a.id}>
         <button type="button" onClick={() => selectAgent(a.id)} title={`${a.name}, ${state.toLowerCase()}`} data-chat-item data-current={on || undefined} data-unread={unread > 0 || undefined} className={cn(NAV_ITEM, on ? NAV_ON : NAV_OFF)}>

@@ -366,10 +366,9 @@ mod tests {
     use sqlx::PgPool;
 
     async fn connect() -> Result<Option<(PgPool, WorldStore, RunnerStore, String)>> {
-        let Ok(url) = std::env::var("TERMINAL_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(None);
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         Ok(Some((pool.clone(), WorldStore::new(pool.clone()), RunnerStore::new(pool), Uuid::new_v4().simple().to_string()[..8].to_string())))
     }
 

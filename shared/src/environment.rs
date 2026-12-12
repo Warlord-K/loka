@@ -1228,10 +1228,9 @@ mod tests {
 
     #[tokio::test]
     async fn transfer_moves_owner_and_lists_wanted_keys() -> Result<()> {
-        let Ok(url) = std::env::var("TRANSFER_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let mut users = Vec::new();
@@ -1370,7 +1369,7 @@ mod tests {
 
     #[tokio::test]
     async fn bulk_save_marks_vault_references_on_insert_and_update() -> Result<()> {
-        let Ok(url) = std::env::var("KEYS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         initialize_for_tests();
@@ -1410,7 +1409,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_provider_keys_are_not_counted_as_the_owners_own() -> Result<()> {
-        let Ok(url) = std::env::var("KEYS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         initialize_for_tests();
@@ -1542,10 +1541,9 @@ mod tests {
 
     #[tokio::test]
     async fn kit_dedupe_key_versions_and_rotation() -> Result<()> {
-        let Ok(url) = std::env::var("KIT_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let user: Uuid = sqlx::query_scalar("INSERT INTO users (email, world_role) VALUES ($1, 'write') RETURNING id")
@@ -1693,7 +1691,7 @@ mod tests {
 
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
-        let Ok(database_url) = std::env::var("WORLD_ENVIRONMENT_TEST_DATABASE_URL") else {
+        let Some(database_url) = crate::test_db::url().await? else {
             return Ok(());
         };
         const CHILD: &str = "WORLD_ENVIRONMENT_DATABASE_TEST_CHILD";
@@ -1702,7 +1700,7 @@ mod tests {
                 .arg("--exact")
                 .arg("environment::tests::postgres_environment_lifecycle")
                 .env(CHILD, "1")
-                .env("WORLD_ENVIRONMENT_TEST_DATABASE_URL", &database_url)
+                .env("TEST_DATABASE_URL", &database_url)
                 .env("WORLD_SECRETS_KEY", STANDARD.encode([9u8; 32]))
                 .status()?;
             assert!(status.success());

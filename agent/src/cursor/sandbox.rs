@@ -128,10 +128,19 @@ pub(crate) struct PolicyInputs<'a> {
     pub approved_domains: &'a [String],
 }
 
+#[cfg(test)]
 pub(crate) fn policy(mode: Mode, working_dir: &Path, inputs: PolicyInputs<'_>) -> Option<Value> {
     policy_with_gates(mode, working_dir, inputs, crate::cli::gate_paths(), std::env::var_os("PATH").as_deref())
 }
 
+pub(crate) fn policy_for_run(
+    mode: Mode,
+    working_dir: &Path,
+    inputs: PolicyInputs<'_>,
+    granted: &std::collections::BTreeMap<String, String>,
+) -> Option<Value> {
+    policy_with_gates(mode, working_dir, inputs, crate::cli::gate_paths_for_run(granted), std::env::var_os("PATH").as_deref())
+}
 fn policy_with_gates(
     mode: Mode,
     working_dir: &Path,
@@ -150,7 +159,8 @@ fn policy_with_gates(
         .flat_map(|p| crate::cli::both_spellings(p))
         .chain(readonly_dirs.iter().cloned())
         .collect();
-    read.extend(gates.readable);
+    let gate_readonly: Vec<PathBuf> = gates.readable.iter().chain(&gates.sockets).cloned().collect();
+    read.extend(gate_readonly.iter().cloned());
     let mut write: Vec<PathBuf> = inputs.temp.map(crate::cli::both_spellings).unwrap_or_default();
     write.extend(crate::cli::own_temp_dirs(working_dir));
     write.extend(inputs.extra_writable.iter().flat_map(|p| crate::cli::both_spellings(p)));
@@ -165,8 +175,8 @@ fn policy_with_gates(
         read.extend(std::env::var_os("SSH_AUTH_SOCK").filter(|v| !v.is_empty()).map(PathBuf::from));
         write.extend(crate::claude::sandbox::OWNER_WRITABLE_HOME.iter().map(|rel| home.join(rel)));
     }
-    if !readonly_dirs.is_empty() {
-        write.retain(|path| !under_any_readonly(path, &readonly_dirs));
+    if !readonly_dirs.is_empty() || !gate_readonly.is_empty() {
+        write.retain(|path| !under_any_readonly(path, &readonly_dirs) && !under_any_readonly(path, &gate_readonly));
     }
     let owner_allow = || {
         let mut allow: Vec<String> = crate::claude::sandbox::GITHUB_HOSTS

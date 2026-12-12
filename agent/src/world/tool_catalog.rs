@@ -15,6 +15,7 @@ const GATEWAY_MIN_BYTES: usize = 6 * 1024;
 pub enum Role {
     Main,
     Quest,
+    Review,
     Quick,
     Aside,
     Server,
@@ -103,7 +104,10 @@ fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
 fn claude_model(model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
     let model = model.rsplit('/').next().unwrap_or(&model);
-    ["opus", "sonnet", "haiku", "fable", "claude", "best", "default"].iter().any(|prefix| model.starts_with(prefix))
+    loka_shared::starter_team::CLAUDE_FRONTIER_SUBSTRINGS
+        .iter()
+        .chain(["haiku", "claude", "best", "default"].iter())
+        .any(|prefix| model.starts_with(prefix))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -131,7 +135,8 @@ pub fn core(role: Role) -> &'static [&'static str] {
         Role::Main => &[
             "world_agents", "list_tasks", "create_task", "start_task", "message_agent", "my_sessions", "message_session", "find_messages", "list_reports", "get_report", "write_report", "read_my_notes", "read_skill", "features",
         ],
-        Role::Quest => &["my_quest", "attach_repo", "ask_agent", "message_agent", "get_report", "write_report", "show_media", "features"],
+        Role::Quest => &["my_quest", "attach_repo", "wait_for_condition", "submit_report", "report_harness_issue", "ask_agent", "message_agent", "get_report", "write_report", "show_media", "features"],
+        Role::Review => &["submit_verdict", "report_harness_issue"],
         Role::Quick => &["world_agents", "list_tasks", "create_task", "message_agent", "find_messages", "list_reports", "get_report", "write_report", "features"],
         Role::Aside => &["world_agents", "list_tasks", "agent_activity", "find_messages", "list_reports", "get_report", "features"],
         Role::Server => &[],
@@ -145,6 +150,7 @@ pub fn estimate_schema_bytes(delivery: Delivery, role: Role, external_servers: u
         (Role::Quick, Delivery::Full) => 36_000,
         (Role::Aside, Delivery::Full) => 8_000,
         (Role::Quest, Delivery::Full) => 5_000,
+        (Role::Review, Delivery::Full) => 1_500,
         (role, Delivery::Native) => core(role).len() * 480 + 2_400,
         (role, Delivery::Index) => (core(role).len() + 2) * 480,
     };
@@ -512,6 +518,8 @@ mod tests {
     #[test]
     fn delivery_follows_cli_model_version_and_route() {
         assert_eq!(delivery_for("claude", "opus", &facts(Some("2.1.330"), true)), Delivery::Native);
+        assert_eq!(delivery_for("claude", "fable", &facts(Some("2.1.330"), true)), Delivery::Native);
+        assert_eq!(delivery_for("claude", "mythos", &facts(Some("2.1.330"), true)), Delivery::Native);
         assert_eq!(delivery_for("claude", "claude-sonnet-4-5", &facts(Some("2.1.7"), true)), Delivery::Native);
         assert_eq!(delivery_for("claude", "sonnet", &facts(Some("2.1.6"), true)), Delivery::Index);
         assert_eq!(delivery_for("claude", "sonnet", &facts(Some("2.0.76"), true)), Delivery::Index);
@@ -558,5 +566,168 @@ mod tests {
         assert!(!gateway_worthwhile(&fixture()));
         let big: Vec<Value> = (0..30).map(|i| tool(&format!("t{i}"), &"d".repeat(300))).collect();
         assert!(gateway_worthwhile(&big));
+    }
+
+    fn strip_cfg_test_blocks(source: &str) -> String {
+        let lines: Vec<&str> = source.lines().collect();
+        let mut out = Vec::with_capacity(lines.len());
+        let mut i = 0;
+        while i < lines.len() {
+            if lines[i].trim() == "#[cfg(test)]" {
+                i += 1;
+                let mut depth: i32 = 0;
+                let mut seen_brace = false;
+                while i < lines.len() {
+                    let line = lines[i];
+                    if line.contains('{') {
+                        seen_brace = true;
+                    }
+                    depth += line.matches('{').count() as i32;
+                    depth -= line.matches('}').count() as i32;
+                    i += 1;
+                    if seen_brace && depth <= 0 {
+                        break;
+                    }
+                }
+                continue;
+            }
+            out.push(lines[i]);
+            i += 1;
+        }
+        out.join("\n")
+    }
+
+    fn extract_quoted_names(slice: &str, out: &mut BTreeSet<String>) {
+        let mut rest = slice;
+        while let Some(start) = rest.find('"') {
+            rest = &rest[start + 1..];
+            let Some(end) = rest.find('"') else {
+                break;
+            };
+            let name = &rest[..end];
+            if !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+                out.insert(name.to_string());
+            }
+            rest = &rest[end + 1..];
+        }
+    }
+
+    fn extract_world_tool_names() -> BTreeSet<String> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/world");
+        let mut names = BTreeSet::new();
+        for entry in std::fs::read_dir(&dir).expect("read agent/src/world").flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("read world rs");
+            let prod = strip_cfg_test_blocks(&source);
+            let mut rest = prod.as_str();
+            while let Some(pos) = rest.find("tool(") {
+                let prev = rest[..pos].chars().next_back();
+                let is_boundary = prev.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+                rest = &rest[pos + 5..];
+                if !is_boundary {
+                    continue;
+                }
+                let trimmed = rest.trim_start();
+                if let Some(after_quote) = trimmed.strip_prefix('"') {
+                    if let Some(end) = after_quote.find('"') {
+                        let name = &after_quote[..end];
+                        let after = after_quote[end + 1..].trim_start();
+                        if after.starts_with(',') && !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+                            names.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+            let mut const_rest = prod.as_str();
+            while let Some(pos) = const_rest.find("TOOLS: &[&str] = &[") {
+                const_rest = &const_rest[pos + 19..];
+                if let Some(end) = const_rest.find("];") {
+                    extract_quoted_names(&const_rest[..end], &mut names);
+                    const_rest = &const_rest[end + 2..];
+                }
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn every_create_tool_has_crud_parity_or_explicit_exemption() {
+        let tools = extract_world_tool_names();
+        assert!(tools.len() >= 150, "expected >=150 world tools, found {}", tools.len());
+        let creates: Vec<&str> = tools.iter().map(String::as_str).filter(|name| name.starts_with("create_")).collect();
+        assert!(!creates.is_empty(), "expected create_* tools");
+
+        let shared_read: &[(&str, &str)] = &[
+            ("create_course", "list_items"),
+            ("create_adventure", "list_items"),
+        ];
+        let shared_update: &[(&str, &str)] = &[
+            ("create_challenge", "edit_item"),
+            ("create_course", "edit_item"),
+            ("create_adventure", "edit_item"),
+        ];
+        let shared_delete: &[(&str, &str)] = &[
+            ("create_canvas", "delete_report"),
+            ("create_practice", "delete_report"),
+            ("create_challenge", "remove_item"),
+            ("create_course", "remove_item"),
+            ("create_adventure", "remove_item"),
+        ];
+        let no_delete_exemptions: &[&str] = &["create_region", "create_channel"];
+
+        for &(create_name, target) in shared_read.iter().chain(shared_update).chain(shared_delete) {
+            assert!(tools.contains(create_name), "stale CRUD mapping for missing tool {create_name}");
+            assert!(tools.contains(target), "CRUD mapping target {target} for {create_name} does not exist");
+        }
+        for &exempt in no_delete_exemptions {
+            assert!(tools.contains(exempt), "stale delete exemption for missing tool {exempt}");
+        }
+
+        let mut missing = Vec::new();
+        for create_name in creates {
+            let noun = &create_name["create_".len()..];
+            let has_read = shared_read.iter().any(|&(c, _)| c == create_name)
+                || [
+                    format!("list_{noun}s"),
+                    format!("list_{noun}"),
+                    format!("read_{noun}"),
+                    format!("get_{noun}"),
+                    format!("search_{noun}s"),
+                    format!("world_{noun}s"),
+                ]
+                .iter()
+                .any(|candidate| tools.contains(candidate));
+            let has_update = shared_update.iter().any(|&(c, _)| c == create_name)
+                || [
+                    format!("update_{noun}"),
+                    format!("edit_{noun}"),
+                    format!("{noun}_update_items"),
+                    format!("add_to_{noun}"),
+                ]
+                .iter()
+                .any(|candidate| tools.contains(candidate));
+            let has_delete = no_delete_exemptions.contains(&create_name)
+                || shared_delete.iter().any(|&(c, _)| c == create_name)
+                || [format!("delete_{noun}"), format!("remove_{noun}")]
+                    .iter()
+                    .any(|candidate| tools.contains(candidate));
+            if !has_read {
+                missing.push(format!("{create_name}: missing read/list tool"));
+            }
+            if !has_update {
+                missing.push(format!("{create_name}: missing update/edit tool"));
+            }
+            if !has_delete {
+                missing.push(format!("{create_name}: missing delete/remove tool (or explicit exemption)"));
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "Every create_* tool needs matching read/update/delete parity or an explicit exemption:\n{}",
+            missing.join("\n")
+        );
     }
 }

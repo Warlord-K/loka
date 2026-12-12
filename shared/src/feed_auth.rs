@@ -692,7 +692,7 @@ mod tests {
 
     #[tokio::test]
     async fn webhook_secrets_reveal_once_rotate_and_grace() -> Result<()> {
-        let Ok(url) = std::env::var("FEEDS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         environment::initialize_for_tests();

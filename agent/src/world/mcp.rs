@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
@@ -34,11 +35,12 @@ const NOTE_COLOR_HELP: &str = "Sticky note colour on the person's board: lemon, 
 const NOTE_SIZE_HELP: &str = "Sticky note size: small (short, scrolls), medium (default) or large (two columns wide)";
 const NOTE_POSITION_HELP: &str = "Place on the board, 1 is first; notes without one come after, oldest first";
 
-pub(crate) struct Server {
+pub struct Server {
     store: WorldStore,
     db: Database,
     caller: WorldAgent,
     read_only: bool,
+    review: bool,
     on_shared_device: bool,
     quest: Option<Uuid>,
     session: Option<Uuid>,
@@ -353,8 +355,8 @@ fn actions_schema() -> Value {
 }
 
 impl Server {
-    pub(crate) fn new(store: WorldStore, db: Database, caller: WorldAgent) -> Self {
-        Self { store, db, caller, read_only: false, on_shared_device: false, quest: None, session: None, run: None, quick: None, aside: false, aside_session: None, delivery: Delivery::Full, asking: false, scheduled_check: false, transcripts: None, result_scope: Uuid::new_v4() }
+    pub fn new(store: WorldStore, db: Database, caller: WorldAgent) -> Self {
+        Self { store, db, caller, read_only: false, review: false, on_shared_device: false, quest: None, session: None, run: None, quick: None, aside: false, aside_session: None, delivery: Delivery::Full, asking: false, scheduled_check: false, transcripts: None, result_scope: Uuid::new_v4() }
     }
     #[allow(dead_code)]
     pub(crate) fn with_transcripts(self, transcripts: Option<Arc<dyn TranscriptFetcher>>) -> Self {
@@ -404,16 +406,44 @@ impl Server {
         Self { run, ..self }
     }
 
-    async fn quest_meter(&self) -> Option<String> {
-        if !self.read_only || self.quest.is_none() || self.run.is_none() {
+    async fn quest_meter(&self, tool_name: &str) -> Option<String> {
+        if !self.read_only || self.review || self.quest.is_none() || self.run.is_none() || meter_silent_for(tool_name) {
             return None;
         }
-        self.store
+        let run_id = self.run?;
+        let prev = {
+            let guard = meter_emits().lock().unwrap();
+            guard.get(&run_id).copied()
+        };
+        if let Some(stamp) = prev {
+            if stamp.emitted_at.elapsed().as_secs() < 30 {
+                return None;
+            }
+        }
+        let meter = self
+            .store
             .run_meter(self.run, self.session, self.quest)
             .await
             .ok()
-            .flatten()
-            .and_then(|meter| loka_shared::ledgers::format_meter(&meter))
+            .flatten()?;
+        let prev_tools = prev.map(|s| s.tool_calls);
+        let elapsed_since = prev.map(|s| s.emitted_at.elapsed().as_secs());
+        if !loka_shared::ledgers::should_emit_meter(&meter, prev_tools, elapsed_since) {
+            return None;
+        }
+        let formatted = loka_shared::ledgers::format_meter(&meter)?;
+        let mut guard = meter_emits().lock().unwrap();
+        if guard.len() >= 512 && !guard.contains_key(&run_id) {
+            guard.clear();
+        }
+        guard.insert(
+            run_id,
+            MeterStamp {
+                emitted_at: std::time::Instant::now(),
+                tool_calls: meter.tool_calls.unwrap_or(0),
+            },
+        );
+        Some(formatted)
     }
 
     #[allow(dead_code)]
@@ -422,7 +452,12 @@ impl Server {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn in_scheduled_check(self) -> Self {
+    pub(crate) fn in_review(self) -> Self {
+        Self { read_only: true, review: true, ..self }
+    }
+
+    #[allow(dead_code)]
+    pub fn in_scheduled_check(self) -> Self {
         Self { scheduled_check: true, ..self }
     }
 
@@ -478,6 +513,12 @@ impl Server {
     }
 
     fn allows(&self, name: &str) -> bool {
+        if self.review {
+            return quest::REVIEW_TOOLS.contains(&name);
+        }
+        if name == "submit_verdict" {
+            return false;
+        }
         if self.scheduled_check {
             if self.on_shared_device || !scheduled_check_tool_allowed(name) {
                 return false;
@@ -491,7 +532,9 @@ impl Server {
     }
 
     fn tool_role(&self) -> ToolRole {
-        if self.quick.is_some() {
+        if self.review {
+            ToolRole::Review
+        } else if self.quick.is_some() {
             ToolRole::Quick
         } else if self.aside {
             ToolRole::Aside
@@ -506,9 +549,16 @@ impl Server {
         Catalog::new(self.tool_role(), delivery.unwrap_or(self.delivery), self.listed_tools())
     }
 
+    fn hook_scope(&self) -> Uuid {
+        self.run.unwrap_or(self.result_scope)
+    }
+
     fn unwrapped_call(&self, params: &Value, delivery: Delivery) -> std::result::Result<(String, Value), (String, bool)> {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+        let args = match params.get("arguments") {
+            None | Some(Value::Null) => json!({}),
+            Some(value) => value.clone(),
+        };
         if delivery != Delivery::Index {
             return Ok((name, args));
         }
@@ -538,7 +588,7 @@ impl Server {
         tools
     }
 
-    pub(crate) async fn jsonrpc(&self, msg: &Value) -> Option<Value> {
+    pub async fn jsonrpc(&self, msg: &Value) -> Option<Value> {
         let id = msg.get("id")?.clone();
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
@@ -558,22 +608,38 @@ impl Server {
                 let (name, args) = match self.unwrapped_call(&params, delivery) {
                     Ok(call) => call,
                     Err((text, is_error)) => {
-                        let meter = if !is_error { self.quest_meter().await } else { None };
-                        let content = tool_result_content(text, meter.as_deref());
+                        let meter = None;
+                        let content = tool_result_content(text, meter);
                         return Some(json!({ "jsonrpc": "2.0", "id": id, "result": { "content": content, "isError": is_error } }));
                     }
                 };
                 let name = name.as_str();
-                let outcome = if self.allows(name) {
-                    self.call(name, &args).await
-                } else if self.quick.is_some() {
-                    Err(anyhow!("{name} is not available in a quick chat. Nothing here changes your memory unless your person agrees; use offer_memory for one line worth keeping."))
-                } else if self.scheduled_check {
-                    Err(anyhow!("{name} is not permitted for this agent's scheduled tool check"))
-                } else if self.aside {
-                    Err(anyhow!("{name} is not available in an aside. Asides only answer a question; say what should happen in your answer instead."))
-                } else {
-                    Err(anyhow!("{name} is not available in task sessions, which only get read-only Loka tools. Put this step in your report so your main session can do it."))
+                let scope_id = self.hook_scope();
+                let role = self.tool_role();
+                let denied = match super::hooks::default_pipeline().run_pre(&super::hooks::PreToolCtx {
+                    tool_name: name,
+                    args: &args,
+                    role,
+                    scope_id,
+                }) {
+                    super::hooks::PreToolDecision::Allow => None,
+                    super::hooks::PreToolDecision::Deny(reason) => Some(reason),
+                };
+                let outcome = match denied {
+                    None => {
+                        if self.allows(name) {
+                            Box::pin(self.call(name, &args)).await
+                        } else if self.quick.is_some() {
+                            Err(anyhow!("{name} is not available in a quick chat. Nothing here changes your memory unless your person agrees; use offer_memory for one line worth keeping."))
+                        } else if self.scheduled_check {
+                            Err(anyhow!("{name} is not permitted for this agent's scheduled tool check"))
+                        } else if self.aside {
+                            Err(anyhow!("{name} is not available in an aside. Asides only answer a question; say what should happen in your answer instead."))
+                        } else {
+                            Err(anyhow!("{name} is not available in task sessions, which only get read-only Loka tools. Put this step in your report so your main session can do it."))
+                        }
+                    }
+                    Some(reason) => Err(anyhow!(reason)),
                 };
                 let (text, is_error) = match outcome {
                     Ok(text) if name == "read_tool_result" => (text, false),
@@ -584,10 +650,20 @@ impl Server {
                         (if missing { self.catalog(Some(delivery)).unknown_note(name) } else { text }, true)
                     }
                 };
-                let meter = if !is_error { self.quest_meter().await } else { None };
-                let content = tool_result_content(text, meter.as_deref());
+                let post = super::hooks::default_pipeline().run_post(
+                    &super::hooks::PostToolCtx {
+                        tool_name: name,
+                        args: &args,
+                        role,
+                        scope_id,
+                        is_error,
+                    },
+                    text,
+                );
+                let meter = if !post.is_error { self.quest_meter(name).await } else { None };
+                let content = tool_result_content(post.text, meter.as_deref());
                 json!({ "jsonrpc": "2.0", "id": id, "result": {
-                    "content": content, "isError": is_error
+                    "content": content, "isError": post.is_error
                 }})
             }
             _ => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "method not found" } }),
@@ -624,25 +700,83 @@ pub async fn serve() -> Result<()> {
         store.main_session(caller_id).await?.map(|session| session.id)
     };
     let result_scope = local_result_scope(task_session, quick, aside, aside_session, main_scope);
+    let is_review = std::env::var("WORLD_REVIEW_SESSION").ok().as_deref() == Some("1");
     let server = Server::new(store, db, caller)
-        .in_quest(quest, quest.and(task_session))
+        .in_quest(quest, if is_review { task_session } else { quest.and(task_session) })
         .in_run(task_run)
         .in_quick(quick)
         .in_aside(aside, aside_session)
         .result_scope(result_scope)
         .delivering(Delivery::from_env());
-    let server = if task_session.is_some() { server.read_only().asking(asking) } else { server };
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut stdout = tokio::io::stdout();
-    while let Some(line) = lines.next_line().await? {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let Some(response) = server.jsonrpc(&msg).await else {
-            continue;
-        };
-        stdout.write_all(format!("{response}\n").as_bytes()).await?;
-        stdout.flush().await?;
+    let server = if is_review {
+        server.in_review()
+    } else if task_session.is_some() {
+        server.read_only().asking(asking)
+    } else {
+        server
+    };
+    let server = std::sync::Arc::new(server);
+    serve_stdio(tokio::io::stdin(), tokio::io::stdout(), move |msg| {
+        let server = server.clone();
+        async move { server.jsonrpc(&msg).await }
+    })
+    .await
+}
+
+const MAX_CONCURRENT_MCP_REQUESTS: usize = 32;
+
+async fn serve_stdio<R, W, F, Fut>(reader: R, writer: W, handle: F) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    F: Fn(Value) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Option<Value>> + Send + 'static,
+{
+    let mut lines = BufReader::new(reader).lines();
+    let writer = std::sync::Arc::new(tokio::sync::Mutex::new(writer));
+    let limiter = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_MCP_REQUESTS));
+    let handle = std::sync::Arc::new(handle);
+    let mut tasks = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
+                match joined {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => return Err(err),
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            next = lines.next_line() => {
+                let Some(line) = next? else {
+                    break;
+                };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let permit = limiter.clone().acquire_owned().await?;
+                let writer = writer.clone();
+                let handle = handle.clone();
+                tasks.spawn(async move {
+                    let _permit = permit;
+                    let Some(response) = handle(msg).await else {
+                        return Ok(());
+                    };
+                    let payload = format!("{response}\n");
+                    let mut out = writer.lock().await;
+                    out.write_all(payload.as_bytes()).await?;
+                    out.flush().await?;
+                    Ok::<(), anyhow::Error>(())
+                });
+            }
+        }
+    }
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => return Err(err),
+            Err(err) => return Err(err.into()),
+        }
     }
     Ok(())
 }
@@ -730,7 +864,7 @@ fn with_quest_options(mut properties: Value) -> Value {
         map.insert("attempts".into(), json!({ "type": "integer", "description": "Off (1) unless the person you work for asks. 2 or 3 sessions try the quest in parallel and an independent judge ships the best one; costs that many times more; not with plan_first" }));
         map.insert("ci_feedback".into(), json!({ "type": "boolean", "description": "With a repo and wait for merge: failing checks on the pull request go back to the quest and get fixed without the person, at most 3 rounds. Set it when the repo has checks, unless the person or a rule says not to" }));
         map.insert("context".into(), json!({ "type": "string", "enum": ["lean", "auto", "full"], "description": "How much of your main conversation the quest starts with. Leave it out to use your setting (lean by default). lean: a fresh session with your notes, persona, rules, repo notes, recent quests and this brief, nothing from the chat. auto: carries the chat while it is under half the model window. full: carries the whole chat; only when the work truly depends on it, since big chats make quests fail on their first turn" }));
-        map.insert("pace".into(), json!({ "type": "string", "enum": ["normal", "quick", "urgent"], "description": "normal (default, the full flow), quick (small, clearly scoped, low-risk changes and questions about code: short checks, no review, plan or attempts, no report-back turn when it finishes cleanly) or urgent (the owner said urgent, asap or now: same care as normal, runs first and in fast mode). Owner words and rules win; never quick for auth, payments, migrations, deletes, infra or large work" }));
+        map.insert("pace".into(), json!({ "type": "string", "enum": ["normal", "quick", "urgent"], "description": "normal (default, the full flow), quick (small, clearly scoped, low-risk changes and questions about code: short checks, no review, plan or attempts) or urgent (the owner said urgent, asap or now: same care as normal, runs first and in fast mode). Owner words and rules win; never quick for auth, payments, migrations, deletes, infra or large work" }));
         map.insert("asking".into(), json!({ "type": "string", "enum": ["off", "ask_agent", "crew"], "description": "Leave it out to use your setting. ask_agent: the quest's sessions may ask you questions instead of guessing. crew: you split the quest into 2 to crew_size parts (create_task part_of), each run by a helper session that can ask you; never start the parent itself. off: no asking" }));
         map.insert("crew_size".into(), json!({ "type": "integer", "description": "With asking crew: most helpers, 2 to 4, default 3" }));
         map.insert("crew_variants".into(), json!({ "type": "array", "items": { "type": "object", "properties": { "cli": { "type": "string" }, "model": { "type": "string" } } }, "description": "With asking crew: optional {cli, model} per helper in order, up to crew_size; an empty entry lets Loka pick a mix" }));
@@ -738,8 +872,8 @@ fn with_quest_options(mut properties: Value) -> Value {
         map.insert("attempt_variants".into(), json!({ "type": "array", "items": { "type": "object", "properties": { "cli": { "type": "string" }, "model": { "type": "string" } }, "required": ["model"] }, "description": "Optional per-attempt {cli, model}, in attempt order; missing ones use your own" }));
         map.insert("max_wakes".into(), json!({ "type": "integer", "description": "Optional cap on total runs/wakes for this quest (1 to 100). Defaults by pace: quick 3, normal/urgent 8" }));
         map.insert("max_spend_usd".into(), json!({ "type": "number", "description": "Optional spend cap in USD for this quest (up to 500). Defaults by pace: quick $3, normal/urgent $15" }));
-        map.insert("handoff_max_turns".into(), json!({ "type": "integer", "description": "Optional follow-up turn threshold before Loka rotates the quest into a fresh session from a checkpoint handoff (default 6)" }));
-        map.insert("handoff_spend_usd".into(), json!({ "type": "number", "description": "Optional USD spend threshold before Loka rotates the quest into a fresh session from a checkpoint handoff (default half of max_spend_usd)" }));
+        map.insert("handoff_max_turns".into(), json!({ "type": "integer", "description": "Optional opt-in follow-up turn threshold before Loka rotates the quest into a fresh session from a checkpoint handoff (off by default; only rotates on context limits unless set)" }));
+        map.insert("handoff_spend_usd".into(), json!({ "type": "number", "description": "Optional opt-in USD spend threshold before Loka rotates the quest into a fresh session from a checkpoint handoff (off by default; only rotates on context limits unless set)" }));
         map.insert("capability_grant".into(), json!({ "type": "object", "properties": { "env_keys": { "type": "array", "items": { "type": "string" } }, "mcp_servers": { "type": "array", "items": { "type": "string" } }, "max_approval": { "type": "string", "enum": ["read_only", "ask", "auto", "full"] } }, "description": "Optional narrowing capability grant for this quest or crew part; children never exceed parent intersect quest grant" }));
     }
     properties
@@ -933,21 +1067,21 @@ impl Server {
                 "look": { "type": "object", "description": look_guide("Character sprite hints.") },
                 "dialogue": { "type": "array", "items": { "type": "object" }, "description": "Character script, same shape as add_npc" },
                 "agent": { "type": ["string", "null"], "description": "Agent handle, name or id who staffs the character; none or null unstaffs it" },
-                "label": s("Portal sign text"), "to": s("Portal destination region, or hearth"),
-                "title": s("Challenge title"), "prompt": s("Challenge text"),
+                "label": s("Portal sign text"), "to": s("Portal destination region, or home"),
+                "title": s("Exercise title"), "prompt": s("Exercise text"),
                 "hints": { "type": "array", "items": { "type": "string" } },
-                "rubric": s("Challenge rubric, private"),
+                "rubric": s("Exercise rubric, private"),
                 "tests": { "type": "object" },
                 "choices": { "type": "array", "items": { "type": "string" } },
                 "correct": { "type": "array", "items": { "type": "integer" } },
-                "skill": s("Challenge skill"), "difficulty": s("easy, medium or hard"),
+                "skill": s("Exercise skill"), "difficulty": s("easy, medium or hard"),
                 "minutes": { "type": "integer" }, "xp": { "type": "integer" },
-                "reading": { "type": "array", "items": { "type": "string" }, "description": "Lesson reading: your person's reports or workspaces, the full new list" },
-                "coach": s("Lesson or course coach: agent name or slug, or none"),
-                "course": s("Course name or id to move a lesson into"),
-                "folder": s("Course reports folder"),
+                "reading": { "type": "array", "items": { "type": "string" }, "description": "Exercise reading: your person's pages or workspaces, the full new list" },
+                "coach": s("Exercise or course coach: agent name or slug, or none"),
+                "course": s("Course name or id to move an exercise into"),
+                "folder": s("Course pages folder"),
                 "story": s("Course story"),
-                "challenges": { "type": "array", "items": { "type": "string" }, "description": "Course lessons in order, names or ids" }
+                "challenges": { "type": "array", "items": { "type": "string" }, "description": "Course exercises in order, names or ids" }
             }), &["item"]),
             tool("add_todo", "Add an item to your person's own to-do list (the \"To do\" list in their Lists panel), which they strike off when done. Use this instead of make_list for things they need to do. Set nudge_at when they want a ping to check it (\"ping me tomorrow at 10\"), due_at for a deadline (a ping fires then too). Unfinished nudged items ping again with growing gaps until done. You get a todo.done event when they strike it off.", json!({
                 "text": s("What needs doing, short and concrete"),
@@ -972,12 +1106,13 @@ impl Server {
                 "minutes": { "type": "number", "description": "Minutes from now" },
                 "until": s("Exact time, RFC 3339")
             }), &["todo"]),
-            tool("update_todo", "Change a to-do on your person's list: reword it, change priority, move it up or down (position), set or clear its deadline or ping, or drop it when it no longer applies (dropped items leave the list without counting as done). Reopen a struck-off one with reopen true. Match by short id, position or text.", json!({
+            tool("update_todo", "Change a to-do on your person's list in place without losing its id or position: reword it, change priority, move it up or down (position), set or clear its deadline or ping, edit, replace or clear its suggested actions (pass actions as an array to replace or [] / null to clear), or drop it when it no longer applies (dropped items leave the list without counting as done). Reopen a struck-off one with reopen true. Match by short id, position or text.", json!({
                 "todo": s("Short id, position (1-based) or text"),
                 "text": s("New wording"),
                 "priority": s("urgent, high, normal or low"),
                 "due_at": s("Deadline, RFC 3339, or none to clear"),
                 "nudge_at": s("Next ping, RFC 3339, or none to clear"),
+                "actions": actions_schema(),
                 "drop": { "type": "boolean", "description": "Remove it from the list without marking it done" },
                 "reopen": { "type": "boolean", "description": "Put a done or dropped to-do back on the list" },
                 "position": { "type": "integer", "description": "Move it to this place on the list, 1 is first" }
@@ -1881,6 +2016,10 @@ impl Server {
             "features" => self.feature_guide(arg("feature")),
             "my_quest" => self.my_quest(args).await,
             "attach_repo" => self.attach_repo(args).await,
+            "wait_for_condition" => self.wait_for_condition(args).await,
+            "submit_report" => self.submit_report(args).await,
+            "submit_verdict" => self.submit_verdict(args).await,
+            "report_harness_issue" => self.report_harness_issue(args).await,
             n if rooms::QUEST_TOOLS.contains(&n) || rooms::ROOM_TOOLS.contains(&n) => self.room_call(n, args).await,
             "start_task" => Err(anyhow!(self.start_task_preflight(args.clone()).await)),
             "offer_memory" => match self.quick {
@@ -2159,6 +2298,14 @@ impl Server {
                 };
                 let task_ids: Vec<Uuid> = tasks.iter().map(|t| t.id).collect();
                 let waiting = self.store.disk_waiting(loka_shared::world::DiskWaitKey::Quest, &task_ids).await?;
+                let waits = self.store.active_quest_waits_for_tasks(&task_ids).await?;
+                let tasks: Vec<_> = tasks
+                    .into_iter()
+                    .map(|mut t| {
+                        t.active_wait = waits.get(&t.id).cloned();
+                        t
+                    })
+                    .collect();
                 Ok(tasks
                     .into_iter()
                     .map(|t| format_task_brief_line(&t, &names, &people, waiting.contains(&t.id)))
@@ -2745,6 +2892,7 @@ impl Server {
                 let rows = self.store.session_briefs(Some(self.caller.id), None, 30).await?;
                 let session_ids: Vec<Uuid> = rows.iter().map(|s| s.id).collect();
                 let waiting = self.store.disk_waiting(loka_shared::world::DiskWaitKey::Session, &session_ids).await?;
+                let session_waits = self.store.active_quest_waits_for_sessions(&session_ids).await?;
                 let mut rooms = std::collections::HashMap::new();
                 for task in rows.iter().filter_map(|s| s.task_id) {
                     if let std::collections::hash_map::Entry::Vacant(slot) = rooms.entry(task) {
@@ -2759,7 +2907,18 @@ impl Server {
                     .into_iter()
                     .filter(|s| s.role == "task" || s.role == "review")
                     .map(|s| {
-                        let state = if waiting.contains(&s.id) {
+                        let state = if let Some(wait) = session_waits.get(&s.id) {
+                            let last = wait
+                                .last_checked_at
+                                .map(|t| format!(", last checked {} UTC", t.format("%H:%M")))
+                                .unwrap_or_default();
+                            format!(
+                                ", waiting on condition: \"{}\" ({} checks, 0 AI turns{last}, expires {} UTC)",
+                                short(&wait.reason, 80),
+                                wait.checks_run,
+                                wait.expires_at.format("%H:%M")
+                            )
+                        } else if waiting.contains(&s.id) {
                             format!(", {}", loka_shared::world::WAITING_FOR_DISK_NOTE)
                         } else if s.running {
                             ", working".to_string()
@@ -3143,6 +3302,9 @@ impl Server {
                 }
                 if found.schedule.is_action() && (arg("cron_expression").is_some() || arg("prompt").is_some()) {
                     bail!("{label} is a pull request action: it has no prompt or cron. Delete it and call pr_action again to change it");
+                }
+                if found.schedule.is_quest_wait() {
+                    bail!("{label} is an active quest wait. Use delete_schedule to cancel it, or resume the quest directly with message_session");
                 }
                 let cron = arg("cron_expression");
                 if let Some(c) = cron {
@@ -4491,6 +4653,18 @@ fn format_task_brief_line(
     if disk_waiting {
         state = format!("{state}, {}", loka_shared::world::WAITING_FOR_DISK_NOTE);
     }
+    if let Some(wait) = t.active_wait.as_ref() {
+        let last = wait
+            .last_checked_at
+            .map(|dt| format!(", last {} UTC", dt.format("%H:%M")))
+            .unwrap_or_default();
+        state = format!(
+            "{state}, waiting: \"{}\" ({} checks{last}, expires {} UTC)",
+            short(&wait.reason, 60),
+            wait.checks_run,
+            wait.expires_at.format("%H:%M")
+        );
+    }
     let who = t
         .assigned_agent_id
         .and_then(|id| agents.iter().find(|a| a.id == id))
@@ -4569,6 +4743,38 @@ pub fn task_config_json_for(agent_id: Uuid, task_session: Uuid, task_run: Option
     Some(config.to_string())
 }
 
+pub fn review_config_json_for(agent_id: Uuid, review_session: Uuid, review_run: Option<Uuid>, delivery: Delivery) -> Option<String> {
+    let mut config: Value = serde_json::from_str(&task_config_json_for(agent_id, review_session, review_run, delivery)?).ok()?;
+    let env = config.pointer_mut("/mcpServers/world/env")?.as_object_mut()?;
+    env.insert("WORLD_REVIEW_SESSION".into(), json!("1"));
+    Some(config.to_string())
+}
+
+#[derive(Clone, Copy)]
+struct MeterStamp {
+    emitted_at: std::time::Instant,
+    tool_calls: u64,
+}
+
+static METER_EMITS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<Uuid, MeterStamp>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn meter_emits() -> &'static std::sync::Mutex<std::collections::HashMap<Uuid, MeterStamp>> {
+    &METER_EMITS
+}
+
+fn meter_silent_for(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "submit_report"
+            | "submit_verdict"
+            | "report_harness_issue"
+            | "wait_for_condition"
+            | "find_tools"
+            | "read_tool_result"
+            | "features"
+    )
+}
 fn looks_like_json(text: &str) -> bool {
     let trimmed = text.trim();
     ((trimmed.starts_with('{') && trimmed.ends_with('}')) || (trimmed.starts_with('[') && trimmed.ends_with(']')))
@@ -4670,6 +4876,7 @@ mod tests {
             handoff_note: Some("Checks are green on staging".into()),
             milestones: Vec::new(),
             decisions: None,
+            active_wait: None,
         };
         let rendered = format_task_brief_line(&task, &[], &[alice, bob], false);
         assert!(rendered.contains("(Alice Kim (@alice-kim))"), "{rendered}");
@@ -4836,7 +5043,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_start_task_tool_says_whether_a_run_would_be_queued() -> Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = Database::connect(&url).await?;
@@ -4916,7 +5123,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_agent_messages_its_own_quest_by_the_quest_id() -> Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = Database::connect(&url).await?;
@@ -4999,7 +5206,7 @@ mod tests {
 
     #[tokio::test]
     async fn recent_events_applies_access_before_its_limit() -> Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = Database::connect(&url).await?;
@@ -5444,7 +5651,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_aside_server_lists_no_start_task() -> Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = Database::connect(&url).await?;
@@ -5484,8 +5691,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wait_for_condition_catalog_stays_quest_scoped_and_off_shared_devices() {
+        let names = |server: &Server| server.listed_tools().iter().filter_map(|tool| tool["name"].as_str().map(String::from)).collect::<Vec<_>>();
+        let quest = offline_server(|server| server.in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).read_only());
+        assert!(names(&quest).iter().any(|name| name == "wait_for_condition"));
+        let shared = offline_server(|server| server.in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).read_only().on_shared_device());
+        assert!(!names(&shared).iter().any(|name| name == "wait_for_condition"));
+        let main = offline_server(|server| server);
+        assert!(!names(&main).iter().any(|name| name == "wait_for_condition"));
+        let ownerless = offline_server(|server| {
+            let caller = WorldAgent { owner_user_id: None, ..server.caller };
+            Server::new(server.store, server.db, caller).in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).read_only()
+        });
+        assert!(!names(&ownerless).iter().any(|name| name == "wait_for_condition"));
+        let bad = quest.wait_for_condition(&json!({ "reason": "drain", "match": { "type": "non_empty" } })).await;
+        assert!(bad.is_err());
+        let both = quest
+            .wait_for_condition(&json!({
+                "reason": "drain",
+                "check_command": "echo ok",
+                "check_http": { "url": "https://example.com" },
+                "match": { "type": "non_empty" }
+            }))
+            .await;
+        assert!(both.is_err());
+    }
+
+    #[tokio::test]
     async fn a_coder_without_powers_still_gets_approve_plan() -> Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = Database::connect(&url).await?;
@@ -5510,7 +5744,7 @@ mod tests {
 
     #[tokio::test]
     async fn share_link_points_at_one_canvas_item() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = Database::connect(&url).await?;
@@ -5800,13 +6034,36 @@ mod tests {
 
     #[tokio::test]
     async fn use_tool_runs_a_deferred_tool_through_the_normal_path() {
-        let server = offline_server(|server| server);
-        let direct = call_through(&server, Delivery::Full, "show_ui", json!({})).await;
-        let wrapped = call_through(&server, Delivery::Index, "use_tool", json!({ "name": "show_ui", "arguments": {} })).await;
+        let direct = call_through(&offline_server(|server| server), Delivery::Full, "show_ui", json!({})).await;
+        let wrapped = call_through(&offline_server(|server| server), Delivery::Index, "use_tool", json!({ "name": "show_ui", "arguments": {} })).await;
         assert_eq!(direct, wrapped);
         assert!(wrapped.1 && wrapped.0.contains("summary is required"), "{wrapped:?}");
-        let as_text = call_through(&server, Delivery::Index, "use_tool", json!({ "name": "show_ui", "arguments": "{}" })).await;
+        let as_text = call_through(&offline_server(|server| server), Delivery::Index, "use_tool", json!({ "name": "show_ui", "arguments": "{}" })).await;
         assert_eq!(as_text, wrapped);
+    }
+
+    #[tokio::test]
+    async fn jsonrpc_runs_pre_and_post_tool_hooks_end_to_end() {
+        let run_id = Uuid::new_v4();
+        let server = offline_server(|server| server.in_run(Some(run_id)));
+
+        let bad_shape = call_through(&server, Delivery::Full, "show_ui", json!(["not", "an", "object"])).await;
+        assert!(bad_shape.1 && bad_shape.0.contains("JSON object"), "{bad_shape:?}");
+
+        let nul_arg = call_through(&server, Delivery::Full, "show_ui", json!({ "summary": "hi\0there" })).await;
+        assert!(nul_arg.1 && nul_arg.0.contains("NUL byte"), "{nul_arg:?}");
+
+        let fail_1 = call_through(&server, Delivery::Full, "show_ui", json!({})).await;
+        let fail_2 = call_through(&server, Delivery::Full, "show_ui", json!({})).await;
+        let fail_3 = call_through(&server, Delivery::Full, "show_ui", json!({})).await;
+        assert!(fail_1.1 && !fail_1.0.contains("[hint:"), "{fail_1:?}");
+        assert!(fail_2.1 && !fail_2.0.contains("[hint:"), "{fail_2:?}");
+        assert!(fail_3.1 && fail_3.0.contains("failed 3 times in a row"), "{fail_3:?}");
+
+        super::super::hooks::clear_run_state(run_id);
+        let after_clear = call_through(&server, Delivery::Full, "show_ui", json!({})).await;
+        assert!(after_clear.1 && !after_clear.0.contains("[hint:"), "{after_clear:?}");
+        super::super::hooks::clear_run_state(run_id);
     }
 
     #[tokio::test]
@@ -5873,6 +6130,167 @@ mod tests {
         assert_eq!(core_names, sorted, "core tool order must be canonical across turns");
     }
 
+    #[tokio::test]
+    async fn jsonrpc_protocol_and_role_visibility_matrix_covers_all_tool_roles() {
+        let main = offline_server(|s| s);
+        let init = main
+            .jsonrpc(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }))
+            .await
+            .expect("init response");
+        assert_eq!(init["result"]["serverInfo"]["name"], "world");
+        let ping = main.jsonrpc(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" })).await.expect("ping");
+        assert_eq!(ping["result"], json!({}));
+        assert!(main.jsonrpc(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.is_none());
+        let unknown = main.jsonrpc(&json!({ "jsonrpc": "2.0", "id": 3, "method": "bogus/method" })).await.expect("err");
+        assert_eq!(unknown["error"]["code"], -32601);
+
+        let roles: Vec<(ToolRole, Server, &[&str], &[&str])> = vec![
+            (ToolRole::Main, offline_server(|s| s), &["create_task", "update_my_notes", "features"], &[]),
+            (
+                ToolRole::Quest,
+                offline_server(|s| s.in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).read_only()),
+                &["my_quest", "submit_report", "message_agent"],
+                &["create_task", "update_my_notes", "start_task"],
+            ),
+            (
+                ToolRole::Review,
+                offline_server(|s| s.in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).in_review()),
+                &["submit_verdict", "report_harness_issue"],
+                &["create_task", "submit_report", "read_my_notes", "my_quest"],
+            ),
+            (
+                ToolRole::Quick,
+                offline_server(|s| s.in_quick(Some(Uuid::new_v4()))),
+                &["list_tasks", "features"],
+                &["update_my_notes", "start_task", "offer_rule", "offer_outcome"],
+            ),
+            (
+                ToolRole::Aside,
+                offline_server(|s| s.in_aside(true, None)),
+                &["list_tasks", "features"],
+                &["start_task", "offer_rule", "offer_outcome"],
+            ),
+        ];
+
+        for (expected_role, server, required, forbidden) in roles {
+            assert_eq!(server.tool_role(), expected_role);
+            let mut req = json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/list" });
+            Delivery::Full.stamp(&mut req);
+            let resp = server.jsonrpc(&req).await.expect("tools/list");
+            let names: Vec<&str> = resp["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .collect();
+            for tool_name in required {
+                assert!(names.contains(tool_name), "{expected_role:?}: missing required tool {tool_name} in {names:?}");
+            }
+            for tool_name in forbidden {
+                assert!(!names.contains(tool_name), "{expected_role:?}: leaked forbidden tool {tool_name}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn jsonrpc_role_scoping_rejects_forbidden_tools_across_all_roles_and_deliveries() {
+        let cases: Vec<(ToolRole, Server, &str)> = vec![
+            (
+                ToolRole::Quest,
+                offline_server(|s| s.in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).read_only()),
+                "create_task",
+            ),
+            (
+                ToolRole::Review,
+                offline_server(|s| s.in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).in_review()),
+                "submit_report",
+            ),
+            (
+                ToolRole::Quick,
+                offline_server(|s| s.in_quick(Some(Uuid::new_v4()))),
+                "update_my_notes",
+            ),
+            (
+                ToolRole::Aside,
+                offline_server(|s| s.in_aside(true, None)),
+                "start_task",
+            ),
+        ];
+        for (role, server, forbidden_tool) in cases {
+            assert_eq!(server.tool_role(), role);
+            let full = call_through(&server, Delivery::Full, forbidden_tool, json!({})).await;
+            assert!(full.1, "{role:?} Full must reject {forbidden_tool}: {full:?}");
+            let indexed = call_through(&server, Delivery::Index, "use_tool", json!({ "name": forbidden_tool, "arguments": {} })).await;
+            assert!(indexed.1, "{role:?} Index use_tool must reject {forbidden_tool}: {indexed:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn jsonrpc_argument_validation_and_hook_invocation_apply_across_all_tool_roles() {
+        struct RoleHookCase {
+            role: ToolRole,
+            make_server: fn(Uuid) -> Server,
+            tool_name: &'static str,
+            invalid_args: Value,
+        }
+
+        let role_cases = [
+            RoleHookCase {
+                role: ToolRole::Main,
+                make_server: |run_id| offline_server(|s| s.in_run(Some(run_id))),
+                tool_name: "show_ui",
+                invalid_args: json!({}),
+            },
+            RoleHookCase {
+                role: ToolRole::Quest,
+                make_server: |run_id| offline_server(|s| s.in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).read_only().in_run(Some(run_id))),
+                tool_name: "submit_report",
+                invalid_args: json!({}),
+            },
+            RoleHookCase {
+                role: ToolRole::Review,
+                make_server: |run_id| offline_server(|s| s.in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).in_review().in_run(Some(run_id))),
+                tool_name: "submit_verdict",
+                invalid_args: json!({}),
+            },
+            RoleHookCase {
+                role: ToolRole::Quick,
+                make_server: |run_id| offline_server(|s| s.in_quick(Some(Uuid::new_v4())).in_run(Some(run_id))),
+                tool_name: "show_ui",
+                invalid_args: json!({}),
+            },
+            RoleHookCase {
+                role: ToolRole::Aside,
+                make_server: |run_id| offline_server(|s| s.in_aside(true, None).in_run(Some(run_id))),
+                tool_name: "show_ui",
+                invalid_args: json!({}),
+            },
+        ];
+
+        for case in role_cases {
+            let run_id = Uuid::new_v4();
+            let server = (case.make_server)(run_id);
+            assert_eq!(server.tool_role(), case.role);
+
+            let non_obj = call_through(&server, Delivery::Full, case.tool_name, json!(["bad"])).await;
+            assert!(non_obj.1 && non_obj.0.contains("JSON object"), "{:?}/{}: {non_obj:?}", case.role, case.tool_name);
+
+            let nul = call_through(&server, Delivery::Full, case.tool_name, json!({ "summary": "bad\0byte" })).await;
+            assert!(nul.1 && nul.0.contains("NUL byte"), "{:?}/{}: {nul:?}", case.role, case.tool_name);
+
+            let _ = call_through(&server, Delivery::Full, case.tool_name, case.invalid_args.clone()).await;
+            let _ = call_through(&server, Delivery::Full, case.tool_name, case.invalid_args.clone()).await;
+            let third = call_through(&server, Delivery::Full, case.tool_name, case.invalid_args).await;
+            assert!(
+                third.1 && third.0.contains("failed 3 times in a row"),
+                "{:?}/{}: post-tool repeat-failure hook did not fire: {third:?}",
+                case.role,
+                case.tool_name
+            );
+            super::super::hooks::clear_run_state(run_id);
+        }
+    }
+
     #[test]
     fn read_skill_validates_names_and_confines_notes_to_caller() {
         for bad in ["", "  ", "/etc/passwd", "../secret", "a/b", "a\\b", ".hidden", "foo..bar", "bad\0name", "path/to/priya-notes.md"] {
@@ -5921,8 +6339,8 @@ mod tests {
         let server = offline_server(|server| server);
         assert!(!server.catalog(Some(Delivery::Index)).contains("practice_check"));
         let direct = call_through(&server, Delivery::Full, "practice_check", json!({})).await;
-        let wrapped = call_through(&server, Delivery::Index, "use_tool", json!({ "name": "practice_check", "arguments": {} })).await;
-        let plain = call_through(&server, Delivery::Index, "practice_check", json!({})).await;
+        let wrapped = call_through(&offline_server(|server| server), Delivery::Index, "use_tool", json!({ "name": "practice_check", "arguments": {} })).await;
+        let plain = call_through(&offline_server(|server| server), Delivery::Index, "practice_check", json!({})).await;
         assert_eq!(direct, wrapped);
         assert_eq!(direct, plain);
         assert!(direct.1 && !direct.0.contains("no Loka tool"), "{direct:?}");
@@ -5985,6 +6403,36 @@ mod tests {
         let none = tool_result_content("Plain text".into(), None);
         assert_eq!(none.len(), 1);
         assert_eq!(none[0]["text"], "Plain text");
+    }
+
+    #[tokio::test]
+    async fn submit_report_verdict_and_harness_issue_are_scoped_to_their_roles() {
+        let names = |server: &Server| server.listed_tools().iter().filter_map(|tool| tool["name"].as_str().map(String::from)).collect::<Vec<_>>();
+        let quest = offline_server(|server| server.in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).read_only());
+        let quest_names = names(&quest);
+        assert!(quest_names.iter().any(|n| n == "submit_report"));
+        assert!(quest_names.iter().any(|n| n == "report_harness_issue"));
+        assert!(!quest_names.iter().any(|n| n == "submit_verdict"));
+
+        let review = offline_server(|server| server.in_quest(Some(Uuid::new_v4()), Some(Uuid::new_v4())).in_review());
+        let mut review_names = names(&review);
+        review_names.sort();
+        assert_eq!(review_names, vec!["report_harness_issue".to_string(), "submit_verdict".to_string()]);
+        assert!(!review.allows("write_report"));
+        assert!(!review.allows("submit_report"));
+        assert!(!review.allows("ask_to_run"));
+
+        let main = offline_server(|server| server);
+        let main_names = names(&main);
+        assert!(!main_names.iter().any(|n| n == "submit_report"));
+        assert!(!main_names.iter().any(|n| n == "submit_verdict"));
+        assert!(!main_names.iter().any(|n| n == "report_harness_issue"));
+
+        assert!(meter_silent_for("submit_report"));
+        assert!(meter_silent_for("submit_verdict"));
+        assert!(meter_silent_for("report_harness_issue"));
+        assert!(meter_silent_for("find_tools"));
+        assert!(!meter_silent_for("my_quest"));
     }
     #[tokio::test]
     #[ignore = "serves the real tool catalog over HTTP so a live CLI can search and call it; LIVE_TOOLS_SECS=120 LIVE_TOOLS_DELIVERY=index|native|full LIVE_TOOLS_ROLE=main|quest LIVE_TOOLS_LOG=<file>"]
@@ -6091,6 +6539,22 @@ fn schedule_line(row: &loka_shared::world::OwnedSchedule) -> String {
             s.task_id.map(|t| t.to_string()[..8].to_string()).unwrap_or_default(),
             pr_actions::schedule_state(s),
             if s.prompt == s.name { String::new() } else { format!(". Note: {}", short(&s.prompt, 160)) }
+        );
+    }
+    if s.is_quest_wait() {
+        let cond_desc = loka_shared::conditional_schedules::effective_condition(s).summary();
+        let expires = s.expires_at.map(|t| format!(", expires {} UTC", t.format("%H:%M"))).unwrap_or_default();
+        let interval = s.wait_interval_secs.map(|v| format!("every {v}s")).unwrap_or_else(|| "polling".into());
+        return format!(
+            "- {} \"{}\" ({}, quest wait {}, quest {}, {interval}{expires}): {} [{}], {} checks",
+            &s.id.to_string()[..8],
+            s.wait_reason.as_deref().unwrap_or(&s.name),
+            row.agent,
+            s.kind,
+            s.task_id.map(|t| t.to_string()[..8].to_string()).unwrap_or_default(),
+            if s.enabled { "waiting" } else { "done" },
+            cond_desc,
+            s.checks_run,
         );
     }
     let when = match (&s.cron_expression, s.run_at) {
@@ -6264,5 +6728,39 @@ fn format_skill_markdown(skill: &loka_shared::world::SkillEntry) -> String {
             serde_json::to_string(&skill.description).unwrap_or_else(|_| format!("\"{}\"", skill.description)),
             skill.body
         )
+    }
+}
+
+#[cfg(test)]
+mod stdio_concurrency_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn serve_stdio_dispatches_parallel_tool_calls_without_head_of_line_blocking() {
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"canvas_add_items"}}"#, "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"canvas_add_items"}}"#, "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"canvas_add_items"}}"#, "\n",
+        );
+        let (client_out, mut server_read) = tokio::io::duplex(64 * 1024);
+        let started = Instant::now();
+        serve_stdio(std::io::Cursor::new(input.as_bytes()), client_out, |msg| async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            Some(json!({ "jsonrpc": "2.0", "id": msg["id"], "result": { "ok": true } }))
+        })
+        .await
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(300), "parallel requests serialized ({elapsed:?})");
+
+        let mut raw = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut server_read, &mut raw).await.unwrap();
+        let mut ids: Vec<i64> = raw
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("valid non-interleaved JSON line")["id"].as_i64().unwrap())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, vec![1, 2, 3]);
     }
 }

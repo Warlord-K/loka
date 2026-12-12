@@ -107,10 +107,9 @@ mod tests {
 
     #[tokio::test]
     async fn call_turns_land_in_the_chat_as_they_arrive() -> Result<()> {
-        let Ok(url) = std::env::var("VOICE_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, world_role) VALUES ($1, 'write') RETURNING id")
@@ -169,10 +168,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_quick_chat_call_stays_in_that_chat_and_only_its_owner_reaches_it() -> Result<()> {
-        let Ok(url) = std::env::var("VOICE_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Sam', 'write') RETURNING id")

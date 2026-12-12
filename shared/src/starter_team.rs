@@ -11,14 +11,17 @@ use crate::teams::NewTeam;
 use crate::world::{AgentUpdate, NewAgent, NewEvent, ReviewerChoice, WorldAgent, WorldStore};
 
 pub const NIGHTLY: &str = "Nightly notes and reset";
-pub const TEAM_NAMES: &[&str] = &["Builders", "Starter builders", "Build crew"];
+pub const TEAM_NAMES: &[&str] = &["Builders", "Starter builders", "Build team"];
 const CLI_ORDER: &[&str] = &["claude", "codex", "omp", "cursor", "opencode"];
 const CHEAP_WORDS: &[&str] = &["haiku", "mini", "nano", "lite", "flash", "small"];
 const NON_FRONTIER_WORDS: &[&str] = &["haiku", "mini", "nano", "lite", "flash", "small", "tiny", "micro", "instant"];
 const STRONG_WORDS: &[&str] = &["opus", "pro", "max"];
-const FRONTIER_SUBSTRINGS: &[&str] = &[
+pub const CLAUDE_FRONTIER_SUBSTRINGS: &[&str] = &["opus", "sonnet", "fable", "mythos"];
+pub const FRONTIER_SUBSTRINGS: &[&str] = &[
     "opus",
     "sonnet",
+    "fable",
+    "mythos",
     "gpt-5",
     "gpt-6",
     "codex",
@@ -98,7 +101,7 @@ impl Job {
 
     fn duty(self) -> &'static str {
         match self {
-            Job::Coder => "builds quests and opens pull requests",
+            Job::Coder => "builds tasks and opens pull requests",
             Job::Reviewer => "reviews changes before they ship",
         }
     }
@@ -160,8 +163,8 @@ fn identities(job: Job) -> &'static [Identity] {
 fn persona(job: Job, id: &Identity) -> String {
     let who = format!("{} is a {} who {}.", id.name, id.archetype, id.quirk);
     let work = match job {
-        Job::Coder => "One job: build what quests ask for. Read the code first, make the smallest change that does the job, run the checks, and leave a pull request ready to review. Does not watch inboxes, review other agents' work or manage agents; anything outside building goes back to the coordinator.",
-        Job::Reviewer => "One job: review changes before they ship. Reads the quest and the diff, reruns the checks, and reports concrete findings with file and line, most serious first. Approves only what is ready, never rewrites the work, and sends fixes back to the agent who wrote it.",
+        Job::Coder => "One job: build what tasks ask for. Read the code first, make the smallest change that does the job, run the checks, and leave a pull request ready to review. Does not watch inboxes, review other agents' work or manage agents; anything outside building goes back to the coordinator.",
+        Job::Reviewer => "One job: review changes before they ship. Reads the task and the diff, reruns the checks, and reports concrete findings with file and line, most serious first. Approves only what is ready, never rewrites the work, and sends fixes back to the agent who wrote it.",
     };
     format!("{who} {work}")
 }
@@ -181,7 +184,7 @@ fn look(id: &Identity, job: Job) -> Value {
     look
 }
 
-const COORDINATOR_DUTY: &str = "talks with the person, routes work to the right agent and keeps quests moving";
+const COORDINATOR_DUTY: &str = "talks with the person, routes work to the right agent and keeps tasks moving";
 
 fn notes(name: &str, slug: &str, label: &str, duty: &str) -> (String, String) {
     let skill = format!("{slug}-notes");
@@ -191,7 +194,7 @@ fn notes(name: &str, slug: &str, label: &str, duty: &str) -> (String, String) {
     (skill, body)
 }
 
-pub const NIGHTLY_PROMPT: &str = "Nightly notes and reset. If you did no work in the last 24 hours, or one of your quests is still running, stop here and end the turn without a reply. Otherwise rewrite your notes with update_my_notes so your next self has what it needs: people, open threads, decisions, what you already handled and lessons, kept short. Then call reset_context. Say nothing to anyone.";
+pub const NIGHTLY_PROMPT: &str = "Nightly notes and reset. If you did no work in the last 24 hours, or one of your tasks is still running, stop here and end the turn without a reply. Otherwise rewrite your notes with update_my_notes so your next self has what it needs: people, open threads, decisions, what you already handled and lessons, kept short. Then call reset_context. Say nothing to anyone.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CliModels {
@@ -484,19 +487,19 @@ fn revoked_for(job: Job, lead: bool) -> Vec<String> {
 
 fn roster(coordinator: &str, seats: &[(Job, String)], team: Option<(&str, &str)>) -> String {
     let mut lines = vec![
-        "These are the agents of this World and their one job each. Use only these names, stay in your own lane, and hand anything outside your job to the agent who owns it (the coordinator when unsure):".to_string(),
+        "These are the agents of this Loka and their one job each. Use only these names, stay in your own lane, and hand anything outside your job to the agent who owns it (the coordinator when unsure):".to_string(),
         format!("- {coordinator} (coordinator): {COORDINATOR_DUTY}."),
     ];
     let coders: Vec<String> = seats.iter().filter(|(j, _)| *j == Job::Coder).map(|(_, n)| n.clone()).collect();
     if !coders.is_empty() {
-        let (label, duty) = if coders.len() > 1 { ("coders", "build quests and open pull requests") } else { ("coder", Job::Coder.duty()) };
+        let (label, duty) = if coders.len() > 1 { ("coders", "build tasks and open pull requests") } else { ("coder", Job::Coder.duty()) };
         lines.push(format!("- {} ({label}): {duty}.", list(&coders)));
     }
     for (job, name) in seats.iter().filter(|(j, _)| *j != Job::Coder) {
         lines.push(format!("- {name} ({}): {}.", job.label(), job.duty()));
     }
     if let Some((team, lead)) = team {
-        lines.push(format!("- Team {team} (lead {lead}): give it quests that need both coders."));
+        lines.push(format!("- Team {team} (lead {lead}): give it tasks that need both coders."));
     }
     lines.join("\n")
 }
@@ -835,7 +838,7 @@ impl WorldStore {
                                 owner,
                                 NewTeam {
                                     name: name.to_string(),
-                                    purpose: "Build quests together: the lead splits bigger quests between the coders and keeps everyone posted here.".into(),
+                                    purpose: "Build tasks together: the lead splits bigger tasks between the coders and keeps everyone posted here.".into(),
                                     rules: "Split work so the coders never edit the same files at once. Post one short line when you start and when you finish.".into(),
                                     lead: Some(lead.id),
                                     agents: coders.iter().map(|c| c.id).collect(),
@@ -1022,7 +1025,7 @@ mod tests {
 
     #[tokio::test]
     async fn starter_team_is_idempotent_and_owner_scoped() -> Result<()> {
-        let Ok(url) = std::env::var("STARTER_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(6).connect(&url).await?;

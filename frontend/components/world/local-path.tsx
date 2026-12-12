@@ -88,7 +88,7 @@ export async function openLocalPath(agent: WorldAgent, target: LocalPath): Promi
     }
   }
   if (!agent.runner_id) throw new Error(`${agent.name} is not on one of your Macs, so this path cannot open here.`);
-  if ((await workbenchSupport()) !== "ready") throw new Error("Update the Loka app to open the Workshop.");
+  if ((await workbenchSupport()) !== "ready") throw new Error("Update the Loka app to open Folders.");
   const placed = await placePath(agent.runner_id, target.path);
   const key = `folders/${placed.folder.id}`;
   const sessions = await worldApi.sessions(agent.id).catch(() => []);
@@ -119,7 +119,7 @@ export function PathLink({ agent, target, children }: { agent: WorldAgent; targe
       else await openLocalPath(agent, target);
       setOpen(false);
     } catch (error) {
-      setProblem(plainError(error, kind === "finder" ? "Finder could not show that." : "Could not open that in the Workshop."));
+      setProblem(plainError(error, kind === "finder" ? "Finder could not show that." : "Could not open that in Folders."));
     } finally {
       setBusy(null);
     }
@@ -151,7 +151,7 @@ export function PathLink({ agent, target, children }: { agent: WorldAgent; targe
           </p>
           <button type="button" disabled={busy !== null} onClick={() => void act("workshop")} className={cn(MENU_ITEM, "w-full")}>
             <FolderOpen size={15} weight="bold" className="shrink-0 text-w-muted" />
-            {busy === "workshop" ? <Shimmer>Opening in the Workshop</Shimmer> : <span>Open in Workshop with {agent.name}</span>}
+            {busy === "workshop" ? <Shimmer>Opening folder</Shimmer> : <span>Open folder with {agent.name}</span>}
           </button>
           {finder && (
             <button type="button" disabled={busy !== null} onClick={() => void act("finder")} className={cn(MENU_ITEM, "w-full")}>

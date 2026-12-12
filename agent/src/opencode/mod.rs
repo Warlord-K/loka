@@ -239,7 +239,7 @@ fn sandbox_spec(opts: &CliOptions<'_>, config: Option<&Path>, agent: Option<&Run
         read_only: opts.approval == crate::cli::Approval::ReadOnly,
         readable,
         hidden: Vec::new(),
-        hide_github_logins: false,
+        hide_github_logins: opts.environment.contains_key(crate::github_gate::SOCKET_ENV),
         state,
     }
 }
@@ -744,4 +744,26 @@ mod redaction_tests {
             assert_whole_then_hidden(drain(rx), 3, "opencode", pad);
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn parse_contract_stream(lines: &[String]) -> (Vec<StreamEvent>, Option<String>, crate::cli::Usage) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut turn = Turn::default();
+    for line in lines {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(line) {
+            turn.feed(&json, Some(&tx));
+        }
+    }
+    drop(tx);
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    (events, turn.session_id, turn.usage)
+}
+
+#[cfg(test)]
+pub(crate) fn contract_mount_world_mcp(mcp_json: &str) -> Result<serde_json::Value> {
+    equipped_mcp(mcp_json)
 }

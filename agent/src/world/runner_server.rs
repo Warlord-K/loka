@@ -100,6 +100,7 @@ impl RunnerCoordinator {
 
     pub async fn tick_schedules(&self) -> Result<()> {
         self.store.fire_due_timers().await?;
+        self.store.expire_due_quest_waits(true).await?;
         for schedule in self.store.runner_schedules_missing_next_run().await? {
             let (next, disable) = next_fire(&schedule, Utc::now());
             self.store
@@ -109,7 +110,7 @@ impl RunnerCoordinator {
         for schedule in self.store.claim_due_runner_schedules().await? {
             self.store.fire_schedule(&schedule).await?;
             let after = Utc::now() + chrono::Duration::seconds(1);
-            let (next, disable) = if schedule.cron_expression.is_some() {
+            let (next, disable) = if schedule.cron_expression.is_some() || schedule.wait_interval_secs.is_some() {
                 next_fire(&schedule, after)
             } else {
                 (None, true)
@@ -574,7 +575,7 @@ impl RunnerCoordinator {
                         .skills_for(claimed.agent_id)
                         .await?
                         .into_iter()
-                        .map(|skill| RunnerSkill { name: skill.name, body: skill.body })
+                        .map(|skill| RunnerSkill { name: skill.name, description: skill.description, body: skill.body })
                         .collect::<Vec<_>>(),
                 )
             },
@@ -1214,7 +1215,42 @@ impl RunnerCoordinator {
         }
         let environment = self.store.secrets_for_agent(agent.id).await?;
         let redactor = loka_shared::redaction::Redactor::new(environment.values());
-        let output = redactor.redact(&completion.output);
+        crate::hooks::clear_run_state(lease.run_id);
+        let raw_output = redactor.redact(&completion.output);
+        let submitted_report = if matches!(lease.kind.as_str(), "task" | "followup") {
+            self.store
+                .submitted_run_report(lease.run_id)
+                .await?
+                .map(|submitted| serde_json::from_str(&redactor.redact(&submitted.to_string())).unwrap_or(submitted))
+        } else {
+            None
+        };
+        let submitted_verdict = if lease.kind == "review" {
+            self.store
+                .submitted_run_verdict(lease.run_id)
+                .await?
+                .map(|submitted| serde_json::from_str(&redactor.redact(&submitted.to_string())).unwrap_or(submitted))
+        } else {
+            None
+        };
+        let yielded_to_wait = if matches!(lease.kind.as_str(), "task" | "followup") {
+            match self.store.get_run(lease.run_id).await? {
+                Some(run) => self.store.run_yielded_to_wait(session.id, lease.run_id, run.created_at).await?,
+                None => false,
+            }
+        } else {
+            false
+        };
+        let stop = crate::hooks::default_pipeline().run_stop(&crate::hooks::StopCtx {
+            kind: &lease.kind,
+            session: &session,
+            output: &raw_output,
+            submitted_report: submitted_report.as_ref(),
+            submitted_verdict: submitted_verdict.as_ref(),
+            yielded_to_wait,
+            pr_merged: false,
+        });
+        let output = stop.merged_output;
         let error = completion
             .error
             .as_deref()
@@ -1233,9 +1269,24 @@ impl RunnerCoordinator {
             {
                 self.store.fall_back_to_replay(session.id).await?;
             }
+            let failure_checkpoint = completion
+                .checkpoint
+                .as_deref()
+                .and_then(|raw| {
+                    loka_shared::runners::RunCheckpoint::parse(raw)
+                        .and_then(|cp| cp.redacted(&redactor).encode().ok())
+                });
+            let partial_output = (!output.trim().is_empty()).then_some(output.as_str());
             if self
                 .runners
-                .apply_failure(lease, &message, completion.session_id.as_deref(), reported.as_ref())
+                .apply_failure_with_checkpoint(
+                    lease,
+                    &message,
+                    completion.session_id.as_deref(),
+                    reported.as_ref(),
+                    failure_checkpoint.as_deref(),
+                    partial_output,
+                )
                 .await?
                 == ApplyCompletion::Stopped
             {
@@ -1314,7 +1365,7 @@ impl RunnerCoordinator {
         if lease.kind != "publish" {
             self.record_sent_context(lease, completion).await?;
         }
-        if !prompts::contract_open(&lease.kind, &session, &output) {
+        if !stop.decision.contract_open() && !matches!(lease.kind.as_str(), "task" | "followup" | "review") {
             self.store.announce_completed(lease.run_id).await?;
         }
         if lease.kind == "turn" {
@@ -1434,15 +1485,23 @@ impl RunnerCoordinator {
         let mut completion = completion.clone();
         completion.output = redactor.redact(&completion.output);
         completion.error = completion.error.as_deref().map(|value| redactor.redact(value));
+        if let Some(raw) = completion.checkpoint.as_deref() {
+            if let Some(cp) = loka_shared::runners::RunCheckpoint::parse(raw) {
+                if let Ok(encoded) = cp.redacted(&redactor).encode() {
+                    completion.checkpoint = Some(encoded);
+                }
+            }
+        }
         Ok(completion)
     }
 
     pub async fn mcp(&self, lease: &LeaseContext, message: &Value) -> Result<Option<Value>> {
         let is_check = lease.kind == loka_shared::conditional_schedules::CHECK_RUN_KIND;
+        let is_review = lease.kind == "review";
         let read_only = match lease.kind.as_str() {
             "turn" | "aside" | "quick" | "check" => false,
-            "task" | "followup" => true,
-            _ => bail!("the Loka MCP server is only available to main turns, asides, task sessions and scheduled checks"),
+            "task" | "followup" | "review" => true,
+            _ => bail!("the Loka MCP server is only available to main turns, asides, task sessions, reviews and scheduled checks"),
         };
         let caller = self
             .store
@@ -1457,17 +1516,19 @@ impl RunnerCoordinator {
             bail!(loka_shared::conditional_schedules::SHARED_DEVICE);
         }
         let quest = if read_only { self.store.get_session(lease.session_id).await?.and_then(|s| s.task_id) } else { None };
-        let session = quest.is_some().then_some(lease.session_id);
+        let session = (is_review || quest.is_some()).then_some(lease.session_id);
         let quick = (lease.kind == "quick").then_some(lease.session_id);
         let caller_read_only = caller.approval_mode == "read_only";
         let server = crate::mcp::Server::new(self.store.clone(), self.db.clone(), caller)
             .with_transcripts(self.transcripts.clone())
             .in_quest(quest, session)
-            .in_run(read_only.then_some(lease.run_id))
+            .in_run(Some(lease.run_id))
             .in_quick(quick)
             .in_aside(lease.kind == "aside", Some(lease.session_id))
             .result_scope(lease.session_id);
-        let server = if is_check {
+        let server = if is_review {
+            server.in_review()
+        } else if is_check {
             let s = server.in_scheduled_check();
             if caller_read_only { s.read_only() } else { s }
         } else if read_only {
@@ -1476,8 +1537,8 @@ impl RunnerCoordinator {
             server
         };
         let asking = match quest {
-            Some(task) => self.store.room_asking(task).await?.is_some_and(|room| room.mode().asks()),
-            None => false,
+            Some(task) if !is_review => self.store.room_asking(task).await?.is_some_and(|room| room.mode().asks()),
+            _ => false,
         };
         let server = server.asking(asking);
         let server = if own_device {
@@ -2047,6 +2108,9 @@ impl RunnerCoordinator {
         work: Option<&str>,
     ) -> Result<()> {
         let run = self.store.get_run(run_id).await?.ok_or_else(|| anyhow!("completed task run disappeared"))?;
+        if self.store.run_yielded_to_wait(session.id, run_id, run.created_at).await? {
+            return Ok(());
+        }
         match crate::quests::prework_step(&self.store, agent, session, &run, output).await? {
             crate::quests::PreworkStep::Continue => {}
             crate::quests::PreworkStep::Handled => return Ok(()),
@@ -2223,7 +2287,8 @@ impl RunnerCoordinator {
         if candidates.iter().all(|c| !c.racing() && c.attempt_state.as_deref() != Some("finished")) {
             return Ok(());
         }
-        let (winner, verdict) = crate::quests::pick(output, &candidates);
+        let labels = loka_shared::quests::compare_labels(review);
+        let (winner, verdict) = crate::quests::pick_with_labels(output, &candidates, &labels);
         let why = verdict.get("summary").and_then(Value::as_str).unwrap_or("").to_string();
         let Some(winner) = crate::quests::settle(&self.store, agent, task_id, winner, &why).await? else {
             return Ok(());
@@ -2814,6 +2879,9 @@ impl RunnerCoordinator {
         } else {
             observed_sync
         };
+        if !settled_merge && self.store.run_yielded_to_wait(session.id, run_id, run.created_at).await? {
+            return Ok(());
+        }
         if !settled_merge {
             match crate::quests::prework_step(&self.store, agent, session, &run, output).await? {
                 crate::quests::PreworkStep::Continue => {}
@@ -3270,17 +3338,39 @@ impl RunnerCoordinator {
             let _ = self.store.announce_context(agent.id).await;
             return Ok(());
         }
+        let mut recovery_exhausted = false;
         let diagnosis = if matches!(kind, "task" | "followup" | "review" | "publish") {
             let diagnosis = self.store.record_run_end(run_id, kind, Some(error), "", timed_out).await?;
-            if self.store.auto_retry(run_id, &diagnosis).await?.is_some() {
-                return Ok(());
+            match self.store.recover_checkpointed_run(run_id, error, timed_out, Some(&diagnosis)).await? {
+                loka_shared::world::CheckpointRecovery::Scheduled(_) => return Ok(()),
+                loka_shared::world::CheckpointRecovery::Exhausted => {
+                    recovery_exhausted = true;
+                }
+                loka_shared::world::CheckpointRecovery::NotApplicable => {
+                    if self.store.auto_retry(run_id, &diagnosis).await?.is_some() {
+                        return Ok(());
+                    }
+                }
             }
             Some(diagnosis)
         } else {
+            if matches!(kind, "direct" | "quick") {
+                match self.store.recover_checkpointed_run(run_id, error, timed_out, None).await? {
+                    loka_shared::world::CheckpointRecovery::Scheduled(_) => {
+                        self.store.set_agent_status(agent.id, "idle", None).await?;
+                        return Ok(());
+                    }
+                    loka_shared::world::CheckpointRecovery::Exhausted => {
+                        recovery_exhausted = true;
+                    }
+                    loka_shared::world::CheckpointRecovery::NotApplicable => {}
+                }
+            }
             None
         };
         let started_over = match diagnosis {
             Some(_) => loka_shared::context::StartOver::Kept,
+            None if recovery_exhausted => loka_shared::context::StartOver::Kept,
             None => self.store.start_over(run_id, error).await?,
         };
         match started_over {
@@ -3295,6 +3385,15 @@ impl RunnerCoordinator {
         }
         if kind == "turn" {
             self.stop_typing(agent, run_id).await;
+            if !timed_out {
+                if let Some(cp) = self.store.run_checkpoint(run_id).await? {
+                    if loka_shared::run_causes::is_recoverable_interruption(error, &cp) {
+                        self.runners.requeue_run_inbox(run_id, error).await?;
+                        self.store.set_agent_status(agent.id, "idle", None).await?;
+                        return Ok(());
+                    }
+                }
+            }
         }
         if loka_shared::run_causes::update_pause(error) {
             let resumed = match kind {
@@ -3716,7 +3815,7 @@ impl RunnerCoordinator {
         skills: &[RunnerSkill],
         instructions_sent: bool,
     ) -> (usize, usize, usize) {
-        let skills_bytes: usize = skills.iter().map(|s| s.name.len() + 64).sum();
+        let skills_bytes: usize = skills.iter().map(|s| s.name.len() + s.description.len() + 64).sum();
         if kind == "turn" {
             let Ok((rules, teams, before_big_work)) = tokio::try_join!(
                 self.store.rules_for(agent.owner_user_id, agent.org_id),
@@ -4019,6 +4118,16 @@ fn workspace_for(
     let room_answer = loka_shared::world::room_answer_aside(session.asked_by.as_ref());
     let key = if room_answer {
         loka_shared::world::room_answer_workspace(session.id)
+    } else if matches!(
+        kind,
+        loka_shared::script_schedules::KIND
+            | loka_shared::conditional_schedules::CHECK_RUN_KIND
+            | loka_shared::pr_actions::KIND
+    ) {
+        session
+            .working_dir
+            .clone()
+            .unwrap_or_else(|| format!("agents/{}", session.agent_id))
     } else {
         session.working_dir.clone().ok_or_else(|| anyhow!("session has no workspace key"))?
     };
@@ -4106,6 +4215,14 @@ fn next_fire(
     schedule: &loka_shared::world::AgentSchedule,
     after: DateTime<Utc>,
 ) -> (Option<DateTime<Utc>>, bool) {
+    if let Some(secs) = schedule.wait_interval_secs {
+        let candidate = after + chrono::Duration::seconds(i64::from(secs));
+        let next = match schedule.expires_at {
+            Some(exp) => candidate.min(exp),
+            None => candidate,
+        };
+        return (Some(next), false);
+    }
     if let Some(expression) = &schedule.cron_expression {
         return match CronSchedule::from_str(&loka_shared::cron_util::normalize(expression)) {
             Ok(cron) => (cron.after(&after).next(), false),
@@ -4165,7 +4282,13 @@ fn tail(text: &str, max: usize) -> String {
 
 fn review_value(output: &str) -> Value {
     match prompts::readable_verdict(output) {
-        Some(verdict) => json!({ "verdict": verdict.verdict, "findings": verdict.findings, "summary": tail(output, 800) }),
+        Some(verdict) => {
+            let summary = prompts::block_body(output, "verdict")
+                .and_then(|(_, raw)| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|v| v.get("summary").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .unwrap_or_else(|| tail(output, 800));
+            json!({ "verdict": verdict.verdict, "findings": verdict.findings, "summary": summary })
+        }
         None if prompts::parse_verdict(output).is_some_and(|v| v.verdict == "pick") => {
             json!({ "verdict": "pick", "summary": tail(output, 800) })
         }
@@ -4288,7 +4411,7 @@ fn redact_runner_event(
 mod tests {
     use super::{
         followup_step, incomplete_report, isolates_room_answers, prompts, review_value,
-        redact_runner_event, verified_followup_sync, FollowupPrSync, FollowupStep,
+        redact_runner_event, verified_followup_sync, workspace_for, FollowupPrSync, FollowupStep,
     };
     use loka_shared::runners::{PrSync, RunnerEvent};
 
@@ -4326,12 +4449,155 @@ mod tests {
         assert!(!isolates_room_answers(&serde_json::json!({})));
     }
 
+    #[test]
+    fn non_workspace_runner_jobs_derive_agent_workspace_key_while_task_runs_require_one() {
+        let agent_id = uuid::Uuid::new_v4();
+        let session = loka_shared::world::AgentSession {
+            id: uuid::Uuid::new_v4(),
+            agent_id,
+            role: "script".into(),
+            backend: "script".into(),
+            model: "script".into(),
+            cli_session_id: None,
+            parent_session_id: None,
+            task_id: None,
+            working_dir: None,
+            status: "active".into(),
+            usage_baseline: serde_json::json!({}),
+            context_tokens: 0,
+            review_rounds: 0,
+            summary: None,
+            rules_hash: None,
+            asked_by: None,
+            context_sent: None,
+            title: None,
+            rewind: None,
+            review: None,
+            reviewer: None,
+            plan_state: None,
+            attempt: None,
+            attempt_state: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        for kind in [
+            loka_shared::script_schedules::KIND,
+            loka_shared::conditional_schedules::CHECK_RUN_KIND,
+            loka_shared::pr_actions::KIND,
+        ] {
+            let ws = workspace_for(&session, None, kind, false).expect(kind);
+            assert_eq!(ws.key, format!("agents/{agent_id}"));
+        }
+        assert!(workspace_for(&session, None, "task", false)
+            .unwrap_err()
+            .to_string()
+            .contains("session has no workspace key"));
+        let mut invalid = session.clone();
+        invalid.working_dir = Some("../escape".into());
+        assert!(workspace_for(&invalid, None, loka_shared::script_schedules::KIND, false)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid runner workspace key"));
+    }
+
+    #[tokio::test]
+    async fn quick_quest_with_nothing_to_publish_still_wakes_owning_agent_alongside_fyi_event() -> anyhow::Result<()> {
+        use super::RunnerCoordinator;
+        use loka_shared::{db::Database, world::{NewEvent, WorldStore}};
+        use uuid::Uuid;
+        let Some(url) = loka_shared::test_db::url().await? else {
+            return Ok(());
+        };
+        let db = Database::connect(&url).await?;
+        let pool = db.pool().clone();
+        let store = WorldStore::new(pool.clone());
+        let coordinator = RunnerCoordinator::new(db, store.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("quickwake-{tag}@example.test"))
+            .fetch_one(&pool)
+            .await?;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Abhi', 'claude', 'sonnet', $2) RETURNING id",
+        )
+        .bind(format!("abhi-{tag}"))
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+        let other_agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Neon', 'claude', 'sonnet', $2) RETURNING id",
+        )
+        .bind(format!("neon-{tag}"))
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id, repo, pace, pr_url)
+             VALUES ($1, 'Land PR 0.1', 'in_progress', $2, 'acme/castle', 'quick', 'https://github.com/acme/castle/pull/361') RETURNING id",
+        )
+        .bind(owner)
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await?;
+        let report_json = serde_json::json!({
+            "status": "done",
+            "summary": "Merged PR #361 cleanly.",
+            "pr_url": "https://github.com/acme/castle/pull/361",
+            "followups": []
+        })
+        .to_string();
+        let session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, task_id, status, summary, working_dir, review)
+             VALUES ($1, 'task', 'claude', 'sonnet', $2, 'active', $3, $4, FALSE) RETURNING id",
+        )
+        .bind(agent_id)
+        .bind(task_id)
+        .bind(&report_json)
+        .bind(format!("tasks/{task_id}/world"))
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO session_runs (session_id, agent_id, task_id, kind, status, prompt, output)
+             VALUES ($1, $2, $3, 'task', 'completed', 'Land PR', $4)",
+        )
+        .bind(session_id)
+        .bind(agent_id)
+        .bind(task_id)
+        .bind(&report_json)
+        .execute(&pool)
+        .await?;
+        store
+            .emit(
+                NewEvent::new("task.finished")
+                    .agent(other_agent_id)
+                    .payload(serde_json::json!({ "status": "done", "summary": "Neon FYI" })),
+                Some((agent_id, "task.finished")),
+            )
+            .await?;
+        let agent = store.get_agent(agent_id).await?.expect("agent");
+        let session = store.get_session(session_id).await?.expect("session");
+        coordinator
+            .finalize_task_with(&agent, &session, None, None, Some("https://github.com/acme/castle/pull/361".into()), Some(361))
+            .await?;
+        let own_inbox: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_inbox i
+             JOIN world_events e ON e.seq = i.event_seq
+             WHERE i.agent_id = $1 AND i.kind = 'task.finished' AND e.task_id = $2",
+        )
+        .bind(agent_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(own_inbox, 1, "quick quest must always enqueue task.finished for its owning agent");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_reset_whose_notes_turn_is_too_long_still_resets_and_keeps_the_notes() -> anyhow::Result<()> {
         use super::RunnerCoordinator;
         use loka_shared::{db::Database, world::WorldStore};
         use uuid::Uuid;
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = Database::connect(&url).await?;
@@ -4423,7 +4689,7 @@ mod tests {
         use super::RunnerCoordinator;
         use loka_shared::{db::Database, world::WorldStore};
         use uuid::Uuid;
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = Database::connect(&url).await?;
@@ -4503,7 +4769,7 @@ mod tests {
         use loka_shared::runners::{BeginCompletion, CreateRunner, RunnerStore};
         use uuid::Uuid;
         let Some(harness) = harness().await? else {
-            eprintln!("SKIPPED: set STEER_TEST_DATABASE_URL to a migrated database");
+            eprintln!("SKIPPED: set TEST_DATABASE_URL to a migrated database");
             return Ok(());
         };
         let pool = &harness.pool;
@@ -4603,7 +4869,7 @@ mod tests {
         use loka_shared::runners::{BeginCompletion, CreateRunner, RunnerStore};
         use uuid::Uuid;
         let Some(harness) = harness().await? else {
-            eprintln!("SKIPPED: set STEER_TEST_DATABASE_URL to a migrated database");
+            eprintln!("SKIPPED: set TEST_DATABASE_URL to a migrated database");
             return Ok(());
         };
         let pool = &harness.pool;
@@ -4780,7 +5046,7 @@ mod tests {
         use loka_shared::runners::{CreateRunner, RunnerStore};
         use uuid::Uuid;
         let Some(harness) = harness().await? else {
-            eprintln!("SKIPPED: set STEER_TEST_DATABASE_URL to a migrated database");
+            eprintln!("SKIPPED: set TEST_DATABASE_URL to a migrated database");
             return Ok(());
         };
         let pool = &harness.pool;
@@ -4869,7 +5135,7 @@ mod tests {
 
     async fn harness() -> anyhow::Result<Option<Harness>> {
         use loka_shared::{db::Database, world::WorldStore};
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(None);
         };
         let db = Database::connect(&url).await?;
@@ -6821,7 +7087,7 @@ mod tests {
         use super::RunnerCoordinator;
         use loka_shared::{db::Database, quick::Opening, world::{AsideChoice, WorldStore}};
         use uuid::Uuid;
-        let Ok(url) = std::env::var("QUICK_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = Database::connect(&url).await?;
@@ -7231,13 +7497,16 @@ mod tests {
         let stale = unpublished_quest(&harness, "claude").await?;
         block_first_run(&harness, &stale).await?;
         let followup = harness.store.start_followup(&task_session(&harness, &stale).await?, "Finish this.", "Abhi", false).await?;
-        sqlx::query("UPDATE agent_tasks SET status = 'done', error_message = NULL WHERE id = $1")
+        let merged_pr = format!("https://github.com/acme/repo/pull/{}", stale.task.simple());
+        sqlx::query("UPDATE agent_tasks SET status = 'done', pr_url = $2, error_message = NULL WHERE id = $1")
             .bind(stale.task)
+            .bind(&merged_pr)
             .execute(&harness.pool)
             .await?;
-        sqlx::query("INSERT INTO world_events (type, agent_id, task_id, payload) VALUES ('task.merged', $1, $2, jsonb_build_object('status', 'done'))")
+        sqlx::query("INSERT INTO world_events (type, agent_id, task_id, payload) VALUES ('task.merged', $1, $2, jsonb_build_object('status', 'done', 'pr_url', $3))")
             .bind(stale.agent.id)
             .bind(stale.task)
+            .bind(&merged_pr)
             .execute(&harness.pool)
             .await?;
         finish_run(&harness, followup.id).await?;
@@ -7298,6 +7567,7 @@ mod tests {
         .fetch_one(pool)
         .await?;
         let rule = store.create_rule(Some(owner), None, "talk", &format!("Sign every reply {tag}.")).await?;
+        store.set_rule_targets(rule.id, owner, None, Some(&[agent_id]), None).await?;
         let runner: Uuid = sqlx::query_scalar(
             "INSERT INTO world_runners (owner_user_id, name, platform, token_hash) VALUES ($1, $2, 'macos', sha256(convert_to($2, 'UTF8'))) RETURNING id",
         )

@@ -1268,10 +1268,9 @@ mod tests {
 
     #[tokio::test]
     async fn setup_scan_runs_on_the_owners_mac_and_creates_only_picks() -> Result<()> {
-        let Ok(url) = std::env::var("SETUP_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(4).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let (owner, main_id) = person(&pool).await?;
         let main = store.get_agent(main_id).await?.unwrap();

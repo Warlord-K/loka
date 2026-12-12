@@ -572,6 +572,8 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
         }
     }
     let mut environment = environment;
+    environment.insert(crate::cli::AGENT_ID_ENV.to_string(), session.agent_id.to_string());
+    environment.insert(crate::cli::SESSION_ID_ENV.to_string(), session.id.to_string());
     if matches!(run.kind.as_str(), "task" | "followup") {
         if let Some(task_id) = session.task_id {
             if let Ok(Some(task)) = ctx.db.get_task(task_id).await {
@@ -696,6 +698,10 @@ pub async fn execute(ctx: &Ctx, mut run: SessionRun) -> Result<()> {
     } else if matches!(run.kind.as_str(), "task" | "followup") && session.task_id.is_some() && !aside {
         let mut servers = kit.map(|kit| kit.servers).unwrap_or_default();
         servers.extend(super::kit::world_server_for_task(agent.id, session.id, run.id, delivery));
+        servers
+    } else if run.kind == "review" {
+        let mut servers = kit.map(|kit| kit.servers).unwrap_or_default();
+        servers.extend(super::kit::world_server_for_review(agent.id, session.id, run.id, delivery));
         servers
     } else {
         kit.map(|kit| kit.servers).unwrap_or_default()
@@ -1052,8 +1058,37 @@ async fn settle_completed(
     kept: Kept,
     redactor: &cli::Redactor,
 ) -> Result<()> {
-    let output = redactor.redact(&result.output);
-    let report = prompts::parse_report(&result.output).map(|report| redact_report(redactor, report));
+    super::hooks::clear_run_state(run.id);
+    let raw_output = redactor.redact(&result.output);
+    let submitted_report = if matches!(run.kind.as_str(), "task" | "followup") {
+        ctx.store
+            .submitted_run_report(run.id)
+            .await?
+            .map(|submitted| serde_json::from_str(&redactor.redact(&submitted.to_string())).unwrap_or(submitted))
+    } else {
+        None
+    };
+    let submitted_verdict = if run.kind == "review" {
+        ctx.store
+            .submitted_run_verdict(run.id)
+            .await?
+            .map(|submitted| serde_json::from_str(&redactor.redact(&submitted.to_string())).unwrap_or(submitted))
+    } else {
+        None
+    };
+    let yielded_to_wait = matches!(run.kind.as_str(), "task" | "followup")
+        && ctx.store.run_yielded_to_wait(session.id, run.id, run.created_at).await?;
+    let stop = super::hooks::default_pipeline().run_stop(&super::hooks::StopCtx {
+        kind: &run.kind,
+        session: &session,
+        output: &raw_output,
+        submitted_report: submitted_report.as_ref(),
+        submitted_verdict: submitted_verdict.as_ref(),
+        yielded_to_wait,
+        pr_merged: false,
+    });
+    let output = stop.merged_output;
+    let report = prompts::parse_report(&output).map(|report| redact_report(redactor, report));
     let reported = loka_shared::run_recording::Reported {
         cost_usd: result.cost_usd,
         usage: RunnerUsage {
@@ -1076,7 +1111,7 @@ async fn settle_completed(
     if let Some(sent) = kept.sent.as_ref() {
         ctx.store.set_sent_context(session.id, sent).await?;
     }
-    if run.kind == "task" {
+    if run.kind == "task" && !yielded_to_wait {
         let report_value = match report.as_ref() {
             Some(report) => serde_json::to_value(report).unwrap_or_else(|_| json!({ "summary": output.as_str() })),
             None => json!({ "summary": tail(&output, 1500) }),
@@ -1086,7 +1121,16 @@ async fn settle_completed(
             .await?;
     }
     let session = ctx.store.get_session(session.id).await?.unwrap_or(session);
-    if !prompts::contract_open(&run.kind, &session, &output) {
+    let final_stop = super::hooks::default_pipeline().run_stop(&super::hooks::StopCtx {
+        kind: &run.kind,
+        session: &session,
+        output: &output,
+        submitted_report: submitted_report.as_ref(),
+        submitted_verdict: submitted_verdict.as_ref(),
+        yielded_to_wait,
+        pr_merged: false,
+    });
+    if !final_stop.decision.contract_open() && !matches!(run.kind.as_str(), "task" | "followup" | "review") {
         ctx.store.announce_completed(run.id).await?;
     }
     let settled = after_completed(ctx, agent, &session, run, report.as_ref(), &output).await;
@@ -1115,6 +1159,11 @@ async fn after_completed(
     report: Option<&prompts::Report>,
     output: &str,
 ) -> Result<()> {
+    if matches!(run.kind.as_str(), "task" | "followup")
+        && ctx.store.run_yielded_to_wait(session.id, run.id, run.created_at).await?
+    {
+        return Ok(());
+    }
     if run.kind == "followup" {
         return after_followup(ctx, agent, session, run, output, report).await;
     }
@@ -1434,6 +1483,7 @@ async fn handle_failure(
     event: &str,
     error: &str,
 ) -> Result<()> {
+    super::hooks::clear_run_state(run.id);
     if run.kind == pr_actions::KIND {
         ctx.store.settle_pr_action(run.id, &pr_actions::Outcome::failed(loka_shared::cli_errors::describe(error))).await?;
         return Ok(());
@@ -1722,7 +1772,8 @@ async fn attempt_done(ctx: &Ctx, agent: &WorldAgent, session: &AgentSession, ok:
 async fn after_compare(ctx: &Ctx, agent: &WorldAgent, review: &AgentSession, ids: &[Uuid], output: Option<&str>) -> Result<()> {
     let task_id = review.task_id.ok_or_else(|| anyhow!("compare without a quest"))?;
     let candidates = super::quests::candidates(&ctx.store, ids).await?;
-    let (winner, verdict) = super::quests::pick(output, &candidates);
+    let labels = loka_shared::quests::compare_labels(review);
+    let (winner, verdict) = super::quests::pick_with_labels(output, &candidates, &labels);
     let why = verdict.get("summary").and_then(Value::as_str).unwrap_or("").to_string();
     let Some(winner) = super::quests::settle(&ctx.store, agent, task_id, winner, &why).await? else {
         return Ok(());
@@ -2798,7 +2849,7 @@ mod tests {
     pub(super) async fn test_ctx() -> anyhow::Result<Option<super::Ctx>> {
         use crate::config::Config;
         use loka_shared::{db::Database, world::WorldStore};
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(None);
         };
         let db = Database::connect(&url).await?;

@@ -78,7 +78,7 @@ export function GithubSection() {
           />
           <SettingsRow
             title="What agents get"
-            description="Review requests, mentions, comments, CI results and assignments on threads you take part in. Activity on a quest's own pull request goes straight to that quest."
+            description="Review requests, mentions, comments, CI results and assignments on threads you take part in. Activity on a task's own pull request goes straight to that task."
           />
           {settings.last_item_at && (
             <SettingsRow title="Last delivery" control={<RelativeTime at={settings.last_item_at} className="text-w-xs text-w-muted" />} />

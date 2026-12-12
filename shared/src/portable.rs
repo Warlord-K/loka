@@ -479,11 +479,10 @@ mod tests {
 
     #[tokio::test]
     async fn export_bundle_and_keys_for_the_move() -> Result<()> {
-        let Ok(url) = std::env::var("PORTABLE_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
         crate::environment::initialize_for_tests();
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'Mover') RETURNING id")
             .bind(format!("portable-{}@example.com", Uuid::new_v4()))

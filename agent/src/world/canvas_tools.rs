@@ -12,7 +12,7 @@ fn item_schema(with_file: bool) -> Value {
     let n = |d: &str| json!({ "type": "number", "description": d });
     let mut props = json!({
         "id": s("Your own short id (letters, digits, - or _) so arrows and later updates can name it; made up when left out"),
-        "kind": { "type": "string", "enum": canvas::KINDS, "description": "image, video, model (GLB 3D), note (markdown card), sticky, ref (a live card for a quest, report, workspace, chat message, to-do or agent), run (bash step with a Run button), frame (a captioned group box), ink, ui (a live json-render card, the same spec as show_ui), embed (a live terminal, running quest or agent browser your person watches on the board)" },
+        "kind": { "type": "string", "enum": canvas::KINDS, "description": "image, video, model (GLB 3D), note (markdown card), sticky, ref (a live card for a quest, report, workspace, chat message, to-do or agent), run (bash step with a Run button), frame (a captioned group box), ink, ui (a live json-render card, the same spec as show_ui), embed (a live terminal, running task, agent browser or live web browser window on the workspace)" },
         "x": n("Left edge in workspace units; new items go in a row under everything when left out"),
         "y": n("Top edge"),
         "w": n("Width, 24 to 4000"),
@@ -22,7 +22,7 @@ fn item_schema(with_file: bool) -> Value {
         "upload_id": s("Upload id for image, video or model (show_media and chat uploads give them)"),
         "target": s("For ref: quest:<id>, report:<id>, msg:<id>, msg:ch<id>, todo:<id> or agent:<slug>"),
         "spec": { "type": "object", "description": "For ui: a json-render spec ({root, elements}) exactly as show_ui takes it; buttons and forms on it reply to you" },
-        "embed": { "type": "object", "description": "For embed: {kind: terminal, target: <device id>} for a live shell on one of your person's devices (devices tool), {kind: quest, target: <quest id>} for a running quest's live card, or {kind: browser, target: me} for your own browser live (me/<quest id> for the browser of a quest you work on; another agent of your person by its id instead of me). Only your person can watch a browser tile; others on the board see a card naming the agent and quest", "properties": {
+        "embed": { "type": "object", "description": "For embed: {kind: terminal, target: <device id>} for a live shell on one of your person's devices (devices tool), {kind: quest, target: <task id>} for a running task's live card, {kind: browser, target: me} for your own agent browser live (me/<task id> for a task you work on; another agent of your person by its id instead of me), or {kind: web, target: \"https://...\"} for a live interactive web browser tile (http:// or https:// only).", "properties": {
             "kind": { "type": "string", "enum": canvas::EMBED_KINDS.iter().map(|k| k.kind).collect::<Vec<_>>() },
             "target": { "type": "string" }
         }, "required": ["kind", "target"] },
@@ -501,7 +501,7 @@ mod tests {
         assert_eq!((items[0].kind.as_deref(), embed.kind.as_str(), embed.target.as_str()), (Some("embed"), "quest", "abcdef12"));
         assert!(items_arg(&json!({ "items": [{ "kind": "embed", "embed": { "kind": "quest" } }] }), "items").is_err());
         let schema = item_schema(false);
-        assert_eq!(schema["properties"]["embed"]["properties"]["kind"]["enum"], json!(["terminal", "quest", "browser"]));
+        assert_eq!(schema["properties"]["embed"]["properties"]["kind"]["enum"], json!(["terminal", "quest", "browser", "web"]));
         assert!(schema["properties"]["kind"]["enum"].as_array().unwrap().contains(&json!("embed")));
         let mut canvas = Canvas::default();
         let refused = canvas.apply_ops(vec![Op::Add { items: items_arg(&json!({ "items": [{ "kind": "embed", "embed": { "kind": "browser", "target": "https://example.com" } }] }), "items").unwrap(), edges: vec![] }], "agent");
@@ -516,11 +516,42 @@ mod tests {
         assert_eq!(targets, vec![format!("{me}/abcdef12").as_str(), me.to_string().as_str(), "me"]);
         let placed = Canvas::from_raw(&json!({ "items": [mine["items"][0].clone()] }), "agent").unwrap();
         assert_eq!(placed.items[0].embed.as_ref().map(|e| e.target.clone()), Some(format!("{me}/abcdef12")));
+        let mut web_canvas = Canvas::default();
+        web_canvas
+            .apply_ops(
+                vec![Op::Add {
+                    items: items_arg(&json!({ "items": [{ "id": "site", "kind": "embed", "embed": { "kind": "web", "target": "https://example.com" }, "caption": "Example" }] }), "items").unwrap(),
+                    edges: vec![],
+                }],
+                "agent",
+            )
+            .unwrap();
+        assert_eq!(web_canvas.items[0].embed.as_ref().map(|e| (e.kind.as_str(), e.target.as_str())), Some(("web", "https://example.com/")));
+        web_canvas
+            .apply_ops(
+                vec![Op::Update {
+                    items: items_arg(&json!({ "items": [{ "id": "site", "embed": { "kind": "web", "target": "http://localhost:8080/demo" } }] }), "items").unwrap(),
+                }],
+                "agent",
+            )
+            .unwrap();
+        assert_eq!(web_canvas.items[0].embed.as_ref().map(|e| e.target.as_str()), Some("http://localhost:8080/demo"));
+        assert!(web_canvas.describe_item("site", &std::collections::HashMap::new(), 200).unwrap().contains("live web browser at http://localhost:8080/demo"));
+        for bad in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi"] {
+            let bad_res = web_canvas.apply_ops(
+                vec![Op::Add {
+                    items: items_arg(&json!({ "items": [{ "kind": "embed", "embed": { "kind": "web", "target": bad } }] }), "items").unwrap(),
+                    edges: vec![],
+                }],
+                "agent",
+            );
+            assert!(bad_res.is_err(), "{bad}");
+        }
     }
 
     #[tokio::test]
     async fn resident_main_chat_prepares_only_its_assigned_workspace() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(1).connect(&url).await?;
@@ -599,7 +630,7 @@ mod tests {
 
     #[tokio::test]
     async fn tools_read_search_add_refs_and_remove_marks() -> Result<()> {
-        let Ok(url) = std::env::var("REPORTS_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;

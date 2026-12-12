@@ -132,6 +132,10 @@ impl Outbox {
         self.inner.finishing.lock().unwrap().iter().copied().collect()
     }
 
+    pub(super) fn settled_notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.inner.settled.notified()
+    }
+
     pub(super) fn kick(&self) {
         self.inner.kick.notify_waiters();
     }
@@ -156,13 +160,29 @@ impl Outbox {
         let Ok(entries) = std::fs::read_dir(&self.inner.dir) else { return };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+            let ext = path.extension().and_then(|ext| ext.to_str());
+            if ext == Some("lock") {
+                if let Some(lease_id) = path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.parse::<Uuid>().ok()) {
+                    let (jsonl, _) = Journal::paths(&self.inner.dir, lease_id);
+                    if !jsonl.exists() {
+                        if let Some(lock) = LeaseLock::try_acquire(&self.inner.dir, lease_id) {
+                            lock.remove();
+                        }
+                    }
+                }
+                continue;
+            }
+            if ext != Some("jsonl") {
                 continue;
             }
             let Some(lease_id) = path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.parse::<Uuid>().ok()) else {
                 continue;
             };
-            let (journal, pending) = Journal::reopen(&self.inner.dir, lease_id);
+            let Some(lock) = LeaseLock::try_acquire(&self.inner.dir, lease_id) else {
+                debug!(%lease_id, "Skipping outbox journal owned by another live worker");
+                continue;
+            };
+            let (journal, pending) = Journal::reopen(&self.inner.dir, lease_id, Some(lock));
             if pending.is_empty() {
                 journal.remove();
                 continue;
@@ -190,10 +210,40 @@ impl Outbox {
     }
 }
 
+struct LeaseLock {
+    path: PathBuf,
+    _file: File,
+}
+
+impl LeaseLock {
+    fn path(dir: &Path, lease_id: Uuid) -> PathBuf {
+        dir.join(format!("{lease_id}.lock"))
+    }
+
+    fn try_acquire(dir: &Path, lease_id: Uuid) -> Option<Self> {
+        let path = Self::path(dir, lease_id);
+        let file = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&path).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                return None;
+            }
+        }
+        Some(Self { path, _file: file })
+    }
+
+    fn remove(self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 struct Journal {
     path: PathBuf,
     sent_path: PathBuf,
     file: Option<File>,
+    lock: Option<LeaseLock>,
     next_line: u64,
     bytes: u64,
     full: bool,
@@ -206,12 +256,13 @@ impl Journal {
 
     fn create(dir: &Path, lease_id: Uuid) -> Self {
         let (path, sent_path) = Self::paths(dir, lease_id);
+        let lock = LeaseLock::try_acquire(dir, lease_id);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&sent_path);
-        Journal { path, sent_path, file: None, next_line: 0, bytes: 0, full: false }
+        Journal { path, sent_path, file: None, lock, next_line: 0, bytes: 0, full: false }
     }
 
-    fn reopen(dir: &Path, lease_id: Uuid) -> (Self, VecDeque<(u64, Entry)>) {
+    fn reopen(dir: &Path, lease_id: Uuid, lock: Option<LeaseLock>) -> (Self, VecDeque<(u64, Entry)>) {
         let (path, sent_path) = Self::paths(dir, lease_id);
         let sent = std::fs::read_to_string(&sent_path).ok().and_then(|text| text.trim().parse::<u64>().ok()).unwrap_or(0);
         let mut pending = VecDeque::new();
@@ -232,7 +283,7 @@ impl Journal {
                 }
             }
         }
-        let mut journal = Journal { path, sent_path, file: None, next_line, bytes, full: false };
+        let mut journal = Journal { path, sent_path, file: None, lock, next_line, bytes, full: false };
         journal.full = bytes >= MAX_JOURNAL_BYTES;
         (journal, pending)
     }
@@ -275,6 +326,9 @@ impl Journal {
         drop(self.file);
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(&self.sent_path);
+        if let Some(lock) = self.lock {
+            lock.remove();
+        }
     }
 }
 
@@ -622,5 +676,33 @@ mod tests {
         lane.sink().push(event("tool", "late"));
         tokio::join!(lane.complete(completion("first")), outbox.complete(lease, completion("second")));
         assert_eq!(*fake.sent.lock().unwrap(), vec!["done:first".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_worker_outbox_recovery_skips_leases_owned_by_draining_worker() {
+        let root = root();
+        let draining_fake = Arc::new(Fake::default());
+        draining_fake.down.store(true, Ordering::SeqCst);
+        let draining = Outbox::open(&root, draining_fake.clone()).unwrap();
+        let lease_old = Uuid::new_v4();
+        let lane_old = draining.lane(lease_old);
+        lane_old.sink().push(event("tool", "still-running"));
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        let newer_fake = Arc::new(Fake::default());
+        let newer = Outbox::open(&root, newer_fake.clone()).unwrap();
+        assert!(newer.finishing().is_empty());
+        assert!(newer_fake.sent.lock().unwrap().is_empty(), "new worker must not steal or replay draining worker journal");
+        assert!(root.join(DIR).join(format!("{lease_old}.jsonl")).exists());
+
+        let lease_new = Uuid::new_v4();
+        newer.lane(lease_new).complete(completion("new-ok")).await;
+        assert_eq!(*newer_fake.sent.lock().unwrap(), vec!["done:new-ok".to_string()]);
+
+        draining_fake.down.store(false, Ordering::SeqCst);
+        lane_old.complete(completion("old-ok")).await;
+        assert_eq!(*draining_fake.sent.lock().unwrap(), vec!["still-running".to_string(), "done:old-ok".to_string()]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

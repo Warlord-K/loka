@@ -24,8 +24,10 @@ import {
   barHeight,
   browserTarget,
   collapseKey,
+  normalizeWebInput,
   offerPinTarget,
   parseBrowserTarget,
+  parseWebTarget,
   pinTargetId,
   pinToWorkspace,
   readCollapsed,
@@ -37,12 +39,14 @@ import {
 } from "./canvas-embeds.ts";
 
 const DEVICE = "6f1c2a7e-0b4d-4c55-9a1e-2f3b4c5d6e7f";
-
 test("the registry knows every kind, and every live-watchable one can be placed", () => {
-  assert.deepEqual(PLACEABLE_EMBEDS, ["terminal", "quest", "browser"]);
+  assert.deepEqual(PLACEABLE_EMBEDS, ["terminal", "quest", "browser", "web"]);
   assert.equal(EMBEDS.browser.placeable, true);
+  assert.equal(EMBEDS.web.placeable, true);
   assert.equal(EMBEDS.browser.keeps, true);
+  assert.equal(EMBEDS.web.keeps, true);
   assert.deepEqual(readEmbed({ kind: "quest", target: " abc12345 " }), { kind: "quest", target: "abc12345" });
+  assert.deepEqual(readEmbed({ kind: "web", target: " https://example.com/docs " }), { kind: "web", target: "https://example.com/docs" });
   assert.deepEqual(readEmbed({ kind: "browser", target: "x" }), { kind: "browser", target: "x" });
   assert.equal(readEmbed({ kind: "sheet", target: "x" }), null);
   assert.equal(readEmbed({ kind: "quest", target: "" }), null);
@@ -123,6 +127,34 @@ test("pausing on scroll or tab hide keeps a terminal's session and only remounts
   assert.ok(Object.values(EMBEDS).some((spec) => spec.keeps));
 });
 
+test("web targets allow only http and https urls and normalize typed addresses", () => {
+  assert.deepEqual(parseWebTarget("https://www.example.com/docs?q=1#top"), {
+    url: "https://www.example.com/docs?q=1#top",
+    host: "example.com",
+    path: "/docs?q=1#top",
+    secure: true,
+  });
+  assert.deepEqual(parseWebTarget("http://localhost:3000"), {
+    url: "http://localhost:3000/",
+    host: "localhost:3000",
+    path: "",
+    secure: false,
+  });
+  for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,<h1>x</h1>", "ftp://example.com", "https://user:pass@example.com", "not a url", ""]) {
+    assert.equal(parseWebTarget(bad), null, bad);
+    assert.equal(normalizeWebInput(bad), null, bad);
+  }
+  assert.equal(normalizeWebInput("example.com/path"), "https://example.com/path");
+  assert.equal(normalizeWebInput("localhost:3000/app"), "http://localhost:3000/app");
+  assert.equal(normalizeWebInput("127.0.0.1:8080"), "http://127.0.0.1:8080/");
+  assert.equal(normalizeWebInput("justaword"), null);
+  assert.deepEqual(readEmbedDrag(embedDragData({ kind: "web", target: "https://example.com" }, "Example")), {
+    embed: { kind: "web", target: "https://example.com/" },
+    caption: "Example",
+  });
+  assert.equal(readEmbedDrag(embedDragData({ kind: "web", target: "javascript:alert(1)" })), null);
+  assert.equal(bodyMode("web", false), "kept");
+});
 test("the stage keeps started terminals while they are on the canvas and lets go of removed ones", () => {
   const present = [
     { key: "r:t1", kind: "terminal" },

@@ -549,10 +549,9 @@ mod tests {
 
     #[tokio::test]
     async fn subscribed_agents_get_grouped_slack() -> Result<()> {
-        let Ok(url) = std::env::var("SLACK_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let mut users = Vec::new();
@@ -698,10 +697,9 @@ mod tests {
 
     #[tokio::test]
     async fn watched_slack_reaches_only_scoped_watches() -> Result<()> {
-        let Ok(url) = std::env::var("SLACK_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let up = tag[..8].to_uppercase();

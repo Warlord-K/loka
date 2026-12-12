@@ -1,4 +1,11 @@
 use anyhow::{anyhow, bail, Result};
+use std::collections::BTreeMap;
+use loka_shared::conditional_schedules::{
+    self, CheckConfig, HttpSpec, NewQuestWait, DEFAULT_WAIT_INTERVAL_SECS, DEFAULT_WAIT_MAX_MINUTES,
+    KIND_HTTP, KIND_SCRIPT, MAX_WAIT_INTERVAL_SECS, MAX_WAIT_MAX_MINUTES, MIN_WAIT_INTERVAL_SECS,
+    MIN_WAIT_MAX_MINUTES,
+};
+use loka_shared::script_schedules::ScriptSpec;
 use loka_shared::features;
 use loka_shared::milestones::{Milestone, MilestoneStore, NewMilestone};
 use loka_shared::world::NewEvent;
@@ -6,7 +13,191 @@ use serde_json::{json, Value};
 
 use super::Server;
 
-pub(super) const QUEST_TOOLS: &[&str] = &["features", "my_quest", "attach_repo"];
+pub(super) const QUEST_TOOLS: &[&str] = &["features", "my_quest", "attach_repo", "wait_for_condition", "submit_report", "submit_verdict", "report_harness_issue"];
+pub(super) const REVIEW_TOOLS: &[&str] = &["submit_verdict", "report_harness_issue"];
+
+const HARNESS_ISSUE_CATEGORIES: &[&str] = &["sandbox", "runner", "tool", "git", "environment", "prompt", "other"];
+const HARNESS_ISSUE_MAX_CHARS: usize = 1000;
+
+pub(crate) struct HarnessIssueInput {
+    pub category: String,
+    pub summary: String,
+    pub repro: Option<String>,
+    pub exit_code: Option<i64>,
+    pub fingerprint: String,
+}
+
+fn bounded_chars(text: &str, max: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max {
+        trimmed.to_string()
+    } else {
+        trimmed.chars().take(max).collect()
+    }
+}
+
+fn fnv1a_hex(parts: &[&str]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn normalize_for_fingerprint(text: &str) -> String {
+    text.to_ascii_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn validate_report_args(args: &Value) -> Result<super::super::prompts::Report> {
+    let obj = args.as_object().ok_or_else(|| anyhow!("submit_report expects a JSON object"))?;
+    let status = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .ok_or_else(|| anyhow!("missing required field `status` (must be \"done\" or \"blocked\")"))?;
+    if !matches!(status.as_str(), "done" | "blocked") {
+        bail!("invalid `status` {status:?}: must be \"done\" or \"blocked\"");
+    }
+    let summary = obj
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required field `summary` (provide 2 to 4 plain sentences describing the outcome)"))?;
+    for field in ["decisions", "followups", "repo_notes"] {
+        if let Some(value) = obj.get(field) {
+            if !value.is_null() {
+                let Some(items) = value.as_array() else {
+                    bail!("field `{field}` must be an array of strings");
+                };
+                if !items.iter().all(Value::is_string) {
+                    bail!("field `{field}` must contain only strings");
+                }
+            }
+        }
+    }
+    for field in ["checks", "outputs", "review_comments"] {
+        if let Some(value) = obj.get(field) {
+            if !value.is_null() && !value.is_array() {
+                bail!("field `{field}` must be an array");
+            }
+        }
+    }
+    if let Some(pr_action) = obj.get("pr_action").filter(|v| !v.is_null()) {
+        serde_json::from_value::<loka_shared::pr_actions::ReportPrAction>(pr_action.clone())
+            .map_err(|e| anyhow!("invalid `pr_action`: {e}"))?;
+    }
+    let mut normalized = obj.clone();
+    normalized.insert("status".into(), Value::String(status));
+    normalized.insert("summary".into(), Value::String(super::super::prompts::plain_dashes(summary)));
+    let report: super::super::prompts::Report = serde_json::from_value(Value::Object(normalized))
+        .map_err(|e| anyhow!("invalid report fields: {e}"))?;
+    Ok(report)
+}
+
+pub(crate) fn validate_verdict_args(args: &Value) -> Result<Value> {
+    let obj = args.as_object().ok_or_else(|| anyhow!("submit_verdict expects a JSON object"))?;
+    let verdict = obj
+        .get("verdict")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .ok_or_else(|| anyhow!("missing required field `verdict` (must be \"approve\", \"changes\", or \"pick\")"))?;
+    if !matches!(verdict.as_str(), "approve" | "changes" | "pick") {
+        bail!("invalid `verdict` {verdict:?}: must be \"approve\", \"changes\", or \"pick\"");
+    }
+    let summary = obj
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required field `summary` (provide one or two plain sentences explaining the verdict)"))?;
+    let findings = match obj.get("findings") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items.clone(),
+        Some(_) => bail!("field `findings` must be an array"),
+    };
+    if verdict == "changes" && findings.is_empty() {
+        bail!("verdict \"changes\" requires at least one entry in `findings` with severity (high|medium|low) and issue");
+    }
+    for (idx, item) in findings.iter().enumerate() {
+        let Some(map) = item.as_object() else {
+            bail!("findings[{idx}] must be an object with `severity` and `issue`");
+        };
+        let severity = map
+            .get("severity")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(severity.as_str(), "high" | "medium" | "low") {
+            bail!("findings[{idx}].severity must be \"high\", \"medium\", or \"low\"");
+        }
+        let issue = map.get("issue").and_then(Value::as_str).map(str::trim).unwrap_or("");
+        if issue.is_empty() {
+            bail!("findings[{idx}].issue must be a non-empty string");
+        }
+    }
+    let mut out = json!({
+        "verdict": verdict,
+        "summary": super::super::prompts::plain_dashes(summary),
+        "findings": findings,
+    });
+    if verdict == "pick" {
+        let winner = obj.get("winner").filter(|v| {
+            v.as_i64().is_some_and(|n| n > 0)
+                || v.as_str().is_some_and(|s| !s.trim().is_empty())
+        });
+        let Some(winner) = winner else {
+            bail!("verdict \"pick\" requires `winner` (the winning candidate label such as \"A\" or attempt number)");
+        };
+        out["winner"] = winner.clone();
+        if let Some(ranking) = obj.get("ranking").filter(|v| v.is_array()) {
+            out["ranking"] = ranking.clone();
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn validate_harness_issue_args(args: &Value) -> Result<HarnessIssueInput> {
+    let obj = args.as_object().ok_or_else(|| anyhow!("report_harness_issue expects a JSON object"))?;
+    let category = obj
+        .get("category")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .ok_or_else(|| anyhow!("missing required field `category` (one of: {})", HARNESS_ISSUE_CATEGORIES.join(", ")))?;
+    if !HARNESS_ISSUE_CATEGORIES.contains(&category.as_str()) {
+        bail!("invalid `category` {category:?}: must be one of {}", HARNESS_ISSUE_CATEGORIES.join(", "));
+    }
+    let raw_summary = obj
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required field `summary` (describe the harness, runner, sandbox or tool issue)"))?;
+    let summary = super::super::prompts::plain_dashes(&bounded_chars(raw_summary, HARNESS_ISSUE_MAX_CHARS));
+    let repro = obj
+        .get("repro")
+        .or_else(|| obj.get("command"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| bounded_chars(s, HARNESS_ISSUE_MAX_CHARS));
+    let exit_code = match obj.get("exit_code") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => n.as_i64(),
+        Some(_) => bail!("field `exit_code` must be an integer"),
+    };
+    let norm = normalize_for_fingerprint(&summary);
+    let fingerprint = fnv1a_hex(&[&category, &norm]);
+    Ok(HarnessIssueInput { category, summary, repro, exit_code, fingerprint })
+}
 
 const MAX_STEPS: usize = 12;
 const MAX_ADDED: usize = 8;
@@ -78,7 +269,117 @@ impl Server {
                     json!({ "repo": s("Connected GitHub repository in owner/repo form") }),
                     &["repo"],
                 ));
+                if self.session.is_some() {
+                    tools.push(tool(
+                        "wait_for_condition",
+                        "Pause this quest with 0 AI tokens while Loka polls a local command or HTTP endpoint until a condition matches (or max_wait_minutes expires), then automatically resumes this exact session with the check output. Use this instead of sleeping or polling in bash for long waits (host drain, CI/CodeBuild bake, Dagster job, deploy, external job). End your turn right after calling it.",
+                        json!({
+                            "reason": s("Short plain label shown to your person while waiting (e.g. 'Waiting for host drain' or 'Waiting for CodeBuild image bake')"),
+                            "check_command": s("Optional shell command run on your device in the same read-only sandbox as script schedules. Provide either check_command or check_http, not both."),
+                            "check_http": {
+                                "type": "object",
+                                "description": "Optional HTTP check: { url, method (GET/HEAD/POST), headers (supports ${secret:KEY} from your own agent secrets), body, timeout_secs }. Provide either check_command or check_http, not both.",
+                                "properties": {
+                                    "url": s("HTTP or HTTPS URL to poll"),
+                                    "method": s("GET, HEAD or POST (default GET)"),
+                                    "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional request headers; values may reference ${secret:KEY}" },
+                                    "body": s("Optional request body for POST"),
+                                    "timeout_secs": { "type": "integer", "description": "Per-check timeout in seconds (5-120)" }
+                                }
+                            },
+                            "match": {
+                                "type": "object",
+                                "description": "Condition that wakes this quest: { type: 'regex', pattern } | { type: 'contains', value } | { type: 'starts_with', value } | { type: 'non_empty' } | { type: 'exit_code', value: 0 } | { type: 'non_zero_exit' } | { type: 'status_code', value: 200 } | { type: 'json', path: '$.status', op: 'eq', value: 'DONE' } | { type: 'on_change' } | { type: 'all'|'any', conditions: [...] } | { type: 'not', condition: {...} }"
+                            },
+                            "interval_secs": { "type": "integer", "description": format!("Check interval in seconds ({MIN_WAIT_INTERVAL_SECS}-{MAX_WAIT_INTERVAL_SECS}, default {DEFAULT_WAIT_INTERVAL_SECS})") },
+                            "interval_minutes": { "type": "number", "description": "Check interval in minutes (alternative to interval_secs, e.g. 1, 2, 5)" },
+                            "max_wait_minutes": { "type": "integer", "description": format!("Maximum wait before auto-resuming with a timeout payload ({MIN_WAIT_MAX_MINUTES}-{MAX_WAIT_MAX_MINUTES}, default {DEFAULT_WAIT_MAX_MINUTES})") },
+                            "working_dir": s("Optional absolute working directory for check_command"),
+                            "timeout_secs": { "type": "integer", "description": "Optional per-check timeout in seconds for check_command (5-180, default 60)" }
+                        }),
+                        &["reason", "match"],
+                    ));
+                }
             }
+            if self.read_only && !self.review && self.session.is_some() {
+                tools.push(tool(
+                    "submit_report",
+                    "Submit your structured final task report directly inside the tool loop so Loka validates and records it immediately without extra reminder turns. Prefer this over a trailing <!-- report --> comment block. Call it once when the task is done or blocked, then send a brief closing message.",
+                    json!({
+                        "status": { "type": "string", "enum": ["done", "blocked"], "description": "done when the work and checks succeeded, otherwise blocked" },
+                        "summary": s("2 to 4 plain sentences describing what you did or what blocks completion"),
+                        "decisions": { "type": "array", "items": { "type": "string" }, "description": "Key decisions and why" },
+                        "followups": { "type": "array", "items": { "type": "string" }, "description": "Remaining work, blockers, or links to watch" },
+                        "checks": {
+                            "type": "array",
+                            "description": "Checks run (or skipped with reason)",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "check": s("What must be true"),
+                                    "how": s("Exact command or steps"),
+                                    "result": s("pass, fail, or not run with reason")
+                                }
+                            }
+                        },
+                        "commit_message": s("Conventional-commit message when code changed"),
+                        "pr_title": s("Conventional-commit PR title when code changed"),
+                        "pr_body": s("2 to 3 plain sentences describing the change"),
+                        "pr_url": s("PR URL only if you opened a pull request yourself"),
+                        "outputs": { "type": "array", "items": { "type": "string" }, "description": "Openable deliverables: report:<id>, file or folder path, or http(s) link" },
+                        "milestones_done": { "type": "array", "items": { "type": "string" }, "description": "Finished milestone numbers or titles" },
+                        "repo_notes": { "type": "array", "items": { "type": "string" }, "description": "Durable repository facts for future tasks" },
+                        "findings": s("Optional markdown write-up under 40 KB when write_report is unavailable"),
+                        "review_comments": { "type": "array", "items": { "type": "object" }, "description": "Optional draft PR review comments for approval" },
+                        "pr_action": {
+                            "type": "object",
+                            "description": "Optional guarded PR action: { action: merge|delete_branch|close|rerun_checks, sha, on: finished|merged|closed }"
+                        },
+                        "proceed_without_plan": { "type": "boolean", "description": "Set true only during automatic prework when no plan is needed" }
+                    }),
+                    &["status", "summary"],
+                ));
+            }
+        }
+        if self.review && self.session.is_some() {
+            tools.push(tool(
+                "submit_verdict",
+                "Submit your structured review or comparison verdict directly inside the tool loop so Loka validates and records it immediately without extra reminder turns. Prefer this over a trailing <!-- verdict --> comment block.",
+                json!({
+                    "verdict": { "type": "string", "enum": ["approve", "changes", "pick"], "description": "approve, changes (for code review), or pick (for multi-attempt comparison)" },
+                    "summary": s("One to four plain sentences explaining the verdict and what you verified"),
+                    "findings": {
+                        "type": "array",
+                        "description": "Substantive findings (required for changes)",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "severity": { "type": "string", "enum": ["high", "medium", "low"] },
+                                "path": s("File path for code review findings"),
+                                "attempt": s("Candidate label for comparison findings"),
+                                "issue": s("What is wrong and how to fix it")
+                            },
+                            "required": ["severity", "issue"]
+                        }
+                    },
+                    "winner": s("Winning candidate label (e.g. A, B) when verdict is pick"),
+                    "ranking": { "type": "array", "items": { "type": "string" }, "description": "Ordered candidate labels best-first when verdict is pick" }
+                }),
+                &["verdict", "summary"],
+            ));
+        }
+        if (self.read_only || self.review) && (self.quest.is_some() || self.session.is_some()) {
+            tools.push(tool(
+                "report_harness_issue",
+                "Log a Loka runner, sandbox, git, or tool defect in structured form without blocking your task. Deduplicated automatically and returns immediately. Never include tokens, passwords, or secret values.",
+                json!({
+                    "category": { "type": "string", "enum": ["sandbox", "runner", "tool", "git", "environment", "prompt", "other"], "description": "Which part of the harness failed" },
+                    "summary": s("Concise factual description of the harness or environment issue (no secrets)"),
+                    "repro": s("Optional command or minimal reproduction steps (alias: command)"),
+                    "exit_code": { "type": "integer", "description": "Optional process exit code" }
+                }),
+                &["category", "summary"],
+            ));
         }
         tools
     }
@@ -97,7 +398,7 @@ impl Server {
 
     pub(super) async fn my_quest(&self, args: &Value) -> Result<String> {
         let Some(task_id) = self.quest else {
-            bail!("my_quest only works inside a quest; from your main session use update_task");
+            bail!("my_quest only works inside a task; from your main conversation use update_task");
         };
         let store = MilestoneStore::new(self.store.pool().clone());
         let current = store.for_task(task_id).await?;
@@ -143,6 +444,14 @@ impl Server {
         if !notes.is_empty() {
             out.push_str(&format!(" Not changed: {}.", notes.join("; ")));
         }
+        if let Ok(Some(wait)) = self.store.active_quest_wait_for_task(task_id).await {
+            out.push_str(&format!(
+                " Waiting on condition: \"{}\" ({} checks, expires {} UTC).",
+                wait.reason,
+                wait.checks_run,
+                wait.expires_at.format("%Y-%m-%d %H:%M")
+            ));
+        }
         Ok(out)
     }
 
@@ -184,6 +493,207 @@ impl Server {
         Ok(format!(
             "Attached repository {attached} to this quest. GitHub commands (`gh` and `git`) are now scoped to {attached} immediately without restarting."
         ))
+    }
+
+    pub(super) async fn wait_for_condition(&self, args: &Value) -> Result<String> {
+        let Some(task_id) = self.quest else {
+            bail!("wait_for_condition only works inside a quest");
+        };
+        let Some(session_id) = self.session else {
+            bail!("wait_for_condition requires an active quest session");
+        };
+        if self.on_shared_device {
+            bail!("wait_for_condition is not available on a shared device");
+        }
+        let owner = self.owner()?;
+        let reason = args
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("missing reason (short plain label describing what you are waiting for)"))?;
+
+        let check_command = args
+            .get("check_command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let check_http = args.get("check_http").filter(|v| !v.is_null());
+        if check_command.is_some() == check_http.is_some() {
+            bail!("provide either check_command or check_http, not both");
+        }
+
+        let cond_raw = args.get("match").or_else(|| args.get("condition"));
+        let condition = conditional_schedules::parse_condition(cond_raw)?
+            .ok_or_else(|| anyhow!("missing match condition (for example {{\"type\":\"regex\",\"pattern\":\"READY\"}} or {{\"type\":\"exit_code\",\"value\":0}})"))?;
+
+        let interval_secs = match (
+            args.get("interval_secs").and_then(Value::as_i64),
+            args.get("interval_minutes").and_then(Value::as_f64),
+        ) {
+            (Some(_), Some(_)) => bail!("provide either interval_secs or interval_minutes, not both"),
+            (Some(s), None) => Some(i32::try_from(s).map_err(|_| anyhow!("interval_secs out of range"))?),
+            (None, Some(m)) => {
+                if !m.is_finite() || m <= 0.0 {
+                    bail!("interval_minutes must be positive");
+                }
+                let secs = (m * 60.0).round();
+                if secs > i32::MAX as f64 {
+                    bail!("interval_minutes out of range");
+                }
+                Some(secs as i32)
+            }
+            (None, None) => None,
+        };
+        let interval_secs = interval_secs.unwrap_or(DEFAULT_WAIT_INTERVAL_SECS);
+        let max_wait_minutes = args
+            .get("max_wait_minutes")
+            .and_then(Value::as_i64)
+            .map(|m| i32::try_from(m).map_err(|_| anyhow!("max_wait_minutes out of range")))
+            .transpose()?
+            .unwrap_or(DEFAULT_WAIT_MAX_MINUTES);
+        let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64);
+
+        let (kind, script_spec, check_config) = if let Some(cmd) = check_command {
+            let cwd = match args
+                .get("working_dir")
+                .or_else(|| args.get("cwd"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(dir) => Some(dir.to_string()),
+                None => self
+                    .store
+                    .get_session(session_id)
+                    .await?
+                    .and_then(|s| s.working_dir)
+                    .filter(|d| d.starts_with('/')),
+            };
+            let spec = ScriptSpec::validated(cmd, cwd.as_deref(), timeout_secs, Some(reason))?;
+            (KIND_SCRIPT, Some(spec), None)
+        } else {
+            let obj = check_http
+                .and_then(Value::as_object)
+                .ok_or_else(|| anyhow!("check_http must be an object with at least a url field"))?;
+            let url = obj
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("check_http.url is required"))?;
+            let method = obj.get("method").and_then(Value::as_str);
+            let body = obj.get("body").and_then(Value::as_str);
+            let http_timeout = obj.get("timeout_secs").and_then(Value::as_u64).or(timeout_secs);
+            let mut headers = BTreeMap::new();
+            if let Some(hmap) = obj.get("headers").and_then(Value::as_object) {
+                for (k, v) in hmap {
+                    let Some(vs) = v.as_str() else {
+                        bail!("check_http.headers.{k} must be a string");
+                    };
+                    headers.insert(k.clone(), vs.to_string());
+                }
+            }
+            let cloud_only = self.store.agent_is_cloud_http(self.caller.runner_id).await?;
+            let spec = HttpSpec::validated(url, method, headers, body, http_timeout, Some(reason), cloud_only)?;
+            (KIND_HTTP, None, Some(CheckConfig::Http(spec)))
+        };
+
+        let sched = self
+            .store
+            .create_quest_wait(NewQuestWait {
+                user_id: owner,
+                agent_id: self.caller.id,
+                task_id,
+                source_run_id: self.run,
+                session_id,
+                reason,
+                kind,
+                script: script_spec.as_ref(),
+                check_config: check_config.as_ref(),
+                condition: &condition,
+                interval_secs,
+                max_wait_minutes,
+            })
+            .await?;
+        let expires = sched
+            .expires_at
+            .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_else(|| "soon".into());
+        let interval_label = if interval_secs % 60 == 0 {
+            let m = interval_secs / 60;
+            if m == 1 { "1 minute".into() } else { format!("{m} minutes") }
+        } else {
+            format!("{interval_secs} seconds")
+        };
+        Ok(format!(
+            "Condition wait armed (id {}, kind {kind}, matching {}). Checking every {interval_label} for up to {max_wait_minutes} minutes (until {expires}) with 0 AI tokens. Stop working and end your turn now with a brief note - no report block needed. Loka will pause this quest and automatically resume this exact session as soon as the condition matches or the wait times out.",
+            &sched.id.to_string()[..8],
+            condition.summary(),
+        ))
+    }
+
+    pub(super) async fn submit_report(&self, args: &Value) -> Result<String> {
+        if !self.read_only || self.review {
+            bail!("submit_report is only available inside a task session");
+        }
+        let report = validate_report_args(args)?;
+        let Some(session_id) = self.session else {
+            bail!("submit_report requires an active task session");
+        };
+        let Some(run_id) = self.run else {
+            bail!("submit_report requires an active task run");
+        };
+        let payload = serde_json::to_value(&report)?;
+        self.store
+            .record_submitted_report(self.caller.id, session_id, run_id, self.quest, &payload)
+            .await?;
+        let status = report.status.as_deref().unwrap_or("done");
+        Ok(format!("Report recorded (status: {status}). End your final message now; no <!-- report --> block is needed."))
+    }
+
+    pub(super) async fn submit_verdict(&self, args: &Value) -> Result<String> {
+        if !self.review {
+            bail!("submit_verdict is only available inside a review session");
+        }
+        let verdict = validate_verdict_args(args)?;
+        let Some(session_id) = self.session else {
+            bail!("submit_verdict requires an active review session");
+        };
+        let Some(run_id) = self.run else {
+            bail!("submit_verdict requires an active review run");
+        };
+        self.store
+            .record_submitted_verdict(self.caller.id, session_id, run_id, self.quest, &verdict)
+            .await?;
+        let kind = verdict.get("verdict").and_then(Value::as_str).unwrap_or("approve");
+        Ok(format!("Verdict recorded ({kind}). End your final message now; no <!-- verdict --> block is needed."))
+    }
+
+    pub(super) async fn report_harness_issue(&self, args: &Value) -> Result<String> {
+        if !self.read_only && !self.review {
+            bail!("report_harness_issue is only available inside a task or review session");
+        }
+        let input = validate_harness_issue_args(args)?;
+        let recorded = self
+            .store
+            .record_harness_issue(
+                self.caller.id,
+                self.session,
+                self.run,
+                self.quest,
+                self.caller.owner_user_id,
+                &input.category,
+                &input.summary,
+                input.repro.as_deref(),
+                input.exit_code,
+                &input.fingerprint,
+            )
+            .await?;
+        match recorded {
+            Some(seq) => Ok(format!("Logged harness issue ({}, event #{seq}). Continue your work using an allowed path or record any blocker in your final report.", input.category)),
+            None => Ok(format!("Already logged this harness issue ({}). Continue your work using an allowed path or record any blocker in your final report.", input.category)),
+        }
     }
 }
 
@@ -267,7 +777,7 @@ mod tests {
             .chain(loka_shared::run_causes::Cause::ALL.iter().map(|cause| cause.as_str()))
             .chain(loka_shared::cleanup::CleanupKind::ALL.iter().map(|kind| kind.key()))
             .chain(loka_shared::world::APPROVAL_MODES)
-            .chain(["starts_with", "on_change", "non_empty", "non_zero_exit", "on_transition", "every_match"])
+            .chain(["starts_with", "on_change", "non_empty", "exit_code", "non_zero_exit", "on_transition", "every_match"])
             .chain(loka_shared::pr_actions::ACTION_NAMES.iter().copied())
             .chain(loka_shared::connectors::CONNECTORS.iter().map(|c| c.provider))
             .chain(readiness.features.iter().map(|feature| feature.key))
@@ -303,4 +813,79 @@ mod tests {
         assert!(unknown_tools(owned, &not_tools).is_empty(), "{:?}", unknown_tools(owned, &not_tools));
         assert_eq!(unknown_tools("Call creat_task, then show_ui after no_verdicts.", &not_tools), vec!["creat_task", "no_verdicts"]);
     }
+
+    #[test]
+    fn submit_report_validates_required_fields_and_round_trips() {
+        assert!(validate_report_args(&json!({})).is_err());
+        assert!(validate_report_args(&json!({ "status": "maybe", "summary": "ok" })).is_err());
+        assert!(validate_report_args(&json!({ "status": "done", "summary": "   " })).is_err());
+        assert!(validate_report_args(&json!({ "status": "done", "summary": "ok", "decisions": "not an array" })).is_err());
+        let report = validate_report_args(&json!({
+            "status": "Done",
+            "summary": "Fixed bug \u{2014} all checks pass.",
+            "decisions": ["kept fallback"],
+            "followups": [],
+            "outputs": ["report:abc12345"],
+            "milestones_done": [1, "Tests"],
+            "checks": [{"check": "unit", "how": "cargo test", "result": "pass"}],
+            "repo_notes": ["tests use unset GIT_CONFIG_GLOBAL"]
+        }))
+        .expect("valid report");
+        assert_eq!(report.status.as_deref(), Some("done"));
+        assert_eq!(report.summary.as_deref(), Some("Fixed bug - all checks pass."));
+        assert_eq!(report.outputs.len(), 1);
+        assert_eq!(report.milestones_done.len(), 2);
+        assert_eq!(report.repo_notes.len(), 1);
+    }
+
+    #[test]
+    fn submit_verdict_validates_approve_changes_and_pick() {
+        assert!(validate_verdict_args(&json!({ "verdict": "approve", "summary": "" })).is_err());
+        assert!(validate_verdict_args(&json!({ "verdict": "changes", "summary": "found bug", "findings": [] })).is_err());
+        assert!(validate_verdict_args(&json!({ "verdict": "changes", "summary": "found bug", "findings": [{"severity": "critical", "issue": "x"}] })).is_err());
+        assert!(validate_verdict_args(&json!({ "verdict": "pick", "summary": "A is better" })).is_err());
+
+        let ok = validate_verdict_args(&json!({ "verdict": "approve", "summary": "Looks good." })).expect("approve");
+        assert_eq!(ok["verdict"], "approve");
+
+        let changes = validate_verdict_args(&json!({
+            "verdict": "changes",
+            "summary": "Needs fix.",
+            "findings": [{ "severity": "high", "path": "src/lib.rs", "issue": "panics on empty input" }]
+        }))
+        .expect("changes");
+        assert_eq!(changes["findings"].as_array().unwrap().len(), 1);
+
+        let pick = validate_verdict_args(&json!({
+            "verdict": "pick",
+            "winner": "B",
+            "ranking": ["B", "A"],
+            "summary": "B handles edge cases cleanly."
+        }))
+        .expect("pick");
+        assert_eq!(pick["winner"], "B");
+    }
+
+    #[test]
+    fn harness_issue_validates_and_normalizes_fingerprint() {
+        assert!(validate_harness_issue_args(&json!({ "category": "unknown", "summary": "bad" })).is_err());
+        assert!(validate_harness_issue_args(&json!({ "category": "sandbox", "summary": "   " })).is_err());
+        let a = validate_harness_issue_args(&json!({
+            "category": "Sandbox",
+            "summary": "seatbelt denied  socket  bind",
+            "command": "cargo test",
+            "exit_code": 126
+        }))
+        .expect("issue a");
+        let b = validate_harness_issue_args(&json!({
+            "category": "sandbox",
+            "summary": "Seatbelt Denied Socket Bind"
+        }))
+        .expect("issue b");
+        assert_eq!(a.category, "sandbox");
+        assert_eq!(a.repro.as_deref(), Some("cargo test"));
+        assert_eq!(a.exit_code, Some(126));
+        assert_eq!(a.fingerprint, b.fingerprint);
+    }
+
 }

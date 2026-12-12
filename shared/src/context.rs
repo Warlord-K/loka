@@ -332,11 +332,16 @@ pub enum ForkChoice {
     Lean { used: i64, level: QuestContext },
 }
 
-pub const FORKED_LINE: &str = "You are now a task session forked from your main session. Everything above is your memory; the brief you wrote is your plan. Your main-session instructions (the actions block, replies and asks, not writing code yourself, coordinating other agents, building in Loka, onboarding) do not apply here: do the work with your tools and end with the report block below.";
-pub const UNFORKED_LINE: &str = "You are now a task session for this quest. The notes above are your memory; the brief below is your plan.";
+pub const FORKED_LINE: &str = "You are now a task session forked from your main conversation. Everything above is your memory; the brief you wrote is your plan. Your main-conversation instructions (the actions block, replies and asks, not writing code yourself, coordinating other agents, building in Loka, onboarding) do not apply here: do the work with your tools and end with the report block below.";
+const LEGACY_FORKED_LINE: &str = "You are now a task session forked from your main session. Everything above is your memory; the brief you wrote is your plan. Your main-session instructions (the actions block, replies and asks, not writing code yourself, coordinating other agents, building in Loka, onboarding) do not apply here: do the work with your tools and end with the report block below.";
+pub const UNFORKED_LINE: &str = "You are now a task session for this task. The notes above are your memory; the brief below is your plan.";
 
 pub fn unforked(prompt: &str) -> String {
-    prompt.replacen(FORKED_LINE, UNFORKED_LINE, 1)
+    if prompt.contains(FORKED_LINE) {
+        prompt.replacen(FORKED_LINE, UNFORKED_LINE, 1)
+    } else {
+        prompt.replacen(LEGACY_FORKED_LINE, UNFORKED_LINE, 1)
+    }
 }
 
 pub fn lean_intro(name: &str, backend: &str, persona: Option<&str>, addendum: Option<&str>) -> String {
@@ -590,7 +595,15 @@ impl WorldStore {
         self.session_context_tokens(main, None).await
     }
 
+    pub(crate) async fn inherited_context_tokens_in(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, main: &AgentSession) -> Result<i64> {
+        Self::session_context_tokens_with(&mut **tx, main, None).await
+    }
+
     pub async fn session_context_tokens(&self, session: &AgentSession, before_run: Option<Uuid>) -> Result<i64> {
+        Self::session_context_tokens_with(self.pool(), session, before_run).await
+    }
+
+    async fn session_context_tokens_with<'e, E: sqlx::PgExecutor<'e>>(executor: E, session: &AgentSession, before_run: Option<Uuid>) -> Result<i64> {
         let recovery = crate::context_budget::RECOVERY_CAUSES.map(String::from).to_vec();
         if session.context_tokens > 0 {
             let extra_bytes: i64 = sqlx::query_scalar(
@@ -652,7 +665,7 @@ impl WorldStore {
             .bind(COMPACT_PROMPT)
             .bind(before_run)
             .bind(&recovery)
-            .fetch_one(self.pool())
+            .fetch_one(executor)
             .await?;
             return Ok(session.context_tokens.saturating_add(estimated_tokens(0, extra_bytes)));
         }
@@ -695,7 +708,7 @@ impl WorldStore {
         .bind(COMPACT_PROMPT)
         .bind(before_run)
         .bind(&recovery)
-        .fetch_one(self.pool())
+        .fetch_one(executor)
         .await?;
         Ok(estimated_tokens(0, bytes))
     }

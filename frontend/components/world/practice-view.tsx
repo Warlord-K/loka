@@ -669,7 +669,7 @@ export function PracticeView({
         )}
         {subject &&
           (detail.lesson && !readOnly && !embedded ? (
-            <button type="button" onClick={() => openAcademy(detail.lesson)} title="Open this lesson's course in the Academy" className={cn(PILL_INFO, "hover:underline")}>
+            <button type="button" onClick={() => openAcademy(detail.lesson)} title="Open this lesson's course in Learn" className={cn(PILL_INFO, "hover:underline")}>
               Lesson · {subjectLabel(subject)}
             </button>
           ) : (

@@ -272,7 +272,7 @@ mod tests {
 
     #[tokio::test]
     async fn agents_switch_between_key_environments() -> Result<()> {
-        let Ok(url) = std::env::var("KEYS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         crate::environment::initialize_for_tests();

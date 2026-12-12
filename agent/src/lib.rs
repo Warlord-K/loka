@@ -8,7 +8,7 @@ fn passed_on_to_clis(_: &str) -> bool {
 }
 
 #[path = "world/prompts.rs"]
-mod prompts;
+pub mod prompts;
 
 #[path = "world/feeds_tools.rs"]
 mod feeds_tools;
@@ -46,8 +46,11 @@ pub mod tool_catalog;
 #[path = "world/mcp.rs"]
 pub mod mcp;
 
+#[path = "world/hooks.rs"]
+pub mod hooks;
+
 #[path = "world/quests.rs"]
-mod quests;
+pub mod quests;
 
 #[path = "world/runner_server.rs"]
 pub mod runner_server;

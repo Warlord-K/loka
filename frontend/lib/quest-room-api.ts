@@ -5,9 +5,9 @@ export { cleanVariants } from "./quest-board";
 export type { Asking, DecisionSummary, MixSlot, RoomAsking, RoomMember, Runtime };
 
 export const ASKING_MODES: { value: Asking; label: string; hint: string }[] = [
-  { value: "off", label: "Off", hint: "Quests guess or ask you" },
-  { value: "ask_agent", label: "Ask the agent", hint: "Quests ask their agent first" },
-  { value: "crew", label: "Crew", hint: "Helpers split big quests" },
+  { value: "off", label: "Off", hint: "Tasks guess or ask you" },
+  { value: "ask_agent", label: "Ask the agent", hint: "Tasks ask their agent first" },
+  { value: "crew", label: "Swarm", hint: "Helpers split big tasks" },
 ];
 
 export const CREW_SIZES = [2, 3, 4] as const;

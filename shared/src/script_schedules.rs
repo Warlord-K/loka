@@ -215,6 +215,7 @@ impl WorldStore {
         let row = sqlx::query_as::<_, (Uuid, Value)>(
             "SELECT agent_id, script FROM schedules
              WHERE id = $1 AND kind = 'script' AND enabled = TRUE AND run_id IS NULL AND script IS NOT NULL
+               AND (target_session_id IS NULL OR (wait_state = 'waiting' AND (expires_at IS NULL OR expires_at > NOW())))
              FOR UPDATE",
         )
         .bind(schedule.id)
@@ -225,8 +226,8 @@ impl WorldStore {
         };
         let spec: ScriptSpec = serde_json::from_value(raw_script)?;
         let session_id = sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO agent_sessions (agent_id, role, backend, model, status)
-             VALUES ($1, 'script', 'script', 'script', 'active')
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, status, working_dir)
+             VALUES ($1, 'script', 'script', 'script', 'active', 'agents/' || $1::text)
              RETURNING id",
         )
         .bind(agent_id)
@@ -259,7 +260,8 @@ impl WorldStore {
             "SELECT id, agent_id, name, prompt, cron_expression, run_at, next_run_at, enabled, kind, task_id, expires_at,
                     action, on_event, fired, outcome, run_id, script, last_output_hash, consecutive_unchanged,
                     check_config, condition, notify_mode, notify_recovery, cooldown_minutes,
-                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered
+                    last_checked_at, last_signal_state, last_signal_at, last_signal_summary, checks_run, wakes_triggered,
+                    target_session_id, wait_reason, wait_interval_secs, one_shot, wait_state, created_at
              FROM schedules WHERE run_id = $1 AND kind = 'script'",
         )
         .bind(run_id)
@@ -497,10 +499,9 @@ mod tests {
 
     #[tokio::test]
     async fn script_schedule_wakes_only_on_diff_or_failure_and_tracks_tick_noops() -> Result<()> {
-        let Ok(url) = std::env::var("SCRIPT_SCHEDULES_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let user: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
             .bind(format!("{}@script.test", Uuid::new_v4()))
@@ -533,6 +534,13 @@ mod tests {
         };
 
         let run1 = store.queue_script_schedule(&sched).await?.expect("queued 1");
+        let working_dir: Option<String> = sqlx::query_scalar(
+            "SELECT s.working_dir FROM session_runs r JOIN agent_sessions s ON s.id = r.session_id WHERE r.id = $1",
+        )
+        .bind(run1)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(working_dir.as_deref(), Some(format!("agents/{agent}").as_str()));
         let res1 = ScriptResult { exit_code: 0, output: "healthy\n".into(), output_hash: output_hash("healthy\n"), timed_out: false, truncated: false, error: None };
         let (_, dec1) = store.settle_script_schedule(run1, &res1).await?.expect("settled 1");
         assert_eq!(dec1, ScriptDecision::Baseline);

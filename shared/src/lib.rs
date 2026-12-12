@@ -56,6 +56,7 @@ pub mod search;
 pub mod search_index;
 pub mod seen;
 pub mod telemetry;
+pub mod test_db;
 pub mod redaction;
 pub mod text;
 pub mod shell;

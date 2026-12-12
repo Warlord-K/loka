@@ -164,7 +164,7 @@ fn devices(s: &Signals) -> Feature {
         return ready(KEY, LABEL, format!("Online: {}.", names(live.into_iter())));
     }
     if s.cloud_online {
-        return ready(KEY, LABEL, "Agents run on the world server.");
+        return ready(KEY, LABEL, "Agents run on the Loka server.");
     }
     if !s.own.is_empty() {
         return setup(
@@ -285,7 +285,7 @@ fn screen(s: &Signals) -> Feature {
     }
     let on: Vec<&RunnerView> = macs.iter().copied().filter(|r| r.screen_access).collect();
     if on.iter().any(|r| online(r)) {
-        return ready(KEY, LABEL, format!("Quests on {} can capture the screen to show you.", names(on.into_iter().filter(|r| online(r)))));
+        return ready(KEY, LABEL, format!("Tasks on {} can capture the screen to show you.", names(on.into_iter().filter(|r| online(r)))));
     }
     if !on.is_empty() {
         return setup(KEY, LABEL, format!("The Mac that shares its screen is offline ({}).", names(on.into_iter())), "Open the Loka desktop app on it.", Some(Action::Devices));
@@ -295,10 +295,10 @@ fn screen(s: &Signals) -> Feature {
         KEY,
         LABEL,
         "Screen capture is off on your Macs.",
-        "Turn on Let quests see this screen under Devices, then allow Loka under Screen Recording in System Settings.",
+        "Turn on Let tasks see this screen under Devices, then allow Loka under Screen Recording in System Settings.",
         Some(Action::Devices),
     )
-    .fixed_by(switch("screen_access", target, format!("Let quests see the screen of {}", target.map(|r| r.name.as_str()).unwrap_or("this Mac"))))
+    .fixed_by(switch("screen_access", target, format!("Let tasks see the screen of {}", target.map(|r| r.name.as_str()).unwrap_or("this Mac"))))
 }
 
 fn apps(s: &Signals) -> Feature {
@@ -306,7 +306,7 @@ fn apps(s: &Signals) -> Feature {
     const LABEL: &str = "Apps on your Mac";
     let macs: Vec<&RunnerView> = s.own.iter().filter(|r| desktop(r)).collect();
     if macs.is_empty() {
-        return unavailable(KEY, LABEL, "Only the Loka app on a Mac can let quests use its apps.");
+        return unavailable(KEY, LABEL, "Only the Loka app on a Mac can let tasks use its apps.");
     }
     let with: Vec<&RunnerView> = macs.iter().copied().filter(|r| flag(r, "apps") == Some(true)).collect();
     if with.is_empty() {
@@ -322,7 +322,7 @@ fn apps(s: &Signals) -> Feature {
     }
     let on: Vec<&RunnerView> = with.iter().copied().filter(|r| r.app_control).collect();
     if on.iter().any(|r| online(r)) {
-        return ready(KEY, LABEL, format!("Quests on {} can use its apps once you allow it for that quest.", names(on.into_iter().filter(|r| online(r)))));
+        return ready(KEY, LABEL, format!("Tasks on {} can use its apps once you allow it for that task.", names(on.into_iter().filter(|r| online(r)))));
     }
     if !on.is_empty() {
         return setup(KEY, LABEL, format!("The Mac that allows apps is offline ({}).", names(on.into_iter())), "Open the Loka desktop app on it.", Some(Action::Devices));
@@ -332,10 +332,10 @@ fn apps(s: &Signals) -> Feature {
         KEY,
         LABEL,
         "Using apps is off on your Macs.",
-        "Turn on Let quests use apps on this Mac under Devices, then allow Loka under Accessibility in System Settings.",
+        "Turn on Let tasks use apps on this Mac under Devices, then allow Loka under Accessibility in System Settings.",
         Some(Action::Devices),
     )
-    .fixed_by(switch("app_control", target, format!("Let quests use apps on {}", target.map(|r| r.name.as_str()).unwrap_or("this Mac"))))
+    .fixed_by(switch("app_control", target, format!("Let tasks use apps on {}", target.map(|r| r.name.as_str()).unwrap_or("this Mac"))))
 }
 
 fn slack(s: &Signals) -> Feature {
@@ -454,13 +454,13 @@ fn disk(s: &Signals) -> Feature {
     const LABEL: &str = "Disk space";
     let low: Vec<&RunnerView> = s.own.iter().filter(|r| r.status != "revoked" && disk_low(r)).collect();
     if low.is_empty() {
-        return ready(KEY, LABEL, "Your devices have room for new quest runs.");
+        return ready(KEY, LABEL, "Your devices have room for new task runs.");
     }
     setup(
         KEY,
         LABEL,
-        format!("{} is almost out of disk space, so quest runs there wait until there is room and then start by themselves.", names(low.into_iter())),
-        "Loka clears build files and closed quests there on its own. If the device stays low, the bell says what is left for you to do, such as quitting a program that still uses a quest's folder or freeing space outside Loka.",
+        format!("{} is almost out of disk space, so task runs there wait until there is room and then start by themselves.", names(low.into_iter())),
+        "Loka clears build files and closed tasks there on its own. If the device stays low, the bell says what is left for you to do, such as quitting a program that still uses a task's folder or freeing space outside Loka.",
         Some(Action::Storage),
     )
 }
@@ -516,7 +516,7 @@ fn signing_ready(device: &RunnerView) -> Feature {
     const LABEL: &str = "Commit signing";
     let view = &device.capabilities["signing"];
     if view.get("source").and_then(Value::as_str) == Some("configured") {
-        return ready(KEY, LABEL, format!("Quests on {} sign with the signing key set in your git config.", device.name));
+        return ready(KEY, LABEL, format!("Tasks on {} sign with the signing key set in your git config.", device.name));
     }
     let fingerprint = view.get("fingerprint").and_then(Value::as_str).map(|f| format!(" ({f})")).unwrap_or_default();
     let public = if view.get("public").and_then(Value::as_bool) == Some(false) {
@@ -528,7 +528,7 @@ fn signing_ready(device: &RunnerView) -> Feature {
         KEY,
         LABEL,
         format!(
-            "Quests on {} sign with the Loka key ~/.ssh/loka_signing{fingerprint}. Add ~/.ssh/loka_signing.pub to GitHub as a Signing key so their commits show Verified.{public}",
+            "Tasks on {} sign with the Loka key ~/.ssh/loka_signing{fingerprint}. Add ~/.ssh/loka_signing.pub to GitHub as a Signing key so their commits show Verified.{public}",
             device.name
         ),
     )
@@ -541,14 +541,14 @@ fn signing(s: &Signals) -> Feature {
     let macs: Vec<&RunnerView> = reporting.iter().copied().filter(|r| desktop(r)).collect();
     let devices = if macs.is_empty() { reporting } else { macs };
     let Some(first) = first_online(&devices).or(devices.first().copied()) else {
-        return unavailable(KEY, LABEL, "No device reports how it signs quest commits yet.");
+        return unavailable(KEY, LABEL, "No device reports how it signs task commits yet.");
     };
     let broken: Vec<(&RunnerView, String)> = devices.iter().filter_map(|r| signing_problem(r).map(|problem| (*r, problem))).collect();
     if broken.is_empty() {
         return signing_ready(first);
     }
     let reason = format!(
-        "{}. Quest commits there go out unsigned or fail to publish, and Loka never borrows another key from ~/.ssh.",
+        "{}. Task commits there go out unsigned or fail to publish, and Loka never borrows another key from ~/.ssh.",
         broken.iter().map(|(r, problem)| format!("{}: {problem}", r.name)).collect::<Vec<_>>().join("; ")
     );
     let unset: Vec<&RunnerView> = broken
@@ -566,7 +566,7 @@ fn signing(s: &Signals) -> Feature {
             KEY,
             LABEL,
             format!(
-                "Quests on {} run as separate users with a fresh home each time, so Loka cannot sign their commits there yet and they go out unsigned.",
+                "Tasks on {} run as separate users with a fresh home each time, so Loka cannot sign their commits there yet and they go out unsigned.",
                 separate_users.join(", ")
             ),
         );
@@ -894,8 +894,8 @@ mod tests {
         let id = mac.id;
         let r = evaluate(&Signals { own: vec![mac.clone()], ..Signals::default() });
         let fix = |key: &str| r.features.iter().find(|f| f.key == key).and_then(|f| f.fix.clone());
-        assert_eq!(fix("apps"), Some(Fix::Switch { setting: "app_control", runner_id: Some(id), label: "Let quests use apps on Studio".into() }));
-        assert_eq!(fix("screen"), Some(Fix::Switch { setting: "screen_access", runner_id: Some(id), label: "Let quests see the screen of Studio".into() }));
+        assert_eq!(fix("apps"), Some(Fix::Switch { setting: "app_control", runner_id: Some(id), label: "Let tasks use apps on Studio".into() }));
+        assert_eq!(fix("screen"), Some(Fix::Switch { setting: "screen_access", runner_id: Some(id), label: "Let tasks see the screen of Studio".into() }));
         assert_eq!(fix("browser"), Some(Fix::Command { command: "npm install -g agent-browser".into(), runner_id: id, runner: "Studio".into(), interactive: false }));
         assert_eq!(fix("slack"), Some(Fix::Switch { setting: "slack_capture", runner_id: None, label: "Capture Slack notifications on this Mac".into() }));
         assert_eq!(fix("github_feed"), Some(Fix::Switch { setting: "github_feed", runner_id: None, label: "Send my GitHub notifications to my agents".into() }));
@@ -944,10 +944,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_mac_that_cannot_sign_tells_the_owner_once_in_chat() -> Result<()> {
-        let Ok(url) = std::env::var("READINESS_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, world_role) VALUES ($1, 'write') RETURNING id")

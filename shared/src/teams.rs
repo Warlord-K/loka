@@ -1046,7 +1046,7 @@ mod tests {
 
     #[tokio::test]
     async fn team_creation_works_with_one_connection() -> Result<()> {
-        let Ok(url) = std::env::var("TEAMS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(1).connect(&url).await?;
@@ -1066,7 +1066,7 @@ mod tests {
 
     #[tokio::test]
     async fn team_details_batch_members_quests_counts_and_costs() -> Result<()> {
-        let Ok(url) = std::env::var("TEAMS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(1).connect(&url).await?;
@@ -1125,7 +1125,7 @@ mod tests {
 
     #[tokio::test]
     async fn team_quests_close_when_every_part_is_done() -> Result<()> {
-        let Ok(url) = std::env::var("TEAMS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -1223,7 +1223,7 @@ mod tests {
 
     #[tokio::test]
     async fn team_channels_reach_members_and_the_main_agent() -> Result<()> {
-        let Ok(url) = std::env::var("TEAMS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -1264,7 +1264,7 @@ mod tests {
 
     #[tokio::test]
     async fn teams_route_quests_and_feed_the_channel() -> Result<()> {
-        let Ok(url) = std::env::var("TEAMS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(1).connect(&url).await?;
@@ -1481,7 +1481,7 @@ mod tests {
         assert_eq!(store.pick_team_assignee(&store.get_team(team.id).await?.unwrap(), "x", "").await?, Some(scout));
 
         sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(scout).execute(&pool).await?;
-        assert!(store.team_members(team.id).await?.is_empty());
+        assert!(store.team_members(team.id).await?.iter().all(|m| m.member_kind != "agent"));
 
         assert!(store.delete_team(team.id).await?);
         assert!(store.get_channel(channel.id).await?.is_none());

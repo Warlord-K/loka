@@ -13,7 +13,7 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
     let s = |d: &str| json!({ "type": "string", "description": d });
     vec![tool(
         "grade_attempt",
-        "Grade a practice workspace lesson attempt you were sent as coach (practice.ready). Look at the image and the stroke order first and compare with earlier attempts. It saves your check, grades the attempt in the Academy (a pass earns xp in the skill the first time, keeps the streak and counts toward the course), posts it in your person's chat with you (with a practice:<id> card) and notifies them, so do not also reply with the same text. Each attempt gets one grade.",
+        "Grade a practice workspace lesson attempt you were sent as coach (practice.ready). Look at the image and the stroke order first and compare with earlier attempts. It saves your check, grades the attempt in Learn (a pass earns xp in the skill the first time, keeps the streak and counts toward the course), posts it in your person's chat with you (with a practice:<id> card) and notifies them, so do not also reply with the same text. Each attempt gets one grade.",
         json!({
             "attempt": s("The attempt id from practice.ready (practice:<id> or its first characters)"),
             "right": s("What is right in this attempt, specific: name strokes, shapes or proportions"),

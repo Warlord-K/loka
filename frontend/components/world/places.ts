@@ -129,7 +129,7 @@ export function civicRoom(id: CivicId, ctx: CivicContext): PlaceRoom {
     const devices = ctx.devices.slice(0, 5);
     return room("civic:forge", "Forge", "stone", "#8e8279", [
       [{ id: "terminal", kind: "terminal", x: 1, y: 2, label: "Terminal", state: ctx.devices.some((d) => d.state !== "offline") ? "on" : "off" }, s("terminal")],
-      [{ id: "bench", kind: "workbench", x: 4, y: 2, label: "Workshop" }, s("workshop")],
+      [{ id: "bench", kind: "workbench", x: 4, y: 2, label: "Folders" }, s("workshop")],
       [{ id: "hearth", kind: "hearth", x: 7, y: 2 }, null],
       [{ id: "anvil", kind: "anvil", x: 8, y: 5, label: "Shell runs" }, { kind: "shell" }],
       ...(devices.length
@@ -185,6 +185,6 @@ export function houseRoom(ctx: HouseContext): PlaceRoom {
     [{ id: "rug", kind: "rug", x: 4, y: 4, tint: hue(`${ctx.agentId}:rug`) }, null],
     [{ id: "plant", kind: "plant", x: 9, y: 7 }, null],
   ];
-  if (ctx.workshops) items.push([{ id: "bench", kind: "workbench", x: 1, y: 5, label: "Open the workshop" }, { kind: "workbench", agentId: ctx.agentId }]);
+  if (ctx.workshops) items.push([{ id: "bench", kind: "workbench", x: 1, y: 5, label: "Open folders" }, { kind: "workbench", agentId: ctx.agentId }]);
   return room(`house:${ctx.agentId}`, `${ctx.name}'s house`, "wood", "#f3e6c8", items, 11, 9);
 }

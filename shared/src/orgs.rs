@@ -338,7 +338,7 @@ ALTER TABLE IF EXISTS agent_profiles ADD COLUMN IF NOT EXISTS org_id UUID NOT NU
 ALTER TABLE IF EXISTS world_mcp_servers ADD COLUMN IF NOT EXISTS org_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001';
 ALTER TABLE IF EXISTS world_skills ADD COLUMN IF NOT EXISTS org_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001';
 ALTER TABLE IF EXISTS world_skills DROP CONSTRAINT IF EXISTS world_skills_name_key;
-CREATE UNIQUE INDEX IF NOT EXISTS world_skills_org_name_key ON world_skills (org_id, name);
+DO $$ BEGIN IF to_regclass('world_skills') IS NOT NULL THEN CREATE UNIQUE INDEX IF NOT EXISTS world_skills_org_name_key ON world_skills (org_id, name); END IF; END $$;
 ALTER TABLE world_shared_environment_agents DROP CONSTRAINT IF EXISTS world_shared_environment_agents_name_fkey;
 ALTER TABLE world_shared_environment ADD COLUMN IF NOT EXISTS org_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001';
 ALTER TABLE world_shared_environment DROP CONSTRAINT IF EXISTS world_shared_environment_pkey;

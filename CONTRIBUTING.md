@@ -48,7 +48,7 @@ cd frontend && npm run build
 Database tests skip themselves unless their variable points at a migrated database, for example:
 
 ```bash
-STEER_TEST_DATABASE_URL=postgres://localhost/loka_test cargo test -p loka-shared
+TEST_DATABASE_URL=postgres://localhost/loka_test cargo test -p loka-shared
 ```
 
 [CLAUDE.md](CLAUDE.md) lists every test variable, the live CLI checks and the invariants of each subsystem. Read the section for the code you touch.

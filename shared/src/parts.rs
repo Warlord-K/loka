@@ -537,7 +537,7 @@ mod tests {
 
     #[tokio::test]
     async fn crew_assignment_persists_its_variant_before_waking_on_one_connection() -> Result<()> {
-        let Ok(url) = std::env::var("PARTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(1).connect(&url).await?;
@@ -596,7 +596,7 @@ mod tests {
 
     #[tokio::test]
     async fn quests_split_into_parts_close_together() -> Result<()> {
-        let Ok(url) = std::env::var("PARTS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;

@@ -657,7 +657,7 @@ mod tests {
 
     #[tokio::test]
     async fn late_pr_rearms_only_the_no_pr_skip() -> Result<()> {
-        let Ok(url) = std::env::var("MILESTONES_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -843,7 +843,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_reopened_quest_opens_the_milestones_its_closing_skipped() -> Result<()> {
-        let Ok(url) = std::env::var("MILESTONES_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
@@ -895,10 +895,10 @@ mod tests {
 
     #[tokio::test]
     async fn merge_watch_lifecycle() -> Result<()> {
-        let Ok(url) = std::env::var("MILESTONES_TEST_DATABASE_URL") else {
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(4).await? else {
             return Ok(());
         };
-        let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
+        let pool = db.pool().clone();
         let tag = Uuid::new_v4().simple().to_string();
         let user: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
             .bind(format!("watch-{tag}@example.test"))
@@ -1110,7 +1110,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_pr_keeps_the_old_one_in_history_and_watches_the_new_one() -> Result<()> {
-        let Ok(url) = std::env::var("MILESTONES_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let db = crate::db::Database::connect(&url).await?;
@@ -1172,7 +1172,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_late_old_pr_observation_cannot_settle_the_replacement() -> Result<()> {
-        let Ok(url) = std::env::var("MILESTONES_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         let db = crate::db::Database::connect(&url).await?;

@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowClockwise, ArrowLeft, ArrowRight, ArrowSquareOut, CaretDown, ChatsCircle, ClockCounterClockwise, Globe, HandPointing, LockSimple, MagnifyingGlass, Plus, Quotes, SquareSplitHorizontal, UsersThree, WarningCircle, X } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowLeft, ArrowRight, ArrowSquareOut, CaretDown, ChatsCircle, Check, ClockCounterClockwise, Globe, HandPointing, LockSimple, MagnifyingGlass, Plus, PushPin, Quotes, SquareSplitHorizontal, UsersThree, WarningCircle, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { InlineError } from "./error-ui";
 import { SiteIcon } from "./site-icon";
@@ -35,6 +35,7 @@ import {
   type BrowserShow,
   type PaneHistory,
 } from "@/lib/in-app-browser";
+import { EMBED_DRAG, embedDragData, parseWebTarget, pinTargetId, pinToWorkspace, watchPinTargets } from "@/lib/canvas-embeds";
 import { CloseButton, EmptyState, GHOST_ICON_BTN, WindowHeader } from "./settings-shell";
 import { AgentFace } from "./channel-ui";
 import { BrowserTile } from "./browser-view";
@@ -755,7 +756,9 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
 
   const [handing, setHanding] = useState(false);
   const [asking, setAsking] = useState(false);
-
+  const [pinned, setPinned] = useState<string | null>(null);
+  const pinTarget = useSyncExternalStore(watchPinTargets, () => pinTargetId("web"), () => null);
+  const safeWeb = !blank && page?.url ? parseWebTarget(page.url) : null;
   const readPage = async () => {
     if (readyProfile.current !== profile) throw new Error("not ready");
     return browserApi.page(profile, slot);
@@ -824,6 +827,26 @@ function WebPane(props: PaneProps & { profile: string; visible: boolean; startUr
         >
           <HandPointing size={16} weight="bold" />
         </button>
+        {safeWeb && pinTarget && (
+          <button
+            type="button"
+            draggable
+            onDragStart={(e) => {
+              e.dataTransfer.effectAllowed = "copy";
+              e.dataTransfer.setData(EMBED_DRAG, embedDragData({ kind: "web", target: safeWeb.url }, pane.title?.trim() || safeWeb.host));
+            }}
+            onClick={() => {
+              if (pinToWorkspace({ embed: { kind: "web", target: safeWeb.url }, caption: pane.title?.trim() || safeWeb.host })) {
+                setPinned(pinTarget);
+              }
+            }}
+            aria-label={pinned === pinTarget ? "Pinned to the workspace" : "Pin to workspace"}
+            title="Pin or drag onto the open workspace"
+            className={cn(GHOST_ICON_BTN, pinned === pinTarget && "text-w-accent")}
+          >
+            {pinned === pinTarget ? <Check size={16} weight="bold" /> : <PushPin size={16} weight="bold" />}
+          </button>
+        )}
         {page?.url && !blank && (
           <a href={page.url} target="_blank" rel="noopener noreferrer" aria-label="Open in your default browser" title="Open in your default browser" className={cn(GHOST_ICON_BTN, "hidden @[38rem]/bar:grid")}>
             <ArrowSquareOut size={16} weight="bold" />
@@ -1121,15 +1144,22 @@ export function webTabTitle(url: string): string | null {
   }
 }
 
-export function WebTab({ slot, visible, startUrl = null, onStartConsumed, onTitle }: { slot: number; visible: boolean; startUrl?: string | null; onStartConsumed?: () => void; onTitle?: (title: string) => void }) {
+export function WebTab({ slot, visible, startUrl = null, onStartConsumed, onTitle, onUrl }: { slot: number; visible: boolean; startUrl?: string | null; onStartConsumed?: () => void; onTitle?: (title: string) => void; onUrl?: (url: string) => void }) {
   const [profiles, setProfiles] = useState<string[]>(() => (typeof window === "undefined" ? [DEFAULT_PROFILE] : loadProfiles(read(PROFILES_KEY))));
   const [profile, setProfile] = useState(() => (typeof window === "undefined" ? DEFAULT_PROFILE : read(PROFILE_KEY) ?? DEFAULT_PROFILE));
   const titled = useRef(onTitle);
   titled.current = onTitle;
+  const urlChanged = useRef(onUrl);
+  urlChanged.current = onUrl;
+  useEffect(() => {
+    if (startUrl) urlChanged.current?.(startUrl);
+  }, [startUrl]);
   useEffect(() => {
     const onPage = (e: Event) => {
       const page = (e as CustomEvent<BrowserPage>).detail;
-      if (!page?.url || (page.pane ?? 0) !== slot || page.loading) return;
+      if (!page?.url || (page.pane ?? 0) !== slot) return;
+      urlChanged.current?.(page.url);
+      if (page.loading) return;
       const title = webTabTitle(page.url);
       if (title) titled.current?.(title);
     };

@@ -11,8 +11,8 @@ export type SoundPrefs = {
 };
 
 export const SOUND_KINDS: { kind: SoundKind; label: string; hint: string }[] = [
-  { kind: "done", label: "Quest done", hint: "a quest finished or its PR merged" },
-  { kind: "failed", label: "Quest trouble", hint: "a quest failed or an agent got stuck" },
+  { kind: "done", label: "Task done", hint: "a task finished or its PR merged" },
+  { kind: "failed", label: "Task trouble", hint: "a task failed or an agent got stuck" },
   { kind: "notify", label: "Notifications", hint: "anything new in the bell" },
   { kind: "reply", label: "Replies", hint: "the agent you are talking to replied while this tab is in the background" },
   { kind: "timer", label: "Timers", hint: "your timers and to-do nudges" },

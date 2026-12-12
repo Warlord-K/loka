@@ -390,7 +390,7 @@ mod tests {
 
     #[tokio::test]
     async fn part_room_keeps_exact_task_metadata_and_requires_part_access() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("ROOMS_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let state = state(&url).await?;

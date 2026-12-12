@@ -45,7 +45,7 @@ export interface WatchRequest {
 export function viewTitle(agent: string, request: Pick<WatchRequest, "questId" | "questTitle">): string {
   if (!request.questId) return `${agent}'s browser`;
   const title = request.questTitle?.replace(/\s+/g, " ").trim();
-  return title ? `${agent}'s browser for "${title}"` : `${agent}'s browser for one quest`;
+  return title ? `${agent}'s browser for "${title}"` : `${agent}'s browser for one task`;
 }
 
 export function viewKey(request: WatchRequest): string {

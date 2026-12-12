@@ -39,22 +39,22 @@ const LINK = cn("rounded-md font-semibold underline underline-offset-4 transitio
 
 const STARTERS = [
   { label: "Catch me up", icon: ClockCounterClockwise, text: "Catch me up on what happened since I was last here, and tell me what needs me first." },
-  { label: "Plan my day", icon: CalendarCheck, text: "Look at my open to-dos, quests and reminders and suggest a plan for today." },
-  { label: "Start a quest", icon: Sword, text: "Start a quest to " },
+  { label: "Plan my day", icon: CalendarCheck, text: "Look at my open to-dos, tasks and reminders and suggest a plan for today." },
+  { label: "Start a task", icon: Sword, text: "Start a task to " },
 ] as const;
 
 const FIRST_STARTERS = [
   { label: "What can you do?", icon: Question, text: "What can you do for me? Give me a few ideas that fit my work." },
   { label: "Set me up", icon: Wrench, text: "Help me set up Loka for my work. Ask me what I do first." },
-  { label: "Start a quest", icon: Sword, text: "Start a quest to " },
+  { label: "Start a task", icon: Sword, text: "Start a task to " },
 ] as const;
 
 type Try = { key: string; title: string; line: string; icon: Icon; text?: string; town?: boolean };
 
 const TRIES: Try[] = [
-  { key: "quest", title: "Start a quest", line: "An agent takes a task and opens a pull request.", icon: Sword, text: "Start a quest to " },
+  { key: "quest", title: "Start a task", line: "An agent takes a task and opens a pull request.", icon: Sword, text: "Start a task to " },
   { key: "page", title: "Write a page", line: "Ask for a plan, a write-up or notes.", icon: FileText, text: "Write a page about " },
-  { key: "workspace", title: "Open a workspace", line: "A shared board for notes and quests.", icon: SLOT_ICONS.Workspace, text: "Make a workspace for " },
+  { key: "workspace", title: "Open a workspace", line: "A shared board for notes and tasks.", icon: SLOT_ICONS.Workspace, text: "Make a workspace for " },
   { key: "routine", title: "Set up a routine", line: "Have an agent check in on a schedule.", icon: Clock, text: "Every weekday at 9am, " },
   { key: "team", title: "Grow your team", line: "Add agents with their own skills.", icon: UsersThree, text: "Bring in a teammate who " },
   { key: "town", title: "Explore the town", line: "See your agents at work in Loka.", icon: MapTrifold, town: true },
@@ -421,7 +421,7 @@ export function HomeView({
             <h1 className={cn(PIXEL, "text-balance text-w-xl leading-tight text-w-strong @2xl/home:text-[1.75rem]")}>{greeting(meName, fresh)}</h1>
             <p className="mt-2 flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 text-w-sm text-w-text2 @2xl/home:justify-center">
               {fresh ? (
-                <span>{agent ? `${agent.name} is ready. Ask for anything, or pick something to try.` : "Your crew is ready. Pick something to try."}</span>
+                <span>{agent ? `${agent.name} is ready. Ask for anything, or pick something to try.` : "Your agents are ready. Pick something to try."}</span>
               ) : working.length > 0 ? (
                 <button type="button" onClick={() => onOpenAgent(working[0].id)} className={cn("inline-flex min-w-0 max-w-full items-center gap-2 rounded-md", FOCUS, "focus-visible:ring-offset-0")}>
                   <span className="flex shrink-0 -space-x-1.5">
@@ -474,7 +474,7 @@ export function HomeView({
                     void send();
                   }
                 }}
-                placeholder={fresh ? `Ask ${agent.name} for a quest, a page or a plan` : "What should your agents do next?"}
+                placeholder={fresh ? `Ask ${agent.name} for a task, a page or a plan` : "What should your agents do next?"}
                 className="block min-h-15 w-full resize-none overflow-y-auto bg-transparent px-3 pb-1 pt-3 text-w-base leading-relaxed text-w-strong outline-hidden placeholder:text-w-faint @sm/composer:px-4 @sm/composer:pt-3.5"
               />
               <div className="flex items-center gap-1.5 px-2 pb-2 pt-1 @sm/composer:gap-2 @sm/composer:px-2.5 @sm/composer:pb-2.5">
@@ -639,7 +639,7 @@ export function HomeView({
                 <CheckCircle size={20} weight="duotone" className="shrink-0 text-w-ok" />
                 <span className="min-w-0">
                   <span className="block text-w-sm font-medium text-w-text">You are all caught up</span>
-                  <span className="block text-w-2xs font-medium text-w-muted">Questions and finished quests land here.</span>
+                  <span className="block text-w-2xs font-medium text-w-muted">Questions and finished tasks land here.</span>
                 </span>
               </div>
             ) : (

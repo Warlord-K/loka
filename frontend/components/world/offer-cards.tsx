@@ -19,7 +19,7 @@ import { SOLO } from "@/lib/edition";
 const RULE_SCOPES: { value: "all" | "talk" | "work"; label: string }[] = [
   { value: "all", label: "Always" },
   { value: "talk", label: "Chat" },
-  { value: "work", label: "Quests" },
+  { value: "work", label: "Tasks" },
 ];
 
 export function RuleOfferCard({

@@ -632,9 +632,13 @@ async fn claim_job(state: &AppState, runner_id: Uuid, kinds: &[String]) -> anyho
     };
     let lease_id = claimed.lease_id;
     let run_id = claimed.run_id;
+    let built_at = std::time::Instant::now();
     match coordinator.build_job(claimed, mcp_token).await {
         Ok(job) => {
-            if job.kind == "direct" {
+            if built_at.elapsed() >= std::time::Duration::from_secs(2) {
+                let _ = state.runners.heartbeat_lease(runner_id, lease_id).await;
+            }
+            if matches!(job.kind.as_str(), "direct" | "task" | "review" | "followup" | "publish") {
                 let _ = state
                     .world
                     .emit(
@@ -642,6 +646,7 @@ async fn claim_job(state: &AppState, runner_id: Uuid, kinds: &[String]) -> anyho
                             .agent(job.agent_id)
                             .session(job.session_id)
                             .run(job.run_id)
+                            .task(job.task_id)
                             .payload(json!({ "run_kind": job.kind, "quiet": true })),
                         None,
                     )
@@ -716,9 +721,46 @@ pub async fn lease_heartbeat(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let runner = authenticate_runner(&state, &headers, None).await?;
+    let parsed_beat = serde_json::from_slice::<LeaseBeat>(&body).ok();
+    let encoded_checkpoint = match parsed_beat.as_ref().and_then(|beat| beat.checkpoint.as_ref()) {
+        Some(cp) => {
+            if !cp.valid() {
+                return Err(problem(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_checkpoint",
+                    "Runner heartbeat checkpoint is invalid",
+                ));
+            }
+            let cp = if cp.partial_output.is_some() {
+                let Some(active) = state
+                    .runners
+                    .lease_for_runner(runner.id, lease_id)
+                    .await
+                    .map_err(internal)?
+                else {
+                    return Err(problem(
+                        StatusCode::CONFLICT,
+                        "lease_stopped",
+                        "Stop the local job",
+                    ));
+                };
+                let environment = state
+                    .world
+                    .secrets_for_agent(active.agent_id)
+                    .await
+                    .map_err(internal)?;
+                let redactor = loka_shared::redaction::Redactor::new(environment.values());
+                cp.redacted(&redactor)
+            } else {
+                cp.clone()
+            };
+            Some(cp.encode().map_err(internal)?)
+        }
+        None => None,
+    };
     let Some(renewed) = state
         .runners
-        .heartbeat_lease(runner.id, lease_id)
+        .heartbeat_lease_with_checkpoint(runner.id, lease_id, encoded_checkpoint.as_deref())
         .await
         .map_err(internal)?
     else {
@@ -728,7 +770,7 @@ pub async fn lease_heartbeat(
             "Stop the local job",
         ));
     };
-    let Ok(beat) = serde_json::from_slice::<LeaseBeat>(&body) else {
+    let Some(beat) = parsed_beat else {
         return Ok(StatusCode::NO_CONTENT.into_response());
     };
     let lease = &renewed.lease;
@@ -1396,5 +1438,899 @@ mod signing_notice_tests {
         assert!(claim_signing_notice(&told, "other:unset"));
         settle_signing_notice(&told, "other:unset", &Ok(SigningNotice::NothingToSay));
         assert!(!claim_signing_notice(&told, "other:unset"), "nothing to say is not retried every heartbeat");
+    }
+}
+
+#[cfg(test)]
+mod runner_lease_route_tests {
+    use super::*;
+    use axum::routing::post;
+    use loka_shared::runners::{RunnerCompletion, RunnerUsage};
+
+    async fn test_state(url: &str) -> anyhow::Result<AppState> {
+        let db = loka_shared::db::Database::connect(url).await?;
+        let pool = db.pool().clone();
+        Ok(AppState {
+            db,
+            config: crate::config::ApiConfig {
+                repos: vec![],
+                backends: indexmap::IndexMap::new(),
+                skills: vec![],
+                mcp_servers: vec![],
+            },
+            world: loka_shared::world::WorldStore::new(pool.clone()),
+            runners: loka_shared::runners::RunnerStore::new(pool),
+            world_tx: tokio::sync::broadcast::channel(8).0,
+            signal_tx: tokio::sync::broadcast::channel(8).0,
+            runner_tx: crate::runner_wakes::RunnerWakes::default(),
+            term: crate::terminal::TermHub::new(),
+            runner_rpc: crate::runner_rpc::RpcHub::new("test".into(), None),
+        })
+    }
+
+    fn runner_router(state: AppState, owner: Uuid) -> axum::Router {
+        axum::Router::new()
+            .route("/runners/{id}/claim", post(claim))
+            .route("/runners/{id}/heartbeat", post(heartbeat))
+            .route("/runners/leases/{lease_id}/heartbeat", post(lease_heartbeat))
+            .route("/runners/leases/{lease_id}/complete", post(complete))
+            .route("/world/agents/{id}/runner/handoff", post(handoff_agent))
+            .layer(axum::Extension(UserId(owner)))
+            .with_state(state)
+    }
+
+    async fn spawn_router(app: axum::Router) -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok((format!("http://{addr}"), handle))
+    }
+
+    struct Fixture {
+        owner: Uuid,
+        runner_id: Uuid,
+        runner_token: String,
+        agent_id: Uuid,
+        session_id: Uuid,
+        run_id: Uuid,
+        workspace: String,
+    }
+
+    async fn setup_fixture(state: &AppState) -> anyhow::Result<Fixture> {
+        let pool = state.db.pool();
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email, name, world_role, active_org_id) VALUES ($1, 'RunOwn', 'write', $2) RETURNING id",
+        )
+        .bind(format!("runner-route-{tag}@example.test"))
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(pool)
+        .await?;
+        sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING")
+            .bind(loka_shared::orgs::DEFAULT_ORG)
+            .bind(owner)
+            .execute(pool)
+            .await?;
+        let registered = state
+            .runners
+            .register(owner, &CreateRunner { name: format!("Mac-{tag}"), platform: "macos".into() })
+            .await?;
+        let runner_id = registered.runner.id;
+        let runner_token = registered.token;
+        let workspace = format!("agents/runner-route-{tag}");
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id, runner_id)
+             VALUES ($1, 'RunnerAgent', 'claude', 'sonnet', $2, $3, $4) RETURNING id",
+        )
+        .bind(format!("runner-route-{tag}"))
+        .bind(owner)
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .bind(runner_id)
+        .fetch_one(pool)
+        .await?;
+        let session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, status, backend, model, working_dir, runner_id)
+             VALUES ($1, 'direct', 'active', 'claude', 'sonnet', $2, $3) RETURNING id",
+        )
+        .bind(agent_id)
+        .bind(&workspace)
+        .bind(runner_id)
+        .fetch_one(pool)
+        .await?;
+        let run = state
+            .world
+            .create_run(loka_shared::world::NewRun {
+                session_id,
+                agent_id,
+                task_id: None,
+                kind: "direct",
+                prompt: "say ok",
+                request: None,
+                fork_from: None,
+                status: "queued",
+                timeout_secs: 300,
+            })
+            .await?;
+        Ok(Fixture {
+            owner,
+            runner_id,
+            runner_token,
+            agent_id,
+            session_id,
+            run_id: run.id,
+            workspace,
+        })
+    }
+
+    fn ok_completion(workspace_key: &str, output: &str) -> RunnerCompletion {
+        RunnerCompletion {
+            output: output.into(),
+            session_id: Some("cli-session-1".into()),
+            cost_usd: 0.01,
+            exit_code: 0,
+            usage: RunnerUsage { input_tokens: 100, output_tokens: 20, ..RunnerUsage::default() },
+            error: None,
+            workspace_key: workspace_key.into(),
+            pr_url: None,
+            pr_number: None,
+            publish_pr_state: None,
+            checked_pr_url: None,
+            publish_pr_checked_at: None,
+            checkpoint: None,
+            steered: Vec::new(),
+            retryable: false,
+            work_summary: None,
+            context_sent: None,
+            published_head: None,
+            transcript_span: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn runner_claim_heartbeat_stale_409_and_duplicate_completion_idempotency() -> anyhow::Result<()> {
+        let Some(url) = loka_shared::test_db::url().await? else {
+            return Ok(());
+        };
+        let state = test_state(&url).await?;
+        let fx = setup_fixture(&state).await?;
+        let (base, server) = spawn_router(runner_router(state.clone(), fx.owner)).await?;
+        let client = reqwest::Client::new();
+        let auth = format!("Runner {}", fx.runner_token);
+
+        let unauth = client
+            .post(format!("{base}/runners/{}/claim", fx.runner_id))
+            .header(axum::http::header::AUTHORIZATION, "Runner wrong-token")
+            .send()
+            .await?;
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let claimed_resp = client
+            .post(format!("{base}/runners/{}/claim", fx.runner_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&json!({ "kinds": ["direct"] }))
+            .send()
+            .await?;
+        assert_eq!(claimed_resp.status(), StatusCode::OK);
+        let job: loka_shared::runners::RunnerJob = claimed_resp.json().await?;
+        assert_eq!(job.run_id, fx.run_id);
+        assert_eq!(job.agent_id, fx.agent_id);
+        assert_eq!(job.session_id, fx.session_id);
+
+        let empty_resp = client
+            .post(format!("{base}/runners/{}/claim", fx.runner_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&json!({ "kinds": ["direct"] }))
+            .send()
+            .await?;
+        assert_eq!(empty_resp.status(), StatusCode::NO_CONTENT);
+
+        sqlx::query("UPDATE runner_leases SET expires_at = NOW() + INTERVAL '5 seconds' WHERE id = $1")
+            .bind(job.lease_id)
+            .execute(state.db.pool())
+            .await?;
+        let before_hb: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT expires_at FROM runner_leases WHERE id = $1")
+            .bind(job.lease_id)
+            .fetch_one(state.db.pool())
+            .await?;
+
+        let hb_resp = client
+            .post(format!("{base}/runners/leases/{}/heartbeat", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&json!({ "steer": true, "delivered": [] }))
+            .send()
+            .await?;
+        assert_eq!(hb_resp.status(), StatusCode::OK);
+        let hb_body: Value = hb_resp.json().await?;
+        assert!(hb_body.get("keys").is_some());
+        let after_hb: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT expires_at FROM runner_leases WHERE id = $1")
+            .bind(job.lease_id)
+            .fetch_one(state.db.pool())
+            .await?;
+        assert!(after_hb > before_hb, "lease heartbeat must extend expires_at");
+
+        let completion = ok_completion(&fx.workspace, "done cleanly");
+        let first_done = client
+            .post(format!("{base}/runners/leases/{}/complete", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&completion)
+            .send()
+            .await?;
+        assert_eq!(first_done.status(), StatusCode::NO_CONTENT);
+
+        let dup_done = client
+            .post(format!("{base}/runners/leases/{}/complete", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&completion)
+            .send()
+            .await?;
+        assert_eq!(dup_done.status(), StatusCode::OK);
+
+        let mismatch_done = client
+            .post(format!("{base}/runners/leases/{}/complete", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&ok_completion(&fx.workspace, "different output"))
+            .send()
+            .await?;
+        assert_eq!(mismatch_done.status(), StatusCode::CONFLICT);
+
+        let stale_hb = client
+            .post(format!("{base}/runners/leases/{}/heartbeat", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&json!({ "steer": true, "delivered": [] }))
+            .send()
+            .await?;
+        assert_eq!(stale_hb.status(), StatusCode::CONFLICT);
+        let stale_body: Value = stale_hb.json().await?;
+        assert_eq!(stale_body["error"], "lease_stopped");
+
+        sqlx::query("UPDATE world_runners SET status = 'paused' WHERE id = $1")
+            .bind(fx.runner_id)
+            .execute(state.db.pool())
+            .await?;
+        forget_runner(fx.runner_id);
+        let paused_claim = client
+            .post(format!("{base}/runners/{}/claim", fx.runner_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&json!({ "kinds": ["direct"] }))
+            .send()
+            .await?;
+        assert_eq!(paused_claim.status(), StatusCode::CONFLICT);
+
+        server.abort();
+        Ok(())
+    }
+
+    async fn setup_quest_fixture(state: &AppState) -> anyhow::Result<(Fixture, Uuid)> {
+        let pool = state.db.pool();
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email, name, world_role, active_org_id) VALUES ($1, 'QuestOwn', 'write', $2) RETURNING id",
+        )
+        .bind(format!("runner-quest-{tag}@example.test"))
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(pool)
+        .await?;
+        sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING")
+            .bind(loka_shared::orgs::DEFAULT_ORG)
+            .bind(owner)
+            .execute(pool)
+            .await?;
+        let registered = state
+            .runners
+            .register(owner, &CreateRunner { name: format!("MacQ-{tag}"), platform: "macos".into() })
+            .await?;
+        let runner_id = registered.runner.id;
+        let runner_token = registered.token;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id, runner_id)
+             VALUES ($1, 'QuestAgent', 'claude', 'sonnet', $2, $3, $4) RETURNING id",
+        )
+        .bind(format!("runner-quest-{tag}"))
+        .bind(owner)
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .bind(runner_id)
+        .fetch_one(pool)
+        .await?;
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, assigned_agent_id, title, description, status)
+             VALUES ($1, $2, 'Checkpoint test quest', 'Do resilient work', 'in_progress') RETURNING id",
+        )
+        .bind(owner)
+        .bind(agent_id)
+        .fetch_one(pool)
+        .await?;
+        let workspace = format!("tasks/{task_id}/repo");
+        let session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, task_id, role, status, backend, model, working_dir, runner_id)
+             VALUES ($1, $2, 'task', 'active', 'claude', 'sonnet', $3, $4) RETURNING id",
+        )
+        .bind(agent_id)
+        .bind(task_id)
+        .bind(&workspace)
+        .bind(runner_id)
+        .fetch_one(pool)
+        .await?;
+        let run = state
+            .world
+            .create_run(loka_shared::world::NewRun {
+                session_id,
+                agent_id,
+                task_id: Some(task_id),
+                kind: "task",
+                prompt: "Run the resilient task",
+                request: None,
+                fork_from: None,
+                status: "queued",
+                timeout_secs: 600,
+            })
+            .await?;
+        Ok((
+            Fixture {
+                owner,
+                runner_id,
+                runner_token,
+                agent_id,
+                session_id,
+                run_id: run.id,
+                workspace,
+            },
+            task_id,
+        ))
+    }
+
+    #[tokio::test]
+    async fn lease_heartbeat_persists_checkpoint_atomically_and_rejects_stale_lease() -> anyhow::Result<()> {
+        let Some(url) = loka_shared::test_db::url().await? else {
+            return Ok(());
+        };
+        let state = test_state(&url).await?;
+        let fx = setup_fixture(&state).await?;
+        let (base, server) = spawn_router(runner_router(state.clone(), fx.owner)).await?;
+        let client = reqwest::Client::new();
+        let auth = format!("Runner {}", fx.runner_token);
+
+        let claimed_resp = client
+            .post(format!("{base}/runners/{}/claim", fx.runner_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&json!({ "kinds": ["direct"] }))
+            .send()
+            .await?;
+        assert_eq!(claimed_resp.status(), StatusCode::OK);
+        let job: loka_shared::runners::RunnerJob = claimed_resp.json().await?;
+
+        let first_cp = loka_shared::runners::RunCheckpoint {
+            cli_session_id: Some("cli-hb-1".into()),
+            workspace_key: fx.workspace.clone(),
+            last_tool_seq: 5,
+            git_head: Some("abcdef1234567890".into()),
+            partial_output: Some("step 5 complete".into()),
+            interrupted: false,
+        };
+        let hb1 = client
+            .post(format!("{base}/runners/leases/{}/heartbeat", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&loka_shared::runners::LeaseBeat {
+                steer: false,
+                delivered: Vec::new(),
+                checkpoint: Some(first_cp.clone()),
+            })
+            .send()
+            .await?;
+        assert_eq!(hb1.status(), StatusCode::OK);
+        let stored1: Option<String> = sqlx::query_scalar("SELECT checkpoint FROM session_runs WHERE id = $1")
+            .bind(fx.run_id)
+            .fetch_one(state.db.pool())
+            .await?;
+        let parsed1 = loka_shared::runners::RunCheckpoint::parse(stored1.as_deref().expect("checkpoint saved"))
+            .expect("valid stored checkpoint");
+        assert_eq!(parsed1, first_cp);
+
+        let second_cp = loka_shared::runners::RunCheckpoint {
+            cli_session_id: Some("cli-hb-1".into()),
+            workspace_key: fx.workspace.clone(),
+            last_tool_seq: 9,
+            git_head: Some("1234567890abcdef".into()),
+            partial_output: Some("step 9 complete".into()),
+            interrupted: false,
+        };
+        let hb2 = client
+            .post(format!("{base}/runners/leases/{}/heartbeat", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&loka_shared::runners::LeaseBeat {
+                steer: false,
+                delivered: Vec::new(),
+                checkpoint: Some(second_cp.clone()),
+            })
+            .send()
+            .await?;
+        assert_eq!(hb2.status(), StatusCode::OK);
+
+        let bad_hb = client
+            .post(format!("{base}/runners/leases/{}/heartbeat", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&loka_shared::runners::LeaseBeat {
+                steer: false,
+                delivered: Vec::new(),
+                checkpoint: Some(loka_shared::runners::RunCheckpoint {
+                    cli_session_id: Some("cli-hb-1".into()),
+                    workspace_key: fx.workspace.clone(),
+                    last_tool_seq: 10,
+                    git_head: Some("not-a-hex-sha!".into()),
+                    partial_output: None,
+                    interrupted: false,
+                }),
+            })
+            .send()
+            .await?;
+        assert_eq!(bad_hb.status(), StatusCode::BAD_REQUEST);
+
+        let done_resp = client
+            .post(format!("{base}/runners/leases/{}/complete", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&ok_completion(&fx.workspace, "all done"))
+            .send()
+            .await?;
+        assert_eq!(done_resp.status(), StatusCode::NO_CONTENT);
+
+        let stale_cp = loka_shared::runners::RunCheckpoint {
+            cli_session_id: Some("cli-stale".into()),
+            workspace_key: fx.workspace.clone(),
+            last_tool_seq: 99,
+            git_head: Some("ffffffffffffffff".into()),
+            partial_output: Some("should not overwrite".into()),
+            interrupted: false,
+        };
+        let stale_hb = client
+            .post(format!("{base}/runners/leases/{}/heartbeat", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&loka_shared::runners::LeaseBeat {
+                steer: false,
+                delivered: Vec::new(),
+                checkpoint: Some(stale_cp),
+            })
+            .send()
+            .await?;
+        assert_eq!(stale_hb.status(), StatusCode::CONFLICT);
+        let stored_after: Option<String> = sqlx::query_scalar("SELECT checkpoint FROM session_runs WHERE id = $1")
+            .bind(fx.run_id)
+            .fetch_one(state.db.pool())
+            .await?;
+        let parsed_after = loka_shared::runners::RunCheckpoint::parse(stored_after.as_deref().expect("checkpoint kept"))
+            .expect("valid stored checkpoint");
+        assert_eq!(parsed_after, second_cp, "stale heartbeat must never overwrite session_runs.checkpoint");
+
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wind_down_completion_preserves_checkpoint_and_resumes_cleanly_without_duplicate_events() -> anyhow::Result<()> {
+        let Some(url) = loka_shared::test_db::url().await? else {
+            return Ok(());
+        };
+        let state = test_state(&url).await?;
+        let (fx, task_id) = setup_quest_fixture(&state).await?;
+        let (base, server) = spawn_router(runner_router(state.clone(), fx.owner)).await?;
+        let client = reqwest::Client::new();
+        let auth = format!("Runner {}", fx.runner_token);
+
+        let claimed_resp = client
+            .post(format!("{base}/runners/{}/claim", fx.runner_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&json!({ "kinds": ["task"] }))
+            .send()
+            .await?;
+        assert_eq!(claimed_resp.status(), StatusCode::OK);
+        let job: loka_shared::runners::RunnerJob = claimed_resp.json().await?;
+
+        let cp = loka_shared::runners::RunCheckpoint {
+            cli_session_id: Some("cli-wind-down-42".into()),
+            workspace_key: fx.workspace.clone(),
+            last_tool_seq: 4,
+            git_head: Some("aabbccdd11223344".into()),
+            partial_output: Some("Finished step 4 before wind-down".into()),
+            interrupted: true,
+        };
+        let interrupted = RunnerCompletion {
+            output: "Finished step 4 before wind-down".into(),
+            session_id: Some("cli-wind-down-42".into()),
+            cost_usd: 0.0,
+            exit_code: 1,
+            usage: RunnerUsage::default(),
+            error: Some(loka_shared::runners::RUNNER_INTERRUPTED_ERROR.into()),
+            workspace_key: fx.workspace.clone(),
+            pr_url: None,
+            pr_number: None,
+            publish_pr_state: None,
+            checked_pr_url: None,
+            publish_pr_checked_at: None,
+            checkpoint: Some(cp.encode()?),
+            steered: Vec::new(),
+            retryable: true,
+            work_summary: None,
+            context_sent: None,
+            published_head: None,
+            transcript_span: None,
+        };
+        let first_done = client
+            .post(format!("{base}/runners/leases/{}/complete", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&interrupted)
+            .send()
+            .await?;
+        assert_eq!(first_done.status(), StatusCode::NO_CONTENT);
+
+        let replay_done = client
+            .post(format!("{base}/runners/leases/{}/complete", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&interrupted)
+            .send()
+            .await?;
+        assert_eq!(replay_done.status(), StatusCode::OK);
+
+        let (sess_cli, sess_status): (Option<String>, String) = sqlx::query_as(
+            "SELECT cli_session_id, status FROM agent_sessions WHERE id = $1",
+        )
+        .bind(fx.session_id)
+        .fetch_one(state.db.pool())
+        .await?;
+        assert_eq!(sess_cli.as_deref(), Some("cli-wind-down-42"));
+        assert_eq!(sess_status, "active");
+
+        let task_status: String = sqlx::query_scalar("SELECT status FROM agent_tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_one(state.db.pool())
+            .await?;
+        assert_eq!(task_status, "in_progress");
+
+        let (failed_events, retrying_events): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*) FILTER (WHERE type = 'run.failed'),
+                    COUNT(*) FILTER (WHERE type = 'run.retrying')
+             FROM world_events WHERE session_id = $1",
+        )
+        .bind(fx.session_id)
+        .fetch_one(state.db.pool())
+        .await?;
+        assert_eq!(failed_events, 0, "resumed wind-down must not emit a terminal run.failed event");
+        assert_eq!(retrying_events, 1, "replayed wind-down completion must emit run.retrying once");
+
+        let resumed_resp = client
+            .post(format!("{base}/runners/{}/claim", fx.runner_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&json!({ "kinds": ["task", "followup"] }))
+            .send()
+            .await?;
+        assert_eq!(resumed_resp.status(), StatusCode::OK);
+        let resumed_job: loka_shared::runners::RunnerJob = resumed_resp.json().await?;
+        assert_eq!(resumed_job.kind, "followup");
+        assert_eq!(resumed_job.cli_session_id.as_deref(), Some("cli-wind-down-42"));
+        assert!(resumed_job.resume);
+        assert!(!resumed_job.fork);
+        assert_eq!(resumed_job.workspace.key, fx.workspace);
+        assert!(resumed_job.prompt.contains("step 4"));
+        assert!(resumed_job.prompt.contains("aabbccdd1122"));
+
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expire_stale_with_saved_checkpoint_recovers_bounded_times_then_fails_cleanly() -> anyhow::Result<()> {
+        let Some(url) = loka_shared::test_db::url().await? else {
+            return Ok(());
+        };
+        let state = test_state(&url).await?;
+        let (fx, task_id) = setup_quest_fixture(&state).await?;
+        let (base, server) = spawn_router(runner_router(state.clone(), fx.owner)).await?;
+        let client = reqwest::Client::new();
+        let auth = format!("Runner {}", fx.runner_token);
+        let coordinator = RunnerCoordinator::new(state.db.clone(), state.world.clone());
+
+        let max_recoveries = loka_shared::runners::MAX_CHECKPOINT_RECOVERIES as usize;
+        for attempt in 0..=max_recoveries {
+            let claimed_resp = client
+                .post(format!("{base}/runners/{}/claim", fx.runner_id))
+                .header(axum::http::header::AUTHORIZATION, &auth)
+                .json(&json!({ "kinds": ["task", "followup"] }))
+                .send()
+                .await?;
+            assert_eq!(claimed_resp.status(), StatusCode::OK, "attempt {attempt} should be claimable");
+            let job: loka_shared::runners::RunnerJob = claimed_resp.json().await?;
+            if attempt > 0 {
+                assert_eq!(job.kind, "followup");
+                assert_eq!(job.cli_session_id.as_deref(), Some("cli-crash-recovery-9"));
+                assert!(job.resume);
+                assert!(!job.fork);
+            }
+
+            let cp = loka_shared::runners::RunCheckpoint {
+                cli_session_id: Some("cli-crash-recovery-9".into()),
+                workspace_key: fx.workspace.clone(),
+                last_tool_seq: (attempt as u64 + 1) * 3,
+                git_head: Some("cafebabe12345678".into()),
+                partial_output: Some(format!("progress on attempt {attempt}")),
+                interrupted: false,
+            };
+            let hb = client
+                .post(format!("{base}/runners/leases/{}/heartbeat", job.lease_id))
+                .header(axum::http::header::AUTHORIZATION, &auth)
+                .json(&loka_shared::runners::LeaseBeat {
+                    steer: false,
+                    delivered: Vec::new(),
+                    checkpoint: Some(cp),
+                })
+                .send()
+                .await?;
+            assert_eq!(hb.status(), StatusCode::OK);
+
+            sqlx::query("UPDATE world_runners SET last_seen_at = NOW() WHERE id = $1")
+                .bind(fx.runner_id)
+                .execute(state.db.pool())
+                .await?;
+            sqlx::query("UPDATE runner_leases SET expires_at = NOW() - INTERVAL '120 seconds' WHERE id = $1")
+                .bind(job.lease_id)
+                .execute(state.db.pool())
+                .await?;
+            let expired = state.runners.expire_stale().await?;
+            assert!(expired.contains(&job.run_id));
+            coordinator.handle_expired(&expired).await?;
+
+            let saved_cli: Option<String> = sqlx::query_scalar(
+                "SELECT cli_session_id FROM agent_sessions WHERE id = $1",
+            )
+            .bind(fx.session_id)
+            .fetch_one(state.db.pool())
+            .await?;
+            assert_eq!(saved_cli.as_deref(), Some("cli-crash-recovery-9"));
+        }
+
+        let queued_after: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM session_runs WHERE session_id = $1 AND status = 'queued'",
+        )
+        .bind(fx.session_id)
+        .fetch_one(state.db.pool())
+        .await?;
+        assert_eq!(queued_after, 0, "crash loop must stop after MAX_CHECKPOINT_RECOVERIES");
+
+        let recovery_runs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM session_runs WHERE session_id = $1 AND retry_cause = $2",
+        )
+        .bind(fx.session_id)
+        .bind(loka_shared::runners::CHECKPOINT_RECOVERY_CAUSE)
+        .fetch_one(state.db.pool())
+        .await?;
+        assert_eq!(recovery_runs, loka_shared::runners::MAX_CHECKPOINT_RECOVERIES);
+
+        let task_status: String = sqlx::query_scalar("SELECT status FROM agent_tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_one(state.db.pool())
+            .await?;
+        assert_eq!(task_status, "failed");
+
+        let failed_events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM world_events WHERE session_id = $1 AND type = 'run.failed'",
+        )
+        .bind(fx.session_id)
+        .fetch_one(state.db.pool())
+        .await?;
+        assert_eq!(failed_events, 1, "exhausted recovery must emit run.failed exactly once");
+
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn repeated_update_pauses_resume_without_limit_and_completed_run_resets_recovery_budget() -> anyhow::Result<()> {
+        let Some(url) = loka_shared::test_db::url().await? else {
+            return Ok(());
+        };
+        let state = test_state(&url).await?;
+        let (fx, task_id) = setup_quest_fixture(&state).await?;
+        let (base, server) = spawn_router(runner_router(state.clone(), fx.owner)).await?;
+        let client = reqwest::Client::new();
+        let auth = format!("Runner {}", fx.runner_token);
+        let coordinator = RunnerCoordinator::new(state.db.clone(), state.world.clone());
+
+        for update_round in 0..3 {
+            let claimed_resp = client
+                .post(format!("{base}/runners/{}/claim", fx.runner_id))
+                .header(axum::http::header::AUTHORIZATION, &auth)
+                .json(&json!({ "kinds": ["task", "followup"] }))
+                .send()
+                .await?;
+            assert_eq!(claimed_resp.status(), StatusCode::OK, "update round {update_round} must claim");
+            let job: loka_shared::runners::RunnerJob = claimed_resp.json().await?;
+            if update_round > 0 {
+                assert_eq!(job.kind, "followup");
+                assert_eq!(job.cli_session_id.as_deref(), Some("cli-update-chain"));
+                assert!(job.resume);
+                assert!(!job.fork);
+            }
+
+            let cp = loka_shared::runners::RunCheckpoint {
+                cli_session_id: Some("cli-update-chain".into()),
+                workspace_key: fx.workspace.clone(),
+                last_tool_seq: update_round + 1,
+                git_head: Some("1122334455667788".into()),
+                partial_output: Some(format!("paused for update {update_round}")),
+                interrupted: true,
+            };
+            let completion = RunnerCompletion {
+                output: format!("paused for update {update_round}"),
+                session_id: Some("cli-update-chain".into()),
+                cost_usd: 0.0,
+                exit_code: 1,
+                usage: RunnerUsage::default(),
+                error: Some(loka_shared::run_causes::UPDATE_PAUSE.into()),
+                workspace_key: fx.workspace.clone(),
+                pr_url: None,
+                pr_number: None,
+                publish_pr_state: None,
+                checked_pr_url: None,
+                publish_pr_checked_at: None,
+                checkpoint: Some(cp.encode()?),
+                steered: Vec::new(),
+                retryable: true,
+                work_summary: None,
+                context_sent: None,
+                published_head: None,
+                transcript_span: None,
+            };
+            let done = client
+                .post(format!("{base}/runners/leases/{}/complete", job.lease_id))
+                .header(axum::http::header::AUTHORIZATION, &auth)
+                .json(&completion)
+                .send()
+                .await?;
+            assert_eq!(done.status(), StatusCode::NO_CONTENT);
+        }
+
+        let (update_retries, cp_retries): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*) FILTER (WHERE retry_cause = 'update'),
+                    COUNT(*) FILTER (WHERE retry_cause = $2)
+             FROM session_runs WHERE session_id = $1",
+        )
+        .bind(fx.session_id)
+        .bind(loka_shared::runners::CHECKPOINT_RECOVERY_CAUSE)
+        .fetch_one(state.db.pool())
+        .await?;
+        assert_eq!(update_retries, 3, "three consecutive update pauses must all resume");
+        assert_eq!(cp_retries, 0, "update pauses must not consume checkpoint_recovery budget");
+
+        let failed_events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM world_events WHERE session_id = $1 AND type = 'run.failed'",
+        )
+        .bind(fx.session_id)
+        .fetch_one(state.db.pool())
+        .await?;
+        assert_eq!(failed_events, 0);
+
+        let after_updates = client
+            .post(format!("{base}/runners/{}/claim", fx.runner_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&json!({ "kinds": ["task", "followup"] }))
+            .send()
+            .await?;
+        assert_eq!(after_updates.status(), StatusCode::OK);
+        let job: loka_shared::runners::RunnerJob = after_updates.json().await?;
+        assert_eq!(job.cli_session_id.as_deref(), Some("cli-update-chain"));
+
+        let cp = loka_shared::runners::RunCheckpoint {
+            cli_session_id: Some("cli-update-chain".into()),
+            workspace_key: fx.workspace.clone(),
+            last_tool_seq: 10,
+            git_head: Some("abcdef0123456789".into()),
+            partial_output: Some("before first crash".into()),
+            interrupted: false,
+        };
+        let hb = client
+            .post(format!("{base}/runners/leases/{}/heartbeat", job.lease_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&loka_shared::runners::LeaseBeat {
+                steer: false,
+                delivered: Vec::new(),
+                checkpoint: Some(cp),
+            })
+            .send()
+            .await?;
+        assert_eq!(hb.status(), StatusCode::OK);
+        sqlx::query("UPDATE world_runners SET last_seen_at = NOW() WHERE id = $1")
+            .bind(fx.runner_id)
+            .execute(state.db.pool())
+            .await?;
+        sqlx::query("UPDATE runner_leases SET expires_at = NOW() - INTERVAL '120 seconds' WHERE id = $1")
+            .bind(job.lease_id)
+            .execute(state.db.pool())
+            .await?;
+        let expired = state.runners.expire_stale().await?;
+        coordinator.handle_expired(&expired).await?;
+
+        let recovered_resp = client
+            .post(format!("{base}/runners/{}/claim", fx.runner_id))
+            .header(axum::http::header::AUTHORIZATION, &auth)
+            .json(&json!({ "kinds": ["task", "followup"] }))
+            .send()
+            .await?;
+        assert_eq!(recovered_resp.status(), StatusCode::OK);
+        let recovered_job: loka_shared::runners::RunnerJob = recovered_resp.json().await?;
+        assert_eq!(recovered_job.cli_session_id.as_deref(), Some("cli-update-chain"));
+
+        sqlx::query("UPDATE runner_leases SET status = 'completed', finished_at = NOW() WHERE id = $1")
+            .bind(recovered_job.lease_id)
+            .execute(state.db.pool())
+            .await?;
+        sqlx::query("UPDATE session_runs SET status = 'completed', output = 'step done', finished_at = NOW() WHERE id = $1")
+            .bind(recovered_job.run_id)
+            .execute(state.db.pool())
+            .await?;
+
+        let later = state
+            .world
+            .create_run(loka_shared::world::NewRun {
+                session_id: fx.session_id,
+                agent_id: fx.agent_id,
+                task_id: Some(task_id),
+                kind: "followup",
+                prompt: "Continue later work",
+                request: None,
+                fork_from: None,
+                status: "queued",
+                timeout_secs: 600,
+            })
+            .await?;
+        assert!(later.id != recovered_job.run_id);
+
+        let max_recoveries = loka_shared::runners::MAX_CHECKPOINT_RECOVERIES as usize;
+        for attempt in 0..max_recoveries {
+            let next_claim = client
+                .post(format!("{base}/runners/{}/claim", fx.runner_id))
+                .header(axum::http::header::AUTHORIZATION, &auth)
+                .json(&json!({ "kinds": ["followup"] }))
+                .send()
+                .await?;
+            assert_eq!(next_claim.status(), StatusCode::OK, "post-completion crash {attempt} must recover");
+            let later_job: loka_shared::runners::RunnerJob = next_claim.json().await?;
+            let hb = client
+                .post(format!("{base}/runners/leases/{}/heartbeat", later_job.lease_id))
+                .header(axum::http::header::AUTHORIZATION, &auth)
+                .json(&loka_shared::runners::LeaseBeat {
+                    steer: false,
+                    delivered: Vec::new(),
+                    checkpoint: Some(loka_shared::runners::RunCheckpoint {
+                        cli_session_id: Some("cli-update-chain".into()),
+                        workspace_key: fx.workspace.clone(),
+                        last_tool_seq: 20 + attempt as u64,
+                        git_head: Some("abcdef0123456789".into()),
+                        partial_output: None,
+                        interrupted: false,
+                    }),
+                })
+                .send()
+                .await?;
+            assert_eq!(hb.status(), StatusCode::OK);
+            sqlx::query("UPDATE world_runners SET last_seen_at = NOW() WHERE id = $1")
+                .bind(fx.runner_id)
+                .execute(state.db.pool())
+                .await?;
+            sqlx::query("UPDATE runner_leases SET expires_at = NOW() - INTERVAL '120 seconds' WHERE id = $1")
+                .bind(later_job.lease_id)
+                .execute(state.db.pool())
+                .await?;
+            let expired = state.runners.expire_stale().await?;
+            coordinator.handle_expired(&expired).await?;
+        }
+
+        let queued_now: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM session_runs WHERE session_id = $1 AND status = 'queued'",
+        )
+        .bind(fx.session_id)
+        .fetch_one(state.db.pool())
+        .await?;
+        assert_eq!(queued_now, 1, "completed run must reset consecutive recovery budget so full MAX_CHECKPOINT_RECOVERIES apply again");
+
+        server.abort();
+        Ok(())
     }
 }

@@ -38,8 +38,8 @@ export function OpenWorkshop({
       <button
         type="button"
         onClick={(event) => void open(event)}
-        title="Open workshop"
-        aria-label="Open workshop"
+        title="Open folder"
+        aria-label="Open folder"
         className={cn(
           "inline-flex items-center gap-1 rounded-md border-2 border-w-ink bg-w-card px-1.5 py-0.5 text-w-2xs text-w-text shadow-[0_2px_0_rgb(var(--w-ink))] transition hover:bg-w-sand active:translate-y-[2px] active:shadow-none",
           className,
@@ -50,7 +50,7 @@ export function OpenWorkshop({
       </button>
       {note && (
         <span className="absolute right-0 top-full z-50 mt-1 w-56 rounded-lg border-2 border-w-ink bg-w-paper p-2 text-left text-w-xs text-w-text shadow-[0_3px_0_rgb(var(--w-ink))]">
-          Update the World app to open the workshop.
+          Update the Loka app to open this folder.
         </span>
       )}
     </span>

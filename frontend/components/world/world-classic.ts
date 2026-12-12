@@ -389,10 +389,10 @@ export function placeAcademy(k: Kit, tx: number, ty: number): void {
   const baseY = (ty + 5) * T;
   k.objects.push({ x: baseX, y: baseY, sprite: b.day, night: b.night });
   for (let y = ty + 2; y < ty + 5; y++) for (let x = tx; x < tx + 6; x++) kitBlock(k, x, y);
-  k.labels.push({ x: baseX - 4 + b.sign.x, y: baseY - 96 + b.sign.y, w: b.sign.w, text: "Academy" });
+  k.labels.push({ x: baseX - 4 + b.sign.x, y: baseY - 96 + b.sign.y, w: b.sign.w, text: "Learn" });
   for (const w of b.windows) k.lights.push({ x: baseX - 4 + w.x, y: baseY - 96 + w.y, r: 34, color: [200, 180, 255], kind: "window", phase: k.r() * 10 });
   k.placements.academy = { x: (tx + 3) * T, y: (ty + 6) * T + 8 };
-  k.places.push({ id: "academy", kind: "academy", ref: "academy", name: "Academy", anchors: {}, ...doorOf(tx, ty) });
+  k.places.push({ id: "academy", kind: "academy", ref: "academy", name: "Learn", anchors: {}, ...doorOf(tx, ty) });
 }
 
 export function placePortal(k: Kit, id: string, name: string, to: string | null, tx: number, ty: number, style: "arch" | "sign"): void {

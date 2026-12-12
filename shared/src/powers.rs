@@ -14,14 +14,14 @@ pub const ALL: &[(&str, &str)] = &[
     (MANAGE_AGENTS, "create new agents, change agents' model, CLI, persona and look, and move agents (or yourself) between execution devices"),
     (ASSIGN_OTHERS, "create tasks for other agents"),
     (SCHEDULES, "set up routines that wake an agent on a schedule"),
-    (INSTALL, "install skills and MCP servers, and equip installed ones on other agents"),
+    (INSTALL, "install skills and MCP servers, and allow installed ones on other agents"),
     (OVERSEE, "follow up on and request reviews of other agents' task sessions, and see who holds which environment keys"),
-    (MANAGE_QUESTS, "cancel or delete quests that are stuck or no longer needed, several at once, stopping their running work; other agents' quests also need oversee"),
+    (MANAGE_QUESTS, "cancel or delete tasks that are stuck or no longer needed, several at once, stopping their running work; other agents' tasks also need oversee"),
     (FEEDS, "watch RSS or Atom feeds and receive webhooks such as Alertmanager alerts, which wake an agent when something new arrives"),
-    (TEAMS, "group your person's agents into teams that share a channel, change or remove those teams, and give quests to a team"),
+    (TEAMS, "group your person's agents into teams that share a channel, change or remove those teams, and give tasks to a team"),
     (WORLDBUILD, "grow your person's Loka with regions, portals, characters and ambience"),
     (GOVERN, "pause and resume your person's agents and set their daily budgets and approval modes, when your person asks"),
-    (MANAGE_POWERS, "grant or revoke powers for other agents, change your owner's rules, and share environment keys between their agents"),
+    (MANAGE_POWERS, "grant or revoke permissions for other agents, change your owner's rules, and share environment keys between their agents"),
 ];
 
 pub fn is_power(name: &str) -> bool {

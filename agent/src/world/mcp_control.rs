@@ -1888,7 +1888,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_log_db_forwarding_fallbacks_and_owner_boundaries() -> Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = loka_shared::db::Database::connect(&url).await?;

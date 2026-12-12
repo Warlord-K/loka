@@ -113,6 +113,10 @@ test("quest cards refresh on task events only", async () => {
   assert.ok(cases.length >= 10 && cases.some((c) => c.refresh) && cases.some((c) => !c.refresh));
   assert.ok(cases.some((c) => c.event.type === "run.activity" && c.event.task_id && !c.refresh), "live ticks carry a task id and still never refetch");
   for (const { event, refresh, why } of cases) assert.equal(questChanged(event), refresh, why);
+  assert.equal(questChanged({ type: "quest.waiting" }), true);
+  assert.equal(questChanged({ type: "quest.wait_checked" }), true);
+  assert.equal(questChanged({ type: "quest.wait_resumed" }), true);
+  assert.equal(questChanged({ type: "quest.wait_cancelled" }), true);
   const routed = cases.find((c) => c.event.type === "task.changed" && c.event.task_id === null).event;
   assert.equal(routed.agent_id, null);
   assert.deepEqual(routed.payload, { task_id: routed.payload.task_id, quiet: true });

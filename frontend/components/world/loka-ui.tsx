@@ -400,7 +400,7 @@ export function AcademySheet({
   };
   if (resolving) {
     return (
-      <Shell eyebrow="University" title="Academy" onClose={onClose}>
+      <Shell eyebrow="Learn" title="Learn" onClose={onClose}>
         <Shimmer>Opening the lesson</Shimmer>
       </Shell>
     );
@@ -434,11 +434,11 @@ export function AcademySheet({
   for (const c of loose) bySkill.set(c.skill, [...(bySkill.get(c.skill) ?? []), c]);
   const cardOf = new Map((cards ?? []).map((c) => [c.id, c]));
   return (
-    <Shell eyebrow="University" title="Academy" onClose={onClose}>
+    <Shell eyebrow="Learn" title="Learn" onClose={onClose}>
       <div className="mb-6 flex items-center gap-3">
         <Segmented
           kind="tab"
-          ariaLabel="Academy"
+          ariaLabel="Learn"
           value={tab}
           onChange={(t) => { onNavigate(); setResolving(null); setTab(t); }}
           itemClassName="px-3.5 py-1.5 text-w-sm"
@@ -478,7 +478,7 @@ export function AcademySheet({
         <EmptyState
           icon={GraduationCap}
           title="Your courses will live here"
-          description={`Ask your main agent for a course on anything you want to learn, a practice workspace to write or draw in, a coding problem, a system design prompt or a quiz.${progress?.academy_on === false ? " Challenges while you wait are off; turn them on under Progress." : " A mentor may also stop by while a quest runs."}`}
+          description={`Ask your main agent for a course on anything you want to learn, a practice workspace to write or draw in, a coding problem, a system design prompt or a quiz.${progress?.academy_on === false ? " Exercises while you wait are off; turn them on under Progress." : " A mentor may also stop by while a task runs."}`}
         />
       ) : (
         <div className="space-y-5">
@@ -682,7 +682,7 @@ function ChallengeView({
   };
   if (!detail) {
     return (
-      <Shell eyebrow="Academy" title="Challenge" onClose={onClose} onBack={onBack}>
+      <Shell eyebrow="Learn" title="Exercise" onClose={onClose} onBack={onBack}>
         {refusal ? <RefusalNote refusal={refusal} onFix={onFix} /> : <Shimmer>Unrolling the scroll</Shimmer>}
       </Shell>
     );
@@ -822,9 +822,9 @@ function GradeCard({ result }: { result: { attempt: Attempt; levelUp: boolean; l
         {a.score !== null && <span className="text-w-muted">· {a.score} / 100</span>}
       </p>
       {a.feedback && <Md text={a.feedback} className="text-w-base leading-relaxed" />}
-      <p className="text-w-base">{a.xp_awarded > 0 ? `+${a.xp_awarded} xp` : passed ? "No new xp for a challenge you already passed." : "Try again whenever you like."}</p>
+      <p className="text-w-base">{a.xp_awarded > 0 ? `+${a.xp_awarded} xp` : passed ? "No new xp for an exercise you already passed." : "Try again whenever you like."}</p>
       {result.levelUp && result.level && <p className="text-w-base font-semibold">You reached level {result.level}.</p>}
-      {result.unlocks.length > 0 && <p className="text-w-base">Unlocked: {result.unlocks.map((u) => u.name).join(", ")}. Equip them under Progress.</p>}
+      {result.unlocks.length > 0 && <p className="text-w-base">Unlocked: {result.unlocks.map((u) => u.name).join(", ")}. Wear them under Progress.</p>}
     </div>
   );
 }
@@ -881,20 +881,20 @@ function ProgressView({ progress, meId, onChange }: { progress: Progress; meId: 
       </div>
       <SettingsCard rows>
         <SettingsRow
-          title="Challenges while you wait"
+          title="Exercises while you wait"
           description={
             progress.academy_on
-              ? "When a quest runs and you sit idle, your main agent writes a short challenge about it. Each one uses a little of your model budget."
-              : "Off. Your agents will not write challenges on their own. You can still ask for one in chat."
+              ? "When a task runs and you sit idle, your main agent writes a short exercise about it. Each one uses a little of your model budget."
+              : "Off. Your agents will not write exercises on their own. You can still ask for one in chat."
           }
-          control={<Switch checked={progress.academy_on} onChange={flip} label="Challenges while you wait" disabled={saving} />}
+          control={<Switch checked={progress.academy_on} onChange={flip} label="Exercises while you wait" disabled={saving} />}
         >
           {saveError && <p className="text-w-sm text-w-danger">{saveError}</p>}
         </SettingsRow>
       </SettingsCard>
       <SettingsGroup title="Skills" description="Experience you earned in each area.">
         {skills.length === 0 ? (
-          <EmptyState icon={Books} title="Your skills will grow here" description="Each challenge you pass starts or levels up a skill." />
+          <EmptyState icon={Books} title="Your skills will grow here" description="Each exercise you pass starts or levels up a skill." />
         ) : (
           <SettingsCard>
             <ul className="space-y-3">
@@ -926,7 +926,7 @@ function ProgressView({ progress, meId, onChange }: { progress: Progress; meId: 
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-w-sm font-semibold text-w-strong">{u.name}</p>
-                    <p className="text-w-xs text-w-muted">{u.kind === "gear" ? "Wear it" : "By the Academy door"}</p>
+                    <p className="text-w-xs text-w-muted">{u.kind === "gear" ? "Wear it" : "By the Learn door"}</p>
                   </div>
                   {equippable ? (
                     <button type="button" aria-pressed={on} onClick={() => toggle(u)} className={on ? BTN_PRIMARY : BTN_SECONDARY}>
@@ -1008,7 +1008,7 @@ export function OfferCard({
   onDismiss: () => void;
 }) {
   return (
-    <div role="dialog" aria-label="A challenge while you wait" className={cn(TOAST_CARD, TOAST_WIDTH)}>
+    <div role="dialog" aria-label="An exercise while you wait" className={cn(TOAST_CARD, TOAST_WIDTH)}>
       <ToastDismissButton onClick={onDismiss} />
       <div className={TOAST_INNER}>
         <div className="flex items-start gap-2.5 p-2 text-left">
@@ -1018,7 +1018,7 @@ export function OfferCard({
           <div className="min-w-0 flex-1 py-0.5 leading-tight">
             <p className="text-w-xs font-semibold leading-snug text-w-ok">{from} has an idea</p>
             <p className="mt-0.5 text-w-sm leading-snug text-w-text">
-              While your quest runs: <span className="font-semibold text-w-strong">{name}</span>, about {minutes} min.
+              While your task runs: <span className="font-semibold text-w-strong">{name}</span>, about {minutes} min.
             </p>
             <div className="mt-2.5 flex flex-wrap gap-2">
               <button type="button" onClick={onAccept} className={BTN_PRIMARY_SM}>

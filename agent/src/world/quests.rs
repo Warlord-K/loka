@@ -427,7 +427,7 @@ pub enum StartBrief<'a> {
 }
 
 impl<'a> StartBrief<'a> {
-    pub(crate) fn text(&self) -> Option<Cow<'a, str>> {
+    pub fn text(&self) -> Option<Cow<'a, str>> {
         match self {
             Self::Ordinary(brief) => brief.map(Cow::Borrowed),
             Self::Clarification(item) => prompts::clarification_continuation_brief(item)
@@ -436,7 +436,7 @@ impl<'a> StartBrief<'a> {
         }
     }
 
-    pub(crate) fn continuation(&self) -> Option<&'a InboxItem> {
+    pub fn continuation(&self) -> Option<&'a InboxItem> {
         match self {
             Self::Ordinary(_) => None,
             Self::Clarification(item) => Some(*item),
@@ -503,6 +503,29 @@ pub fn before_big_work_policy(mode: BeforeBigWork, quick: bool) -> &'static str 
     }
 }
 
+fn has_prework_policy(prompt: &str, policy: &str) -> bool {
+    let policy = policy.trim();
+    if policy.is_empty() {
+        return true;
+    }
+    let prompt = prompt.trim();
+    prompt.match_indices(policy).any(|(start, _)| {
+        let before_ok = start == 0 || prompt[..start].ends_with("\n\n");
+        let after = &prompt[start + policy.len()..];
+        let after_ok = after.is_empty() || after.starts_with("\n\n");
+        before_ok && after_ok
+    })
+}
+
+fn ensure_prework_policy(prompt: &mut String, policy: &str) {
+    if !has_prework_policy(prompt, policy) {
+        if !prompt.trim().is_empty() {
+            prompt.push_str("\n\n");
+        }
+        prompt.push_str(policy);
+    }
+}
+
 pub async fn append_single_prework_policy(store: &WorldStore, session_id: Uuid, run_id: Uuid, prompt: &mut String) -> Result<()> {
     let Some((mode, automatic, quick, planning)) = store.prepare_single_prework_run(session_id, run_id).await? else {
         return Ok(());
@@ -514,10 +537,7 @@ pub async fn append_single_prework_policy(store: &WorldStore, session_id: Uuid, 
     } else {
         before_big_work_policy(mode, quick || mode == BeforeBigWork::AlwaysShowPlan)
     };
-    if !prompt.trim_end().ends_with(policy) {
-        prompt.push_str("\n\n");
-        prompt.push_str(policy);
-    }
+    ensure_prework_policy(prompt, policy);
     Ok(())
 }
 
@@ -891,7 +911,7 @@ pub fn started_payload(task: &AgentTask, options: &QuestOptions, attempts: usize
     if options.plan_first && attempts == 1 {
         payload["plan_first"] = json!(true);
     }
-    if !options.reports_back() {
+    if options.quick() || options.urgent() {
         payload["pace"] = json!(options.pace);
     }
     payload
@@ -1107,19 +1127,28 @@ pub async fn queue_compare(
             usage_baseline: json!({}),
         })
         .await?;
-    store
-        .set_session_asked_by(review.id, json!({ "compare": candidates.iter().map(|c| c.id).collect::<Vec<_>>() }))
-        .await?;
     let briefs: Vec<prompts::AttemptBrief> = candidates
         .iter()
         .map(|c| prompts::AttemptBrief {
             attempt: c.attempt.unwrap_or(1),
             dir: relative_dir(&home, c.working_dir.as_deref().unwrap_or_default()),
-            setup: format!("{} {}", c.backend, c.model),
             report: prompts::stored_report(c.summary.as_deref()),
         })
         .collect();
-    let mut prompt = prompts::compare(task, base_branch, &briefs);
+    let (mut prompt, label_map) = prompts::compare(task, base_branch, &briefs);
+    let labels: serde_json::Map<String, Value> = label_map
+        .iter()
+        .map(|(label, attempt)| (label.clone(), json!(attempt)))
+        .collect();
+    store
+        .set_session_asked_by(
+            review.id,
+            json!({
+                "compare": candidates.iter().map(|c| c.id).collect::<Vec<_>>(),
+                "labels": labels,
+            }),
+        )
+        .await?;
     if !rules.is_empty() {
         prompt.push_str(&format!("\n\nThe authors were bound by these rules. A violation counts against an attempt:\n{rules}"));
     }
@@ -1146,21 +1175,26 @@ pub async fn queue_compare(
     Ok(Some(run))
 }
 
+#[cfg(test)]
 pub fn pick(output: Option<&str>, candidates: &[AgentSession]) -> (Uuid, Value) {
+    pick_with_labels(output, candidates, &[])
+}
+
+pub fn pick_with_labels(output: Option<&str>, candidates: &[AgentSession], labels: &[(String, i16)]) -> (Uuid, Value) {
     let numbers: Vec<i16> = candidates.iter().filter_map(|c| c.attempt).collect();
-    let picked = output.and_then(|o| prompts::parse_pick(o, &numbers));
+    let picked = output.and_then(|o| prompts::parse_pick_mapped(o, &numbers, labels));
     let winner = picked
         .and_then(|n| candidates.iter().find(|c| c.attempt == Some(n)))
         .or(candidates.first())
         .map(|c| c.id)
         .unwrap_or_default();
     let raw = output.and_then(|o| {
-        let (_, block) = o.rsplit_once("<!-- verdict")?;
-        let (body, _) = block.split_once("verdict -->")?;
+        let (_, body) = prompts::block_body(o, "verdict")?;
         serde_json::from_str::<Value>(body.trim()).ok()
     });
     let verdict = match (picked, raw) {
         (Some(_), Some(mut raw)) => {
+            prompts::unmap_pick_verdict(&mut raw, &numbers, labels);
             raw["verdict"] = json!("pick");
             raw
         }
@@ -1320,11 +1354,41 @@ mod tests {
         assert!(report_finishes_prework(false, false, completed_with_example));
         assert!(!report_finishes_prework(false, true, completed_with_example));
     }
+    #[test]
+    fn ensure_prework_policy_skips_lean_prompt_with_trailing_handoff_memory() {
+        let memory = "[lean session] You are Abhi.\nYour recent quests:\n- [done] Example";
+        for policy in [
+            before_big_work_policy(BeforeBigWork::AskWhenUnclear, false),
+            before_big_work_policy(BeforeBigWork::JustBuild, false),
+            AUTOMATIC_PLAN,
+            PLAN_FIRST,
+        ] {
+            let mut lean = format!("Your brief:\nFix the bug\n\n{policy}\n\n{memory}");
+            let expected = lean.clone();
+            ensure_prework_policy(&mut lean, policy);
+            assert_eq!(lean, expected);
+            assert_eq!(lean.matches(policy).count(), 1);
+        }
+
+        let policy = before_big_work_policy(BeforeBigWork::AskWhenUnclear, false);
+        let mut followup = "[answers]\nUse Postgres.".to_string();
+        ensure_prework_policy(&mut followup, policy);
+        assert_eq!(followup.matches(policy).count(), 1);
+        ensure_prework_policy(&mut followup, policy);
+        assert_eq!(followup.matches(policy).count(), 1);
+
+        let mut quoted = format!("Note: {policy}");
+        ensure_prework_policy(&mut quoted, policy);
+        assert!(quoted.ends_with(&format!("\n\n{policy}")));
+        assert_eq!(quoted.matches(policy).count(), 2);
+        ensure_prework_policy(&mut quoted, policy);
+        assert_eq!(quoted.matches(policy).count(), 2);
+    }
 
     #[tokio::test]
     async fn single_prework_survives_retry_and_ends_before_later_followups() -> Result<()> {
         use loka_shared::run_causes::{Cause, Diagnosis};
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = loka_shared::db::Database::connect(&url).await?;
@@ -1504,7 +1568,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_report_on_ask_when_unclear_uses_report_nudge_not_preparation_stage() -> Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = loka_shared::db::Database::connect(&url).await?;
@@ -1669,7 +1733,7 @@ mod tests {
     #[tokio::test]
     async fn start_target_resolves_ids_and_tell_agent_reaches_the_inbox() -> Result<()> {
         use loka_shared::db::Database;
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(url) = loka_shared::test_db::url().await? else {
             return Ok(());
         };
         let db = Database::connect(&url).await?;
@@ -1847,16 +1911,26 @@ mod tests {
         let (winner, verdict) = pick(Some("I like both"), &all);
         assert_eq!(winner, Uuid::from_u128(1));
         assert_eq!(verdict["note"], "unparsed");
+        let labels = vec![("A".to_string(), 3), ("B".to_string(), 1)];
+        let (winner, verdict) = pick_with_labels(
+            Some("<!-- verdict {\"verdict\": \"pick\", \"winner\": \"A\", \"ranking\": [\"A\", \"B\"], \"summary\": \"sharper\"} verdict -->"),
+            &all,
+            &labels,
+        );
+        assert_eq!(winner, Uuid::from_u128(3));
+        assert_eq!(verdict["winner"], 3);
+        assert_eq!(verdict["winner_label"], "A");
+        assert_eq!(verdict["ranking"], json!([3, 1]));
     }
 
     #[test]
-    fn only_clean_fast_quests_skip_the_report_back() {
+    fn own_quest_always_wakes_main_across_every_pace() {
         let pace = |p: &str| QuestOptions { attempts: 1, pace: p.into(), ..Default::default() };
         let done = prompts::Report { status: Some("done".into()), ..Default::default() };
         assert!(wakes_main(&pace("normal"), &done, None, false));
         assert!(wakes_main(&QuestOptions::default(), &done, None, false));
-        assert!(!wakes_main(&pace("quick"), &done, None, false));
-        assert!(!wakes_main(&pace("urgent"), &done, None, false));
+        assert!(wakes_main(&pace("quick"), &done, None, false));
+        assert!(wakes_main(&pace("urgent"), &done, None, false));
         assert!(wakes_main(&pace("quick"), &done, Some("push failed"), false));
         assert!(wakes_main(&pace("urgent"), &done, None, true));
         let blocked = prompts::Report { status: Some("blocked".into()), ..Default::default() };
@@ -1881,10 +1955,9 @@ mod tests {
 
     #[tokio::test]
     async fn arm_report_pr_action_fails_closed_and_arms_quietly_when_guards_hold() -> Result<()> {
-        let Ok(url) = std::env::var("PR_ACTIONS_TEST_DATABASE_URL") else {
+        let Some(pool) = loka_shared::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let head = "1111111111111111111111111111111111111111";
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")

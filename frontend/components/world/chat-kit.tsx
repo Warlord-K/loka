@@ -1666,7 +1666,7 @@ export function QuestCard({
     <QuestCardFrame title={meta.title} label={label} started={started} failed={failed} verdict={meta.verdict}>
       {started && !body && !live && (
         <p className="mt-0.5 text-w-sm text-w-text2">
-          {taskId ? "Work started. Open the quest room to follow the crew." : "Work started. Open the session to follow along."}
+          {taskId ? "Work started. Open the task room to follow the swarm." : "Work started. Open the session to follow along."}
         </p>
       )}
       {live}
@@ -1677,7 +1677,7 @@ export function QuestCard({
         </div>
       )}
       {taskId && <QuestDecisionSummary taskId={taskId} handles={handles} />}
-      {meta.watching && <p className="mt-0.5 text-w-sm text-w-text2">The PR is checked every 30 minutes. Review comments go back to the quest, and it finishes once the PR merges.</p>}
+      {meta.watching && <p className="mt-0.5 text-w-sm text-w-text2">The PR is checked every 30 minutes. Review comments go back to the task, and it finishes once the PR merges.</p>}
       {body && <RichText text={body} handles={handles} onOpenAgent={onOpenAgent} className="mt-1 text-w-base text-w-text" />}
       {meta.cause && (
         <p className="mt-1 text-w-sm text-w-danger">
@@ -1693,7 +1693,7 @@ export function QuestCard({
             onClick={() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId, agentId: null } }))}
             className={BTN_SECONDARY_SM}
           >
-            Open quest room
+            Open task room
           </button>
         )}
         {meta.session_id && onOpenSession && (
@@ -1704,7 +1704,7 @@ export function QuestCard({
         {meta.session_id && (
           <OpenWorkshop
             detail={{ sessionId: meta.session_id as string, taskId: (meta.task_id as string | undefined) ?? null, diff: reviewable }}
-            label={reviewable ? "Review changes" : "Open workshop"}
+            label={reviewable ? "Review changes" : "Open folder"}
             className="px-2 py-0.5 text-w-xs"
           />
         )}

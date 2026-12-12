@@ -20,17 +20,17 @@ pub fn look_tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
         ),
         tool(
             "list_challenges",
-            "List your person's Academy courses and their lessons (challenges), with how they did on each (new, pending, passed, failed) and their best score. Give course to list one course in order, challenge to read one lesson in full (prompt, reading, coach, attempts), and for a practice workspace lesson attempt (practice:<id>) with strokes true for the stroke data of that attempt.",
+            "List your person's Learn courses and their exercises, with how they did on each (new, pending, passed, failed) and their best score. Give course to list one course in order, challenge to read one exercise in full (prompt, reading, coach, attempts), and for a practice workspace lesson attempt (practice:<id>) with strokes true for the stroke data of that attempt.",
             json!({
                 "state": { "type": "string", "description": "Only new, pending, passed or failed, optional" },
-                "course": { "type": "string", "description": "Only the lessons of this course: name or id, optional" },
-                "challenge": { "type": "string", "description": "One lesson to read in full: name or id, optional" },
+                "course": { "type": "string", "description": "Only the exercises of this course: name or id, optional" },
+                "challenge": { "type": "string", "description": "One exercise to read in full: name or id, optional" },
                 "attempt": { "type": "string", "description": "A practice workspace attempt to read in full: practice:<id> or its first characters, optional" },
-                "strokes": { "type": "boolean", "description": "With attempt or a practice workspace challenge: include the full stroke JSON" }
+                "strokes": { "type": "boolean", "description": "With attempt or a practice workspace exercise: include the full stroke JSON" }
             }),
             &[],
         ),
-        tool("progress_of", "See your person's Academy progress: xp, level, per-skill xp, streak, unlocked rewards and recent graded attempts. Use it to pitch the next challenge at the right level and skill.", json!({}), &[]),
+        tool("progress_of", "See your person's Learn progress: xp, level, per-skill xp, streak, unlocked rewards and recent graded attempts. Use it to pitch the next exercise at the right level and skill.", json!({}), &[]),
     ]
 }
 
@@ -66,7 +66,7 @@ pub fn build_tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> 
             "place_portal",
             "Place a portal that takes people from one place to another: from the home town or a region, to another region or back to the home town.",
             json!({
-                "to": s("Destination region name, slug or id, or hearth"),
+                "to": s("Destination region name, slug or id, or home"),
                 "region": region.clone(),
                 "label": s("Sign text, optional")
             }),
@@ -74,7 +74,7 @@ pub fn build_tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> 
         ),
         tool(
             "add_npc",
-            "Add a character who lives in the home town or a region. People can talk to them: a cheap, tool-less conversation in the character's voice runs on your person's keys. Give a persona and greeting; dialogue is an optional scripted conversation the app shows without any model call. Set agent to staff the character with one of your person's own agents: talking to it then sends that agent a real chat message, so it can answer and start quests, and the character wears that agent's look.",
+            "Add a character who lives in the home town or a region. People can talk to them: a cheap, tool-less conversation in the character's voice runs on your person's keys. Give a persona and greeting; dialogue is an optional scripted conversation the app shows without any model call. Set agent to staff the character with one of your person's own agents: talking to it then sends that agent a real chat message, so it can answer and start tasks, and the character wears that agent's look.",
             json!({
                 "name": s("Character name"),
                 "region": region.clone(),
@@ -107,11 +107,11 @@ pub fn academy_tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value
     vec![
         tool(
             "create_challenge",
-            "Create an Academy lesson (challenge) for your person: a puzzle, dsa (data structures and algorithms), design (system design), quiz, or canvas (shown as a practice workspace, where they write or draw and press Ready; the coach grades the picture and strokes with grade_attempt). Puzzle, dsa, design and quiz are answered in the app: quizzes with choices and correct are graded instantly, the rest by a short examiner conversation using your rubric or tests. Passing earns xp in the skill. Give course to add it to a course in order, reading for the reports or workspaces to read first, coach for who grades it. Keep it doable in the minutes you give. When your person is waiting on a quest, relate it to that quest's subject.",
+            "Create a Learn exercise for your person: a puzzle, dsa (data structures and algorithms), design (system design), quiz, or canvas (shown as a practice workspace, where they write or draw and press Ready; the coach grades the picture and strokes with grade_attempt). Puzzle, dsa, design and quiz are answered in the app: quizzes with choices and correct are graded instantly, the rest by a short examiner conversation using your rubric or tests. Passing earns xp in the skill. Give course to add it to a course in order, reading for the pages or workspaces to read first, coach for who grades it. Keep it doable in the minutes you give. When your person is waiting on a task, relate it to that task's subject.",
             json!({
                 "title": s("Short title"),
                 "type": { "type": "string", "enum": academy::TYPES },
-                "prompt": s("The full challenge text the person reads; markdown is fine"),
+                "prompt": s("The full exercise text the person reads; markdown is fine"),
                 "skill": s(&format!("Skill it trains, e.g. {}", academy::SKILLS.join(", "))),
                 "difficulty": { "type": "string", "enum": academy::DIFFICULTIES },
                 "minutes": { "type": "integer", "description": "Expected minutes, 2 to 120, default 10" },
@@ -121,23 +121,23 @@ pub fn academy_tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value
                 "tests": { "type": "object", "description": "For dsa: {language, harness} with the test cases the examiner traces the answer against", "properties": { "language": { "type": "string" }, "harness": { "type": "string" } } },
                 "choices": { "type": "array", "items": { "type": "string" }, "description": "For a multiple choice quiz" },
                 "correct": { "type": "array", "items": { "type": "integer" }, "description": "1-based positions of the right choices; private" },
-                "course": s("Course name or id to add this lesson to, in order; a practice workspace lesson without one joins the course of its skill"),
-                "reading": { "type": "array", "items": { "type": "string" }, "description": "Up to 12 of your person's reports or workspaces to read first: report:<id>, id, title or slug" },
+                "course": s("Course name or id to add this exercise to, in order; a practice workspace lesson without one joins the course of its skill"),
+                "reading": { "type": "array", "items": { "type": "string" }, "description": "Up to 12 of your person's pages or workspaces to read first: report:<id>, id, title or slug" },
                 "coach": s("Agent name or slug that grades it; default the course coach, then the last coach for the skill, then the main agent"),
                 "region": region.clone(),
-                "task_id": s("The quest this challenge relates to, optional")
+                "task_id": s("The task this exercise relates to, optional")
             }),
             &["title", "type", "skill"],
         ),
         tool(
             "create_course",
-            "Make an Academy course for your person: a topic with an ordered path of lessons (challenges). Add lessons now with challenges, or later with create_challenge course. Finishing every lesson earns a trophy for their home town and wakes the coach to plan what comes next.",
+            "Make a Learn course for your person: a topic with an ordered path of exercises. Add exercises now with challenges, or later with create_challenge course. Finishing every exercise earns a trophy for their home town and wakes the coach to plan what comes next.",
             json!({
                 "title": s("Course title, the topic"),
                 "story": s("A few sentences on what the course covers and why"),
-                "challenges": { "type": "array", "items": { "type": "string" }, "description": "Existing lesson names or ids, in order, optional" },
+                "challenges": { "type": "array", "items": { "type": "string" }, "description": "Existing exercise names or ids, in order, optional" },
                 "skill": s("Skill it trains, optional"),
-                "folder": s("Reports folder where its workspaces and reading live, optional"),
+                "folder": s("Pages folder where its workspaces and reading live, optional"),
                 "coach": s("Agent name or slug that coaches the whole course, optional"),
                 "region": region
             }),
@@ -153,7 +153,7 @@ fn short(id: Uuid) -> String {
 async fn region_arg(store: &WorldStore, owner: Uuid, org: Option<Uuid>, key: Option<&str>) -> Result<Option<Region>> {
     match key {
         None => Ok(None),
-        Some(k) if k.eq_ignore_ascii_case("hearth") => Ok(None),
+        Some(k) if k.eq_ignore_ascii_case("home") || k.eq_ignore_ascii_case("hearth") => Ok(None),
         Some(k) => Ok(Some(store.find_region(owner, org, k).await?.ok_or_else(|| anyhow!("no region called {k}; see list_regions"))?)),
     }
 }
@@ -363,7 +363,7 @@ Attempts:");
             let (item, offer) = store.create_challenge(owner, org, me, args, region.as_ref().map(|r| r.id)).await?;
             let offered = if offer.is_some() { " It answers their open while-you-wait offer, so they see it now." } else { "" };
             Ok(format!(
-                "Created the {} lesson {}, {} xp, about {} minutes.{offered} Put challenge:{} on its own line in chat so your person sees it as a card they open in the Academy.",
+                "Created the {} exercise {}, {} xp, about {} minutes.{offered} Put challenge:{} on its own line in chat so your person sees it as a card they open in Learn.",
                 item.data["type"].as_str().unwrap_or(""),
                 item.name,
                 item.data["xp"],

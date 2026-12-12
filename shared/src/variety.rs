@@ -288,9 +288,8 @@ mod db_tests {
 
     #[tokio::test]
     async fn the_reviewer_default_comes_from_the_agents_own_signed_in_clis() {
-        let Ok(url) = std::env::var("QUESTIONS_TEST_DATABASE_URL") else { return };
         let max = std::env::var("DATABASE_MAX_CONNECTIONS").ok().and_then(|n| n.parse().ok()).unwrap_or(2);
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(max).connect(&url).await.unwrap();
+        let Some(pool) = crate::test_db::connect_with_max(max).await.expect("test database") else { return };
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (name, email) VALUES ('Ana', $1) RETURNING id").bind(format!("{tag}@variety.test")).fetch_one(&pool).await.unwrap();
@@ -369,9 +368,8 @@ mod preview_tests {
 
     #[tokio::test]
     async fn the_crew_preview_comes_from_the_picker_for_every_device_state() {
-        let Ok(url) = std::env::var("QUESTIONS_TEST_DATABASE_URL") else { return };
         let max = std::env::var("DATABASE_MAX_CONNECTIONS").ok().and_then(|n| n.parse().ok()).unwrap_or(2);
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(max).connect(&url).await.unwrap();
+        let Some(pool) = crate::test_db::connect_with_max(max).await.expect("test database") else { return };
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (name, email) VALUES ('Ana', $1) RETURNING id").bind(format!("{tag}@preview.test")).fetch_one(&pool).await.unwrap();

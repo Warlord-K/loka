@@ -33,3 +33,15 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [workspace]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = 0

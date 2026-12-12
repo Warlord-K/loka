@@ -390,7 +390,7 @@ export function UpdateCard() {
                       <>
                         <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">{version}</p>
                         <Shimmer className="block truncate text-w-xs font-medium leading-snug">
-                          {busy > 0 ? "Installing, pausing agents" : "Installing and restarting"}
+                          {busy > 0 ? "Installing, agents keep running" : "Installing and restarting"}
                         </Shimmer>
                       </>
                     )}
@@ -428,7 +428,7 @@ export function UpdateCard() {
                         <p className="truncate text-w-sm font-semibold leading-snug text-w-strong">{`${version} is ready`}</p>
                         <p className="mt-0.5 text-w-xs leading-snug text-w-muted">
                           {busy > 0
-                            ? `${working(busy)}. Restarting pauses them briefly.`
+                            ? `${working(busy)}. They keep running while Loka restarts.`
                             : "Restart to finish updating."}
                         </p>
                         {error && <p role="alert" className="mt-1 text-w-xs text-w-danger">{error}</p>}

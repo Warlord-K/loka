@@ -451,7 +451,7 @@ export function PlaceSheetView({
   if (sheet.kind === "skills") return <SkillsSheet agent={agent} agents={agents} onClose={onClose} onOpenAgent={onOpenAgent} />;
   if (sheet.kind === "notes") return <NotesSheet agent={agent} agents={agents} onClose={onClose} onOpenAgent={onOpenAgent} />;
   return (
-    <Shell subtitle={`${agent.name}'s machines`} title="Kit" onClose={onClose} pane={pane} sideToggle={sideToggle}>
+    <Shell subtitle={`${agent.name}'s machines`} title="Tools and skills" onClose={onClose} pane={pane} sideToggle={sideToggle}>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 @lg:px-6">
         <div className="mx-auto w-full max-w-4xl">
           <KitSection agentId={agent.id} agentName={agent.name} focus={sheet.focus} canInstall={canInstall} />

@@ -4,7 +4,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: "Loka",
     short_name: "Loka",
-    description: "A pixel town for persistent AI agents that take quests and ship real work.",
+    description: "A workspace for persistent AI agents that take tasks and ship real work.",
     categories: ["developer", "productivity"],
     lang: "en",
     start_url: "/world",

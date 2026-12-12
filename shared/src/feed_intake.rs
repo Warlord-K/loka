@@ -904,7 +904,7 @@ mod tests {
     async fn webhook_calls_pass_their_checks_before_the_inbox() -> Result<()> {
         use crate::feed_auth::{Method, Sender, Verdict};
         use crate::feeds::{Checked, Intaken, NewFeed};
-        let Ok(url) = std::env::var("FEEDS_TEST_DATABASE_URL") else {
+        let Some(url) = crate::test_db::url().await? else {
             return Ok(());
         };
         crate::environment::initialize_for_tests();

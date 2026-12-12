@@ -98,7 +98,7 @@ export type TerminalTitle = { device: string | null; shell: string | null };
 
 export type TerminalSource = { kind: "devices" } | { kind: "workshop"; sessionKey: string } | { kind: "embed"; key: string; device: string; shell: string | null; startsShell: boolean };
 
-const WORKSHOP_PLACE = "the Workshop terminal";
+const WORKSHOP_PLACE = "the folder terminal";
 
 type QueuedCommand = TerminalCommand & QueuedAction;
 
@@ -397,7 +397,7 @@ export function TerminalPanel({
   const problemFor = useCallback(
     (current: TermLayout, device: string | null): string | null => {
       const cap = workshop ? macCap : device === null ? Infinity : device === localRunner ? macCap : deviceCap;
-      const place = workshop ? "This Workshop" : device === localRunner ? "This Mac" : deviceName(device);
+      const place = workshop ? "This folder" : device === localRunner ? "This Mac" : deviceName(device);
       return newPaneProblem(current, device, cap, place);
     },
     [workshop, macCap, deviceCap, localRunner, deviceName],

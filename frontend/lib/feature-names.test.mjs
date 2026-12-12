@@ -1,34 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { dirname, extname, join, relative } from "node:path";
+import { basename, extname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readRepoText, repo, repoFiles } from "./repo-files.mjs";
 
 const here = fileURLToPath(import.meta.url);
-const repo = join(dirname(here), "..", "..");
-const SKIP_DIRS = new Set(["node_modules", ".next", "target", "build", "DerivedData", "fixtures"]);
 const TEXT = new Set([".ts", ".tsx", ".swift", ".md", ".txt", ".rs"]);
-const COPY_DIRS = ["frontend/components", "frontend/app", "frontend/lib", "ios/App", "ios/Shared", "skills", "agent/templates"];
-const COPY_FILES = ["shared/src/features.rs", "shared/src/cleanup.rs", "shared/src/readiness.rs", "shared/src/onboarding.rs", "agent/src/world/prompts.rs"];
+const COPY_DIRS = ["frontend/components", "frontend/app", "frontend/lib", "ios/App", "ios/Shared", "ios/Watch", "skills", "agent/templates"];
+const COPY_FILES = ["shared/src/features.rs", "shared/src/cleanup.rs", "shared/src/readiness.rs", "shared/src/onboarding.rs", "shared/src/powers.rs", "shared/src/starter_team.rs", "shared/src/practice.rs", "agent/src/world/prompts.rs"];
 const TOOL_FILE = /^(mcp.*|.*_tools|tool_catalog)\.rs$/;
 const toolFiles = () => readdirSync(join(repo, "agent/src/world")).filter((name) => TOOL_FILE.test(name)).map((name) => `agent/src/world/${name}`);
-
-function* files(dir) {
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) yield* files(path);
-    } else if (entry.isFile() && TEXT.has(extname(entry.name)) && !entry.name.includes(".test.") && path !== here) {
-      yield path;
-    }
-  }
-}
 
 function shipped(path, text) {
   if (extname(path) !== ".rs") return text;
@@ -36,21 +18,32 @@ function shipped(path, text) {
   return tests < 0 ? text : text.slice(0, tests);
 }
 
+let cachedCopyLines;
+
 function copyLines() {
-  const paths = [...COPY_DIRS.flatMap((dir) => [...files(join(repo, dir))]), ...[...COPY_FILES, ...toolFiles()].map((file) => join(repo, file))];
-  return paths.flatMap((path) =>
-    shipped(path, readFileSync(path, "utf8"))
-      .split("\n")
-      .map((line, i) => ({ at: `${relative(repo, path)}:${i + 1}`, line })),
+  if (cachedCopyLines) return cachedCopyLines;
+  const dirPaths = repoFiles(COPY_DIRS, TEXT).filter(
+    (path) => path !== here && !basename(path).includes(".test.") && !path.split(sep).includes("fixtures"),
   );
+  const paths = [...dirPaths, ...[...COPY_FILES, ...toolFiles()].map((file) => join(repo, file))];
+  const out = [];
+  for (const path of paths) {
+    const rel = relative(repo, path);
+    const lines = shipped(path, readRepoText(path)).split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      out.push({ at: `${rel}:${i + 1}`, line: lines[i] });
+    }
+  }
+  cachedCopyLines = out;
+  return out;
 }
 
 function callsQuestFolderWorkspace(line) {
   if (!/\bworkspaces?\b/i.test(line)) return false;
-  if (/\bquest workspaces?\b/i.test(line) || /^Workspace:\s/i.test(line)) return true;
+  if (/\b(?:quest|task) workspaces?\b/i.test(line) || /^Workspace:\s/i.test(line)) return true;
   if (/\bworkspaces?\s+(?:cleanup|storage)\b/i.test(line) || /\bworkspaces?\s+or\s+caches\b/i.test(line)) return true;
   if (/\bworkspaces?\b.{0,40}\b(?:temp(?:orary)?|caches?)\b.{0,40}\b(?:folders?|directories|paths?|storage|cleanup|disk)\b/i.test(line)) return true;
-  return [...line.matchAll(/\b(?:quests?|runs?|checkouts?|worktrees?)\b.{0,50}\bworkspaces?\b/gi)].some((match) => {
+  return [...line.matchAll(/\b(?:quests?|tasks?|runs?|checkouts?|worktrees?)\b(?!,).{0,50}\bworkspaces?\b/gi)].some((match) => {
     const nearby = line.slice(Math.max(0, match.index - 40), match.index + match[0].length + 80);
     return /\b(?:folders?|directories|paths?|storage|cleanup|clean up|delet(?:e|ed|es|ing)|remov(?:e|ed|es|ing)|disk)\b/i.test(nearby);
   });
@@ -115,6 +108,36 @@ test("a quest's own folder is called its quest folder, so it never reads like th
     .filter(({ line }) => callsQuestFolderWorkspace(line))
     .map(({ at, line }) => `${at} ${line.trim().slice(0, 100)}`);
   assert.deepEqual(found, [], "Write quest folder (or folder) for a quest's checkout and temp files.");
+});
+
+test("plain-English product names are used across Web UI, iOS, docs, templates and skills", () => {
+  const banned = /\b(?:Quest board|Quest room|Resume quest|New quest|No quests|On a quest|Start a quest|Open workshop|Open the workshop|the Workshop|The Academy|in the Academy|from the Academy|Academy Progress|Challenges while you wait|Share kit|Shared kits|Team kit|Agent kit|No shared kits|Manage powers|no elevated powers|Quest gear|Quest approvals|Quest context|Closed quests|main session|No reports yet|Cannot open this report|This report keeps changing|your little world|the Hearth)\b/;
+  const sampleBad = [
+    "Open the Quest board to see your work.",
+    "Click Open workshop to edit files.",
+    "Practice this in the Academy.",
+    "Install this Team kit with no elevated powers.",
+    "A fresh main session starts on the new device.",
+    "No reports yet.",
+  ];
+  const sampleGood = [
+    "Open the Task board to see your work.",
+    "Open folder to edit files.",
+    "Practice this in Learn.",
+    "Install this Team setup with no elevated permissions.",
+    "A fresh main conversation starts on the new device.",
+    "Link with quest:0f8e2c1a or report:abcdef12.",
+  ];
+  assert.deepEqual(sampleBad.filter((line) => !banned.test(line)), []);
+  assert.deepEqual(sampleGood.filter((line) => banned.test(line)), []);
+  const found = copyLines()
+    .filter(({ at, line }) => {
+      if (at.includes("CLAUDE.md") || at.includes("AGENTS.md") || at.startsWith("frontend/lib/changelog.ts:")) return false;
+      if (/keywords:\s*"/.test(line)) return false;
+      return banned.test(line);
+    })
+    .map(({ at, line }) => `${at} ${line.trim().slice(0, 120)}`);
+  assert.deepEqual(found, [], "Use plain-English product names (Task, Swarm, Folders, Tools and skills, Exercise, Learn, Agents, Permissions, main conversation, Pages).");
 });
 
 test("the guard reads every agent tool description and how-to file", () => {

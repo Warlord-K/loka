@@ -763,7 +763,7 @@ fn sandbox_policy(opts: &CliOptions<'_>, sandbox_mode: crate::claude::sandbox::M
         .get(loka_shared::approvals::ENV)
         .map(|raw| loka_shared::approvals::domains_from_env(raw))
         .unwrap_or_default();
-    sandbox::policy(
+    sandbox::policy_for_run(
         sandbox_mode,
         opts.working_dir,
         sandbox::PolicyInputs {
@@ -773,6 +773,7 @@ fn sandbox_policy(opts: &CliOptions<'_>, sandbox_mode: crate::claude::sandbox::M
             extra_readonly: &extra_readonly,
             approved_domains: &approved_domains,
         },
+        &opts.environment,
     )
 }
 
@@ -871,14 +872,7 @@ async fn run_inner(opts: &CliOptions<'_>, plugin_dir: Option<&Path>) -> Result<C
     let stdout = child.stdout.take().expect("stdout piped");
     let mut lines = BufReader::new(stdout).lines();
 
-    let mut result_text = String::new();
-    let mut last_assistant_text = String::new();
-    let mut session_id: Option<String> = None;
-    let mut is_error_response = false;
-    let mut usage = crate::cli::Usage::default();
-    let mut tool_use_names: HashMap<String, String> = HashMap::new();
-    let mut tool_timings = crate::cli::ToolTimings::default();
-    let mut stream_state = CursorStreamState::default();
+    let mut reader = CursorStreamReader::default();
 
     let silent_after = crate::cli::silent_after();
     let mut heard = false;
@@ -902,47 +896,14 @@ async fn run_inner(opts: &CliOptions<'_>, plugin_dir: Option<&Path>) -> Result<C
         let Ok(json) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-
-        if session_id.is_none() {
-            if let Some(sid) = session_id_from_init("cursor", &json) {
-                session_id = Some(sid.to_string());
-                if let Some(tx) = &opts.event_tx {
-                    let _ = tx.send(StreamEvent::SessionStarted {
-                        session_id: sid.to_string(),
-                    });
-                }
-            }
-        }
-
-        match json.get("type").and_then(|v| v.as_str()) {
-            Some("result") => {
-                close_streamed_text(&mut stream_state, opts.event_tx.as_ref());
-                result_text = json
-                    .get("result")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                if let Some(sid) = json.get("session_id").and_then(|v| v.as_str()) {
-                    session_id = Some(sid.to_string());
-                }
-                usage = usage_of(&json);
-                is_error_response = json
-                    .get("is_error")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-            }
-            _ => emit_cursor_events(
-                &json,
-                opts.event_tx.as_ref(),
-                &mut tool_use_names,
-                &mut tool_timings,
-                &mut last_assistant_text,
-                &mut stream_state,
-            ),
-        }
+        reader.feed(&json, opts.event_tx.as_ref());
     }
-    close_streamed_text(&mut stream_state, opts.event_tx.as_ref());
-
+    reader.finish(opts.event_tx.as_ref());
+    let result_text = reader.result_text;
+    let last_assistant_text = reader.last_assistant_text;
+    let session_id = reader.session_id;
+    let is_error_response = reader.is_error_response;
+    let usage = reader.usage;
     let status = child.wait().await?;
     let exit_code = status.code().unwrap_or(-1);
     let stderr = collect_stderr(stderr_handle).await;
@@ -1373,4 +1334,88 @@ mod redaction_tests {
             ]
         );
     }
+}
+
+#[derive(Default)]
+struct CursorStreamReader {
+    result_text: String,
+    last_assistant_text: String,
+    session_id: Option<String>,
+    is_error_response: bool,
+    usage: crate::cli::Usage,
+    tool_use_names: HashMap<String, String>,
+    tool_timings: crate::cli::ToolTimings,
+    stream_state: CursorStreamState,
+}
+
+impl CursorStreamReader {
+    fn feed(&mut self, json: &serde_json::Value, event_tx: Option<&crate::cli::EventSender>) {
+        if self.session_id.is_none() {
+            if let Some(sid) = session_id_from_init("cursor", json) {
+                self.session_id = Some(sid.to_string());
+                if let Some(tx) = event_tx {
+                    let _ = tx.send(StreamEvent::SessionStarted {
+                        session_id: sid.to_string(),
+                    });
+                }
+            }
+        }
+
+        match json.get("type").and_then(|v| v.as_str()) {
+            Some("result") => {
+                close_streamed_text(&mut self.stream_state, event_tx);
+                self.result_text = json
+                    .get("result")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(sid) = json.get("session_id").and_then(|v| v.as_str()) {
+                    self.session_id = Some(sid.to_string());
+                }
+                self.usage = usage_of(json);
+                self.is_error_response = json
+                    .get("is_error")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            }
+            _ => emit_cursor_events(
+                json,
+                event_tx,
+                &mut self.tool_use_names,
+                &mut self.tool_timings,
+                &mut self.last_assistant_text,
+                &mut self.stream_state,
+            ),
+        }
+    }
+
+    fn finish(&mut self, event_tx: Option<&crate::cli::EventSender>) {
+        close_streamed_text(&mut self.stream_state, event_tx);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn parse_contract_stream(lines: &[String]) -> (Vec<StreamEvent>, Option<String>, crate::cli::Usage) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut reader = CursorStreamReader::default();
+    for line in lines {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(line) {
+            reader.feed(&json, Some(&tx));
+        }
+    }
+    reader.finish(Some(&tx));
+    drop(tx);
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    (events, reader.session_id, reader.usage)
+}
+
+#[cfg(test)]
+pub(crate) async fn contract_mount_world_mcp(working_dir: &Path, mcp_json: &str) -> Result<serde_json::Value> {
+    let servers = mcp_server_names(mcp_json);
+    let _guard = permit_mcp_tools(working_dir, &servers, &[]).await?;
+    let bytes = tokio::fs::read(working_dir.join(".cursor/cli.json")).await?;
+    Ok(serde_json::from_slice(&bytes)?)
 }

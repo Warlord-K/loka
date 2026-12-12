@@ -516,15 +516,15 @@ mod tests {
 
     #[tokio::test]
     async fn conditioned_watches_wake_only_on_matching_events() -> Result<()> {
-        let Ok(url) = std::env::var("WATCHES_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
             .bind(format!("{}@gate.test", Uuid::new_v4()))
             .fetch_one(&pool)
             .await?;
+        crate::orgs::join_default_for_tests(&pool, owner, None).await?;
         let slug = format!("g{}", &Uuid::new_v4().simple().to_string()[..10]);
         let agent: Uuid = sqlx::query_scalar("INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Gate', 'claude', 'opus', $2) RETURNING id")
             .bind(&slug)

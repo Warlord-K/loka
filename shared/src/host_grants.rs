@@ -587,10 +587,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_card_answer_grants_the_right_scope_and_a_once_grant_runs_once() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("HOST_GRANTS_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(1).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let user: Uuid = sqlx::query_scalar("INSERT INTO users (email, world_role) VALUES ($1, 'write') RETURNING id").bind(format!("host-{tag}@test.dev")).fetch_one(&pool).await?;

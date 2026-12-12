@@ -59,6 +59,7 @@ struct Run {
     refresh: Option<Refresh>,
     refreshed_at: Instant,
     groups: Arc<Mutex<BTreeSet<i32>>>,
+    can_ask_to_run: bool,
 }
 
 static RUNS: Mutex<BTreeMap<Uuid, Run>> = Mutex::new(BTreeMap::new());
@@ -71,8 +72,8 @@ pub struct Setup {
     pub pids: Pids,
     pub check: Option<LeaseCheck>,
     pub claim: Option<Claim>,
+    pub can_ask_to_run: bool,
 }
-
 pub struct OpenRun(Uuid);
 
 impl OpenRun {
@@ -91,6 +92,7 @@ impl OpenRun {
                 refresh: None,
                 refreshed_at: Instant::now(),
                 groups: Arc::default(),
+                can_ask_to_run: setup.can_ask_to_run,
             },
         );
         Self(lease_id)
@@ -132,6 +134,7 @@ struct Found {
     refresh: Option<Refresh>,
     refreshed_at: Instant,
     groups: Arc<Mutex<BTreeSet<i32>>>,
+    can_ask_to_run: bool,
 }
 
 fn run_for_process(pid: u32) -> Option<Found> {
@@ -150,6 +153,7 @@ fn run_for_process(pid: u32) -> Option<Found> {
                 refresh: run.refresh.clone(),
                 refreshed_at: run.refreshed_at,
                 groups: run.groups.clone(),
+                can_ask_to_run: run.can_ask_to_run,
             });
         }
         current = crate::cli::parent_pid(current).filter(|parent| *parent > 1)?;
@@ -459,7 +463,19 @@ fn pick<'a>(grants: &'a [JobGrant], step: &[String]) -> Option<&'a JobGrant> {
     lasting.or_else(|| grants.iter().find(|grant| grant.once && grant.words == step))
 }
 
-fn match_plan(grants: &[JobGrant], script: &str, plan: Option<&Plan>) -> std::result::Result<Vec<JobGrant>, Reply> {
+fn denial_hint(can_ask_to_run: bool, similar: Option<&str>) -> String {
+    if can_ask_to_run {
+        let pattern = match similar {
+            Some(pat) => format!(" with a similar pattern of `{pat}`"),
+            None => String::new(),
+        };
+        format!("Use an allowed in-sandbox path, or call ask_to_run{pattern} and keep working on independent steps (do not wait on interactive terminal input). If running unattended, record the blocker in followups.")
+    } else {
+        "Interactive approval (ask_to_run) is unavailable in this headless run. Use an allowed path inside the sandbox, or finish independent work and record the blocked command in your final report or verdict (never wait on interactive terminal input).".into()
+    }
+}
+
+fn match_plan(grants: &[JobGrant], script: &str, plan: Option<&Plan>, can_ask_to_run: bool) -> std::result::Result<Vec<JobGrant>, Reply> {
     let rules: Vec<Vec<String>> = grants.iter().map(|grant| grant.words.clone()).collect();
     let touched = loka_shared::command_rules::granted_commands(&rules, script).is_some()
         || loka_shared::command_rules::every_command(script)
@@ -473,7 +489,11 @@ fn match_plan(grants: &[JobGrant], script: &str, plan: Option<&Plan>) -> std::re
             Some(grant) => chosen.push(grant.clone()),
             None if touched => {
                 return Err(Reply::Refused {
-                    message: format!("Your owner has not allowed `{}` outside the sandbox. Ask with ask_to_run, or run it separately inside the sandbox.", step.join(" ")),
+                    message: format!(
+                        "Your owner has not allowed `{}` outside the sandbox. {}",
+                        step.join(" "),
+                        denial_hint(can_ask_to_run, None)
+                    ),
                 })
             }
             None => return Err(Reply::Local),
@@ -490,7 +510,7 @@ pub async fn serve(pid: u32, request: Request) -> Reply {
         return Reply::Local;
     };
     let plan = claude_payload(script).and_then(|payload| plain_chain(&payload));
-    let chosen = match match_plan(&found.grants, script, plan.as_ref()) {
+    let chosen = match match_plan(&found.grants, script, plan.as_ref(), found.can_ask_to_run) {
         Ok(chosen) => chosen,
         Err(first) => {
             let should_refresh = matches!(first, Reply::Refused { .. })
@@ -500,7 +520,7 @@ pub async fn serve(pid: u32, request: Request) -> Reply {
                     if let Some(fresh) = refresh(found.lease).await {
                         set_grants(found.lease, fresh.clone());
                         found.grants = fresh;
-                        match match_plan(&found.grants, script, plan.as_ref()) {
+                        match match_plan(&found.grants, script, plan.as_ref(), found.can_ask_to_run) {
                             Ok(chosen) => chosen,
                             Err(second) => return second,
                         }
@@ -537,7 +557,7 @@ pub async fn serve(pid: u32, request: Request) -> Reply {
         let Some(program) = lookup(&step[0], &path) else {
             return Reply::Refused { message: format!("{} is not an installed program on your owner's Mac (Loka only runs programs from its usual folders, never from the quest's own).", step[0]) };
         };
-        if let Some(problem) = git_problem(step, &grant.words).or_else(|| docker_problem(step, &found.roots, &cwd, &grant.words)) {
+        if let Some(problem) = git_problem(step, &grant.words, found.can_ask_to_run).or_else(|| docker_problem(step, &found.roots, &cwd, &grant.words, found.can_ask_to_run)) {
             return Reply::Refused { message: problem };
         }
         programs.push(program);
@@ -557,7 +577,12 @@ pub async fn serve(pid: u32, request: Request) -> Reply {
             None => Some(false),
         };
         if claimed != Some(true) {
-            return Reply::Refused { message: "Your owner allowed that once and it already ran, or Loka could not confirm it. Ask again with ask_to_run if you need it another time.".into() };
+            return Reply::Refused {
+                message: format!(
+                    "Your owner allowed that once and it already ran, or Loka could not confirm it. {}",
+                    denial_hint(found.can_ask_to_run, None)
+                ),
+            };
         }
     }
     let mut env: BTreeMap<String, String> = HOST_ENV.iter().filter_map(|name| std::env::var(name).ok().map(|value| (name.to_string(), value))).collect();
@@ -694,14 +719,17 @@ fn basename(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-fn git_problem(words: &[String], granted: &[String]) -> Option<String> {
+fn git_problem(words: &[String], granted: &[String], can_ask_to_run: bool) -> Option<String> {
     if basename(words.first()?) != "git" {
         return None;
     }
     let named = |word: &str| granted.iter().any(|g| g == word);
     let globals = words[1..].iter().take_while(|word| word.starts_with('-'));
     if let Some(flag) = globals.clone().find(|word| !named(word)) {
-        return Some(format!("`git {flag}` changes how git runs before the command, and your owner did not allow that. Run git without options before the command, or ask_to_run with them in the similar pattern."));
+        return Some(format!(
+            "`git {flag}` changes how git runs before the command, and your owner did not allow that. Run git without options before the command. {}",
+            denial_hint(can_ask_to_run, Some(&format!("git {flag}")))
+        ));
     }
     if globals.count() > 0 && words.iter().any(|word| word.to_ascii_lowercase().contains("hookspath") || word.to_ascii_lowercase().contains("fsmonitor") || word.starts_with("--config-env")) {
         return Some("Loka keeps git hooks and fsmonitor off on your owner's Mac.".into());
@@ -717,7 +745,7 @@ fn git_problem(words: &[String], granted: &[String]) -> Option<String> {
     }
 }
 
-fn docker_problem(words: &[String], roots: &[PathBuf], cwd: &Path, granted: &[String]) -> Option<String> {
+fn docker_problem(words: &[String], roots: &[PathBuf], cwd: &Path, granted: &[String], can_ask_to_run: bool) -> Option<String> {
     let tool = basename(words.first()?);
     if tool != "docker" {
         return None;
@@ -740,7 +768,10 @@ fn docker_problem(words: &[String], roots: &[PathBuf], cwd: &Path, granted: &[St
         sub = words.get(at).map(String::as_str)?;
     }
     if !PLAIN_DOCKER.contains(&sub) && !granted.iter().skip(1).any(|word| word == sub) {
-        return Some(format!("`{tool} {sub}` can reach beyond the quest on your owner's Mac, so it needs a permission that names it, like {tool} {sub}. Ask with ask_to_run and a similar pattern of {tool} {sub}."));
+        return Some(format!(
+            "`{tool} {sub}` can reach beyond the quest on your owner's Mac, so it needs a permission that names it, like {tool} {sub}. {}",
+            denial_hint(can_ask_to_run, Some(&format!("{tool} {sub}")))
+        ));
     }
     if !matches!(sub, "run" | "create") {
         return None;
@@ -757,7 +788,10 @@ fn docker_problem(words: &[String], roots: &[PathBuf], cwd: &Path, granted: &[St
             let flag = format!("--{name}");
             let value = || inline.clone().unwrap_or_else(next);
             if ALWAYS_ASK_DOCKER.contains(&flag.as_str()) && !allowed(&flag) {
-                return Some(format!("`{flag}` can reach your owner's Mac or other containers, and they did not allow that flag. Run it without {flag}, or ask_to_run again with {flag} in the similar pattern."));
+                return Some(format!(
+                    "`{flag}` can reach your owner's Mac or other containers, and they did not allow that flag. Run it without {flag}. {}",
+                    denial_hint(can_ask_to_run, Some(&flag))
+                ));
             }
             if HOST_VALUES.contains(&flag.as_str()) && (value() == "host" || value().starts_with("container:") || value().starts_with("ns:")) && !allowed(&flag) {
                 return Some(format!("`{flag} {}` shares your owner's Mac with the container, and they did not allow that. Use the default.", value()));
@@ -883,7 +917,7 @@ mod tests {
         let quest = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("loka-host-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(quest.join("data")).unwrap();
         let roots = vec![quest.clone()];
-        let ok = |cmd: &str, granted: &str| docker_problem(&words(cmd), &roots, &quest, &words(granted)).is_none();
+        let ok = |cmd: &str, granted: &str| docker_problem(&words(cmd), &roots, &quest, &words(granted), true).is_none();
         assert!(ok("docker run -v .:/data img", "docker run"));
         assert!(!ok("docker run -v ./data:/data img", "docker run"), "a subfolder could be swapped for a link, so only whole roots mount");
         assert!(ok(&format!("docker run --mount type=bind,source={},target=/d img", quest.display()), "docker"));
@@ -930,7 +964,7 @@ mod tests {
 
     #[test]
     fn git_never_runs_another_program_unasked() {
-        let ok = |cmd: &str, granted: &str| git_problem(&words(cmd), &words(granted)).is_none();
+        let ok = |cmd: &str, granted: &str| git_problem(&words(cmd), &words(granted), true).is_none();
         assert!(ok("git status", "git"));
         assert!(ok("git push origin feat", "git push"));
         assert!(ok("git commit -m fix", "git commit"));
@@ -987,7 +1021,7 @@ mod tests {
                 Some(first)
             })
         });
-        let _run = OpenRun::new(lease, Setup { grants: vec![once.clone()], roots: vec![quest.clone()], keys: BTreeMap::new(), temp: None, pids, check: None, claim: Some(claim) });
+        let _run = OpenRun::new(lease, Setup { grants: vec![once.clone()], roots: vec![quest.clone()], keys: BTreeMap::new(), temp: None, pids, check: None, claim: Some(claim), can_ask_to_run: true });
         assert_eq!(serve(std::process::id(), request("ls /")).await, Reply::Local, "a command nobody allowed stays in the sandbox");
         assert!(matches!(serve(std::process::id(), request("expr 1 + 1 > /tmp/x")).await, Reply::Refused { .. }), "an allowed command in a shell form is refused, never run");
         assert!(matches!(serve(std::process::id(), request("expr 1 + 1 && expr 1 + 1")).await, Reply::Refused { .. }), "one use never covers two steps");
@@ -1018,7 +1052,7 @@ mod tests {
         let refreshed = vec![initial.clone(), widened];
         let _run = OpenRun::new(
             lease,
-            Setup { grants: vec![initial], roots: vec![quest.clone()], keys: BTreeMap::new(), temp: None, pids, check: None, claim: None },
+            Setup { grants: vec![initial], roots: vec![quest.clone()], keys: BTreeMap::new(), temp: None, pids, check: None, claim: None, can_ask_to_run: true },
         )
         .with_refresh(Arc::new(move |_| {
             let refreshed = refreshed.clone();
@@ -1029,5 +1063,21 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         std::fs::remove_dir_all(&quest).ok();
+    }
+
+    #[test]
+    fn sandbox_denials_omit_interactive_prompts_in_headless_runs() {
+        let interactive = git_problem(&words("git -C /tmp status"), &words("git"), true).unwrap();
+        assert!(interactive.contains("ask_to_run"));
+        assert!(interactive.contains("do not wait on interactive terminal input"));
+
+        let headless = git_problem(&words("git -C /tmp status"), &words("git"), false).unwrap();
+        assert!(headless.contains("unavailable in this headless run"));
+        assert!(!headless.contains("call ask_to_run"));
+
+        let quest = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let headless_docker = docker_problem(&words("docker compose up -d"), std::slice::from_ref(&quest), &quest, &words("docker"), false).unwrap();
+        assert!(headless_docker.contains("unavailable in this headless run"));
+        assert!(!headless_docker.contains("call ask_to_run"));
     }
 }

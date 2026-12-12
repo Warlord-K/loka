@@ -217,9 +217,8 @@ mod tests {
     use loka_shared::world::{WorldAgent, WorldStore};
 
     async fn setup() -> Option<(sqlx::PgPool, WorldStore, WorldAgent, Uuid, Uuid)> {
-        let url = std::env::var("QUESTIONS_TEST_DATABASE_URL").ok()?;
         let max = std::env::var("DATABASE_MAX_CONNECTIONS").ok().and_then(|n| n.parse().ok()).unwrap_or(2);
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(max).connect(&url).await.expect("test database");
+        let pool = loka_shared::test_db::connect_with_max(max).await.expect("test database")?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (name, email) VALUES ('Ana', $1) RETURNING id")

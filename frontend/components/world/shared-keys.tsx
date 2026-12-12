@@ -122,7 +122,7 @@ export function SharedKeysPanel({ embedded = false }: { embedded?: boolean } = {
         <>
           <h3 className="mb-3 text-w-sm font-semibold text-w-strong">Shared keys</h3>
           <p className="mb-3 text-w-xs leading-relaxed text-w-text2">
-            World keys that admins set for team agents, like a public bot that needs a Linear or GitHub token. Nobody can read a value back, not even admins. Pick the agents that may use each one; an agent&apos;s own key with the same name wins.
+            Loka keys that admins set for team agents, like a public bot that needs a Linear or GitHub token. Nobody can read a value back, not even admins. Pick the agents that may use each one; an agent&apos;s own key with the same name wins.
           </p>
         </>
       )}

@@ -148,8 +148,8 @@ export function CreateAgentDialog({ onBeginNavigation, onCreated, onClose }: { o
         {Object.keys(backends).length > 0 && !("opencode" in backends) && <p className="-mt-2 text-w-xs text-w-muted">{OPENCODE_OFF_NOTE}</p>}
         <LookFields slug={name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-")} species={species} onSpecies={setSpecies} accessories={accessories} onAccessories={setAccessories} />
         <label className="block">
-          <span className="mb-1.5 block text-w-sm font-medium text-w-text2">Quest gear</span>
-          <VoiceField ariaLabel="Quest gear" value={gear} onChange={setGear} placeholder="sword and lantern" />
+          <span className="mb-1.5 block text-w-sm font-medium text-w-text2">Task gear</span>
+          <VoiceField ariaLabel="Task gear" value={gear} onChange={setGear} placeholder="sword and lantern" />
         </label>
         {error && <p role="alert" className="rounded-lg border-2 border-w-danger bg-w-rose p-2 text-w-danger">{error}</p>}
         <button type="submit" disabled={busy || created || !name.trim() || !persona.trim() || !model.trim()} className={BTN_PRIMARY}>

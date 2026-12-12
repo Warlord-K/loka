@@ -70,10 +70,9 @@ mod tests {
 
     #[tokio::test]
     async fn archiving_pauses_hides_and_deletes_only_when_due() -> Result<()> {
-        let Ok(url) = std::env::var("ARCHIVE_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         let store = WorldStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
         let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, world_role) VALUES ($1, 'write') RETURNING id")

@@ -420,6 +420,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/questions/{id}/pass-up", post(routes::rooms::pass_up))
         .route("/world/questions/{id}/park", post(routes::rooms::park))
         .route("/world/tasks/{id}/resume", post(routes::world::quest_resume))
+        .route("/world/tasks/{id}/wait/cancel", post(routes::world::quest_cancel_wait))
         .route("/world/tasks/{id}/milestones", get(routes::world::list_milestones).post(routes::world::add_milestones))
         .route("/world/tasks/{id}/milestones/check", post(routes::world::check_milestones))
         .route("/world/milestones/{id}", patch(routes::world::update_milestone).delete(routes::world::delete_milestone))
@@ -962,10 +963,9 @@ mod wake_tests {
 
     #[tokio::test]
     async fn wake_pending_runners_wakes_only_runners_with_unpaused_work() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("STEER_TEST_DATABASE_URL") else {
+        let Some(pool) = loka_shared::test_db::connect_with_max(4).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?;
         let tag = uuid::Uuid::new_v4().simple().to_string();
         let owner: uuid::Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'Wake') RETURNING id")
             .bind(format!("wake-{tag}@example.test"))

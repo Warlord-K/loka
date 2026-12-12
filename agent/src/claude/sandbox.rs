@@ -255,12 +255,24 @@ pub fn settings(
     if mode == Mode::Off {
         return if fast { Some(json!({ "fastMode": true })) } else { None };
     }
+    let gates = crate::cli::gate_paths_for_run(granted);
+    let gate_paths: Vec<String> = gates
+        .readable
+        .iter()
+        .chain(&gates.sockets)
+        .map(|p| p.display().to_string())
+        .collect();
     let readonly_dirs: Vec<String> = crate::cli::extra_readonly(granted)
         .into_iter()
         .flat_map(|p| crate::cli::both_spellings(&p))
         .map(|p| p.display().to_string())
         .collect();
-    let under_ro = |w: &String| readonly_dirs.iter().any(|ro| w == ro || w.starts_with(&format!("{}/", ro.trim_end_matches('/'))));
+    let under_ro = |w: &String| {
+        readonly_dirs
+            .iter()
+            .chain(&gate_paths)
+            .any(|ro| w == ro || w.starts_with(&format!("{}/", ro.trim_end_matches('/'))))
+    };
     let git_roots: Vec<String> = writable.iter().filter(|w| !under_ro(w)).cloned().collect();
     let mut extra_writable: Vec<String> = Vec::new();
     for path in crate::cli::extra_writable(granted) {
@@ -277,35 +289,22 @@ pub fn settings(
     let mut allow_read = ssh_readable(signing_key(), home.as_deref());
     allow_read.extend(readonly_dirs.iter().cloned());
     let mut sockets = agent_sockets(std::env::var_os("SSH_AUTH_SOCK").as_deref().map(Path::new));
-    if let Some(hub) = crate::cmd_hub::get() {
-        sockets.extend(agent_sockets(Some(hub.socket())));
-    }
-    if let Some(gate) = granted.get(crate::github_gate::SOCKET_ENV) {
-        sockets.extend(agent_sockets(Some(Path::new(gate))));
+    if granted.get(crate::github_gate::SOCKET_ENV).is_some_and(|s| !s.is_empty()) {
         deny_read.extend(crate::github_gate::HIDDEN_LOGINS.iter().map(|path| path.to_string()));
     }
-    let mut has_gate_socket = false;
-    for key in [crate::browser::SOCKET_ENV, crate::screen::SOCKET_ENV] {
-        if let Some(sock) = granted.get(key).filter(|s| !s.is_empty()) {
-            has_gate_socket = true;
-            for candidate in agent_sockets(Some(Path::new(sock))) {
-                if !sockets.contains(&candidate) {
-                    sockets.push(candidate.clone());
-                }
-                if !allow_read.contains(&candidate) {
-                    allow_read.push(candidate);
-                }
-            }
+    for sock in &gates.sockets {
+        let candidate = sock.display().to_string();
+        if !sockets.contains(&candidate) {
+            sockets.push(candidate.clone());
+        }
+        if !allow_read.contains(&candidate) {
+            allow_read.push(candidate);
         }
     }
-    if has_gate_socket {
-        if let Some(alias) = crate::cli::launcher_alias_dir() {
-            for spelling in crate::cli::both_spellings(&alias) {
-                let value = spelling.display().to_string();
-                if !allow_read.contains(&value) {
-                    allow_read.push(value);
-                }
-            }
+    for path in &gates.readable {
+        let value = path.display().to_string();
+        if !allow_read.contains(&value) {
+            allow_read.push(value);
         }
     }
     deny_read.extend(crate::cli::runner_private_paths().iter().map(|path| path.display().to_string()));

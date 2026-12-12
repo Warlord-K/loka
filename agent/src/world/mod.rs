@@ -1,21 +1,8 @@
-mod feeds_tools;
-mod items_tools;
+pub use loka_agent::{hooks, mcp, prompts, quests, tool_catalog};
+
 pub(crate) mod kit;
-pub mod mcp;
-pub(crate) mod prompts;
-mod loka_tools;
-mod music_tools;
-mod browser_tools;
-mod tabs_tools;
-mod connections_tools;
-mod quests;
-mod reports_tools;
-mod canvas_tools;
-mod practice_tools;
 mod runs;
 mod schedule;
-mod teams_tools;
-pub mod tool_catalog;
 mod turn;
 pub mod warm;
 mod watch;

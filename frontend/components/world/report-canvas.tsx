@@ -90,7 +90,7 @@ import { heardCanvas, releasedCanvas, savedCanvas, type CanvasSync } from "@/lib
 import { AgentFace } from "./channel-ui";
 import { readDraft, saveDraft } from "./drafts";
 import { CALL_ABOUT_EVENT, MAX_QUOTED, quoteItems } from "@/lib/canvas-quote";
-import { EMBED_DRAG, embedItem, offerPinTarget, readEmbedDrag, shownHeight, type EmbedDrop } from "@/lib/canvas-embeds";
+import { EMBED_DRAG, embedItem, offerPinTarget, readEmbedDrag, shownHeight, type CanvasEmbed, type EmbedDrop } from "@/lib/canvas-embeds";
 import { EmbedItem, EmbedPicker, EmbedStage, embedBarHeight, useCollapsedEmbeds, type EmbedHost } from "./canvas-embed";
 import { applyOps, pushStep, stepOps, type CanvasStep } from "@/lib/canvas-undo";
 
@@ -120,8 +120,8 @@ const TOOLS: { tool: Tool | "image"; icon: PhosphorIcon; label: string; key: str
   { tool: "sticky", icon: Note, label: "Sticky note", key: "S" },
   { tool: "arrow", icon: ArrowUpRight, label: "Arrow between two items", key: "A" },
   { tool: "image", icon: ImageSquare, label: "Add an image, video or GLB model", key: "I" },
-  { tool: "thing", icon: Cards, label: "Add a quest, page, to-do, message or agent as a card", key: "L" },
-  { tool: "embed", icon: MonitorPlay, label: "Add a live terminal or running quest", key: "E" },
+  { tool: "thing", icon: Cards, label: "Add a task, page, to-do, message or agent as a card", key: "L" },
+  { tool: "embed", icon: MonitorPlay, label: "Add a live terminal or running task", key: "E" },
 ];
 
 const SIDES: [string, Position][] = [
@@ -851,18 +851,23 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
   const pinRef = useRef(addEmbeds);
   pinRef.current = addEmbeds;
   useEffect(() => {
-    if (!canEdit || !ownCanvas) return;
-    return offerPinTarget(report.id, (drop) => void pinRef.current([drop]));
+    if (!canEdit) return;
+    return offerPinTarget(
+      report.id,
+      (drop) => void pinRef.current([drop]),
+      (kind) => ownCanvas || kind === "quest" || kind === "web",
+    );
   }, [canEdit, ownCanvas, report.id]);
 
   const dropEmbed = (e: React.DragEvent) => {
     if (!canEdit || !e.dataTransfer.types.includes(EMBED_DRAG)) return;
-    e.preventDefault();
     const drop = readEmbedDrag(e.dataTransfer.getData(EMBED_DRAG));
     if (!drop) return;
+    if (!ownCanvas && (drop.embed.kind === "terminal" || drop.embed.kind === "browser")) return;
+    e.preventDefault();
+    e.stopPropagation();
     void addEmbeds([drop], flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
   };
-
   const overEmbed = (e: React.DragEvent) => {
     if (!canEdit || !e.dataTransfer.types.includes(EMBED_DRAG)) return;
     e.preventDefault();
@@ -1075,6 +1080,8 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
       meId,
       canEdit,
       remove: (item: CanvasItem) => void change([{ op: "remove", ids: [item.id] }]),
+      updateEmbed: (item: CanvasItem, embed: CanvasEmbed, caption?: string) =>
+        void change([{ op: "update", items: [{ id: item.id, embed, ...(caption !== undefined ? { caption } : {}) }] }]),
       ownerName,
       agentName: (id: string) => agentNames.get(id) ?? null,
       collapsed: collapsedEmbeds,
@@ -1554,7 +1561,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
               <p className="mt-1.5 text-balance text-w-sm leading-relaxed text-w-muted">Drop in notes, pictures and live work, or ask an agent to fill it.</p>
               <p className="mt-3 hidden text-w-xs text-w-muted max-md:block pointer-coarse:block">Add something from the toolbar below.</p>
               <ul className={cn("mt-4 flex flex-wrap justify-center gap-x-4 gap-y-2 text-w-xs text-w-muted", COARSE_HIDE)}>
-                {([["S", "Sticky note"], ["I", "Picture"], ["L", "Card"], ["E", "Live terminal or quest"]] as const).map(([key, label]) => (
+                {([["S", "Sticky note"], ["I", "Picture"], ["L", "Card"], ["E", "Live terminal or task"]] as const).map(([key, label]) => (
                   <li key={key} className="flex items-center gap-1.5 whitespace-nowrap">
                     <Keycap size="sm">{key}</Keycap>
                     {label}
@@ -1644,7 +1651,7 @@ const REF = /^(quest|report|todo|msg|agent):([A-Za-z0-9_-]{3,80})$/i;
 
 function thingsFrom(results: SearchResults): Thing[] {
   return [
-    ...results.quests.map((q) => ({ target: `quest:${q.id}`, kind: "Quest", title: q.title, detail: q.status.replace(/_/g, " ") })),
+    ...results.quests.map((q) => ({ target: `quest:${q.id}`, kind: "Task", title: q.title, detail: q.status.replace(/_/g, " ") })),
     ...(results.reports ?? []).map((r) => ({ target: `report:${r.id}`, kind: r.kind === "canvas" ? "Workspace" : "Page", title: r.title, detail: r.folder || undefined })),
     ...results.todos.map((t) => ({ target: `todo:${t.id}`, kind: "To-do", title: t.text, detail: t.status })),
     ...results.messages.map((m) => ({ target: `msg:${m.ref}`, kind: "Message", title: m.excerpt, detail: m.kind === "channel" ? `${m.author} in #${m.channel_name ?? "a channel"}` : `${m.author} to ${m.agent_name ?? "an agent"}` })),
@@ -1699,8 +1706,8 @@ function ThingPicker({ onPick, onClose }: { onPick: (targets: string[]) => void;
               onPick([list[0].target]);
             }
           }}
-          aria-label="Find a quest, page, to-do, message or agent"
-          placeholder="Find a quest, page, to-do or message, or paste quest:..."
+          aria-label="Find a task, page, to-do, message or agent"
+          placeholder="Find a task, page, to-do or message, or paste quest:..."
           className="h-9 min-w-0 flex-1 rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-hidden placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
         />
         <button type="button" onClick={onClose} aria-label="Close" className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-muted hover:bg-w-sand">

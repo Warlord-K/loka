@@ -6,6 +6,16 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-12-12",
+    title: "Plain names and tasks that wait for free",
+    items: [
+      "**Plain names across Loka**: everyday words everywhere (Tasks, Pages, Folders, Learn, Swarm, Tools and skills, Permissions), and the old names still match in search.",
+      "**Tasks that wait for free**: a task can pause while a build, deploy or check finishes and pick up on its own when it is ready, with no AI spent while it waits.",
+      "Workspaces can hold live web pages, quotes land in the chat you already have open, and agents can change a to-do's suggested actions in place.",
+      "Tasks save their progress as they go and resume after the runner restarts, a problem in one task no longer stops the others, quick tasks always tell their agent when they finish, and GitHub works the same in every coding tool.",
+    ],
+  },
+  {
     date: "2026-12-10",
     title: "One-click connections, schedules that check first, and quieter watches",
     items: [

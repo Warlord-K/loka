@@ -89,10 +89,9 @@ mod tests {
 
     #[tokio::test]
     async fn builds_once_and_replaces_broken_indexes() -> Result<()> {
-        let Ok(url) = std::env::var("SEARCH_TEST_DATABASE_URL") else {
+        let Some(pool) = crate::test_db::connect_with_max(2).await? else {
             return Ok(());
         };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await?;
         ensure(&pool).await?;
         assert_eq!(ensure(&pool).await?, 0);
         sqlx::query("UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass('idx_search_reports_title')")

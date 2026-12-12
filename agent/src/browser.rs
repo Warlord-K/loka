@@ -131,14 +131,37 @@ pub(crate) const RUNNER_SILENT: &str = "Loka's browser service on this Mac is no
 const NOT_THE_RUNNER: &str = "the browser answer did not come from the Loka runner that started this run";
 const OTHER_LAUNCHER: &str = "use the exact launcher from your browser skill, this one belongs to another";
 
-pub fn launcher(agent_id: Uuid, session_id: Uuid) -> Option<String> {
-    launcher_for(&crate::cli::launcher_exe()?, agent_id, session_id)
+pub fn short_launcher() -> Option<String> {
+    short_launcher_for(&crate::cli::launcher_exe()?)
 }
 
+fn short_launcher_for(exe: &str) -> Option<String> {
+    Some(format!("{exe} browser"))
+}
+
+#[cfg(test)]
 fn launcher_for(exe: &str, agent_id: Uuid, session_id: Uuid) -> Option<String> {
     Some(format!("{exe} browser {agent_id} {session_id}"))
 }
 
+pub(crate) fn resolve_args(args: &[String], env_agent: Option<&str>, env_session: Option<&str>) -> Vec<String> {
+    let Some(first) = args.first() else {
+        return Vec::new();
+    };
+    if first.parse::<Uuid>().is_ok() {
+        return args.to_vec();
+    }
+    let Some(agent) = env_agent.map(str::trim).filter(|value| value.parse::<Uuid>().is_ok()) else {
+        return args.to_vec();
+    };
+    let mut resolved = Vec::with_capacity(args.len() + 2);
+    resolved.push(agent.to_string());
+    if let Some(session) = env_session.map(str::trim).filter(|value| value.parse::<Uuid>().is_ok()) {
+        resolved.push(session.to_string());
+    }
+    resolved.extend(args.iter().cloned());
+    resolved
+}
 #[cfg(test)]
 pub(crate) fn admit(args: &[String], grant: Grant) -> Result<&[String], Refusal> {
     admit_with_history(args, grant, &[])
@@ -207,7 +230,10 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(8);
 const DEFAULT_BROWSER_TIMEOUT_MS: &str = "25000";
 fn ask_runner(args: &[String]) -> Result<Answer, Refusal> {
-    ask_socket(std::env::var_os(SOCKET_ENV), args)
+    let env_agent = std::env::var(crate::cli::AGENT_ID_ENV).ok();
+    let env_session = std::env::var(crate::cli::SESSION_ID_ENV).ok();
+    let resolved = resolve_args(args, env_agent.as_deref(), env_session.as_deref());
+    ask_socket(std::env::var_os(SOCKET_ENV), &resolved)
 }
 
 pub(crate) fn ask_socket(socket: Option<OsString>, args: &[String]) -> Result<Answer, Refusal> {
@@ -318,8 +344,47 @@ fn runner_above_checked(
 
 fn trusted_socket_path(socket: &Path) -> bool {
     let cwd = std::env::current_dir().ok();
-    let expected = runner_root().and_then(|root| socket_for(&root).ok());
-    trusted_socket_path_for(socket, cwd.as_deref(), expected.as_deref(), true)
+    let root = runner_root();
+    let expected = root.as_deref().and_then(|root| socket_for(root).ok());
+    if trusted_socket_path_for(socket, cwd.as_deref(), expected.as_deref(), true) {
+        return true;
+    }
+    if let Some(root) = root.as_deref() {
+        if let Some(worker_expected) = matching_worker_socket(socket, root) {
+            return trusted_socket_path_for(socket, cwd.as_deref(), Some(&worker_expected), true);
+        }
+    }
+    false
+}
+
+fn matching_worker_socket(socket: &Path, root: &Path) -> Option<PathBuf> {
+    let parent = socket.parent()?;
+    let parent_name = parent.file_name()?.to_str()?;
+    if let Some(pid) = parent_name.strip_prefix("w-").and_then(|s| s.parse::<u32>().ok()) {
+        return socket_for_worker(root, pid).ok();
+    }
+    if parent_name.starts_with("loka-") {
+        let mut current = std::process::id();
+        for _ in 0..64 {
+            if let Ok(candidate) = socket_for_worker(root, current) {
+                let real_candidate = candidate
+                    .parent()
+                    .and_then(|p| p.canonicalize().ok())
+                    .map(|p| p.join("browser.sock"))
+                    .unwrap_or_else(|| candidate.clone());
+                let real_socket = parent
+                    .canonicalize()
+                    .ok()
+                    .map(|p| p.join("browser.sock"))
+                    .unwrap_or_else(|| socket.to_path_buf());
+                if real_candidate == real_socket {
+                    return Some(candidate);
+                }
+            }
+            current = crate::cli::parent_pid(current).filter(|p| *p > 1)?;
+        }
+    }
+    None
 }
 
 fn trusted_socket_path_for(socket: &Path, cwd: Option<&Path>, expected: Option<&Path>, reject_quest_temp: bool) -> bool {
@@ -357,7 +422,7 @@ fn trusted_socket_path_for(socket: &Path, cwd: Option<&Path>, expected: Option<&
         let Some(parent_name) = parent.file_name().and_then(|n| n.to_str()) else {
             return false;
         };
-        if parent_name != "leases" && !parent_name.starts_with("loka-") {
+        if parent_name != "leases" && !parent_name.starts_with("loka-") && !parent_name.starts_with("w-") {
             return false;
         }
     }
@@ -488,6 +553,15 @@ pub fn socket_for(root: &Path) -> std::io::Result<PathBuf> {
     crate::cli::socket_path(&root.join(SOCKET))
 }
 
+pub fn socket_for_worker(root: &Path, pid: u32) -> std::io::Result<PathBuf> {
+    let wanted = root.join("leases").join(format!("w-{pid}")).join("browser.sock");
+    let path = crate::cli::socket_path(&wanted)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(path)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     root: PathBuf,
@@ -588,8 +662,8 @@ fn parse_engine(value: Option<&str>) -> Engine {
     }
 }
 
-pub fn environment(root: &Path, grant: Grant, socket: &Path) -> BTreeMap<String, String> {
-    launcher(grant.agent_id, grant.session_id)
+pub fn environment(root: &Path, _grant: Grant, socket: &Path) -> BTreeMap<String, String> {
+    short_launcher()
         .map(|l| {
             BTreeMap::from([
                 (LAUNCHER_ENV.to_string(), l),
@@ -716,8 +790,8 @@ description: Browse the web on your owner's Mac with a real Chrome browser in th
 ---
 # Browser
 
-You have a fast browser CLI made for agents on this Mac. Always run it with this exact command prefix, written out in full
-every time (no variables, aliases, `cd` first, pipes or `&&`, or it will not reach the browser, because the sandbox lets it out only as a command on its own):
+You have a fast browser CLI made for agents on this Mac. Always run it with this exact short command prefix
+(no variables, aliases, `cd` first, pipes or `&&`, or it will not reach the browser, because the sandbox lets it out only as a command on its own; agent and session ids default from `LOKA_AGENT_ID` and `LOKA_SESSION_ID` automatically):
 
 `{launcher}`
 
@@ -2327,6 +2401,10 @@ fn run_vetted(b: &dyn Browser, place: &Place, grant: Grant, vetted: &[String], h
 }
 
 fn release_runs(place: &Place, b: &dyn Browser, mine: &dyn Fn(Uuid) -> bool) {
+    release_runs_with_wait(place, b, mine, CHROME_EXIT_WAIT);
+}
+
+fn release_runs_with_wait(place: &Place, b: &dyn Browser, mine: &dyn Fn(Uuid) -> bool, exit_wait: std::time::Duration) {
     if !place.ledger().exists() && !place.launch_file().exists() {
         return;
     }
@@ -2341,7 +2419,7 @@ fn release_runs(place: &Place, b: &dyn Browser, mine: &dyn Fn(Uuid) -> bool) {
     }
     let _ = save_ledger(place, &ledger);
     if ledger.idle() {
-        shut_host(place, b);
+        shut_host_with_wait(place, b, exit_wait);
     }
 }
 
@@ -2398,8 +2476,12 @@ fn forget_vanished_runs(place: &Place, b: &dyn Browser) {
 const CHROME_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 fn shut_host(place: &Place, b: &dyn Browser) {
+    shut_host_with_wait(place, b, CHROME_EXIT_WAIT);
+}
+
+fn shut_host_with_wait(place: &Place, b: &dyn Browser, exit_wait: std::time::Duration) {
     b.close_host();
-    stop_leftover_chrome(place, CHROME_EXIT_WAIT);
+    stop_leftover_chrome(place, exit_wait);
     let _ = std::fs::remove_file(place.launch_file());
     let _ = std::fs::remove_file(place.active_file());
 }
@@ -2438,7 +2520,7 @@ fn stop_leftover_chrome(place: &Place, wait: std::time::Duration) {
             if std::time::Instant::now() >= deadline {
                 return false;
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(std::time::Duration::from_millis(20).min(wait));
         }
         true
     };
@@ -3354,7 +3436,7 @@ mod tests {
         if let Some(launcher) = env.get(LAUNCHER_ENV) {
             assert_eq!(env[ROOT_ENV], "/runner/root");
             assert_eq!(env[SOCKET_ENV], "/runner/root/leases/browser.sock");
-            assert!(launcher.ends_with(&format!("browser {} {}", grant.agent_id, grant.session_id)), "{launcher}");
+            assert!(launcher.ends_with(" browser"), "{launcher}");
         }
     }
 
@@ -3989,21 +4071,21 @@ mod tests {
         let leftover = stray_process();
         leave_behind(&place, leftover.pid, started(leftover.pid));
         assert_eq!(leftover_places(&root), vec![place.clone()], "a browser with no ledger is still found from its launch record");
-        release_runs(&place, &crashed, &|_| true);
+        release_runs_with_wait(&place, &crashed, &|_| true, Duration::from_millis(100));
         leftover.reaped.join().unwrap();
         assert!(!process_alive(leftover.pid), "the Chrome the crashed runner left is stopped");
         assert!(!place.launch_file().exists());
 
         let reused = stray_process();
         leave_behind(&place, reused.pid, started(reused.pid).map(|at| at + 1));
-        release_runs(&place, &crashed, &|_| true);
+        release_runs_with_wait(&place, &crashed, &|_| true, Duration::from_millis(100));
         assert!(process_alive(reused.pid), "a pid the system gave to another process is never killed");
 
         let elsewhere = stray_process();
         leave_behind(&place, elsewhere.pid, started(elsewhere.pid));
         std::fs::remove_file(place.profile().join(CHROME_RUNNING_MARK)).unwrap();
         std::os::unix::fs::symlink("mac.local-1", place.profile().join(CHROME_RUNNING_MARK)).unwrap();
-        release_runs(&place, &crashed, &|_| true);
+        release_runs_with_wait(&place, &crashed, &|_| true, Duration::from_millis(100));
         assert!(process_alive(elsewhere.pid), "a process that no longer holds the agent's profile is not the agent's Chrome");
 
         let busy = stray_process();
@@ -4013,9 +4095,9 @@ mod tests {
         ledger.open_session(gone, Reach::Public);
         ledger.open_session(running, Reach::Public);
         save_ledger(&place, &ledger).unwrap();
-        release_runs(&place, &crashed, &|run| run == gone);
+        release_runs_with_wait(&place, &crashed, &|run| run == gone, Duration::from_millis(100));
         assert!(process_alive(busy.pid), "a Chrome a running run still uses is never taken for an orphan");
-        release_runs(&place, &crashed, &|run| run == running);
+        release_runs_with_wait(&place, &crashed, &|run| run == running, Duration::from_millis(100));
         busy.reaped.join().unwrap();
         assert!(!process_alive(busy.pid), "and it stops once that run ends too");
 

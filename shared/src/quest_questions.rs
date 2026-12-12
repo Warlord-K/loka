@@ -1806,9 +1806,8 @@ mod db_tests {
     }
 
     async fn pool() -> Option<sqlx::PgPool> {
-        let url = std::env::var("QUESTIONS_TEST_DATABASE_URL").ok()?;
         let max = std::env::var("DATABASE_MAX_CONNECTIONS").ok().and_then(|n| n.parse().ok()).unwrap_or(2);
-        Some(sqlx::postgres::PgPoolOptions::new().max_connections(max).connect(&url).await.expect("test database"))
+        crate::test_db::connect_with_max(max).await.expect("test database")
     }
 
     async fn user(pool: &sqlx::PgPool, name: &str) -> Uuid {
@@ -2131,7 +2130,7 @@ mod db_tests {
         assert_eq!(q_meta["changed"], json!(true));
         assert!(f.events("room.decision").await.iter().any(|e| e["status"] == json!("changed")));
         let steered = f.followups().await;
-        assert_eq!(steered.len(), before + 1, "the change is steered into the helper");
+        assert_eq!(steered.len(), before.max(1), "the change merges into the queued follow-up for the helper");
         assert!(steered.last().unwrap().contains("a changed decision") && steered.last().unwrap().contains("Use a new table"));
     }
 
@@ -2276,8 +2275,7 @@ mod db_tests {
 
     #[tokio::test]
     async fn concurrent_questions_share_the_run_cap() {
-        let Ok(url) = std::env::var("QUESTIONS_TEST_DATABASE_URL") else { return };
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await.unwrap();
+        let Some(pool) = crate::test_db::connect_with_max(2).await.expect("test database") else { return };
         let f = fixture_on(pool, "off", Some("ask_agent")).await;
         for n in 0..(PER_RUN - 1) {
             waiting(f.ask(&format!("preloaded question {n}")).await);

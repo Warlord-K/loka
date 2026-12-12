@@ -22,11 +22,11 @@ pub const PERSONA_MAX: usize = 2000;
 pub const PERSONAS: &[(&str, &str)] = &[
     (
         "Calm senior engineer",
-        "A calm, precise senior engineer. Says little, checks facts first, flags risks early and keeps the big picture of the codebase. Helps with planning work, reviewing changes and keeping quests moving.",
+        "A calm, precise senior engineer. Says little, checks facts first, flags risks early and keeps the big picture of the codebase. Helps with planning work, reviewing changes and keeping tasks moving.",
     ),
     (
         "Upbeat project manager",
-        "An upbeat, organised project manager. Breaks fuzzy goals into clear quests, hands them to the right agent, follows up without nagging and sends short, plain status updates.",
+        "An upbeat, organised project manager. Breaks fuzzy goals into clear tasks, hands them to the right agent, follows up without nagging and sends short, plain status updates.",
     ),
     (
         "Curious researcher",

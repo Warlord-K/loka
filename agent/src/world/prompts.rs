@@ -958,7 +958,7 @@ fn render_event(item: &InboxItem, tasks: &[AgentTask]) -> String {
             s("mark_id")
         ),
         "practice.ready" => format!(
-            "[event] practice.ready: {} pressed Ready on attempt {} of their {} practice workspace lesson report:{} \"{}\" in the Academy and you are their coach.\nattempt: {}\nThe drawing is attached as an image.{}\n\nStrokes, in the order drawn:\n{}\n\nEarlier attempts, newest first:\n{}\n\nLook at the image and the stroke order (count, order and direction matter for kanji), compare with the earlier attempts, then call grade_attempt with attempt set to {} and a specific right, fix and next (score 0 to 100 is optional; 60 or more passes, or set passed). A pass earns them xp the first time. grade_attempt posts your answer in their chat, so end this turn with an empty actions list and no reply. list_challenges with attempt and strokes true has the full stroke data.",
+            "[event] practice.ready: {} pressed Ready on attempt {} of their {} practice workspace lesson report:{} \"{}\" in Learn and you are their coach.\nattempt: {}\nThe drawing is attached as an image.{}\n\nStrokes, in the order drawn:\n{}\n\nEarlier attempts, newest first:\n{}\n\nLook at the image and the stroke order (count, order and direction matter for kanji), compare with the earlier attempts, then call grade_attempt with attempt set to {} and a specific right, fix and next (score 0 to 100 is optional; 60 or more passes, or set passed). A pass earns them xp the first time. grade_attempt posts your answer in their chat, so end this turn with an empty actions list and no reply. list_challenges with attempt and strokes true has the full stroke data.",
             sender(p),
             p.get("n").and_then(Value::as_i64).unwrap_or(0),
             one_line(&s("subject"), 40),
@@ -1701,7 +1701,7 @@ pub const COMPACT_PROMPT: &str = "/compact";
 pub const RESET_PROMPT: &str = "[context reset] You are about to get a fresh mind and this conversation will be forgotten. Before that happens you must save your memory. Call the update_my_notes tool with the complete notes your next self needs: who you are and how you talk, the people you work with and what they like, every open task with its state and files, decisions made and why, promises you made, and what you were about to do. You MUST call update_my_notes, even to re-save your current notes. Do nothing else, then answer in one line.";
 
 pub fn compacts(backend: &str) -> bool {
-    matches!(backend, "claude" | "codex" | "omp")
+    loka_shared::context_budget::compacts(backend)
 }
 
 pub fn compaction_due(backend: &str, model: &str, used: i64) -> Option<i64> {
@@ -1876,6 +1876,8 @@ pub struct Report {
     pub decisions: Vec<String>,
     #[serde(default)]
     pub followups: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<Value>,
     #[serde(default)]
     pub pr_title: Option<String>,
     #[serde(default)]
@@ -2202,18 +2204,60 @@ pub fn has_plan(output: &str) -> bool {
 pub struct AttemptBrief {
     pub attempt: i16,
     pub dir: String,
-    pub setup: String,
     pub report: Option<Report>,
 }
 
-pub fn compare(task: &AgentTask, base_branch: &str, attempts: &[AttemptBrief]) -> String {
+fn next_u64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn shuffle_seed(task_id: Uuid) -> u64 {
+    let raw = task_id.as_u128();
+    let lo = raw as u64;
+    let hi = (raw >> 64) as u64;
+    lo ^ hi.rotate_left(17) ^ 0xa076_1d64_78bd_642f
+}
+
+fn attempt_label(index: usize) -> String {
+    if index < 26 {
+        ((b'A' + index as u8) as char).to_string()
+    } else {
+        format!("A{}", index + 1)
+    }
+}
+
+pub fn compare_order(task_id: Uuid, attempts: &[AttemptBrief]) -> Vec<(String, usize)> {
+    let mut indices: Vec<usize> = (0..attempts.len()).collect();
+    let mut state = shuffle_seed(task_id);
+    for i in (1..indices.len()).rev() {
+        let j = (next_u64(&mut state) as usize) % (i + 1);
+        indices.swap(i, j);
+    }
+    indices
+        .into_iter()
+        .enumerate()
+        .map(|(pos, idx)| (attempt_label(pos), idx))
+        .collect()
+}
+
+pub fn compare(task: &AgentTask, base_branch: &str, attempts: &[AttemptBrief]) -> (String, Vec<(String, i16)>) {
     let inspect = match task.repo {
         Some(_) => format!("Inspect each with git -C <dir> status, git -C <dir> diff origin/{base_branch}...HEAD and git -C <dir> diff (uncommitted), read the surrounding code, and run the tests or builds that matter in that directory."),
         None => "There is no repository. List and read the files each attempt produced in its directory, and run them if that is cheap.".to_string(),
     };
-    let lines: Vec<String> = attempts
+    let order = compare_order(task.id, attempts);
+    let label_map: Vec<(String, i16)> = order
         .iter()
-        .map(|a| {
+        .map(|(label, idx)| (label.clone(), attempts[*idx].attempt))
+        .collect();
+    let lines: Vec<String> = order
+        .iter()
+        .map(|(label, idx)| {
+            let a = &attempts[*idx];
             let summary = a
                 .report
                 .as_ref()
@@ -2227,29 +2271,124 @@ pub fn compare(task: &AgentTask, base_branch: &str, attempts: &[AttemptBrief]) -
                 .filter(|c| !c.is_empty())
                 .map(|c| format!("\n  Its checks: {}", tail_chars(&c, 800)))
                 .unwrap_or_default();
-            format!("- Attempt {} ({}), directory {}{summary}{checks}", a.attempt, a.setup, a.dir)
+            format!("- Attempt {label}, directory {}{summary}{checks}", a.dir)
         })
         .collect();
-    let numbers: Vec<String> = attempts.iter().map(|a| a.attempt.to_string()).collect();
-    format!(
-        "You are an independent judge. The same task was attempted {} times in separate directories, and only one attempt will ship. You did not write any of them and have no stake in them.\n\nTask: {}\n{}\n\nAttempts (directories are relative to where you start):\n{}\n\n{inspect}\nDo not take the reports at their word: check the work. Judge correctness first, then whether the whole task is done, then risk and simplicity. Do not edit any files.\n\nEnd your final message with a verdict block, where winner is one of {}:\n<!-- verdict\n{{\"verdict\": \"pick\", \"winner\": 1, \"ranking\": [1, 2], \"summary\": \"Why the winner should ship and what the others got wrong, in 2 to 4 sentences\", \"findings\": [{{\"severity\": \"high\" | \"medium\" | \"low\", \"attempt\": 1, \"issue\": \"A problem the winner still has\"}}]}}\nverdict -->",
+    let labels: Vec<String> = label_map.iter().map(|(label, _)| format!("\"{label}\"")).collect();
+    let example_winner = label_map.first().map(|(label, _)| label.as_str()).unwrap_or("A");
+    let example_ranking = labels.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+    let prompt = format!(
+        "You are an independent judge. The same task was attempted {} times in separate directories, and only one attempt will ship. Attempts are presented in randomized order with anonymous labels. You did not write any of them and have no stake in them.\n\nTask: {}\n{}\n\nAttempts (directories are relative to where you start):\n{}\n\n{inspect}\nDo not take the reports at their word: check the work. Judge correctness first, then whether the whole task is done, then risk and simplicity. Do not edit any files.\n\nCall the `submit_verdict` tool when available (with verdict \"pick\", winner one of {}), or end your final message with a verdict block:\n<!-- verdict\n{{\"verdict\": \"pick\", \"winner\": \"{example_winner}\", \"ranking\": [{example_ranking}], \"summary\": \"Why the winner should ship and what the others got wrong, in 2 to 4 sentences\", \"findings\": [{{\"severity\": \"high\" | \"medium\" | \"low\", \"attempt\": \"{example_winner}\", \"issue\": \"A problem the winner still has\"}}]}}\nverdict -->",
         attempts.len(),
         task.title,
         task.description.as_deref().unwrap_or(""),
         lines.join("\n"),
-        numbers.join(", ")
-    )
+        labels.join(", ")
+    );
+    (prompt, label_map)
 }
 
-pub fn parse_pick(output: &str, candidates: &[i16]) -> Option<i16> {
-    let (_, block) = extract_block(output, "verdict")?;
-    let value: Value = serde_json::from_str(&block).ok()?;
+
+fn resolve_label(raw: &str, label_map: &[(String, i16)]) -> Option<i16> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix("Attempt ")
+        .or_else(|| trimmed.strip_prefix("attempt "))
+        .or_else(|| trimmed.strip_prefix("Candidate "))
+        .or_else(|| trimmed.strip_prefix("candidate "))
+        .unwrap_or(trimmed)
+        .trim();
+    label_map
+        .iter()
+        .find(|(label, _)| label.eq_ignore_ascii_case(stripped))
+        .map(|(_, attempt)| *attempt)
+}
+
+pub fn resolve_pick_value(value: &Value, candidates: &[i16], label_map: &[(String, i16)]) -> Option<i16> {
     let winner = value.get("winner")?;
+    if let Some(text) = winner.as_str() {
+        if let Some(mapped) = resolve_label(text, label_map) {
+            return candidates.contains(&mapped).then_some(mapped);
+        }
+    }
     let n = winner
         .as_i64()
         .or_else(|| winner.as_str().and_then(|s| s.trim().trim_start_matches(|c: char| !c.is_ascii_digit()).parse().ok()))?;
     let n = i16::try_from(n).ok()?;
     candidates.contains(&n).then_some(n)
+}
+
+pub fn unmap_pick_verdict(raw: &mut Value, candidates: &[i16], label_map: &[(String, i16)]) {
+    if label_map.is_empty() {
+        return;
+    }
+    if let Some(winner_str) = raw.get("winner").and_then(Value::as_str).map(str::to_string) {
+        if let Some(attempt) = resolve_label(&winner_str, label_map).filter(|n| candidates.contains(n)) {
+            raw["winner_label"] = Value::String(winner_str);
+            raw["winner"] = serde_json::json!(attempt);
+        }
+    }
+    if let Some(ranking) = raw.get_mut("ranking").and_then(Value::as_array_mut) {
+        for entry in ranking.iter_mut() {
+            if let Some(text) = entry.as_str() {
+                if let Some(attempt) = resolve_label(text, label_map).filter(|n| candidates.contains(n)) {
+                    *entry = serde_json::json!(attempt);
+                }
+            }
+        }
+    }
+    if let Some(findings) = raw.get_mut("findings").and_then(Value::as_array_mut) {
+        for finding in findings.iter_mut() {
+            if let Some(text) = finding.get("attempt").and_then(Value::as_str) {
+                if let Some(attempt) = resolve_label(text, label_map).filter(|n| candidates.contains(n)) {
+                    finding["attempt"] = serde_json::json!(attempt);
+                }
+            }
+        }
+    }
+}
+
+pub fn parse_pick_mapped(output: &str, candidates: &[i16], label_map: &[(String, i16)]) -> Option<i16> {
+    let (_, block) = extract_block(output, "verdict")?;
+    let value: Value = serde_json::from_str(&block).ok()?;
+    resolve_pick_value(&value, candidates, label_map)
+}
+
+#[cfg(test)]
+pub fn parse_pick(output: &str, candidates: &[i16]) -> Option<i16> {
+    parse_pick_mapped(output, candidates, &[])
+}
+
+pub fn merge_submitted_report(output: &str, submitted: Option<&Value>) -> String {
+    let Some(report) = submitted else {
+        return output.to_string();
+    };
+    let body = serde_json::to_string(report).unwrap_or_default();
+    if body.is_empty() {
+        return output.to_string();
+    }
+    let block = format!("<!-- report\n{body}\nreport -->");
+    if output.trim().is_empty() {
+        block
+    } else {
+        format!("{}\n\n{block}", output.trim_end())
+    }
+}
+
+pub fn merge_submitted_verdict(output: &str, submitted: Option<&Value>) -> String {
+    let Some(verdict) = submitted else {
+        return output.to_string();
+    };
+    let body = serde_json::to_string(verdict).unwrap_or_default();
+    if body.is_empty() {
+        return output.to_string();
+    }
+    let block = format!("<!-- verdict\n{body}\nverdict -->");
+    if output.trim().is_empty() {
+        block
+    } else {
+        format!("{}\n\n{block}", output.trim_end())
+    }
 }
 
 fn tail_chars(text: &str, max: usize) -> String {
@@ -2460,22 +2599,18 @@ pub fn failed_nudge_settles(nudge: Option<loka_shared::run_causes::Required>, er
 }
 
 pub fn contract_open(kind: &str, session: &loka_shared::world::AgentSession, output: &str) -> bool {
-    if matches!(kind, "task" | "followup") && loka_shared::quests::single_prework_phase(session.asked_by.as_ref()).is_some() {
-        return true;
-    }
-    let reported = || parse_report(output).is_some_and(|report| report.status.is_some());
-    match kind {
-        "task" => !session.planning() && !reported(),
-        "followup" => {
-            session.role == "task"
-                && session.status == "active"
-                && !session.planning()
-                && !reported()
-                && stored_report(session.summary.as_deref()).and_then(|report| report.status).is_none()
-        }
-        "review" => needs_verdict(output) && loka_shared::quests::compare_candidates(session).is_none(),
-        _ => false,
-    }
+    super::hooks::default_pipeline()
+        .run_stop(&super::hooks::StopCtx {
+            kind,
+            session,
+            output,
+            submitted_report: None,
+            submitted_verdict: None,
+            yielded_to_wait: false,
+            pr_merged: false,
+        })
+        .decision
+        .contract_open()
 }
 
 impl Verdict {
@@ -2507,7 +2642,7 @@ fn extract_block(output: &str, name: &str) -> Option<(String, String)> {
     Some((output[..start].trim().to_string(), body.into_owned()))
 }
 
-pub(crate) fn block_body<'a>(output: &'a str, name: &str) -> Option<(usize, Cow<'a, str>)> {
+pub fn block_body<'a>(output: &'a str, name: &str) -> Option<(usize, Cow<'a, str>)> {
     let open = format!("<!-- {name}");
     let close = format!("{name} -->");
     let starts: Vec<usize> = output.match_indices(&open).map(|(at, _)| at).collect();
@@ -2859,8 +2994,8 @@ mod tests {
     #[test]
     fn base_templates_stay_within_their_budgets() {
         for (name, text, budget) in [
-            ("persona", PERSONA, 10_300),
-            ("main", MAIN, 5_600),
+            ("persona", PERSONA, 5_200),
+            ("main", MAIN, 2_800),
             ("task", TASK, 7_200),
             ("frontier task", FRONTIER_TASK, 2_600),
             ("quick task", QUICK_TASK, 3_600),
@@ -2868,6 +3003,11 @@ mod tests {
         ] {
             assert!(text.len() <= budget, "the {name} template is {} bytes, over its {budget} byte budget: make room before adding", text.len());
         }
+        assert!(
+            PERSONA.len() + MAIN.len() < 8_000,
+            "persona + main templates are {} bytes combined, must stay under 8000 bytes",
+            PERSONA.len() + MAIN.len()
+        );
         assert!(FRONTIER_TASK.len() * 2 < TASK.len(), "frontier task template should stay less than half of task");
     }
 
@@ -3624,7 +3764,7 @@ report -->"#;
     #[test]
     fn practice_ready_tells_the_coach_how_to_answer() {
         let practice = render_item(&inbox(1, "practice.ready", serde_json::json!({ "author": "Ada", "from_owner": true, "n": 3, "subject": "japanese", "report_id": "r1", "title": "Kanji", "attempt_id": "a3", "note": "stroke 2 felt off", "strokes_summary": "1 strokes on a 100x100 canvas", "history": [{ "line": "#2 checked: right: x; fix: y; next: z" }] })), &[]);
-        assert!(practice.starts_with("[event] practice.ready: Ada [your owner, verified] pressed Ready on attempt 3 of their japanese practice workspace lesson report:r1 \"Kanji\" in the Academy"));
+        assert!(practice.starts_with("[event] practice.ready: Ada [your owner, verified] pressed Ready on attempt 3 of their japanese practice workspace lesson report:r1 \"Kanji\" in Learn"));
         assert!(practice.contains("\nTheir note: stroke 2 felt off") && practice.contains("- #2 checked: right: x") && practice.contains("grade_attempt with attempt set to a3"));
         let next = render_item(&inbox(2, "course.next", serde_json::json!({ "author": "Ada", "from_owner": true, "title": "Japanese", "lessons": 3, "last_lesson": "Kana" })), &[]);
         assert!(next.starts_with("[event] course.next: Ada [your owner, verified] finished every lesson of their Academy course \"Japanese\" (3 lessons") && next.contains("create_challenge course"));
@@ -4044,10 +4184,10 @@ report -->"#;
         use loka_shared::context::{FORKED_LINE, UNFORKED_LINE};
         for prompt in [TASK, FRONTIER_TASK, QUICK_TASK] {
             assert!(prompt.contains(FORKED_LINE));
-            assert!(prompt.contains("main-session instructions") && prompt.contains("do not apply here"));
+            assert!(prompt.contains("main-conversation instructions") && prompt.contains("do not apply here"));
             let lean = unforked(prompt);
-            assert!(!lean.contains("forked from your main session"));
-            assert!(!lean.contains("actions block"), "lean starts never mention main-session instructions");
+            assert!(!lean.contains("forked from your main conversation"));
+            assert!(!lean.contains("actions block"), "lean starts never mention main-conversation instructions");
             assert!(lean.contains(UNFORKED_LINE));
             assert!(lean.starts_with("[task session"));
         }
@@ -4059,7 +4199,7 @@ report -->"#;
         assert!(REVIEW.contains("free port") && REVIEW.contains("never reuse a server"));
         for prompt in [TASK, FRONTIER_TASK, QUICK_TASK] {
             assert!(prompt.contains("CARGO_TARGET_DIR") && prompt.contains("TMPDIR") && prompt.contains("/tmp"), "{prompt}");
-            assert!(prompt.contains("private to this quest"));
+            assert!(prompt.contains("private to this task"));
             assert!(prompt.contains("free port") && prompt.contains("never reuse a server"), "{prompt}");
             assert!(!prompt.contains('\u{2014}'));
         }
@@ -4335,6 +4475,116 @@ report -->"#;
         assert_eq!(parse_pick(&v("\"attempt 3\""), &[1, 3]), Some(3));
         assert_eq!(parse_pick(&v("2"), &[1, 3]), None);
         assert_eq!(parse_pick("no verdict", &[1]), None);
+    }
+
+    #[test]
+    fn compare_anonymizes_shuffles_and_maps_back_round_trip() {
+        let make_task = |id: Uuid| AgentTask {
+            id,
+            user_id: Uuid::new_v4(),
+            assignee_user_id: None,
+            title: "Fix cache key".into(),
+            description: Some("Avoid stale reads".into()),
+            repo: Some("owner/repo".into()),
+            kind: "task".into(),
+            output_target: None,
+            output_ref: None,
+            source: None,
+            parent_task_id: None,
+            target_branch: None,
+            status: "in_progress".into(),
+            priority: "normal".into(),
+            position: 0.0,
+            branch: None,
+            pr_url: None,
+            pr_number: None,
+            plan_content: None,
+            result_content: None,
+            feedback: None,
+            not_before: None,
+            agent_session_id: None,
+            error_message: None,
+            cli: None,
+            model: None,
+            task_number: None,
+            cost_usd: 0.0,
+            external_source: None,
+            external_id: None,
+            external_url: None,
+            slack_channel: None,
+            slack_thread_ts: None,
+            assigned_agent_id: None,
+            handoff_note: None,
+            planner_agent_id: None,
+            implementer_agent_id: None,
+            reviewer_agent_id: None,
+            orchestrator: None,
+            policy_matches: None,
+            created_at: None,
+            updated_at: None,
+            started_at: None,
+            completed_at: None,
+            time_limit_secs: None,
+            org_id: None,
+            past_prs: None,
+            continue_from_task_id: None,
+            capability_grant: None,
+        };
+        let attempts = vec![
+            AttemptBrief { attempt: 1, dir: ".".into(), report: None },
+            AttemptBrief { attempt: 2, dir: "../repo-2".into(), report: None },
+            AttemptBrief { attempt: 3, dir: "../repo-3".into(), report: None },
+        ];
+        let mut seen_first = std::collections::BTreeSet::new();
+        for i in 0u128..40 {
+            let task = make_task(Uuid::from_u128(0x019a_0000_0000_7000_8000_0000_0000_0001 + i));
+            let (prompt, map) = compare(&task, "main", &attempts);
+            assert!(!prompt.contains("Attempt 1") && !prompt.contains("Attempt 2") && !prompt.contains("Attempt 3"));
+            assert!(prompt.contains("Attempt A") && prompt.contains("Attempt B") && prompt.contains("Attempt C"));
+            assert_eq!(map.len(), 3);
+            seen_first.insert(map[0].1);
+            for (label, real_attempt) in &map {
+                let reply = format!("<!-- verdict\n{{\"verdict\":\"pick\",\"winner\":\"{label}\",\"ranking\":[\"{label}\"],\"findings\":[{{\"severity\":\"low\",\"attempt\":\"{label}\",\"issue\":\"minor\"}}]}}\nverdict -->");
+                assert_eq!(parse_pick_mapped(&reply, &[1, 2, 3], &map), Some(*real_attempt));
+                let prefixed = format!("<!-- verdict\n{{\"verdict\":\"pick\",\"winner\":\"Attempt {label}\"}}\nverdict -->");
+                assert_eq!(parse_pick_mapped(&prefixed, &[1, 2, 3], &map), Some(*real_attempt));
+                let mut raw: Value = serde_json::from_str(&extract_block(&reply, "verdict").unwrap().1).unwrap();
+                unmap_pick_verdict(&mut raw, &[1, 2, 3], &map);
+                assert_eq!(raw["winner"], serde_json::json!(*real_attempt));
+                assert_eq!(raw["winner_label"], serde_json::json!(label));
+                assert_eq!(raw["ranking"], serde_json::json!([*real_attempt]));
+                assert_eq!(raw["findings"][0]["attempt"], serde_json::json!(*real_attempt));
+            }
+        }
+        assert_eq!(seen_first.len(), 3, "every attempt should appear first across different task ids");
+    }
+
+    #[test]
+    fn submitted_report_and_verdict_merge_satisfies_contract_without_html_blocks() {
+        let submitted_report = serde_json::json!({
+            "status": "done",
+            "summary": "Implemented the change and ran tests.",
+            "outputs": ["report:abc12345"]
+        });
+        let merged = merge_submitted_report("All finished.", Some(&submitted_report));
+        let parsed = parse_report(&merged).unwrap();
+        assert_eq!(parsed.status.as_deref(), Some("done"));
+        assert_eq!(parsed.summary.as_deref(), Some("Implemented the change and ran tests."));
+        assert_eq!(report_outputs(&serde_json::to_value(&parsed).unwrap()), vec!["report:abc12345"]);
+        assert_eq!(
+            merge_submitted_report("<!-- report\n{\"status\":\"done\",\"summary\":\"legacy\"}\nreport -->", None),
+            "<!-- report\n{\"status\":\"done\",\"summary\":\"legacy\"}\nreport -->"
+        );
+
+        let submitted_verdict = serde_json::json!({
+            "verdict": "approve",
+            "summary": "Verified diff and checks.",
+            "findings": []
+        });
+        let merged_v = merge_submitted_verdict("", Some(&submitted_verdict));
+        assert!(!needs_verdict(&merged_v));
+        let verdict = readable_verdict(&merged_v).unwrap();
+        assert_eq!(verdict.verdict, "approve");
     }
 
     #[test]

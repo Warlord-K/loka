@@ -179,11 +179,11 @@ interface PaletteAction {
 }
 
 const ROOM_HIT: Record<string, string> = {
-  question: "Question in a quest",
-  answer: "Answer in a quest",
-  decision: "Decision in a quest",
-  assumed: "Assumption in a quest",
-  needs_you: "Needs you, in a quest",
+  question: "Question in a task",
+  answer: "Answer in a task",
+  decision: "Decision in a task",
+  assumed: "Assumption in a task",
+  needs_you: "Needs you, in a task",
 };
 
 export function DesktopCommandPalette({
@@ -359,45 +359,45 @@ export function DesktopCommandPalette({
   const actions: PaletteAction[] = [
     ...boards.map((q) => ({
       id: `quest-board-${q.id}`,
-      label: `Open quest board: ${q.title}`,
+      label: `Open task board: ${q.title}`,
       hint: "",
       icon: UsersThree,
       available: canRead,
       run: () => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: q.id, agentId: q.assigned_agent_id, primary: true } })),
-      keywords: `quest room board crew questions decisions needs you members ${q.decisions?.passed_up ? "waiting answer" : ""}`,
+      keywords: `task quest room board swarm crew questions decisions needs you members ${q.decisions?.passed_up ? "waiting answer" : ""}`,
     })),
-    { id: "quest-status", label: "Change quest status", hint: "S", icon: CircleHalf, available: canWrite && questControls > 0, run: questCommand("status"), core: true },
-    { id: "quest-assign", label: "Assign quest to", hint: "A", icon: UserSwitch, available: canWrite && questControls > 0, run: questCommand("assignee"), core: true },
+    { id: "quest-status", label: "Change task status", hint: "S", icon: CircleHalf, available: canWrite && questControls > 0, run: questCommand("status"), keywords: "quest task status", core: true },
+    { id: "quest-assign", label: "Assign task to", hint: "A", icon: UserSwitch, available: canWrite && questControls > 0, run: questCommand("assignee"), keywords: "quest task assign", core: true },
     { id: "home", label: "Open Home", hint: "", icon: House, available: canWrite, run: onOpenHome, keywords: "home start dashboard overview today", core: true },
     { id: "new-tab", label: "Open a new tab", hint: `${mod} ⌥ T`, icon: Plus, available: canRead, run: () => window.dispatchEvent(new CustomEvent("world:new-tab")), group: "Create", keywords: "new tab open split view chat page browser terminal", core: true },
-    { id: "quests", label: "Open quests", hint: "Q", icon: Scroll, available: canRead, run: onOpenQuests, keywords: "board tasks work", core: true },
+    { id: "quests", label: "Open tasks", hint: "Q", icon: Scroll, available: canRead, run: onOpenQuests, keywords: "board tasks quests quest work", core: true },
     { id: "lists", label: "Open your lists (to-dos, lists, timers)", hint: "L", icon: CheckSquare, available: canWrite, run: onOpenLists, keywords: "todos reminders checklist", core: true },
-    { id: "reports", label: "Open pages", hint: "R", icon: FileText, available: canRead, run: () => openReport(), keywords: "library wiki notes docs reports", core: true },
+    { id: "reports", label: "Open pages", hint: "R", icon: FileText, available: canRead, run: () => openReport(), keywords: "library wiki notes docs reports pages", core: true },
     { id: "browser", label: "Open the browser", hint: "", icon: Globe, available: canRead, run: () => openBrowser(), keywords: "web page site internet surf profile logins chrome safari", core: true },
     { id: "workspace", label: "Open workspaces", hint: "B", icon: SquaresFour, available: canRead, run: () => window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE)), keywords: "workspace canvas board live cursors agents team channels call", core: true },
     { id: "chat", label: "Open chat", hint: "C", icon: ChatCircleDots, available: canRead, run: onOpenChat, keywords: "channels messages dm post office", core: true },
     { id: "quick", label: "Quick chat with an agent", hint: "K", icon: Lightning, available: canWrite, run: () => openQuickChat(), keywords: "aside side question ask memory throwaway research", core: true },
-    { id: "history", label: "Open session history", hint: "H", icon: ClockCounterClockwise, available: canWrite, run: onOpenHistory, keywords: "sessions runs rewind library", core: true },
-    { id: "folder-workshop", label: "Work in a folder with an agent", hint: "O", icon: Hammer, available: canWrite, run: onOpenFolderWorkshop, keywords: "workshop mac directory", core: true },
+    { id: "history", label: "Open session history", hint: "H", icon: ClockCounterClockwise, available: canWrite, run: onOpenHistory, keywords: "sessions runs rewind library main session conversation", core: true },
+    { id: "folder-workshop", label: "Work in a folder with an agent", hint: "O", icon: Hammer, available: canWrite, run: onOpenFolderWorkshop, keywords: "workshop folders mac directory", core: true },
     { id: "terminal", label: terminalsRunning ? `Terminals, ${terminalsRunning} running` : "Open terminal", hint: "T", icon: TerminalWindow, available: canTerminal, run: onOpenTerminal, keywords: "terminals shell forge console minimized hidden running show back restore", core: true },
     { id: "terminal-chat", label: "Ask an agent about the terminal", hint: "", icon: ChatCircleDots, available: canTerminal && canWrite, run: onTerminalChat, keywords: "terminal shell output error side chat quote explain" },
-    { id: "workshop", label: "Open workshop", hint: "", icon: Hammer, available: canWorkshop, run: onOpenWorkshop, keywords: "workbench files editor code", core: true },
+    { id: "workshop", label: "Open folders", hint: "", icon: Hammer, available: canWorkshop, run: onOpenWorkshop, keywords: "workshop workbench files editor code folders", core: true },
     { id: "assistant", label: "Open your main agent", hint: "P", icon: Star, available: canWrite, run: onOpenAssistant, keywords: "assistant main", core: true },
     { id: "notifications", label: "Open notifications", hint: "N", icon: Bell, available: true, run: go({ kind: "notifications" }), keywords: "bell inbox alerts unread" },
-    { id: "teams", label: "Open teams", hint: "", icon: UsersThree, available: canRead, run: go({ kind: "teams" }), keywords: "groups builders squad" },
+    { id: "teams", label: "Open teams", hint: "", icon: UsersThree, available: canRead, run: go({ kind: "teams" }), keywords: "groups builders squad crew swarm" },
     { id: "map", label: "Show or hide the map", hint: "M", icon: MapTrifold, available: true, run: go({ kind: "map" }), keywords: "minimap" },
-    { id: "travel", label: "Travel around Loka", hint: "", icon: Compass, available: true, run: go({ kind: "travel" }), keywords: "regions districts map go university workshop hilltop home" },
-    { id: "academy", label: "Open the Academy", hint: "", icon: GraduationCap, available: canWrite, run: go({ kind: "academy" }), keywords: "challenges learn university classes" },
-    { id: "progress", label: "Academy progress and XP", hint: "", icon: Trophy, available: canWrite, run: go({ kind: "academy", tab: "progress" }), keywords: "level xp unlocks cosmetics" },
+    { id: "travel", label: "Travel around Loka", hint: "", icon: Compass, available: true, run: go({ kind: "travel" }), keywords: "regions districts map go university learn academy workshop folders hilltop home" },
+    { id: "academy", label: "Open Learn", hint: "", icon: GraduationCap, available: canWrite, run: go({ kind: "academy" }), keywords: "academy challenges exercises learn university classes" },
+    { id: "progress", label: "Learn progress and XP", hint: "", icon: Trophy, available: canWrite, run: go({ kind: "academy", tab: "progress" }), keywords: "academy learn level xp unlocks cosmetics" },
     { id: "usage", label: "Usage and daily budgets", hint: "", icon: Coins, available: canWrite, run: go({ kind: "surface", surface: "usage" }), keywords: "cost spend money tokens budget limits market" },
     { id: "schedules", label: "Schedules and routines", hint: "", icon: CalendarDots, available: canWrite, run: go({ kind: "surface", surface: "schedules" }), keywords: "cron heartbeat timers clock tower" },
     { id: "feeds", label: "Feeds and webhooks", hint: "", icon: Rss, available: canWrite, run: go({ kind: "surface", surface: "feeds" }), keywords: "rss observatory" },
     { id: "devices", label: "Manage execution devices", hint: "", icon: DeviceMobile, available: canWrite, run: onOpenDevices, keywords: "runners mac computers machines" },
-    { id: "you", label: "Open settings", hint: "Y", icon: GearSix, available: true, run: onOpenYou, keywords: "settings preferences profile account you", core: true },
-    { id: "new-quest", label: mainAgent ? `New quest for ${mainAgent.name}` : "New quest", hint: "", icon: Sword, available: canWrite, run: newQuest, group: "Create", keywords: "create task assign work start" },
+    { id: "you", label: "Open settings", hint: "Y", icon: GearSix, available: true, run: onOpenYou, keywords: "settings preferences profile account you powers permissions", core: true },
+    { id: "new-quest", label: mainAgent ? `New task for ${mainAgent.name}` : "New task", hint: "", icon: Sword, available: canWrite, run: newQuest, group: "Create", keywords: "create quest task assign work start" },
     { id: "new-practice", label: "New practice with a coach", hint: "", icon: Student, available: canWrite, run: startPractice, group: "Create", keywords: "practise practice japanese kanji kana drawing handwriting sketch coach pencil pen canvas" },
     { id: "suggest-setup", label: "Suggest a setup from how I already work", hint: "", icon: PuzzlePiece, available: canWrite && !!mainAgent, run: suggestSetup, group: "Create", keywords: "onboarding scan claude code codex cursor omp skills rules mcp team import" },
-    { id: "new-agent", label: "New agent", hint: "", icon: Plus, available: canWrite, run: go({ kind: "new-agent" }), group: "Create", keywords: "create add hire resident" },
+    { id: "new-agent", label: "New agent", hint: "", icon: Plus, available: canWrite, run: go({ kind: "new-agent" }), group: "Create", keywords: "create add hire resident residents agent agents" },
     { id: "set-profile", label: "Profile settings", hint: "", icon: UserCircle, available: true, run: you("profile"), group: "Settings", keywords: "name handle email status" },
     { id: "set-main-agent", label: "Main agent settings", hint: "", icon: Star, available: canWrite, run: you("main-agent"), group: "Settings", keywords: "assistant crown" },
     { id: "set-before-big-work", label: "Before big work", hint: "", icon: FlowArrow, available: canWrite, run: you("main-agent"), group: "Settings", keywords: "ask clarify unclear just build always show plan" },
@@ -497,7 +497,7 @@ export function DesktopCommandPalette({
   const agentScore = agentMatches[0]?.score ?? 0;
   const giveTargets = useMemo(() => {
     if (!canWrite) return [];
-    const verbs = terms.filter((t) => t.length >= 3 && termsScore([t], ["give", "quest"]) > 0);
+    const verbs = terms.filter((t) => t.length >= 3 && termsScore([t], ["give", "task", "quest"]) > 0);
     if (!verbs.length) return [];
     const rest = terms.filter((t) => !verbs.includes(t) && t !== "a" && t !== "to");
     if (!rest.length) return agents.slice(0, 8);
@@ -582,11 +582,11 @@ export function DesktopCommandPalette({
     ) : null,
   );
   const giveSection = giveTargets.length > 0 ? (
-    <Command.Group heading="Give a quest" className={GROUP}>
+    <Command.Group heading="Give a task" className={GROUP}>
       {giveTargets.map((agent) => (
         <Command.Item key={agent.id} value={`give:${agent.id}`} onSelect={() => select((request) => giveQuest(agent.id, request))} className={ITEM}>
           <Sword size={17} weight="duotone" className="text-w-link" />
-          <span className="min-w-0 flex-1 truncate">Give {agent.name} a quest</span>
+          <span className="min-w-0 flex-1 truncate">Give {agent.name} a task</span>
           <AgentFace agent={agent} size={18} />
         </Command.Item>
       ))}
@@ -688,7 +688,7 @@ export function DesktopCommandPalette({
                 </HitGroup>
               )}
               {results.quests.length > 0 && (
-                <HitGroup heading="Quests">
+                <HitGroup heading="Tasks">
                   {needsYouFirst(results.quests).map((quest) => {
                     const agent = agents.find((a) => a.id === quest.assigned_agent_id);
                     const person = !agent && quest.assignee_user_id
@@ -789,7 +789,7 @@ export function DesktopCommandPalette({
                 </HitGroup>
               )}
               {academyHits.length > 0 && (
-                <HitGroup heading="Academy">
+                <HitGroup heading="Learn">
                   {academyHits.map((p) => {
                     const report = p.kind === "challenge" && typeof p.data.report_id === "string" ? p.data.report_id : null;
                     return (
@@ -798,7 +798,7 @@ export function DesktopCommandPalette({
                         value={`hit:academy:${p.id}`}
                         icon={p.kind === "adventure" ? <Compass size={16} weight="duotone" className="shrink-0 text-w-warn" /> : <GraduationCap size={16} weight="duotone" className="shrink-0 text-w-ok" />}
                         title={p.name}
-                        detail={p.kind === "adventure" ? `Course${typeof p.data.skill === "string" ? ` in ${p.data.skill}` : ""}` : `${report ? "Practice workspace lesson" : "Lesson"}${typeof p.data.skill === "string" ? ` in ${p.data.skill}` : ""}`}
+                        detail={p.kind === "adventure" ? `Course${typeof p.data.skill === "string" ? ` in ${p.data.skill}` : ""}` : `${report ? "Practice workspace" : "Exercise"}${typeof p.data.skill === "string" ? ` in ${p.data.skill}` : ""}`}
                         aside="Open"
                         onSelect={report ? () => select(() => openPractice(report)) : jump({ kind: "academy", challengeId: p.kind === "challenge" ? p.id : null, courseId: p.kind === "adventure" ? p.id : null })}
                       />
@@ -861,7 +861,7 @@ export function DesktopCommandPalette({
                 </HitGroup>
               )}
               {(results.kit?.length ?? 0) > 0 && (
-                <HitGroup heading="Skills and MCP servers">
+                <HitGroup heading="Tools and skills">
                   {results.kit?.map((k) => (
                     <HitRow
                       key={`${k.kind}:${k.id}`}
@@ -869,7 +869,7 @@ export function DesktopCommandPalette({
                       icon={k.kind === "skill" ? <PuzzlePiece size={16} weight="duotone" className="shrink-0 text-w-link" /> : <Plugs size={16} weight="duotone" className="shrink-0 text-w-link" />}
                       title={k.name}
                       detail={[k.kind === "skill" ? "Skill" : "MCP server", k.description].filter(Boolean).join(" · ")}
-                      aside={agentName(k.agent_id) ? `${agentName(k.agent_id)}'s kit` : null}
+                      aside={agentName(k.agent_id) ? `${agentName(k.agent_id)}'s tools` : null}
                       onSelect={jump({ kind: "kit", agentId: k.agent_id, id: k.id, itemKind: k.kind })}
                     />
                   ))}
