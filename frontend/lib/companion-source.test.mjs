@@ -45,6 +45,6 @@ test("claims menus and drags only when a host accepts them", (t) => {
 });
 
 test("source drag defers React drag state with requestAnimationFrame for WKWebView", () => {
-  const world = readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8");
+  const world = readFileSync(new URL("../components/world/shell/companion-store.ts", import.meta.url), "utf8");
   assert.match(world, /if \(detail\.type === "drag"\) \{\s*sourceDrag\.current = prepared;\s*window\.requestAnimationFrame\(/);
 });

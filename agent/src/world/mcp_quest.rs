@@ -731,8 +731,18 @@ mod tests {
         assert!(pick(&work, "").is_none());
     }
 
-    const TOOL_SOURCES: [&str; 17] = [
-        include_str!("mcp.rs"),
+    const TOOL_SOURCES: [&str; 27] = [
+        include_str!("mcp/mod.rs"),
+        include_str!("mcp/schema.rs"),
+        include_str!("mcp/dispatch.rs"),
+        include_str!("mcp/agents.rs"),
+        include_str!("mcp/tasks.rs"),
+        include_str!("mcp/channels.rs"),
+        include_str!("mcp/schedules.rs"),
+        include_str!("mcp/kit.rs"),
+        include_str!("mcp/rules.rs"),
+        include_str!("mcp/ui.rs"),
+        include_str!("mcp/helpers.rs"),
         include_str!("mcp_rooms.rs"),
         include_str!("mcp_control.rs"),
         include_str!("mcp_govern.rs"),

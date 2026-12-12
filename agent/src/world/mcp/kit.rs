@@ -1,0 +1,435 @@
+#[allow(unused_imports)]
+use super::*;
+
+pub(super) fn vertex_keys_note(agent: &str, wired: &[&str], left: &[&str]) -> String {
+    let mut note = String::new();
+    if !wired.is_empty() {
+        note.push_str(&format!(" Granted {} to {agent} for Google Vertex.", wired.join(", ")));
+    }
+    if !left.is_empty() {
+        let location = if left.contains(&"GOOGLE_CLOUD_LOCATION") { ", GOOGLE_CLOUD_LOCATION set to global" } else { "" };
+        note.push_str(&format!(
+            " {agent} cannot reach Google Vertex until it holds {}. Your owner stores them in Settings > Keys{location} and grants them to {agent}; an agent with manage_powers grants stored ones with grant_environment_key.",
+            left.join(", ")
+        ));
+    }
+    note
+}
+
+pub(super) fn validate_skill_name(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("skill name is required");
+    }
+    if trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+        || trimmed.starts_with('.')
+    {
+        bail!("pass an exact skill name from your skills list, not a file path");
+    }
+    let normalized = trimmed
+        .strip_suffix(".md")
+        .or_else(|| trimmed.strip_suffix(".MD"))
+        .unwrap_or(trimmed)
+        .trim();
+    if normalized.is_empty() || normalized.starts_with('.') || normalized.contains("..") {
+        bail!("pass an exact skill name from your skills list, not a file path");
+    }
+    Ok(normalized.to_string())
+}
+
+pub(super) fn select_readable_skill<'a>(
+    skills: &'a [loka_shared::world::SkillEntry],
+    wanted: &str,
+    own_notes_id: Option<Uuid>,
+) -> Result<&'a loka_shared::world::SkillEntry> {
+    let readable = |skill: &&loka_shared::world::SkillEntry| {
+        !skill.name.ends_with("-notes") || own_notes_id == Some(skill.id)
+    };
+    if let Some(found) = skills.iter().find(|skill| skill.name.eq_ignore_ascii_case(wanted)) {
+        if found.name.ends_with("-notes") && own_notes_id != Some(found.id) {
+            bail!("you can read only your own notes skill with read_my_notes");
+        }
+        return Ok(found);
+    }
+    let available: Vec<&str> = skills.iter().filter(readable).map(|skill| skill.name.as_str()).collect();
+    if available.is_empty() {
+        bail!("no skill named \"{wanted}\" is available to you (you have no skills assigned)");
+    }
+    bail!(
+        "no skill named \"{wanted}\" is available to you. Available skills: {}",
+        available.join(", ")
+    )
+}
+
+pub(super) fn format_skill_markdown(skill: &loka_shared::world::SkillEntry) -> String {
+    let trimmed = skill.body.trim_start();
+    let has_frontmatter = trimmed
+        .strip_prefix("---\n")
+        .or_else(|| trimmed.strip_prefix("---\r\n"))
+        .is_some_and(|rest| rest.lines().any(|line| line.trim_end_matches('\r') == "---"));
+    if has_frontmatter {
+        skill.body.clone()
+    } else {
+        format!(
+            "---\nname: {}\ndescription: {}\n---\n{}",
+            serde_json::to_string(&skill.name).unwrap_or_else(|_| format!("\"{}\"", skill.name)),
+            serde_json::to_string(&skill.description).unwrap_or_else(|_| format!("\"{}\"", skill.description)),
+            skill.body
+        )
+    }
+}
+
+impl Server {
+    pub(super) async fn wire_vertex_keys(&self, agent: &WorldAgent) -> Result<String> {
+        let granted: std::collections::BTreeSet<String> = self.store.environment_names_for_agent(agent.id).await?.into_iter().collect();
+        let missing: Vec<&str> = loka_shared::runners::VERTEX_FILE_ENV.into_iter().filter(|name| !granted.contains(*name)).collect();
+        if missing.is_empty() {
+            return Ok(String::new());
+        }
+        let owner = self.owner()?;
+        let stored = self.store.list_environment(owner).await?;
+        let (mut wired, mut left) = (Vec::new(), Vec::new());
+        for name in missing {
+            match stored.iter().find(|entry| entry.name == name && !entry.vault).filter(|_| self.can(powers::MANAGE_POWERS)) {
+                Some(entry) => {
+                    let ids: Vec<Uuid> = entry.agent_ids.iter().copied().chain([agent.id]).collect();
+                    self.store.set_environment_agents(owner, name, &ids).await?;
+                    wired.push(name);
+                }
+                None => left.push(name),
+            }
+        }
+        Ok(vertex_keys_note(&agent.name, &wired, &left))
+    }
+
+    pub(super) async fn call_kit(&self, name: &str, args: &Value) -> Result<String> {
+        let arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+        let need = |k: &str| arg(k).ok_or_else(|| anyhow!("{k} is required"));
+        match name {
+            "environment_keys" => {
+                if self.can(powers::OVERSEE) {
+                    let agents = self.store.list_agents_in(self.caller.org_id).await?;
+                    let entries = self.store.list_environment(self.owner()?).await?;
+                    let wanted = self
+                        .store
+                        .wanted_keys(self.owner()?)
+                        .await?
+                        .into_iter()
+                        .map(|w| format!("\n{} wants: {}", w.agent_name, w.keys.join(", ")))
+                        .collect::<String>();
+                    if entries.is_empty() {
+                        return Ok(format!("No environment keys are configured. Add them in Settings > Keys, then grant them to an agent.{wanted}"));
+                    }
+                    Ok(entries
+                        .into_iter()
+                        .map(|entry| {
+                            let granted = entry
+                                .agent_ids
+                                .iter()
+                                .filter_map(|id| agents.iter().find(|agent| agent.id == *id))
+                                .map(|agent| agent.name.as_str())
+                                .collect::<Vec<_>>();
+                            format!(
+                                "- {}: {}",
+                                entry.name,
+                                if granted.is_empty() {
+                                    "not granted".to_string()
+                                } else {
+                                    format!("granted to {}", granted.join(", "))
+                                }
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        + &wanted)
+                } else {
+                    let names = self.store.environment_names_for_agent(self.caller.id).await?;
+                    Ok(if names.is_empty() {
+                        "No environment keys are granted to you.".into()
+                    } else {
+                        names.into_iter().map(|name| format!("- {name}")).collect::<Vec<_>>().join("\n")
+                    })
+                }
+            }
+            "install_skill" => {
+                self.require(powers::INSTALL)?;
+                let global = args.get("global").and_then(Value::as_bool).unwrap_or(false);
+                self.require_global_install_access(global).await?;
+                let target = match arg("agent") {
+                    Some(agent) => Some(self.managed_agent(agent).await?),
+                    None => None,
+                };
+                let (front_name, front_desc, body) = match (arg("body"), arg("url"), arg("builtin")) {
+                    (Some(b), _, _) => loka_shared::world::parse_skill_markdown(b),
+                    (None, Some(url), _) => loka_shared::world::fetch_skill(url).await?,
+                    (None, None, Some(name)) => loka_shared::world::parse_skill_markdown(
+                        loka_shared::world::builtin_skill(name).ok_or_else(|| anyhow!("no built-in skill named {name}"))?,
+                    ),
+                    (None, None, None) => bail!("give a url, a body or a builtin"),
+                };
+                let name = arg("name").map(String::from).or(front_name).ok_or_else(|| anyhow!("name is required"))?;
+                let description = arg("description").map(String::from).or(front_desc).unwrap_or_default();
+                let skill = self
+                    .store
+                    .upsert_skill(&name, &description, &body, arg("url"), if global { "global" } else { "agent" }, self.caller.owner_user_id, self.caller.org_id)
+                    .await?;
+                match target {
+                    Some(a) => {
+                        self.store.attach_skill(a.id, skill.id, true).await?;
+                        Ok(format!("Installed skill {} for {}.", skill.name, a.name))
+                    }
+                    None => Ok(format!("Installed skill {}{}.", skill.name, if global { " for everyone" } else { "; attach it to an agent to use it" })),
+                }
+            }
+            "kit" => {
+                let owner = self.caller.owner_user_id;
+                let mine: Vec<WorldAgent> = self
+                    .store
+                    .list_agents_in(self.caller.org_id)
+                    .await?
+                    .into_iter()
+                    .filter(|a| agent_manageable_by(owner, a.owner_user_id))
+                    .collect();
+                let listed = self.store.list_mcp_servers(self.caller.org_id).await?;
+                let duplicates: Vec<String> = listed
+                    .iter()
+                    .filter_map(|s| s.duplicate_of.as_ref().map(|of| format!("- {} has the same definition as {of}; agents get it once, so uninstall one of them", s.name)))
+                    .collect();
+                let mut servers: Vec<(String, String, Vec<String>)> = listed.into_iter().map(|s| (s.name, s.scope, Vec::new())).collect();
+                let mut skills: Vec<(String, String, Vec<String>)> = self
+                    .store
+                    .visible_skills(self.caller.owner_user_id, self.admin_reach().await, self.caller.org_id)
+                    .await?
+                    .into_iter()
+                    .map(|s| (s.name, s.scope, Vec::new()))
+                    .collect();
+                for a in &mine {
+                    for s in self.store.mcp_servers_for(a.id).await? {
+                        if let Some(entry) = servers.iter_mut().find(|(name, scope, _)| *name == s.name && scope != "global") {
+                            entry.2.push(a.name.clone());
+                        }
+                    }
+                    for s in self.store.skills_for(a.id).await? {
+                        if let Some(entry) = skills.iter_mut().find(|(name, scope, _)| *name == s.name && scope != "global") {
+                            entry.2.push(a.name.clone());
+                        }
+                    }
+                }
+                let render = |title: &str, items: Vec<(String, String, Vec<String>)>| {
+                    let lines = items
+                        .into_iter()
+                        .map(|(name, scope, who)| {
+                            let reach = if scope == "global" {
+                                "everyone".to_string()
+                            } else if who.is_empty() {
+                                "nobody yet".to_string()
+                            } else {
+                                who.join(", ")
+                            };
+                            format!("- {name}: {reach}")
+                        })
+                        .collect::<Vec<_>>();
+                    format!("{title}:\n{}", if lines.is_empty() { "- none".to_string() } else { lines.join("\n") })
+                };
+                let mut text = format!("{}\n{}", render("MCP servers", servers), render("Skills", skills));
+                if !duplicates.is_empty() {
+                    text.push_str(&format!("\nDuplicates:\n{}", duplicates.join("\n")));
+                }
+                Ok(text)
+            }
+            "equip" => {
+                self.require(powers::INSTALL)?;
+                let target = self.managed_agent(need("agent")?).await?;
+                let remove = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
+                let mut done = Vec::new();
+                if let Some(name) = arg("mcp_server") {
+                    let server = self
+                        .store
+                        .list_mcp_servers(self.caller.org_id)
+                        .await?
+                        .into_iter()
+                        .find(|s| s.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| anyhow!("no MCP server named {name}; check kit"))?;
+                    if !remove {
+                        if !self.store.mcp_server_usable_by(server.id, target.owner_user_id, target.org_id).await? {
+                            bail!("{} was installed by someone else; install your own copy with install_mcp_server", server.name);
+                        }
+                        let secrets = loka_shared::environment::secret_reference_names(&server.definition)?;
+                        let granted = self.store.environment_names_for_agent(target.id).await?;
+                        let missing = secrets.into_iter().filter(|n| !granted.contains(n)).collect::<Vec<_>>();
+                        if !missing.is_empty() {
+                            bail!("{} needs {} granted to {} first (grant_environment_key)", server.name, missing.join(", "), target.name);
+                        }
+                    }
+                    self.store.attach_mcp_server(target.id, server.id, !remove).await?;
+                    done.push(format!("MCP server {}", server.name));
+                }
+                if let Some(name) = arg("skill") {
+                    let skill = self
+                        .store
+                        .visible_skills(self.caller.owner_user_id, false, self.caller.org_id)
+                        .await?
+                        .into_iter()
+                        .find(|s| s.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| anyhow!("no skill named {name}; check kit"))?;
+                    if skill.name.ends_with("-notes") && !remove {
+                        bail!("{} is an agent's notes; each agent keeps its own with update_my_notes", skill.name);
+                    }
+                    self.store.attach_skill(target.id, skill.id, !remove).await?;
+                    done.push(format!("skill {}", skill.name));
+                }
+                if done.is_empty() {
+                    bail!("name an mcp_server or a skill");
+                }
+                Ok(format!(
+                    "{} {} {}. It applies from their next session.",
+                    if remove { "Took" } else { "Gave" },
+                    done.join(" and "),
+                    if remove { format!("away from {}", target.name) } else { format!("to {}", target.name) }
+                ))
+            }
+            "grant_environment_key" => {
+                self.require(powers::MANAGE_POWERS)?;
+                let key = need("key")?;
+                let target = self.managed_agent(need("agent")?).await?;
+                let owner = self.owner()?;
+                let entry = self
+                    .store
+                    .list_environment(owner)
+                    .await?
+                    .into_iter()
+                    .find(|e| e.name == key)
+                    .ok_or_else(|| anyhow!("no environment key named {key}; your owner adds keys in Settings > Keys"))?;
+                let revoke = args.get("revoke").and_then(Value::as_bool).unwrap_or(false);
+                let mut ids: Vec<Uuid> = entry.agent_ids.into_iter().filter(|id| *id != target.id).collect();
+                if !revoke {
+                    ids.push(target.id);
+                }
+                self.store.set_environment_agents(owner, key, &ids).await?;
+                Ok(format!(
+                    "{} {key} {} {}. It applies from their next session.",
+                    if revoke { "Took" } else { "Granted" },
+                    if revoke { "away from" } else { "to" },
+                    target.name
+                ))
+            }
+            "set_omp_models" => {
+                self.require(powers::INSTALL)?;
+                let target = match arg("agent") {
+                    Some(agent) => self.managed_agent(agent).await?,
+                    None => self.caller.clone(),
+                };
+                if args.get("clear").and_then(Value::as_bool) == Some(true) {
+                    self.store.set_omp_config(target.id, None).await?;
+                    return Ok(format!("Cleared {}'s omp model config; it uses the default models from the next run.", target.name));
+                }
+                let previous = self.store.omp_config(target.id).await?;
+                let config = loka_shared::omp_config::unmask(need("config")?, previous.as_deref())?;
+                self.store.set_omp_config(target.id, Some(&config)).await?;
+                let granted: std::collections::BTreeSet<String> =
+                    self.store.environment_names_for_agent(target.id).await?.into_iter().collect();
+                let missing: Vec<String> = loka_shared::omp_config::secret_names(&config)?
+                    .difference(&granted)
+                    .cloned()
+                    .collect();
+                let models = loka_shared::omp_config::models(&config)
+                    .into_iter()
+                    .map(|m| m.id)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if missing.is_empty() {
+                    return Ok(format!("Saved {}'s omp model config. Models: {models}.", target.name));
+                }
+                let body = format!(
+                    "I found these keys in my omp model config: {}. Equip them to me?",
+                    missing.join(", ")
+                );
+                let msg = self
+                    .store
+                    .insert_message(NewMessage {
+                        agent_id: target.id,
+                        author_kind: "agent",
+                        author_user_id: None,
+                        author_agent_id: Some(target.id),
+                        body: &body,
+                        session_id: None,
+                        run_id: None,
+                        meta: json!({ "kind": "equip", "keys": missing }),
+                    })
+                    .await?;
+                self.store
+                    .emit(
+                        NewEvent::new("message.created").agent(target.id).payload(json!({
+                            "message_id": msg.id,
+                            "author": target.name,
+                            "author_kind": "agent",
+                            "author_agent_id": target.id,
+                            "author_slug": target.slug,
+                            "body": body,
+                        })),
+                        None,
+                    )
+                    .await?;
+                Ok(format!(
+                    "Saved {}'s omp model config. Models: {models}. Not equipped yet: {}. Your owner now sees an Equip card in chat; providers that need those keys are skipped until then.",
+                    target.name,
+                    missing.join(", ")
+                ))
+            }
+            "install_mcp_server" => {
+                self.require(powers::INSTALL)?;
+                let name = need("name")?;
+                let definition = args.get("definition").cloned().ok_or_else(|| anyhow!("definition is required"))?;
+                loka_shared::environment::validate_mcp_transport(&definition)?;
+                if name == "world" {
+                    bail!("that name is reserved");
+                }
+                let global = args.get("global").and_then(Value::as_bool).unwrap_or(false);
+                self.require_global_install_access(global).await?;
+                let secret_names = loka_shared::environment::secret_reference_names(&definition)?;
+                let has_secrets = !secret_names.is_empty();
+                if has_secrets && global {
+                    bail!("MCP servers with environment secret references cannot be global");
+                }
+                let target = match arg("agent") {
+                    Some(agent) => Some(self.managed_agent(agent).await?),
+                    None if has_secrets => bail!("choose an agent after granting the environment key in Settings > Keys"),
+                    None => None,
+                };
+                if let Some(target) = target.as_ref() {
+                    if has_secrets {
+                        let granted = self.store.environment_names_for_agent(target.id).await?;
+                        let missing = secret_names
+                            .iter()
+                            .filter(|name| !granted.contains(name))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        if !missing.is_empty() {
+                            bail!(
+                                "grant {} to {} in Settings > Keys first",
+                                missing.join(", "),
+                                target.name
+                            );
+                        }
+                    }
+                }
+                let server = self
+                    .store
+                    .upsert_mcp_server(name, &definition, if global { "global" } else { "agent" }, self.caller.owner_user_id, self.caller.org_id)
+                    .await?;
+                match target {
+                    Some(a) => {
+                        self.store.attach_mcp_server(a.id, server.id, true).await?;
+                        Ok(format!("Installed MCP server {} for {}. It is available from their next session.", server.name, a.name))
+                    }
+                    None => Ok(format!("Installed MCP server {}{}.", server.name, if global { " for everyone" } else { "" })),
+                }
+            }
+            other => bail!("unknown tool {other}"),
+        }
+    }
+
+}

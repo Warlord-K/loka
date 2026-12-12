@@ -223,7 +223,7 @@ test("quest cards and the board share reads, refresh from the first event, and i
 
   const boardSource = readFileSync(join(repo, "frontend/components/world/panels.tsx"), "utf8");
   const cardSource = readFileSync(join(repo, "frontend/components/world/embeds.tsx"), "utf8");
-  const dialogSource = readFileSync(join(repo, "frontend/components/world/world-game.tsx"), "utf8");
+  const dialogSource = readFileSync(join(repo, "frontend/components/world/shell/agent-dialog.tsx"), "utf8");
   const pickerSource = readFileSync(join(repo, "frontend/components/world/canvas-embed.tsx"), "utf8");
   assert.match(boardSource, /const tasks = useLiveQuests\(\) \?\? \[\]/);
   assert.doesNotMatch(boardSource.slice(boardSource.indexOf("export function QuestBoard")), /worldApi\.tasks\(\)/);

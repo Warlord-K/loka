@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+
+function worldShellSources() {
+  const shellDir = new URL("../components/world/shell/", import.meta.url);
+  const files = readdirSync(shellDir)
+    .filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+    .sort()
+    .map((name) => ({ name: `shell/${name}`, source: readFileSync(new URL(name, shellDir), "utf8") }));
+  return [{ name: "world-game.tsx", source: readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8") }, ...files];
+}
 import ts from "typescript";
 import { applyNavigationDestination, consumeMessageFocus, conversationIsForeground, foregroundWindowLayer, guardedDetailLoader, mergeReportCandidates, raiseWindowLayer, navigationRequests, reportCollection, resolveMessageJump, resolveExactDestination, revealExactMap, runNavigation } from "./exact-world-navigation.ts";
 import { damerauLevenshtein, paletteScore, termsScore, words } from "./palette-search.ts";
@@ -299,34 +308,39 @@ test("controlled detail readers use the guarded API facade", () => {
   const collections = facadeRegistrations(facade, "navigationCollections");
   assert.ok(registrations.size > 0);
   assert.ok(collections.size > 0);
-  const world = readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8");
+  const shellFiles = worldShellSources();
+  const navStore = readFileSync(new URL("../components/world/shell/navigation-store.ts", import.meta.url), "utf8");
+  const shellProvider = readFileSync(new URL("../components/world/shell/world-shell-provider.tsx", import.meta.url), "utf8");
   const reports = readFileSync(new URL("../components/world/reports-ui.tsx", import.meta.url), "utf8");
   const lists = readFileSync(new URL("../components/world/items-ui.tsx", import.meta.url), "utf8");
   const chat = readFileSync(new URL("../components/world/chat.tsx", import.meta.url), "utf8");
   const quest = readFileSync(new URL("../components/world/quest-room.tsx", import.meta.url), "utf8");
   const thread = readFileSync(new URL("../components/world/thread-panel.tsx", import.meta.url), "utf8");
-  assert.deepEqual(detailBoundaryViolations(world, null, registrations), []);
+  for (const file of shellFiles) {
+    assert.deepEqual(detailBoundaryViolations(file.source, null, registrations), [], file.name);
+    assert.deepEqual(detailBoundaryViolations(file.source, null, collections, ["loadChatUnread"]), [], file.name);
+  }
   assert.deepEqual(detailBoundaryViolations(reports, null, registrations), []);
   assert.deepEqual(detailBoundaryViolations(lists, null, registrations), []);
   assert.deepEqual(detailBoundaryViolations(chat, null, registrations), []);
   assert.deepEqual(detailBoundaryViolations(quest, null, registrations), []);
   assert.deepEqual(detailBoundaryViolations(thread, null, registrations), []);
-  assert.deepEqual(detailBoundaryViolations(world, null, collections, ["loadChatUnread"]), []);
-  assert.match(world, /const questRoomOpen = [^;]+;[\s\S]+sideHostRef\.current = [^;]+questRoomOpen;/);
+  assert.match(navStore, /const questRoomOpen = [^;]+;/);
+  assert.match(shellProvider, /sideHostRef\.current = [^;]+questRoomOpen;/);
 });
 
 test("room message links and search hits share the guarded quest opener", () => {
   const facade = readFileSync(new URL("./navigation-details.ts", import.meta.url), "utf8");
   const api = readFileSync(new URL("./world.ts", import.meta.url), "utf8");
-  const world = readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8");
+  const resolver = readFileSync(new URL("../components/world/shell/navigation-resolver.ts", import.meta.url), "utf8");
   const palette = readFileSync(new URL("../components/world/desktop-command-palette.tsx", import.meta.url), "utf8");
-  const roomBranch = world.indexOf("if (link.task_id)");
-  const channelBranch = world.indexOf("if (link.channel_id && Number.isSafeInteger(messageId))", roomBranch);
-  const agentBranch = world.indexOf("else if (link.agent_id)", channelBranch);
+  const roomBranch = resolver.indexOf("if (link.task_id)");
+  const channelBranch = resolver.indexOf("if (link.channel_id && Number.isSafeInteger(messageId))", roomBranch);
+  const agentBranch = resolver.indexOf("else if (link.agent_id)", channelBranch);
   assert.ok(roomBranch > 0 && channelBranch > roomBranch && agentBranch > channelBranch);
-  assert.match(world, /target\.kind === "quest"[\s\S]+resolved = \{ kind: "quest", id: page\.task\.id, agentId: page\.task\.assigned_agent_id, page, item: target\.item \}/);
-  assert.match(world, /navigationDetails\.quest\(details, link\.task_id, undefined, undefined, link\.ref\)/);
-  assert.match(world, /id: page\.room\.task_id \?\? page\.task\.id[\s\S]+item: link\.ref/);
+  assert.match(resolver, /target\.kind === "quest"[\s\S]+return \{ kind: "quest", id: page\.task\.id, agentId: page\.task\.assigned_agent_id, page, item: target\.item \}/);
+  assert.match(resolver, /navigationDetails\.quest\(details, link\.task_id, undefined, undefined, link\.ref\)/);
+  assert.match(resolver, /id: page\.room\.task_id \?\? page\.task\.id[\s\S]+item: link\.ref/);
   assert.match(facade, /worldApi\.questRoom\(id, after, since, focus\)/);
   assert.match(api, /if \(focus\) q\.set\("focus", focus\)/);
   assert.match(palette, /value={`hit:message:\$\{hit\.ref\}`}[\s\S]+onSelect=\{\(\) => selectRecord\(\(\) => openMessage\(hit\)\)\}/);
@@ -366,10 +380,13 @@ test("collection boundary rejects a module-level controller bypass", () => {
 });
 
 test("foreground state changes stay inside navigation controller sinks", () => {
-  const source = readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8");
-  const result = foregroundBoundaryViolations(source);
-  assert.ok(result.protectedCount > 0);
-  assert.deepEqual(result.violations, []);
+  let protectedCount = 0;
+  for (const file of worldShellSources()) {
+    const result = foregroundBoundaryViolations(file.source);
+    protectedCount += result.protectedCount;
+    assert.deepEqual(result.violations, [], file.name);
+  }
+  assert.ok(protectedCount > 0);
 });
 
 test("foreground boundary rejects escaped handlers and delayed completions", () => {
@@ -861,7 +878,7 @@ test("current navigation failures carry their error into a retry and stale failu
 });
 
 test("workspace navigation reserves missing links for 404 and guards transient retries", () => {
-  const source = readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../components/world/shell/navigation-store.ts", import.meta.url), "utf8");
   const reports = readFileSync(new URL("../components/world/reports-ui.tsx", import.meta.url), "utf8");
   assert.match(source, /error instanceof ReportError && error\.status === 404/);
   assert.match(source, /onClick: \(\) => \{\s+if \(request\.current\(\)\) void navigateRef\.current\(target\);/);
@@ -903,10 +920,11 @@ test("report link catalogs load on demand and visible report switches resolve fi
 
 test("missing workspace wiki links navigate to a report draft", () => {
   const source = readFileSync(new URL("../components/world/reports-ui.tsx", import.meta.url), "utf8");
-  const world = readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8");
+  const types = readFileSync(new URL("../components/world/shell/types.ts", import.meta.url), "utf8");
+  const navStore = readFileSync(new URL("../components/world/shell/navigation-store.ts", import.meta.url), "utf8");
   assert.match(source, /requestSelection\(\{ id: null, collection: "reports", draft: \{ title, folder:/);
-  assert.match(world, /type ReportTarget = \{[\s\S]*draft\?: \{ title: string; folder: string \}/);
-  assert.match(world, /setReports\(\{[\s\S]*draft: destination\.draft/);
+  assert.match(types, /type ReportTarget = \{[\s\S]*draft\?: \{ title: string; folder: string \}/);
+  assert.match(navStore, /setReports\(\{[\s\S]*draft: destination\.draft/);
 });
 
 test("Cmd+K search matches typos and ranks exact > prefix > substring > typo", () => {

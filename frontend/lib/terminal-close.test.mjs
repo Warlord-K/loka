@@ -229,13 +229,16 @@ test("hiding the terminal for another window keeps an open one alive and never m
 });
 
 test("the game moves the terminal only through the presence reducer and the panel's closer", () => {
-  const game = readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(game, /setTerminalOpen|terminalKept/);
-  assert.match(game, /useReducer\(nextPresence, "closed"\)/);
-  assert.match(game, /\{presenceMounted\(terminalPresence\) &&/);
-  assert.match(game, /closeTerminal: \(\) => moveTerminal\("cover"\)/);
-  assert.doesNotMatch(game, /terminalDocked|terminalPlace|DockFrame/);
-  assert.match(game, /terminalFront\) terminalCloser\.current\?\.\("outside"\)/);
+  const navStore = readFileSync(new URL("../components/world/shell/navigation-store.ts", import.meta.url), "utf8");
+  const surfaceHost = readFileSync(new URL("../components/world/shell/surface-host.tsx", import.meta.url), "utf8");
+  const world = readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8");
+  const combined = `${world}\n${navStore}\n${surfaceHost}`;
+  assert.doesNotMatch(combined, /setTerminalOpen|terminalKept/);
+  assert.match(navStore, /useReducer\(nextPresence, "closed"\)/);
+  assert.match(surfaceHost, /\{presenceMounted\(nav\.terminalPresence\) &&/);
+  assert.match(navStore, /closeTerminal: \(\) => moveTerminal\("cover"\)/);
+  assert.doesNotMatch(combined, /terminalDocked|terminalPlace|DockFrame/);
+  assert.match(navStore, /terminalFront\) terminalCloser\.current\?\.\("outside"\)/);
 });
 
 test("after a reload the saved layout and the Mac's live shells give the running count", () => {

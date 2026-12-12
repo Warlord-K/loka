@@ -612,14 +612,25 @@ mod tests {
         }
     }
 
+    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read world dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().and_then(|n| n.to_str()) != Some("tests") {
+                    collect_rs_files(&path, out);
+                }
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
     fn extract_world_tool_names() -> BTreeSet<String> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/world");
+        let mut files = Vec::new();
+        collect_rs_files(&dir, &mut files);
         let mut names = BTreeSet::new();
-        for entry in std::fs::read_dir(&dir).expect("read agent/src/world").flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-                continue;
-            }
+        for path in files {
             let source = std::fs::read_to_string(&path).expect("read world rs");
             let prod = strip_cfg_test_blocks(&source);
             let mut rest = prod.as_str();

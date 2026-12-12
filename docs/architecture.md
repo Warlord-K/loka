@@ -19,6 +19,6 @@ Loka runs persistent agents (the **World**) for one person on one Mac. The deskt
 | Desktop app (Tauri) | `desktop/` | Starts and supervises Postgres, the API, the web app and the runner; workbench, terminal, folder sessions, Slack capture |
 | API (Rust, Axum) | `api/` | REST, server-sent events, the runner API, external MCP endpoint, Linear and ClickUp webhooks; applies `migrations/` at startup |
 | Runner (Rust) | `agent/` | Leases jobs, drives the CLIs, worktrees, publishing; stdio MCP server for World tools; MCP hub |
-| Shared crate (Rust) | `shared/` | All SQL and domain logic (`WorldStore` in `shared/src/world.rs`) |
+| Shared crate (Rust) | `shared/` | All SQL and domain logic (`WorldStore` in `shared/src/world/`) |
 | Web app (Next.js) | `frontend/` | The pixel world, chat, quests, reports and settings |
 | Postgres 17 | `migrations/` | Source of truth; triggers drive every wakeup |

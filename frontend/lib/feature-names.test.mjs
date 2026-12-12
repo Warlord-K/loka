@@ -10,7 +10,10 @@ const TEXT = new Set([".ts", ".tsx", ".swift", ".md", ".txt", ".rs"]);
 const COPY_DIRS = ["frontend/components", "frontend/app", "frontend/lib", "ios/App", "ios/Shared", "ios/Watch", "skills", "agent/templates"];
 const COPY_FILES = ["shared/src/features.rs", "shared/src/cleanup.rs", "shared/src/readiness.rs", "shared/src/onboarding.rs", "shared/src/powers.rs", "shared/src/starter_team.rs", "shared/src/practice.rs", "agent/src/world/prompts.rs"];
 const TOOL_FILE = /^(mcp.*|.*_tools|tool_catalog)\.rs$/;
-const toolFiles = () => readdirSync(join(repo, "agent/src/world")).filter((name) => TOOL_FILE.test(name)).map((name) => `agent/src/world/${name}`);
+const toolFiles = () => [
+  ...readdirSync(join(repo, "agent/src/world")).filter((name) => TOOL_FILE.test(name)).map((name) => `agent/src/world/${name}`),
+  ...readdirSync(join(repo, "agent/src/world/mcp")).filter((name) => name.endsWith(".rs")).map((name) => `agent/src/world/mcp/${name}`),
+];
 
 function shipped(path, text) {
   if (extname(path) !== ".rs") return text;
@@ -142,6 +145,6 @@ test("plain-English product names are used across Web UI, iOS, docs, templates a
 
 test("the guard reads every agent tool description and how-to file", () => {
   const tools = toolFiles();
-  assert.ok(tools.includes("agent/src/world/mcp.rs") && tools.includes("agent/src/world/mcp_control.rs") && tools.includes("agent/src/world/canvas_tools.rs"));
-  assert.ok(tools.length >= 8);
+  assert.ok(tools.includes("agent/src/world/mcp/mod.rs") && tools.includes("agent/src/world/mcp/schema.rs") && tools.includes("agent/src/world/mcp_control.rs") && tools.includes("agent/src/world/canvas_tools.rs"));
+  assert.ok(tools.length >= 16);
 });

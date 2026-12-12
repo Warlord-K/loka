@@ -1,0 +1,315 @@
+"use client";
+
+import { Fragment } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  allTabs,
+  centerIndex,
+  dissolveGroup,
+  groupTabKeys,
+  makeTab,
+  moveTab,
+  newGroup,
+  openBeside,
+  openTab,
+  paneOf,
+  rehomeHiddenMain,
+  showTab,
+  tabShown,
+  ungroupTab,
+  updateGroup,
+} from "@/lib/companion";
+import { cn } from "@/lib/utils";
+import { AwayCard } from "../away-card";
+import { BrowserViews } from "../browser-view";
+import { ConfirmDialog, ConfirmHost } from "../confirm-dialog";
+import { DesktopCommandPalette } from "../desktop-command-palette";
+import { DockMenu, NewTabMenu, SourceMenu, TabGroupMenu, TabListMenu } from "../dock-menu";
+import { FindBar } from "../find-bar";
+import { GlobalDictation } from "../global-dictation";
+import { Toasts } from "../hud";
+import { OfferCard } from "../loka-ui";
+import { BOTTOM_TOAST_MOTION, MODAL_MOTION, POPOVER_MOTION, SCRIM_MOTION } from "../motion";
+import { ProSheet } from "../pro-sheet";
+import { SCRIM } from "../styles";
+import { OfflineBanner } from "../offline-banner";
+import { NotificationsPanel } from "../panels";
+import { QuoteSelection } from "../quote";
+import { ownsAgent } from "../scope";
+import { ShortcutSheet } from "../shortcuts";
+import { TodoPeek } from "../todos-ui";
+import { SpeechPill } from "../voice-ui";
+import { WorldSplash } from "../world-splash";
+import { focusCompanionTabButton } from "./helpers";
+import { useSurfaceRenderers } from "./surface-renderers";
+import { HUD_FADE } from "./types";
+import { useWorldShell } from "./world-shell-provider";
+
+export function ShellOverlays() {
+  const {
+    data,
+    nav,
+    companionStore,
+    engine,
+    voice,
+    tabbed,
+    chatTabFor,
+    closeCompanionTab,
+    closeCompanionTabs,
+    terminalDevices,
+    homeInFront,
+    bare,
+    hudHide,
+  } = useWorldShell();
+  const { splitTabTo, setGroupCollapsed, newTabChoices } = useSurfaceRenderers();
+  const { me, agents, allAgents, assistant, canRead, canWrite, isAdmin, notes, loadNotes, pushToast } = data;
+  const {
+    companionRef,
+    changeCompanion,
+    setCenterHosted,
+    confirmRequest,
+    setConfirmRequest,
+    newTabAt,
+    setNewTabAt,
+    sourceMenu,
+    setSourceMenu,
+    placePreparedSource,
+    tabList,
+    setTabList,
+    dockMenu,
+    setDockMenu,
+    tabGroupMenu,
+    setTabGroupMenu,
+    canCloseAllTabs,
+    tabShellsFor,
+    animateTabsOut,
+  } = companionStore;
+
+  return (
+    <>
+      <AnimatePresence>
+        {nav.notesOpen && (
+          <Fragment key="notes">
+            <div className="absolute inset-0 z-45" onPointerDown={nav.closeNotes} />
+            <motion.div {...POPOVER_MOTION} className={cn("absolute z-50 flex max-h-[min(70vh,36rem)] w-[min(24rem,calc(100%-1.5rem))]", bare ? "left-3 top-14 origin-top-left" : "right-2 top-2 origin-top-right")}>
+              <NotificationsPanel notes={notes} agents={agents} onChanged={loadNotes} onClose={nav.closeNotes} onOpenAgent={nav.openAgent} />
+            </motion.div>
+          </Fragment>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {engine.offer && (
+          <motion.div
+            key={engine.offer.challengeId}
+            {...BOTTOM_TOAST_MOTION}
+            aria-hidden={nav.overlay || undefined}
+            className={cn("pointer-events-none fixed inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 flex justify-center px-3 sm:absolute sm:bottom-4", HUD_FADE, hudHide)}
+          >
+            <OfferCard
+              title={engine.offer.title}
+              minutes={engine.offer.minutes}
+              from={assistant?.name ?? "A mentor"}
+              onDismiss={engine.dismissOffer}
+              onAccept={() => {
+                const challengeId = engine.offer!.challengeId;
+                engine.dismissOffer();
+                void nav.navigate({ kind: "academy", target: { challengeId } });
+              }}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {nav.todoPeek && (
+          <TodoPeek
+            key={nav.todoPeek}
+            id={nav.todoPeek}
+            agents={allAgents}
+            onClose={() => nav.setTodoPeek(null)}
+            onExpand={() => {
+              const id = nav.todoPeek;
+              nav.setTodoPeek(null);
+              window.dispatchEvent(new CustomEvent("world:todo-focus", { detail: { id, full: true } }));
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      <SpeechPill status={voice.speechStatus} talk={voice.talk.state} onCancel={voice.talk.cancel} />
+      <GlobalDictation />
+      <AwayCard meId={me?.id ?? null} agents={agents} ready={(engine.inside || nav.windowOpen) && canWrite} hold={() => homeInFront.current} onAway={nav.setAwayDigest} openRequest={nav.awayRequest} />
+      <QuoteSelection />
+      <BrowserViews agents={allAgents} />
+
+      <DesktopCommandPalette
+        open={nav.paletteOpen}
+        initialSearch={nav.paletteQuery}
+        canWorkshop={canWrite}
+        onOpenWorkshop={() => {
+          const target = nav.dialog?.kind === "resident" ? nav.dialog.id : engine.focus?.kind === "resident" ? engine.focus.id : engine.scene?.placeId.startsWith("house:") ? engine.scene.placeId.slice(6) : null;
+          nav.openWorkshopFromPalette(target);
+        }}
+        agents={agents}
+        canRead={canRead}
+        canWrite={canWrite}
+        isAdmin={isAdmin}
+        onOpenChange={(open, request) => nav.openPaletteState(open, request)}
+        onBeginNavigation={nav.cancelPendingNavigation}
+        onOpenAgent={nav.openAgent}
+        onOpenHome={nav.openHomeFromPalette}
+        onOpenQuests={nav.openQuestsFromPalette}
+        onOpenChat={nav.openChatFromPalette}
+        onOpenHistory={nav.openHistoryFromPalette}
+        onOpenFolderWorkshop={nav.openFolderShopFromPalette}
+        onOpenAssistant={nav.summonAssistant}
+        onOpenYou={nav.openSettings}
+        onOpenDevices={nav.openDevices}
+        onOpenPro={() => nav.openProAuxiliary()}
+        onOpenLists={nav.openListsFromPalette}
+        onOpenTerminal={() => nav.openTerminal()}
+        onTerminalChat={() => {
+          const chat = chatTabFor(nav.sideId);
+          if (!tabbed || nav.benchOver || !chat) {
+            nav.openTerminal();
+            return;
+          }
+          const terminal = makeTab("terminal", null, "Terminal")!;
+          nav.startTerminalInTab(() => {
+            setCenterHosted(true);
+            changeCompanion((c) => {
+              const opened = openTab(c, terminal, centerIndex(c));
+              return rehomeHiddenMain(openBeside(opened, chat, "right", paneOf(opened, terminal.key)));
+            });
+          });
+        }}
+        onTerminal={(command) => nav.runTerminalCommand(command)}
+        terminalDevices={terminalDevices}
+        canTerminal={canWrite && nav.terminalFeature?.state !== "unavailable"}
+        browserAgents={nav.browserFeature?.state === "ready" ? agents.filter((a) => ownsAgent(a, me?.id)) : []}
+        onOpenShortcuts={(request) => nav.openShortcutsAuxiliary(request)}
+        mainAgent={assistant}
+        onJump={(to, request) => {
+          const navigation = request ?? nav.cancelPendingNavigation();
+          if (to.kind === "rules") return nav.openSection("world-rules", to.id, navigation);
+          if (to.kind === "device") return nav.openSection("world-devices", to.id, navigation);
+          if (to.kind === "you") return nav.openYouPageFromPalette(to.focus ?? `page:${to.page}`, navigation);
+          if (to.kind === "map") return nav.toggleMapFromPalette(navigation);
+          if (to.kind === "music") return nav.openMusicFromPalette(navigation);
+          if (to.kind === "notifications") return nav.openNotesAuxiliary(navigation);
+          if (to.kind === "academy") return void nav.navigate({ kind: "academy", target: { tab: to.tab, challengeId: to.challengeId ?? null, courseId: to.courseId ?? null } }, navigation);
+          if (to.kind === "teams" && to.id) return void nav.navigate({ kind: "team", id: to.id }, navigation);
+          if (to.kind === "list" || to.kind === "region" || to.kind === "place") return void nav.navigate({ kind: to.kind, id: to.id }, navigation);
+          if ((to.kind === "schedules" || to.kind === "feeds" || to.kind === "kit") && !data.agentsRef.current.some((a) => a.id === to.agentId)) {
+            pushToast({ id: Date.now(), text: "Link unavailable" });
+            return;
+          }
+          nav.openPaletteSheetJump(() => {
+            if (to.kind === "schedules" || to.kind === "feeds") return { kind: "agents", surface: to.kind, agentId: to.agentId, focusId: to.id };
+            if (to.kind === "kit") return { kind: "kit", agentId: to.agentId, focus: { id: to.id, kind: to.itemKind } };
+            if (to.kind === "teams") return "teams";
+            if (to.kind === "surface") return { kind: "agents", surface: to.surface };
+            if (to.kind === "travel") return "travel";
+            return "new-agent";
+          }, navigation);
+        }}
+      />
+
+      <ConfirmDialog request={confirmRequest} onDone={() => setConfirmRequest(null)} />
+      <ConfirmHost />
+      <NewTabMenu at={newTabAt} onClose={() => setNewTabAt(null)} choices={newTabAt ? newTabChoices(newTabAt.pane) : []} />
+      <SourceMenu
+        at={sourceMenu?.at ?? null}
+        onClose={() => setSourceMenu(null)}
+        onHere={(pane) => {
+          if (!sourceMenu) return false;
+          return placePreparedSource(sourceMenu.prepared, (current, key) => moveTab(current, key, pane));
+        }}
+        onCenter={() => {
+          if (!sourceMenu) return false;
+          return placePreparedSource(sourceMenu.prepared, (current, key) => moveTab(current, key, centerIndex(current)));
+        }}
+      />
+      <TabListMenu
+        at={tabList}
+        onClose={() => setTabList(null)}
+        onFocus={(key) => {
+          changeCompanion((current) => {
+            const pane = paneOf(current, key);
+            if (pane < 0) return current;
+            return showTab(current, pane, key);
+          });
+          focusCompanionTabButton(key);
+        }}
+        onCopy={(key) => {
+          void navigator.clipboard.writeText(key).then(() => pushToast({ id: Date.now(), text: "Tab key copied." })).catch(() => {});
+        }}
+      />
+      <DockMenu
+        at={dockMenu}
+        onClose={() => setDockMenu(null)}
+        onSplit={splitTabTo}
+        onCloseTab={closeCompanionTab}
+        onMain={(key, agentId) => {
+          closeCompanionTab(key);
+          nav.openAgent(agentId);
+        }}
+        onGroup={(key) => changeCompanion((c) => newGroup(c, key))}
+        onUngroup={(key) => changeCompanion((c) => ungroupTab(c, key))}
+      />
+      <TabGroupMenu
+        at={tabGroupMenu}
+        onClose={() => setTabGroupMenu(null)}
+        onRename={(id, name) => changeCompanion((c) => updateGroup(c, id, { name }))}
+        onColor={(id, color) => {
+          changeCompanion((c) => updateGroup(c, id, { color }));
+          setTabGroupMenu((at) => (at && at.group.id === id ? { ...at, group: { ...at.group, color } } : at));
+        }}
+        onCollapse={(id, collapsed) => setGroupCollapsed(id, collapsed)}
+        onUngroup={(id) => changeCompanion((c) => dissolveGroup(c, id))}
+        onCloseGroup={(id) => {
+          const keys = groupTabKeys(companionRef.current, id);
+          if (!canCloseAllTabs(companionRef.current, keys)) return;
+          animateTabsOut(tabShellsFor(keys), () => closeCompanionTabs(keys));
+        }}
+      />
+      <AnimatePresence>
+        {nav.proOpen && (
+          <motion.div
+            key="pro"
+            {...SCRIM_MOTION}
+            className={cn(SCRIM, "z-50 p-4")}
+            onPointerDown={(e) => {
+              if (e.target === e.currentTarget) nav.closePro();
+            }}
+          >
+            <motion.div {...MODAL_MOTION} className="flex w-full max-w-md justify-center">
+              <ProSheet onClose={nav.closePro} />
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>{nav.shortcutsOpen && <ShortcutSheet key="shortcuts" onClose={nav.closeShortcuts} />}</AnimatePresence>
+      <FindBar onNoScope={nav.openPalette} />
+    </>
+  );
+}
+
+export function ShellGlobalOverlays() {
+  const { data, nav, companionStore, engine, desktopApp } = useWorldShell();
+  return (
+    <>
+      <div className="pointer-events-none fixed inset-x-0 top-[max(0.625rem,env(safe-area-inset-top))] z-99 flex justify-center px-3 sm:px-4">
+        <OfflineBanner controlPlane={data.controlPlane} onHeightChange={data.setBannerHeight} />
+      </div>
+      <Toasts
+        toasts={data.toasts}
+        dismiss={data.dismissToast}
+        bannerHeight={data.bannerHeight}
+        avoidBottom={desktopApp && (nav.browserFrontRef.current || allTabs(companionStore.companion).some((t) => t.kind === "web" && tabShown(companionStore.companion, t.key)))}
+      />
+      <AnimatePresence>{(engine.engineGen === 0 || !companionStore.restoreSettled || !data.loaded) && <WorldSplash key="splash" exit />}</AnimatePresence>
+    </>
+  );
+}

@@ -9,8 +9,6 @@ use crate::conditional_schedules::Condition;
 use crate::watches::Watch;
 use crate::world::{AgentSchedule, NewEvent, WorldStore};
 
-type ClearedWait = (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<String>);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DurableWaitKind {
@@ -442,8 +440,9 @@ impl WorldStore {
                 Ok(true)
             }
             DurableWaitKind::Condition => {
+                type ConditionRow = (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<String>);
                 let mut tx = self.pool().begin().await?;
-                let row: Option<ClearedWait> = sqlx::query_as(
+                let row: Option<ConditionRow> = sqlx::query_as(
                     "DELETE FROM schedules
                      WHERE id = $1 AND agent_id = $2 AND target_session_id IS NOT NULL
                      RETURNING task_id, target_session_id, run_id, wait_reason",

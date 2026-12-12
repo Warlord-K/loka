@@ -43,7 +43,7 @@ mod teams_tools;
 #[path = "world/tool_catalog.rs"]
 pub mod tool_catalog;
 
-#[path = "world/mcp.rs"]
+#[path = "world/mcp/mod.rs"]
 pub mod mcp;
 
 #[path = "world/hooks.rs"]

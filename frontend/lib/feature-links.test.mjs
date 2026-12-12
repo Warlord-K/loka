@@ -75,7 +75,7 @@ test("quest completion summaries use the same rich feature-link opener", () => {
 });
 
 test("workspace chat cards carry their focused item into exact navigation", () => {
-  const game = readFileSync(new URL("../components/world/world-game.tsx", import.meta.url), "utf8");
-  assert.match(game, /navigateRef\.current\(\{ kind: "report", id, item: detail\?\.item \?\? null, workspace: true \}\)/);
-  assert.match(game, /item: validFeatureItem\(item\) \? item : null/);
+  const listeners = readFileSync(new URL("../components/world/shell/use-navigation-listeners.ts", import.meta.url), "utf8");
+  assert.match(listeners, /navigateRef\.current\(\{ kind: "report", id, item: detail\?\.item \?\? null, workspace: true \}\)/);
+  assert.match(listeners, /item: validFeatureItem\(item\) \? item : null/);
 });
