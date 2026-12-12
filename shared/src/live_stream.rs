@@ -56,31 +56,46 @@ pub struct LiveTarget {
     pub reply_to: Option<Uuid>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunLivePayload {
+    pub kind: LiveKind,
+    pub run_kind: String,
+    pub block_id: u32,
+    pub seq: u32,
+    pub delta: String,
+    pub done: bool,
+    pub started_at_ms: u64,
+    pub chat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_surface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_session_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<Uuid>,
+}
+
 impl LiveFrame {
+    pub fn live_payload(&self, target: &LiveTarget) -> RunLivePayload {
+        RunLivePayload {
+            kind: self.kind,
+            run_kind: target.run_kind.clone(),
+            block_id: self.block_id,
+            seq: self.seq,
+            delta: self.delta.clone(),
+            done: self.done,
+            started_at_ms: self.started_at_ms,
+            chat: target.chat,
+            chat_surface: target.chat_surface.clone(),
+            duration_ms: self.duration_ms,
+            quick_session_id: target.quick_session_id,
+            reply_to: target.reply_to,
+        }
+    }
+
     pub fn payload(&self, target: &LiveTarget) -> Value {
-        let mut obj = json!({
-            "kind": self.kind.as_str(),
-            "run_kind": target.run_kind,
-            "block_id": self.block_id,
-            "seq": self.seq,
-            "delta": self.delta,
-            "done": self.done,
-            "started_at_ms": self.started_at_ms,
-            "chat": target.chat,
-        });
-        if let Some(surface) = target.chat_surface.as_deref() {
-            obj["chat_surface"] = json!(surface);
-        }
-        if let Some(duration) = self.duration_ms {
-            obj["duration_ms"] = json!(duration);
-        }
-        if let Some(quick) = target.quick_session_id {
-            obj["quick_session_id"] = json!(quick);
-        }
-        if let Some(reply_to) = target.reply_to {
-            obj["reply_to"] = json!(reply_to);
-        }
-        obj
+        serde_json::to_value(self.live_payload(target)).unwrap_or_else(|_| json!({}))
     }
     pub fn redacted(&self, redactor: &Redactor) -> Self {
         let mut copy = self.clone();

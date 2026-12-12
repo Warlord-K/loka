@@ -1179,7 +1179,7 @@ export function ChatPanel({
             value={filter}
             onChange={setFilter}
             placeholder="Find a chat"
-            className="mb-4 shrink-0"
+            className="mb-4 w-full max-w-xs shrink-0"
             onEnter={() => asideRef.current?.querySelector<HTMLButtonElement>("button[data-chat-item]")?.click()}
             onArrowDown={() => asideRef.current?.querySelector<HTMLButtonElement>("button[data-chat-item]")?.focus()}
           />

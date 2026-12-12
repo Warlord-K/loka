@@ -162,6 +162,31 @@ pub struct WorldAgent {
     pub is_main: bool,
     pub jobs: Value,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentView {
+    #[serde(flatten)]
+    pub agent: WorldAgent,
+    pub cost_usd: f64,
+    pub tokens: i64,
+    #[serde(rename = "input_tokens")]
+    pub measured_input_tokens: Option<i64>,
+    #[serde(rename = "cached_input_tokens")]
+    pub measured_cached_input_tokens: Option<i64>,
+    pub pending_switch: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentJob {
+    pub run_id: Uuid,
+    pub session_id: Option<Uuid>,
+    pub task_id: Option<Uuid>,
+    pub kind: String,
+    pub status: String,
+    pub title: Option<String>,
+    pub activity: Option<String>,
+    pub waiting: Option<String>,
+    pub started_at: DateTime<Utc>,
+}
 
 fn default_quest_context() -> String {
     crate::context::QuestContext::default().as_str().to_string()
@@ -676,7 +701,7 @@ fn shares_folder_sql(held: &str, session: &str) -> String {
     )
 }
 
-fn writes_folder_sql(run: &str, session: &str) -> String {
+pub(crate) fn writes_folder_sql(run: &str, session: &str) -> String {
     format!("({run}.kind IN {WRITER_KINDS_SQL} AND {session}.role = 'task' AND NULLIF(BTRIM({session}.working_dir), '') IS NOT NULL)")
 }
 
@@ -729,7 +754,7 @@ pub fn folder_free_sql(run: &str, session: &str) -> String {
     )
 }
 
-fn folder_lock_sql(runner: &str, folder: &str) -> String {
+pub(crate) fn folder_lock_sql(runner: &str, folder: &str) -> String {
     format!("hashtextextended('loka-folder:' || COALESCE({runner}::text, '') || ':' || {folder}, 0)")
 }
 
@@ -1956,8 +1981,92 @@ pub struct WorldRule {
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<Value>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
+pub fn normalize_domain_slug(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_whitespace() { '-' } else { c })
+        .collect();
+    let mut collapsed = String::with_capacity(cleaned.len());
+    let mut prev_dash = false;
+    for ch in cleaned.chars() {
+        if ch == '-' {
+            if !prev_dash && !collapsed.is_empty() {
+                collapsed.push('-');
+                prev_dash = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_dash = false;
+        }
+    }
+    let slug = collapsed.trim_end_matches('-');
+    if slug.is_empty() || slug.len() > 64 {
+        return None;
+    }
+    let bytes = slug.as_bytes();
+    if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
+        return None;
+    }
+    if bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_') {
+        Some(slug.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn clean_rule_domain(raw: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = raw.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let valid = !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_');
+    if valid {
+        Ok(Some(lower))
+    } else {
+        Err(anyhow::anyhow!(
+            "rule domain must be 1 to 64 lowercase letters, digits, hyphens or underscores (for example ops-fleet or loka)"
+        ))
+    }
+}
+
+pub fn active_rule_domains(agent_tags: &[String], agent_slug: &str, team_names: &[&str], repo: Option<&str>) -> Vec<String> {
+    let mut domains = Vec::new();
+    let mut push = |raw: &str| {
+        if let Some(slug) = normalize_domain_slug(raw) {
+            if !domains.iter().any(|existing: &String| existing == &slug) {
+                domains.push(slug);
+            }
+        }
+    };
+    for tag in agent_tags {
+        push(tag);
+    }
+    push(agent_slug);
+    for name in team_names {
+        push(name);
+    }
+    if let Some(repo) = repo.map(str::trim).filter(|r| !r.is_empty()) {
+        if let Some((owner, name)) = repo.split_once('/') {
+            push(owner);
+            push(name);
+            push(&format!("{owner}-{name}"));
+        } else {
+            push(repo);
+        }
+    }
+    domains
+}
 pub const RULE_TASK_KINDS: &[&str] = &["task", "review", "quick", "direct"];
 
 pub fn clean_task_kinds(kinds: &[String]) -> Result<Vec<String>> {
@@ -1997,6 +2106,7 @@ pub struct RulePlace<'a> {
     pub teams: &'a [Uuid],
     pub repo: Option<&'a str>,
     pub kind: Option<&'a str>,
+    pub domains: &'a [String],
 }
 
 impl WorldRule {
@@ -2019,8 +2129,15 @@ impl WorldRule {
             || kind.is_some_and(|kind| self.task_kinds.iter().any(|named| named.eq_ignore_ascii_case(kind.trim())))
     }
 
+    pub fn reaches_domain(&self, domains: &[String]) -> bool {
+        let Some(domain) = self.domain.as_deref() else {
+            return true;
+        };
+        domains.iter().any(|active| active.eq_ignore_ascii_case(domain))
+    }
+
     pub fn reaches(&self, place: &RulePlace) -> bool {
-        self.reaches_who(place) && self.reaches_repo(place.repo) && self.reaches_kind(place.kind)
+        self.reaches_who(place) && self.reaches_repo(place.repo) && self.reaches_kind(place.kind) && self.reaches_domain(place.domains)
     }
 }
 #[derive(Debug)]
@@ -2057,10 +2174,22 @@ pub async fn materialize_default_with<'e, E: sqlx::PgExecutor<'e>>(executor: E, 
 pub fn without_repo_rules(rules: &[WorldRule]) -> Vec<WorldRule> {
     rules.iter().filter(|rule| rule.github_repos.is_empty()).cloned().collect()
 }
-
 pub fn rules_for_main(rules: Vec<WorldRule>, agent: Uuid, teams: &[Uuid]) -> Vec<WorldRule> {
-    let place = RulePlace { agent, teams, repo: None, kind: None };
+    let place = RulePlace { agent, teams, repo: None, kind: None, domains: &[] };
     rules.into_iter().filter(|rule| rule.scope == crate::approvals::SCOPE || rule.reaches_who(&place)).collect()
+}
+
+pub fn split_domain_rules(rules: Vec<WorldRule>, domains: &[String]) -> (Vec<WorldRule>, Vec<WorldRule>) {
+    let mut matching = Vec::new();
+    let mut other_domains = Vec::new();
+    for rule in rules {
+        if rule.reaches_domain(domains) {
+            matching.push(rule);
+        } else {
+            other_domains.push(rule);
+        }
+    }
+    (matching, other_domains)
 }
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct TaskRef {
@@ -2141,9 +2270,13 @@ pub struct TaskBrief {
     #[sqlx(default)]
     #[serde(default)]
     pub handoff_note: Option<String>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asking: Option<String>,
     #[sqlx(skip)]
     #[serde(default)]
-    pub milestones: Vec<crate::milestones::Milestone>,    #[sqlx(skip)]
+    pub milestones: Vec<crate::milestones::Milestone>,
+    #[sqlx(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decisions: Option<crate::quest_questions::DecisionSummary>,
     #[sqlx(skip)]
@@ -3362,9 +3495,10 @@ impl WorldStore {
             Err(_) => return crate::care::Care::default(),
         };
         let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
-        crate::care::level(&rules_reaching(rules, &RulePlace { agent: agent.id, teams: &team_ids, repo, kind: Some("task") }))
+        let team_names: Vec<&str> = teams.iter().map(|t| t.team.name.as_str()).collect();
+        let domains = active_rule_domains(&agent.tags, &agent.slug, &team_names, repo);
+        crate::care::level(&rules_reaching(rules, &RulePlace { agent: agent.id, teams: &team_ids, repo, kind: Some("task"), domains: &domains }))
     }
-
     pub async fn care_for_task(&self, agent: &WorldAgent, task: Uuid) -> crate::care::Care {
         let repo = sqlx::query_scalar::<_, Option<String>>("SELECT repo FROM agent_tasks WHERE id = $1").bind(task).fetch_optional(&self.pool).await.ok().flatten().flatten();
         self.care_for(agent, repo.as_deref()).await
@@ -3378,6 +3512,7 @@ impl WorldStore {
         Ok(sqlx::query_as::<_, WorldRule>(
             "SELECT * FROM world_rules WHERE user_id = $1 AND (org_id IS NULL OR org_id IS NOT DISTINCT FROM $2) AND scope = 'care'
                AND cardinality(agent_ids) = 0 AND cardinality(team_ids) = 0 AND cardinality(github_repos) = 0 AND cardinality(task_kinds) = 0
+               AND domain IS NULL
              ORDER BY updated_at DESC LIMIT 1",
         )
         .bind(user_id)
@@ -3585,6 +3720,32 @@ impl WorldStore {
         .bind(user_id)
         .bind(global_org)
         .bind(kinds)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(rule) = &updated {
+            self.notify_owner_runners(rule.user_id, global_org).await;
+        }
+        Ok(updated)
+    }
+
+    pub async fn set_rule_domain(
+        &self,
+        id: Uuid,
+        user_id: Uuid,
+        global_org: Option<Uuid>,
+        domain: Option<&str>,
+    ) -> Result<Option<WorldRule>> {
+        let domain = clean_rule_domain(domain)?;
+        self.materialize_default(id, user_id).await?;
+        let updated = sqlx::query_as::<_, WorldRule>(
+            "UPDATE world_rules SET domain = $4, updated_at = NOW()
+             WHERE id = $1 AND (user_id = $2 OR (user_id IS NULL AND org_id = $3))
+             RETURNING *",
+        )
+        .bind(id)
+        .bind(user_id)
+        .bind(global_org)
+        .bind(domain)
         .fetch_optional(&self.pool)
         .await?;
         if let Some(rule) = &updated {
@@ -6279,12 +6440,15 @@ impl WorldStore {
         if !self.run_allows_elevated_approvals(&agent, task_id, asked_by.as_ref()).await {
             return Ok(Some(Vec::new()));
         }
-        let teams: Vec<Uuid> = self.teams_of_agent(agent_id).await?.iter().map(|context| context.team.id).collect();
+        let team_contexts = self.teams_of_agent(agent_id).await?;
+        let teams: Vec<Uuid> = team_contexts.iter().map(|context| context.team.id).collect();
+        let team_names: Vec<&str> = team_contexts.iter().map(|context| context.team.name.as_str()).collect();
+        let domains = active_rule_domains(&agent.tags, &agent.slug, &team_names, repo.as_deref());
         let rkind = match kind.as_str() {
             "review" | "quick" | "direct" => kind.as_str(),
             _ => "task",
         };
-        let place = RulePlace { agent: agent_id, teams: &teams, repo: repo.as_deref(), kind: Some(rkind) };
+        let place = RulePlace { agent: agent_id, teams: &teams, repo: repo.as_deref(), kind: Some(rkind), domains: &domains };
         let rules = rules_reaching(self.rules_for(agent.owner_user_id, agent.org_id).await?, &place);
         let combined_brief = match description.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(desc) if !prompt.trim().is_empty() => format!("{desc}\n{prompt}"),
@@ -7517,7 +7681,7 @@ impl WorldStore {
     pub async fn quests(&self, viewer: Uuid, org: Uuid, limit: i64) -> Result<Vec<TaskBrief>> {
         Ok(sqlx::query_as::<_, TaskBrief>(&format!(
             "SELECT id, title, status, repo, pr_url, assigned_agent_id, assignee_user_id, left(result_content, 600) AS result_content, updated_at, user_id,
-                    plan_first, attempts, pace, handoff_note, {} AS plan_waiting
+                    plan_first, attempts, pace, handoff_note, asking, {} AS plan_waiting
              FROM agent_tasks
              WHERE org_id = $3 AND (assigned_agent_id IS NOT NULL
                 OR (COALESCE(source, '') <> 'chat' AND (user_id = $1 OR assignee_user_id = $1)))
@@ -11019,6 +11183,46 @@ impl WorldStore {
         .bind(run_heartbeat_secs as f64)
         .fetch_all(&self.pool)
         .await?;
+        if !swept.is_empty() {
+            let run_ids: Vec<Uuid> = swept.iter().map(|run| run.id).collect();
+            let checkpoints = sqlx::query_as::<_, (Uuid, Uuid, Option<String>)>(
+                "SELECT id, session_id, checkpoint FROM session_runs WHERE id = ANY($1) AND checkpoint IS NOT NULL",
+            )
+            .bind(&run_ids)
+            .fetch_all(&self.pool)
+            .await?;
+            for (run_id, session_id, checkpoint) in checkpoints {
+                let Some(cp) = checkpoint.as_deref().and_then(crate::runners::RunCheckpoint::parse) else {
+                    continue;
+                };
+                if let Some(cli_session_id) = cp.cli_session_id.as_deref() {
+                    sqlx::query("UPDATE agent_sessions SET cli_session_id = COALESCE(cli_session_id, $2) WHERE id = $1")
+                        .bind(session_id)
+                        .bind(cli_session_id)
+                        .execute(&self.pool)
+                        .await?;
+                }
+                sqlx::query(
+                    "UPDATE session_runs
+                     SET cli_session_id = COALESCE(cli_session_id, $2),
+                         output = CASE WHEN COALESCE(output, '') = '' AND $3 IS NOT NULL THEN $3 ELSE output END
+                     WHERE id = $1",
+                )
+                .bind(run_id)
+                .bind(cp.cli_session_id.as_deref())
+                .bind(cp.partial_output.as_deref())
+                .execute(&self.pool)
+                .await?;
+            }
+            sqlx::query(
+                "UPDATE agent_inbox SET status = 'pending'
+                 WHERE id IN (SELECT inbox_id FROM runner_run_inbox WHERE run_id = ANY($1))
+                   AND status = 'processing'",
+            )
+            .bind(&run_ids)
+            .execute(&self.pool)
+            .await?;
+        }
         let _ = self.settle_closed_wakes().await;
         Ok(swept)
     }
@@ -20651,6 +20855,101 @@ mod bell_tests {
         sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent).execute(&pool).await?;
         sqlx::query("DELETE FROM orgs WHERE id = $1").bind(org).execute(&pool).await?;
         sqlx::query("DELETE FROM users WHERE id = ANY($1)").bind(&[alice, bob, charlie, outsider][..]).execute(&pool).await?;
+        Ok(())
+    }
+
+    #[test]
+    fn rule_domain_normalization_matching_and_splitting() {
+        assert_eq!(clean_rule_domain(None).unwrap(), None);
+        assert_eq!(clean_rule_domain(Some("   ")).unwrap(), None);
+        assert_eq!(clean_rule_domain(Some("  Ops-Fleet  ")).unwrap().as_deref(), Some("ops-fleet"));
+        assert!(clean_rule_domain(Some("has spaces")).is_err());
+        assert!(clean_rule_domain(Some("-leading-hyphen")).is_err());
+        assert!(clean_rule_domain(Some(&"a".repeat(65))).is_err());
+
+        let domains = active_rule_domains(&["Loka".into(), "ops-fleet".into()], "Abhi", &["Fleet Ops"], Some("acme/castle"));
+        assert!(domains.contains(&"loka".to_string()));
+        assert!(domains.contains(&"ops-fleet".to_string()));
+        assert!(domains.contains(&"abhi".to_string()));
+        assert!(domains.contains(&"fleet-ops".to_string()));
+        assert!(domains.contains(&"acme".to_string()));
+        assert!(domains.contains(&"castle".to_string()));
+
+        let make = |body: &str, domain: Option<&str>| WorldRule {
+            id: Uuid::new_v4(),
+            user_id: None,
+            scope: "all".into(),
+            body: body.into(),
+            enabled: true,
+            position: 0,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            github_repos: Vec::new(),
+            agent_ids: Vec::new(),
+            team_ids: Vec::new(),
+            task_kinds: Vec::new(),
+            default_key: None,
+            stock: false,
+            model: None,
+            domain: domain.map(str::to_string),
+        };
+        let unscoped = make("Always write plainly", None);
+        let loka = make("Use w-* theme tokens in Loka UI", Some("loka"));
+        let fleet = make("Never run daemon-reload on fleet nodes", Some("ops-fleet"));
+        let (active, other) = split_domain_rules(vec![unscoped.clone(), loka.clone(), fleet.clone()], &["loka".to_string()]);
+        assert_eq!(active.len(), 2);
+        assert!(active.iter().any(|r| r.id == unscoped.id));
+        assert!(active.iter().any(|r| r.id == loka.id));
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].id, fleet.id);
+    }
+
+    #[tokio::test]
+    async fn rule_domain_round_trips_and_clears_in_db() -> Result<()> {
+        let Some(pool) = crate::test_db::connect_with_max(4).await? else {
+            return Ok(());
+        };
+        let store = WorldStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Rule Owner', 'admin') RETURNING id")
+            .bind(format!("rule-owner-{tag}@example.test"))
+            .fetch_one(&pool)
+            .await?;
+        let org: Uuid = sqlx::query_scalar("INSERT INTO orgs (slug, name, created_by) VALUES ($1, 'Rule Org', $2) RETURNING id")
+            .bind(format!("rule-org-{}", &tag[..8]))
+            .bind(owner)
+            .fetch_one(&pool)
+            .await?;
+        sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'owner')")
+            .bind(org)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+
+        let created = store.create_rule(Some(owner), Some(org), "work", "Drain Nomad nodes before reboot").await?;
+        assert_eq!(created.domain, None);
+
+        let scoped = store
+            .set_rule_domain(created.id, owner, None, Some("Ops-Fleet"))
+            .await?
+            .expect("rule updated");
+        assert_eq!(scoped.domain.as_deref(), Some("ops-fleet"));
+
+        let listed = store.list_rules(owner, Some(org)).await?;
+        assert!(listed.iter().any(|r| r.id == created.id && r.domain.as_deref() == Some("ops-fleet")));
+
+        let search = store.search(owner, crate::access::Role::Admin, org, "ops-fleet", 20).await?;
+        assert!(search.rules.iter().any(|r| r.id == created.id));
+
+        let cleared = store
+            .set_rule_domain(created.id, owner, None, None)
+            .await?
+            .expect("rule cleared");
+        assert_eq!(cleared.domain, None);
+
+        sqlx::query("DELETE FROM world_rules WHERE id = $1").bind(created.id).execute(&pool).await?;
+        sqlx::query("DELETE FROM orgs WHERE id = $1").bind(org).execute(&pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(&pool).await?;
         Ok(())
     }
 }

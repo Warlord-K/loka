@@ -33,6 +33,7 @@ mod opencode;
 mod preflight;
 mod quest_storage;
 mod remote_runner;
+mod runner_transport;
 mod resources;
 mod sandbox_wrap;
 mod tools_check;

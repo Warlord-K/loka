@@ -378,6 +378,7 @@ pub async fn ensure_cloned_at(
     Ok(clone_path)
 }
 
+#[cfg(test)]
 pub async fn create_worktree(
     repo_path: &Path,
     worktree_path: &Path,

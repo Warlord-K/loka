@@ -244,3 +244,94 @@ test("CLAUDE.md references resolve to real files", () => {
   }
   assert.deepEqual(broken, [], "Fix stale file links in CLAUDE.md.");
 });
+
+test("agent production code routes multi-CLI dispatch through BackendRegistry", () => {
+  const CLI_LITERAL = /"(?:claude|codex|cursor|omp|opencode)"/g;
+  const SKIP_FILES = new Set(["agent/src/bench_live.rs", "agent/src/parity_live.rs"]);
+
+  function stripCfgTest(source) {
+    const lines = source.split("\n");
+    const kept = [];
+    let pendingCfgTest = false;
+    let skipping = false;
+    let depth = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!skipping && /^#\[cfg\(test\)\]/.test(trimmed)) {
+        pendingCfgTest = true;
+        kept.push("");
+        continue;
+      }
+      if (pendingCfgTest) {
+        if (trimmed === "" || trimmed.startsWith("#[")) {
+          kept.push("");
+          continue;
+        }
+        pendingCfgTest = false;
+        skipping = true;
+        depth = 0;
+      }
+      if (skipping) {
+        for (const ch of line) {
+          if (ch === "{") depth++;
+          else if (ch === "}") depth--;
+        }
+        kept.push("");
+        if (depth <= 0 && (line.includes("}") || line.includes(";"))) {
+          skipping = false;
+        }
+        continue;
+      }
+      kept.push(line);
+    }
+    return kept.join("\n");
+  }
+
+  function distinctClis(text) {
+    return new Set(text.match(CLI_LITERAL) ?? []);
+  }
+
+  const offenders = [];
+  for (const abs of repoFiles(["agent/src"], new Set([".rs"]))) {
+    const rel = posixRel(abs);
+    if (rel.startsWith("agent/src/cli/") || SKIP_FILES.has(rel)) continue;
+    const prod = stripCfgTest(readRepoText(abs));
+    if (!CLI_LITERAL.test(prod)) continue;
+    CLI_LITERAL.lastIndex = 0;
+
+    for (const m of prod.matchAll(/\bmatches!\s*\(([^;{}]*)\)/g)) {
+      if (distinctClis(m[1]).size >= 2) {
+        const lineNo = prod.slice(0, m.index).split("\n").length;
+        offenders.push(`${rel}:${lineNo}: multi-CLI matches! switch outside agent/src/cli/`);
+      }
+    }
+
+    const lines = prod.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (!/\bmatch\b[^{]*\{/.test(lines[i])) continue;
+      let depth = 0;
+      const clis = new Set();
+      for (let j = i; j < lines.length; j++) {
+        const current = lines[j];
+        for (const ch of current) {
+          if (ch === "{") depth++;
+          else if (ch === "}") depth--;
+        }
+        if (depth === 1 && current.includes("=>")) {
+          const armPattern = current.slice(0, current.indexOf("=>"));
+          for (const cli of distinctClis(armPattern)) clis.add(cli);
+        }
+        if (j > i && depth <= 0) break;
+      }
+      if (clis.size >= 2) {
+        offenders.push(`${rel}:${i + 1}: multi-CLI match switch (${[...clis].join(", ")}) outside agent/src/cli/`);
+      }
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    "Route multi-CLI behavior through CliRuntimeAdapter/BackendRegistry in agent/src/cli/ or shared/src/backends.rs.",
+  );
+});

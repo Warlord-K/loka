@@ -59,10 +59,11 @@ impl Care {
 }
 
 fn specificity(rule: &WorldRule) -> u8 {
-    u8::from(!rule.agent_ids.is_empty()) * 8
-        + u8::from(!rule.github_repos.is_empty()) * 4
-        + u8::from(!rule.task_kinds.is_empty()) * 2
-        + u8::from(!rule.team_ids.is_empty())
+    u8::from(!rule.agent_ids.is_empty()) * 16
+        + u8::from(!rule.github_repos.is_empty()) * 8
+        + u8::from(!rule.task_kinds.is_empty()) * 4
+        + u8::from(!rule.team_ids.is_empty()) * 2
+        + u8::from(rule.domain.is_some())
 }
 
 pub fn level(rules: &[WorldRule]) -> Care {
@@ -97,6 +98,7 @@ mod tests {
             default_key: None,
             stock: false,
             model: None,
+            domain: None,
         }
     }
 

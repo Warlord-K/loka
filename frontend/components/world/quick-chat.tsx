@@ -685,7 +685,16 @@ function Conversation({
               )}
             </div>
           )}
-          {agent && <JobList agent={agent} trade={tradeFor(agent)} className="mt-2 @lg:ml-14" />}
+          {agent && (
+            <JobList
+              agent={agent}
+              trade={tradeFor(agent)}
+              className="mt-2 @lg:ml-14"
+              onOpen={(job) => {
+                if (job.task_id) window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: job.task_id, agentId: agent.id } }));
+              }}
+            />
+          )}
           {!sessionId && agents.length > 1 && (
             <LayoutGroup id={`quick-agents-${switchId}`}>
             <div role="radiogroup" aria-label="Agent for this chat" className="-mx-1 mt-2.5 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5 scrollbar-none">

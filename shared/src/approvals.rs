@@ -449,7 +449,7 @@ mod tests {
     use uuid::Uuid;
 
     fn rule(scope: &str, body: &str, enabled: bool) -> WorldRule {
-        WorldRule { id: Uuid::new_v4(), user_id: None, scope: scope.into(), body: body.into(), enabled, position: 0, created_at: Utc::now(), updated_at: Utc::now(), github_repos: Vec::new(), agent_ids: Vec::new(), team_ids: Vec::new(), task_kinds: Vec::new(), default_key: None, stock: false, model: None }
+        WorldRule { id: Uuid::new_v4(), user_id: None, scope: scope.into(), body: body.into(), enabled, position: 0, created_at: Utc::now(), updated_at: Utc::now(), github_repos: Vec::new(), agent_ids: Vec::new(), team_ids: Vec::new(), task_kinds: Vec::new(), default_key: None, stock: false, model: None, domain: None }
     }
 
     #[test]
@@ -540,9 +540,9 @@ mod tests {
         let rules = vec![fleet, repo, mine, everyone];
         let bodies = |rules: Vec<WorldRule>| rules.into_iter().map(|r| r.body).collect::<Vec<_>>();
         let teams = [team];
-        assert_eq!(bodies(rules_reaching(rules.clone(), &RulePlace { agent, teams: &teams, repo: Some("FAL-AI/api"), kind: Some("task") })), vec!["Fleet only", "Merge in fal-ai/api", "Be brief"]);
-        assert_eq!(bodies(rules_reaching(rules.clone(), &RulePlace { agent, teams: &[], repo: None, kind: Some("task") })), vec!["Be brief"]);
-        assert_eq!(bodies(rules_reaching(rules.clone(), &RulePlace { agent: other, teams: &[], repo: Some("acme/web"), kind: Some("task") })), vec!["Restart node a", "Be brief"]);
+        assert_eq!(bodies(rules_reaching(rules.clone(), &RulePlace { agent, teams: &teams, repo: Some("FAL-AI/api"), kind: Some("task"), domains: &[] })), vec!["Fleet only", "Merge in fal-ai/api", "Be brief"]);
+        assert_eq!(bodies(rules_reaching(rules.clone(), &RulePlace { agent, teams: &[], repo: None, kind: Some("task"), domains: &[] })), vec!["Be brief"]);
+        assert_eq!(bodies(rules_reaching(rules.clone(), &RulePlace { agent: other, teams: &[], repo: Some("acme/web"), kind: Some("task"), domains: &[] })), vec!["Restart node a", "Be brief"]);
         assert_eq!(bodies(rules_for_main(rules, agent, &[])), vec!["Merge in fal-ai/api", "Restart node a", "Be brief"], "the main agent hears of every approval");
     }
 
@@ -554,9 +554,9 @@ mod tests {
         org_rule.github_repos = vec!["fal-ai/*".into()];
         let mut review_only = rule("work", "Review only rule", true);
         review_only.task_kinds = vec!["review".into()];
-        let matched_task = rules_reaching(vec![org_rule.clone(), review_only.clone()], &RulePlace { agent, teams: &[], repo: Some("fal-ai/infra"), kind: Some("task") });
+        let matched_task = rules_reaching(vec![org_rule.clone(), review_only.clone()], &RulePlace { agent, teams: &[], repo: Some("fal-ai/infra"), kind: Some("task"), domains: &[] });
         assert_eq!(matched_task.iter().map(|r| r.body.as_str()).collect::<Vec<_>>(), vec!["Fal org rule"]);
-        let matched_review = rules_reaching(vec![org_rule, review_only], &RulePlace { agent, teams: &[], repo: Some("fal-ai/infra"), kind: Some("review") });
+        let matched_review = rules_reaching(vec![org_rule, review_only], &RulePlace { agent, teams: &[], repo: Some("fal-ai/infra"), kind: Some("review"), domains: &[] });
         assert_eq!(matched_review.iter().map(|r| r.body.as_str()).collect::<Vec<_>>(), vec!["Fal org rule", "Review only rule"]);
 
         let base = Utc::now();

@@ -257,7 +257,7 @@ export function ZoomableImage({ src, alt, keys, onDismiss }: { src: string; alt:
           onError={() => setFailed(true)}
           style={ready ? { width: nat.w * view.scale, height: nat.h * view.scale, transform: `translate(calc(-50% + ${view.x}px), calc(-50% + ${view.y}px))` } : undefined}
           className={cn(
-            "pointer-events-none absolute left-1/2 top-1/2 max-w-none rounded-lg bg-w-field ring-2 ring-w-ink",
+            "absolute left-1/2 top-1/2 max-w-none rounded-lg bg-w-field ring-2 ring-w-ink",
             ready && !failed ? "opacity-100" : "-translate-x-1/2 -translate-y-1/2 opacity-0",
             ready && crisp(view, nat) && "[image-rendering:pixelated]",
             glide && !reduce && "transition-[width,height,transform,translate,scale,rotate] duration-200 ease-w-out motion-reduce:transition-none",

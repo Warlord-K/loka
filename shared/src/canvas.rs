@@ -1143,6 +1143,25 @@ where
     .await?)
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanvasPresencePayload {
+    pub report_id: Uuid,
+    pub org_id: Option<Uuid>,
+    pub owner_user_id: Uuid,
+    pub visibility: String,
+    pub user_id: Uuid,
+    pub name: String,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub item_id: Option<String>,
+    pub leaving: bool,
+    pub tab: Option<String>,
+    pub here: bool,
+    pub members: Vec<Uuid>,
+    pub quiet: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
 async fn send_canvas_presence_on<C>(conn: &mut C, target: &CanvasPresenceTarget, user: Uuid, presence: Presence) -> Result<()>
 where
     for<'c> &'c mut C: sqlx::PgExecutor<'c>,
@@ -1160,23 +1179,29 @@ where
     send_canvas_presence_on(&mut *conn, &target, user, presence).await
 }
 
+pub fn presence_payload(target: &CanvasPresenceTarget, user: Uuid, presence: &Presence) -> CanvasPresencePayload {
+    CanvasPresencePayload {
+        report_id: target.id,
+        org_id: target.org_id,
+        owner_user_id: target.owner_user_id,
+        visibility: target.visibility.clone(),
+        user_id: user,
+        name: target.name.clone(),
+        x: presence.x,
+        y: presence.y,
+        item_id: presence.item.clone(),
+        leaving: presence.leaving,
+        tab: presence.tab.clone(),
+        here: presence.here,
+        members: target.members.clone(),
+        quiet: true,
+        image: None,
+    }
+}
+
 pub fn presence_event(target: &CanvasPresenceTarget, user: Uuid, presence: &Presence) -> NewEvent {
-    NewEvent::new(PRESENCE_EVENT).actor(Some(user)).payload(json!({
-        "report_id": target.id,
-        "org_id": target.org_id,
-        "owner_user_id": target.owner_user_id,
-        "visibility": target.visibility,
-        "user_id": user,
-        "name": target.name,
-        "x": presence.x,
-        "y": presence.y,
-        "item_id": presence.item,
-        "leaving": presence.leaving,
-        "tab": presence.tab,
-        "here": presence.here,
-        "members": target.members,
-        "quiet": true,
-    }))
+    let payload = serde_json::to_value(presence_payload(target, user, presence)).unwrap_or_else(|_| json!({}));
+    NewEvent::new(PRESENCE_EVENT).actor(Some(user)).payload(payload)
 }
 
 impl WorldStore {

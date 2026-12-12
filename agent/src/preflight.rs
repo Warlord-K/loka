@@ -6,53 +6,34 @@ use tracing::{info, warn};
 
 use crate::config::Config;
 
-struct BackendCheck {
-    bin: &'static str,
-    args: &'static [&'static str],
-    is_login_probe: bool,
-    hint: &'static str,
+use crate::cli::PreflightProbe;
+
+type LocatedBinary = (std::path::PathBuf, Option<std::ffi::OsString>);
+
+struct ResolvedCheck {
+    probe: PreflightProbe,
+    located: Option<LocatedBinary>,
 }
 
-fn check_for(cli: &str) -> Option<BackendCheck> {
-    Some(match cli {
-        "claude" => BackendCheck {
-            bin: "claude",
-            args: &["--version"],
-            is_login_probe: false,
-            hint: "install Claude Code (curl -fsSL https://claude.ai/install.sh | bash) and sign in with `claude` (or set CLAUDE_CODE_OAUTH_TOKEN)",
-        },
-        "codex" => BackendCheck {
-            bin: "codex",
-            args: &["--version"],
-            is_login_probe: false,
-            hint: "install @openai/codex and run `codex login`",
-        },
-        "opencode" => BackendCheck {
-            bin: "opencode",
-            args: &["--version"],
-            is_login_probe: false,
-            hint: "install opencode, set OPENROUTER_API_KEY and WORLD_ENABLE_OPENCODE=1",
-        },
-        "cursor" => BackendCheck {
-            bin: "cursor-agent",
-            args: &["status"],
-            is_login_probe: true,
-            hint: "run `cursor-agent login` on the agent host",
-        },
-        "omp" => BackendCheck {
-            bin: "omp",
-            args: &["--version"],
-            is_login_probe: false,
-            hint: "install @oh-my-pi/pi-coding-agent with bun, put models.yml in ~/.omp/agent (or OMP_CONFIG_DIR) and set FAL_KEY",
-        },
-        "grok" => BackendCheck {
-            bin: "grok",
-            args: &["--version"],
-            is_login_probe: false,
-            hint: "install grok and run `grok login` on the agent host",
-        },
-        _ => return None,
-    })
+fn check_for(cli: &str) -> Option<ResolvedCheck> {
+    if let Some(adapter) = crate::cli::registry().for_cli(cli) {
+        return Some(ResolvedCheck {
+            probe: adapter.preflight(),
+            located: adapter.locate_binary(),
+        });
+    }
+    if cli == "grok" {
+        return Some(ResolvedCheck {
+            probe: PreflightProbe {
+                bin: "grok",
+                args: &["--version"],
+                is_login_probe: false,
+                hint: "install grok and run `grok login` on the agent host",
+            },
+            located: None,
+        });
+    }
+    None
 }
 
 enum ProbeResult {
@@ -68,11 +49,11 @@ pub async fn check_backends(config: &Config) {
             warn!(backend = %cli, "OpenCode is configured but disabled; set WORLD_ENABLE_OPENCODE=1 to use it");
             continue;
         }
-        let Some(check) = check_for(cli) else {
-            info!(backend = %cli, "No preflight check for backend — skipping");
+        let Some(ResolvedCheck { probe: check, located }) = check_for(cli) else {
+            info!(backend = %cli, "No preflight check for backend - skipping");
             continue;
         };
-        match probe(&check).await {
+        match probe(&check, located).await {
             ProbeResult::Ok => {
                 if check.is_login_probe {
                     info!(backend = %cli, bin = check.bin, "Backend authenticated");
@@ -112,8 +93,10 @@ pub async fn check_backends(config: &Config) {
     }
 }
 
-async fn probe(check: &BackendCheck) -> ProbeResult {
-    let located = (check.bin == "claude").then(crate::claude::detect::locate).flatten();
+async fn probe(
+    check: &PreflightProbe,
+    located: Option<LocatedBinary>,
+) -> ProbeResult {
     let mut cmd = match &located {
         Some((program, _)) => Command::new(program),
         None => Command::new(check.bin),

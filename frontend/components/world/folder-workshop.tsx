@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, ClockCounterClockwise, Desktop, FolderOpen, FolderPlus, Hammer, Info, Trash, UsersThree, WifiSlash } from "@phosphor-icons/react";
+import { Check, ClockCounterClockwise, Desktop, FolderOpen, FolderPlus, Info, Trash, UsersThree, WifiSlash } from "@phosphor-icons/react";
 import { AnimatePresence } from "motion/react";
 import { escapeTaken } from "@/lib/escape";
 import { cn } from "@/lib/utils";
@@ -237,7 +237,7 @@ export function FolderWorkshop({
         title="Folders"
         subtitle="Quick questions and edits in a folder on your Mac. No task, branch or review"
         onClose={onClose}
-        className="group-data-tabs/app:@6xl:absolute group-data-tabs/app:@6xl:top-0 group-data-tabs/app:@6xl:right-0 group-data-tabs/app:@6xl:z-10"
+        className="group-data-tabs/app:hidden"
         actions={
           <button type="button" onClick={onHistory} title="Session history (H)" className={BTN_SECONDARY}>
             <ClockCounterClockwise size={15} weight="bold" />
@@ -250,7 +250,13 @@ export function FolderWorkshop({
         <Loaded ready={ready} label="Opening Folders" className="mx-auto grid w-full max-w-4xl gap-8 px-4 py-6 sm:px-6 sm:py-8">
           {recent && recent.length > 0 && (
             <section>
-              <StepTitle title="Pick up where you left off" />
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <StepTitle title="Pick up where you left off" />
+                <button type="button" onClick={onHistory} title="Session history (H)" className={cn(BTN_SECONDARY, "mb-3 hidden! group-data-tabs/app:inline-flex!")}>
+                  <ClockCounterClockwise size={15} weight="bold" />
+                  History
+                </button>
+              </div>
               <ul className="grid gap-2 sm:grid-cols-2">
                 {recent.map((s) => (
                   <li key={s.id}>
@@ -277,7 +283,15 @@ export function FolderWorkshop({
           )}
 
           <section>
-            <StepTitle step={1} title="Pick an agent" description="It works in your folder with its own persona and model." />
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <StepTitle step={1} title="Pick an agent" description="It works in your folder with its own persona and model." />
+              {!(recent && recent.length > 0) && (
+                <button type="button" onClick={onHistory} title="Session history (H)" className={cn(BTN_SECONDARY, "mb-3 hidden! group-data-tabs/app:inline-flex!")}>
+                  <ClockCounterClockwise size={15} weight="bold" />
+                  History
+                </button>
+              )}
+            </div>
             {runners === null ? (
               <Shimmer className="text-w-sm">Loading your agents</Shimmer>
             ) : macs.length === 0 ? (
@@ -418,7 +432,7 @@ export function FolderWorkshop({
           onClick={() => void start()}
           className={BTN_PRIMARY}
         >
-          <Hammer size={16} weight="bold" />
+          <FolderOpen size={16} weight="bold" />
           {busy ? <Shimmer>Opening</Shimmer> : "Open folder"}
         </button>
       </div>

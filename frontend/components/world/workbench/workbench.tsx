@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { ArrowLeft, FolderSimple, GitBranch, Hammer, MagnifyingGlass, Plus, Robot, SidebarSimple, TerminalWindow, X } from "@phosphor-icons/react";
+import { ArrowLeft, FolderOpen, FolderSimple, GitBranch, MagnifyingGlass, Plus, Robot, SidebarSimple, TerminalWindow, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { PANE_TAB_STRIP } from "../styles";
 import { worldApi, type SessionBrief, type WorldAgent, type WorldEvent } from "@/lib/world";
@@ -665,8 +665,20 @@ export function Workbench({
       const made = await worldApi.startDirect(helper.id, { folder_id: folderId, folder_name: session?.title ?? undefined });
       const list = await worldApi.sessions(helper.id);
       const brief = list.find((s) => s.id === made.session_id);
-      if (brief) setExtras((prev) => [...prev, brief]);
-      patch((l) => ({ extra: [...l.extra, made.session_id], pane: made.session_id, rightOpen: true }));
+      const insertAt = layout.pane === "executor" ? 0 : layout.extra.includes(layout.pane) ? layout.extra.indexOf(layout.pane) + 1 : layout.extra.length;
+      if (brief) {
+        setExtras((prev) => {
+          const next = [...prev];
+          next.splice(Math.min(insertAt, next.length), 0, brief);
+          return next;
+        });
+      }
+      patch((l) => {
+        const at = l.pane === "executor" ? 0 : l.extra.includes(l.pane) ? l.extra.indexOf(l.pane) + 1 : l.extra.length;
+        const extra = [...l.extra];
+        extra.splice(at, 0, made.session_id);
+        return { extra, pane: made.session_id, rightOpen: true };
+      });
       setAdding(false);
     } catch (error) {
       say(error instanceof Error ? error.message : "Could not add that agent.");
@@ -686,7 +698,14 @@ export function Workbench({
       const targetMode = mode ?? (fileMediaKind(path) ? "preview" : "code");
       patch((l) => {
         const exists = l.tabs.find((t) => t.path === path);
-        const tabs = exists ? l.tabs.map((t) => (t.path === path ? { ...t, mode: mode ?? t.mode } : t)) : [...l.tabs, { path, mode: targetMode }];
+        let tabs: typeof l.tabs;
+        if (exists) {
+          tabs = l.tabs.map((t) => (t.path === path ? { ...t, mode: mode ?? t.mode } : t));
+        } else {
+          const at = l.tabs.findIndex((t) => t.path === l.active);
+          tabs = [...l.tabs];
+          tabs.splice(at < 0 ? tabs.length : at + 1, 0, { path, mode: targetMode });
+        }
         return { tabs, active: path, ...(compact ? { left: 0, rightOpen: false } : {}) };
       });
     },
@@ -822,10 +841,10 @@ export function Workbench({
         </button>
       ) : (
         <span className="grid h-7 w-7 shrink-0 place-items-center text-w-term-cursor">
-          <Hammer size={15} weight="bold" />
+          <FolderOpen size={15} weight="bold" />
         </span>
       )}
-      {!inline && <span className={cn(PIXEL, "hidden shrink-0 text-w-md sm:inline")}>Workshop</span>}
+      {!inline && <span className={cn(PIXEL, "hidden shrink-0 text-w-md sm:inline")}>Folders</span>}
       {session && (
         <span className="flex min-w-0 items-center gap-1.5 text-w-sm">
           {agent && <AgentFace agent={agent} size={16} />}

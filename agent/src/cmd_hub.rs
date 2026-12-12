@@ -297,11 +297,9 @@ impl Hook {
     }
 
     pub fn for_backend(backend: &str) -> Option<Hook> {
-        match backend {
-            "claude" => Some(Hook::ClaudeShell),
-            "cursor" | "opencode" => Some(Hook::Shell),
-            _ => None,
-        }
+        crate::cli::registry()
+            .for_cli(backend)
+            .and_then(|adapter| adapter.capabilities().cmd_hub_hook)
     }
 }
 

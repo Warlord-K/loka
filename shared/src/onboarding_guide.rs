@@ -76,8 +76,10 @@ pub struct RuleOffer {
     pub target: String,
     pub agent_id: Uuid,
     pub agent_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -91,8 +93,9 @@ pub struct RuleOfferAnswer {
     pub scope: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
-
 #[derive(Debug, Clone, Serialize)]
 pub struct RuleOfferOutcome {
     pub message: AgentMessage,
@@ -436,6 +439,7 @@ impl WorldStore {
         Ok(inserted.unwrap_or(false))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn offer_rule(
         &self,
         agent: &WorldAgent,
@@ -443,12 +447,14 @@ impl WorldStore {
         scope: Option<&str>,
         target: Option<&str>,
         reason: Option<&str>,
+        domain: Option<&str>,
     ) -> Result<AgentMessage> {
         let owner = agent.owner_user_id.ok_or_else(|| anyhow!("only an owned agent can offer a rule"))?;
         let text = clean_rule_offer_body(body)?;
         let scope = clean_rule_scope(scope)?;
         let target = clean_rule_target(target)?;
         let reason = clean_rule_offer_reason(reason)?;
+        let domain = crate::world::clean_rule_domain(domain)?;
         let open: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM agent_messages
              WHERE agent_id = $1
@@ -486,6 +492,7 @@ impl WorldStore {
             agent_id: agent.id,
             agent_name: agent.name.clone(),
             reason,
+            domain,
         };
         let msg = self
             .insert_message(NewMessage {
@@ -531,6 +538,7 @@ impl WorldStore {
         edited_body: Option<&str>,
         scope: Option<&str>,
         target: Option<&str>,
+        domain: Option<&str>,
     ) -> Result<Option<RuleOfferOutcome>> {
         if agent.owner_user_id != Some(owner) {
             bail!("Only this agent's owner can act on a rule suggestion.");
@@ -556,6 +564,7 @@ impl WorldStore {
                     body: None,
                     scope: None,
                     target: None,
+                    domain: None,
                 };
                 let updated: Option<AgentMessage> = sqlx::query_as(
                     "UPDATE agent_messages
@@ -585,9 +594,18 @@ impl WorldStore {
                 let final_body = clean_rule_offer_body(edited_body.unwrap_or(&offer.body))?;
                 let final_scope = clean_rule_scope(scope.or(Some(offer.scope.as_str())))?;
                 let final_target = clean_rule_target(target.or(Some(offer.target.as_str())))?;
+                let final_domain = match domain {
+                    Some(raw) => crate::world::clean_rule_domain(Some(raw))?,
+                    None => offer.domain.clone(),
+                };
                 let org_wide = final_target == "org" && admin && org.is_some();
                 let rule_owner = if org_wide { None } else { Some(owner) };
                 let mut rule = self.create_rule(rule_owner, org, final_scope, &final_body).await?;
+                if let Some(slug) = final_domain.as_deref() {
+                    if let Some(saved) = self.set_rule_domain(rule.id, owner, org.filter(|_| org_wide), Some(slug)).await? {
+                        rule = saved;
+                    }
+                }
                 if final_target == "agent" {
                     let ids = [agent.id];
                     match self.set_rule_targets(rule.id, owner, None, Some(&ids), None).await? {
@@ -601,6 +619,7 @@ impl WorldStore {
                     body: Some(final_body.clone()),
                     scope: Some(final_scope.to_string()),
                     target: Some(if org_wide { "org" } else if final_target == "agent" { "agent" } else { "all" }.to_string()),
+                    domain: rule.domain.clone(),
                 };
                 let updated: Option<AgentMessage> = sqlx::query_as(
                     "UPDATE agent_messages
@@ -900,9 +919,9 @@ mod tests {
         assert!(store.user_progress(user, Some(org)).await?.teach_me_dismissed);
 
         let offered = store
-            .offer_rule(&agent, "Keep answers under three bullets.", Some("talk"), Some("agent"), Some("From your reply"))
+            .offer_rule(&agent, "Keep answers under three bullets.", Some("talk"), Some("agent"), Some("From your reply"), Some("loka"))
             .await?;
-        assert!(store.offer_rule(&agent, "Keep answers under three bullets.", Some("talk"), Some("agent"), None).await.is_err());
+        assert!(store.offer_rule(&agent, "Keep answers under three bullets.", Some("talk"), Some("agent"), None, None).await.is_err());
 
         let saved = store
             .answer_rule_offer(
@@ -915,6 +934,7 @@ mod tests {
                 Some("Keep answers to three short bullets."),
                 Some("talk"),
                 Some("agent"),
+                None,
             )
             .await?
             .expect("rule saved");
@@ -922,22 +942,23 @@ mod tests {
         assert_eq!(rule.body, "Keep answers to three short bullets.");
         assert_eq!(rule.scope, "talk");
         assert_eq!(rule.agent_ids, vec![agent.id]);
-        assert!(store.answer_rule_offer(&agent, user, Some(org), false, offered.id, "dismiss", None, None, None).await?.is_none());
+        assert_eq!(rule.domain.as_deref(), Some("loka"));
+        assert!(store.answer_rule_offer(&agent, user, Some(org), false, offered.id, "dismiss", None, None, None, None).await?.is_none());
 
         let after_rule = store.user_progress(user, Some(org)).await?;
         assert!(after_rule.tried.contains(&"rules".to_string()));
         assert!(!after_rule.untried.contains(&"rules".to_string()));
 
-        let broad_offer = store.offer_rule(&agent, "Prefer plain words.", Some("all"), Some("all"), None).await?;
+        let broad_offer = store.offer_rule(&agent, "Prefer plain words.", Some("all"), Some("all"), None, None).await?;
         let broad_saved = store
-            .answer_rule_offer(&agent, user, Some(org), false, broad_offer.id, "save", None, Some("all"), Some("all"))
+            .answer_rule_offer(&agent, user, Some(org), false, broad_offer.id, "save", None, Some("all"), Some("all"), None)
             .await?
             .expect("broad rule saved");
         assert!(broad_saved.rule.expect("broad rule").agent_ids.is_empty());
 
-        let dismissed_offer = store.offer_rule(&agent, "Use emojis everywhere.", Some("talk"), Some("agent"), None).await?;
+        let dismissed_offer = store.offer_rule(&agent, "Use emojis everywhere.", Some("talk"), Some("agent"), None, None).await?;
         let dismissed = store
-            .answer_rule_offer(&agent, user, Some(org), false, dismissed_offer.id, "dismiss", None, None, None)
+            .answer_rule_offer(&agent, user, Some(org), false, dismissed_offer.id, "dismiss", None, None, None, None)
             .await?
             .expect("dismissed");
         assert!(dismissed.rule.is_none());

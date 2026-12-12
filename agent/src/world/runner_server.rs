@@ -91,11 +91,23 @@ impl RunnerCoordinator {
         let Some(agent_id) = self.runners.claim_inbox_agent(runner_id).await? else {
             return Ok(());
         };
-        let result = self.prepare_claimed_turn(runner_id, agent_id).await;
+        let result = self.prepare_claimed_turn(Some(runner_id), agent_id).await;
         self.runners
             .release_inbox_agent(runner_id, agent_id)
-                .await?;
+            .await?;
         result
+    }
+
+    pub async fn prepare_cloud_turn(&self, worker: &str) -> Result<bool> {
+        let Some(agent_id) = self.runners.claim_cloud_inbox_agent(worker).await? else {
+            return Ok(false);
+        };
+        let result = self.prepare_claimed_turn(None, agent_id).await;
+        self.runners
+            .release_cloud_inbox_agent(worker, agent_id)
+            .await?;
+        result?;
+        Ok(true)
     }
 
     pub async fn tick_schedules(&self) -> Result<()> {
@@ -136,18 +148,27 @@ impl RunnerCoordinator {
     }
 
     pub async fn withdraw_queued_run(&self, run_id: Uuid, by: &str) -> Result<bool> {
+        let on_device = sqlx::query_scalar::<_, bool>("SELECT runner_id IS NOT NULL FROM session_runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_optional(self.store.pool())
+            .await?
+            .unwrap_or(true);
         if !self.store.withdraw_queued(run_id, by).await? {
             return Ok(false);
         }
-        if let Err(error) = self.carry_on_withdrawn(Some(run_id)).await {
+        if let Err(error) = self.carry_on_withdrawn_for(Some(run_id), on_device).await {
             tracing::warn!(run = %run_id, %error, "Could not carry on the work a withdrawn follow-up was holding back");
         }
         Ok(true)
     }
 
     pub async fn carry_on_withdrawn(&self, withdrawn: Option<Uuid>) -> Result<()> {
-        for withdrawn in self.store.carry_on_candidates(withdrawn, true).await? {
-            let Some(carry) = self.store.claim_carry_on(withdrawn, true).await? else {
+        self.carry_on_withdrawn_for(withdrawn, true).await
+    }
+
+    pub async fn carry_on_withdrawn_for(&self, withdrawn: Option<Uuid>, on_device: bool) -> Result<()> {
+        for withdrawn in self.store.carry_on_candidates(withdrawn, on_device).await? {
+            let Some(carry) = self.store.claim_carry_on(withdrawn, on_device).await? else {
                 continue;
             };
             let prior = carry.prior();
@@ -209,7 +230,7 @@ impl RunnerCoordinator {
         Ok(())
     }
 
-    async fn prepare_claimed_turn(&self, _runner_id: Uuid, agent_id: Uuid) -> Result<()> {
+    async fn prepare_claimed_turn(&self, _runner_id: Option<Uuid>, agent_id: Uuid) -> Result<()> {
         let agent = self
             .store
             .get_agent(agent_id)
@@ -286,6 +307,37 @@ impl RunnerCoordinator {
         }
     }
 
+    pub async fn ensure_main_session(&self, agent: &WorldAgent) -> Result<AgentSession> {
+        match self.store.main_session(agent.id).await? {
+            Some(session) if session.backend != agent.cli => {
+                bail!("changing an active agent's CLI requires an explicit session handoff")
+            }
+            Some(session) => {
+                if session.model != agent.model {
+                    self.store.set_session_model(session.id, &agent.model).await?;
+                    Ok(self.store.get_session(session.id).await?.unwrap_or(session))
+                } else {
+                    Ok(session)
+                }
+            }
+            None => {
+                let key = format!("agents/{}", agent.id);
+                self.store
+                    .create_session(NewSession {
+                        agent_id: agent.id,
+                        role: "main",
+                        backend: &agent.cli,
+                        model: &agent.model,
+                        parent_session_id: None,
+                        task_id: None,
+                        working_dir: Some(&key),
+                        usage_baseline: json!({}),
+                    })
+                    .await
+            }
+        }
+    }
+
     async fn queue_reset(&self, agent: &WorldAgent) -> Result<Option<SessionRun>> {
         let main = match self.store.main_session(agent.id).await? {
             Some(session) => session,
@@ -347,7 +399,7 @@ impl RunnerCoordinator {
         Ok(Some(run))
     }
 
-    async fn after_reset(&self, agent: &WorldAgent, main: &AgentSession, run_id: Uuid, runner_id: Uuid) -> Result<()> {
+    async fn after_reset(&self, agent: &WorldAgent, main: &AgentSession, run_id: Uuid, runner_id: Option<Uuid>) -> Result<()> {
         let run = self
             .store
             .get_run(run_id)
@@ -388,36 +440,7 @@ impl RunnerCoordinator {
     }
 
     async fn queue_turn(&self, agent: &WorldAgent, items: &[InboxItem]) -> Result<SessionRun> {
-        let main = match self.store.main_session(agent.id).await? {
-            Some(session) if session.backend != agent.cli => {
-                bail!("changing an active agent's CLI requires an explicit session handoff")
-            }
-            Some(session) => {
-                if session.model != agent.model {
-                    self.store
-                        .set_session_model(session.id, &agent.model)
-                        .await?;
-                    self.store.get_session(session.id).await?.unwrap_or(session)
-                } else {
-                    session
-                }
-            }
-            None => {
-                let key = format!("agents/{}", agent.id);
-                self.store
-                    .create_session(NewSession {
-                        agent_id: agent.id,
-                        role: "main",
-                        backend: &agent.cli,
-                        model: &agent.model,
-                        parent_session_id: None,
-                        task_id: None,
-                        working_dir: Some(&key),
-                        usage_baseline: json!({}),
-                    })
-                    .await?
-            }
-        };
+        let main = self.ensure_main_session(agent).await?;
         let tasks = self.referenced_tasks(items).await;
         let mut prompt = prompts::turn(items, &tasks);
         if loka_shared::quests::owner_spoke(items) {
@@ -489,9 +512,12 @@ impl RunnerCoordinator {
             )
         };
         let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
-        let rules = loka_shared::world::rules_for_main(rules, agent.id, &team_ids);
+        let team_names: Vec<&str> = teams.iter().map(|t| t.team.name.as_str()).collect();
+        let domains = loka_shared::world::active_rule_domains(&agent.tags, &agent.slug, &team_names, None);
+        let main_rules = loka_shared::world::rules_for_main(rules, agent.id, &team_ids);
+        let (rules, other_domains) = loka_shared::world::split_domain_rules(main_rules, &domains);
         let before_big_work = loka_shared::care::level(&loka_shared::world::without_repo_rules(&rules)).before_big_work(before_big_work);
-        let (shared_bd, targeted_bd) = prompts::split_main_rules(&rules, &self.owner_name);
+        let (shared_bd, targeted_bd) = prompts::split_main_rules_with_domains(&rules, &other_domains, &self.owner_name);
         let before_big_work_text = prompts::before_big_work(before_big_work);
         let teams_text = prompts::teams(&teams, agent.id, "talk");
         let system = prompts::persona_with_shared_rules(agent, &self.owner_name, &shared_bd.text);
@@ -538,7 +564,7 @@ impl RunnerCoordinator {
         if matches!(claimed.kind.as_str(), "task" | "followup") {
             crate::quests::append_single_prework_policy(&self.store, claimed.session_id, claimed.run_id, &mut claimed.prompt).await?;
         }
-        let (session, agent, runner, task, parent_cli, skills, (images, mut files, skipped_note), mut options, previous_run_id, live_sessions, keys_version) = tokio::try_join!(
+        let (mut session, agent, runner, task, parent_cli, skills, (images, mut files, skipped_note), mut options, previous_run_id, live_sessions, keys_version) = tokio::try_join!(
             async {
                 self.store
                     .get_session(claimed.session_id)
@@ -552,10 +578,15 @@ impl RunnerCoordinator {
                     .ok_or_else(|| anyhow!("agent {} disappeared", claimed.agent_id))
             },
             async {
-                self.runners
-                    .get_live(claimed.runner_id)
-                    .await?
-                    .ok_or_else(|| anyhow!("runner {} disappeared", claimed.runner_id))
+                match claimed.runner_id {
+                    Some(id) => Ok(Some(
+                        self.runners
+                            .get_live(id)
+                            .await?
+                            .ok_or_else(|| anyhow!("runner {id} disappeared"))?,
+                    )),
+                    None => Ok(None),
+                }
             },
             async {
                 match claimed.task_id {
@@ -602,17 +633,22 @@ impl RunnerCoordinator {
                 })
             },
             self.store.previous_run_id(claimed.session_id, claimed.run_id),
-            self.runners.live_cli_sessions(claimed.runner_id),
+            async {
+                match claimed.runner_id {
+                    Some(id) => self.runners.live_cli_sessions(id).await,
+                    None => self.runners.live_cloud_cli_sessions(claimed.agent_id).await,
+                }
+            },
             self.store.key_version(claimed.agent_id),
         )?;
         if claimed.kind == "quick" {
             options.effort = loka_shared::quick::session_effort(&session.backend, session.asked_by.as_ref());
         } else if claimed.kind == "aside" {
             options.effort = loka_shared::quick::asked_effort(session.asked_by.as_ref())
-                .or_else(|| (claimed.backend == "omp").then(loka_shared::backends::omp_chat_thinking).flatten());
+                .or_else(|| loka_shared::backends::default_chat_effort(&claimed.backend));
         }
         let room_answer = loka_shared::world::room_answer_aside(session.asked_by.as_ref());
-        if agent.owner_user_id != Some(claimed.owner_user_id) {
+        if agent.owner_user_id != claimed.owner_user_id {
             bail!("runner owner no longer owns this agent");
         }
         if claimed.kind == "task" {
@@ -651,12 +687,12 @@ impl RunnerCoordinator {
             let rules = self.work_rules(&agent, task.as_ref().and_then(|task| task.repo.as_deref()), Some(rkind), Some(&combined_brief)).await?;
             claimed.prompt = prompts::with_current_rules(std::mem::take(&mut claimed.prompt), &rules);
         }
-        if room_answer && !isolates_room_answers(&runner.capabilities) {
+        if room_answer && runner.as_ref().is_some_and(|r| !isolates_room_answers(&r.capabilities)) {
             self.store.deliver_question_answer(&agent, &session, "", false).await?;
             bail!("this device app is too old to answer safely in a quest room; update Loka on that device, then ask again");
         }
         let skills = if room_answer { Vec::new() } else { skills };
-        if runner.owner_user_id != claimed.owner_user_id {
+        if runner.as_ref().is_some_and(|r| Some(r.owner_user_id) != claimed.owner_user_id) {
             bail!("runs only go to their owner's own device");
         }
         let pr_action = if claimed.kind == pr_actions::KIND {
@@ -689,6 +725,16 @@ impl RunnerCoordinator {
             self.store.take_fork_baseline(claimed.session_id, parent).await?;
         }
         let parent_cli = parent_cli.or(quick_fork.clone());
+        if claimed.runner_id.is_none() {
+            if let Some(normalized) = normalized_cloud_working_dir(&session, &claimed.kind, room_answer) {
+                sqlx::query("UPDATE agent_sessions SET working_dir = $2 WHERE id = $1")
+                    .bind(session.id)
+                    .bind(&normalized)
+                    .execute(self.store.pool())
+                    .await?;
+                session.working_dir = Some(normalized);
+            }
+        }
         let workspace = workspace_for(
             &session,
             task.as_ref(),
@@ -708,7 +754,7 @@ impl RunnerCoordinator {
         };
         let fork = claimed.fork_from.is_some() || quick_fork.is_some();
         let resume = cli_session_id.is_some();
-        if cli_session_id.is_none() && claimed.backend == "claude" {
+        if cli_session_id.is_none() && loka_shared::backends::preassigns_session_id(&claimed.backend) {
             cli_session_id = Some(Uuid::new_v4().to_string());
         }
         let continues = loka_shared::context::resumes_same_session(resume, fork, rewinding);
@@ -724,8 +770,10 @@ impl RunnerCoordinator {
         } else {
             (SentContext::carried(session.context_sent.as_ref(), continues), None, None, None)
         };
-        let on_mac = runner.platform == "macos"
-            || runner.capabilities.get("platform").and_then(Value::as_str) == Some("macos");
+        let on_mac = runner.as_ref().is_some_and(|r| {
+            r.platform == "macos"
+                || r.capabilities.get("platform").and_then(Value::as_str) == Some("macos")
+        });
         let (agent_keys, omp, provider_keys, publish) = tokio::try_join!(
             self.store.keys_for_agent(agent.id),
             async {
@@ -802,7 +850,7 @@ impl RunnerCoordinator {
             if !on_mac {
                 bail!("Vault reference for {name} could not be read: vault references are read only on your own Mac, and this agent runs on a device that is not one. Move the agent to your Mac or store the value itself.");
             }
-            if runner.capabilities.get("vault_refs").and_then(Value::as_bool) != Some(true) {
+            if runner.as_ref().and_then(|r| r.capabilities.get("vault_refs")).and_then(Value::as_bool) != Some(true) {
                 bail!("Vault reference for {name} could not be read: this Mac runs an older Loka app that cannot read vault references. Update the Loka app on it.");
             }
         }
@@ -886,7 +934,7 @@ impl RunnerCoordinator {
         if setup_scan.is_some()
             && (!on_mac
                 || claimed.kind != "aside"
-                || runner.capabilities.get("setup_scan").and_then(Value::as_bool) != Some(true))
+                || runner.as_ref().and_then(|r| r.capabilities.get("setup_scan")).and_then(Value::as_bool) != Some(true))
         {
             bail!("setup suggestions only run on their owner's own Mac");
         }
@@ -934,8 +982,8 @@ impl RunnerCoordinator {
                     "direct" => "direct",
                     _ => "task",
                 };
-                let (rules, _) = self.rules_in_place(&agent, task.as_ref().and_then(|task| task.repo.as_deref()), Some(rkind)).await?;
-                loka_shared::approvals::from_rules_with_brief(&rules, Some(&combined_brief)).actions
+                let split = self.rules_in_place(&agent, task.as_ref().and_then(|task| task.repo.as_deref()), Some(rkind)).await?;
+                loka_shared::approvals::from_rules_with_brief(&split.matching, Some(&combined_brief)).actions
             } else {
                 Vec::new()
             };
@@ -951,7 +999,9 @@ impl RunnerCoordinator {
         let model = options.model.unwrap_or(claimed.model);
         let vertex_file = loka_shared::runners::VertexFileRun {
             on_mac,
-            brokered: runner.capabilities.get("vertex_broker").and_then(Value::as_bool) == Some(true),
+            brokered: runner
+                .as_ref()
+                .is_none_or(|r| r.capabilities.get("vertex_broker").and_then(Value::as_bool) == Some(true)),
             private_agent: agent.visibility == "private",
             room_answer,
             agent_cli: &agent.cli,
@@ -960,7 +1010,7 @@ impl RunnerCoordinator {
             backend: &claimed.backend,
             kind: &claimed.kind,
             model: &model,
-            runner: Some(claimed.runner_id),
+            runner: claimed.runner_id,
             owner_values: &owner_values,
             models_yml: omp_models.as_deref(),
             environment: &environment,
@@ -976,7 +1026,7 @@ impl RunnerCoordinator {
                 if let Some(prior_id) = t.continue_from_task_id {
                     if let Some(prior) = self
                         .store
-                        .prior_quest_workspace(t.user_id, t.org_id, t.id, prior_id, Some(claimed.runner_id))
+                        .prior_quest_workspace(t.user_id, t.org_id, t.id, prior_id, claimed.runner_id)
                         .await?
                     {
                         match prior.working_dir.filter(|key| {
@@ -1136,7 +1186,7 @@ impl RunnerCoordinator {
             run_id: claimed.run_id,
             session_id: claimed.session_id,
             agent_id: claimed.agent_id,
-            runner_id: claimed.runner_id,
+            runner_id: claimed.runner_id.unwrap_or(Uuid::nil()),
             kind: claimed.kind,
             cli: claimed.backend,
             model,
@@ -1292,12 +1342,7 @@ impl RunnerCoordinator {
             {
                 bail!("runner lease stopped before completion was applied")
             }
-            if self
-                .runners
-                .lease_for_completion(lease.runner_id, lease.lease_id)
-                .await?
-                .is_none()
-            {
+            if !self.runners.lease_still_completing(lease).await? {
                 bail!("runner lease stopped during completion")
             }
             if let Err(err) = self
@@ -1342,12 +1387,7 @@ impl RunnerCoordinator {
         if applied == ApplyCompletion::Stopped {
             bail!("runner lease stopped before completion was applied")
         }
-        if self
-            .runners
-            .lease_for_completion(lease.runner_id, lease.lease_id)
-            .await?
-            .is_none()
-        {
+        if !self.runners.lease_still_completing(lease).await? {
             bail!("runner lease stopped during completion")
         }
         if let Err(err) = self
@@ -1475,6 +1515,16 @@ impl RunnerCoordinator {
         self.runners.keep_late_spend(&lease, &reported(completion)).await
     }
 
+    pub async fn keep_late_spend_cloud(&self, lease_id: Uuid, completion: &RunnerCompletion) -> Result<bool> {
+        let Some(lease) = self.runners.cloud_lease_for_late(lease_id).await? else {
+            return Ok(false);
+        };
+        if !loka_shared::run_recording::accounts_spend(&lease.kind) {
+            return Ok(false);
+        }
+        self.runners.keep_late_spend(&lease, &reported(completion)).await
+    }
+
     pub async fn redact_completion(
         &self,
         lease: &LeaseContext,
@@ -1508,10 +1558,13 @@ impl RunnerCoordinator {
             .get_agent(lease.agent_id)
             .await?
             .ok_or_else(|| anyhow!("leased agent disappeared"))?;
-        if caller.owner_user_id != Some(lease.owner_user_id) {
+        if caller.owner_user_id != lease.owner_user_id {
             bail!("leased agent owner changed")
         }
-        let own_device = self.store.runner_owner(lease.runner_id).await? == Some(lease.owner_user_id);
+        let own_device = match lease.runner_id {
+            Some(runner_id) => lease.owner_user_id.is_some() && self.store.runner_owner(runner_id).await? == lease.owner_user_id,
+            None => true,
+        };
         if is_check && !own_device {
             bail!(loka_shared::conditional_schedules::SHARED_DEVICE);
         }
@@ -1691,7 +1744,7 @@ impl RunnerCoordinator {
         Ok(true)
     }
 
-    async fn after_compaction(&self, agent: &WorldAgent, main: &AgentSession, run_id: Uuid, runner_id: Uuid) -> Result<()> {
+    async fn after_compaction(&self, agent: &WorldAgent, main: &AgentSession, run_id: Uuid, runner_id: Option<Uuid>) -> Result<()> {
         self.store.forget_sent_context(main.id).await?;
         self.store
             .emit(
@@ -3014,8 +3067,16 @@ impl RunnerCoordinator {
     }
 
     async fn quick_rules(&self, agent: &WorldAgent, brief: Option<&str>) -> Result<String> {
-        let (rules, _) = self.rules_in_place(agent, None, Some("quick")).await?;
-        Ok(prompts::rules_for_quick(&rules, &self.owner_name, brief).text)
+        let split = self.rules_in_place(agent, None, Some("quick")).await?;
+        let mut text = prompts::rules_for_quick(&split.matching, &self.owner_name, brief).text;
+        let index = prompts::domain_rules_index(&split.other_domains, "talk");
+        if !index.is_empty() {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&index);
+        }
+        Ok(text)
     }
 
     async fn after_aside(
@@ -3784,20 +3845,24 @@ impl RunnerCoordinator {
         agent: &WorldAgent,
         repo: Option<&str>,
         kind: Option<&str>,
-    ) -> Result<(Vec<loka_shared::world::WorldRule>, Vec<loka_shared::world::WorldRule>)> {
+    ) -> Result<prompts::SplitRules> {
         let (rules, teams) = tokio::try_join!(self.store.rules_for(agent.owner_user_id, agent.org_id), self.store.teams_of_agent(agent.id))?;
         let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
-        let place = loka_shared::world::RulePlace { agent: agent.id, teams: &team_ids, repo, kind };
+        let team_names: Vec<&str> = teams.iter().map(|t| t.team.name.as_str()).collect();
+        let domains = loka_shared::world::active_rule_domains(&agent.tags, &agent.slug, &team_names, repo);
+        let place = loka_shared::world::RulePlace { agent: agent.id, teams: &team_ids, repo, kind, domains: &domains };
         Ok(prompts::split_rules_for_place(rules, &place))
     }
 
     async fn work_rules(&self, agent: &WorldAgent, repo: Option<&str>, kind: Option<&str>, brief: Option<&str>) -> Result<String> {
         let (rules, teams) = tokio::try_join!(self.store.rules_for(agent.owner_user_id, agent.org_id), self.store.teams_of_agent(agent.id))?;
         let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
-        let place = loka_shared::world::RulePlace { agent: agent.id, teams: &team_ids, repo, kind };
-        let (matching, other_approvals) = prompts::split_rules_for_place(rules, &place);
+        let team_names: Vec<&str> = teams.iter().map(|t| t.team.name.as_str()).collect();
+        let domains = loka_shared::world::active_rule_domains(&agent.tags, &agent.slug, &team_names, repo);
+        let place = loka_shared::world::RulePlace { agent: agent.id, teams: &team_ids, repo, kind, domains: &domains };
+        let split = prompts::split_rules_for_place(rules, &place);
         Ok([
-            prompts::rules_for_work(&matching, &other_approvals, &self.owner_name, brief).text,
+            prompts::rules_for_work_with_domains(&split.matching, &split.other_approvals, &split.other_domains, &self.owner_name, brief).text,
             prompts::teams(&teams, agent.id, "work"),
         ]
         .into_iter()
@@ -3825,9 +3890,12 @@ impl RunnerCoordinator {
                 return (0, 0, if instructions_sent { skills_bytes } else { 0 });
             };
             let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
-            let rules = loka_shared::world::rules_for_main(rules, agent.id, &team_ids);
+            let team_names: Vec<&str> = teams.iter().map(|t| t.team.name.as_str()).collect();
+            let domains = loka_shared::world::active_rule_domains(&agent.tags, &agent.slug, &team_names, None);
+            let main_rules = loka_shared::world::rules_for_main(rules, agent.id, &team_ids);
+            let (rules, other_domains) = loka_shared::world::split_domain_rules(main_rules, &domains);
             let care = loka_shared::care::level(&loka_shared::world::without_repo_rules(&rules)).before_big_work(before_big_work);
-            let (shared_bd, targeted_bd) = prompts::split_main_rules(&rules, &self.owner_name);
+            let (shared_bd, targeted_bd) = prompts::split_main_rules_with_domains(&rules, &other_domains, &self.owner_name);
             let rules_bytes = shared_bd.rules_bytes
                 + if instructions_sent { targeted_bd.rules_bytes + prompts::before_big_work(care).len() } else { 0 };
             let approvals_bytes = shared_bd.approvals_bytes + if instructions_sent { targeted_bd.approvals_bytes } else { 0 };
@@ -3847,13 +3915,16 @@ impl RunnerCoordinator {
             return (0, 0, skills_bytes);
         };
         let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
-        let place = loka_shared::world::RulePlace { agent: agent.id, teams: &team_ids, repo, kind: Some(rkind) };
-        let (matching, other_approvals) = prompts::split_rules_for_place(rules, &place);
+        let team_names: Vec<&str> = teams.iter().map(|t| t.team.name.as_str()).collect();
+        let domains = loka_shared::world::active_rule_domains(&agent.tags, &agent.slug, &team_names, repo);
+        let place = loka_shared::world::RulePlace { agent: agent.id, teams: &team_ids, repo, kind: Some(rkind), domains: &domains };
+        let split = prompts::split_rules_for_place(rules, &place);
         if kind == "quick" {
-            let bd = prompts::rules_for_quick(&matching, &self.owner_name, Some(prompt));
-            return (bd.rules_bytes, bd.approvals_bytes, skills_bytes);
+            let bd = prompts::rules_for_quick(&split.matching, &self.owner_name, Some(prompt));
+            let index_bytes = prompts::domain_rules_index(&split.other_domains, "talk").len();
+            return (bd.rules_bytes + index_bytes, bd.approvals_bytes, skills_bytes);
         }
-        let bd = prompts::rules_for_work(&matching, &other_approvals, &self.owner_name, Some(prompt));
+        let bd = prompts::rules_for_work_with_domains(&split.matching, &split.other_approvals, &split.other_domains, &self.owner_name, Some(prompt));
         let notes_skills = skills_bytes + prompts::teams(&teams, agent.id, "work").len();
         (bd.rules_bytes, bd.approvals_bytes, notes_skills)
     }
@@ -3943,10 +4014,10 @@ impl RunnerCoordinator {
             .find_map(|payload| payload.get("options").filter(|value| value.is_object()))
             .map(TurnOptions::from_value)
             .unwrap_or_default();
-        if backend == "omp" && options.effort.is_none() {
-            options.effort = loka_shared::backends::omp_chat_thinking();
+        if options.effort.is_none() {
+            options.effort = loka_shared::backends::default_chat_effort(backend);
         }
-        if backend == "claude" && !options.fast {
+        if loka_shared::backends::supports_urgent_fast_mode(backend) && !options.fast {
             let items = self.run_inbox_items(run_id).await?;
             options.fast = self.store.any_urgent(&loka_shared::quests::inbox_task_ids(&items)).await?;
         }
@@ -4107,6 +4178,62 @@ impl TurnOptions {
             fast: value.get("fast").and_then(Value::as_bool).unwrap_or(false),
         }
     }
+}
+
+fn normalized_cloud_working_dir(session: &AgentSession, kind: &str, room_answer: bool) -> Option<String> {
+    if room_answer {
+        return (session.working_dir.as_deref() != Some(loka_shared::world::room_answer_workspace(session.id).as_str()))
+            .then(|| loka_shared::world::room_answer_workspace(session.id));
+    }
+    let needs_fix = match session.working_dir.as_deref() {
+        None => session.role == "main" || matches!(kind, "turn" | "aside" | "quick"),
+        Some(dir) => dir.starts_with('/') || dir.is_empty(),
+    };
+    if !needs_fix {
+        return None;
+    }
+    if let Some(dir) = session.working_dir.as_deref() {
+        if let Some((_, suffix)) = dir.split_once("/agents/") {
+            let candidate = format!("agents/{}", suffix.trim_end_matches('/'));
+            if !suffix.is_empty() && !candidate.split('/').any(|part| part == ".." || part.is_empty()) {
+                return Some(candidate);
+            }
+        }
+        if let Some((_, suffix)) = dir.split_once("/tasks/") {
+            let candidate = format!("tasks/{}", suffix.trim_end_matches('/'));
+            if !suffix.is_empty() && !candidate.split('/').any(|part| part == ".." || part.is_empty()) {
+                return Some(candidate);
+            }
+        }
+        if let Some(tid) = session.task_id {
+            let needle = format!("/{tid}");
+            if let Some((_, suffix)) = dir.split_once(&needle) {
+                let rest = suffix.trim_matches('/');
+                let candidate = if rest.is_empty() {
+                    format!("tasks/{tid}")
+                } else {
+                    format!("tasks/{tid}/{rest}")
+                };
+                if !candidate.split('/').any(|part| part == ".." || part.is_empty()) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    if session.role == "main"
+        || matches!(
+            kind,
+            "turn"
+                | "aside"
+                | "quick"
+                | loka_shared::script_schedules::KIND
+                | loka_shared::conditional_schedules::CHECK_RUN_KIND
+                | pr_actions::KIND
+        )
+    {
+        return Some(format!("agents/{}", session.agent_id));
+    }
+    session.task_id.map(|tid| format!("tasks/{tid}"))
 }
 
 fn workspace_for(
@@ -7614,7 +7741,7 @@ mod tests {
                     run_id: run.id,
                     session_id: main,
                     agent_id,
-                    runner_id: runner,
+                    runner_id: Some(runner),
                     task_id: None,
                     kind: "turn".into(),
                     prompt: "hello".into(),
@@ -7631,7 +7758,7 @@ mod tests {
                     agent_slug: format!("rules-{tag}"),
                     agent_persona: None,
                     agent_addendum: None,
-                    owner_user_id: owner,
+                    owner_user_id: Some(owner),
                 };
                 let job = harness.coordinator.build_job(claimed, "token".into()).await?;
                 let mut sent = job.context_sent.clone();
@@ -7639,10 +7766,10 @@ mod tests {
                 let lease = LeaseContext {
                     lease_id: job.lease_id,
                     run_id: run.id,
-                    runner_id: runner,
+                    runner_id: Some(runner),
                     agent_id,
                     session_id: main,
-                    owner_user_id: owner,
+                    owner_user_id: Some(owner),
                     kind: "turn".into(),
                 };
                 let completion = RunnerCompletion {

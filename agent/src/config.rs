@@ -16,7 +16,6 @@ pub struct Config {
     pub workspaces_dir: PathBuf,
     pub backends: Backends,
     pub repos: Vec<RepoConfig>,
-    pub skills: Vec<Skill>,
     pub mcp_servers: Vec<McpServer>,
     pub signing: Option<SigningConfig>,
 }
@@ -60,18 +59,6 @@ impl SigningConfig {
 #[derive(Clone, Debug, Deserialize)]
 pub struct RepoConfig {
     pub repo: String,
-    #[serde(default = "default_branch")]
-    pub branch: String,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct Skill {
-    pub name: String,
-    pub description: String,
-    #[serde(default)]
-    pub command: Option<String>,
-    #[serde(default)]
-    pub prompt: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -89,18 +76,12 @@ pub struct McpServer {
     pub url: Option<String>,
 }
 
-fn default_branch() -> String {
-    "main".to_string()
-}
-
 #[derive(Deserialize, Default)]
 struct ConfigFile {
     #[serde(default)]
     repos: Vec<RepoConfig>,
     #[serde(default)]
     agent: AgentFileConfig,
-    #[serde(default)]
-    skills: Vec<Skill>,
     #[serde(default)]
     mcp_servers: Vec<McpServer>,
     #[serde(default)]
@@ -166,26 +147,6 @@ impl Config {
                 .unwrap_or_else(|_| repos_dir.join(".workspaces").to_string_lossy().to_string()),
         );
 
-        let mut skills = file_config.skills;
-        let skills_dir = Path::new(&config_path)
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join("skills");
-        if skills_dir.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(&skills_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().map(|e| e == "md").unwrap_or(false) {
-                        if let Ok(skill) = load_skill_file(&path) {
-                            if !skills.iter().any(|s| s.name == skill.name) {
-                                skills.push(skill);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         let mcp_servers: Vec<McpServer> = file_config
             .mcp_servers
             .into_iter()
@@ -237,46 +198,11 @@ impl Config {
             workspaces_dir,
             backends: file_config.agent.backends,
             repos: file_config.repos,
-            skills,
             mcp_servers,
             signing,
         })
     }
 
-    pub fn mcp_config_json(&self) -> Option<serde_json::Value> {
-        if self.mcp_servers.is_empty() {
-            return None;
-        }
-
-        let mut servers = serde_json::Map::new();
-        for server in &self.mcp_servers {
-            let mut entry = serde_json::Map::new();
-
-            if let Some(server_type) = &server.r#type {
-                if server_type == "sse" {
-                    entry.insert("type".into(), "sse".into());
-                    if let Some(url) = &server.url {
-                        entry.insert("url".into(), url.clone().into());
-                    }
-                    servers.insert(server.name.clone(), entry.into());
-                    continue;
-                }
-            }
-
-            if let Some(cmd) = &server.command {
-                entry.insert("command".into(), cmd.clone().into());
-            }
-            if !server.args.is_empty() {
-                entry.insert("args".into(), server.args.clone().into());
-            }
-            if !server.env.is_empty() {
-                entry.insert("env".into(), serde_json::json!(server.env));
-            }
-            servers.insert(server.name.clone(), entry.into());
-        }
-
-        Some(serde_json::json!({ "mcpServers": servers }))
-    }
 
     pub fn opencode_config_json(&self) -> Option<serde_json::Value> {
         if self.mcp_servers.is_empty() {
@@ -346,46 +272,3 @@ impl Config {
     }
 }
 
-pub fn load_skill_file(path: &Path) -> Result<Skill> {
-    let content = std::fs::read_to_string(path)?;
-    let name = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("unknown")
-        .to_string();
-
-    if let Some(rest) = content.strip_prefix("---") {
-        if let Some(idx) = rest.find("---") {
-            let frontmatter = &rest[..idx];
-            let body = rest[idx + 3..].trim();
-
-            #[derive(Deserialize)]
-            struct SkillFrontmatter {
-                #[serde(default)]
-                description: Option<String>,
-                #[serde(default)]
-                command: Option<String>,
-            }
-
-            let fm: SkillFrontmatter = serde_yaml::from_str(frontmatter)?;
-
-            return Ok(Skill {
-                name,
-                description: fm.description.unwrap_or_default(),
-                command: fm.command,
-                prompt: if body.is_empty() {
-                    None
-                } else {
-                    Some(body.to_string())
-                },
-            });
-        }
-    }
-
-    Ok(Skill {
-        name,
-        description: String::new(),
-        command: None,
-        prompt: Some(content),
-    })
-}

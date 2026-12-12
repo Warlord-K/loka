@@ -10,7 +10,8 @@ use tokio::sync::Notify;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use super::{build_cache, git_output, run_git, RunnerApi};
+use super::{build_cache, git_output, run_git};
+use crate::runner_transport::RunnerTransport;
 use crate::quest_storage::{self, Active, Layout, QuestFolder, QuestFolders, TARGET_FREE_BYTES};
 pub(super) use crate::quest_storage::{dir_size, in_use, process_listing};
 use crate::quest_storage::{quest_running, remove_temp_dir};
@@ -206,7 +207,7 @@ fn scan(roots: &[PathBuf]) -> Usage {
     }
 }
 
-async fn adopt_unowned(api: &RunnerApi, root: &Path) {
+async fn adopt_unowned(api: &dyn RunnerTransport, root: &Path) {
     let unowned = {
         let root = root.to_path_buf();
         tokio::task::spawn_blocking(move || find_quest_folders(&root).unowned).await.unwrap_or_default()
@@ -319,7 +320,7 @@ async fn remove_temps(ids: impl IntoIterator<Item = Uuid>) -> Removed {
     removed
 }
 
-async fn remove_closed_session_temps(api: &RunnerApi, root: &Path) -> Removed {
+async fn remove_closed_session_temps(api: &dyn RunnerTransport, root: &Path) -> Removed {
     let owned = {
         let root = root.to_path_buf();
         tokio::task::spawn_blocking(move || own_session_temps(&root)).await.unwrap_or_default()
@@ -364,12 +365,12 @@ pub(super) async fn remove_task_workspace(dir: &Path, trash: &Path) -> Result<()
     Ok(())
 }
 
-async fn clear(api: &RunnerApi, root: &Path, mode: Sweep, free: f64) -> Result<Removed> {
+async fn clear(api: &dyn RunnerTransport, root: &Path, mode: Sweep, free: f64) -> Result<Removed> {
     let listing = process_listing().await;
     clear_with(api, root, mode, free, listing).await
 }
 
-async fn relieve(api: &RunnerApi, root: &Path, free_now: &(dyn Fn() -> f64 + Send + Sync), listing: Option<String>) -> Removed {
+async fn relieve(api: &dyn RunnerTransport, root: &Path, free_now: &(dyn Fn() -> f64 + Send + Sync), listing: Option<String>) -> Removed {
     let listing = listing.or_else(|| {
         warn!("Could not list processes, clearing idle quests by their runs alone");
         Some(String::new())
@@ -395,7 +396,7 @@ async fn relieve(api: &RunnerApi, root: &Path, free_now: &(dyn Fn() -> f64 + Sen
     total
 }
 
-async fn clear_with(api: &RunnerApi, root: &Path, mode: Sweep, free: f64, listing: Option<String>) -> Result<Removed> {
+async fn clear_with(api: &dyn RunnerTransport, root: &Path, mode: Sweep, free: f64, listing: Option<String>) -> Result<Removed> {
     if mode == Sweep::Caches {
         let cache_bytes = clear_idle_builds(root, None, listing, |_| false).await + build_cache::clear_seeds(root, |_| false).await;
         return Ok(Removed { bytes: cache_bytes, cache_bytes, ..Default::default() });
@@ -463,13 +464,13 @@ async fn clear_with(api: &RunnerApi, root: &Path, mode: Sweep, free: f64, listin
     Ok(removed)
 }
 
-pub(super) async fn sweep(api: &RunnerApi, root: &Path, mode: Sweep, rescan: &Arc<Notify>) -> Result<()> {
+pub(super) async fn sweep(api: &Arc<dyn RunnerTransport>, root: &Path, mode: Sweep, rescan: &Arc<Notify>) -> Result<()> {
     let free = free_bytes(root);
     let listing = if mode == Sweep::Pressure { process_listing().await } else { None };
     let removed = if mode == Sweep::Pressure {
-        relieve(api, root, &|| free_bytes(root), listing.clone()).await
+        relieve(api.as_ref(), root, &|| free_bytes(root), listing.clone()).await
     } else {
-        clear(api, root, mode, free).await?
+        clear(api.as_ref(), root, mode, free).await?
     };
     let api = api.clone();
     let root = root.to_path_buf();
@@ -482,13 +483,13 @@ pub(super) async fn sweep(api: &RunnerApi, root: &Path, mode: Sweep, rescan: &Ar
             rescan.notify_one();
         }
         if mode == Sweep::Pressure {
-            warn_owner(&api, &root, free_bytes(&root), run_floor(&root), &removed, listing.unwrap_or_default()).await;
+            warn_owner(api.as_ref(), &root, free_bytes(&root), run_floor(&root), &removed, listing.unwrap_or_default()).await;
         }
     });
     Ok(())
 }
 
-pub(super) async fn guard(api: &RunnerApi, root: &Path) -> Result<()> {
+pub(super) async fn guard(api: &dyn RunnerTransport, root: &Path) -> Result<()> {
     let floor = run_floor(root);
     if free_bytes(root) >= floor {
         return Ok(());
@@ -496,7 +497,7 @@ pub(super) async fn guard(api: &RunnerApi, root: &Path) -> Result<()> {
     guard_with(api, root, floor, &|| free_bytes(root), process_listing().await).await
 }
 
-async fn guard_with(api: &RunnerApi, root: &Path, floor: f64, free: &(dyn Fn() -> f64 + Send + Sync), listing: Option<String>) -> Result<()> {
+async fn guard_with(api: &dyn RunnerTransport, root: &Path, floor: f64, free: &(dyn Fn() -> f64 + Send + Sync), listing: Option<String>) -> Result<()> {
     if free() >= floor {
         return Ok(());
     }
@@ -584,13 +585,13 @@ fn notice_due(notice: &DiskNotice) -> bool {
     true
 }
 
-async fn send_notice(api: &RunnerApi, notice: &DiskNotice) {
+async fn send_notice(api: &dyn RunnerTransport, notice: &DiskNotice) {
     if let Err(error) = api.disk_low(notice).await {
         warn!(error = %format!("{error:#}"), "Failed to tell the owner the disk is low");
     }
 }
 
-async fn warn_owner(api: &RunnerApi, root: &Path, free: f64, floor: f64, removed: &Removed, listing: String) {
+async fn warn_owner(api: &dyn RunnerTransport, root: &Path, free: f64, floor: f64, removed: &Removed, listing: String) {
     let quick = DiskNotice { free_bytes: free as u64, removed: removed.count, caches_bytes: removed.cache_bytes, still_low: free < floor, ..Default::default() };
     if !notice_due(&quick) {
         return;
@@ -607,6 +608,7 @@ pub(super) fn by_age(mut entries: Vec<Entry>) -> Vec<Entry> {
 mod tests {
     use loka_shared::run_recording::floor_for;
     use super::*;
+    use crate::runner_transport::RunnerApi;
     use std::time::SystemTime;
     use crate::quest_storage::{alive, pids_under, rebuildable_dirs, CACHE_TAG, CACHE_TAG_SIGNATURE};
 

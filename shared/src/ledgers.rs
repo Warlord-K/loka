@@ -38,8 +38,8 @@ impl PromptScaffold {
 #[serde(rename_all = "snake_case")]
 pub enum ScaffoldMode {
     Standard,
-    Frontier,
     #[default]
+    Frontier,
     Ab,
 }
 
@@ -1349,12 +1349,12 @@ mod tests {
         let all_rules = store.rules_for(Some(uid), None).await.expect("rules_for");
         let matched_review = crate::world::rules_reaching(
             all_rules.clone(),
-            &crate::world::RulePlace { agent: agent.id, teams: &[], repo: Some("acme/web"), kind: Some("review") },
+            &crate::world::RulePlace { agent: agent.id, teams: &[], repo: Some("acme/web"), kind: Some("review"), domains: &[] },
         );
         assert!(matched_review.iter().any(|r| r.id == rule.id));
         let matched_task = crate::world::rules_reaching(
             all_rules,
-            &crate::world::RulePlace { agent: agent.id, teams: &[], repo: Some("acme/web"), kind: Some("task") },
+            &crate::world::RulePlace { agent: agent.id, teams: &[], repo: Some("acme/web"), kind: Some("task"), domains: &[] },
         );
         assert!(!matched_task.iter().any(|r| r.id == rule.id));
 
@@ -1449,19 +1449,21 @@ mod tests {
         for prefix in CLAUDE_FRONTIER_SUBSTRINGS {
             assert!(FRONTIER_SUBSTRINGS.contains(prefix), "{prefix} missing from FRONTIER_SUBSTRINGS");
         }
-        assert_eq!(ScaffoldMode::default(), ScaffoldMode::Ab);
+        assert_eq!(ScaffoldMode::default(), ScaffoldMode::Frontier);
         assert_eq!(ScaffoldMode::parse("standard"), Some(ScaffoldMode::Standard));
         assert_eq!(ScaffoldMode::parse("lean"), Some(ScaffoldMode::Frontier));
         assert_eq!(ScaffoldMode::parse("frontier"), Some(ScaffoldMode::Frontier));
         assert_eq!(ScaffoldMode::parse("ab"), Some(ScaffoldMode::Ab));
 
-        for model in ["opus", "claude-opus-4-6", "sonnet", "fable", "claude-fable-5-1", "mythos", "claude-mythos-5", "gpt-5.4", "gpt-5.3-codex", "google-vertex/gemini-4-neon", "gemini-3-pro", "o3", "openai/o4", "fal/kimi-k3", "composer-2.5"] {
+        for model in ["opus", "claude-opus-4-6", "sonnet", "claude-sonnet-4-5", "claude-sonnet-5-5", "fable", "claude-fable-5-1", "mythos", "claude-mythos-5", "gpt-5.4", "gpt-5.3-codex", "google-vertex/gemini-4-neon", "gemini-3-pro", "o3", "openai/o4", "fal/kimi-k3", "composer-2.5"] {
             assert_eq!(model_tier(model), ModelTier::Frontier, "{model}");
             assert!(is_frontier_model(model), "{model}");
+            assert_eq!(choose_prompt_scaffold(ScaffoldMode::default(), model, Uuid::nil()), (PromptScaffold::Frontier, ModelTier::Frontier), "{model}");
         }
         for model in ["haiku", "claude-haiku-4-5", "gpt-5.4-mini", "gpt-5-codex-mini", "gemini-3-flash", "gemini-2.5-flash-lite", "o3-mini", "o4-mini", "deepseek-r1:free", "auto", "default", "", "qwen-2.5-7b"] {
             assert_eq!(model_tier(model), ModelTier::Standard, "{model}");
             assert!(!is_frontier_model(model), "{model}");
+            assert_eq!(choose_prompt_scaffold(ScaffoldMode::default(), model, Uuid::nil()), (PromptScaffold::Standard, ModelTier::Standard), "{model}");
         }
 
         let task = Uuid::parse_str("785c9c11-25aa-4cd7-8e61-5cae7e176e4f").unwrap();

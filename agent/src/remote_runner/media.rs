@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{gzip, RunnerApi};
+use std::sync::Arc;
+use crate::runner_transport::RunnerTransport;
 
 const KEEP_FOR: Duration = Duration::from_secs(24 * 3600);
 
@@ -61,33 +62,20 @@ pub(super) fn answer(request: &Value, text: String) -> Value {
     json!({ "jsonrpc": "2.0", "id": request.get("id").cloned().unwrap_or(Value::Null), "result": { "content": [{ "type": "text", "text": text }] } })
 }
 
-pub(super) async fn save_upload(api: &RunnerApi, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &Value) -> Result<String, String> {
+pub(super) async fn save_upload(api: &dyn RunnerTransport, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &Value) -> Result<String, String> {
     let id = upload_id(request)?;
     let dir = roots.get(1).ok_or_else(|| "this job has no media folder to save into: get_upload works only in quests on your owner's own device, not on cloud runners".to_string())?;
-    let response = api
-        .client
-        .get(api.lease_url(lease_id, &format!("/uploads/{id}")))
-        .header("Authorization", format!("RunnerMcp {token}"))
-        .send()
-        .await
-        .map_err(|e| format!("could not fetch the upload: {e}"))?;
-    let status = response.status();
-    let answer: Value = response.json().await.unwrap_or(Value::Null);
-    if !status.is_success() {
-        return Err(answer.get("message").and_then(Value::as_str).unwrap_or("the upload could not be fetched").to_string());
-    }
-    let text = |key: &str| answer.get(key).and_then(Value::as_str).unwrap_or("");
-    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, text("data_base64")).map_err(|_| "the upload came back unreadable".to_string())?;
-    if bytes.len() > loka_shared::media::MAX_VIDEO {
+    let fetched = api.fetch_upload(lease_id, token, id).await?;
+    if fetched.bytes.len() > loka_shared::media::MAX_VIDEO {
         return Err(format!("the upload is larger than {} MB", loka_shared::media::MAX_VIDEO / (1024 * 1024)));
     }
-    let name = loka_shared::media::attachment_file_name(id, text("name"), text("mime"));
+    let name = loka_shared::media::attachment_file_name(id, &fetched.name, &fetched.mime);
     let path = dir.join(&name);
     if path.parent() != Some(dir.as_path()) {
         return Err("the upload name is not usable".into());
     }
-    tokio::fs::write(&path, &bytes).await.map_err(|e| format!("could not save the upload: {e}"))?;
-    Ok(format!("Saved {} ({}, {} bytes) to {}", text("name"), text("mime"), bytes.len(), path.display()))
+    tokio::fs::write(&path, &fetched.bytes).await.map_err(|e| format!("could not save the upload: {e}"))?;
+    Ok(format!("Saved {} ({}, {} bytes) to {}", fetched.name, fetched.mime, fetched.bytes.len(), path.display()))
 }
 
 pub(super) fn refusal(request: &Value, message: &str) -> Value {
@@ -184,40 +172,17 @@ fn evict_uploads(lease_id: Uuid, entries: &[([u8; 32], Uuid)]) {
     }
 }
 
-async fn upload_prepared(api: &RunnerApi, lease_id: Uuid, token: &str, file: &PreparedFile) -> Result<(Uuid, bool), String> {
+async fn upload_prepared(api: &dyn RunnerTransport, lease_id: Uuid, token: &str, file: &PreparedFile) -> Result<(Uuid, bool), String> {
     if let Some(existing) = cached_upload(lease_id, &file.hash) {
         return Ok((existing, false));
     }
-    let raw = file.bytes.clone();
-    let body = tokio::task::spawn_blocking(move || gzip(&raw))
-        .await
-        .map_err(|_| "compression failed".to_string())?
-        .map_err(|e| e.to_string())?;
-    let response = api
-        .client
-        .post(api.lease_url(lease_id, "/media"))
-        .query(&[("name", file.name.as_str())])
-        .header("Authorization", format!("RunnerMcp {token}"))
-        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-        .header(reqwest::header::CONTENT_ENCODING, "gzip")
-        .body(body)
-        .send()
-        .await
-        .map_err(|e| format!("could not upload {}: {e}", file.name))?;
-    let status = response.status();
-    let answer: Value = response.json().await.unwrap_or(Value::Null);
-    if !status.is_success() {
-        let why = answer.get("message").and_then(Value::as_str).unwrap_or("the upload was refused");
-        return Err(format!("{}: {why}", file.name));
-    }
-    let raw_id = answer.get("id").and_then(Value::as_str).ok_or_else(|| format!("{}: the upload gave no id", file.name))?;
-    let id: Uuid = raw_id.parse().map_err(|_| format!("{}: the upload gave an unreadable id", file.name))?;
+    let id = api.upload_media(lease_id, token, &file.name, &file.bytes).await?;
     remember_upload(lease_id, file.hash, id);
     Ok((id, true))
 }
 
 async fn upload_batch(
-    api: &RunnerApi,
+    api: &Arc<dyn RunnerTransport>,
     lease_id: Uuid,
     token: &str,
     prepared: Vec<(usize, PreparedFile)>,
@@ -241,7 +206,7 @@ async fn upload_batch(
         tasks.spawn(async move {
             let _permit = permit;
             let hash = file.hash;
-            upload_prepared(&api, lease_id, &token, &file).await.map(|(id, created)| (hash, id, created))
+            upload_prepared(api.as_ref(), lease_id, &token, &file).await.map(|(id, created)| (hash, id, created))
         });
     }
     let mut fresh = Vec::new();
@@ -272,27 +237,19 @@ async fn upload_batch(
         }
     }
     if let Some(err) = first_err {
-        rollback_fresh(api, lease_id, token, &fresh).await;
+        rollback_fresh(api.as_ref(), lease_id, token, &fresh).await;
         return Err(err);
     }
     resolved.sort_by_key(|(index, _)| *index);
     Ok((resolved, fresh))
 }
 
-pub(super) async fn rollback_fresh(api: &RunnerApi, lease_id: Uuid, token: &str, fresh: &[([u8; 32], Uuid)]) {
+pub(super) async fn rollback_fresh(api: &dyn RunnerTransport, lease_id: Uuid, token: &str, fresh: &[([u8; 32], Uuid)]) {
     if fresh.is_empty() {
         return;
     }
     let ids: Vec<Uuid> = fresh.iter().map(|(_, id)| *id).collect();
-    let ok = api
-        .client
-        .post(api.lease_url(lease_id, "/media/rollback"))
-        .header("Authorization", format!("RunnerMcp {token}"))
-        .json(&json!({ "ids": ids }))
-        .send()
-        .await
-        .is_ok_and(|resp| resp.status().is_success());
-    if ok {
+    if api.rollback_media(lease_id, token, &ids).await {
         evict_uploads(lease_id, fresh);
     }
 }
@@ -305,7 +262,7 @@ pub(super) fn mcp_call_failed(body: &[u8]) -> bool {
         || parsed.pointer("/result/isError").and_then(Value::as_bool) == Some(true)
 }
 
-async fn upload_item_files(api: &RunnerApi, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &mut Value) -> Result<Vec<([u8; 32], Uuid)>, String> {
+async fn upload_item_files(api: &Arc<dyn RunnerTransport>, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &mut Value) -> Result<Vec<([u8; 32], Uuid)>, String> {
     let Some(items) = request.pointer("/params/arguments/items").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
@@ -331,7 +288,7 @@ async fn upload_item_files(api: &RunnerApi, lease_id: Uuid, token: &str, roots: 
     Ok(fresh)
 }
 
-pub(super) async fn upload_files(api: &RunnerApi, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &mut Value) -> Result<Vec<([u8; 32], Uuid)>, String> {
+pub(super) async fn upload_files(api: &Arc<dyn RunnerTransport>, lease_id: Uuid, token: &str, roots: &[PathBuf], request: &mut Value) -> Result<Vec<([u8; 32], Uuid)>, String> {
     if request.pointer("/params/name").and_then(Value::as_str) != Some("show_media") {
         return upload_item_files(api, lease_id, token, roots, request).await;
     }
@@ -350,7 +307,7 @@ pub(super) async fn upload_files(api: &RunnerApi, lease_id: Uuid, token: &str, r
     let (resolved, fresh) = upload_batch(api, lease_id, token, prepared).await?;
     let ids: Vec<Value> = resolved.into_iter().map(|(_, id)| Value::String(id.to_string())).collect();
     let Some(args) = request.pointer_mut("/params/arguments").and_then(Value::as_object_mut) else {
-        rollback_fresh(api, lease_id, token, &fresh).await;
+        rollback_fresh(api.as_ref(), lease_id, token, &fresh).await;
         return Err("show_media needs arguments".into());
     };
     args.remove("files");
@@ -474,13 +431,13 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let api = RunnerApi {
+        let api: Arc<dyn RunnerTransport> = Arc::new(crate::runner_transport::HttpRunnerTransport {
             client: reqwest::Client::new(),
             stream_client: reqwest::Client::new(),
             base_url: format!("http://{addr}"),
             runner_id: Uuid::new_v4(),
             token: "runner-tok".into(),
-        };
+        });
         let dir = std::env::temp_dir().join(format!("loka-media-preflight-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ok1.png"), b"\x89PNG\r\n\x1a\nfirst").unwrap();
@@ -513,7 +470,7 @@ mod tests {
         let items = dup_req["params"]["arguments"]["items"].as_array().unwrap();
         assert_eq!(items[0]["upload_id"], items[1]["upload_id"]);
 
-        rollback_fresh(&api, lease, "mcp", &fresh).await;
+        rollback_fresh(api.as_ref(), lease, "mcp", &fresh).await;
         assert_eq!(rollbacks.lock().unwrap().len(), 1);
 
         fail_on.store(3, Ordering::SeqCst);

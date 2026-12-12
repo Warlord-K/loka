@@ -1,8 +1,11 @@
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
+#[cfg(test)]
 use loka_shared::db::Database;
 use loka_shared::milestones::{CI_ROUNDS_MAX, DueMerge, MilestoneStore};
-use loka_shared::world::{AgentSession, NewEvent, WorldStore};
+#[cfg(test)]
+use loka_shared::world::AgentSession;
+use loka_shared::world::{NewEvent, WorldStore};
 use serde_json::{json, Value};
 use tokio::process::Command;
 use tracing::{info, warn};
@@ -322,6 +325,7 @@ async fn merged(ctx: &Ctx, _store: &MilestoneStore, due: &DueMerge, url: &str, o
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) async fn settle_merged(store: &WorldStore, db: &Database, session: &AgentSession, pr_url: &str) -> Result<()> {
     super::quests::reconcile_quest(store, db, session, super::quests::QuestEvidence::Merged(pr_url)).await?;
     Ok(())

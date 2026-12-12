@@ -458,44 +458,45 @@ fn mcp_servers(sources: &[String], repos: &[PathBuf]) -> Vec<(String, String, Va
         }
     };
     for source in sources {
-        match source.as_str() {
-            "claude" => {
-                let claude_dir = env_dir("CLAUDE_CONFIG_DIR", ".claude");
-                for path in [home().join(".claude.json"), claude_dir.join(".claude.json")] {
+        let Some(spec) = crate::cli::registry()
+            .for_cli(source)
+            .and_then(|adapter| adapter.setup_scan())
+        else {
+            continue;
+        };
+        match spec.mcp_source {
+            crate::cli::SetupMcpSource::ClaudeJson { global_paths, repo_relative } => {
+                for path in global_paths {
                     if let Some(config) = read_json(&path) {
-                        add("Claude Code", json_servers(&config));
+                        add(spec.display_name, json_servers(&config));
                         for project in config.get("projects").and_then(Value::as_object).into_iter().flat_map(|p| p.values()) {
-                            add("Claude Code", json_servers(project));
+                            add(spec.display_name, json_servers(project));
                         }
                     }
                 }
                 for repo in repos {
-                    if let Some(config) = read_json(&repo.join(".mcp.json")) {
-                        add("Claude Code", json_servers(&config));
+                    if let Some(config) = read_json(&repo.join(repo_relative)) {
+                        add(spec.display_name, json_servers(&config));
                     }
                 }
             }
-            "codex" => {
-                if let Some(text) = read_capped(&env_dir("CODEX_HOME", ".codex").join("config.toml"), CONFIG_BYTES) {
-                    add("Codex", codex_servers(&text));
+            crate::cli::SetupMcpSource::CodexToml { config_path } => {
+                if let Some(text) = read_capped(&config_path, CONFIG_BYTES) {
+                    add(spec.display_name, codex_servers(&text));
                 }
             }
-            "cursor" => {
-                if let Some(config) = read_json(&env_dir("CURSOR_CONFIG_DIR", ".cursor").join("mcp.json")) {
-                    add("Cursor", json_servers(&config));
+            crate::cli::SetupMcpSource::JsonFiles { global_path, repo_relative } => {
+                if let Some(config) = read_json(&global_path) {
+                    add(spec.display_name, json_servers(&config));
                 }
-                for repo in repos {
-                    if let Some(config) = read_json(&repo.join(".cursor/mcp.json")) {
-                        add("Cursor", json_servers(&config));
+                if let Some(rel) = repo_relative {
+                    for repo in repos {
+                        if let Some(config) = read_json(&repo.join(rel)) {
+                            add(spec.display_name, json_servers(&config));
+                        }
                     }
                 }
             }
-            "omp" => {
-                if let Some(config) = read_json(&crate::omp::config_source().join("mcp.json")) {
-                    add("omp", json_servers(&config));
-                }
-            }
-            _ => {}
         }
     }
     found
@@ -526,14 +527,17 @@ pub fn digest(request: &ScanRequest, runner_root: &Path) -> String {
     );
     let mut folders: BTreeMap<String, usize> = BTreeMap::new();
     for source in &request.sources {
-        let act = match source.as_str() {
-            "claude" => transcripts(&env_dir("CLAUDE_CONFIG_DIR", ".claude").join("projects"), since, &skip),
-            "codex" => transcripts(&env_dir("CODEX_HOME", ".codex").join("sessions"), since, &skip),
-            "omp" => transcripts(&crate::omp::config_source().join("sessions"), since, &skip),
-            "cursor" => cursor_activity(since),
-            _ => continue,
+        let Some(spec) = crate::cli::registry()
+            .for_cli(source)
+            .and_then(|adapter| adapter.setup_scan())
+        else {
+            continue;
         };
-        if source != "cursor" {
+        let (act, include_folders) = match spec.activity_source {
+            crate::cli::SetupActivitySource::TranscriptsDir(dir) => (transcripts(&dir, since, &skip), true),
+            crate::cli::SetupActivitySource::CursorChats => (cursor_activity(since), false),
+        };
+        if include_folders {
             for (folder, n) in &act.folders {
                 *folders.entry(folder.clone()).or_insert(0) += n;
             }
@@ -565,28 +569,19 @@ pub fn digest(request: &ScanRequest, runner_root: &Path) -> String {
     out.push_str("\n== Instruction files ==\n");
     let mut files: BTreeSet<PathBuf> = BTreeSet::new();
     for source in &request.sources {
-        match source.as_str() {
-            "claude" => {
-                files.insert(env_dir("CLAUDE_CONFIG_DIR", ".claude").join("CLAUDE.md"));
-                for repo in &top_repos {
-                    files.insert(repo.join("CLAUDE.md"));
-                }
+        let Some(spec) = crate::cli::registry()
+            .for_cli(source)
+            .and_then(|adapter| adapter.setup_scan())
+        else {
+            continue;
+        };
+        if let Some(global) = spec.global_instruction_file {
+            files.insert(global);
+        }
+        if let Some(rel) = spec.repo_instruction_file {
+            for repo in &top_repos {
+                files.insert(repo.join(rel));
             }
-            "codex" => {
-                files.insert(env_dir("CODEX_HOME", ".codex").join("AGENTS.md"));
-                for repo in &top_repos {
-                    files.insert(repo.join("AGENTS.md"));
-                }
-            }
-            "omp" => {
-                files.insert(crate::omp::config_source().join("AGENTS.md"));
-            }
-            "cursor" => {
-                for repo in &top_repos {
-                    files.insert(repo.join(".cursorrules"));
-                }
-            }
-            _ => {}
         }
     }
     for file in &files {

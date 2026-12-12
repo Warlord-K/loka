@@ -25,7 +25,7 @@ struct Warm {
     last_used: Instant,
     turns: u32,
     uid: Option<JobUid>,
-    proc: Proc,
+    proc: WarmProc,
 }
 
 impl Warm {
@@ -36,14 +36,15 @@ impl Warm {
     }
 }
 
-enum Proc {
+pub(crate) enum WarmProc {
     Claude(ClaudeProc),
     Codex(AppServer),
     Omp(crate::omp::WarmOmp),
-    Acp(crate::acp::AcpProc, &'static str),
+    CursorAcp(crate::acp::AcpProc),
+    OpencodeAcp(crate::acp::AcpProc),
 }
 
-struct ClaudeProc {
+pub(crate) struct ClaudeProc {
     child: Child,
     stdin: ChildStdin,
     stdout: Lines<BufReader<ChildStdout>>,
@@ -53,16 +54,23 @@ struct ClaudeProc {
     _mcp: Option<TempMcpConfig>,
 }
 
+#[cfg(test)]
 pub fn supports(backend: &str) -> bool {
-    matches!(backend, "claude" | "codex" | "omp" | "cursor" | "opencode")
+    crate::cli::registry()
+        .for_cli(backend)
+        .is_some_and(|adapter| adapter.capabilities().warm_sessions)
 }
 
 pub fn reports_usage(backend: &str) -> bool {
-    backend != "cursor"
+    crate::cli::registry()
+        .for_cli(backend)
+        .is_none_or(|adapter| adapter.capabilities().warm_reports_usage)
 }
 
 pub fn supports_model(backend: &str, model: &str) -> bool {
-    supports(backend) && (!matches!(backend, "cursor" | "opencode") || crate::acp::offers(model))
+    crate::cli::registry()
+        .for_cli(backend)
+        .is_some_and(|adapter| adapter.supports_warm_model(model))
 }
 
 impl Pool {
@@ -121,11 +129,9 @@ impl Pool {
     ) -> Result<(CliResult, Timing)> {
         crate::cli::check_model(opts.model)?;
         let started = Instant::now();
-        let launch = match backend {
-            "codex" | "omp" | "cursor" | "opencode" => None,
-            _ => Some(claude::detect::prepare(opts).await?),
-        };
-        let key = fingerprint(backend, opts, launch.as_ref().is_some_and(|launch| launch.uses_plan));
+        let adapter = crate::cli::registry().for_cli_or_default(backend);
+        let prepared = adapter.prepare_warm(opts).await?;
+        let key = fingerprint(backend, opts, prepared.uses_plan);
         let taken = self.procs.lock().unwrap().remove(&session_id);
         let reusable = match taken {
             Some(mut warm) => {
@@ -137,7 +143,7 @@ impl Pool {
                     let behind = Some(warm.last_run) != latest_run;
                     info!(session = %session_id, alive, same_key = changed.is_empty(), %changed, behind, "Replacing warm session");
                     loka_shared::telemetry::count("warm_replaced_total", &[("backend", backend), ("alive", if alive { "yes" } else { "no" }), ("changed", if changed.is_empty() { "none" } else { changed.as_str() }), ("behind", if behind { "yes" } else { "no" })], 1.0);
-                    if matches!(warm.proc, Proc::Acp(..)) {
+                    if warm.proc.is_acp() {
                         warm.shutdown().await;
                     } else {
                         tokio::spawn(warm.shutdown());
@@ -151,7 +157,7 @@ impl Pool {
         let mut warm = match reusable {
             Some(warm) => {
                 crate::cli::note_spawn(opts.event_tx.as_ref(), warm.proc.pid());
-                if let Proc::Omp(omp) = &warm.proc {
+                if let WarmProc::Omp(omp) = &warm.proc {
                     crate::vertex_broker::record_reused(omp.vertex_broker());
                 }
                 warm
@@ -162,7 +168,7 @@ impl Pool {
                 last_used: Instant::now(),
                 turns: 0,
                 uid: JobUid::current(),
-                proc: Proc::spawn(backend, opts, launch).await.inspect_err(|e| {
+                proc: adapter.spawn_warm(opts, prepared).await.inspect_err(|e| {
                     warn!(backend, error = %opts.redactor().redact(&format!("{e:#}")), "Could not start warm session")
                 })?,
             },
@@ -221,15 +227,9 @@ impl Pool {
     }
 }
 
-impl Proc {
-    async fn spawn(backend: &str, opts: &CliOptions<'_>, launch: Option<claude::detect::Launch>) -> Result<Self> {
-        match backend {
-            "codex" => Ok(Self::Codex(AppServer::spawn(opts).await?)),
-            "omp" => Ok(Self::Omp(crate::omp::WarmOmp::spawn(opts).await?)),
-            "cursor" => Ok(Self::Acp(crate::acp::AcpProc::spawn(crate::cursor::acp_setup(opts).await?, opts).await?, "cursor")),
-            "opencode" => Ok(Self::Acp(crate::acp::AcpProc::spawn(crate::opencode::acp_setup(opts).await?, opts).await?, "opencode")),
-            _ => Ok(Self::Claude(ClaudeProc::spawn(opts, launch).await?)),
-        }
+impl WarmProc {
+    fn is_acp(&self) -> bool {
+        matches!(self, Self::CursorAcp(_) | Self::OpencodeAcp(_))
     }
 
     fn pid(&self) -> Option<u32> {
@@ -237,7 +237,7 @@ impl Proc {
             Self::Claude(p) => p.child.id(),
             Self::Codex(p) => p.pid(),
             Self::Omp(p) => p.pid(),
-            Self::Acp(p, _) => p.pid(),
+            Self::CursorAcp(p) | Self::OpencodeAcp(p) => p.pid(),
         }
     }
 
@@ -246,7 +246,7 @@ impl Proc {
             Self::Claude(p) => matches!(p.child.try_wait(), Ok(None)),
             Self::Codex(p) => p.alive(),
             Self::Omp(p) => p.alive(),
-            Self::Acp(p, _) => p.alive(),
+            Self::CursorAcp(p) | Self::OpencodeAcp(p) => p.alive(),
         }
     }
 
@@ -255,7 +255,7 @@ impl Proc {
             Self::Claude(p) => p.stderr.lock().unwrap().trim().to_string(),
             Self::Codex(p) => p.stderr_tail(),
             Self::Omp(p) => p.stderr_tail(),
-            Self::Acp(p, _) => p.stderr_tail(),
+            Self::CursorAcp(p) | Self::OpencodeAcp(p) => p.stderr_tail(),
         }
     }
 
@@ -271,13 +271,12 @@ impl Proc {
             Self::Claude(p) => p.ask(opts, started).await,
             Self::Codex(p) => p.ask(opts, started).await,
             Self::Omp(p) => p.ask(opts, started).await,
-            Self::Acp(p, backend) => {
+            Self::CursorAcp(p) => {
                 let (mut result, timing) = p.ask(opts, started).await?;
-                if *backend == "cursor" {
-                    result.checkpoint = crate::cursor::after_acp_turn(p.session(), opts.working_dir).await;
-                }
+                result.checkpoint = crate::cursor::after_acp_turn(p.session(), opts.working_dir).await;
                 Ok((result, timing))
             }
+            Self::OpencodeAcp(p) => p.ask(opts, started).await,
         }
     }
 
@@ -286,13 +285,13 @@ impl Proc {
             Self::Claude(p) => p.shutdown().await,
             Self::Codex(p) => p.shutdown().await,
             Self::Omp(p) => p.shutdown().await,
-            Self::Acp(p, _) => p.shutdown().await,
+            Self::CursorAcp(p) | Self::OpencodeAcp(p) => p.shutdown().await,
         }
     }
 }
 
 impl ClaudeProc {
-    async fn spawn(opts: &CliOptions<'_>, launch: Option<claude::detect::Launch>) -> Result<Self> {
+    pub(crate) async fn spawn(opts: &CliOptions<'_>, launch: Option<claude::detect::Launch>) -> Result<Self> {
         let launch = match launch {
             Some(launch) => launch,
             None => claude::detect::prepare(opts).await?,

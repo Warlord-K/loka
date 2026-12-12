@@ -610,10 +610,10 @@ impl WorldStore {
                 sqlx::query_as::<_, RuleHit>(
                     "SELECT id, scope, left(body, 2000) AS body, enabled, user_id IS NULL AS global
                      FROM world_rules
-                     WHERE ((user_id IS NULL AND org_id = $4) OR (user_id = $1 AND (org_id IS NULL OR org_id = $4)))
-                       AND body ILIKE $2
-                     ORDER BY position, created_at
-                     LIMIT $3",
+                    WHERE ((user_id IS NULL AND org_id = $4) OR (user_id = $1 AND (org_id IS NULL OR org_id = $4)))
+                      AND (body ILIKE $2 OR domain ILIKE $2)
+                    ORDER BY position, created_at
+                    LIMIT $3",
                 )
                 .bind(user)
                 .bind(&pattern)

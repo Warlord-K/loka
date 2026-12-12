@@ -182,7 +182,7 @@ fn world_agent_need(tail: &[&str], get: bool) -> Need {
         [] => if get { Need::See } else { Need::Manage },
         ["mcp-servers", ..] | ["skills", ..] | ["subscriptions"] | ["watches", ..] => read_or_manage,
         ["feeds", ..] | ["handoff"] | ["transfer"] | ["tidy"] | ["reset-context"] | ["omp-config", ..] => Need::Manage,
-        ["schedules", ..] | ["voice", ..] => Need::Manage,
+        ["schedules", ..] | ["waits", ..] | ["voice", ..] => Need::Manage,
         ["messages", _, "rewind"] | ["asides"] | ["quick"] => Need::Manage,
         ["messages", ..] | ["fork"] => Need::Use,
         ["sessions" | "runs" | "usage" | "kit", ..] => Need::Manage,

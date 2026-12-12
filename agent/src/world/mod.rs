@@ -1,9 +1,11 @@
-pub use loka_agent::{hooks, mcp, prompts, quests, tool_catalog};
+#[cfg(test)]
+pub use loka_agent::{hooks, quests};
+pub use loka_agent::{mcp, prompts, tool_catalog};
 
+#[cfg(test)]
+mod contract;
 pub(crate) mod kit;
-mod runs;
 mod schedule;
-mod turn;
 pub mod warm;
 mod watch;
 
@@ -14,13 +16,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use loka_agent::runner_server::RunnerCoordinator;
 use loka_shared::world::{
-    AgentSession, WorldAgent, WorldStore, CHANNEL_INBOX, CHANNEL_RUNS, CHANNEL_SCHEDULES,
+    WorldStore, CHANNEL_INBOX, CHANNEL_RUNS, CHANNEL_SCHEDULES,
 };
 use sqlx::postgres::PgListener;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::Notify;
 use tracing::{error, info, warn};
 use uuid::Uuid;
+
 use crate::config::Config;
 use crate::db::Database;
 
@@ -32,17 +36,13 @@ pub struct Ctx {
     pub config: Config,
     pub db: Database,
     pub store: WorldStore,
-    pub worker: String,
-    pub owner: String,
-    pub max_review_rounds: i32,
-    pub reviews_enabled: bool,
-    pub warm: Arc<warm::Pool>,
+    #[cfg(test)]
     pub(crate) bus: Arc<Bus>,
 }
 
 #[derive(Default)]
 pub(crate) struct Bus {
-    inbox: Notify,
+    pub(crate) inbox: Notify,
     pub(crate) runs: Notify,
     schedules: Notify,
     feeds: Arc<Notify>,
@@ -66,73 +66,60 @@ pub async fn run(
     let store = WorldStore::new(db.pool().clone());
     let worker = format!(
         "{}-{}-{}",
-        hostname::get().map(|h| h.to_string_lossy().to_string()).unwrap_or_default(),
+        hostname::get()
+            .map(|h| h.to_string_lossy().to_string())
+            .unwrap_or_default(),
         std::process::id(),
         &uuid::Uuid::new_v4().to_string()[..8]
     );
     let budget = crate::resources::Budget::detect();
-    let inbox_slots = budget.chat_slots;
-    let run_total = budget.work_slots;
+    let runner_root = config.workspaces_dir.join(".runner");
+    if let Err(error) = adopt_legacy_workspaces(&config.workspaces_dir, &runner_root, &store).await {
+        warn!(%error, "Legacy local workspace migration hit an error");
+    }
     let bus = Arc::new(Bus::default());
     let ctx = Arc::new(Ctx {
-        max_review_rounds: env_num("WORLD_MAX_REVIEW_ROUNDS", 1) as i32,
-        reviews_enabled: std::env::var("WORLD_REVIEWS").map(|v| v != "off").unwrap_or(true),
-        owner: std::env::var("WORLD_OWNER_NAME").unwrap_or_else(|_| "the team".to_string()),
-        warm: warm::Pool::new(budget.warm_sessions),
-        bus: bus.clone(),
         config,
-        db,
-        store,
-        worker,
+        db: db.clone(),
+        store: store.clone(),
+        #[cfg(test)]
+        bus: bus.clone(),
     });
-    info!(worker = %ctx.worker, "Loka runtime starting");
+    info!(%worker, root = %runner_root.display(), "Loka runtime starting");
     loka_shared::pricing::spawn_refresh();
-    if crate::mcp_hub::enabled() {
-        let mut socket = ctx.config.workspaces_dir.join(".mcp-hub.sock");
-        if socket.as_os_str().len() > 100 {
-            socket = std::env::temp_dir().join(format!("world-mcp-hub-{}.sock", std::process::id()));
-        }
-        crate::mcp_hub::start(socket).await?;
-    }
-    if crate::key_proxy::enabled() {
-        crate::key_proxy::start().await?;
-    }
-    if crate::cmd_hub::enabled() {
-        let mut socket = ctx.config.workspaces_dir.join(".cmd-hub.sock");
-        if socket.as_os_str().len() > 100 {
-            socket = std::env::temp_dir().join(format!("world-cmd-hub-{}.sock", std::process::id()));
-        }
-        crate::cmd_hub::start(socket, ctx.config.workspaces_dir.join(".cmd-hub")).await?;
-    }
 
-    tokio::spawn(listen(ctx.config.database_url.clone(), bus.clone()));
+    let listener_handle = tokio::spawn(listen(ctx.config.database_url.clone(), bus.clone()));
 
-    let run_slots = Arc::new(Semaphore::new(run_total));
+    let handles = vec![
+        listener_handle,
+        tokio::spawn(schedule::run(ctx.clone(), bus.clone(), shutdown.clone())),
+        tokio::spawn(loka_shared::feeds::poll_loop(ctx.store.clone(), bus.feeds.clone())),
+        tokio::spawn(carry_on_loop(ctx.clone(), bus.clone(), shutdown.clone())),
+        tokio::spawn(sweep_loop(ctx.clone(), bus.clone(), shutdown.clone())),
+    ];
 
-    let mut handles = Vec::new();
-    for _ in 0..inbox_slots {
-        handles.push(tokio::spawn(inbox_loop(ctx.clone(), bus.clone(), shutdown.clone())));
-    }
-    handles.push(tokio::spawn(run_loop(ctx.clone(), bus.clone(), run_slots.clone(), shutdown.clone())));
-    handles.push(tokio::spawn(schedule::run(ctx.clone(), bus.clone(), shutdown.clone())));
-    handles.push(tokio::spawn(loka_shared::feeds::poll_loop(ctx.store.clone(), bus.feeds.clone())));
-    handles.push(tokio::spawn(loka_shared::connections::refresh_loop(ctx.store.clone(), bus.feeds.clone())));
-    handles.push(tokio::spawn(ctx.warm.clone().reap_loop()));
-    handles.push(tokio::spawn(sweep_loop(ctx.clone(), bus.clone(), shutdown.clone())));
-    handles.push(tokio::spawn(carry_on_loop(ctx.clone(), bus.clone(), shutdown.clone())));
+    let transport: Arc<dyn crate::runner_transport::RunnerTransport> =
+        Arc::new(crate::runner_transport::DirectRunnerTransport::new(
+            db,
+            store,
+            bus.clone(),
+            worker,
+        ));
+    let result = crate::remote_runner::run_direct(
+        transport,
+        runner_root,
+        budget,
+        shutdown,
+        shutdown_notify,
+    )
+    .await;
 
-    while !shutdown.load(Ordering::SeqCst) {
-        shutdown_notify.notified().await;
-    }
-    info!("Loka runtime draining");
+    info!("Loka runtime stopping background loops");
     bus.wake_all();
-    let total = run_total as u32;
-    let _ = tokio::time::timeout(Duration::from_secs(600), run_slots.acquire_many(total)).await;
     for h in handles {
         h.abort();
     }
-    ctx.warm.clear();
-    Ok(())
+    result
 }
 
 async fn listen(database_url: String, bus: Arc<Bus>) {
@@ -143,7 +130,9 @@ async fn listen(database_url: String, bus: Arc<Bus>) {
             return;
         }
     };
-    let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect_lazy_with(options);
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_lazy_with(options);
     loop {
         match PgListener::connect_with(&pool).await {
             Ok(mut listener) => {
@@ -175,90 +164,19 @@ async fn listen(database_url: String, bus: Arc<Bus>) {
                     }
                 }
             }
-            Err(e) => error!(error = %e, "Failed to connect notification listener"),
+            Err(e) => error!(error = %e, "LISTEN connect failed"),
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 
-async fn inbox_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, shutdown: Arc<AtomicBool>) {
-    while !shutdown.load(Ordering::SeqCst) {
-        let notified = bus.inbox.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        match ctx.store.claim_agent_inbox(&ctx.worker).await {
-            Ok(Some(agent_id)) => {
-                let span = tracing::info_span!("turn", agent = %agent_id);
-                if let Err(e) = tracing::Instrument::instrument(turn::process(&ctx, agent_id), span).await {
-                    error!(agent = %agent_id, error = %e, "Agent turn failed");
-                    tokio::time::sleep(Duration::from_secs(10)).await;
-                }
-                if let Err(e) = ctx.store.release_agent_inbox(agent_id, &ctx.worker).await {
-                    error!(agent = %agent_id, error = %e, "Failed to release agent claim");
-                }
-                if let Err(e) = loka_shared::runners::RunnerStore::new(ctx.store.pool().clone())
-                    .apply_pending_move(agent_id)
-                    .await
-                {
-                    error!(agent = %agent_id, error = %e, "Failed to apply pending device move");
-                }
-            }
-            Ok(None) => {
-                let wait = match ctx.store.inbox_settle_secs(None, true).await {
-                    Ok(Some(secs)) => SWEEP_EVERY.min(Duration::from_secs_f64(secs + 0.25)),
-                    _ => SWEEP_EVERY,
-                };
-                let _ = tokio::time::timeout(wait, notified).await;
-            }
-            Err(e) => {
-                error!(error = %e, "Inbox claim failed");
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-        }
-    }
-}
-
-async fn run_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, slots: Arc<Semaphore>, shutdown: Arc<AtomicBool>) {
-    while !shutdown.load(Ordering::SeqCst) {
-        let Ok(permit) = slots.clone().acquire_owned().await else {
-            return;
-        };
-        let notified = bus.runs.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        match ctx.store.claim_queued_run(&ctx.worker).await {
-            Ok(Some(run)) => {
-                let ctx = ctx.clone();
-                let bus = bus.clone();
-                let span = tracing::info_span!("run", run = %run.id, agent = %run.agent_id, kind = %run.kind);
-                tokio::spawn(tracing::Instrument::instrument(async move {
-                    let run_id = run.id;
-                    if let Err(e) = runs::execute(&ctx, run).await {
-                        error!(run = %run_id, error = %e, "Run handling failed");
-                    }
-                    drop(permit);
-                    bus.runs.notify_waiters();
-                }, span));
-            }
-            Ok(None) => {
-                drop(permit);
-                let _ = tokio::time::timeout(SWEEP_EVERY, notified).await;
-            }
-            Err(e) => {
-                drop(permit);
-                error!(error = %e, "Run claim failed");
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-        }
-    }
-}
-
 async fn carry_on_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, shutdown: Arc<AtomicBool>) {
+    let coordinator = RunnerCoordinator::new(ctx.db.clone(), ctx.store.clone());
     while !shutdown.load(Ordering::SeqCst) {
         let notified = bus.runs.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        if let Err(e) = runs::carry_on_withdrawn(&ctx).await {
+        if let Err(e) = coordinator.carry_on_withdrawn_for(None, false).await {
             error!(error = %e, "Carrying on work behind withdrawn follow-ups failed");
         }
         let _ = tokio::time::timeout(SWEEP_EVERY, notified).await;
@@ -266,6 +184,7 @@ async fn carry_on_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, shutdown: Arc<AtomicBool>) 
 }
 
 async fn sweep_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, shutdown: Arc<AtomicBool>) {
+    let coordinator = RunnerCoordinator::new(ctx.db.clone(), ctx.store.clone());
     let mut last_prune = std::time::Instant::now() - std::time::Duration::from_secs(3600);
     while !shutdown.load(Ordering::SeqCst) {
         tokio::time::sleep(SWEEP_EVERY).await;
@@ -274,29 +193,28 @@ async fn sweep_loop(ctx: Arc<Ctx>, bus: Arc<Bus>, shutdown: Arc<AtomicBool>) {
             .sweep_stale(AGENT_CLAIM_STALE_SECS, RUN_HEARTBEAT_STALE_SECS)
             .await
         {
-            Ok(lost) => {
-                for run in lost {
-                    warn!(run = %run.id, kind = %run.kind, "Run lost its worker");
-                    if run.kind == "turn" {
-                        let _ = ctx.store.settle_wake_for_run(run.id).await;
-                        continue;
-                    }
-                    if let Err(e) = runs::fail_stale(
-                        &ctx,
-                        &run,
-                        "the worker running this session stopped responding",
-                    )
-                    .await
-                    {
-                        error!(error = %e, "Failed to handle lost run");
-                    }
+            Ok(lost) if !lost.is_empty() => {
+                let ids: Vec<Uuid> = lost
+                    .iter()
+                    .map(|run| {
+                        warn!(run = %run.id, kind = %run.kind, "Run lost its worker");
+                        run.id
+                    })
+                    .collect();
+                if let Err(e) = coordinator.handle_expired(&ids).await {
+                    error!(error = %e, "Failed to handle lost cloud runs");
                 }
             }
+            Ok(_) => {}
             Err(e) => error!(error = %e, "Sweep failed"),
         }
         if last_prune.elapsed() >= std::time::Duration::from_secs(3600) {
             last_prune = std::time::Instant::now();
-            if let Err(e) = ctx.store.prune_ledgers(loka_shared::ledgers::LEDGER_RETENTION_DAYS).await {
+            if let Err(e) = ctx
+                .store
+                .prune_ledgers(loka_shared::ledgers::LEDGER_RETENTION_DAYS)
+                .await
+            {
                 error!(error = %e, "Ledger pruning failed");
             }
         }
@@ -318,17 +236,15 @@ pub fn agent_home_dir(workspaces_dir: &Path, agent_id: Uuid) -> PathBuf {
     workspaces_dir.join("agents").join(agent_id.to_string())
 }
 
-pub fn agent_home(ctx: &Ctx, agent_id: Uuid) -> PathBuf {
-    agent_home_dir(&ctx.config.workspaces_dir, agent_id)
-}
-
 pub fn legacy_agent_home_dir(workspaces_dir: &Path, slug: &str) -> Option<PathBuf> {
     if slug.is_empty() {
         return None;
     }
     let mut parts = Path::new(slug).components();
     match (parts.next(), parts.next()) {
-        (Some(Component::Normal(part)), None) if part == OsStr::new(slug) => Some(workspaces_dir.join("agents").join(part)),
+        (Some(Component::Normal(part)), None) if part != OsStr::new(".") && part != OsStr::new("..") => {
+            Some(workspaces_dir.join("agents").join(part))
+        }
         _ => None,
     }
 }
@@ -352,32 +268,30 @@ pub async fn resolve_session_home_dir(
     let legacy_is_real_dir = match &legacy {
         Some(path) => tokio::fs::symlink_metadata(path)
             .await
-            .is_ok_and(|meta| meta.file_type().is_dir()),
+            .map(|meta| meta.file_type().is_dir())
+            .unwrap_or(false),
         None => false,
     };
-    if policy.session_has_cli_id && policy.session_points_to_legacy && policy.unambiguous_owner && legacy_is_real_dir {
-        return Ok((legacy.expect("legacy exists"), false));
-    }
-    if tokio::fs::symlink_metadata(&target).await.is_ok() {
-        return Ok((target, false));
-    }
-    if policy.unambiguous_owner && !policy.agent_has_live_legacy_cli_session && legacy_is_real_dir {
-        let legacy_path = legacy.expect("legacy exists");
-        if let Some(parent) = target.parent() {
-            tokio::fs::create_dir_all(parent).await?;
+    if let (Some(legacy), true) = (legacy, legacy_is_real_dir && policy.unambiguous_owner) {
+        if policy.session_has_cli_id && policy.session_points_to_legacy {
+            return Ok((legacy, false));
         }
-        match tokio::fs::rename(&legacy_path, &target).await {
-            Ok(()) => return Ok((target, true)),
-            Err(_) if tokio::fs::symlink_metadata(&target).await.is_ok() => return Ok((target, false)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                warn!(
-                    error = %e,
-                    agent_id = %agent_id,
-                    legacy = %legacy_path.display(),
-                    target = %target.display(),
-                    "Could not move legacy agent home directory"
-                );
+        if !policy.agent_has_live_legacy_cli_session {
+            if let Some(parent) = target.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            if tokio::fs::symlink_metadata(&target).await.is_err() {
+                match tokio::fs::rename(&legacy, &target).await {
+                    Ok(()) => return Ok((target, true)),
+                    Err(e) => {
+                        warn!(
+                            error = %e,
+                            from = %legacy.display(),
+                            to = %target.display(),
+                            "Could not migrate legacy agent home directory; falling back to UUID home"
+                        );
+                    }
+                }
             }
         }
     }
@@ -385,122 +299,403 @@ pub async fn resolve_session_home_dir(
     Ok((target, false))
 }
 
-pub async fn session_home(ctx: &Ctx, agent: &WorldAgent, session: &AgentSession) -> Result<PathBuf> {
-    let target = agent_home(ctx, agent.id);
-    let legacy = legacy_agent_home_dir(&ctx.config.workspaces_dir, &agent.slug).filter(|path| *path != target);
-    let legacy_str = legacy.as_ref().map(|path| path.to_string_lossy().to_string());
-    let session_has_cli_id = session.cli_session_id.is_some();
-    let session_points_to_legacy = legacy_str
-        .as_deref()
-        .is_some_and(|legacy_dir| session.working_dir.as_deref().is_none_or(|dir| dir == legacy_dir));
-    let legacy_is_real_dir = match &legacy {
-        Some(path) => tokio::fs::symlink_metadata(path)
-            .await
-            .is_ok_and(|meta| meta.file_type().is_dir()),
-        None => false,
-    };
-    if !legacy_is_real_dir {
-        tokio::fs::create_dir_all(&target).await?;
-        return Ok(target);
-    }
-    let legacy_dir = legacy_str.as_deref().expect("legacy exists");
-    let unambiguous_owner = ctx
-        .store
-        .can_adopt_legacy_home(agent.id, &agent.slug, legacy_dir)
-        .await
-        .unwrap_or(false);
-    let agent_has_live_legacy_cli_session = if session_has_cli_id && session_points_to_legacy {
-        true
-    } else if unambiguous_owner {
-        ctx.store
-            .has_live_legacy_cli_session(agent.id, legacy_dir)
-            .await
-            .unwrap_or(true)
-    } else {
-        false
-    };
-    let (path, moved) = resolve_session_home_dir(
-        &ctx.config.workspaces_dir,
-        agent.id,
-        &agent.slug,
-        LegacyHomePolicy {
-            unambiguous_owner,
-            session_has_cli_id,
-            session_points_to_legacy,
-            agent_has_live_legacy_cli_session,
-        },
+pub async fn adopt_legacy_workspaces(
+    workspaces_dir: &Path,
+    runner_root: &Path,
+    store: &WorldStore,
+) -> Result<()> {
+    adopt_legacy_workspaces_with(
+        workspaces_dir,
+        runner_root,
+        claude_projects_dir().as_deref(),
+        store,
     )
-    .await?;
-    if moved {
-        let target_str = path.to_string_lossy().to_string();
-        if let Err(e) = ctx.store.rewrite_session_working_dir(agent.id, legacy_dir, &target_str).await {
-            warn!(error = %e, agent_id = %agent.id, "Could not update session working_dir after home migration");
-        }
-    }
-    Ok(path)
+    .await
 }
 
-pub async fn ensure_agent_home(ctx: &Ctx, agent: &WorldAgent) -> Result<PathBuf> {
-    let target = agent_home(ctx, agent.id);
-    if tokio::fs::symlink_metadata(&target).await.is_ok() {
-        return Ok(target);
+async fn adopt_legacy_workspaces_with(
+    workspaces_dir: &Path,
+    runner_root: &Path,
+    claude_projects: Option<&Path>,
+    store: &WorldStore,
+) -> Result<()> {
+    if workspaces_dir == runner_root.join("workspaces") {
+        return Ok(());
     }
-    if let Some(legacy) = legacy_agent_home_dir(&ctx.config.workspaces_dir, &agent.slug).filter(|path| *path != target) {
-        if tokio::fs::symlink_metadata(&legacy)
+    let pool = store.pool();
+    let cloud_agents: Vec<(Uuid, String, bool, bool)> = sqlx::query_as(
+        "SELECT a.id, a.slug,
+                (SELECT COUNT(*) FROM agent_profiles o WHERE o.slug = a.slug) = 1 AS unambiguous,
+                EXISTS(
+                  SELECT 1 FROM agent_sessions s
+                  WHERE s.agent_id = a.id AND s.runner_id IS NULL AND s.status <> 'archived'
+                    AND s.cli_session_id IS NOT NULL
+                    AND (s.working_dir = 'agents/' || a.slug OR s.working_dir LIKE '%/agents/' || a.slug)
+                ) AS live_legacy
+         FROM agent_profiles a
+         WHERE a.runner_id IS NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    for (agent_id, slug, unambiguous, live_legacy) in cloud_agents {
+        let Some(legacy) = legacy_agent_home_dir(workspaces_dir, &slug) else {
+            continue;
+        };
+        if legacy == agent_home_dir(workspaces_dir, agent_id) {
+            continue;
+        }
+        let exists = tokio::fs::symlink_metadata(&legacy)
             .await
-            .is_ok_and(|meta| meta.file_type().is_dir())
-        {
-            let legacy_str = legacy.to_string_lossy().to_string();
-            let unambiguous_owner = ctx
-                .store
-                .can_adopt_legacy_home(agent.id, &agent.slug, &legacy_str)
-                .await
-                .unwrap_or(false);
-            let agent_has_live_legacy_cli_session = if unambiguous_owner {
-                ctx.store
-                    .has_live_legacy_cli_session(agent.id, &legacy_str)
-                    .await
-                    .unwrap_or(true)
-            } else {
-                false
-            };
-            let (path, moved) = resolve_session_home_dir(
-                &ctx.config.workspaces_dir,
-                agent.id,
-                &agent.slug,
-                LegacyHomePolicy {
-                    unambiguous_owner,
-                    session_has_cli_id: false,
-                    session_points_to_legacy: false,
-                    agent_has_live_legacy_cli_session,
-                },
+            .map(|meta| meta.file_type().is_dir())
+            .unwrap_or(false);
+        if !exists {
+            continue;
+        }
+        let policy = LegacyHomePolicy {
+            unambiguous_owner: unambiguous,
+            session_has_cli_id: live_legacy,
+            session_points_to_legacy: live_legacy,
+            agent_has_live_legacy_cli_session: live_legacy,
+        };
+        if let Ok((target, true)) = resolve_session_home_dir(workspaces_dir, agent_id, &slug, policy).await {
+            adopt_claude_project_dir(claude_projects, &legacy, &target);
+            let new_key = format!("agents/{agent_id}");
+            let old_rel = format!("agents/{slug}");
+            let old_suffix = format!("%/agents/{slug}");
+            sqlx::query(
+                "UPDATE agent_sessions
+                 SET working_dir = $2
+                 WHERE agent_id = $1 AND runner_id IS NULL
+                   AND (working_dir = $3 OR working_dir LIKE $4)",
             )
+            .bind(agent_id)
+            .bind(&new_key)
+            .bind(&old_rel)
+            .bind(&old_suffix)
+            .execute(pool)
             .await?;
-            if moved {
-                let target_str = path.to_string_lossy().to_string();
-                if let Err(e) = ctx.store.rewrite_session_working_dir(agent.id, &legacy_str, &target_str).await {
-                    warn!(error = %e, agent_id = %agent.id, "Could not update main session working_dir after home migration");
-                }
-            }
-            return Ok(path);
         }
     }
-    tokio::fs::create_dir_all(&target).await?;
-    Ok(target)
+
+    let dest_workspaces = runner_root.join("workspaces");
+    let old_agents = workspaces_dir.join("agents");
+    if let Ok(mut entries) = tokio::fs::read_dir(&old_agents).await {
+        let dest_agents = dest_workspaces.join("agents");
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let src = entry.path();
+            let is_real_dir = tokio::fs::symlink_metadata(&src)
+                .await
+                .map(|meta| meta.file_type().is_dir())
+                .unwrap_or(false);
+            if !is_real_dir {
+                continue;
+            }
+            let dst = dest_agents.join(entry.file_name());
+            if tokio::fs::symlink_metadata(&dst).await.is_ok() {
+                continue;
+            }
+            if let Err(error) = tokio::fs::create_dir_all(&dest_agents).await {
+                warn!(%error, dest = %dest_agents.display(), "Failed to prepare migrated agents directory");
+                continue;
+            }
+            match tokio::fs::rename(&src, &dst).await {
+                Ok(()) => {
+                    adopt_claude_project_dir(claude_projects, &src, &dst);
+                    info!(from = %src.display(), to = %dst.display(), "Migrated legacy cloud agent home");
+                }
+                Err(error) => {
+                    warn!(%error, from = %src.display(), to = %dst.display(), "Failed to migrate legacy cloud agent home");
+                }
+            }
+        }
+    }
+
+    if let Ok(mut entries) = tokio::fs::read_dir(workspaces_dir).await {
+        let dest_tasks = dest_workspaces.join("tasks");
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if Uuid::parse_str(name_str).is_err() {
+                continue;
+            }
+            let src = entry.path();
+            let is_real_dir = tokio::fs::symlink_metadata(&src)
+                .await
+                .map(|meta| meta.file_type().is_dir())
+                .unwrap_or(false);
+            if !is_real_dir {
+                continue;
+            }
+            let dst = dest_tasks.join(&name);
+            if tokio::fs::symlink_metadata(&dst).await.is_ok() {
+                continue;
+            }
+            if let Err(error) = tokio::fs::create_dir_all(&dest_tasks).await {
+                warn!(%error, dest = %dest_tasks.display(), "Failed to prepare migrated tasks directory");
+                continue;
+            }
+            match tokio::fs::rename(&src, &dst).await {
+                Ok(()) => {
+                    adopt_claude_project_dir(claude_projects, &src, &dst);
+                    repair_moved_quest_dir(&src, &dst, claude_projects).await;
+                    info!(from = %src.display(), to = %dst.display(), "Migrated legacy cloud quest folder");
+                }
+                Err(error) => {
+                    warn!(%error, from = %src.display(), to = %dst.display(), "Failed to migrate legacy cloud quest folder");
+                }
+            }
+        }
+    }
+
+    #[derive(sqlx::FromRow)]
+    struct LegacySessionRow {
+        id: Uuid,
+        agent_id: Uuid,
+        role: String,
+        task_id: Option<Uuid>,
+        working_dir: Option<String>,
+    }
+    let rows: Vec<LegacySessionRow> = sqlx::query_as(
+        "SELECT id, agent_id, role, task_id, working_dir
+         FROM agent_sessions
+         WHERE runner_id IS NULL
+           AND (working_dir LIKE '/%' OR working_dir = '' OR (working_dir IS NULL AND role = 'main'))",
+    )
+    .fetch_all(pool)
+    .await?;
+    for row in rows {
+        let Some(rewritten) = rewrite_legacy_working_dir(
+            workspaces_dir,
+            row.agent_id,
+            &row.role,
+            row.task_id,
+            row.working_dir.as_deref(),
+        ) else {
+            continue;
+        };
+        if row.working_dir.as_deref() == Some(rewritten.as_str()) {
+            continue;
+        }
+        sqlx::query("UPDATE agent_sessions SET working_dir = $2 WHERE id = $1")
+            .bind(row.id)
+            .bind(&rewritten)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
 }
-fn env_num(key: &str, default: usize) -> usize {
-    std::env::var(key)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|v: &usize| *v > 0)
-        .unwrap_or(default)
+
+fn valid_relative_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.starts_with('/')
+        && !key.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+}
+
+fn rewrite_legacy_working_dir(
+    workspaces_dir: &Path,
+    agent_id: Uuid,
+    role: &str,
+    task_id: Option<Uuid>,
+    working_dir: Option<&str>,
+) -> Option<String> {
+    if let Some(dir) = working_dir.filter(|d| !d.is_empty()) {
+        let raw = Path::new(dir);
+        let stripped = raw.strip_prefix(workspaces_dir).ok().or_else(|| {
+            std::fs::canonicalize(workspaces_dir)
+                .ok()
+                .and_then(|canon| raw.strip_prefix(&canon).ok())
+        });
+        if let Some(rel) = stripped {
+            let rel_str = rel.to_string_lossy().trim_matches('/').to_string();
+            if rel_str.starts_with("agents/") || rel_str.starts_with("tasks/") {
+                if valid_relative_key(&rel_str) {
+                    return Some(rel_str);
+                }
+            } else if let Some(first) = rel_str.split('/').next() {
+                if Uuid::parse_str(first).is_ok() {
+                    let candidate = format!("tasks/{rel_str}");
+                    if valid_relative_key(&candidate) {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+        if let Some((_, suffix)) = dir.split_once("/agents/") {
+            let candidate = format!("agents/{}", suffix.trim_end_matches('/'));
+            if valid_relative_key(&candidate) {
+                return Some(candidate);
+            }
+        }
+        if let Some((_, suffix)) = dir.split_once("/tasks/") {
+            let candidate = format!("tasks/{}", suffix.trim_end_matches('/'));
+            if valid_relative_key(&candidate) {
+                return Some(candidate);
+            }
+        }
+        if let Some(tid) = task_id {
+            let needle = format!("/{tid}");
+            if let Some((_, suffix)) = dir.split_once(&needle) {
+                let rest = suffix.trim_matches('/');
+                let candidate = if rest.is_empty() {
+                    format!("tasks/{tid}")
+                } else {
+                    format!("tasks/{tid}/{rest}")
+                };
+                if valid_relative_key(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    if role == "main" {
+        return Some(format!("agents/{agent_id}"));
+    }
+    task_id.map(|tid| format!("tasks/{tid}"))
+}
+
+async fn repair_moved_quest_dir(old_quest: &Path, new_quest: &Path, claude_projects: Option<&Path>) {
+    let Ok(mut entries) = tokio::fs::read_dir(new_quest).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let new_tree = entry.path();
+        let is_dir = tokio::fs::symlink_metadata(&new_tree)
+            .await
+            .map(|meta| meta.file_type().is_dir())
+            .unwrap_or(false);
+        if !is_dir {
+            continue;
+        }
+        let old_tree = old_quest.join(entry.file_name());
+        adopt_claude_project_dir(claude_projects, &old_tree, &new_tree);
+        let dot_git = new_tree.join(".git");
+        let is_worktree_file = tokio::fs::symlink_metadata(&dot_git)
+            .await
+            .map(|meta| meta.file_type().is_file())
+            .unwrap_or(false);
+        if is_worktree_file {
+            repair_worktree_gitdir(&new_tree).await;
+        }
+    }
+}
+
+async fn repair_worktree_gitdir(tree: &Path) {
+    let status = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(tree)
+        .args(["worktree", "repair"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await;
+    if status.is_ok_and(|s| s.success()) {
+        return;
+    }
+    let dot_git = tree.join(".git");
+    let Ok(text) = tokio::fs::read_to_string(&dot_git).await else {
+        return;
+    };
+    let Some(gitdir_raw) = text.lines().find_map(|line| line.strip_prefix("gitdir:")) else {
+        return;
+    };
+    let gitdir = PathBuf::from(gitdir_raw.trim());
+    let resolved = if gitdir.is_absolute() {
+        gitdir
+    } else {
+        tree.join(gitdir)
+    };
+    let backlink = resolved.join("gitdir");
+    if tokio::fs::symlink_metadata(&backlink).await.is_ok() {
+        let _ = tokio::fs::write(&backlink, format!("{}\n", dot_git.display())).await;
+    }
+}
+
+fn claude_projects_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|home| PathBuf::from(home).join(".claude"))
+        })
+        .map(|dir| dir.join("projects"))
+}
+
+fn encode_claude_project_dir(path: &Path) -> String {
+    path.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+fn canonical_through_missing(path: &Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(current) {
+            return Some(missing.iter().rev().fold(canonical, |acc: PathBuf, name: &&OsStr| acc.join(name)));
+        }
+        missing.push(current.file_name()?);
+        current = current.parent()?;
+    }
+}
+
+fn adopt_claude_project_dir(claude_projects: Option<&Path>, old_dir: &Path, new_dir: &Path) {
+    let Some(projects) = claude_projects else {
+        return;
+    };
+    if !projects.is_dir() {
+        return;
+    }
+    let mut old_variants = vec![old_dir.to_path_buf()];
+    if let Some(candidate) = canonical_through_missing(old_dir) {
+        if candidate != old_dir {
+            old_variants.push(candidate);
+        }
+    }
+    let canonical_new = std::fs::canonicalize(new_dir).unwrap_or_else(|_| new_dir.to_path_buf());
+    let dst_key = encode_claude_project_dir(&canonical_new);
+    let dst_path = projects.join(&dst_key);
+    if std::fs::symlink_metadata(&dst_path).is_ok() {
+        return;
+    }
+    for old in old_variants {
+        let src_key = encode_claude_project_dir(&old);
+        if src_key == dst_key {
+            continue;
+        }
+        let src_path = projects.join(&src_key);
+        let is_real_dir = std::fs::symlink_metadata(&src_path)
+            .map(|meta| meta.file_type().is_dir())
+            .unwrap_or(false);
+        if !is_real_dir {
+            continue;
+        }
+        if let Err(error) = std::fs::rename(&src_path, &dst_path) {
+            warn!(
+                %error,
+                from = %src_path.display(),
+                to = %dst_path.display(),
+                "Failed to migrate Claude project session directory"
+            );
+        }
+        break;
+    }
 }
 
 #[cfg(test)]
 mod home_tests {
-    use super::{agent_home_dir, legacy_agent_home_dir, resolve_session_home_dir, LegacyHomePolicy};
+    use super::{
+        adopt_legacy_workspaces_with, agent_home_dir, encode_claude_project_dir,
+        legacy_agent_home_dir, resolve_session_home_dir, rewrite_legacy_working_dir,
+        LegacyHomePolicy,
+    };
+    use loka_shared::{db::Database, world::WorldStore};
     use uuid::Uuid;
-
     #[tokio::test]
     async fn live_cli_session_keeps_unambiguous_legacy_home_while_other_org_gets_uuid_home() {
         let root = std::env::temp_dir().join(format!("loka-home-live-test-{}", Uuid::new_v4()));
@@ -647,5 +842,288 @@ mod home_tests {
         assert!(outside.join("leak.txt").exists());
 
         let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[test]
+    fn rewrite_legacy_working_dir_preserves_subpaths_and_live_slug_homes() {
+        let ws = std::path::Path::new("/data/workspaces");
+        let agent_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        assert_eq!(
+            rewrite_legacy_working_dir(
+                ws,
+                agent_id,
+                "main",
+                None,
+                Some(&format!("/data/workspaces/agents/{agent_id}")),
+            )
+            .as_deref(),
+            Some(format!("agents/{agent_id}").as_str())
+        );
+        assert_eq!(
+            rewrite_legacy_working_dir(
+                ws,
+                agent_id,
+                "main",
+                None,
+                Some("/data/workspaces/agents/priya"),
+            )
+            .as_deref(),
+            Some("agents/priya")
+        );
+        assert_eq!(
+            rewrite_legacy_working_dir(
+                ws,
+                agent_id,
+                "task",
+                Some(task_id),
+                Some(&format!("/data/workspaces/{task_id}/world")),
+            )
+            .as_deref(),
+            Some(format!("tasks/{task_id}/world").as_str())
+        );
+        assert_eq!(
+            rewrite_legacy_working_dir(
+                ws,
+                agent_id,
+                "task",
+                Some(task_id),
+                Some(&format!("/other/host/workspaces/{task_id}/world")),
+            )
+            .as_deref(),
+            Some(format!("tasks/{task_id}/world").as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn upgrade_migrates_legacy_homes_git_worktrees_claude_sessions_and_db_paths_idempotently() {
+        let Some(url) = loka_shared::test_db::url().await.unwrap() else {
+            return;
+        };
+        let db = Database::connect(&url).await.unwrap();
+        let store = WorldStore::new(db.pool().clone());
+        let pool = db.pool();
+
+        let base = std::env::temp_dir().join(format!("loka-upgrade-{}", Uuid::new_v4()));
+        let workspaces_dir = base.join("workspaces");
+        let runner_root = workspaces_dir.join(".runner");
+        let repos_dir = base.join("repos");
+        let claude_projects = base.join("claude").join("projects");
+        let outside = base.join("outside");
+        tokio::fs::create_dir_all(workspaces_dir.join("agents")).await.unwrap();
+        tokio::fs::create_dir_all(&repos_dir).await.unwrap();
+        tokio::fs::create_dir_all(&claude_projects).await.unwrap();
+        tokio::fs::create_dir_all(&outside).await.unwrap();
+        tokio::fs::write(outside.join("secret.txt"), "stay").await.unwrap();
+
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email, name, world_role) VALUES ($1, 'Upgrader', 'write') RETURNING id",
+        )
+        .bind(format!("upgrade-{tag}@example.test"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        let adopted_slug = format!("adopt-{tag}");
+        let adopted_agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Adopt', 'claude', 'sonnet', $2) RETURNING id",
+        )
+        .bind(&adopted_slug)
+        .bind(owner)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let adopted_old = workspaces_dir.join("agents").join(&adopted_slug);
+        tokio::fs::create_dir_all(&adopted_old).await.unwrap();
+        tokio::fs::write(adopted_old.join("notes.md"), "remember").await.unwrap();
+        let adopted_session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, working_dir, status)
+             VALUES ($1, 'main', 'claude', 'sonnet', $2, 'active') RETURNING id",
+        )
+        .bind(adopted_agent)
+        .bind(adopted_old.to_string_lossy().as_ref())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        let live_slug = format!("live-{tag}");
+        let live_agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Live', 'claude', 'sonnet', $2) RETURNING id",
+        )
+        .bind(&live_slug)
+        .bind(owner)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let live_old = workspaces_dir.join("agents").join(&live_slug);
+        tokio::fs::create_dir_all(&live_old).await.unwrap();
+        tokio::fs::write(live_old.join("live.txt"), "active").await.unwrap();
+        let live_session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, working_dir, status)
+             VALUES ($1, 'main', 'claude', 'sonnet', 'cli-live-1', $2, 'active') RETURNING id",
+        )
+        .bind(live_agent)
+        .bind(live_old.to_string_lossy().as_ref())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let live_claude_old = claude_projects.join(encode_claude_project_dir(
+            &std::fs::canonicalize(&live_old).unwrap(),
+        ));
+        tokio::fs::create_dir_all(&live_claude_old).await.unwrap();
+        tokio::fs::write(live_claude_old.join("cli-live-1.jsonl"), "{}\n").await.unwrap();
+
+        let repo = repos_dir.join("world");
+        tokio::fs::create_dir_all(&repo).await.unwrap();
+        let run_git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .env_remove("GIT_CONFIG_GLOBAL")
+                .current_dir(dir)
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+        run_git(&repo, &["init", "-q", "-b", "main"]);
+        run_git(&repo, &["config", "user.email", "test@example.test"]);
+        run_git(&repo, &["config", "user.name", "Test"]);
+        tokio::fs::write(repo.join("README.md"), "init\n").await.unwrap();
+        run_git(&repo, &["add", "README.md"]);
+        run_git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id)
+             VALUES ($1, 'Legacy quest', 'in_progress', $2) RETURNING id",
+        )
+        .bind(owner)
+        .bind(adopted_agent)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let old_quest_dir = workspaces_dir.join(task_id.to_string());
+        let old_tree = old_quest_dir.join("world");
+        tokio::fs::create_dir_all(&old_quest_dir).await.unwrap();
+        run_git(
+            &repo,
+            &["worktree", "add", "-q", "-b", "quest/legacy", old_tree.to_str().unwrap()],
+        );
+        tokio::fs::write(old_tree.join("unpushed.txt"), "wip\n").await.unwrap();
+        run_git(&old_tree, &["add", "unpushed.txt"]);
+        run_git(&old_tree, &["commit", "-q", "-m", "wip commit"]);
+        tokio::fs::write(old_tree.join("dirty.txt"), "unsaved\n").await.unwrap();
+        let quest_claude_old = claude_projects.join(encode_claude_project_dir(
+            &std::fs::canonicalize(&old_tree).unwrap(),
+        ));
+        tokio::fs::create_dir_all(&quest_claude_old).await.unwrap();
+        tokio::fs::write(quest_claude_old.join("cli-quest-1.jsonl"), "{}\n").await.unwrap();
+        let quest_session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, task_id, working_dir, status)
+             VALUES ($1, 'task', 'claude', 'sonnet', 'cli-quest-1', $2, $3, 'active') RETURNING id",
+        )
+        .bind(adopted_agent)
+        .bind(task_id)
+        .bind(old_tree.to_string_lossy().as_ref())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, workspaces_dir.join("agents").join("escape")).unwrap();
+            std::os::unix::fs::symlink(&outside, workspaces_dir.join(Uuid::new_v4().to_string())).unwrap();
+        }
+
+        adopt_legacy_workspaces_with(&workspaces_dir, &runner_root, Some(&claude_projects), &store)
+            .await
+            .unwrap();
+        adopt_legacy_workspaces_with(&workspaces_dir, &runner_root, Some(&claude_projects), &store)
+            .await
+            .unwrap();
+
+        let adopted_new = runner_root
+            .join("workspaces")
+            .join("agents")
+            .join(adopted_agent.to_string());
+        assert_eq!(
+            tokio::fs::read_to_string(adopted_new.join("notes.md")).await.unwrap(),
+            "remember"
+        );
+        assert!(!adopted_old.exists());
+
+        let live_new = runner_root.join("workspaces").join("agents").join(&live_slug);
+        assert_eq!(
+            tokio::fs::read_to_string(live_new.join("live.txt")).await.unwrap(),
+            "active"
+        );
+        let live_claude_new = claude_projects.join(encode_claude_project_dir(
+            &std::fs::canonicalize(&live_new).unwrap(),
+        ));
+        assert!(
+            live_claude_new.join("cli-live-1.jsonl").exists(),
+            "live main session Claude transcript stays resumable after move"
+        );
+
+        let new_tree = runner_root
+            .join("workspaces")
+            .join("tasks")
+            .join(task_id.to_string())
+            .join("world");
+        assert!(!old_quest_dir.exists());
+        assert_eq!(
+            tokio::fs::read_to_string(new_tree.join("dirty.txt")).await.unwrap(),
+            "unsaved\n"
+        );
+        let status = run_git(&new_tree, &["status", "--short"]);
+        assert!(status.contains("dirty.txt"), "repaired worktree keeps git status working: {status}");
+        let log = run_git(&new_tree, &["log", "-1", "--pretty=%s"]);
+        assert_eq!(log.trim(), "wip commit");
+        let quest_claude_new = claude_projects.join(encode_claude_project_dir(
+            &std::fs::canonicalize(&new_tree).unwrap(),
+        ));
+        assert!(quest_claude_new.join("cli-quest-1.jsonl").exists());
+
+        let discovered = crate::quest_storage::quest_folders(&crate::quest_storage::Layout::runner(&runner_root));
+        assert!(
+            discovered.iter().any(|folder| folder.id == task_id),
+            "migrated quest folder is visible to Layout::runner disk sweeps"
+        );
+
+        assert!(
+            !runner_root.join("workspaces").join("agents").join("escape").exists(),
+            "symlinks are never migrated into runner workspaces"
+        );
+        assert!(outside.join("secret.txt").exists());
+
+        let adopted_wd: String =
+            sqlx::query_scalar("SELECT working_dir FROM agent_sessions WHERE id = $1")
+                .bind(adopted_session)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        let live_wd: String =
+            sqlx::query_scalar("SELECT working_dir FROM agent_sessions WHERE id = $1")
+                .bind(live_session)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        let quest_wd: String =
+            sqlx::query_scalar("SELECT working_dir FROM agent_sessions WHERE id = $1")
+                .bind(quest_session)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(adopted_wd, format!("agents/{adopted_agent}"));
+        assert_eq!(live_wd, format!("agents/{live_slug}"));
+        assert_eq!(quest_wd, format!("tasks/{task_id}/world"));
+
+        let _ = tokio::fs::remove_dir_all(&base).await;
     }
 }

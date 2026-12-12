@@ -1120,7 +1120,7 @@ pub async fn media(
         .get_agent(lease.agent_id)
         .await
         .map_err(internal)?
-        .filter(|agent| agent.owner_user_id == Some(lease.owner_user_id))
+        .filter(|agent| lease.owner_user_id.is_some() && agent.owner_user_id == lease.owner_user_id)
         .ok_or_else(|| problem(StatusCode::NOT_FOUND, "agent_not_found", "The agent is gone"))?;
     let name = q.name.unwrap_or_default();
     match state.world.store_agent_media(&agent, &name, &bytes).await {
@@ -1153,7 +1153,7 @@ pub async fn media_rollback(
         .get_agent(lease.agent_id)
         .await
         .map_err(internal)?
-        .filter(|agent| agent.owner_user_id == Some(lease.owner_user_id))
+        .filter(|agent| lease.owner_user_id.is_some() && agent.owner_user_id == lease.owner_user_id)
         .ok_or_else(|| problem(StatusCode::NOT_FOUND, "agent_not_found", "The agent is gone"))?;
     let rolled_back = state.world.rollback_agent_media(&agent, &body.ids).await.map_err(internal)?;
     Ok(Json(json!({ "rolled_back": rolled_back })).into_response())
@@ -1177,10 +1177,13 @@ pub async fn lease_upload(
         .get_agent(lease.agent_id)
         .await
         .map_err(internal)?
-        .filter(|agent| agent.owner_user_id == Some(lease.owner_user_id))
+        .filter(|agent| lease.owner_user_id.is_some() && agent.owner_user_id == lease.owner_user_id)
+        .ok_or_else(|| problem(StatusCode::NOT_FOUND, "agent_not_found", "The agent is gone"))?;
+    let owner_user_id = lease
+        .owner_user_id
         .ok_or_else(|| problem(StatusCode::NOT_FOUND, "agent_not_found", "The agent is gone"))?;
     let viewer = loka_shared::access::Viewer {
-        user: lease.owner_user_id,
+        user: owner_user_id,
         org: agent.org_id,
         role: loka_shared::access::Role::Write,
         org_role: None,

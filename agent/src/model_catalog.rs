@@ -11,14 +11,6 @@ use tracing::{debug, info, warn};
 
 const REFRESH_EVERY: Duration = Duration::from_secs(30 * 60);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(45);
-const BACKENDS: &[(&str, &str)] = &[
-    ("claude", "claude"),
-    ("codex", "codex"),
-    ("omp", "omp"),
-    ("opencode", "opencode"),
-    ("cursor", "cursor-agent"),
-    ("grok", "grok"),
-];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelOption {
@@ -46,10 +38,16 @@ pub fn spawn_refresh() {
 
 async fn refresh() {
     let mut found = Map::new();
-    for (backend, bin) in BACKENDS {
-        if !loka_shared::backends::enabled_here(backend) || !installed(backend, bin) {
-            continue;
-        }
+    let mut candidates: Vec<&'static str> = crate::cli::registry()
+        .all()
+        .iter()
+        .filter(|adapter| adapter.is_available_on_runner())
+        .map(|adapter| adapter.name())
+        .collect();
+    if command_exists("grok") {
+        candidates.push("grok");
+    }
+    for backend in candidates {
         match tokio::time::timeout(DISCOVERY_TIMEOUT, discover(backend)).await {
             Ok(Ok(models)) if !models.is_empty() => {
                 found.insert(
@@ -75,39 +73,29 @@ async fn refresh() {
     }
 }
 
-fn installed(backend: &str, bin: &str) -> bool {
-    if backend == "claude" {
-        crate::claude::detect::installed()
-    } else {
-        command_exists(bin)
-    }
-}
-
 pub fn command_exists(command: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|path| path.join(command).is_file()))
 }
 
 pub async fn discover(backend: &str) -> Result<Vec<ModelOption>> {
-    match backend {
-        "claude" => claude().await,
-        "codex" => codex().await,
-        "omp" => omp().await,
-        "opencode" => opencode().await,
-        "cursor" => cursor().await,
-        "grok" => grok().await,
-        other => Err(anyhow!("no model discovery for {other}")),
+    if let Some(adapter) = crate::cli::registry().for_cli(backend) {
+        return adapter.discover_models().await;
     }
+    if backend == "grok" {
+        return grok().await;
+    }
+    Err(anyhow!("no model discovery for {backend}"))
 }
 
-fn command(bin: impl AsRef<std::ffi::OsStr>) -> Result<Command> {
+pub(crate) fn command(bin: impl AsRef<std::ffi::OsStr>) -> Result<Command> {
     let mut cmd = crate::cli::job_command(bin);
     crate::cli::configure_child_environment(&mut cmd, &BTreeMap::new())?;
     cmd.kill_on_drop(true).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     Ok(cmd)
 }
 
-async fn output(mut cmd: Command) -> Result<String> {
+pub(crate) async fn output(mut cmd: Command) -> Result<String> {
     let mut child = cmd.spawn()?;
     let stderr = crate::cli::stderr_tail(child.stderr.take(), crate::cli::host_redactor());
     let out = child.wait_with_output().await?;
@@ -115,7 +103,7 @@ async fn output(mut cmd: Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-async fn converse(mut cmd: Command, requests: &[Value], done: impl Fn(&Value) -> bool) -> Result<Value> {
+pub(crate) async fn converse(mut cmd: Command, requests: &[Value], done: impl Fn(&Value) -> bool) -> Result<Value> {
     cmd.stdin(Stdio::piped());
     let state = crate::cli::own_cli_state().await;
     let mut child: Child = cmd.spawn()?;
@@ -141,34 +129,7 @@ async fn converse(mut cmd: Command, requests: &[Value], done: impl Fn(&Value) ->
     Err(anyhow!("CLI exited with {status} before reporting models: {}", stderr.lock().unwrap().trim()))
 }
 
-async fn claude() -> Result<Vec<ModelOption>> {
-    let launch = crate::claude::detect::detected().await?;
-    let mut cmd = command(&launch.program)?;
-    launch.configure(&mut cmd);
-    if let Some(auth) = crate::claude::user_auth_settings() {
-        cmd.arg("--settings").arg(Value::Object(auth).to_string());
-    }
-    cmd.args([
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--setting-sources",
-        "",
-        "--tools",
-        "",
-    ]);
-    let request = json!({"type": "control_request", "request_id": "models", "request": {"subtype": "initialize"}});
-    let response = converse(cmd, &[request], |v| {
-        v.get("type").and_then(Value::as_str) == Some("control_response")
-    })
-    .await?;
-    Ok(parse_claude(&response))
-}
-
-fn parse_claude(response: &Value) -> Vec<ModelOption> {
+pub(crate) fn parse_claude(response: &Value) -> Vec<ModelOption> {
     response
         .pointer("/response/response/models")
         .and_then(Value::as_array)
@@ -184,19 +145,7 @@ fn parse_claude(response: &Value) -> Vec<ModelOption> {
         .collect()
 }
 
-async fn codex() -> Result<Vec<ModelOption>> {
-    let mut cmd = command("codex")?;
-    cmd.arg("app-server");
-    let requests = [
-        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "loka", "version": env!("CARGO_PKG_VERSION")}}}),
-        json!({"jsonrpc": "2.0", "method": "initialized"}),
-        json!({"jsonrpc": "2.0", "id": 2, "method": "model/list", "params": {}}),
-    ];
-    let response = converse(cmd, &requests, |v| v.get("id").and_then(Value::as_i64) == Some(2)).await?;
-    Ok(parse_codex(&response))
-}
-
-fn parse_codex(response: &Value) -> Vec<ModelOption> {
+pub(crate) fn parse_codex(response: &Value) -> Vec<ModelOption> {
     response
         .pointer("/result/data")
         .and_then(Value::as_array)
@@ -213,19 +162,6 @@ fn parse_codex(response: &Value) -> Vec<ModelOption> {
         .collect()
 }
 
-async fn omp() -> Result<Vec<ModelOption>> {
-    let config = crate::omp::config_source();
-    let run_dir = crate::omp::config_dir(None).await?;
-    crate::cli::give_to_job_user(run_dir.path())?;
-    let mut cmd = command("omp")?;
-    cmd.env_remove("OMP_PROFILE").env_remove("PI_PROFILE");
-    cmd.env("PI_CODING_AGENT_DIR", run_dir.path());
-    cmd.args(["models", "--json"]);
-    let listing: Value = serde_json::from_str(&output(cmd).await?)?;
-    let models_yml = tokio::fs::read_to_string(config.join("models.yml")).await.ok();
-    Ok(parse_omp(&listing, models_yml.as_deref()))
-}
-
 fn configured_providers(models_yml: Option<&str>) -> HashSet<String> {
     models_yml
         .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(text).ok())
@@ -234,7 +170,7 @@ fn configured_providers(models_yml: Option<&str>) -> HashSet<String> {
         .unwrap_or_default()
 }
 
-fn parse_omp(listing: &Value, models_yml: Option<&str>) -> Vec<ModelOption> {
+pub(crate) fn parse_omp(listing: &Value, models_yml: Option<&str>) -> Vec<ModelOption> {
     let configured = configured_providers(models_yml);
     listing
         .get("models")
@@ -256,19 +192,7 @@ fn parse_omp(listing: &Value, models_yml: Option<&str>) -> Vec<ModelOption> {
         .collect()
 }
 
-async fn opencode() -> Result<Vec<ModelOption>> {
-    let mut cmd = command("opencode")?;
-    cmd.arg("models");
-    Ok(parse_lines(&output(cmd).await?, |line| line.contains('/')))
-}
-
-async fn cursor() -> Result<Vec<ModelOption>> {
-    let mut cmd = command("cursor-agent")?;
-    cmd.arg("models");
-    Ok(parse_cursor(&output(cmd).await?))
-}
-
-fn parse_cursor(text: &str) -> Vec<ModelOption> {
+pub(crate) fn parse_cursor(text: &str) -> Vec<ModelOption> {
     let mut seen = HashSet::new();
     text.lines()
         .filter_map(|line| line.trim().split_once(" - "))
@@ -286,7 +210,7 @@ async fn grok() -> Result<Vec<ModelOption>> {
     Ok(parse_lines(listed, |_| true))
 }
 
-fn parse_lines(text: &str, keep: impl Fn(&str) -> bool) -> Vec<ModelOption> {
+pub(crate) fn parse_lines(text: &str, keep: impl Fn(&str) -> bool) -> Vec<ModelOption> {
     let mut seen = HashSet::new();
     text.lines()
         .filter_map(|line| line.trim().trim_start_matches("* ").split_whitespace().next())
@@ -358,8 +282,9 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_discovery() {
-        for (backend, bin) in BACKENDS {
-            if command_exists(bin) {
+        for adapter in crate::cli::registry().all() {
+            if adapter.is_available_on_runner() {
+                let backend = adapter.name();
                 println!("{backend}: {:?}", discover(backend).await.map(|m| m.into_iter().map(|m| m.id).collect::<Vec<_>>()));
             }
         }

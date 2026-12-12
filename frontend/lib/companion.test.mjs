@@ -504,3 +504,65 @@ test("canvas report tabs keep their workspace hint", () => {
   assert.equal(tab.key, "report:aaaaaaaa");
   assert.equal(makeTab("report", "aaaaaaaa", "Doc", "other").target, undefined);
 });
+
+test("opening a new tab inserts it directly beside the active tab instead of at the end", () => {
+  const a = makeTab("report", R, "A");
+  const b = makeTab("quest", Q, "B");
+  const c = makeTab("report", S, "C");
+  const d = makeTab("report", D, "D");
+  let state = openTab(openTab(openTab(EMPTY_COMPANION, a, 1), b, 1), c, 1);
+  state = showTab(state, 1, a.key);
+  state = openTab(state, d, 1);
+  assert.deepEqual(keys(state)[1], [MAIN_TAB, a.key, d.key, b.key, c.key]);
+  assert.equal(state.panes[1].active, d.key);
+});
+
+test("opening a new tab while active inside a group places it right after that group without joining it", async () => {
+  const { groupWith, groupOf } = await import("./companion.ts");
+  const a = makeTab("report", "aaaaaaaa", "A");
+  const b = makeTab("report", "bbbbbbbb", "B");
+  const c = makeTab("report", "cccccccc", "C");
+  const d = makeTab("report", "dddddddd", "D");
+  let state = [a, b, c].reduce((s, t) => openTab(s, t, 1), EMPTY_COMPANION);
+  state = groupWith(state, b.key, a.key);
+  const at = paneOf(state, a.key);
+  state = showTab(state, at, a.key);
+  state = openTab(state, d, at);
+  assert.deepEqual(
+    state.panes[at].tabs.map((t) => t.key).filter((k) => k !== MAIN_TAB),
+    [a.key, b.key, d.key, c.key],
+  );
+  assert.equal(groupOf(state, d.key), null);
+  assert.equal(groupOf(state, a.key)?.id, groupOf(state, b.key)?.id);
+});
+
+test("placing a companion source into a pane without a position opens it beside the active tab and focuses existing tabs in place", () => {
+  const a = makeTab("report", R, "A");
+  const b = makeTab("quest", Q, "B");
+  const c = makeTab("report", S, "C");
+  let state = openTab(openTab(EMPTY_COMPANION, a, 1), b, 1);
+  state = showTab(state, 1, a.key);
+  const placed = moveTab(stageCompanionTab(state, c), c.key, 1);
+  assert.deepEqual(keys(placed)[1], [MAIN_TAB, a.key, c.key, b.key]);
+  assert.equal(placed.panes[1].active, c.key);
+
+  const focused = moveTab(stageCompanionTab(placed, a), a.key, 1);
+  assert.deepEqual(keys(focused)[1], [MAIN_TAB, a.key, c.key, b.key]);
+  assert.equal(focused.panes[1].active, a.key);
+});
+
+test("opening beside into an existing right column inserts beside that column's active tab", () => {
+  const left = makeTab("agent", R, "Priya");
+  const first = makeTab("report", Q, "First");
+  const second = makeTab("report", S, "Second");
+  const third = makeTab("report", D, "Third");
+  let state = openTab(EMPTY_COMPANION, left, 1);
+  state = openBeside(state, first, "right", 1);
+  const rightPane = paneOf(state, first.key);
+  state = openTab(state, second, rightPane);
+  state = showTab(state, rightPane, first.key);
+  state = focusPane(state, paneOf(state, left.key));
+  state = openBeside(state, third, "right", paneOf(state, left.key));
+  assert.deepEqual(keys(state)[paneOf(state, first.key)], [first.key, third.key, second.key]);
+  assert.equal(activeKey(state), third.key);
+});

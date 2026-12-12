@@ -18,7 +18,6 @@ export function scrollWithin(el: Element | null | undefined, opts: { block?: Blo
   if (!el) return;
   const area = scrollArea(el);
   if (!area) return;
-  if (area.scrollWidth <= area.clientWidth + 1 && area.scrollLeft === 0) return;
   const box = area.getBoundingClientRect();
   const rect = el.getBoundingClientRect();
   const delta = rect.top - box.top - area.clientTop;
@@ -35,9 +34,10 @@ export function scrollWithin(el: Element | null | undefined, opts: { block?: Blo
   area.dispatchEvent(new Event(SCROLL_JUMP));
   const calm = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const smooth = opts.smooth && !calm;
-  const gap = top - area.scrollTop;
-  if (smooth && Math.abs(gap) > view * GLIDE_SCREENS) area.scrollTop = top - Math.sign(gap) * view * GLIDE_SCREENS;
-  area.scrollTo({ top: Math.max(0, top), behavior: smooth ? "smooth" : "auto" });
+  const target = Math.max(0, Math.min(top, area.scrollHeight - view));
+  const gap = target - area.scrollTop;
+  if (smooth && Math.abs(gap) > view * GLIDE_SCREENS) area.scrollTop = target - Math.sign(gap) * view * GLIDE_SCREENS;
+  area.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
 }
 
 function inlineScrollArea(el: Element): HTMLElement | null {

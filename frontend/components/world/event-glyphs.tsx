@@ -112,11 +112,12 @@ export function eventGlyph(type: string, error = false): EventGlyph {
 
 export function GlyphTile({ glyph, size = 28, className }: { glyph: EventGlyph; size?: number; className?: string }) {
   const G = glyph.icon;
+  const dim = `${size / 16}rem`;
   return (
     <span
       role="img"
       aria-label={glyph.label}
-      style={{ width: size, height: size }}
+      style={{ width: dim, height: dim }}
       className={cn("grid shrink-0 place-items-center rounded-lg border-2 border-w-ink shadow-[0_2px_0_rgb(var(--w-ink))]", TONE[glyph.tone], className)}
     >
       <G size={Math.round(size * 0.55)} weight="duotone" />
@@ -127,12 +128,14 @@ export function GlyphTile({ glyph, size = 28, className }: { glyph: EventGlyph; 
 export function EventMark({ glyph, agent, size = 32, className }: { glyph: EventGlyph; agent?: WorldAgent | null; size?: number; className?: string }) {
   if (!agent) return <GlyphTile glyph={glyph} size={size} className={className} />;
   const G = glyph.icon;
+  const dim = `${size / 16}rem`;
   const badge = Math.round(size * 0.6);
+  const badgeDim = `${badge / 16}rem`;
   return (
-    <span role="img" aria-label={`${agent.name}: ${glyph.label}`} className={cn("relative mt-px inline-block shrink-0", className)} style={{ width: size, height: size }}>
-      <AgentFace agent={agent} size={size} soft={false} />
+    <span role="img" aria-label={`${agent.name}: ${glyph.label}`} className={cn("relative inline-block shrink-0", className)} style={{ width: dim, height: dim }}>
+      <AgentFace agent={agent} size={dim} soft={false} />
       <span
-        style={{ width: badge, height: badge }}
+        style={{ width: badgeDim, height: badgeDim }}
         className={cn("absolute -bottom-1.5 -right-1.5 grid place-items-center rounded-md border-2 border-w-ink", TONE[glyph.tone])}
       >
         <G size={Math.round(badge * 0.66)} weight="fill" />

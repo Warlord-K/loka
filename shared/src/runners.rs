@@ -951,7 +951,7 @@ pub struct ClaimedRun {
     pub run_id: Uuid,
     pub session_id: Uuid,
     pub agent_id: Uuid,
-    pub runner_id: Uuid,
+    pub runner_id: Option<Uuid>,
     pub task_id: Option<Uuid>,
     pub kind: String,
     pub prompt: String,
@@ -968,17 +968,17 @@ pub struct ClaimedRun {
     pub agent_slug: String,
     pub agent_persona: Option<String>,
     pub agent_addendum: Option<String>,
-    pub owner_user_id: Uuid,
+    pub owner_user_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, FromRow)]
 pub struct LeaseContext {
     pub lease_id: Uuid,
     pub run_id: Uuid,
-    pub runner_id: Uuid,
+    pub runner_id: Option<Uuid>,
     pub agent_id: Uuid,
     pub session_id: Uuid,
-    pub owner_user_id: Uuid,
+    pub owner_user_id: Option<Uuid>,
     pub kind: String,
 }
 
@@ -1965,6 +1965,116 @@ impl RunnerStore {
         Ok(changed.len())
     }
 
+    pub async fn cloud_closed_tasks(&self, task_ids: &[Uuid], pressure: bool) -> Result<Vec<ClosedTask>> {
+        Ok(sqlx::query_as::<_, ClosedTask>(
+            "WITH state AS (
+              SELECT i.id, COALESCE(t.status, 'deleted') AS status,
+                     GREATEST(t.updated_at, (SELECT MAX(COALESCE(r.finished_at, r.created_at)) FROM session_runs r WHERE r.task_id = i.id)) AS idle_since
+                FROM unnest($1::uuid[]) AS i(id)
+                LEFT JOIN agent_tasks t ON t.id = i.id
+                LEFT JOIN agent_profiles a ON a.id = t.assigned_agent_id
+               WHERE (t.id IS NULL OR a.runner_id IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM session_runs r WHERE r.task_id = i.id AND r.status IN ('queued', 'running'))
+            )
+            SELECT id, status, idle_since FROM state
+             WHERE status IN ('deleted', 'cancelled', 'done', 'failed')
+               AND COALESCE(idle_since, '-infinity'::timestamptz) < NOW() - make_interval(secs => CASE
+                     WHEN status IN ('deleted', 'cancelled') OR $2::boolean THEN $3::double precision
+                     WHEN status = 'done' THEN $4::double precision
+                     ELSE $5::double precision END)
+             ORDER BY idle_since ASC NULLS FIRST",
+        )
+        .bind(task_ids)
+        .bind(pressure)
+        .bind(WORKSPACE_SETTLE_SECONDS)
+        .bind(WORKSPACE_DONE_GRACE_SECONDS)
+        .bind(WORKSPACE_FAILED_GRACE_SECONDS)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn cloud_quests_by_prefix(&self, prefixes: &[String]) -> Result<Vec<(String, Uuid)>> {
+        let (mut names, mut lows, mut highs) = (Vec::new(), Vec::new(), Vec::new());
+        for prefix in prefixes.iter().filter(|prefix| prefix.len() == 12 && prefix.bytes().all(|byte| byte.is_ascii_hexdigit())).take(PREFIXES_PER_LOOKUP) {
+            let (Ok(low), Ok(high)) = (Uuid::parse_str(&format!("{prefix}{}", "0".repeat(20))), Uuid::parse_str(&format!("{prefix}{}", "f".repeat(20)))) else {
+                continue;
+            };
+            names.push(prefix.to_ascii_lowercase());
+            lows.push(low);
+            highs.push(high);
+        }
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(sqlx::query_as::<_, (String, Uuid)>(
+            "WITH wanted AS (SELECT * FROM unnest($1::text[], $2::uuid[], $3::uuid[]) AS w(prefix, low, high)),
+             hits AS (
+               SELECT w.prefix, t.id
+                 FROM wanted w
+                 JOIN agent_tasks t ON t.id BETWEEN w.low AND w.high
+                 LEFT JOIN agent_profiles a ON a.id = t.assigned_agent_id
+                WHERE a.runner_id IS NULL
+             )
+             SELECT prefix, (array_agg(id))[1] FROM hits GROUP BY prefix HAVING count(*) = 1",
+        )
+        .bind(&names)
+        .bind(&lows)
+        .bind(&highs)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn cloud_closed_sessions(&self, session_ids: &[Uuid]) -> Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar::<_, Uuid>(
+            "WITH state AS (
+              SELECT i.id, s.role, s.status,
+                     COALESCE(GREATEST(s.updated_at, (SELECT MAX(COALESCE(r.finished_at, r.created_at)) FROM session_runs r WHERE r.session_id = i.id)), '-infinity'::timestamptz) AS idle_since
+                FROM unnest($1::uuid[]) AS i(id)
+                LEFT JOIN agent_sessions s ON s.id = i.id
+               WHERE (s.id IS NULL OR s.runner_id IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM session_runs r WHERE r.session_id = i.id AND r.status IN ('queued', 'running'))
+            )
+            SELECT id FROM state
+             WHERE idle_since < NOW() - make_interval(secs => $2::double precision)
+               AND (role IS NULL
+                    OR role IN ('direct', 'quick') AND status = 'archived'
+                    OR role = 'direct' AND idle_since < NOW() - make_interval(secs => $3::double precision))",
+        )
+        .bind(session_ids)
+        .bind(WORKSPACE_SETTLE_SECONDS)
+        .bind(FOLDER_SESSION_IDLE_SECONDS)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn set_cloud_disk_wait(&self, low: bool) -> Result<usize> {
+        let mut tx = self.pool.begin().await?;
+        let changed = if low {
+            sqlx::query_as::<_, (Uuid, Uuid, Uuid, Option<Uuid>, String)>(
+                "UPDATE session_runs SET waiting_for = 'disk'
+                 WHERE runner_id IS NULL AND status = 'queued' AND waiting_for IS NULL
+                   AND kind = ANY($1)
+                 RETURNING id, session_id, agent_id, task_id, kind",
+            )
+            .bind(&WORK_RUN_KINDS[..])
+            .fetch_all(&mut *tx)
+            .await?
+        } else {
+            sqlx::query_as::<_, (Uuid, Uuid, Uuid, Option<Uuid>, String)>(
+                "UPDATE session_runs SET waiting_for = NULL
+                 WHERE runner_id IS NULL AND status = 'queued' AND waiting_for = 'disk'
+                 RETURNING id, session_id, agent_id, task_id, kind",
+            )
+            .fetch_all(&mut *tx)
+            .await?
+        };
+        for (run_id, session_id, agent_id, task_id, kind) in &changed {
+            emit_waiting(&mut tx, *run_id, *session_id, *agent_id, *task_id, kind, low).await?;
+        }
+        tx.commit().await?;
+        Ok(changed.len())
+    }
+
     pub async fn requeue_for_space(&self, lease: &LeaseContext, error: &str) -> Result<bool> {
         if !crate::run_recording::waits_for_space(&lease.kind, error) {
             return Ok(false);
@@ -1976,12 +2086,255 @@ impl RunnerStore {
         if !requeue_for_space(&mut tx, lease.run_id, Some(lease.lease_id)).await? {
             return Ok(false);
         }
-        sqlx::query("UPDATE runner_leases SET status = 'completed', finished_at = NOW(), completion_payload = NULL WHERE id = $1 AND status = 'finishing'")
-            .bind(lease.lease_id)
-            .execute(&mut *tx)
-            .await?;
+        if lease.runner_id.is_some() {
+            sqlx::query("UPDATE runner_leases SET status = 'completed', finished_at = NOW(), completion_payload = NULL WHERE id = $1 AND status = 'finishing'")
+                .bind(lease.lease_id)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         Ok(true)
+    }
+
+    pub async fn claim_cloud_inbox_agent(&self, worker: &str) -> Result<Option<Uuid>> {
+        Ok(sqlx::query_scalar::<_, Uuid>(&format!(
+            "UPDATE agent_profiles SET inbox_claimed_by = $1, inbox_claimed_at = NOW()
+             WHERE id = (
+               SELECT a.id FROM agent_profiles a
+               WHERE a.runner_id IS NULL AND a.paused_reason IS NULL
+                 AND (a.inbox_claimed_by IS NULL OR a.inbox_claimed_at < NOW() - INTERVAL '2 minutes')
+                 AND EXISTS (SELECT 1 FROM agent_inbox i WHERE i.agent_id = a.id AND i.status = 'pending' AND (i.retry_at IS NULL OR i.retry_at <= NOW()))
+                 AND {ready}
+                 AND NOT EXISTS (
+                   SELECT 1 FROM session_runs r JOIN agent_sessions s ON s.id = r.session_id
+                   WHERE r.agent_id = a.id AND s.role = 'main' AND r.status IN ('queued', 'running'))
+               ORDER BY {urgent} DESC, (SELECT MIN(i.id) FROM agent_inbox i WHERE i.agent_id = a.id AND i.status = 'pending')
+               FOR UPDATE SKIP LOCKED LIMIT 1
+             ) RETURNING id",
+            ready = crate::world::inbox_ready_sql("a"),
+            urgent = crate::world::urgent_inbox_sql("a"),
+        ))
+        .bind(worker)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn release_cloud_inbox_agent(&self, worker: &str, agent_id: Uuid) -> Result<()> {
+        sqlx::query(
+            "UPDATE agent_profiles SET inbox_claimed_by = NULL, inbox_claimed_at = NULL
+             WHERE id = $1 AND inbox_claimed_by = $2",
+        )
+        .bind(agent_id)
+        .bind(worker)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn claim_cloud_kinds(
+        &self,
+        worker: &str,
+        kinds: &[String],
+    ) -> Result<Option<ClaimedRun>> {
+        let lease_id = Uuid::new_v4();
+        let expires = Utc::now() + Duration::seconds(RUNNER_LEASE_SECONDS);
+        let mut tx = self.pool.begin().await?;
+        let run_id = sqlx::query_scalar::<_, Uuid>(&format!(
+            "SELECT q.id FROM session_runs q
+             JOIN agent_sessions s ON s.id = q.session_id
+             JOIN agent_profiles a ON a.id = q.agent_id
+            WHERE q.status = 'queued' AND q.runner_id IS NULL AND s.runner_id IS NULL AND s.status <> 'archived'
+              AND a.runner_id IS NULL AND a.paused_reason IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM session_runs active
+                WHERE active.session_id = q.session_id AND active.status = 'running'
+              )
+              AND (q.kind <> 'followup' OR s.cli_session_id IS NOT NULL)
+              AND (q.not_before IS NULL OR q.not_before <= NOW())
+              AND {folder_free} AND {not_paused}
+              AND (NOT {writes} OR pg_try_advisory_xact_lock({folder_lock}))
+              AND (cardinality($1::text[]) = 0 OR q.kind = ANY($1))
+            ORDER BY {urgent} DESC, {place}
+            FOR UPDATE OF q, s SKIP LOCKED LIMIT 1",
+            urgent = crate::world::urgent_run_sql("q"),
+            place = crate::world::queue_place_sql("q"),
+            folder_free = crate::world::folder_free_sql("q", "s"),
+            not_paused = crate::world::quest_not_paused_sql("q", "s"),
+            writes = crate::world::writes_folder_sql("q", "s"),
+            folder_lock = crate::world::folder_lock_sql("s.runner_id", "s.working_dir"),
+        ))
+        .bind(kinds)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(run_id) = run_id else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        sqlx::query(
+            "UPDATE session_runs SET status = 'running', claimed_by = $2, started_at = NOW(), heartbeat_at = NOW(),
+               lease_id = $3, lease_expires_at = $4, waiting_for = NULL WHERE id = $1",
+        )
+        .bind(run_id)
+        .bind(worker)
+        .bind(lease_id)
+        .bind(expires)
+        .execute(&mut *tx)
+        .await?;
+        let claimed = sqlx::query_as::<_, ClaimedRun>(
+            "SELECT r.lease_id, r.id AS run_id, r.session_id, r.agent_id, r.runner_id, r.task_id,
+               r.kind, r.prompt, r.timeout_secs, s.backend, s.model, s.cli_session_id, r.fork_from, s.role,
+               t.repo AS task_repo, NULL::text AS task_branch, t.target_branch AS task_base_branch,
+               a.name AS agent_name, a.slug AS agent_slug, a.persona AS agent_persona,
+               a.system_prompt_addendum AS agent_addendum, a.owner_user_id
+             FROM session_runs r
+             JOIN agent_sessions s ON s.id = r.session_id
+             JOIN agent_profiles a ON a.id = r.agent_id
+             LEFT JOIN agent_tasks t ON t.id = r.task_id
+             WHERE r.id = $1",
+        )
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Some(claimed))
+    }
+
+    pub async fn heartbeat_cloud_lease_with_checkpoint(
+        &self,
+        lease_id: Uuid,
+        checkpoint: Option<&str>,
+    ) -> Result<Option<RenewedLease>> {
+        Ok(self
+            .heartbeat_cloud_leases_inner(&[lease_id], checkpoint)
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    pub async fn heartbeat_cloud_leases(&self, lease_ids: &[Uuid]) -> Result<Vec<RenewedLease>> {
+        self.heartbeat_cloud_leases_inner(lease_ids, None).await
+    }
+
+    async fn heartbeat_cloud_leases_inner(
+        &self,
+        lease_ids: &[Uuid],
+        checkpoint: Option<&str>,
+    ) -> Result<Vec<RenewedLease>> {
+        if lease_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let expires = Utc::now() + Duration::seconds(RUNNER_LEASE_SECONDS);
+        let checkpoint = checkpoint.filter(|value| !value.is_empty());
+        Ok(sqlx::query_as::<_, RenewedLease>(
+            "WITH renewed AS (
+              UPDATE session_runs r
+              SET heartbeat_at = NOW(),
+                  lease_expires_at = $2,
+                  checkpoint = COALESCE($3, r.checkpoint)
+              FROM agent_profiles a
+              WHERE r.lease_id = ANY($1) AND r.runner_id IS NULL AND r.status = 'running'
+                AND r.started_at + make_interval(secs => r.timeout_secs::double precision) > NOW()
+                AND a.id = r.agent_id AND a.runner_id IS NULL
+              RETURNING r.lease_id, r.id AS run_id, r.runner_id, r.agent_id, r.session_id,
+                a.owner_user_id, r.kind, r.timeout_secs
+            )
+            SELECT renewed.*, sess.role AS session_role
+            FROM renewed LEFT JOIN agent_sessions sess ON sess.id = renewed.session_id",
+        )
+        .bind(lease_ids)
+        .bind(expires)
+        .bind(checkpoint)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn fail_cloud_claim(&self, lease_id: Uuid, error: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let run_id = sqlx::query_scalar::<_, Uuid>(
+            "UPDATE session_runs SET status = 'failed', error = $2, finished_at = NOW()
+             WHERE lease_id = $1 AND runner_id IS NULL AND status = 'running'
+             RETURNING id",
+        )
+        .bind(lease_id)
+        .bind(error)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(run_id) = run_id {
+            sqlx::query(
+                "UPDATE agent_inbox SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END,
+                   error = $2
+                 WHERE id IN (SELECT inbox_id FROM runner_run_inbox WHERE run_id = $1)",
+            )
+            .bind(run_id)
+            .bind(error)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn cloud_lease_active(&self, lease_id: Uuid) -> Result<Option<LeaseContext>> {
+        Ok(sqlx::query_as::<_, LeaseContext>(
+            "SELECT r.lease_id, r.id AS run_id, r.runner_id, r.agent_id, r.session_id, a.owner_user_id, r.kind
+             FROM session_runs r
+             JOIN agent_profiles a ON a.id = r.agent_id
+             WHERE r.lease_id = $1 AND r.runner_id IS NULL AND r.status = 'running'
+               AND a.runner_id IS NULL",
+        )
+        .bind(lease_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn cloud_lease_for_completion(&self, lease_id: Uuid) -> Result<Option<LeaseContext>> {
+        Ok(sqlx::query_as::<_, LeaseContext>(
+            "SELECT r.lease_id, r.id AS run_id, r.runner_id, r.agent_id, r.session_id, a.owner_user_id, r.kind
+             FROM session_runs r
+             JOIN agent_profiles a ON a.id = r.agent_id
+             WHERE r.lease_id = $1 AND r.runner_id IS NULL
+               AND r.status IN ('running', 'completed', 'failed')
+               AND a.runner_id IS NULL",
+        )
+        .bind(lease_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn cloud_lease_for_late(&self, lease_id: Uuid) -> Result<Option<LeaseContext>> {
+        Ok(sqlx::query_as::<_, LeaseContext>(
+            "SELECT r.lease_id, r.id AS run_id, r.runner_id, r.agent_id, r.session_id, a.owner_user_id, r.kind
+             FROM session_runs r
+             JOIN agent_profiles a ON a.id = r.agent_id
+             WHERE r.lease_id = $1 AND r.runner_id IS NULL
+               AND r.status NOT IN ('queued', 'running')",
+        )
+        .bind(lease_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn lease_still_completing(&self, lease: &LeaseContext) -> Result<bool> {
+        match lease.runner_id {
+            Some(runner_id) => Ok(self.lease_for_completion(runner_id, lease.lease_id).await?.is_some()),
+            None => Ok(self.cloud_lease_for_completion(lease.lease_id).await?.is_some()),
+        }
+    }
+
+    pub async fn live_cloud_cli_sessions(&self, agent_id: Uuid) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar::<_, String>(
+            "SELECT s.cli_session_id FROM agent_sessions s
+             WHERE s.agent_id = $1 AND s.runner_id IS NULL
+               AND s.status <> 'archived' AND s.role <> 'aside'
+               AND s.cli_session_id IS NOT NULL
+             UNION
+             SELECT s.rewind->>'from' FROM agent_sessions s
+             WHERE s.agent_id = $1 AND s.runner_id IS NULL
+               AND s.rewind->>'from' IS NOT NULL",
+        )
+        .bind(agent_id)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     pub async fn claim(&self, runner_id: Uuid, mcp_token: &str) -> Result<Option<ClaimedRun>> {
@@ -2330,21 +2683,35 @@ impl RunnerStore {
 
     pub async fn record_events(&self, lease: &LeaseContext, events: &[RunnerEvent]) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let active = sqlx::query_scalar::<_, bool>(
-            &serving("SELECT EXISTS(
-               SELECT 1 FROM runner_leases l
-               JOIN world_runners w ON w.id = l.runner_id
-               JOIN users u ON u.id = w.owner_user_id
-               JOIN session_runs r ON r.id = l.run_id
-               JOIN agent_profiles a ON a.id = r.agent_id
-               WHERE l.id = $1 AND l.status = 'active'
-                 AND r.status = 'running' AND r.lease_id = l.id AND __HOME__
-                 AND __SERVES__ AND w.status NOT IN ('paused', 'revoked')
-                 AND u.world_role IN ('write', 'admin'))"),
-        )
-        .bind(lease.lease_id)
-        .fetch_one(&mut *tx)
-        .await?;
+        let active = if lease.runner_id.is_some() {
+            sqlx::query_scalar::<_, bool>(
+                &serving("SELECT EXISTS(
+                  SELECT 1 FROM runner_leases l
+                  JOIN world_runners w ON w.id = l.runner_id
+                  JOIN users u ON u.id = w.owner_user_id
+                  JOIN session_runs r ON r.id = l.run_id
+                  JOIN agent_profiles a ON a.id = r.agent_id
+                  WHERE l.id = $1 AND l.status = 'active'
+                    AND r.status = 'running' AND r.lease_id = l.id AND __HOME__
+                    AND __SERVES__ AND w.status NOT IN ('paused', 'revoked')
+                    AND u.world_role IN ('write', 'admin'))"),
+            )
+            .bind(lease.lease_id)
+            .fetch_one(&mut *tx)
+            .await?
+        } else {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(
+                  SELECT 1 FROM session_runs r
+                  JOIN agent_profiles a ON a.id = r.agent_id
+                  WHERE r.id = $1 AND r.lease_id = $2 AND r.runner_id IS NULL
+                    AND r.status = 'running' AND a.runner_id IS NULL)",
+            )
+            .bind(lease.run_id)
+            .bind(lease.lease_id)
+            .fetch_one(&mut *tx)
+            .await?
+        };
         if !active {
             return Err(anyhow!("lease is no longer active"));
         }
@@ -3244,6 +3611,21 @@ async fn lock_finishing_lease(
     tx: &mut Transaction<'_, Postgres>,
     lease: &LeaseContext,
 ) -> Result<bool> {
+    let Some(runner_id) = lease.runner_id else {
+        return Ok(sqlx::query_scalar::<_, Uuid>(
+            "SELECT r.id FROM session_runs r
+             JOIN agent_profiles a ON a.id = r.agent_id
+             WHERE r.id = $1 AND r.lease_id = $2 AND r.runner_id IS NULL
+               AND a.runner_id IS NULL
+               AND r.status IN ('running', 'completed', 'failed')
+             FOR UPDATE OF r",
+        )
+        .bind(lease.run_id)
+        .bind(lease.lease_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .is_some());
+    };
     Ok(sqlx::query_scalar::<_, Uuid>(
         &serving("SELECT l.id FROM runner_leases l
          JOIN world_runners w ON w.id = l.runner_id
@@ -3259,7 +3641,7 @@ async fn lock_finishing_lease(
          FOR UPDATE OF l"),
     )
     .bind(lease.lease_id)
-    .bind(lease.runner_id)
+    .bind(runner_id)
     .bind(lease.run_id)
     .fetch_optional(&mut **tx)
     .await?

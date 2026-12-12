@@ -78,6 +78,113 @@ pub fn omp_chat_thinking() -> Option<String> {
     omp_chat_thinking_from(std::env::var(OMP_CHAT_THINKING_ENV).ok().as_deref())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeToolSearch {
+    ClaudeGated,
+    Always,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackendMeta {
+    pub id: &'static str,
+    pub default_model: &'static str,
+    pub preassigns_session_id: bool,
+    pub supports_guest_sessions: bool,
+    pub supports_urgent_fast_mode: bool,
+    pub uses_omp_chat_thinking: bool,
+    pub supports_vertex_keys: bool,
+    pub native_tool_search: NativeToolSearch,
+}
+
+pub const BACKEND_META: [BackendMeta; 5] = [
+    BackendMeta {
+        id: "claude",
+        default_model: "sonnet",
+        preassigns_session_id: true,
+        supports_guest_sessions: true,
+        supports_urgent_fast_mode: true,
+        uses_omp_chat_thinking: false,
+        supports_vertex_keys: false,
+        native_tool_search: NativeToolSearch::ClaudeGated,
+    },
+    BackendMeta {
+        id: "codex",
+        default_model: "gpt-5.4",
+        preassigns_session_id: false,
+        supports_guest_sessions: false,
+        supports_urgent_fast_mode: false,
+        uses_omp_chat_thinking: false,
+        supports_vertex_keys: false,
+        native_tool_search: NativeToolSearch::Always,
+    },
+    BackendMeta {
+        id: "cursor",
+        default_model: "sonnet",
+        preassigns_session_id: false,
+        supports_guest_sessions: false,
+        supports_urgent_fast_mode: false,
+        uses_omp_chat_thinking: false,
+        supports_vertex_keys: false,
+        native_tool_search: NativeToolSearch::Never,
+    },
+    BackendMeta {
+        id: OPENCODE,
+        default_model: "sonnet",
+        preassigns_session_id: false,
+        supports_guest_sessions: false,
+        supports_urgent_fast_mode: false,
+        uses_omp_chat_thinking: false,
+        supports_vertex_keys: false,
+        native_tool_search: NativeToolSearch::Never,
+    },
+    BackendMeta {
+        id: "omp",
+        default_model: "fal/kimi-k3",
+        preassigns_session_id: false,
+        supports_guest_sessions: false,
+        supports_urgent_fast_mode: false,
+        uses_omp_chat_thinking: true,
+        supports_vertex_keys: true,
+        native_tool_search: NativeToolSearch::Never,
+    },
+];
+
+pub fn meta(cli: &str) -> Option<&'static BackendMeta> {
+    BACKEND_META.iter().find(|entry| entry.id == cli)
+}
+
+pub fn default_model(cli: &str) -> &'static str {
+    meta(cli).map_or("sonnet", |entry| entry.default_model)
+}
+
+pub fn preassigns_session_id(cli: &str) -> bool {
+    meta(cli).is_some_and(|entry| entry.preassigns_session_id)
+}
+
+pub fn supports_guest_sessions(cli: &str) -> bool {
+    meta(cli).is_some_and(|entry| entry.supports_guest_sessions)
+}
+
+pub fn supports_urgent_fast_mode(cli: &str) -> bool {
+    meta(cli).is_some_and(|entry| entry.supports_urgent_fast_mode)
+}
+
+pub fn default_chat_effort(cli: &str) -> Option<String> {
+    meta(cli)
+        .is_some_and(|entry| entry.uses_omp_chat_thinking)
+        .then(omp_chat_thinking)
+        .flatten()
+}
+
+pub fn supports_vertex_keys(cli: &str) -> bool {
+    meta(cli).is_some_and(|entry| entry.supports_vertex_keys)
+}
+
+pub fn native_tool_search(cli: &str) -> NativeToolSearch {
+    meta(cli).map_or(NativeToolSearch::Never, |entry| entry.native_tool_search)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -40,7 +40,7 @@ export function ChangelogPanel({ onClose, pane = false, sideToggle }: { onClose:
   }, [onClose, pane]);
   return (
     <div role={pane ? "region" : "dialog"} aria-modal={pane ? undefined : "true"} aria-label="What's new" className={cn(WINDOW, pane && "rounded-none border-0 shadow-none ring-0", "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
-      <WindowHeader title="What's new" subtitle="Newest first." actions={sideToggle} onClose={onClose} />
+      <WindowHeader title="What's new" subtitle="Newest first." onClose={onClose} />
       <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <ol className="mx-auto flex max-w-[70ch] flex-col gap-6">
           {CHANGELOG.map((entry) => {

@@ -64,28 +64,13 @@ pub fn open_transcript(
     if !valid_cli_session_id(cli_session_id) {
         return None;
     }
-    let (root, candidate) = match cli_backend {
-        "claude" => {
-            let root = roots.claude_projects.as_deref()?;
-            let found = find_claude_file(root, cli_session_id)?;
-            (root, found)
-        }
-        "codex" => {
-            let root = roots.codex_sessions.as_deref()?;
-            let found = find_codex_file(root, cli_session_id)?;
-            (root, found)
-        }
-        "omp" => {
-            let root = roots.omp_sessions.as_deref()?;
-            let found = find_omp_file(root, cli_session_id)?;
-            (root, found)
-        }
-        _ => return None,
-    };
+    let (root, candidate) = crate::cli::registry()
+        .for_cli(cli_backend)?
+        .locate_transcript_file(roots, cli_session_id)?;
     open_confined(root, &candidate, &roots.forbidden_prefixes)
 }
 
-fn find_claude_file(projects_root: &Path, session_id: &str) -> Option<PathBuf> {
+pub(crate) fn find_claude_file(projects_root: &Path, session_id: &str) -> Option<PathBuf> {
     let wanted = format!("{session_id}.jsonl");
     let entries = fs::read_dir(projects_root).ok()?;
     for entry in entries.flatten().take(MAX_DIR_ENTRIES) {
@@ -108,7 +93,7 @@ fn find_claude_file(projects_root: &Path, session_id: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_codex_file(sessions_root: &Path, thread_id: &str) -> Option<PathBuf> {
+pub(crate) fn find_codex_file(sessions_root: &Path, thread_id: &str) -> Option<PathBuf> {
     let mut stack: Vec<(PathBuf, usize)> = vec![(sessions_root.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
         if depth > MAX_CODEX_DEPTH {
@@ -143,7 +128,7 @@ fn find_codex_file(sessions_root: &Path, thread_id: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_omp_file(sessions_root: &Path, session_id: &str) -> Option<PathBuf> {
+pub(crate) fn find_omp_file(sessions_root: &Path, session_id: &str) -> Option<PathBuf> {
     let suffix = format!("_{session_id}.jsonl");
     let exact = format!("{session_id}.jsonl");
     let entries = fs::read_dir(sessions_root).ok()?;

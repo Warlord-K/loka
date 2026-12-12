@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-use loka_shared::run_recording::{free_bytes, run_floor, LOW_DISK_BYTES};
+use loka_shared::run_recording::LOW_DISK_BYTES;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -17,6 +17,7 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    #[cfg(test)]
     pub fn quest_of(&self, dir: &Path) -> Option<Uuid> {
         dir.strip_prefix(&self.checkouts).ok()?.components().next()?.as_os_str().to_str()?.parse().ok()
     }
@@ -25,6 +26,7 @@ impl Layout {
         Self { checkouts: root.join("workspaces").join("tasks"), owner: root.to_path_buf() }
     }
 
+    #[cfg(test)]
     pub fn local(workspaces_dir: &Path) -> Self {
         Self { checkouts: workspaces_dir.to_path_buf(), owner: workspaces_dir.to_path_buf() }
     }
@@ -447,15 +449,14 @@ pub(crate) fn quest_folders(layout: &Layout) -> Vec<QuestFolder> {
 }
 
 #[derive(Debug)]
+#[cfg(test)]
 pub(crate) struct Shortfall {
     pub free: f64,
     pub freed: u64,
 }
 
-pub(crate) async fn make_room(layout: &Layout, probe: &Path) -> Result<(), Shortfall> {
-    make_room_with(layout, run_floor(probe), &|| free_bytes(probe)).await
-}
 
+#[cfg(test)]
 async fn make_room_with(layout: &Layout, floor: f64, free: &(dyn Fn() -> f64 + Send + Sync)) -> Result<(), Shortfall> {
     if free() >= floor {
         return Ok(());

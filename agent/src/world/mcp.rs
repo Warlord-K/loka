@@ -84,6 +84,7 @@ pub(crate) const READ_ONLY_TOOLS: &[&str] = &[
     "find_expert",
     "my_sessions",
     "rules",
+    "read_rules",
     "devices",
     "setup_status",
     "list_items",
@@ -192,6 +193,7 @@ fn scheduled_check_tool_allowed(name: &str) -> bool {
                 | "list_todos"
                 | "list_feeds"
                 | "list_schedules"
+                | "list_waits"
                 | "kit"
                 | "environment_keys"
                 | "features"
@@ -1138,7 +1140,8 @@ impl Server {
             tool("setup_status", "Check which Loka features the person you work for can use right now (devices, terminal, remote workshop, browser for agents, Slack, live voice, keys, phone notifications, OpenCode) and the concrete next step for each one that needs setup. Call it before saying a feature is broken. When they ask for something that is not ready, or a quest was blocked by one, do not send them to settings: say in one line what it unlocks and put setup:<key> alone on its own line (the result names each key). They get a card that turns it on, runs the install on the right Mac, or opens the exact page.", json!({}), &[]),
             tool("environment_keys", "List environment key names available to you. Values are never returned. The person you work for manages keys and grants in Settings > Keys.", json!({}), &[]),
             tool("kit", "List installed MCP servers and skills, and which of your owner's agents have each one equipped (global ones reach everyone).", json!({}), &[]),
-            tool("rules", "List the rules agents follow: global ones and your owner's own, with ids, scope (talk, work or all) and whether each is on. Long rules are shortened in the list; pass id to read one in full before changing it.", json!({"id": {"type": "string", "description": "A rule id or its first characters, to read that rule in full"}}), &[]),
+            tool("rules", "List the rules agents follow: global ones and your owner's own, with ids, scope (talk, work or all), optional domain and whether each is on. Long rules are shortened in the list; pass id to read one in full before changing it.", json!({"id": {"type": "string", "description": "A rule id or its first characters, to read that rule in full"}, "domain": s("Optional domain slug filter, such as ops-fleet or loka")}), &[]),
+            tool("read_rules", "Read domain-scoped org and owner rules on demand. With no domain, lists available rule domains with counts. Pass domain (a slug like ops-fleet, loka or x-posting) to read every enabled rule in that domain in full.", json!({"domain": s("Optional domain slug to read in full, such as ops-fleet, loka or x-posting")}), &[]),
         ];
         tools.push(tool("start_task", "Start a quest, or resume one that failed, timed out, is blocked or sits in review (even when its session was archived: a fresh session continues on the same branch with the last report). start_task is an action in your reply's actions block, not a tool: calling this starts nothing, checks the quest and tells you whether a run would be queued or why not, and returns the exact action to add.", json!({ "task_id": s("The task id"), "brief": s("Approach, constraints, what done looks like") }), &["task_id"]));
         if self.can(powers::ASSIGN_OTHERS) {
@@ -1218,6 +1221,11 @@ impl Server {
         }
         if self.can(powers::SCHEDULES) {
             tools.push(tool("list_schedules", "See the schedules, heartbeats and conditional checks of the agents you work with: name, agent, kind, target, condition, checks/wakes telemetry, when it runs and whether it is on.", json!({ "agent": s("Agent name or slug, optional; all agents of the person you work for when empty") }), &[]));
+            tools.push(tool("list_waits", "See all active durable waits across schedules, subscriptions/watches, and paused quest condition waits in one unified list. Filter optionally by agent, kind (schedule, subscription, condition) or include_terminal.", json!({
+                "agent": s("Agent name or slug, optional; all agents of the person you work for when empty"),
+                "kind": s("Optional filter: schedule, subscription or condition"),
+                "include_terminal": { "type": "boolean", "description": "true to include matched, expired and cancelled waits" }
+            }), &[]));
             tools.push(tool("update_schedule", "Change a schedule: turn it off or on (enabled), change its prompt, cron_expression, condition, notify_mode, notify_recovery or cooldown_minutes. Turning it off keeps it for later; use delete_schedule to remove it for good. Match by name or the first characters of its id from list_schedules.", json!({
                 "schedule": s("Schedule name or id"),
                 "agent": s("Agent name or slug, optional, narrows the match"),
@@ -1351,6 +1359,7 @@ impl Server {
                 "agents": { "type": "array", "items": { "type": "string" }, "description": "Names of your owner's agents this rule is limited to (with teams, any match counts). Replaces the list; an empty list with no teams means every agent. Keeps quest prompts short, so limit a rule that only some agents need" },
                 "teams": { "type": "array", "items": { "type": "string" }, "description": "Names of your owner's teams this rule is limited to; their members get it. Replaces the list" },
                 "task_kinds": { "type": "array", "items": { "type": "string" }, "description": "Work kinds this rule is limited to: task (quests), review, quick (quick chats), direct (folder sessions). Replaces the list; an empty list means every work kind" },
+                "domain": s("Optional lowercase domain slug (for example ops-fleet, loka or x-posting). Domain-scoped rules inject only for matching agents, teams or repos and stay reachable via read_rules. Pass an empty string to clear back to global"),
                 "model": { "type": "object", "properties": { "cli": { "type": "string" }, "model": { "type": "string" } }, "description": "Pin the CLI and model Loka picks for crew helpers, default reviewers and new starter team seats, when your owner asks for one model everywhere ({} clears it). A choice made on one agent or quest still wins" }
             }), &[]));
             tools.push(tool("grant_environment_key", "Let one of your owner's agents use an environment key that already exists, or take it away with revoke. Values stay private; you only move grants. Only do this when your owner asks.", json!({
@@ -1369,7 +1378,8 @@ impl Server {
                 "body": s("Concise rule text, written clearly in plain language"),
                 "scope": s("Optional: all (default), talk (conversations), or work (quests and reviews)"),
                 "target": s("Optional: agent (just this agent, default) or all (all of your person's agents) or org (whole organization when your owner is admin)"),
-                "reason": s("Optional: short line explaining what prompted this suggestion")
+                "reason": s("Optional: short line explaining what prompted this suggestion"),
+                "domain": s("Optional lowercase domain slug (for example ops-fleet, loka or x-posting) so the rule only injects for matching agents, teams or repos")
             }), &["body"]));
             tools.push(tool("offer_outcome", "Propose one contextual, outcome-first workflow upgrade in chat (such as adding a dedicated pull request reviewer, an automatic watch or schedule, or a reusable workflow) with a 1-click accept button. Write strictly in plain outcome words for people with zero internal tool names. Each key is shown at most once and remembered forever so offers never nag.", json!({
                 "key": s("Stable short key for once-only memory, such as dedicated_reviewer, auto_watch, reusable_workflow, workspace_board, or starter_team"),
@@ -2034,7 +2044,7 @@ impl Server {
                     bail!("offer_rule only works in main chat");
                 }
                 self.store
-                    .offer_rule(&self.caller, need("body")?, arg("scope"), arg("target"), arg("reason"))
+                    .offer_rule(&self.caller, need("body")?, arg("scope"), arg("target"), arg("reason"), arg("domain"))
                     .await?;
                 Ok("Posted the Save as rule card. Your person can edit it, pick the scope, and save or dismiss it.".to_string())
             }
@@ -3237,11 +3247,7 @@ impl Server {
                     n += 1;
                 }
                 let cli = arg("cli").unwrap_or("claude");
-                let model = arg("model").unwrap_or(match cli {
-                    "codex" => "gpt-5.4",
-                    "omp" => "fal/kimi-k3",
-                    _ => "sonnet",
-                });
+                let model = arg("model").unwrap_or(loka_shared::backends::default_model(cli));
                 let agent = self
                     .store
                     .create_agent(NewAgent {
@@ -3291,6 +3297,60 @@ impl Server {
                     return Ok("No schedules.".into());
                 }
                 Ok(rows.iter().map(schedule_line).collect::<Vec<_>>().join("\n"))
+            }
+            "list_waits" => {
+                self.require(powers::SCHEDULES)?;
+                let kind = match arg("kind") {
+                    None => None,
+                    Some(raw) => Some(loka_shared::durable_wait::DurableWaitKind::parse(raw).ok_or_else(|| anyhow!("kind must be schedule, subscription or condition"))?),
+                };
+                let include_terminal = args.get("include_terminal").and_then(Value::as_bool).unwrap_or(false);
+                let filter = loka_shared::durable_wait::DurableWaitFilter {
+                    agent_id: match arg("agent") {
+                        Some(name) => Some(self.managed_agent(name).await?.id),
+                        None => None,
+                    },
+                    task_id: None,
+                    kind,
+                    include_terminal,
+                };
+                let waits = self.store.list_durable_waits(self.owner()?, self.caller.org_id, filter).await?;
+                if waits.is_empty() {
+                    return Ok("No durable waits.".into());
+                }
+                let agents: std::collections::HashMap<Uuid, String> = self
+                    .store
+                    .list_agents_in(self.caller.org_id)
+                    .await?
+                    .into_iter()
+                    .map(|a| (a.id, a.name))
+                    .collect();
+                Ok(waits
+                    .into_iter()
+                    .map(|w| {
+                        let who = agents.get(&w.agent_id).map(String::as_str).unwrap_or("agent");
+                        let next = w
+                            .next_check_at
+                            .map(|at| format!(", next {}", at.format("%Y-%m-%d %H:%M UTC")))
+                            .unwrap_or_default();
+                        let exp = w
+                            .expires_at
+                            .map(|at| format!(", expires {}", at.format("%Y-%m-%d %H:%M UTC")))
+                            .unwrap_or_default();
+                        format!(
+                            "- {} [{}, {}] {} ({}) - {}{}{}",
+                            &w.id.to_string()[..8],
+                            w.kind.as_str(),
+                            w.status.as_str(),
+                            w.name,
+                            who,
+                            w.trigger,
+                            next,
+                            exp,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"))
             }
             "update_schedule" | "delete_schedule" => {
                 self.require(powers::SCHEDULES)?;
@@ -3810,8 +3870,16 @@ impl Server {
                     let rule = rules.iter().find(|r| r.id.to_string().starts_with(prefix)).ok_or_else(|| anyhow!("no rule with id {prefix}; check rules"))?;
                     return Ok(format!("{} [{}{}]{}\n{}", rule.id, rule.scope, if rule.enabled { "" } else { ", off" }, rule_reach(rule, &names), rule.body.trim()));
                 }
+                let domain_filter = loka_shared::world::clean_rule_domain(arg("domain"))?;
+                let rules: Vec<_> = match domain_filter.as_deref() {
+                    Some(domain) => rules.into_iter().filter(|r| r.domain.as_deref() == Some(domain)).collect(),
+                    None => rules,
+                };
                 if rules.is_empty() {
-                    return Ok("No rules.".into());
+                    return Ok(match domain_filter {
+                        Some(domain) => format!("No rules in domain {domain}."),
+                        None => "No rules.".into(),
+                    });
                 }
                 Ok(rules
                     .into_iter()
@@ -3829,6 +3897,70 @@ impl Server {
                     })
                     .collect::<Vec<_>>()
                     .join("\n"))
+            }
+            "read_rules" => {
+                let owner = self.owner()?;
+                let (rules, teams) = tokio::try_join!(
+                    self.store.rules_for(Some(owner), self.caller.org_id),
+                    self.store.teams_of_agent(self.caller.id)
+                )?;
+                let team_ids: Vec<Uuid> = teams.iter().map(|t| t.team.id).collect();
+                let place = loka_shared::world::RulePlace {
+                    agent: self.caller.id,
+                    teams: &team_ids,
+                    repo: None,
+                    kind: None,
+                    domains: &[],
+                };
+                let visible: Vec<_> = rules
+                    .into_iter()
+                    .filter(|r| r.enabled && (r.scope == loka_shared::approvals::SCOPE || r.reaches_who(&place)))
+                    .collect();
+                let names = self.rule_target_names(&visible).await?;
+                let mut domains: std::collections::BTreeMap<String, Vec<&loka_shared::world::WorldRule>> = std::collections::BTreeMap::new();
+                for rule in &visible {
+                    if let Some(domain) = rule.domain.as_ref() {
+                        domains.entry(domain.clone()).or_default().push(rule);
+                    }
+                }
+                let requested = loka_shared::world::clean_rule_domain(arg("domain"))?;
+                let Some(domain) = requested else {
+                    if domains.is_empty() {
+                        return Ok("No domain-scoped rules are configured. All enabled rules are already included in your prompt.".into());
+                    }
+                    let lines: Vec<String> = domains
+                        .iter()
+                        .map(|(slug, list)| {
+                            let preview = list.first().map(|r| short(&r.body, 90)).unwrap_or_default();
+                            format!("- {slug} ({} rule{}): {preview}", list.len(), if list.len() == 1 { "" } else { "s" })
+                        })
+                        .collect();
+                    return Ok(format!(
+                        "Available rule domains (call read_rules with domain to read any in full):\n{}",
+                        lines.join("\n")
+                    ));
+                };
+                let Some(matching) = domains.get(&domain) else {
+                    if domains.is_empty() {
+                        return Ok(format!("No rules in domain {domain}. No domain-scoped rules are configured."));
+                    }
+                    let available: Vec<&str> = domains.keys().map(String::as_str).collect();
+                    return Ok(format!("No rules in domain {domain}. Available domains: {}.", available.join(", ")));
+                };
+                let lines: Vec<String> = matching
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "- {} [{}{}]{}\n  {}",
+                            &r.id.to_string()[..8],
+                            r.scope,
+                            if r.user_id.is_none() { ", global" } else { "" },
+                            rule_reach(r, &names),
+                            r.body.trim(),
+                        )
+                    })
+                    .collect();
+                Ok(format!("Rules in domain {domain} ({}):\n{}", matching.len(), lines.join("\n")))
             }
             "world_usage" => {
                 let owner = self
@@ -4055,7 +4187,9 @@ impl Server {
                     if pin.is_some() {
                         self.require_owner_asked().await?;
                     }
-                    let targeted = ["agents", "teams", "github_repos", "task_kinds"].iter().any(|key| string_list(args.get(*key)).is_some_and(|list| !list.is_empty()));
+                    let domain = loka_shared::world::clean_rule_domain(arg("domain"))?;
+                    let targeted = domain.is_some()
+                        || ["agents", "teams", "github_repos", "task_kinds"].iter().any(|key| string_list(args.get(*key)).is_some_and(|list| !list.is_empty()));
                     if scope == Some(loka_shared::care::SCOPE) && !targeted {
                         if let Some(existing) = self.store.untargeted_care_rule(owner, self.caller.org_id).await? {
                             self.store.update_rule(existing.id, owner, None, None, Some(body), Some(true)).await?;
@@ -4065,6 +4199,9 @@ impl Server {
                     let rule = self.store.create_rule(Some(owner), self.caller.org_id, scope.unwrap_or("all"), body).await?;
                     if let Some(pin) = pin.flatten() {
                         self.store.set_rule_model(rule.id, owner, None, Some(&pin)).await?.ok_or_else(|| anyhow!("{RULE_MODEL_ON_ALLOW}"))?;
+                    }
+                    if let Some(slug) = domain.as_deref() {
+                        self.store.set_rule_domain(rule.id, owner, None, Some(slug)).await?.ok_or_else(|| anyhow!("could not set that rule's domain"))?;
                     }
                     if let Some(repos) = string_list(args.get("github_repos")) {
                         if rule.scope == loka_shared::approvals::SCOPE {
@@ -4105,9 +4242,15 @@ impl Server {
                 let enabled = args.get("enabled").and_then(Value::as_bool);
                 let repos = string_list(args.get("github_repos"));
                 let kinds = string_list(args.get("task_kinds"));
+                let domain_update: Option<Option<String>> = match args.get("domain") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(Value::String(raw)) => Some(loka_shared::world::clean_rule_domain(Some(raw))?),
+                    Some(_) => bail!("domain must be a lowercase slug string or empty"),
+                };
                 let pin = args.get("model").map(loka_shared::variety::rule_model).transpose().map_err(|e| anyhow!(e))?;
                 let approval = rule.scope == loka_shared::approvals::SCOPE || scope == Some(loka_shared::approvals::SCOPE);
-                let widens = enabled == Some(true) || arg("body").is_some() || args.get("agents").is_some() || args.get("teams").is_some() || repos.is_some() || kinds.is_some();
+                let widens = enabled == Some(true) || arg("body").is_some() || args.get("agents").is_some() || args.get("teams").is_some() || repos.is_some() || kinds.is_some() || domain_update.is_some();
                 if pin.is_some() || (approval && widens) {
                     self.require_owner_asked().await?;
                 }
@@ -4116,6 +4259,9 @@ impl Server {
                     .update_rule(rule.id, owner, self.caller.org_id.filter(|_| admin), scope, care_body(scope.or(Some(rule.scope.as_str())), arg("body"))?.as_deref(), enabled)
                     .await?
                     .ok_or_else(|| anyhow!("could not change that rule"))?;
+                if let Some(domain) = domain_update {
+                    self.store.set_rule_domain(updated.id, owner, None, domain.as_deref()).await?.ok_or_else(|| anyhow!("could not set that rule's domain"))?;
+                }
                 if let Some(repos) = repos {
                     self.store.set_rule_repos(updated.id, owner, None, &repos).await?.ok_or_else(|| anyhow!("could not limit that rule to repos"))?;
                 }
@@ -4510,7 +4656,10 @@ impl Server {
                 if new_tags.is_some() || arg("expertise").is_some() {
                     self.store.set_expertise(a.id, new_tags.as_ref().unwrap_or(&updated.tags), arg("expertise")).await?;
                 }
-                let vertex_note = if (cli.is_some() || arg("model").is_some()) && cli.unwrap_or(a.cli.as_str()) == "omp" && next_model.starts_with("google-vertex/") {
+                let vertex_note = if (cli.is_some() || arg("model").is_some())
+                    && loka_shared::backends::supports_vertex_keys(cli.unwrap_or(a.cli.as_str()))
+                    && next_model.starts_with("google-vertex/")
+                {
                     self.wire_vertex_keys(&a).await?
                 } else {
                     String::new()
@@ -4874,6 +5023,7 @@ mod tests {
             plan_waiting: false,
             pace: None,
             handoff_note: Some("Checks are green on staging".into()),
+            asking: None,
             milestones: Vec::new(),
             decisions: None,
             active_wait: None,
@@ -6637,6 +6787,9 @@ fn string_list(value: Option<&Value>) -> Option<Vec<String>> {
 fn rule_reach(rule: &loka_shared::world::WorldRule, names: &std::collections::HashMap<Uuid, String>) -> String {
     let named = |ids: &[Uuid]| ids.iter().map(|id| names.get(id).cloned().unwrap_or_else(|| "a removed one".into())).collect::<Vec<_>>().join(", ");
     let mut parts = Vec::new();
+    if let Some(domain) = rule.domain.as_deref() {
+        parts.push(format!("domain {domain}"));
+    }
     if !rule.agent_ids.is_empty() {
         parts.push(format!("agents {}", named(&rule.agent_ids)));
     }

@@ -14,6 +14,112 @@ import type {
   ScheduleNotifyMode,
   ScheduleSignalState,
 } from "./conditional-schedules";
+import type {
+  AgentJob,
+  AgentMessage,
+  AgentSchedule,
+  AgentTypingPayload,
+  AgentWatch,
+  ApprovalMode,
+  BackendId,
+  CanvasPresencePayload,
+  ChannelMember,
+  ChannelMessage,
+  ChannelSummary,
+  DurableWaitKind,
+  DurableWaitStatus,
+  DurableWaitView,
+  FeatureKey,
+  FeatureReadiness,
+  LiveChatSurface,
+  LiveEventType,
+  LiveKind,
+  McpServer,
+  Milestone,
+  QuestContext,
+  QuestPace,
+  QuestWaitView,
+  QuickBrief,
+  Readiness,
+  ReadinessAction,
+  ReadinessState,
+  ReviewerChoice,
+  RunEvent,
+  RunLivePayload,
+  RunnerRegistration,
+  RunnerView,
+  SessionBrief,
+  SessionRun,
+  SetupAction,
+  SetupFix,
+  ShellRun,
+  Skill,
+  SubmessagePhase,
+  TaskBrief,
+  Todo,
+  TodoProposal,
+  TranscriptBlock,
+  TranscriptDevice,
+  TranscriptResponse,
+  TranscriptState,
+  WorldAgent,
+  WorldEvent,
+  WorldItem,
+  WorldRule,
+} from "./generated/world-contracts";
+export type {
+  AgentJob,
+  AgentMessage,
+  AgentSchedule,
+  AgentTypingPayload,
+  AgentWatch,
+  ApprovalMode,
+  BackendId,
+  CanvasPresencePayload,
+  ChannelMember,
+  ChannelMessage,
+  ChannelSummary,
+  DurableWaitKind,
+  DurableWaitStatus,
+  DurableWaitView,
+  FeatureKey,
+  FeatureReadiness,
+  LiveChatSurface,
+  LiveEventType,
+  LiveKind,
+  McpServer,
+  Milestone,
+  QuestContext,
+  QuestPace,
+  QuestWaitView,
+  QuickBrief,
+  Readiness,
+  ReadinessAction,
+  ReadinessState,
+  ReviewerChoice,
+  RunEvent,
+  RunLivePayload,
+  RunnerRegistration,
+  RunnerView,
+  SessionBrief,
+  SessionRun,
+  SetupAction,
+  SetupFix,
+  ShellRun,
+  Skill,
+  SubmessagePhase,
+  TaskBrief,
+  Todo,
+  TodoProposal,
+  TranscriptBlock,
+  TranscriptDevice,
+  TranscriptResponse,
+  TranscriptState,
+  WorldAgent,
+  WorldEvent,
+  WorldItem,
+  WorldRule,
+};
 export type {
   ScheduleCheckConfig,
   ScheduleCompareOp,
@@ -37,7 +143,6 @@ export type BackendModels = { models: string[]; default_model: string; labels?: 
 
 export const RUN_PAGE = 60;
 
-export type ApprovalMode = "auto" | "full" | "read_only";
 
 export const APPROVAL_MODES: { value: ApprovalMode; label: string; hint: string }[] = [
   { value: "auto", label: "Auto approve", hint: "A safety check approves each action" },
@@ -48,7 +153,6 @@ export const APPROVAL_MODES: { value: ApprovalMode; label: string; hint: string 
 export const approvalHint = (mode: (typeof APPROVAL_MODES)[number], cli: string) =>
   mode.value === "full" && cli === "codex" ? "No safety check and no sandbox" : mode.hint;
 
-export type QuestContext = "lean" | "auto" | "full";
 
 export const QUEST_CONTEXTS: { value: QuestContext; label: string; hint: string }[] = [
   { value: "lean", label: "Lean", hint: "Fresh session with notes, rules and the task. Smallest and safest" },
@@ -56,7 +160,6 @@ export const QUEST_CONTEXTS: { value: QuestContext; label: string; hint: string 
   { value: "full", label: "Full", hint: "Always carries the whole main chat. Can overflow" },
 ];
 
-export type ReviewerChoice = { cli?: string; model: string };
 
 export const CLI_OPTIONS: { value: string; label: string }[] = [
   { value: "claude", label: "Claude Code" },
@@ -102,55 +205,6 @@ export interface OnboardingState {
   tools?: OnboardingTool[];
 }
 
-export interface WorldAgent {
-  id: string;
-  slug: string;
-  name: string;
-  avatar_emoji: string;
-  cli: string;
-  model: string;
-  runner_id: string | null;
-  runner_name: string | null;
-  pending_switch?: { cli: string; model: string } | null;
-  persona: string | null;
-  look: Record<string, unknown>;
-  gear: Record<string, unknown>;
-  status: "idle" | "thinking" | "away" | "waiting" | "error";
-  status_detail: string | null;
-  visibility: string;
-  owner_user_id: string | null;
-  tags: string[];
-  expertise: string | null;
-  revoked_powers: string[];
-  approval_mode?: ApprovalMode;
-  quest_context?: QuestContext;
-  asking?: Asking;
-  crew_variants?: MixSlot[] | null;
-  reviewer?: ReviewerChoice | null;
-  paused_reason?: string | null;
-  archived_at?: string | null;
-  archive_delete_at?: string | null;
-  daily_budget_usd?: number | null;
-  daily_token_budget?: number | null;
-  is_main: boolean;
-  cost_usd: number;
-  tokens: number;
-  input_tokens?: number | null;
-  cached_input_tokens?: number | null;
-  jobs?: AgentJob[];
-}
-
-export interface AgentJob {
-  run_id: string;
-  session_id?: string | null;
-  task_id: string | null;
-  kind: "task" | "review" | "followup" | "publish";
-  status: "queued" | "running";
-  title: string | null;
-  activity: string | null;
-  waiting?: "disk" | null;
-  started_at: string;
-}
 
 export const TRADES: { id: Trade; label: string; verb: string }[] = [
   { id: "carpenter", label: "Carpenter", verb: "At the workbench" },
@@ -231,15 +285,6 @@ export interface WakeGateChange {
   cooldown_minutes?: number | null;
 }
 
-export interface AgentWatch extends WakeGateFields {
-  id: string;
-  event_type: string;
-  match: Record<string, string | number | boolean>;
-  task_id: string | null;
-  expires_at: string | null;
-  note: string | null;
-  created_at: string;
-}
 
 export const POWERS: { id: string; label: string; detail: string }[] = [
   { id: "manage_agents", label: "Manage agents", detail: "Create agents and change their model, CLI, persona and look" },
@@ -267,30 +312,6 @@ export interface CreateWorldAgent {
   expertise?: string;
 }
 
-export interface AgentMessage {
-  id: string;
-  agent_id: string;
-  session_id: string | null;
-  run_id?: string | null;
-  author_kind: "user" | "agent" | "system";
-  author_user_id: string | null;
-  author_agent_id: string | null;
-  body: string;
-  created_at: string;
-  edited_at?: string | null;
-  session_role: string | null;
-  meta: MessageMeta | null;
-  kind?: RoomMessageKind | null;
-  decision_status?: DecisionStatus | null;
-  answered_by?: Party | null;
-  routes_to?: Party | null;
-  asked_by_session?: string | null;
-  reply_to?: string | null;
-  reply_count?: number;
-  last_reply_at?: string | null;
-  reply_authors?: ReplyAuthor[] | null;
-  seen_at?: string | null;
-}
 
 export interface ReplyAuthor {
   kind: "user" | "agent" | "system";
@@ -433,18 +454,6 @@ export interface MessageMeta {
   outcome_offer_answered?: OutcomeOfferAnswer;
 }
 
-export interface QuickBrief {
-  id: string;
-  agent_id: string;
-  title: string | null;
-  backend: string;
-  model: string;
-  status: string;
-  thread_root: string | null;
-  busy: boolean;
-  created_at: string;
-  updated_at: string;
-}
 
 export interface QuickChat {
   id: string;
@@ -461,25 +470,6 @@ export interface QuickChat {
 export const QUICK_KEEP = "Remember";
 export const QUICK_SKIP = "Not now";
 
-export interface ShellRun {
-  id: string;
-  agent_id: string;
-  owner_user_id: string;
-  runner_id: string | null;
-  message_id: string | null;
-  command: string;
-  status: "queued" | "running" | "done" | "failed" | "cancelled";
-  output: string;
-  truncated: boolean;
-  total_bytes: number;
-  exit_code: number | null;
-  duration_ms: number | null;
-  error: string | null;
-  cancel_requested: boolean;
-  started_at: string | null;
-  finished_at: string | null;
-  created_at: string;
-}
 
 export function answeredAsks(
   messages: { id: string; author_kind: string; author_user_id?: string | null; body: string; meta?: MessageMeta | null }[],
@@ -523,43 +513,6 @@ export function answeredAsks(
   return answered;
 }
 
-export interface WorldEvent {
-  seq: number;
-  type: string;
-  agent_id: string | null;
-  task_id: string | null;
-  run_id?: string | null;
-  session_id?: string | null;
-  payload: Record<string, unknown>;
-  created_at: string;
-  replayed?: boolean;
-}
-
-export interface SessionBrief {
-  id: string;
-  agent_id: string;
-  role: "main" | "task" | "aside" | "review" | "designer" | "direct" | "action";
-  backend: string;
-  model: string;
-  status: string;
-  task_id: string | null;
-  task_title: string | null;
-  title: string | null;
-  summary: string | null;
-  cost_usd: number;
-  tokens: number;
-  input_tokens: number;
-  cached_input_tokens: number;
-  runs: number;
-  running: boolean;
-  created_at: string;
-  updated_at: string;
-  working_dir?: string | null;
-  base_branch?: string | null;
-  plan_state?: "planning" | "clarifying" | "awaiting" | "approved" | null;
-  attempt?: number | null;
-  attempt_state?: "running" | "finished" | "failed" | "won" | "lost" | null;
-}
 
 export interface AgentUsageRow {
   bucket: string;
@@ -636,29 +589,6 @@ export interface AgentUsage {
   scaffold_ab?: ScaffoldComparisonRow[];
 }
 
-export interface SessionRun {
-  id: string;
-  kind: string;
-  status: string;
-  prompt: string;
-  output: string | null;
-  error: string | null;
-  cost_usd: number;
-  input_tokens: number;
-  cached_input_tokens: number;
-  cache_usage_measured?: boolean;
-  cache_write_input_tokens?: number | null;
-  output_tokens: number;
-  created_at: string;
-  started_at?: string | null;
-  finished_at: string | null;
-  retryable: boolean;
-  retry_mode: "resume" | "restart" | null;
-  steered_into?: string | null;
-  interrupt?: boolean;
-  waiting_for?: "disk" | null;
-  request?: RunAsk | null;
-}
 
 export interface RunAsk {
   from?: string;
@@ -669,62 +599,6 @@ export interface RunAsk {
   retry?: number;
 }
 
-export type TranscriptState = "ok" | "offline" | "missing" | "encrypted" | "unsupported";
-export type SubmessagePhase = "commentary" | "final";
-
-export interface TranscriptDevice {
-  id: string;
-  name: string;
-  platform: string;
-}
-
-export type TranscriptBlock =
-  | {
-      kind: "thinking";
-      id: string;
-      seq: number;
-      ts?: string | null;
-      text: string;
-      duration_ms?: number | null;
-      truncated?: boolean | null;
-    }
-  | {
-      kind: "submessage";
-      id: string;
-      seq: number;
-      ts?: string | null;
-      text: string;
-      phase?: SubmessagePhase | null;
-    }
-  | {
-      kind: "tool";
-      id: string;
-      seq: number;
-      ts?: string | null;
-      tool: string;
-      intent?: string | null;
-      input: unknown;
-      output?: string | null;
-      duration_ms?: number | null;
-      is_error?: boolean | null;
-      truncated?: boolean | null;
-    }
-  | {
-      kind: "error";
-      id: string;
-      seq: number;
-      ts?: string | null;
-      text: string;
-    };
-
-export interface TranscriptResponse {
-  state: TranscriptState;
-  device?: TranscriptDevice | null;
-  items: TranscriptBlock[];
-  next_cursor?: string | null;
-  prev_cursor?: string | null;
-  has_more: boolean;
-}
 
 export const LIVE_EVENTS: ReadonlySet<string> = new Set(["agent.typing", "presence.canvas", "run.live"]);
 export const SIGNAL_EVENT = "world-signal";
@@ -737,32 +611,6 @@ export interface RetryRunResult {
   retry_mode: "resume" | "restart";
 }
 
-export interface RunEvent {
-  id: number;
-  kind: "tool" | "result" | "text" | "error" | "tool_timing";
-  tool: string | null;
-  body: string;
-  created_at: string;
-}
-
-export interface ChannelSummary {
-  id: string;
-  name: string;
-  topic: string | null;
-  kind: "channel" | "dm" | "team" | "room";
-  member: boolean;
-  unread: number;
-  last_message_at: string | null;
-  peers?: string | null;
-  peer_id?: string | null;
-}
-
-export interface ChannelMember {
-  member_kind: "user" | "agent";
-  member_id: string;
-  name: string;
-  emoji: string | null;
-}
 
 export interface ChannelDetail {
   id: string;
@@ -772,25 +620,6 @@ export interface ChannelDetail {
   members: ChannelMember[];
 }
 
-export interface ChannelMessage {
-  id: number;
-  channel_id: string;
-  author_kind: "user" | "agent" | "system";
-  author_user_id: string | null;
-  author_agent_id: string | null;
-  author_name: string | null;
-  author_emoji: string | null;
-  author_look?: LokaLook | null;
-  body: string;
-  created_at: string;
-  edited_at?: string | null;
-  meta: MessageMeta | null;
-  reply_to?: number | null;
-  reply_count?: number;
-  last_reply_at?: string | null;
-  reply_authors?: ReplyAuthor[] | null;
-  seen_by?: string[];
-}
 
 export interface Person {
   id: string;
@@ -799,72 +628,9 @@ export interface Person {
   avatar?: string | null;
 }
 
-export interface Todo {
-  id: string;
-  owner_user_id: string;
-  text: string;
-  priority: number;
-  position: number | null;
-  added_by_agent: string | null;
-  added_by_user: string | null;
-  source: { url?: string; label?: string | null; suggested?: boolean } | null;
-  due_at: string | null;
-  nudge_at: string | null;
-  nudge_count: number;
-  repeat_nudge: boolean;
-  last_nudged_at: string | null;
-  status: "open" | "done" | "dismissed";
-  done_at: string | null;
-  started_at: string | null;
-  added_at: string;
-  updated_at: string;
-  proposals?: TodoProposal[];
-  decision?: { index: number; kind: string; label: string; edited: boolean; agent_id: string; at: string; picked?: { index: number; kind: string; label: string; edited: boolean }[] } | null;
-}
-
-export interface TodoProposal {
-  kind: "reply" | "message" | "task" | "other";
-  label: string;
-  to?: string | null;
-  via?: string | null;
-  title?: string | null;
-  agent?: string | null;
-  repo?: string | null;
-  body: string;
-}
 
 export type TodoPatch = { status?: Todo["status"]; text?: string; priority?: number; due_at?: string | null; nudge_at?: string | null; repeat_nudge?: boolean; started?: boolean; proposals?: TodoProposal[] | null };
 
-export interface WorldItem {
-  id: string;
-  kind: "building" | "decoration" | "critter" | "timer" | "list" | "portal" | "npc";
-  name: string;
-  owner_user_id: string | null;
-  created_by_agent: string | null;
-  data: Record<string, unknown>;
-  status: "active" | "done" | "archived";
-  fires_at: string | null;
-  created_at: string;
-  updated_at: string;
-  done_count?: number;
-  region_id?: string | null;
-}
-
-export interface WorldRule {
-  id: string;
-  user_id: string | null;
-  scope: "all" | "talk" | "work" | "allow" | "care";
-  body: string;
-  enabled: boolean;
-  position: number;
-  github_repos?: string[];
-  agent_ids?: string[];
-  team_ids?: string[];
-  task_kinds?: string[];
-  default_key?: string | null;
-  stock?: boolean;
-  updated_at?: string;
-}
 
 export interface HostPermission {
   id: string;
@@ -881,7 +647,7 @@ export interface HostPermission {
   last_used_at: string | null;
 }
 
-export type RulePatch = { body?: string; scope?: string; enabled?: boolean; github_repos?: string[]; agent_ids?: string[]; team_ids?: string[]; task_kinds?: string[] };
+export type RulePatch = { body?: string; scope?: string; enabled?: boolean; github_repos?: string[]; agent_ids?: string[]; team_ids?: string[]; task_kinds?: string[]; domain?: string | null };
 
 export interface EnvironmentEntry {
   name: string;
@@ -1025,41 +791,6 @@ async function feedJson<T>(res: Response): Promise<T> {
 }
 
 
-export interface AgentSchedule {
-  id: string;
-  agent_id: string;
-  name: string;
-  prompt: string;
-  cron_expression: string | null;
-  run_at: string | null;
-  next_run_at: string | null;
-  enabled: boolean;
-  kind?: ScheduleKind;
-  task_id?: string | null;
-  action?: { kind: "merge" | "delete_branch" | "close" | "rerun_checks"; repo: string; number: number; sha: string; check?: string };
-  on_event?: "task.finished" | "task.merged" | "task.pr_closed";
-  fired?: { type: string; at?: string };
-  outcome?: { status: "ran" | "skipped" | "failed"; reason: string; merge_sha?: string | null; at?: string };
-  run_id?: string | null;
-  script?: { command: string; cwd?: string | null; timeout_secs?: number; label?: string | null } | null;
-  check_config?: ScheduleCheckConfig | null;
-  condition?: ScheduleCondition | null;
-  notify_mode?: ScheduleNotifyMode;
-  notify_recovery?: boolean;
-  cooldown_minutes?: number | null;
-  last_checked_at?: string | null;
-  last_signal_state?: ScheduleSignalState;
-  last_signal_at?: string | null;
-  last_signal_summary?: string | null;
-  checks_run?: number;
-  wakes_triggered?: number;
-  expires_at?: string | null;
-  target_session_id?: string | null;
-  wait_reason?: string | null;
-  wait_interval_secs?: number | null;
-  one_shot?: boolean;
-  wait_state?: string | null;
-}
 
 export interface ScheduleCreateInput {
   name: string;
@@ -1123,62 +854,6 @@ export function prActionState(s: AgentSchedule): { tone: "ok" | "warn" | "danger
   return { tone: "muted", text: at && new Date(at).getTime() > Date.now() ? `Runs ${new Date(at).toLocaleString()}` : "Runs now" };
 }
 
-export interface McpServer {
-  id: string;
-  name: string;
-  definition: Record<string, unknown>;
-  scope: "global" | "agent";
-  enabled: boolean;
-  duplicate_of?: string;
-}
-
-export interface Skill {
-  id: string;
-  name: string;
-  description: string;
-  body?: string;
-  source_url: string | null;
-  scope: "global" | "agent";
-  enabled: boolean;
-}
-
-export interface QuestWaitView {
-  id: string;
-  task_id: string;
-  session_id: string;
-  reason: string;
-  kind: string;
-  interval_secs: number;
-  checks_run: number;
-  last_checked_at?: string | null;
-  last_signal_summary?: string | null;
-  condition_summary: string;
-  expires_at: string;
-  created_at: string;
-}
-
-export interface TaskBrief {
-  id: string;
-  title: string;
-  status: string;
-  repo: string | null;
-  pr_url: string | null;
-  assigned_agent_id: string | null;
-  assignee_user_id: string | null;
-  result_content: string | null;
-  user_id?: string | null;
-  milestones?: Milestone[];
-  plan_first?: boolean;
-  attempts?: number | null;
-  plan_waiting?: boolean;
-  pace?: QuestPace | null;
-  decisions?: DecisionSummary | null;
-  asking?: Asking | null;
-  handoff_note?: string | null;
-  active_wait?: QuestWaitView | null;
-}
-
-export type QuestPace = "normal" | "quick" | "urgent";
 
 export interface QuestTiming {
   queued_secs?: number;
@@ -1275,59 +950,12 @@ export interface QuestPatch extends QuestOptions {
   handoff_note?: string | null;
 }
 
-export interface Milestone {
-  id: string;
-  task_id: string;
-  position: number;
-  title: string;
-  kind: "work" | "merge";
-  status: "pending" | "active" | "done" | "failed" | "skipped";
-  detail: string | null;
-  next_check_at: string | null;
-  done_at: string | null;
-}
 
 export interface MilestoneDraft {
   title: string;
   kind: "work" | "merge";
 }
 
-export interface RunnerView {
-  id: string;
-  name: string;
-  platform: string;
-  status: "online" | "offline" | "paused";
-  last_seen_at: string | null;
-  owner_user_id: string;
-  capabilities: Record<string, unknown>;
-  created_at: string;
-  shared?: boolean;
-  screen_access?: boolean;
-  app_control?: boolean;
-}
-
-export type ReadinessState = "ready" | "needs_setup" | "unavailable";
-export type SetupAction = "devices" | "keys" | "github" | "storage" | "connections";
-export type FeatureKey = "devices" | "clis" | "signing" | "terminal" | "workshop" | "browser" | "screen" | "apps" | "slack" | "github_feed" | "live_voice" | "keys" | "opencode" | "disk";
-
-export interface FeatureReadiness {
-  key: FeatureKey;
-  label: string;
-  state: ReadinessState;
-  reason: string;
-  step: string | null;
-  action: SetupAction | null;
-  fix?: SetupFix | null;
-}
-
-export type SetupFix =
-  | { kind: "switch"; setting: "app_control" | "screen_access" | "github_feed" | "slack_capture"; runner_id: string | null; label: string }
-  | { kind: "command"; command: string; runner_id: string; runner: string; interactive: boolean };
-
-export interface Readiness {
-  features: FeatureReadiness[];
-  clis: string[];
-}
 
 export class WorldApiError extends Error {
   constructor(
@@ -1859,7 +1487,7 @@ export const worldApi = {
   answerRuleOffer: async (
     agentId: string,
     messageId: string,
-    body: { action: "save" | "dismiss"; body?: string; scope?: string; target?: string },
+    body: { action: "save" | "dismiss"; body?: string; scope?: string; target?: string; domain?: string | null },
   ) => {
     const res = await fetch(`/api/world/agents/${agentId}/rule-offer/${messageId}`, {
       method: "POST",
@@ -2250,7 +1878,7 @@ export const worldApi = {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
   },
   rules: () => fetch("/api/world/rules", { cache: "no-store" }).then((r) => json<WorldRule[]>(r)),
-  addRule: (body: string, scope: string, global: boolean, targets: { github_repos?: string[]; agent_ids?: string[]; team_ids?: string[]; task_kinds?: string[] } = {}) =>
+  addRule: (body: string, scope: string, global: boolean, targets: { github_repos?: string[]; agent_ids?: string[]; team_ids?: string[]; task_kinds?: string[]; domain?: string | null } = {}) =>
     fetch("/api/world/rules", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -2263,6 +1891,16 @@ export const worldApi = {
       body: JSON.stringify(patch),
     }).then((r) => sendJson<WorldRule>(r)),
   deleteRule: (id: string) => fetch(`/api/world/rules/${id}`, { method: "DELETE" }),
+  agentWaits: (agentId: string, opts: { kind?: DurableWaitKind; task_id?: string; include_terminal?: boolean } = {}) => {
+    const qs = new URLSearchParams();
+    if (opts.kind) qs.set("kind", opts.kind);
+    if (opts.task_id) qs.set("task_id", opts.task_id);
+    if (opts.include_terminal) qs.set("include_terminal", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return fetch(`/api/world/agents/${agentId}/waits${suffix}`, { cache: "no-store" }).then((r) => json<DurableWaitView[]>(r));
+  },
+  cancelAgentWait: (agentId: string, kind: DurableWaitKind, waitId: string) =>
+    fetch(`/api/world/agents/${agentId}/waits/${kind}/${waitId}`, { method: "DELETE" }).then((r) => json<{ cancelled: boolean }>(r)),
   environment: () => fetch("/api/world/environment", { cache: "no-store" }).then((r) => json<EnvironmentResponse>(r)),
   importEnvironment: (items: { name: string; value: string }[]) =>
     fetch("/api/world/environment/import", {

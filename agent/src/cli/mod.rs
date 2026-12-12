@@ -1,3 +1,18 @@
+pub mod adapter;
+mod claude;
+mod codex;
+pub(crate) mod cursor;
+mod omp;
+mod opencode;
+
+#[cfg(test)]
+mod conformance_tests;
+
+pub use adapter::{
+    registry, PreflightProbe, SetupActivitySource, SetupMcpSource, StoredTranscriptRoots,
+    TranscriptKind,
+};
+
 use anyhow::Result;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -6,7 +21,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
-
 #[derive(Debug, Clone)]
 pub enum StreamEvent {
     SessionStarted {
@@ -143,11 +157,15 @@ impl SteerSlot {
 }
 
 pub fn steerable(backend: &str) -> bool {
-    matches!(backend, "claude" | "codex" | "omp" | "cursor" | "opencode")
+    registry()
+        .for_cli(backend)
+        .is_some_and(|adapter| adapter.capabilities().steerable)
 }
 
 fn steers_natively(backend: &str) -> bool {
-    matches!(backend, "claude" | "codex" | "omp")
+    registry()
+        .for_cli(backend)
+        .is_some_and(|adapter| adapter.capabilities().native_steer)
 }
 
 pub async fn deliver(sender: &SteerSender, text: String, interrupt: bool) -> bool {
@@ -509,6 +527,7 @@ pub(crate) fn own_temp_dirs(working_dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+#[cfg(test)]
 pub(crate) fn room_answer_dir(session: uuid::Uuid) -> std::io::Result<PathBuf> {
     let root = private_temp_root().join(session_temp_name(session));
     ensure_private_dir(&root)?;
@@ -1545,18 +1564,9 @@ pub fn stderr_tail(pipe: Option<tokio::process::ChildStderr>, redactor: Redactor
 }
 
 pub fn session_id_from_init<'a>(backend: &str, event: &'a serde_json::Value) -> Option<&'a str> {
-    match backend {
-        "codex" if event.get("type").and_then(|v| v.as_str()) == Some("thread.started") => {
-            event.get("thread_id").and_then(|v| v.as_str())
-        }
-        "claude" | "cursor"
-            if event.get("type").and_then(|v| v.as_str()) == Some("system")
-                && event.get("subtype").and_then(|v| v.as_str()) == Some("init") =>
-        {
-            event.get("session_id").and_then(|v| v.as_str())
-        }
-        _ => None,
-    }
+    registry()
+        .for_cli(backend)
+        .and_then(|adapter| adapter.session_id_from_init(event))
 }
 
 pub struct CliResult {
@@ -3005,7 +3015,7 @@ mod environment_tests {
         assert!(!secret_like("REDIS_URL", "redis://redis:6379"));
         assert!(!secret_like("GIT_AUTHOR_NAME", "Loka Agent"));
         assert!(!secret_like("SSH_AUTH_SOCK", "/tmp/agent.sock"));
-        assert!(!secret_like("WORLD_PUBLIC_API_URL", "https://api.world.ygpt.dev"));
+        assert!(!secret_like("WORLD_PUBLIC_API_URL", "https://api.loka.example"));
     }
 
     #[test]
@@ -3320,7 +3330,12 @@ mod tests {
 pub const COMPACT_PROMPT: &str = "/compact";
 
 pub fn compaction_run(backend: &str, opts: &CliOptions<'_>) -> bool {
-    backend != "claude" && opts.prompt == COMPACT_PROMPT && opts.resume && opts.session_id.is_some()
+    registry()
+        .for_cli(backend)
+        .is_none_or(|adapter| adapter.capabilities().explicit_compaction_run)
+        && opts.prompt == COMPACT_PROMPT
+        && opts.resume
+        && opts.session_id.is_some()
 }
 
 pub fn compacts_first(compact_first: bool, opts: &CliOptions<'_>) -> bool {
@@ -3395,7 +3410,9 @@ pub fn check_model(model: &str) -> Result<()> {
 }
 
 fn honours_read_only(backend: &str) -> bool {
-    matches!(backend, "claude" | "codex" | "cursor" | "opencode" | "omp")
+    registry()
+        .for_cli(backend)
+        .is_some_and(|adapter| adapter.capabilities().honours_read_only)
 }
 
 pub async fn run(backend: &str, opts: CliOptions<'_>) -> Result<CliResult> {
@@ -3415,14 +3432,13 @@ pub async fn run(backend: &str, opts: CliOptions<'_>) -> Result<CliResult> {
 }
 
 async fn dispatch(backend: &str, opts: CliOptions<'_>) -> Result<CliResult> {
-    match backend {
-        "codex" => crate::codex::run(opts).await,
-        "opencode" => crate::opencode::run(opts).await,
-        "cursor" => crate::cursor::run(opts).await,
-        "grok" => crate::grok::run(opts).await,
-        "omp" => crate::omp::run(opts).await,
-        _ => crate::claude::run(opts).await,
+    if let Some(adapter) = registry().for_cli(backend) {
+        return adapter.run(opts).await;
     }
+    if backend == "grok" {
+        return crate::grok::run(opts).await;
+    }
+    registry().default_adapter().run(opts).await
 }
 
 #[cfg(test)]
@@ -4109,14 +4125,10 @@ mod five_cli_contract_matrix_tests {
     }
 
     fn parse_for_backend(backend: &str, lines: &[String]) -> (Vec<StreamEvent>, Option<String>, Usage) {
-        match backend {
-            "claude" => crate::claude::parse_contract_stream(lines),
-            "codex" => crate::codex::parse_contract_stream(lines),
-            "cursor" => crate::cursor::parse_contract_stream(lines),
-            "omp" => crate::omp::parse_contract_stream(lines),
-            "opencode" => crate::opencode::parse_contract_stream(lines),
-            _ => unreachable!(),
-        }
+        registry()
+            .for_cli(backend)
+            .expect("registered backend")
+            .parse_contract_stream(lines)
     }
 
     #[tokio::test]

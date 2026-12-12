@@ -200,6 +200,8 @@ async fn main() -> anyhow::Result<()> {
             "/world/agents/{id}/schedules/{schedule_id}",
             patch(routes::world::toggle_schedule).delete(routes::world::delete_schedule),
         )
+        .route("/world/agents/{id}/waits", get(routes::world::list_waits))
+        .route("/world/agents/{id}/waits/{kind}/{wait_id}", delete(routes::world::cancel_wait))
         .route(
             "/world/rules",
             get(routes::world::list_rules).post(routes::world::create_rule),
@@ -725,12 +727,14 @@ async fn sweep_runner_leases(state: AppState) {
                 for (lease, completion) in pending {
                     match coordinator.complete(&lease, &completion).await {
                         Ok(()) => {
-                            if let Err(error) = state
-                                .runners
-                                .finish_completion(lease.runner_id, lease.lease_id)
-                                .await
-                            {
-                                tracing::error!(%error, lease_id = %lease.lease_id, "failed to close recovered completion");
+                            if let Some(runner_id) = lease.runner_id {
+                                if let Err(error) = state
+                                    .runners
+                                    .finish_completion(runner_id, lease.lease_id)
+                                    .await
+                                {
+                                    tracing::error!(%error, lease_id = %lease.lease_id, "failed to close recovered completion");
+                                }
                             }
                         }
                         Err(error) => {

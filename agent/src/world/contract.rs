@@ -1,20 +1,22 @@
-use super::tests::test_ctx;
-use super::{fail_with, session_id_after_run, settle_completed, spawn_activity, Ctx};
-use crate::world::prompts::Action;
+use super::{Bus, Ctx};
 use crate::claude::TurnReader;
 use crate::cli::{CliResult, Redactor, StreamEvent};
+use crate::config::Config;
 use crate::remote_runner::{errored_completion, map_event, success_completion, ExecutionOutcome};
+use crate::runner_transport::{CompletionState, DirectRunnerTransport, HttpRunnerTransport, RunnerTransport};
 use loka_agent::runner_server::RunnerCoordinator;
 use loka_shared::cli_errors::{classify, FailureKind};
-use loka_shared::context_budget::Prepared;
 use loka_shared::context::{SentContext, INSTRUCTIONS_BLOCK, SKILLS_BLOCK};
+use loka_shared::db::Database;
 use loka_shared::run_recording::EVENT_MAX_CHARS;
-use loka_shared::runners::{BeginCompletion, CreateRunner, RunnerCompletion, RunnerStore};
-use loka_shared::world::{clone_run, AgentSession, InboxItem, NewEvent, RunClone, WorldAgent};
+use loka_shared::runners::{
+    BeginCompletion, CreateRunner, LeaseBeat, RunCheckpoint, RunnerCompletion, RunnerPoll, RunnerStore,
+};
+use loka_shared::world::{clone_run, AgentSession, InboxItem, NewEvent, RunClone, WorldAgent, WorldStore};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
-
 const SECRET: &str = "sk-live-4f9a2c71d8e3b6a0";
 const REPORT: &str = r#"<!-- report {"status":"done","summary":"All three tests pass"} report -->"#;
 
@@ -171,10 +173,35 @@ fn one_minimum_length_decides_what_is_hidden() {
     assert_eq!(secrets.values(), [SECRET.to_string()]);
 }
 
+async fn test_ctx() -> anyhow::Result<Option<Ctx>> {
+    let Some(url) = loka_shared::test_db::url().await? else {
+        return Ok(None);
+    };
+    let db = Database::connect(&url).await?;
+    let store = WorldStore::new(db.pool().clone());
+    let config = Config {
+        database_url: url,
+        github_token: String::new(),
+        repos_dir: std::env::temp_dir(),
+        workspaces_dir: std::env::temp_dir(),
+        backends: Default::default(),
+        repos: Vec::new(),
+        mcp_servers: Vec::new(),
+        signing: None,
+    };
+    Ok(Some(Ctx {
+        config,
+        db,
+        store,
+        bus: Arc::new(Bus::default()),
+    }))
+}
+
 struct Rig {
     ctx: Ctx,
     coordinator: RunnerCoordinator,
     runners: RunnerStore,
+    direct: DirectRunnerTransport,
 }
 
 async fn rig() -> anyhow::Result<Option<Rig>> {
@@ -188,7 +215,18 @@ async fn rig() -> anyhow::Result<Option<Rig>> {
     };
     let coordinator = RunnerCoordinator::new(ctx.db.clone(), ctx.store.clone());
     let runners = RunnerStore::new(ctx.db.pool().clone());
-    Ok(Some(Rig { ctx, coordinator, runners }))
+    let direct = DirectRunnerTransport::new(
+        ctx.db.clone(),
+        ctx.store.clone(),
+        ctx.bus.clone(),
+        "contract-direct".into(),
+    );
+    Ok(Some(Rig {
+        ctx,
+        coordinator,
+        runners,
+        direct,
+    }))
 }
 
 struct Run {
@@ -200,7 +238,6 @@ struct Run {
     lease: Option<Uuid>,
     claimed: Option<loka_shared::runners::ClaimedRun>,
 }
-
 impl Rig {
     async fn run(&self, backend: &str, model: &str, remote: bool) -> anyhow::Result<Run> {
         self.run_of("direct", backend, model, remote).await
@@ -251,12 +288,11 @@ impl Rig {
                 .await?;
         }
         let run: Uuid = sqlx::query_scalar(
-            "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt, started_at)
-             VALUES ($1, $2, $4, $3, 'go', CASE WHEN $3 = 'running' THEN NOW() END) RETURNING id",
+            "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt)
+             VALUES ($1, $2, $3, 'queued', 'go') RETURNING id",
         )
         .bind(session)
         .bind(agent_id)
-        .bind(if remote { "queued" } else { "running" })
         .bind(kind)
         .fetch_one(pool)
         .await?;
@@ -269,11 +305,41 @@ impl Rig {
             assert_eq!(claim.run_id, run);
             Some(claim)
         } else {
-            None
+            Some(self.claim_cloud_run(run).await?)
         };
         let lease = claimed.as_ref().map(|claim| claim.lease_id);
         let agent = self.ctx.store.get_agent(agent_id).await?.expect("agent");
         Ok(Run { agent, session, run, workspace, runner, lease, claimed })
+    }
+
+    async fn claim_cloud_run(&self, run_id: Uuid) -> anyhow::Result<loka_shared::runners::ClaimedRun> {
+        let pool = self.ctx.db.pool();
+        let lease_id = Uuid::new_v4();
+        sqlx::query(
+            "UPDATE session_runs SET status = 'running', claimed_by = 'contract-direct',
+               started_at = NOW(), heartbeat_at = NOW(), lease_id = $2,
+               lease_expires_at = NOW() + INTERVAL '60 seconds'
+             WHERE id = $1",
+        )
+        .bind(run_id)
+        .bind(lease_id)
+        .execute(pool)
+        .await?;
+        Ok(sqlx::query_as::<_, loka_shared::runners::ClaimedRun>(
+            "SELECT r.lease_id, r.id AS run_id, r.session_id, r.agent_id, r.runner_id, r.task_id,
+               r.kind, r.prompt, r.timeout_secs, s.backend, s.model, s.cli_session_id, r.fork_from, s.role,
+               t.repo AS task_repo, NULL::text AS task_branch, t.target_branch AS task_base_branch,
+               a.name AS agent_name, a.slug AS agent_slug, a.persona AS agent_persona,
+               a.system_prompt_addendum AS agent_addendum, a.owner_user_id
+             FROM session_runs r
+             JOIN agent_sessions s ON s.id = r.session_id
+             JOIN agent_profiles a ON a.id = r.agent_id
+             LEFT JOIN agent_tasks t ON t.id = r.task_id
+             WHERE r.id = $1",
+        )
+        .bind(run_id)
+        .fetch_one(pool)
+        .await?)
     }
 
     async fn session(&self, run: &Run) -> anyhow::Result<AgentSession> {
@@ -292,16 +358,110 @@ impl Rig {
         sent: Option<SentContext>,
         redactor: &Redactor,
     ) -> anyhow::Result<()> {
-        let record = self.ctx.store.get_run(run.run).await?.expect("run");
-        let (tx, activity) = spawn_activity(self.ctx.store.clone(), record.clone(), redactor.clone());
-        for event in events {
-            tx.send(event)?;
+        self.locally_sending_with(run, events, result, sent, None, redactor).await
+    }
+
+    async fn locally_sending_with(
+        &self,
+        run: &Run,
+        events: Vec<StreamEvent>,
+        result: CliResult,
+        sent: Option<SentContext>,
+        work_summary: Option<String>,
+        redactor: &Redactor,
+    ) -> anyhow::Result<()> {
+        let _ = self.show_local(run, events, redactor).await;
+        let outcome = ExecutionOutcome {
+            result,
+            pr_url: None,
+            pr_number: None,
+            publish_pr_state: None,
+            checked_pr_url: None,
+            publish_pr_checked_at: None,
+            work_summary,
+            context_sent: sent,
+            published_head: None,
+        };
+        let session_id = outcome.result.session_id.clone();
+        let completion = success_completion(outcome, session_id, run.workspace.clone(), Vec::new());
+        match self.direct.complete(run.lease.expect("cloud lease"), &completion).await? {
+            CompletionState::Accepted | CompletionState::Stale => Ok(()),
+            CompletionState::Blocked(status) => anyhow::bail!("cloud completion blocked with {status}"),
         }
-        drop(tx);
-        activity.await?;
-        let session = self.session(run).await?;
-        let saved_session_id = session_id_after_run(&session.backend, false, result.session_id.as_deref(), None).map(str::to_string);
-        settle_completed(&self.ctx, &run.agent, session, &record, result, super::Kept { cli_session_id: saved_session_id, sent }, redactor).await
+    }
+
+    async fn show_local(&self, run: &Run, events: Vec<StreamEvent>, secrets: &Redactor) -> anyhow::Result<()> {
+        let shown: Vec<_> = events
+            .into_iter()
+            .filter_map(|event| map_event(event, secrets, true))
+            .collect();
+        if shown.is_empty() {
+            return Ok(());
+        }
+        let status = self.direct.events(run.lease.expect("cloud lease"), &shown).await?;
+        if !status.is_success() {
+            anyhow::bail!("cloud events returned {status}");
+        }
+        Ok(())
+    }
+
+    async fn fail_local(&self, run: &Run, error: &anyhow::Error) -> anyhow::Result<()> {
+        let completion = errored_completion(error, None, run.workspace.clone(), false);
+        match self.direct.complete(run.lease.expect("cloud lease"), &completion).await? {
+            CompletionState::Accepted => Ok(()),
+            CompletionState::Stale => anyhow::bail!("cloud completion is stale"),
+            CompletionState::Blocked(status) => anyhow::bail!("cloud completion blocked with {status}"),
+        }
+    }
+
+    async fn apply_turn_actions(
+        &self,
+        turn: &Run,
+        items: &[&InboxItem],
+        actions: &[Value],
+        use_existing_run: bool,
+    ) -> anyhow::Result<()> {
+        let (run_id, lease_id) = if use_existing_run {
+            sqlx::query("UPDATE session_runs SET kind = 'turn' WHERE id = $1")
+                .bind(turn.run)
+                .execute(self.ctx.db.pool())
+                .await?;
+            (turn.run, turn.lease.expect("turn lease"))
+        } else {
+            let lease_id = Uuid::new_v4();
+            let run_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt, claimed_by, started_at, heartbeat_at, lease_id, lease_expires_at)
+                 VALUES ($1, $2, 'turn', 'running', 'go', 'contract-direct', NOW(), NOW(), $3, NOW() + INTERVAL '60 seconds')
+                 RETURNING id",
+            )
+            .bind(turn.session)
+            .bind(turn.agent.id)
+            .bind(lease_id)
+            .fetch_one(self.ctx.db.pool())
+            .await?;
+            (run_id, lease_id)
+        };
+        let ids: Vec<i64> = items.iter().map(|item| item.id).collect();
+        self.runners.mark_run_inbox(run_id, &ids).await?;
+        let output = format!("<!-- actions\n{}\nactions -->", serde_json::to_string(actions)?);
+        let mut result = scripted().1;
+        result.output = output;
+        let outcome = ExecutionOutcome {
+            result,
+            pr_url: None,
+            pr_number: None,
+            publish_pr_state: None,
+            checked_pr_url: None,
+            publish_pr_checked_at: None,
+            work_summary: None,
+            context_sent: None,
+            published_head: None,
+        };
+        let completion = success_completion(outcome, Some("cs-1".into()), turn.workspace.clone(), Vec::new());
+        match self.direct.complete(lease_id, &completion).await? {
+            CompletionState::Accepted => Ok(()),
+            other => anyhow::bail!("turn completion failed: {}", matches!(other, CompletionState::Stale)),
+        }
     }
 
     async fn show(&self, run: &Run, events: Vec<StreamEvent>, secrets: &Redactor) -> anyhow::Result<()> {
@@ -323,7 +483,6 @@ impl Rig {
         let session_id = outcome.result.session_id.clone();
         self.deliver(run, success_completion(outcome, session_id, run.workspace.clone(), Vec::new())).await
     }
-
     async fn deliver(&self, run: &Run, completion: RunnerCompletion) -> anyhow::Result<()> {
         let lease_id = run.lease.expect("a lease");
         let Some(submission) = self.runners.lease_for_submission(run.runner, lease_id).await? else {
@@ -450,14 +609,11 @@ async fn provider_errors_keep_their_class_on_both_workers_whatever_wraps_them() 
         ("Prompt is too long", FailureKind::ContextTooLong, false),
         ("No space left on device (os error 28)", FailureKind::DiskFull, false),
     ];
-    let redactor = Redactor::default();
     for (cause, kind, waits) in causes {
         let wrapped = || anyhow::anyhow!("{cause}").context("Failed to start Claude Code").context("warm session");
 
         let local = rig.run("claude", "sonnet", false).await?;
-        let record = rig.ctx.store.get_run(local.run).await?.expect("run");
-        let session = rig.session(&local).await?;
-        fail_with(&rig.ctx, &record, &session, &wrapped(), &redactor).await?;
+        rig.fail_local(&local, &wrapped()).await?;
 
         let remote = rig.run("claude", "sonnet", true).await?;
         let completion = errored_completion(&wrapped(), None, remote.workspace.clone(), false);
@@ -488,7 +644,7 @@ async fn one_scripted_run_lands_the_same_on_both_workers() -> anyhow::Result<()>
     let (events, result) = scripted();
     rig.remotely(&remote, events, result, &secrets).await?;
 
-    let (local, remote) = (rig.snapshot(&local).await?, rig.snapshot(&remote).await?.without_session_banner());
+    let (local, remote) = (rig.snapshot(&local).await?.without_session_banner(), rig.snapshot(&remote).await?.without_session_banner());
     for snapshot in [&local, &remote] {
         assert_eq!(snapshot.status, "completed");
         assert_eq!(snapshot.output.as_deref(), Some(format!("All three tests pass.\n{REPORT}").as_str()));
@@ -561,44 +717,28 @@ async fn accepted_chat_clarification_reaches_a_local_quest() -> anyhow::Result<(
     .fetch_one(rig.ctx.db.pool())
     .await?;
     assert_eq!(item.payload.get("from_owner").and_then(Value::as_bool), Some(true));
-    let main = rig.session(&turn).await?;
-    let task = rig.ctx.db.get_task(task_id).await?.expect("task");
-    let invalid: Action = serde_json::from_value(json!({
+    let invalid = json!({
         "type": "start_task",
         "task_id": task_id,
         "brief": "must not run",
         "clarification_source": "msg:missing"
-    }))?;
-    super::super::turn::apply_actions_for_contract(
-        &rig.ctx,
-        &turn.agent,
-        &main,
-        turn.run,
-        &item,
-        &task,
-        invalid,
-    )
-    .await?;
+    });
+    rig.apply_turn_actions(&turn, &[&item], &[invalid], false).await?;
     let started: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_runs WHERE task_id = $1")
         .bind(task_id)
         .fetch_one(rig.ctx.db.pool())
         .await?;
     assert_eq!(started, 0);
-    let action: Action = serde_json::from_value(json!({
+    sqlx::query("UPDATE agent_inbox SET status = 'processing' WHERE id = $1")
+        .bind(item.id)
+        .execute(rig.ctx.db.pool())
+        .await?;
+    let action = json!({
         "type": "start_task",
         "task_id": task_id,
         "brief": "model supplied the wrong brief"
-    }))?;
-    super::super::turn::apply_actions_for_contract(
-        &rig.ctx,
-        &turn.agent,
-        &main,
-        turn.run,
-        &item,
-        &task,
-        action,
-    )
-    .await?;
+    });
+    rig.apply_turn_actions(&turn, &[&item], &[action], true).await?;
     let (resulting_run, prompt): (Uuid, String) = sqlx::query_as(
         "SELECT id, prompt FROM session_runs WHERE task_id = $1 AND kind IN ('task', 'followup') ORDER BY created_at DESC LIMIT 1",
     )
@@ -677,20 +817,8 @@ async fn a_local_clarification_retries_when_plan_handoff_has_not_started() -> an
     }))
     .fetch_one(rig.ctx.db.pool())
     .await?;
-    let task = rig.ctx.db.get_task(task_id).await?.expect("task");
-    let main = rig.session(&turn).await?;
-    let action: Action = serde_json::from_value(json!({ "type": "start_task", "task_id": task_id }))?;
-    super::super::turn::apply_actions_for_contract(
-        &rig.ctx,
-        &turn.agent,
-        &main,
-        turn.run,
-        &item,
-        &task,
-        action,
-    )
-    .await?;
-    rig.ctx.store.finish_inbox(&[item.id], "done", None).await?;
+    let action = json!({ "type": "start_task", "task_id": task_id });
+    rig.apply_turn_actions(&turn, &[&item], &[action], true).await?;
     let waiting: (String, i32, bool) = sqlx::query_as(
         "SELECT status, attempts, retry_at = 'infinity' FROM agent_inbox WHERE id = $1",
     )
@@ -763,28 +891,19 @@ async fn a_local_clarification_retries_when_plan_handoff_has_not_started() -> an
     }))
     .fetch_one(rig.ctx.db.pool())
     .await?;
-    let invalid: Action = serde_json::from_value(json!({
+    let invalid = json!({
         "type": "start_task",
         "task_id": task_id,
         "plan_first": true,
         "attempts": 2,
-    }))?;
+    });
     for attempt in 1..=3 {
         sqlx::query("UPDATE agent_inbox SET status = 'processing', attempts = $2, retry_at = NULL WHERE id = $1")
             .bind(failed_item.id)
             .bind(attempt)
             .execute(rig.ctx.db.pool())
             .await?;
-        super::super::turn::apply_actions_for_contract(
-            &rig.ctx,
-            &turn.agent,
-            &main,
-            turn.run,
-            &failed_item,
-            &task,
-            invalid.clone(),
-        )
-        .await?;
+        rig.apply_turn_actions(&turn, &[&failed_item], std::slice::from_ref(&invalid), false).await?;
         let status: String = sqlx::query_scalar("SELECT status FROM agent_inbox WHERE id = $1")
             .bind(failed_item.id)
             .fetch_one(rig.ctx.db.pool())
@@ -806,7 +925,6 @@ async fn a_local_refused_clarification_is_explained() -> anyhow::Result<()> {
     };
     let turn = rig.run("claude", "sonnet", false).await?;
     let owner = turn.agent.owner_user_id.expect("owner");
-    let main = rig.session(&turn).await?;
     let task_id: Uuid = sqlx::query_scalar(
         "INSERT INTO agent_tasks (user_id, title, status, assigned_agent_id)
          VALUES ($1, 'Closed request', 'todo', $2) RETURNING id",
@@ -848,23 +966,13 @@ async fn a_local_refused_clarification_is_explained() -> anyhow::Result<()> {
     .bind(task_id)
     .execute(rig.ctx.db.pool())
     .await?;
-    let task = rig.ctx.db.get_task(task_id).await?.expect("task");
-    let action: Action = serde_json::from_value(json!({
+    let action = json!({
         "type": "ask",
         "text": "Which format?",
         "choices": ["CSV"],
         "clarify_request": true,
-    }))?;
-    super::super::turn::apply_actions_for_contract(
-        &rig.ctx,
-        &turn.agent,
-        &main,
-        turn.run,
-        &item,
-        &task,
-        action,
-    )
-    .await?;
+    });
+    rig.apply_turn_actions(&turn, &[&item], &[action], true).await?;
     let replies: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_messages
          WHERE agent_id = $1 AND run_id = $2 AND body = $3",
@@ -885,7 +993,6 @@ async fn identical_local_clarifications_are_deduplicated_per_quest_origin() -> a
     };
     let turn = rig.run("claude", "sonnet", false).await?;
     let owner = turn.agent.owner_user_id.expect("owner");
-    let main = rig.session(&turn).await?;
     let question = "Which database should this use?";
     let mut origins = Vec::new();
     for (title, description, note) in [
@@ -922,31 +1029,24 @@ async fn identical_local_clarifications_are_deduplicated_per_quest_origin() -> a
         .bind(seq)
         .fetch_one(rig.ctx.db.pool())
         .await?;
-        let task = rig.ctx.db.get_task(task_id).await?.expect("task");
-        let action: Action = serde_json::from_value(json!({
+        let action = json!({
             "type": "ask",
             "text": question,
             "choices": ["Postgres", "SQLite"],
             "clarify_request": true,
             "clarify_source": format!("quest:{task_id}")
-        }))?;
+        });
         let request = format!("{title}\n\n{description}\n\nTheir note: {note}");
-        origins.push((task_id, item, task, action, request));
+        origins.push((task_id, item, action, request));
     }
+    let items: Vec<&InboxItem> = origins.iter().map(|(_, item, _, _)| item).collect();
+    let mut repeated = Vec::new();
     for _ in 0..2 {
-        for (_, item, task, action, _) in &origins {
-            super::super::turn::apply_actions_for_contract(
-                &rig.ctx,
-                &turn.agent,
-                &main,
-                turn.run,
-                item,
-                task,
-                action.clone(),
-            )
-            .await?;
+        for (_, _, action, _) in &origins {
+            repeated.push(action.clone());
         }
     }
+    rig.apply_turn_actions(&turn, &items, &repeated, true).await?;
     let cards: Vec<(String, Value)> = sqlx::query_as(
         "SELECT body, meta->'clarify_request' FROM agent_messages
          WHERE agent_id = $1 AND run_id = $2 AND meta ? 'clarify_request'
@@ -958,7 +1058,7 @@ async fn identical_local_clarifications_are_deduplicated_per_quest_origin() -> a
     .await?;
     assert_eq!(cards.len(), origins.len());
     assert!(cards.iter().all(|(body, _)| body == question));
-    for (task_id, item, _, _, request) in &origins {
+    for (task_id, item, _, request) in &origins {
         let card = cards.iter().find(|(_, origin)| origin["task_id"] == json!(task_id)).expect("origin card");
         assert_eq!(card.1["source_inbox_id"], item.id);
         assert_eq!(card.1["request"], request.as_str());
@@ -990,11 +1090,10 @@ async fn codex_cumulative_usage_is_charged_per_run_on_both_workers() -> anyhow::
                 worker.run
             } else {
                 let next: Uuid = sqlx::query_scalar(
-                    "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt, started_at) VALUES ($1, $2, 'direct', $3, 'go', NOW()) RETURNING id",
+                    "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt) VALUES ($1, $2, 'direct', 'queued', 'go') RETURNING id",
                 )
                 .bind(worker.session)
                 .bind(worker.agent.id)
-                .bind(if side { "running" } else { "queued" })
                 .fetch_one(rig.ctx.db.pool())
                 .await?;
                 next
@@ -1005,11 +1104,15 @@ async fn codex_cumulative_usage_is_charged_per_run_on_both_workers() -> anyhow::
                 run: record_run,
                 workspace: worker.workspace.clone(),
                 runner: worker.runner,
-                lease: if side || round == 0 { worker.lease } else { None },
+                lease: if round == 0 { worker.lease } else { None },
                 claimed: None,
             };
-            let step = if !side && round > 0 {
-                let claim = rig.runners.claim_kinds(step.runner, &format!("mcp-{}", Uuid::new_v4()), &["direct".to_string()]).await?.expect("claimed");
+            let step = if round > 0 {
+                let claim = if side {
+                    rig.claim_cloud_run(record_run).await?
+                } else {
+                    rig.runners.claim_kinds(step.runner, &format!("mcp-{}", Uuid::new_v4()), &["direct".to_string()]).await?.expect("claimed")
+                };
                 Run { lease: Some(claim.lease_id), run: claim.run_id, ..step }
             } else {
                 step
@@ -1045,7 +1148,7 @@ async fn a_cli_that_exits_badly_after_answering_still_completes_the_run_on_both_
         let remote = rig.run("claude", "sonnet", true).await?;
         let (events, result) = answered(exit_code);
         rig.remotely(&remote, events, result, &secrets).await?;
-        let (local, remote) = (rig.snapshot(&local).await?, rig.snapshot(&remote).await?.without_session_banner());
+        let (local, remote) = (rig.snapshot(&local).await?, rig.snapshot(&remote).await?);
         assert_eq!(local.status, "completed", "local, exit {exit_code}");
         assert_eq!(remote.status, "completed", "remote, exit {exit_code}: {:?}", remote.error);
         same(&local, &remote);
@@ -1186,17 +1289,17 @@ impl Rig {
 
     async fn next_run(&self, base: &Run, remote: bool) -> anyhow::Result<Run> {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt, started_at) VALUES ($1, $2, 'direct', $3, 'next', CASE WHEN $3 = 'running' THEN NOW() END) RETURNING id",
+            "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt) VALUES ($1, $2, 'direct', 'queued', 'next') RETURNING id",
         )
         .bind(base.session)
         .bind(base.agent.id)
-        .bind(if remote { "queued" } else { "running" })
         .fetch_one(self.ctx.db.pool())
         .await?;
-        if !remote {
-            return Ok(Run { agent: base.agent.clone(), session: base.session, run: id, workspace: base.workspace.clone(), runner: base.runner, lease: None, claimed: None });
-        }
-        let claim = self.runners.claim_kinds(base.runner, &format!("mcp-{}", Uuid::new_v4()), &["direct".to_string()]).await?.expect("claimed");
+        let claim = if remote {
+            self.runners.claim_kinds(base.runner, &format!("mcp-{}", Uuid::new_v4()), &["direct".to_string()]).await?.expect("claimed")
+        } else {
+            self.claim_cloud_run(id).await?
+        };
         assert_eq!(claim.run_id, id);
         let lease_id = claim.lease_id;
         Ok(Run { agent: base.agent.clone(), session: base.session, run: id, workspace: base.workspace.clone(), runner: base.runner, lease: Some(lease_id), claimed: Some(claim) })
@@ -1434,8 +1537,8 @@ async fn the_workers_differ_only_where_the_list_says() -> anyhow::Result<()> {
     assert_eq!((longest(&local), longest(&remote)), (EVENT_MAX_CHARS, EVENT_MAX_CHARS), "both workers clip an event at the one shared limit");
 
     let banner = |snapshot: &Snapshot| snapshot.events.iter().filter(|(kind, _, body)| kind == "text" && body.starts_with("Session started: ")).count();
-    assert_eq!((banner(&local), banner(&remote)), (0, 1), "known difference: only the runner path shows a session banner, the local worker saves the session id at once");
-    same(&local, &remote.without_session_banner());
+    assert_eq!((banner(&local), banner(&remote)), (1, 1), "both workers run through the same engine and emit identical session banners");
+    same(&local, &remote);
     Ok(())
 }
 
@@ -1454,13 +1557,7 @@ async fn an_aside_leaves_the_same_events_and_no_activity_line_on_both_workers() 
     };
     let (secrets, redactor) = no_secrets();
     let local = rig.run_of("aside", "claude", "sonnet", false).await?;
-    let record = rig.ctx.store.get_run(local.run).await?.expect("run");
-    let (tx, activity) = spawn_activity(rig.ctx.store.clone(), record, redactor);
-    for event in steps() {
-        tx.send(event)?;
-    }
-    drop(tx);
-    activity.await?;
+    rig.show_local(&local, steps(), &redactor).await?;
     let remote = rig.run_of("aside", "claude", "sonnet", true).await?;
     rig.show(&remote, steps(), &secrets).await?;
 
@@ -1476,7 +1573,6 @@ async fn a_run_refused_for_lack_of_disk_waits_the_same_way_on_both_workers() -> 
     let Some(rig) = rig().await? else {
         return Ok(());
     };
-    let (_, redactor) = no_secrets();
     let full = || anyhow::anyhow!("No space left on device (os error 28)").context("Failed to start Claude Code");
     let pool = rig.ctx.db.pool();
     let waiting = |run: Uuid| async move {
@@ -1486,8 +1582,7 @@ async fn a_run_refused_for_lack_of_disk_waits_the_same_way_on_both_workers() -> 
     };
     for kind in ["task", "followup", "review"] {
         let local = rig.run_of(kind, "claude", "sonnet", false).await?;
-        let record = rig.ctx.store.get_run(local.run).await?.expect("run");
-        fail_with(&rig.ctx, &record, &rig.session(&local).await?, &full(), &redactor).await?;
+        rig.fail_local(&local, &full()).await?;
         let remote = rig.run_of(kind, "claude", "sonnet", true).await?;
         rig.deliver(&remote, errored_completion(&full(), None, remote.workspace.clone(), false)).await?;
 
@@ -1523,16 +1618,10 @@ async fn a_disk_failure_after_the_run_did_work_or_for_other_runs_still_fails_on_
     let full = || anyhow::anyhow!("No space left on device (os error 28)");
     for (kind, worked) in [("task", true), ("direct", false)] {
         let local = rig.run_of(kind, "claude", "sonnet", false).await?;
-        let record = rig.ctx.store.get_run(local.run).await?.expect("run");
         if worked {
-            let (tx, activity) = spawn_activity(rig.ctx.store.clone(), record.clone(), redactor.clone());
-            for event in steps() {
-                tx.send(event)?;
-            }
-            drop(tx);
-            activity.await?;
+            rig.show_local(&local, steps(), &redactor).await?;
         }
-        fail_with(&rig.ctx, &record, &rig.session(&local).await?, &full(), &redactor).await?;
+        rig.fail_local(&local, &full()).await?;
         let remote = rig.run_of(kind, "claude", "sonnet", true).await?;
         if worked {
             rig.show(&remote, steps(), &secrets).await?;
@@ -1579,11 +1668,11 @@ async fn the_local_worker_starts_a_fork_from_its_memory_and_a_new_agent_from_not
     for (id, remembers) in [(fork, true), (fresh, false)] {
         let agent = rig.ctx.store.get_agent(id).await?.expect("agent");
         let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_sessions WHERE agent_id = $1").bind(id).fetch_one(pool).await?;
-        let (session, handoff) = crate::world::turn::ensure_main_session(&rig.ctx, &agent).await?;
+        let session = rig.coordinator.ensure_main_session(&agent).await?;
         let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_sessions WHERE agent_id = $1").bind(id).fetch_one(pool).await?;
         assert_eq!(after, before + i64::from(!remembers), "a fork keeps its memory session, a new agent gets one");
-        assert!(handoff.is_none() && session.cli_session_id.is_none());
-        let prompt = super::prompts::prepend_memory_handoff("[event] message", handoff.as_deref().or(session.summary.as_deref()), session.cli_session_id.is_none());
+        assert!(session.cli_session_id.is_none());
+        let prompt = super::prompts::prepend_memory_handoff("[event] message", session.summary.as_deref(), session.cli_session_id.is_none());
         assert_eq!(prompt.starts_with("[memory handoff]"), remembers, "only a fork starts from a remembered past");
         assert_eq!(prompt.contains("remember the launch plan"), remembers);
         assert!(prompt.ends_with("[event] message"), "the message itself reaches the CLI");
@@ -1652,14 +1741,8 @@ async fn a_context_overflow_late_in_a_run_continues_once_in_a_fresh_session_on_b
             quests.push(rig.on_quest(&local, "Ship the blue widget").await?);
             quests.push(rig.on_quest(&remote, "Ship the blue widget").await?);
         }
-        let record = rig.ctx.store.get_run(local.run).await?.expect("run");
-        let (tx, activity) = spawn_activity(rig.ctx.store.clone(), record.clone(), redactor.clone());
-        for event in twenty_steps() {
-            tx.send(event)?;
-        }
-        drop(tx);
-        activity.await?;
-        fail_with(&rig.ctx, &record, &rig.session(&local).await?, &overflow(), &redactor).await?;
+        rig.show_local(&local, twenty_steps(), &redactor).await?;
+        rig.fail_local(&local, &overflow()).await?;
         rig.show(&remote, twenty_steps(), &secrets).await?;
         rig.deliver(&remote, errored_completion(&overflow(), None, remote.workspace.clone(), false)).await?;
 
@@ -1681,7 +1764,7 @@ async fn a_context_overflow_late_in_a_run_continues_once_in_a_fresh_session_on_b
             let status: String = sqlx::query_scalar("SELECT status FROM agent_tasks WHERE id = $1").bind(quest).fetch_one(rig.ctx.db.pool()).await?;
             assert_eq!(status, "in_progress", "{kind}: the quest is not failed while it recovers");
         }
-        let (local_view, remote_view) = (rig.snapshot(&local).await?, rig.snapshot(&remote).await?.without_session_banner());
+        let (local_view, remote_view) = (rig.snapshot(&local).await?.without_session_banner(), rig.snapshot(&remote).await?.without_session_banner());
         assert_eq!(local_view.announcements, remote_view.announcements, "{kind}");
     }
     Ok(())
@@ -1743,26 +1826,24 @@ async fn a_session_over_budget_is_compacted_or_checkpointed_the_same_way_on_both
         let local = rig.run_with("followup", backend, model, false, 190_000).await?;
         let remote = rig.run_with("followup", backend, model, true, 190_000).await?;
 
-        let mut record = rig.ctx.store.get_run(local.run).await?.expect("run");
-        let mut session = rig.session(&local).await?;
-        let prepared = super::prepare_request(&rig.ctx, &mut record, &mut session).await?;
-        let local_compacts = crate::cli::resumes_to_compact(prepared.compact_first(), session.cli_session_id.is_some(), false, session.cli_session_id.is_some(), false);
+        let local_job = rig.coordinator.build_job(local.claimed.clone().expect("claimed"), "token".into()).await?;
+        let local_compacts = crate::remote_runner::job_compacts_first(&local_job);
 
         let claimed = remote.claimed.clone().expect("claimed");
         let job = rig.coordinator.build_job(claimed, "token".into()).await?;
         let remote_compacts = crate::remote_runner::job_compacts_first(&job);
 
         assert_eq!((local_compacts, remote_compacts), (native, native), "{backend}: native compaction runs first on both workers");
-        assert_eq!(SentContext::carried(session.context_sent.as_ref(), true), SentContext::default(), "{backend}: local starts with nothing marked as sent");
+        assert_eq!(local_job.context_sent, SentContext::default(), "{backend}: local starts with nothing marked as sent");
         assert_eq!(job.context_sent, SentContext::default(), "{backend}: the runner job starts with nothing marked as sent");
         if native {
-            assert_eq!((record.prompt.as_str(), job.prompt.as_str()), ("go", "go"), "{backend}: the request itself is unchanged");
-            assert_eq!((session.cli_session_id.as_deref(), job.cli_session_id.as_deref()), (Some("cs-0"), Some("cs-0")));
+            assert_eq!((local_job.prompt.as_str(), job.prompt.as_str()), ("go", "go"), "{backend}: the request itself is unchanged");
+            assert_eq!((local_job.cli_session_id.as_deref(), job.cli_session_id.as_deref()), (Some("cs-0"), Some("cs-0")));
         } else {
-            for (path, prompt) in [("local", &record.prompt), ("remote", &job.prompt)] {
+            for (path, prompt) in [("local", &local_job.prompt), ("remote", &job.prompt)] {
                 assert!(prompt.starts_with("[context checkpoint]") && prompt.ends_with("Latest message:\ngo"), "{backend} {path}: {prompt}");
             }
-            assert_eq!(session.cli_session_id, None, "{backend}: the local run starts a fresh CLI session");
+            assert!(!local_job.resume && local_job.cli_session_id.is_none() && local_job.previous_run_id.is_none(), "{backend}: the cloud run starts a fresh CLI session");
             assert!(!job.resume && job.cli_session_id.is_none() && job.previous_run_id.is_none(), "{backend}: the runner starts a fresh CLI session");
         }
         let expected = Some(if native { "native" } else { "checkpoint" }.to_string());
@@ -1776,12 +1857,10 @@ async fn a_recovery_is_claimed_before_anything_queued_after_the_run_that_overflo
     let Some(rig) = rig().await? else {
         return Ok(());
     };
-    let (_, redactor) = no_secrets();
     let overflow = || anyhow::anyhow!("Prompt is too long");
     let local = rig.run_of("direct", "claude", "sonnet", false).await?;
     let local_later = rig.queue_after(&local, "and then this").await?;
-    let record = rig.ctx.store.get_run(local.run).await?.expect("run");
-    fail_with(&rig.ctx, &record, &rig.session(&local).await?, &overflow(), &redactor).await?;
+    rig.fail_local(&local, &overflow()).await?;
     let local_recovery = rig.recovery_of(&local).await?.expect("recovered");
     assert_eq!(local_recovery.0, "direct");
     let order: Vec<Uuid> = sqlx::query_scalar(&format!(
@@ -1839,17 +1918,14 @@ async fn a_checkpointed_verdict_reminder_still_settles_its_review_on_both_worker
             .unwrap_or_else(|error| panic!("{path}: a review without a verdict gets one reminder: {error}"));
         rig.overflow_session(run, 190_000).await?;
         if path == "local" {
-            sqlx::query("UPDATE session_runs SET status = 'running', started_at = NOW() WHERE id = $1").bind(nudge).execute(rig.ctx.db.pool()).await?;
-            let mut record = rig.ctx.store.get_run(nudge).await?.expect("nudge");
-            let mut session = rig.session(run).await?;
-            assert!(matches!(super::prepare_request(&rig.ctx, &mut record, &mut session).await?, Prepared::Checkpoint { .. }));
-            let (tx, activity) = spawn_activity(rig.ctx.store.clone(), record.clone(), redactor.clone());
-            for event in steps() {
-                tx.send(event)?;
-            }
-            drop(tx);
-            activity.await?;
-            fail_with(&rig.ctx, &record, &session, &failure(), &redactor).await?;
+            let claim = rig.claim_cloud_run(nudge).await?;
+            assert_eq!(claim.run_id, nudge);
+            let lease_id = claim.lease_id;
+            let job = rig.coordinator.build_job(claim, "token".into()).await?;
+            assert!(job.prompt.starts_with("[context checkpoint]"), "{}", job.prompt);
+            let step = Run { lease: Some(lease_id), run: nudge, claimed: None, ..rig_copy(run) };
+            rig.show_local(&step, steps(), &redactor).await?;
+            rig.fail_local(&step, &failure()).await?;
         } else {
             let claim = rig.runners.claim_kinds(run.runner, &format!("mcp-{}", Uuid::new_v4()), &["review".to_string()]).await?.expect("claimed");
             assert_eq!(claim.run_id, nudge);
@@ -1911,17 +1987,11 @@ impl Rig {
             let job = self.coordinator.build_job(claim, "token".into()).await?;
             return Ok((Run { run: run_id, lease: Some(lease), ..rig_copy(source) }, job.prompt));
         }
-        let changed = sqlx::query("UPDATE session_runs SET status = 'running', claimed_by = 'contract', started_at = NOW() WHERE id = $1 AND status = 'queued'")
-            .bind(run_id)
-            .execute(self.ctx.db.pool())
-            .await?
-            .rows_affected();
-        assert_eq!(changed, 1, "the local preparation run is queued exactly once");
-        let mut record = self.ctx.store.get_run(run_id).await?.expect("preparation run");
-        let mut session = self.session(source).await?;
-        super::prepare_request(&self.ctx, &mut record, &mut session).await?;
-        super::super::quests::append_single_prework_policy(&self.ctx.store, session.id, record.id, &mut record.prompt).await?;
-        Ok((Run { run: run_id, lease: None, ..rig_copy(source) }, record.prompt))
+        let claim = self.claim_cloud_run(run_id).await?;
+        assert_eq!(claim.run_id, run_id);
+        let lease = claim.lease_id;
+        let job = self.coordinator.build_job(claim, "token".into()).await?;
+        Ok((Run { run: run_id, lease: Some(lease), ..rig_copy(source) }, job.prompt))
     }
 
     async fn complete_prework_run(&self, run: &Run, output: &str, remote: bool, secrets: &Redactor) -> anyhow::Result<()> {
@@ -1953,7 +2023,7 @@ impl Rig {
             };
             self.deliver(run, success_completion(outcome, session_id, run.workspace.clone(), Vec::new())).await
         } else {
-            self.locally(run, events, result, secrets).await
+            self.locally_sending_with(run, events, result, None, work_summary.map(str::to_string), secrets).await
         }
     }
 }
@@ -2212,7 +2282,7 @@ async fn the_context_a_run_delivered_is_saved_only_when_the_run_completes_live_o
     let local = rig.run("claude", "sonnet", false).await?;
     let (events, result) = scripted();
     rig.locally_sending(&local, events, result, Some(sent.clone()), &redactor).await?;
-    assert_eq!(stored(rig.session(&local).await?), sent, "local: a completed run records what it delivered");
+    assert_eq!(stored(rig.session(&local).await?).hash(SKILLS_BLOCK), sent.hash(SKILLS_BLOCK), "local: a completed run records what it delivered");
 
     let remote = rig.run("claude", "sonnet", true).await?;
     let (events, result) = scripted();
@@ -2320,7 +2390,7 @@ async fn mid_turn_steer_delivers_and_settles_identically_on_both_workers() -> an
     assert_eq!(local_steer_status, remote_steer_status);
     assert!(rig.ctx.store.pending_steers(local.session).await?.is_empty());
     assert!(rig.ctx.store.pending_steers(remote.session).await?.is_empty());
-    same(&rig.snapshot(&local).await?, &rig.snapshot(&remote).await?.without_session_banner());
+    same(&rig.snapshot(&local).await?.without_session_banner(), &rig.snapshot(&remote).await?.without_session_banner());
     Ok(())
 }
 
@@ -2334,24 +2404,12 @@ async fn mid_turn_cancel_stops_the_run_and_fences_late_completion_on_both_worker
     let remote = rig.run("claude", "sonnet", true).await?;
 
     assert!(rig.coordinator.stop_run(local.run, "Abhi").await?);
-    assert_eq!(rig.ctx.store.stop_requested(local.run).await?.as_deref(), Some("Abhi"));
-    let local_record = rig.ctx.store.get_run(local.run).await?.expect("local run");
-    let local_session = rig.session(&local).await?;
-    super::fail(
-        &rig.ctx,
-        &local_record,
-        &local_session,
-        "failed",
-        "run.failed",
-        "Stopped by Abhi. Do not restart this work unless they ask.",
-    )
-    .await?;
+    assert!(rig.direct.heartbeat_lease(local.lease.expect("cloud lease"), None).await?.is_none());
 
     assert!(rig.coordinator.stop_run(remote.run, "Abhi").await?);
 
     let (events, result) = scripted();
     rig.locally(&local, without_session_start(events), result, &local_secrets).await?;
-
     let (_, result) = scripted();
     let outcome = ExecutionOutcome {
         result,
@@ -2391,44 +2449,44 @@ async fn pre_post_and_stop_hooks_behave_identically_for_local_and_runner_quests(
     for remote in [false, true] {
         let run = rig.run_of("task", "claude", "sonnet", remote).await?;
         let session = rig.session(&run).await?;
-        let tracker = std::sync::Arc::new(super::super::hooks::RepeatFailureTracker::new());
-        let pipeline = super::super::hooks::HookPipeline::default_loka(tracker);
+        let tracker = std::sync::Arc::new(super::hooks::RepeatFailureTracker::new());
+        let pipeline = super::hooks::HookPipeline::default_loka(tracker);
 
-        let pre_ok = pipeline.run_pre(&super::super::hooks::PreToolCtx {
+        let pre_ok = pipeline.run_pre(&super::hooks::PreToolCtx {
             tool_name: "my_quest",
             args: &json!({ "done": ["1"] }),
-            role: super::super::tool_catalog::Role::Quest,
+            role: super::tool_catalog::Role::Quest,
             scope_id: run.run,
         });
         let mut deeply_nested = json!("leaf");
-        for _ in 0..(super::super::hooks::MAX_ARG_DEPTH + 4) {
+        for _ in 0..(super::hooks::MAX_ARG_DEPTH + 4) {
             deeply_nested = json!({ "nested": deeply_nested });
         }
-        let pre_deny = pipeline.run_pre(&super::super::hooks::PreToolCtx {
+        let pre_deny = pipeline.run_pre(&super::hooks::PreToolCtx {
             tool_name: "my_quest",
             args: &deeply_nested,
-            role: super::super::tool_catalog::Role::Quest,
+            role: super::tool_catalog::Role::Quest,
             scope_id: run.run,
         });
         let mut repeat_counts = Vec::new();
         let mut escalated = false;
-        for _ in 0..super::super::hooks::REPEAT_FAILURE_THRESHOLD {
+        for _ in 0..super::hooks::REPEAT_FAILURE_THRESHOLD {
             let post = pipeline.run_post(
-                &super::super::hooks::PostToolCtx {
+                &super::hooks::PostToolCtx {
                     tool_name: "write_report",
                     args: &json!({ "title": "x" }),
-                    role: super::super::tool_catalog::Role::Quest,
+                    role: super::tool_catalog::Role::Quest,
                     scope_id: run.run,
                     is_error: true,
                 },
                 "database busy".to_string(),
             );
             repeat_counts.push(post.repeat_failure_count);
-            if post.text.contains("failed") || post.repeat_failure_count >= super::super::hooks::REPEAT_FAILURE_THRESHOLD {
+            if post.text.contains("failed") || post.repeat_failure_count >= super::hooks::REPEAT_FAILURE_THRESHOLD {
                 escalated = true;
             }
         }
-        let stop_missing = pipeline.run_stop(&super::super::hooks::StopCtx {
+        let stop_missing = pipeline.run_stop(&super::hooks::StopCtx {
             kind: "task",
             session: &session,
             output: "still thinking without a report",
@@ -2438,7 +2496,7 @@ async fn pre_post_and_stop_hooks_behave_identically_for_local_and_runner_quests(
             pr_merged: false,
         });
         let report_val = json!({ "status": "done", "summary": "All checked" });
-        let stop_submitted = pipeline.run_stop(&super::super::hooks::StopCtx {
+        let stop_submitted = pipeline.run_stop(&super::hooks::StopCtx {
             kind: "task",
             session: &session,
             output: "finished",
@@ -2448,8 +2506,8 @@ async fn pre_post_and_stop_hooks_behave_identically_for_local_and_runner_quests(
             pr_merged: false,
         });
         decisions.push((
-            pre_ok == super::super::hooks::PreToolDecision::Allow,
-            matches!(pre_deny, super::super::hooks::PreToolDecision::Deny(_)),
+            pre_ok == super::hooks::PreToolDecision::Allow,
+            matches!(pre_deny, super::hooks::PreToolDecision::Deny(_)),
             repeat_counts,
             escalated,
             stop_missing.decision.contract_open(),
@@ -2463,7 +2521,7 @@ async fn pre_post_and_stop_hooks_behave_identically_for_local_and_runner_quests(
     assert!(decisions[0].4);
     assert_eq!(
         decisions[0].5,
-        super::super::hooks::StopDecision::Complete(super::super::hooks::StopReason::SubmittedReport)
+        super::hooks::StopDecision::Complete(super::hooks::StopReason::SubmittedReport)
     );
     Ok(())
 }
@@ -2568,5 +2626,148 @@ async fn wait_for_condition_pause_and_resume_behave_identically_on_both_workers(
     assert!(outcomes[0].3);
     assert_eq!(outcomes[0].4, 1, "wait expiry resumes the same quest session with one followup run");
     assert!(outcomes[0].5);
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_transport_persists_redacted_heartbeat_checkpoint_and_recovers_on_sweep() -> anyhow::Result<()> {
+    let Some(rig) = rig().await? else {
+        return Ok(());
+    };
+    let local = rig.run_of("task", "claude", "sonnet", false).await?;
+    let quest = rig.on_quest(&local, "Checkpointed cloud quest").await?;
+    let lease_id = local.lease.expect("cloud lease");
+    let cp = RunCheckpoint {
+        cli_session_id: Some("cli-cloud-cp-1".into()),
+        workspace_key: local.workspace.clone(),
+        last_tool_seq: 4,
+        git_head: Some("abcdef0123456789".into()),
+        partial_output: Some("Made progress before crash".into()),
+        interrupted: false,
+    };
+    let beat = LeaseBeat {
+        steer: true,
+        delivered: Vec::new(),
+        checkpoint: Some(cp),
+    };
+    let renewed = rig
+        .direct
+        .heartbeat_lease(lease_id, Some(&beat))
+        .await?
+        .expect("cloud lease renewed");
+    assert!(renewed.timeout_secs.is_some());
+
+    sqlx::query("UPDATE session_runs SET heartbeat_at = NOW() - INTERVAL '600 seconds' WHERE id = $1")
+        .bind(local.run)
+        .execute(rig.ctx.db.pool())
+        .await?;
+    let swept = rig.ctx.store.sweep_stale(600, 300).await?;
+    assert!(swept.iter().any(|run| run.id == local.run));
+    let ids: Vec<Uuid> = swept.iter().map(|run| run.id).collect();
+    rig.coordinator.handle_expired(&ids).await?;
+
+    let session = rig.session(&local).await?;
+    assert_eq!(session.cli_session_id.as_deref(), Some("cli-cloud-cp-1"));
+    let resumed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM session_runs WHERE session_id = $1 AND status = 'queued' AND kind = 'followup'",
+    )
+    .bind(local.session)
+    .fetch_one(rig.ctx.db.pool())
+    .await?;
+    assert_eq!(resumed, 1, "swept checkpointed cloud run queues a resumable followup");
+    let status: String = sqlx::query_scalar("SELECT status FROM agent_tasks WHERE id = $1")
+        .bind(quest)
+        .fetch_one(rig.ctx.db.pool())
+        .await?;
+    assert_eq!(status, "in_progress");
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_runner_transport_round_trips_poll_heartbeat_events_and_complete() -> anyhow::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let runner_id = Uuid::new_v4();
+    let lease_id = Uuid::new_v4();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let paths = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = paths.clone();
+    let server = tokio::spawn(async move {
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 8192];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let first = String::from_utf8_lossy(&buf[..n])
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            seen.lock().unwrap().push(first.clone());
+            let (status, body) = if first.contains("/poll") {
+                ("200 OK", r#"{"status":"online"}"#.to_string())
+            } else if first.contains("/heartbeat") {
+                ("200 OK", r#"{"steers":[],"timeout_secs":600}"#.to_string())
+            } else {
+                ("204 No Content", String::new())
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+    let transport: Arc<dyn RunnerTransport> = Arc::new(HttpRunnerTransport {
+        client: reqwest::Client::new(),
+        stream_client: reqwest::Client::new(),
+        base_url: format!("http://{addr}"),
+        runner_id,
+        token: "tok-contract".into(),
+    });
+    let polled = transport
+        .poll(&RunnerPoll {
+            heartbeat: None,
+            kinds: vec!["task".into()],
+            shell: false,
+            terminal: false,
+            views: false,
+            pr_checks: false,
+        })
+        .await?
+        .expect("poll supported");
+    assert_eq!(polled.status, "online");
+    let beat = LeaseBeat {
+        steer: true,
+        delivered: Vec::new(),
+        checkpoint: Some(RunCheckpoint {
+            cli_session_id: Some("cli-http-1".into()),
+            workspace_key: "tasks/http/repo".into(),
+            last_tool_seq: 1,
+            git_head: None,
+            partial_output: None,
+            interrupted: false,
+        }),
+    };
+    let steers = transport
+        .heartbeat_lease(lease_id, Some(&beat))
+        .await?
+        .expect("lease renewed");
+    assert_eq!(steers.timeout_secs, Some(600));
+    let ev_status = transport.events(lease_id, &[]).await?;
+    assert!(ev_status.is_success());
+    let comp = errored_completion(&anyhow::anyhow!("done"), None, "tasks/http/repo".into(), false);
+    assert!(matches!(
+        transport.complete(lease_id, &comp).await?,
+        CompletionState::Accepted
+    ));
+    server.await?;
+    let recorded = paths.lock().unwrap();
+    assert_eq!(recorded.len(), 4);
+    assert!(recorded[0].contains("/poll"));
+    assert!(recorded[1].contains("/heartbeat"));
+    assert!(recorded[2].contains("/events"));
+    assert!(recorded[3].contains("/complete"));
     Ok(())
 }

@@ -27,20 +27,20 @@ pub(super) enum Entry {
     Completion { completion: Box<RunnerCompletion> },
 }
 
-pub(super) enum Batch {
+pub(crate) enum Batch {
     Events(Vec<RunnerEvent>),
     Completion(Box<RunnerCompletion>),
 }
 
 #[derive(Debug)]
-pub(super) enum Sent {
+pub(crate) enum Sent {
     Delivered,
     Stale,
     Refused(String),
     Retry(anyhow::Error),
 }
 
-pub(super) trait Deliver: Send + Sync + 'static {
+pub(crate) trait Deliver: Send + Sync + 'static {
     fn deliver<'a>(&'a self, lease_id: Uuid, batch: &'a Batch) -> BoxFuture<'a, Sent>;
 }
 

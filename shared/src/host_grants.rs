@@ -220,7 +220,7 @@ impl WorldStore {
             None => None,
         };
         let teams: Vec<Uuid> = self.teams_of_agent(agent.id).await.unwrap_or_default().iter().map(|t| t.team.id).collect();
-        let place = RulePlace { agent: agent.id, teams: &teams, repo: repo.as_deref(), kind: None };
+        let place = RulePlace { agent: agent.id, teams: &teams, repo: repo.as_deref(), kind: None, domains: &[] };
         let now = Utc::now();
         let mut grants = JobGrants::default();
         for grant in self.host_grants(owner, agent.org_id).await?.into_iter().filter(|g| g.live(now) && g.reaches(&place, task)) {
@@ -548,14 +548,14 @@ mod tests {
         let mut g = grant();
         g.github_repos = vec!["fal-ai/fleet".into()];
         g.team_ids = vec![team];
-        assert!(g.reaches(&RulePlace { agent, teams: &[team], repo: Some("FAL-AI/fleet"), kind: None }, None));
-        assert!(!g.reaches(&RulePlace { agent, teams: &[team], repo: Some("fal-ai/web"), kind: None }, None));
-        assert!(!g.reaches(&RulePlace { agent, teams: &[], repo: Some("fal-ai/fleet"), kind: None }, None));
+        assert!(g.reaches(&RulePlace { agent, teams: &[team], repo: Some("FAL-AI/fleet"), kind: None, domains: &[] }, None));
+        assert!(!g.reaches(&RulePlace { agent, teams: &[team], repo: Some("fal-ai/web"), kind: None, domains: &[] }, None));
+        assert!(!g.reaches(&RulePlace { agent, teams: &[], repo: Some("fal-ai/fleet"), kind: None, domains: &[] }, None));
         let mut once = grant();
         once.task_id = Some(quest);
         once.uses_left = Some(1);
-        assert!(once.reaches(&RulePlace { agent, teams: &[], repo: None, kind: None }, Some(quest)));
-        assert!(!once.reaches(&RulePlace { agent, teams: &[], repo: None, kind: None }, Some(Uuid::new_v4())));
+        assert!(once.reaches(&RulePlace { agent, teams: &[], repo: None, kind: None, domains: &[] }, Some(quest)));
+        assert!(!once.reaches(&RulePlace { agent, teams: &[], repo: None, kind: None, domains: &[] }, Some(Uuid::new_v4())));
         assert!(once.live(Utc::now()));
         once.uses_left = Some(0);
         assert!(!once.live(Utc::now()));
@@ -564,8 +564,8 @@ mod tests {
         assert!(!old.live(Utc::now()));
         let mut org_wide = grant();
         org_wide.github_repos = vec!["fal-ai/*".into()];
-        assert!(org_wide.reaches(&RulePlace { agent: Uuid::new_v4(), teams: &[], repo: Some("fal-ai/infra"), kind: Some("task") }, None));
-        assert!(!org_wide.reaches(&RulePlace { agent: Uuid::new_v4(), teams: &[], repo: Some("other/infra"), kind: Some("task") }, None));
+        assert!(org_wide.reaches(&RulePlace { agent: Uuid::new_v4(), teams: &[], repo: Some("fal-ai/infra"), kind: Some("task"), domains: &[] }, None));
+        assert!(!org_wide.reaches(&RulePlace { agent: Uuid::new_v4(), teams: &[], repo: Some("other/infra"), kind: Some("task"), domains: &[] }, None));
     }
     #[test]
     fn folders_stay_out_of_settings_and_sign_ins() {

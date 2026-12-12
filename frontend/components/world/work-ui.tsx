@@ -99,6 +99,7 @@ export function JobList({
                 <button
                   type="button"
                   disabled={!onOpen}
+                  title={onOpen ? (job.task_id ? "Open task room" : job.session_id ? "Open session" : undefined) : undefined}
                   onClick={() => onOpen?.(job)}
                   className="-ml-1 flex min-w-0 flex-1 items-start gap-2 rounded-md px-1 py-0.5 text-left text-w-sm transition-colors enabled:hover:bg-w-sand disabled:cursor-default"
                 >

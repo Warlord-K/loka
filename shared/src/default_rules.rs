@@ -60,6 +60,7 @@ pub fn stock_rule(user: Uuid, rule: &DefaultRule, index: usize) -> WorldRule {
         default_key: Some(rule.key.to_string()),
         stock: true,
         model: None,
+        domain: None,
     }
 }
 

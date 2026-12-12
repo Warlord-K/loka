@@ -69,7 +69,7 @@ const RULE_TASK_KINDS = [
 function reachesEveryQuest(rule: WorldRule) {
   const kinds = rule.task_kinds ?? [];
   const coversQuests = kinds.length === 0 || kinds.includes("task");
-  return rule.enabled && ["all", "work", "allow"].includes(rule.scope) && coversQuests && !(rule.agent_ids ?? []).length && !(rule.team_ids ?? []).length && !(rule.github_repos ?? []).length;
+  return rule.enabled && ["all", "work", "allow"].includes(rule.scope) && coversQuests && !(rule.agent_ids ?? []).length && !(rule.team_ids ?? []).length && !(rule.github_repos ?? []).length && !(rule.domain ?? "").trim();
 }
 
 const BEFORE_BIG_WORK = [
@@ -234,10 +234,21 @@ function TerminalPage({ meId }: { meId: string | null }) {
   );
 }
 
-function SoundsPage() {
+function SoundsPage({ musicOpen = false, onToggleMusic }: { musicOpen?: boolean; onToggleMusic?: () => void }) {
   const [prefs, setPrefs] = useSoundPrefs();
   return (
     <>
+      {onToggleMusic && (
+        <SettingsGroup title="Music player">
+          <SettingsCard rows>
+            <SettingsRow
+              title="Show music player"
+              description="Open the music dock to play YouTube playlists while you work. Pauses during live voice calls."
+              control={<Switch label="Show music player" checked={musicOpen} onChange={() => onToggleMusic()} />}
+            />
+          </SettingsCard>
+        </SettingsGroup>
+      )}
       <SettingsGroup title="Sound effects">
         <SettingsCard rows>
           <SettingsRow title="Play sounds for Loka events" description="Sounds stay quiet during a live voice call. Saved on this device." control={<Switch label="Play sounds for Loka events" checked={prefs.on} onChange={(on) => setPrefs({ ...prefs, on })} />} />
@@ -306,9 +317,13 @@ function RuleRow({ rule, editable, onChanged, focused, reach }: { rule: WorldRul
   const [body, setBody] = useState(rule.body);
   const savedRepos = (rule.github_repos ?? []).join(", ");
   const [repos, setRepos] = useState(savedRepos);
+  const savedDomain = (rule.domain ?? "").trim();
+  const [domain, setDomain] = useState(savedDomain);
   const repoList = repos.split(/[\s,]+/).map((r) => r.trim()).filter(Boolean);
   const reposDirty = repoList.join(", ") !== savedRepos;
-  const dirty = body.trim() !== rule.body || reposDirty;
+  const cleanDomain = domain.trim().toLowerCase();
+  const domainDirty = cleanDomain !== savedDomain;
+  const dirty = body.trim() !== rule.body || reposDirty || domainDirty;
   const [saveError, setSaveError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -335,6 +350,7 @@ function RuleRow({ rule, editable, onChanged, focused, reach }: { rule: WorldRul
   const close = () => {
     setBody(rule.body);
     setRepos(savedRepos);
+    setDomain(savedDomain);
     setEditing(false);
   };
   return (
@@ -355,6 +371,7 @@ function RuleRow({ rule, editable, onChanged, focused, reach }: { rule: WorldRul
           {!editing && (
             <p className="mt-1 flex flex-wrap items-center gap-1.5 text-w-xs text-w-muted">
               <span className={PILL_NEUTRAL}>{rule.scope === "care" ? CARE_LEVELS.find((c) => c.value === rule.body)?.label ?? rule.body : scopeLabel}</span>
+              {rule.domain && <span className={cn(PILL_NEUTRAL, "font-mono")}>{rule.domain}</span>}
               {rule.default_key && <span className={PILL_NEUTRAL}>{rule.stock ? "Loka default" : "Changed Loka default"}</span>}
               {!rule.enabled && <span className={PILL_NEUTRAL}>Off</span>}
               {reachesEveryQuest(rule) && <span title="Roughly what this rule adds to every task's prompt">~{promptTokens(rule)} tokens per task</span>}
@@ -416,8 +433,9 @@ function RuleRow({ rule, editable, onChanged, focused, reach }: { rule: WorldRul
             </div>
           )}
           <input className={cn(INPUT, "w-full")} placeholder="Only in these repos: owner/repo, owner/*" value={repos} onChange={(e) => setRepos(e.target.value)} aria-label="Repositories this rule applies to" />
+          <input className={cn(INPUT, "w-full font-mono")} placeholder="Optional domain (e.g. ops-fleet, loka)" value={domain} onChange={(e) => setDomain(e.target.value)} aria-label="Domain this rule applies to" />
           <p className="text-w-xs text-w-muted">
-            Leave all of these empty and every agent follows it everywhere. Limit by agents, teams, repos (including owner/* for an org) or work kinds so every other task stays shorter and cheaper.
+            Leave all of these empty and every agent follows it everywhere. Limit by agents, teams, repos (including owner/* for an org), work kinds or a domain so every other task stays shorter and cheaper.
             {rule.scope === "allow" && " In exact owner/repo names you list, agents may also merge, close or rerun checks on their task's reviewed pull request."}
           </p>
         </div>
@@ -428,7 +446,7 @@ function RuleRow({ rule, editable, onChanged, focused, reach }: { rule: WorldRul
             <button
               type="button"
               disabled={!dirty || !body.trim()}
-              onClick={() => void save({ body: body.trim(), ...(reposDirty ? { github_repos: repoList } : {}) }).then(() => setEditing(false))}
+              onClick={() => void save({ body: body.trim(), ...(reposDirty ? { github_repos: repoList } : {}), ...(domainDirty ? { domain: cleanDomain || null } : {}) }).then(() => setEditing(false))}
               className={BTN_PRIMARY_SM}
             >
               Save
@@ -460,19 +478,13 @@ function focusPage(id: string): string | null {
   return id.startsWith("page:") ? id.slice(5) : FOCUS_PAGES[id] ?? null;
 }
 
-function savedPage(): string | null {
-  try {
-    return window.localStorage.getItem(PAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-
 export function YouPanel({
   me,
   assistant,
   voiceReplies,
   onToggleVoice,
+  musicOpen = false,
+  onToggleMusic,
   onRename,
   onStatus,
   onNewArt,
@@ -489,6 +501,8 @@ export function YouPanel({
   assistant: WorldAgent | null;
   voiceReplies: boolean;
   onToggleVoice: () => void;
+  musicOpen?: boolean;
+  onToggleMusic?: () => void;
   onRename: (name: string) => Promise<boolean>;
   onStatus: (emoji: string, text: string) => Promise<boolean>;
   onNewArt: (on: boolean) => Promise<boolean>;
@@ -513,6 +527,9 @@ export function YouPanel({
   const [nameNote, setNameNote] = useState<string | null>(null);
   const [rules, setRules] = useState<WorldRule[]>([]);
   const [draft, setDraft] = useState("");
+  const [draftDomain, setDraftDomain] = useState("");
+  const [domainFilter, setDomainFilter] = useState("all");
+  const [addError, setAddError] = useState<string | null>(null);
   const [scope, setScope] = useState("all");
   const [global, setGlobal] = useState(false);
   const [beforeBigWork, setBeforeBigWork] = useState<BeforeBigWork>(me?.before_big_work ?? "ask_when_unclear");
@@ -542,9 +559,9 @@ export function YouPanel({
         { id: "pro", label: "Loka Pro", group: "Account", icon: Crown, keywords: "pro team organizations iphone ipad watch share waitlist" },
         canWrite && { id: "storage", label: "Storage", group: "Account", icon: Broom, keywords: "space size cleanup clean delete old disk usage tidy" },
         { id: "appearance", label: "Appearance", group: "Preferences", icon: Palette, keywords: "theme dark light art new art preview style chat thinking reasoning thoughts" },
-        { id: "sounds", label: "Sounds", group: "Preferences", icon: SpeakerHigh, keywords: "volume audio" },
+        { id: "sounds", label: "Sounds & music", group: "Preferences", icon: SpeakerHigh, keywords: "volume audio music player playlist youtube" },
         canWrite && { id: "terminal", label: "Terminal", group: "Preferences", icon: TerminalWindow, keywords: "terminal shell close minimize minimise ask running close all" },
-        canWrite && { id: "voice", label: "Voice", group: "Preferences", icon: Microphone, keywords: "speech dictate speak" },
+        canWrite && { id: "voice", label: "Voice", group: "Preferences", icon: Microphone, keywords: "speech dictate speak spoken replies" },
         { id: "shortcuts", label: "Shortcuts", group: "Preferences", icon: Keyboard, keywords: "keys keyboard hotkeys" },
         updates.view && { id: "updates", label: "Updates", group: "Preferences", icon: ArrowsClockwise, keywords: "version update upgrade automatic install restart" },
       ].filter(Boolean) as SettingsNavItem[],
@@ -552,7 +569,7 @@ export function YouPanel({
   );
   const [page, setPage] = useState<string>(() => {
     const target = focusSection ? focusPage(focusSection.id) : null;
-    return target ?? savedPage() ?? "profile";
+    return target ?? "profile";
   });
   useEffect(() => {
     const target = focusSection ? focusPage(focusSection.id) : null;
@@ -563,9 +580,6 @@ export function YouPanel({
     if (id === "pro") return onOpenPro();
     onNavigate(() => {
       setPage(id);
-      try {
-        window.localStorage.setItem(PAGE_KEY, id);
-      } catch {}
     });
   };
 
@@ -589,10 +603,16 @@ export function YouPanel({
     void refresh();
   }, [refresh]);
 
-  const mine = rules.filter((r) => r.user_id === me?.id && !r.default_key && r.scope !== "care");
-  const defaults = rules.filter((r) => r.user_id === me?.id && r.default_key);
+  const ruleDomains = useMemo(() => Array.from(new Set(rules.map((r) => (r.domain ?? "").trim()).filter(Boolean))).sort(), [rules]);
+  const matchesDomainFilter = (r: WorldRule) => {
+    if (domainFilter === "all") return true;
+    if (domainFilter === "unscoped") return !(r.domain ?? "").trim();
+    return (r.domain ?? "").trim() === domainFilter;
+  };
+  const mine = rules.filter((r) => r.user_id === me?.id && !r.default_key && r.scope !== "care" && matchesDomainFilter(r));
+  const defaults = rules.filter((r) => r.user_id === me?.id && r.default_key && matchesDomainFilter(r));
   const care = rules.filter((r) => r.user_id === me?.id && r.scope === "care");
-  const untargeted = (r: WorldRule) => !(r.agent_ids ?? []).length && !(r.team_ids ?? []).length && !(r.github_repos ?? []).length && !(r.task_kinds ?? []).length;
+  const untargeted = (r: WorldRule) => !(r.agent_ids ?? []).length && !(r.team_ids ?? []).length && !(r.github_repos ?? []).length && !(r.task_kinds ?? []).length && !(r.domain ?? "").trim();
   const careEverywhere = care.filter(untargeted).sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""))[0];
   const careScoped = care.filter((r) => !untargeted(r));
   const everyQuestTokens = rules.filter(reachesEveryQuest).reduce((sum, r) => sum + promptTokens(r), 0);
@@ -618,16 +638,22 @@ export function YouPanel({
     }
     refresh();
   };
-  const everyone = rules.filter((r) => r.user_id === null);
+  const everyone = rules.filter((r) => r.user_id === null && matchesDomainFilter(r));
 
   const add = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!draft.trim()) return;
-    await worldApi.addRule(draft.trim(), scope, global && admin).catch(() => {});
-    setDraft("");
-    refresh();
+    setAddError(null);
+    const cleanDomain = draftDomain.trim().toLowerCase();
+    try {
+      await worldApi.addRule(draft.trim(), scope, global && admin, cleanDomain ? { domain: cleanDomain } : {});
+      setDraft("");
+      setDraftDomain("");
+      refresh();
+    } catch (error) {
+      setAddError(error instanceof Error && error.message && !/^\d{3}\b/.test(error.message) ? error.message : "Could not save this rule. Check the domain and try again.");
+    }
   };
-
   return (
     <>
     <SettingsShell
@@ -769,6 +795,13 @@ export function YouPanel({
                 </div>
                 <div className="flex flex-wrap items-center gap-3 border-t-2 border-w-line bg-w-card/60 px-3 py-2.5">
                   <WSelect className="w-52" size="sm" ariaLabel="When it applies" value={scope} onChange={setScope} options={SCOPES} />
+                  <input
+                    className={cn(INPUT, "w-44 font-mono")}
+                    placeholder="Domain (optional)"
+                    aria-label="Rule domain"
+                    value={draftDomain}
+                    onChange={(e) => setDraftDomain(e.target.value)}
+                  />
                   {admin && (
                     <label className="flex items-center gap-2 text-w-sm font-medium text-w-text2">
                       <Switch label="For everyone" checked={global} onChange={setGlobal} />
@@ -782,7 +815,25 @@ export function YouPanel({
                 </div>
               </form>
             )}
-            <InfoNote>Talking rules shape replies, working rules cover tasks, code and reviews. Approved actions are things you allow for good, so the safety check stops asking. Rules for every task add about {everyQuestTokens} tokens to each one, so limit rules that only some agents or repos need.</InfoNote>
+            {addError && <p role="alert" className="text-w-xs text-w-danger">{addError}</p>}
+            {ruleDomains.length > 0 && (
+              <div className="flex items-center justify-end gap-2">
+                <span className="text-w-xs text-w-muted">Domain</span>
+                <WSelect
+                  size="sm"
+                  className="w-48"
+                  ariaLabel="Filter rules by domain"
+                  value={domainFilter}
+                  onChange={setDomainFilter}
+                  options={[
+                    { value: "all", label: "All domains" },
+                    { value: "unscoped", label: "Always active" },
+                    ...ruleDomains.map((d) => ({ value: d, label: d })),
+                  ]}
+                />
+              </div>
+            )}
+            <InfoNote>Talking rules shape replies, working rules cover tasks, code and reviews. Approved actions are things you allow for good, so the safety check stops asking. Rules for every task add about {everyQuestTokens} tokens to each one, so limit rules by agent, repo or domain when only some work needs them.</InfoNote>
           </SettingsGroup>
           <SettingsGroup title="How careful" description="How much ceremony agents use: reviews, plans and asking first. Set it for everything, then for repos, agents or teams that differ.">
             <SettingsCard rows>
@@ -814,7 +865,7 @@ export function YouPanel({
               <SettingsCard rows>
                 <ul className="divide-y-2 divide-w-line">
                   {mine.map((r) => (
-                    <RuleRow key={`${r.id}:${r.body}:${r.scope}:${r.enabled}:${(r.github_repos ?? []).join()}:${(r.task_kinds ?? []).join()}`} rule={r} reach={reach} editable={canWrite} onChanged={refresh} focused={focusSection?.id === "world-rules" && focusSection.recordId === r.id} />
+                    <RuleRow key={`${r.id}:${r.body}:${r.scope}:${r.enabled}:${r.domain ?? ""}:${(r.github_repos ?? []).join()}:${(r.task_kinds ?? []).join()}`} rule={r} reach={reach} editable={canWrite} onChanged={refresh} focused={focusSection?.id === "world-rules" && focusSection.recordId === r.id} />
                   ))}
                 </ul>
               </SettingsCard>
@@ -825,7 +876,7 @@ export function YouPanel({
               <SettingsCard rows>
                 <ul className="divide-y-2 divide-w-line">
                   {defaults.map((r) => (
-                    <RuleRow key={`${r.id}:${r.body}:${r.scope}:${r.enabled}:${r.stock}:${(r.github_repos ?? []).join()}:${(r.task_kinds ?? []).join()}`} rule={r} reach={reach} editable={canWrite} onChanged={refresh} focused={focusSection?.id === "world-rules" && focusSection.recordId === r.id} />
+                    <RuleRow key={`${r.id}:${r.body}:${r.scope}:${r.enabled}:${r.stock}:${r.domain ?? ""}:${(r.github_repos ?? []).join()}:${(r.task_kinds ?? []).join()}`} rule={r} reach={reach} editable={canWrite} onChanged={refresh} focused={focusSection?.id === "world-rules" && focusSection.recordId === r.id} />
                   ))}
                 </ul>
               </SettingsCard>
@@ -841,7 +892,7 @@ export function YouPanel({
               <SettingsCard rows>
                 <ul className="divide-y-2 divide-w-line">
                   {everyone.map((r) => (
-                    <RuleRow key={`${r.id}:${r.body}:${r.scope}:${r.enabled}:${(r.github_repos ?? []).join()}:${(r.task_kinds ?? []).join()}`} rule={r} reach={reach} editable={admin} onChanged={refresh} focused={focusSection?.id === "world-rules" && focusSection.recordId === r.id} />
+                    <RuleRow key={`${r.id}:${r.body}:${r.scope}:${r.enabled}:${r.domain ?? ""}:${(r.github_repos ?? []).join()}:${(r.task_kinds ?? []).join()}`} rule={r} reach={reach} editable={admin} onChanged={refresh} focused={focusSection?.id === "world-rules" && focusSection.recordId === r.id} />
                   ))}
                 </ul>
               </SettingsCard>
@@ -903,7 +954,7 @@ export function YouPanel({
 
       {active === "storage" && canWrite && <StorageSection />}
       {active === "appearance" && <AppearancePage newArt={!!me?.new_art} onNewArt={onNewArt} />}
-      {active === "sounds" && <SoundsPage />}
+      {active === "sounds" && <SoundsPage musicOpen={musicOpen} onToggleMusic={onToggleMusic} />}
       {active === "terminal" && canWrite && <TerminalPage meId={me?.id ?? null} />}
       {active === "updates" && <UpdatesPage state={updates} autoNote="Updates to only the server or the web app apply in place, with no restart." />}
 

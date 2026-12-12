@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowRight, ArrowSquareOut, ArrowUp, Check, CalendarCheck, CaretRight, ChatCircleDots, CheckCircle, Clock, ClockCounterClockwise, Eye, FileText, Lightbulb, ListChecks, MapTrifold, Question, Scroll, Sword, TerminalWindow, UsersThree, Wrench, X, type Icon } from "@phosphor-icons/react";
+import { ArrowRight, ArrowSquareOut, ArrowUp, Check, CalendarCheck, CaretDown, CaretRight, ChatCircleDots, CheckCircle, Clock, ClockCounterClockwise, Eye, FileText, Lightbulb, ListChecks, MapTrifold, Question, Scroll, Sword, TerminalWindow, UsersThree, Wrench, X, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type AgentSchedule, type Notifications, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { openReport, reportsApi, type ReportBrief } from "@/lib/reports";
@@ -14,6 +14,7 @@ import { teachMeItems, type TeachMeKey } from "@/lib/teach-me";
 import { useTabTitle } from "./tab-title";
 import { AgentFace } from "./channel-ui";
 import { WSelect } from "./controls";
+import Glide from "./glide";
 import { Shimmer } from "./shimmer";
 import { KeyHints } from "./keycap";
 import { describeNotification } from "./panels";
@@ -25,16 +26,16 @@ import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, PIXEL } from "./styles
 import { EASE_SMOOTH } from "./motion";
 import { AWAY_DECIDED, type AwayState } from "./away-card";
 
-export type HomeRecent = { key: string; label: string; detail?: string | null; icon: ReactNode; run: () => void };
+export type HomeRecent = { key: string; label: string; detail?: string | null; icon?: ReactNode; agent?: WorldAgent; run: () => void };
 
 type Lists = { pages: ReportBrief[]; workspaces: ReportBrief[] };
-type RecentRow = { key: string; title: string; icon: ReactNode; meta: ReactNode; run: () => void };
+type RecentRow = { key: string; title: string; icon?: ReactNode; agent?: WorldAgent; meta: ReactNode; run: () => void };
 type Upcoming = AgentSchedule & { at: string };
 
 const AGENT_KEY = "world.home.agent";
 const SEASONED_KEY = "world.home.seasoned";
-const ROWS = 4;
-const NEEDS_ROWS = 7;
+const ROWS = 10;
+const NEEDS_ROWS = 24;
 const LINK = cn("rounded-md font-semibold underline underline-offset-4 transition-[text-decoration-color]", FOCUS, "focus-visible:ring-offset-0");
 
 const STARTERS = [
@@ -160,7 +161,7 @@ export function HomeView({
   const [upcoming, setUpcoming] = useState<Upcoming[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const [short, setShort] = useState(false);
+  const [boxHeight, setBoxHeight] = useState(0);
   const [gone, setGone] = useState<Set<number>>(() => new Set());
   const [decided, setDecided] = useState<Set<string>>(() => new Set());
   const [busyTodo, setBusyTodo] = useState<string | null>(null);
@@ -229,9 +230,8 @@ export function HomeView({
   const syncComposer = useCallback(() => {
     const el = field.current;
     const box = scrollRef.current;
-    const boxHeight = box?.clientHeight ?? 0;
-    const nextShort = boxHeight > 0 && boxHeight < 520;
-    setShort((cur) => (cur === nextShort ? cur : nextShort));
+    const nextHeight = box?.clientHeight ?? 0;
+    setBoxHeight((cur) => (cur === nextHeight ? cur : nextHeight));
     if (!el) return;
     if (el.clientWidth < 80) {
       el.style.height = "";
@@ -243,7 +243,7 @@ export function HomeView({
     const { height, maxHeight } = homeComposerLayout({
       fieldWidth: el.clientWidth,
       scrollHeight: el.scrollHeight,
-      boxHeight,
+      boxHeight: nextHeight,
       viewportHeight: window.innerHeight,
     });
     el.style.maxHeight = maxHeight === null ? "" : `${maxHeight}px`;
@@ -388,7 +388,7 @@ export function HomeView({
     const seen = new Set<string>();
     const rows: RecentRow[] = [];
     for (const item of recent) {
-      rows.push({ key: item.key, title: item.label, icon: item.icon, meta: item.detail ?? null, run: item.run });
+      rows.push({ key: item.key, title: item.label, icon: item.icon, agent: item.agent, meta: item.detail ?? null, run: item.run });
       seen.add(item.key.replace(/^tab:/, ""));
     }
     const library = [...(lists?.pages ?? []), ...(lists?.workspaces ?? [])].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
@@ -399,7 +399,7 @@ export function HomeView({
         key: `lib:${r.id}`,
         title: r.title,
         icon: canvas ? <SLOT_ICONS.Workspace size={15} weight="duotone" /> : <FileText size={15} weight="duotone" />,
-        meta: <>{canvas ? "Workspace" : "Page"} · <RelativeTime at={r.updated_at} /></>,
+        meta: canvas ? "Workspace" : "Page",
         run: () => (canvas ? openWorkspace(r.id) : openReport(r.id, null, true)),
       });
     }
@@ -409,14 +409,16 @@ export function HomeView({
   const pages = lists?.pages ?? [];
   const boards = lists?.workspaces ?? [];
   const unused = TRIES.filter((t) => (t.key === "page" ? pages.length === 0 : t.key === "workspace" ? boards.length === 0 : t.key === "routine" ? !upcoming.length : t.key === "team" ? agents.length <= 2 : t.key === "quest"));
-  const tries = fresh ? TRIES : lists !== null && recentRows.length < 2 ? unused.slice(0, ROWS - recentRows.length) : [];
+  const tries = fresh ? TRIES : lists !== null && recentRows.length < 2 ? unused.slice(0, Math.min(4, ROWS - recentRows.length)) : [];
   const next = upcoming[0] ?? null;
   const nextAgent = next ? byId.get(next.agent_id) : undefined;
+  const short = boxHeight > 0 && boxHeight < 520;
+  const fitViewport = !short && !(teachMe.length > 0 && boxHeight > 0 && boxHeight < 680);
 
   return (
-    <div ref={scrollRef} className="@container/home flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-w-paper">
-      <div className={cn("mx-auto flex w-full max-w-216 min-w-0 flex-1 flex-col px-3.5 @sm/home:px-4 @lg/home:px-6", short ? "pb-4 pt-3.5" : "pb-6 pt-5 @lg/home:pt-6 @2xl/home:pt-[clamp(1.25rem,5vh,3.5rem)]")}>
-        <div className="w-full min-w-0">
+    <div ref={scrollRef} className={cn("@container/home flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-w-paper", fitViewport && "@2xl/home:overflow-hidden")}>
+      <div className={cn("mx-auto flex w-full max-w-216 min-w-0 flex-1 flex-col px-3.5 @sm/home:px-4 @lg/home:px-6", fitViewport && "@2xl/home:h-full @2xl/home:min-h-0", short ? "pb-4 pt-3.5" : "pb-5 pt-5 @lg/home:pt-6 @2xl/home:pt-[clamp(1.25rem,4vh,2.75rem)]")}>
+        <div className="w-full min-w-0 shrink-0">
           <motion.header {...fade(0)} className="@2xl/home:text-center">
             <h1 className={cn(PIXEL, "text-balance text-w-xl leading-tight text-w-strong @2xl/home:text-[1.75rem]")}>{greeting(meName, fresh)}</h1>
             <p className="mt-2 flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 text-w-sm text-w-text2 @2xl/home:justify-center">
@@ -483,8 +485,8 @@ export function HomeView({
                   ariaLabel="Send to"
                   value={agent.id}
                   onChange={pick}
-                  options={agents.map((a) => ({ value: a.id, label: a.name, hint: a.id === mainId ? "Main" : undefined, icon: <AgentFace agent={a} size={16} rounded="rounded-[0.3rem]" /> }))}
-                  className="w-auto min-w-0 max-w-[min(12rem,100%)] border-transparent bg-transparent shadow-none hover:bg-w-sand"
+                  options={agents.map((a) => ({ value: a.id, label: a.name, hint: a.id === mainId ? "Main" : undefined, icon: <AgentFace agent={a} size="1.125rem" rounded="rounded-md" /> }))}
+                  className="w-auto min-w-0 max-w-[min(12rem,100%)] gap-1.5! rounded-lg! border-transparent! bg-transparent! px-2! font-medium text-w-strong! shadow-none! hover:bg-w-sand! data-[state=open]:bg-w-sand!"
                 />
                 <AnimatePresence initial={false}>
                   {failed && (
@@ -521,7 +523,7 @@ export function HomeView({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1, transition: { duration: 0.2, ease: EASE_SMOOTH, delay: 0.1 } }}
               exit={{ opacity: 0, transition: { duration: 0.12 } }}
-              className="mt-6 flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border-2 border-w-line bg-w-card/70 py-1.5 pl-3.5 pr-1.5"
+              className="mt-5 flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border-2 border-w-line bg-w-card/70 py-1.5 pl-3.5 pr-1.5"
             >
               <Eye size={16} weight="duotone" className="shrink-0 text-w-muted" />
               <span className="text-w-sm font-semibold text-w-strong">
@@ -555,7 +557,7 @@ export function HomeView({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1, transition: { duration: 0.2, ease: EASE_SMOOTH, delay: 0.08 } }}
               exit={{ opacity: 0, transition: { duration: 0.12 } }}
-              className="mt-6 rounded-xl border-2 border-w-line bg-w-card/70 p-3.5"
+              className="mt-5 shrink-0 rounded-xl border-2 border-w-line bg-w-card/70 p-3.5"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2">
@@ -589,14 +591,14 @@ export function HomeView({
                         disabled={startingFlow !== null || sending}
                         onClick={() => void startTeachMe(item.key, item.prompt)}
                         className={cn(
-                          "group/teach relative flex w-full items-center gap-2.5 rounded-lg border border-transparent px-2 py-2 text-left transition-colors duration-150 hover:border-w-line hover:bg-w-paper disabled:opacity-60",
+                          "group/teach relative flex w-full items-center gap-3 rounded-lg border border-transparent px-2.5 py-2 text-left transition-colors duration-150 hover:border-w-line hover:bg-w-paper disabled:opacity-60",
                           FOCUS,
                           "focus-visible:ring-offset-0",
                         )}
                       >
-                        <span className="grid size-6 shrink-0 place-items-center rounded-md bg-w-sand text-w-text2 transition-colors duration-150 group-hover/teach:text-w-strong">
-                          <FlowIcon size={14} weight="duotone" />
-                        </span>
+                        <LeadIcon className="group-hover/teach:text-w-strong">
+                          <FlowIcon size={15} weight="duotone" />
+                        </LeadIcon>
                         <span className="min-w-0 flex-1 pr-5">
                           <span className="block truncate text-w-sm font-medium text-w-text group-hover/teach:text-w-strong">
                             {activeItem ? <Shimmer>Starting</Shimmer> : item.title}
@@ -614,98 +616,118 @@ export function HomeView({
         </AnimatePresence>
 
         {fresh && (
-          <div className={cn("grid grid-cols-1 gap-x-10 gap-y-8 @2xl/home:grid-cols-2", short ? "mt-6" : "mt-10")}>
+          <div className={cn("grid min-h-0 flex-1 content-start grid-cols-1 gap-x-10 gap-y-6 @2xl/home:grid-cols-2", fitViewport && "@2xl/home:content-stretch @2xl/home:grid-rows-[minmax(0,1fr)]", short ? "mt-5" : "mt-8")}>
             {[
               { id: "home-start", title: "Get started", items: TRIES.slice(0, 3) },
               { id: "home-more", title: "Make it yours", items: TRIES.slice(3) },
             ].map((g, i) => (
-              <motion.section key={g.id} {...fade(3 + i)} aria-labelledby={g.id}>
+              <motion.section key={g.id} {...fade(3 + i)} aria-labelledby={g.id} className={cn("flex min-h-0 flex-col", fitViewport ? "max-h-72 @2xl/home:max-h-none" : "max-h-72")}>
                 <SectionHead id={g.id} title={g.title} />
-                <ul className="-mx-1.5 mt-1">
-                  {g.items.map((t) => (
-                    <TryRow key={t.key} item={t} onClick={() => pickTry(t)} />
-                  ))}
-                </ul>
+                <ScrollDeck>
+                  <ul className="space-y-0.5">
+                    {g.items.map((t) => (
+                      <TryRow key={t.key} item={t} onClick={() => pickTry(t)} />
+                    ))}
+                  </ul>
+                </ScrollDeck>
               </motion.section>
             ))}
           </div>
         )}
 
-        <div className={cn("grid grid-cols-1 gap-x-10 gap-y-8 @2xl/home:grid-cols-2", fresh && "hidden", short ? "mt-5" : showAway ? "mt-6" : "mt-8")}>
-          <motion.section {...fade(3)} aria-labelledby="home-needs">
-            <SectionHead id="home-needs" title="Needs you" count={needsTotal} />
+        <div className={cn("grid min-h-0 flex-1 content-start grid-cols-1 gap-x-10 gap-y-6 @2xl/home:grid-cols-2", fitViewport && "@2xl/home:content-stretch @2xl/home:grid-rows-[minmax(0,1fr)]", fresh && "hidden", short ? "mt-5" : showAway ? "mt-6" : "mt-8")}>
+          <motion.section {...fade(3)} aria-labelledby="home-needs" className={cn("flex min-h-0 flex-col", fitViewport ? "max-h-72 @2xl/home:max-h-none" : "max-h-72")}>
+            <SectionHead
+              id="home-needs"
+              title="Needs you"
+              count={needsTotal}
+              action={needsTotal > 0 ? { label: needsMore > 0 ? `${needsMore} more` : "See all", run: todos.length > 0 && asks.length === 0 ? onSeeAway : onSeeAllNotes } : undefined}
+            />
             {needsTotal === 0 && doneTodos.length === 0 ? (
-              <div className="-mx-1.5 mt-1 flex items-center gap-2.5 rounded-lg px-1.5 py-1.5">
-                <CheckCircle size={20} weight="duotone" className="shrink-0 text-w-ok" />
+              <div className="-mx-2.5 mt-1.5 flex items-center gap-3 rounded-lg px-2.5 py-2">
+                <LeadIcon tone="ok">
+                  <CheckCircle size={16} weight="duotone" />
+                </LeadIcon>
                 <span className="min-w-0">
                   <span className="block text-w-sm font-medium text-w-text">You are all caught up</span>
-                  <span className="block text-w-2xs font-medium text-w-muted">Questions and finished tasks land here.</span>
+                  <span className="mt-0.5 block text-w-2xs font-medium text-w-muted">Questions and finished tasks land here.</span>
                 </span>
               </div>
             ) : (
-              <ul className="-mx-1.5 mt-1">
-                <AnimatePresence initial={false}>
-                  {[...todoRows, ...doneTodos.filter((t) => !todoRows.includes(t))].slice(0, NEEDS_ROWS).map((todo) => {
-                    const done = decided.has(todo.id);
-                    return (
-                      <motion.li key={`todo:${todo.id}`} layout="position" exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } }} className="flex items-center gap-2.5 rounded-lg px-1.5 py-1.5">
-                        <span className="grid size-6 shrink-0 place-items-center rounded-md bg-w-lemon text-w-warn">
-                          <ListChecks size={14} weight="duotone" />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className={cn("line-clamp-2 text-w-sm font-medium leading-snug", done ? "text-w-text2" : "text-w-text")}>{todo.text}</span>
-                          <span className="mt-1 block text-w-2xs font-medium leading-none text-w-warn">Waiting for your okay</span>
-                        </span>
-                        <AnimatePresence mode="popLayout" initial={false}>
-                          {done ? (
-                            <motion.span key="done" initial={{ opacity: 0, transform: "scale(0.8)" }} animate={{ opacity: 1, transform: "scale(1)" }} transition={{ type: "spring", duration: 0.3, bounce: 0.3 }} className="inline-flex max-w-[40%] shrink-0 items-center gap-1 text-w-xs font-semibold text-w-ok">
-                              <Check size={13} weight="bold" className="shrink-0" />
-                              <span className="truncate">{todo.action}</span>
-                            </motion.span>
-                          ) : (
-                            <motion.button key="act" exit={{ opacity: 0, transform: "scale(0.9)", transition: { duration: 0.1 } }} type="button" disabled={busyTodo === todo.id} onClick={() => void approve(todo.id)} className={cn(BTN_SECONDARY_SM, "h-7! max-w-[40%] shrink-0 px-2!")}>
-                              <span className="truncate">{busyTodo === todo.id ? <Shimmer>Sending</Shimmer> : failedTodo === todo.id ? "Try again" : todo.action}</span>
-                            </motion.button>
-                          )}
-                        </AnimatePresence>
-                      </motion.li>
-                    );
-                  })}
-                  {askRows.map((e) => {
-                    const who = e.agent_id ? byId.get(e.agent_id) : undefined;
-                    const ask = itemOf.get(e.seq)?.kind === "ask";
-                    return (
-                      <NoteRow
-                        key={e.seq}
-                        event={e}
-                        lead={who ? <AgentFace agent={who} size={24} rounded="rounded-md" /> : <span className="grid size-6 place-items-center rounded-md bg-w-sand text-w-text2"><ChatCircleDots size={14} weight="duotone" /></span>}
-                        title={describeNotification(e, agentNames)}
-                        ask={ask}
-                        onOpen={() => {
-                          if (!ask) clearNote(e.seq);
-                          onOpenNote(e);
-                        }}
-                        onClear={ask ? undefined : () => clearNote(e.seq)}
-                      />
-                    );
-                  })}
-                </AnimatePresence>
-              </ul>
+              <ScrollDeck>
+                <ul className="space-y-0.5">
+                  <AnimatePresence initial={false}>
+                    {[...todoRows, ...doneTodos.filter((t) => !todoRows.includes(t))].slice(0, NEEDS_ROWS).map((todo) => {
+                      const done = decided.has(todo.id);
+                      return (
+                        <motion.li key={`todo:${todo.id}`} data-home-row="" layout="position" exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } }} className="relative z-1 flex items-start gap-3 rounded-lg px-2.5 py-2">
+                          <span className="mt-0.5 flex shrink-0">
+                            <LeadIcon tone="warn">
+                              <ListChecks size={15} weight="duotone" />
+                            </LeadIcon>
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className={cn("line-clamp-2 text-w-sm font-medium leading-snug", done ? "text-w-text2" : "text-w-text")}>{todo.text}</span>
+                            <span className="mt-1 block text-w-2xs font-medium leading-none text-w-warn">Waiting for your okay</span>
+                          </span>
+                          <AnimatePresence mode="popLayout" initial={false}>
+                            {done ? (
+                              <motion.span key="done" initial={{ opacity: 0, transform: "scale(0.8)" }} animate={{ opacity: 1, transform: "scale(1)" }} transition={{ type: "spring", duration: 0.3, bounce: 0.3 }} className="mt-0.5 inline-flex max-w-[40%] shrink-0 items-center gap-1 text-w-xs font-semibold text-w-ok">
+                                <Check size={13} weight="bold" className="shrink-0" />
+                                <span className="truncate">{todo.action}</span>
+                              </motion.span>
+                            ) : (
+                              <motion.button key="act" exit={{ opacity: 0, transform: "scale(0.9)", transition: { duration: 0.1 } }} type="button" disabled={busyTodo === todo.id} onClick={() => void approve(todo.id)} className={cn(BTN_SECONDARY_SM, "mt-0.5 h-7! max-w-[40%] shrink-0 px-2!")}>
+                                <span className="truncate">{busyTodo === todo.id ? <Shimmer>Sending</Shimmer> : failedTodo === todo.id ? "Try again" : todo.action}</span>
+                              </motion.button>
+                            )}
+                          </AnimatePresence>
+                        </motion.li>
+                      );
+                    })}
+                    {askRows.map((e) => {
+                      const who = e.agent_id ? byId.get(e.agent_id) : undefined;
+                      const ask = itemOf.get(e.seq)?.kind === "ask";
+                      return (
+                        <NoteRow
+                          key={e.seq}
+                          event={e}
+                          lead={who ? <AgentFace agent={who} size="1.75rem" rounded="rounded-lg" /> : <LeadIcon><ChatCircleDots size={15} weight="duotone" /></LeadIcon>}
+                          title={describeNotification(e, agentNames)}
+                          ask={ask}
+                          onOpen={() => {
+                            if (!ask) clearNote(e.seq);
+                            onOpenNote(e);
+                          }}
+                          onClear={ask ? undefined : () => clearNote(e.seq)}
+                        />
+                      );
+                    })}
+                  </AnimatePresence>
+                </ul>
+              </ScrollDeck>
             )}
-            {needsMore > 0 && <MoreLink label={`${needsMore} more`} onClick={todos.length > todoRows.length ? onSeeAway : onSeeAllNotes} />}
           </motion.section>
 
-          <motion.section {...fade(4)} aria-labelledby="home-recent">
+          <motion.section {...fade(4)} aria-labelledby="home-recent" className={cn("flex min-h-0 flex-col", fitViewport ? "max-h-72 @2xl/home:max-h-none" : "max-h-72")}>
             <SectionHead id="home-recent" title={recentRows.length ? "Recent" : "Things to try"} />
             {lists === null && recentRows.length === 0 ? null : (
-              <ul className="-mx-1.5 mt-1">
-                {recentRows.map((row) => (
-                  <Row key={row.key} lead={<Glyph>{row.icon}</Glyph>} title={row.title} meta={row.meta ?? undefined} onClick={row.run} />
-                ))}
-                {tries.map((t) => (
-                  <TryRow key={t.key} item={t} onClick={() => pickTry(t)} />
-                ))}
-              </ul>
+              <ScrollDeck>
+                <ul className="space-y-0.5">
+                  {recentRows.map((row) => (
+                    <Row
+                      key={row.key}
+                      lead={row.agent ? <AgentFace agent={row.agent} size="1.75rem" rounded="rounded-lg" /> : <LeadIcon className="group-hover/row:text-w-strong">{row.icon}</LeadIcon>}
+                      title={row.title}
+                      meta={row.meta ?? undefined}
+                      onClick={row.run}
+                    />
+                  ))}
+                  {tries.map((t) => (
+                    <TryRow key={t.key} item={t} onClick={() => pickTry(t)} />
+                  ))}
+                </ul>
+              </ScrollDeck>
             )}
           </motion.section>
         </div>
@@ -714,34 +736,154 @@ export function HomeView({
   );
 }
 
-function MoreLink({ label, onClick }: { label: string; onClick: () => void }) {
+function LeadIcon({ children, tone = "plain", className }: { children: ReactNode; tone?: "plain" | "warn" | "ok"; className?: string }) {
   return (
-    <button type="button" onClick={onClick} className={cn("mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-w-xs font-semibold text-w-text2 transition-colors hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0")}>
-      {label}
-      <ArrowRight size={12} weight="bold" />
-    </button>
+    <span
+      className={cn(
+        "grid size-7 shrink-0 place-items-center rounded-lg ring-1 ring-inset ring-w-line2 transition-colors duration-150",
+        tone === "warn" ? "bg-w-lemon/80 text-w-warn" : tone === "ok" ? "bg-w-mint text-w-ok" : "bg-w-sand/90 text-w-text2",
+        className,
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+function ScrollDeck({ children }: { children: ReactNode }) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const thumbRef = useRef<HTMLSpanElement>(null);
+  const [canUp, setCanUp] = useState(false);
+  const [canDown, setCanDown] = useState(false);
+  const [scrollable, setScrollable] = useState(false);
+  const [scrolling, setScrolling] = useState(false);
+  const scrollTimer = useRef(0);
+
+  const sync = useCallback(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const max = el.scrollHeight - el.clientHeight;
+    const can = max > 4;
+    const up = el.scrollTop > 4;
+    const down = max - el.scrollTop > 4;
+    setScrollable((cur) => (cur === can ? cur : can));
+    setCanUp((cur) => (cur === up ? cur : up));
+    setCanDown((cur) => (cur === down ? cur : down));
+    const thumb = thumbRef.current;
+    if (thumb && can) {
+      const ratio = Math.max(0.18, Math.min(1, el.clientHeight / el.scrollHeight));
+      const progress = el.scrollTop / max;
+      thumb.style.height = `${ratio * 100}%`;
+      thumb.style.top = `${progress * (1 - ratio) * 100}%`;
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    sync();
+    const el = viewportRef.current;
+    if (!el) return;
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
+    ro?.observe(el);
+    if (el.firstElementChild) ro?.observe(el.firstElementChild);
+    const mo = typeof MutationObserver === "function" ? new MutationObserver(sync) : null;
+    mo?.observe(el, { childList: true, subtree: true });
+    return () => {
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  }, [sync]);
+
+  useEffect(() => () => window.clearTimeout(scrollTimer.current), []);
+
+  const onScroll = () => {
+    sync();
+    setScrolling(true);
+    window.clearTimeout(scrollTimer.current);
+    scrollTimer.current = window.setTimeout(() => setScrolling(false), 600);
+  };
+
+  const nudgeDown = () => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const calm = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollBy({ top: Math.max(120, Math.round(el.clientHeight * 0.65)), behavior: calm ? "auto" : "smooth" });
+  };
+
+  return (
+    <div className="group/deck relative -mx-2.5 mt-1 flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        ref={viewportRef}
+        onScroll={onScroll}
+        className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain py-1 scrollbar-none"
+      >
+        <Glide hover="[data-home-row]" className="rounded-lg bg-w-sand/85" />
+        {children}
+      </div>
+      <div
+        aria-hidden
+        className={cn(
+          "pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-linear-to-b from-w-paper via-w-paper/80 to-transparent transition-opacity duration-200 ease-w-out motion-reduce:transition-none",
+          canUp ? "opacity-100" : "opacity-0",
+        )}
+      />
+      <div
+        aria-hidden
+        className={cn(
+          "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-11 bg-linear-to-t from-w-paper via-w-paper/90 to-transparent transition-opacity duration-200 ease-w-out motion-reduce:transition-none",
+          canDown ? "opacity-100" : "opacity-0",
+        )}
+      />
+      {scrollable && (
+        <div
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute bottom-2 right-0.5 top-2 z-20 w-1 rounded-sm transition-opacity duration-200 ease-w-out motion-reduce:transition-none",
+            scrolling ? "opacity-90" : "opacity-0 group-hover/deck:opacity-75",
+          )}
+        >
+          <span ref={thumbRef} className="absolute inset-x-0 top-0 block rounded-sm bg-w-line2" />
+        </div>
+      )}
+      <AnimatePresence>
+        {canDown && (
+          <motion.button
+            key="more"
+            type="button"
+            onClick={nudgeDown}
+            initial={{ opacity: 0, y: 6, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.18, ease: EASE_SMOOTH } }}
+            exit={{ opacity: 0, y: 4, scale: 0.96, transition: { duration: 0.12, ease: EASE_SMOOTH } }}
+            aria-label="Scroll for more"
+            className={cn(
+              "absolute bottom-1.5 left-1/2 z-20 inline-flex h-6 -translate-x-1/2 items-center gap-1 rounded-md border border-w-line2 bg-w-card/95 px-2 text-w-3xs font-semibold text-w-text2 shadow-[0_2px_0_rgb(var(--w-line2)),0_6px_14px_-6px_rgb(0_0_0/0.25)] transition-[border-color,color,background-color,transform,translate] duration-150 ease-w-out hover:border-w-ink hover:bg-w-sand hover:text-w-strong group-hover/deck:border-w-ink/70 group-hover/deck:text-w-strong active:translate-y-px motion-reduce:transition-none",
+              FOCUS,
+              "focus-visible:ring-offset-0",
+            )}
+          >
+            <CaretDown size={11} weight="bold" />
+            <span>More</span>
+          </motion.button>
+        )}
+      </AnimatePresence>
+    </div>
   );
 }
 
 function TryRow({ item, onClick }: { item: Try; onClick: () => void }) {
   return (
     <li>
-      <button type="button" onClick={onClick} className={cn("group/try relative flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left transition-colors duration-150 hover:bg-w-sand/70", FOCUS, "focus-visible:ring-offset-0")}>
-        <span className="grid size-6 shrink-0 place-items-center rounded-md bg-w-sand text-w-text2 transition-colors duration-150 group-hover/try:text-w-strong">
-          <item.icon size={14} weight="duotone" />
-        </span>
+      <button type="button" data-home-row="" onClick={onClick} className={cn("group/try relative z-1 flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors duration-150", FOCUS, "focus-visible:ring-offset-0")}>
+        <LeadIcon className="group-hover/try:text-w-strong">
+          <item.icon size={15} weight="duotone" />
+        </LeadIcon>
         <span className="min-w-0 flex-1 pr-5">
-          <span className="block truncate text-w-sm font-medium text-w-text group-hover/try:text-w-strong">{item.title}</span>
+          <span className="block truncate text-w-sm font-medium leading-snug text-w-text group-hover/try:text-w-strong">{item.title}</span>
           <span className="mt-0.5 block truncate text-w-2xs font-medium text-w-muted">{item.line}</span>
         </span>
-        <CaretRight size={13} weight="bold" className="absolute right-2 top-1/2 -translate-y-1/2 text-w-muted opacity-0 transition-opacity duration-150 group-hover/try:opacity-100 group-focus-visible/try:opacity-100" />
+        <CaretRight size={13} weight="bold" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-w-muted opacity-0 transition-opacity duration-150 group-hover/try:opacity-100 group-focus-visible/try:opacity-100" />
       </button>
     </li>
   );
-}
-
-function Glyph({ children }: { children: ReactNode }) {
-  return <span className="grid size-6 shrink-0 place-items-center text-w-text2">{children}</span>;
 }
 
 function Chip({ icon: Glyph, label, onClick }: { icon: Icon; label: string; onClick: () => void }) {
@@ -755,14 +897,14 @@ function Chip({ icon: Glyph, label, onClick }: { icon: Icon; label: string; onCl
 
 function SectionHead({ id, icon: Glyph, title, count, quiet, action }: { id: string; icon?: Icon; title: string; count?: number; quiet?: boolean; action?: { label: string; run: () => void } }) {
   return (
-    <div className="flex h-7 items-center gap-2">
+    <div className="flex h-7 shrink-0 items-center gap-2">
       {Glyph && <Glyph size={15} weight="duotone" className="shrink-0 text-w-muted" />}
       <h2 id={id} className="text-w-sm font-semibold text-w-strong">
         {title}
       </h2>
-      {count !== undefined && count > 0 && <span className={cn("grid h-4.5 min-w-4.5 place-items-center rounded-[0.3rem] px-1.5 text-w-3xs font-semibold tabular-nums", quiet ? "bg-w-sand text-w-text2" : "bg-w-lemon text-w-warn")}>{count}</span>}
+      {count !== undefined && count > 0 && <span className={cn("grid h-5 min-w-5 place-items-center rounded-md px-1.5 text-w-3xs font-semibold tabular-nums", quiet ? "bg-w-sand text-w-text2" : "bg-w-lemon text-w-warn")}>{count}</span>}
       {action && (
-        <button type="button" onClick={action.run} className={cn("ml-auto inline-flex items-center gap-0.5 rounded-md text-w-xs font-semibold text-w-text2 transition-colors hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0")}>
+        <button type="button" onClick={action.run} className={cn("ml-auto inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-w-xs font-semibold text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0")}>
           {action.label}
           <ArrowRight size={12} weight="bold" />
         </button>
@@ -784,8 +926,8 @@ function NoteRow({ event, lead, title, ask, className, onOpen, onClear }: { even
   const pr = typeof event.payload.pr_url === "string" ? event.payload.pr_url : null;
   const todo = event.type === "todo.nudge" && typeof event.payload.todo_id === "string" ? event.payload.todo_id : null;
   return (
-    <motion.li layout="position" exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } }} className={cn("group/note relative flex flex-wrap items-start gap-x-2.5 gap-y-2 rounded-lg px-1.5 py-1.5 transition-colors duration-150 hover:bg-w-sand/70", className)}>
-      <span className="flex shrink-0 items-center pt-px">{lead}</span>
+    <motion.li data-home-row="" layout="position" exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } }} className={cn("group/note relative z-1 flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg px-2.5 py-2 transition-colors duration-150", className)}>
+      <span className="mt-0.5 flex shrink-0">{lead}</span>
       <button type="button" onClick={onOpen} className={cn("min-w-0 flex-1 rounded-md text-left", FOCUS, "focus-visible:ring-offset-0")}>
         <span className="line-clamp-2 wrap-break-word text-w-sm font-medium leading-snug text-w-text group-hover/note:text-w-strong">{title}</span>
         <span className="mt-1 flex items-center gap-1.5 text-w-2xs font-medium leading-none text-w-muted">
@@ -794,7 +936,7 @@ function NoteRow({ event, lead, title, ask, className, onOpen, onClear }: { even
         </span>
       </button>
       {(pr || onClear) && (
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="mt-0.5 flex shrink-0 items-center gap-1">
           {pr && <PrLink href={pr} />}
           {onClear && (
             <button type="button" onClick={onClear} aria-label="Clear" className={cn("grid size-7 place-items-center rounded-md text-w-muted opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-w-mint hover:text-w-ok focus-visible:opacity-100 group-hover/note:opacity-100 active:bg-w-ok/20 pointer-coarse:opacity-100", FOCUS, "focus-visible:ring-offset-0")}>
@@ -804,7 +946,7 @@ function NoteRow({ event, lead, title, ask, className, onOpen, onClear }: { even
         </div>
       )}
       {todo && (
-        <div className="basis-full pl-8.5">
+        <div className="basis-full pl-10">
           <TodoNudgeActions todoId={todo} onOpen={() => focusTodo(todo)} />
         </div>
       )}
@@ -814,15 +956,15 @@ function NoteRow({ event, lead, title, ask, className, onOpen, onClear }: { even
 
 function Row({ lead, title, sub, meta, action, wrap, className, onClick }: { lead: ReactNode; title: string; sub?: ReactNode; meta?: ReactNode; action?: ReactNode; wrap?: boolean; className?: string; onClick: () => void }) {
   const button = (
-      <button type="button" onClick={onClick} title={wrap ? undefined : title} className={cn("group/row relative flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left transition-colors duration-150 hover:bg-w-sand/70", FOCUS, "focus-visible:ring-offset-0")}>
-        <span className="flex shrink-0 items-center self-start pt-px">{lead}</span>
-        <span className="min-w-0 flex-1">
-          <span className={cn("text-w-sm font-medium text-w-text group-hover/row:text-w-strong", wrap ? "line-clamp-2" : "block truncate")}>{title}</span>
-          {sub && <span className="mt-0.5 block truncate text-w-2xs font-medium text-w-muted">{sub}</span>}
-        </span>
-        {meta && <span className="shrink-0 self-start pt-0.5 text-w-2xs font-medium text-w-muted transition-opacity duration-150 group-hover/row:opacity-0">{meta}</span>}
-        <CaretRight size={13} weight="bold" className="absolute right-2 top-1/2 -translate-y-1/2 text-w-muted opacity-0 transition-opacity duration-150 group-hover/row:opacity-100 group-focus-visible/row:opacity-100" />
-      </button>
+    <button type="button" data-home-row="" onClick={onClick} title={wrap ? undefined : title} className={cn("group/row relative z-1 flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors duration-150", FOCUS, "focus-visible:ring-offset-0")}>
+      <span className="flex shrink-0">{lead}</span>
+      <span className="min-w-0 flex-1">
+        <span className={cn("text-w-sm font-medium leading-snug text-w-text group-hover/row:text-w-strong", wrap ? "line-clamp-2" : "block truncate")}>{title}</span>
+        {sub && <span className="mt-0.5 block truncate text-w-2xs font-medium text-w-muted">{sub}</span>}
+      </span>
+      {meta && <span className="shrink-0 text-w-2xs font-medium text-w-muted transition-opacity duration-150 group-hover/row:opacity-0">{meta}</span>}
+      <CaretRight size={13} weight="bold" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-w-muted opacity-0 transition-opacity duration-150 group-hover/row:opacity-100 group-focus-visible/row:opacity-100" />
+    </button>
   );
   return (
     <li className={cn(action ? "flex items-center gap-1" : undefined, className)}>

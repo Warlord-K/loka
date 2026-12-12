@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Glide from "./glide";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { CaretLeft, CaretRight, Info, MagnifyingGlass, Tray, X, type Icon } from "@phosphor-icons/react";
@@ -190,9 +190,12 @@ export function SettingsShell({
   const strip = useRef<HTMLDivElement>(null);
   const navList = useRef<HTMLDivElement>(null);
   const navLayoutId = useId();
-  useEffect(() => {
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    const smooth = mounted.current;
+    mounted.current = true;
     scroller.current?.scrollTo({ top: 0 });
-    scrollWithin(navList.current?.querySelector(`[data-side="${CSS.escape(active)}"]`), { block: "nearest", smooth: true });
+    scrollWithin(navList.current?.querySelector(`[data-side="${CSS.escape(active)}"]`), { block: "nearest", smooth });
     const chip = strip.current?.querySelector<HTMLElement>(`[data-nav="${CSS.escape(active)}"]`);
     if (chip && strip.current) strip.current.scrollTo({ left: chip.offsetLeft - 16 });
   }, [active]);

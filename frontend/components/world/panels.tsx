@@ -1458,7 +1458,7 @@ export function HistoryPanel({
       aria-label="Session history"
       className={cn(!embedded && WINDOW, pane && "rounded-none border-0 shadow-none ring-0", "@container/history pointer-events-auto flex h-full min-h-0 w-full flex-col overflow-hidden")}
     >
-      {!embedded && <WindowHeader title="Session history" subtitle="Every main conversation, task, review and aside." actions={sideToggle} onClose={onClose} />}
+      {!embedded && <WindowHeader title="Session history" subtitle="Every main conversation, task, review and aside." onClose={onClose} />}
       <div className="flex min-h-0 flex-1 flex-col @2xl/history:flex-row">
         <div
           style={historyPane.style}
@@ -1472,17 +1472,17 @@ export function HistoryPanel({
             SIDEBAR,
           )}
         >
-          <div className={cn("shrink-0 space-y-2 border-b border-w-line/70 px-3 py-2.5", fixedAgentId && "bg-w-paper/50")}>
+          <div className={cn("flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-w-line/70 px-3 py-2.5", fixedAgentId && "bg-w-paper/50")}>
+            <FilterField value={filter} onChange={setFilter} placeholder="Filter sessions" className="min-w-36 flex-1 max-w-64" />
             {!fixedAgentId && (
               <WSelect
                 ariaLabel="Whose sessions"
-                className="w-full"
+                className="w-auto max-w-36 shrink-0"
                 value={agentId}
                 onChange={(id) => onNavigate(() => setAgentId(id))}
                 options={[{ value: "", label: "Everyone" }, ...agents.map((a) => ({ value: a.id, label: a.name }))]}
               />
             )}
-            <FilterField value={filter} onChange={setFilter} placeholder="Filter sessions" />
           </div>
           <ul className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3 pt-1.5">
             {!listed && <li><ListSkeleton rows={6} compact label="Loading sessions" /></li>}
@@ -1626,12 +1626,16 @@ export function QuestBoard({
   viewer,
   onOpenAgent,
   onOpenQuest,
+  createSignal = 0,
+  hideCreateButton = false,
 }: {
   active?: boolean;
   agents: WorldAgent[];
   viewer: QuestViewer | null;
   onOpenAgent: (id: string) => void;
   onOpenQuest: (task: TaskBrief) => void;
+  createSignal?: number;
+  hideCreateButton?: boolean;
 }) {
   const tasks = useLiveQuests() ?? [];
   const setTasks = useSetLiveQuests();
@@ -1641,6 +1645,9 @@ export function QuestBoard({
   const [who, setWho] = useState<QuestWho>(readWho);
   const [person, setPerson] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  useEffect(() => {
+    if (createSignal > 0) setCreating(true);
+  }, [createSignal]);
   const pickWho = (next: QuestWho) => {
     setWho(next);
     setPerson(null);
@@ -1725,7 +1732,7 @@ export function QuestBoard({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-4 sm:px-5">
-        <FilterField value={filter} onChange={setFilter} placeholder="Filter tasks" className="w-full max-w-xs" />
+        <FilterField value={filter} onChange={setFilter} placeholder="Filter tasks" className="min-w-36 max-w-64 flex-1" />
         {filter && <span className="shrink-0 text-w-xs tabular-nums text-w-muted">{shown.length} of {tasks.length}</span>}
         {!SOLO && <div role="radiogroup" aria-label="Whose tasks" className={cn(SEGMENT, "ml-auto")}>
           {WHO.map(([value, label]) => (
@@ -1735,7 +1742,7 @@ export function QuestBoard({
           ))}
         </div>}
         {(who === "all" || who === "agents") && <ScopeToggle others={others} className={SOLO ? "ml-auto" : undefined} />}
-        {canCreateTask && (
+        {canCreateTask && !hideCreateButton && (
           <button type="button" onClick={() => setCreating(true)} className={BTN_PRIMARY_SM}>
             <Plus size={13} weight="bold" />
             New task
@@ -1967,8 +1974,8 @@ export function QuestBoard({
 function NoteIcon({ type, error, agent }: { type: string; error: boolean; agent?: WorldAgent }) {
   if (type === "slack.notification")
     return (
-      <span role="img" aria-label="Slack" className="mt-px grid h-9 w-9 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]">
-        <SlackMark size={15} />
+      <span role="img" aria-label="Slack" className="grid size-9 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]">
+        <SlackMark size={16} />
       </span>
     );
   return <EventMark glyph={eventGlyph(type, error)} agent={agent} size={36} />;
@@ -2090,7 +2097,7 @@ export function openNotification(e: WorldEvent, onOpenAgent: (id: string) => voi
   }
   else if (e.type === "runner.disk_low") requestSetup("storage");
   else if (roomAsk(e)) openRoomAsk(roomAsk(e)!, e.agent_id);
-  else if ((e.type.startsWith("action.") || e.type === "task.assigned" || e.type === "task.updated") && e.task_id)
+  else if ((e.type.startsWith("task.") || e.type.startsWith("action.") || e.type.startsWith("review.") || e.type === "attention.requested") && e.task_id)
     window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: e.task_id, agentId: e.agent_id } }));
   else if (e.agent_id) onOpenAgent(e.agent_id);
   else return false;
@@ -2214,23 +2221,25 @@ export function NotificationsPanel({
         {list.map(({ event: e, seqs }, i) => {
           const pr = typeof e.payload.pr_url === "string" ? (e.payload.pr_url as string) : null;
           return (
-            <li key={e.seq} style={i < 10 ? { animationDelay: `${i * 30}ms` } : undefined} className="group relative flex flex-wrap items-start gap-x-3 gap-y-2 px-3 py-2.5 transition-colors hover:bg-w-sand/40 motion-safe:animate-w-row-in">
-              <NoteIcon type={e.type} error={typeof e.payload.error === "string" && !!e.payload.error} agent={e.agent_id ? byId.get(e.agent_id) : undefined} />
+            <li key={e.seq} style={i < 10 ? { animationDelay: `${i * 30}ms` } : undefined} className="group relative flex flex-wrap items-start gap-x-3 gap-y-2 px-3.5 py-2.5 transition-colors hover:bg-w-sand/40 motion-safe:animate-w-row-in">
+              <span className="mt-0.5 flex shrink-0">
+                <NoteIcon type={e.type} error={typeof e.payload.error === "string" && !!e.payload.error} agent={e.agent_id ? byId.get(e.agent_id) : undefined} />
+              </span>
               <button type="button" onClick={() => open(e, seqs)} className={cn("min-w-0 flex-1 rounded-md text-left", FOCUS, "focus-visible:ring-offset-0")}>
                 <span className="line-clamp-3 wrap-break-word text-w-sm leading-snug text-w-text transition-colors group-hover:text-w-strong">
                   {describeNotification(e, names)}
                   {seqs.length > 1 && <span className={cn(TAG_X, "ml-1.5 align-middle")}>x{seqs.length}</span>}
                 </span>
-                <RelativeTime at={e.created_at} className="mt-1 block text-w-2xs leading-none text-w-muted" />
+                <RelativeTime at={e.created_at} className="mt-1 block text-w-2xs font-medium leading-none text-w-muted" />
               </button>
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="mt-0.5 flex shrink-0 items-center gap-1">
                 {pr && (
-                  <a href={pr} target="_blank" rel="noopener noreferrer" className={BTN_PRIMARY_SM}>
+                  <a href={pr} target="_blank" rel="noopener noreferrer" className={cn(BTN_PRIMARY_SM, "h-7! gap-1 px-2!")}>
                     PR
                   </a>
                 )}
                 {view === "open" && (
-                  <button type="button" onClick={() => clear(seqs)} title="Clear" aria-label="Clear" className={cn("grid h-7 w-7 place-items-center rounded-md text-w-muted opacity-0 transition-[opacity,background-color,color] hover:bg-w-mint hover:text-w-ok focus-visible:opacity-100 group-hover:opacity-100 active:bg-w-ok/20 [@media(hover:none)]:opacity-100", FOCUS, "focus-visible:ring-offset-0")}>
+                  <button type="button" onClick={() => clear(seqs)} title="Clear" aria-label="Clear" className={cn("grid size-7 place-items-center rounded-md text-w-muted opacity-0 transition-[opacity,background-color,color] hover:bg-w-mint hover:text-w-ok focus-visible:opacity-100 group-hover:opacity-100 active:bg-w-ok/20 [@media(hover:none)]:opacity-100", FOCUS, "focus-visible:ring-offset-0")}>
                     <Check size={14} weight="bold" />
                   </button>
                 )}

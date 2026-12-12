@@ -4,7 +4,7 @@ import Glide, { TabUnderline } from "./glide";
 import { Activity, Fragment, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal, flushSync } from "react-dom";
 import dynamic from "next/dynamic";
-import { ArrowRight, ShieldCheck, Archive, CalendarDots, CaretDown, CaretLeft, ChatsCircle, Coins, FileText, FolderSimple, FileCode, Globe, Hash, Rss, SquareSplitHorizontal, SquareSplitVertical, Browser as BrowserIcon, ArrowLeft, CaretRight, Waveform, ChatCircleDots, TerminalWindow, ClockCounterClockwise, GitFork, GearSix, MoonStars, Scroll, Sun, SunHorizon, Clock, Sword, Ear, Lightning, Pause, Play, Plus, Warning, X, House, PawPrint, Tree, MapPin, Info, Star, User as UserIcon, UsersThree, UsersFour, MusicNotes, SpeakerHigh, MapTrifold, SidebarSimple, ArrowsIn, ArrowsOut, BellSimple, BookOpenText, PencilSimple, MagnifyingGlass, Check, type Icon as PhosphorIcon } from "@phosphor-icons/react";
+import { ArrowRight, ShieldCheck, Archive, CalendarDots, CaretDown, CaretLeft, ChatsCircle, Coins, FileText, FolderSimple, FileCode, Globe, GraduationCap, Hash, Rss, SquareSplitHorizontal, SquareSplitVertical, Browser as BrowserIcon, ArrowLeft, CaretRight, Waveform, ChatCircleDots, TerminalWindow, ClockCounterClockwise, GitFork, GearSix, MoonStars, Scroll, Sun, SunHorizon, Clock, Sword, Ear, Lightning, Pause, Play, Plus, Warning, X, House, PawPrint, Tree, MapPin, Info, Star, User as UserIcon, UsersThree, UsersFour, MusicNotes, SpeakerHigh, MapTrifold, SidebarSimple, ArrowsIn, ArrowsOut, BellSimple, BookOpenText, PencilSimple, MagnifyingGlass, Check, type Icon as PhosphorIcon } from "@phosphor-icons/react";
 import { MeaningIcon } from "@/lib/meaning-icons";
 import { SOLO } from "@/lib/edition";
 import { cn } from "@/lib/utils";
@@ -200,7 +200,7 @@ import type { Accessory, Trade } from "./types";
 import { LookFields } from "./look-fields";
 import { declaredAccessories, unknownAccessories } from "@/lib/looks";
 import { atLeast, BellButton, SLOT_ICONS, ProfileMenu, Toasts, type BeforeBigWork, type Me, type ProfileAction, type Slot, type Toast } from "./hud";
-import { AppHeader, AppRail, MoreMenu, PHONE_HIDE, SHELL_LEFT, SHELL_TOP, STAGE_BOTTOM, STAGE_LEFT, TalkButton, type ShellBoot } from "./app-rail";
+import { AppHeader, AppRail, PHONE_HIDE, SHELL_LEFT, SHELL_TOP, STAGE_BOTTOM, STAGE_LEFT, TalkButton, type ShellBoot } from "./app-rail";
 import { AppTabBar, useMediaQuery } from "./mobile-shell";
 import { ChatStart } from "./chat-start";
 import { CLOSE_BTN, CloseButton, Disclose, EmptyState, GHOST_ICON_BTN, InfoNote, SettingsGroup, WindowHeader } from "./settings-shell";
@@ -269,12 +269,6 @@ const Workbench = dynamic(() => loadWorkbench().then((m) => m.Workbench), {
 });
 
 const IMMERSIVE_KEY = "world.immersive";
-const TIMES: { id: TimeOfDay; label: string; Icon: typeof Sun }[] = [
-  { id: "clock", label: "Follow this computer's clock", Icon: Clock },
-  { id: "day", label: "Day", Icon: Sun },
-  { id: "dusk", label: "Dusk", Icon: SunHorizon },
-  { id: "night", label: "Night", Icon: MoonStars },
-];
 
 const NOOP = () => {};
 const NO_TERMINAL_SUMMARIES: TerminalSummary[] = [];
@@ -1524,11 +1518,13 @@ function AgentDialog({
           trade={tradeFor(agent)}
           className={cn("mt-2", compact && "hidden", embedded ? "@lg:ml-12" : "@lg:ml-14")}
           onOpen={access.read ? (job) => {
-            if (job.session_id && access.use) {
+            if (job.task_id) {
+              window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: job.task_id, agentId: agent.id, loaded: access.use } }));
+            } else if (job.session_id && access.use) {
               setInlineHistoryFocus({ sessionId: job.session_id });
               onNavigate(() => setTab("history"));
             } else {
-              onHistory(job.task_id ? { taskId: job.task_id } : { sessionId: job.session_id ?? null });
+              onHistory({ sessionId: job.session_id ?? null });
             }
           } : undefined}
         />
@@ -2715,6 +2711,10 @@ function Board({
         }
       : undefined,
   );
+  const [createTaskSignal, setCreateTaskSignal] = useState(0);
+  const canCreateTask = Boolean(viewer && (viewer.role === "write" || viewer.role === "admin"));
+  const triggerCreate = view === "quests" ? () => (canCreateTask ? setCreateTaskSignal((n) => n + 1) : onNewQuest?.()) : onCreate;
+  const showPrimaryAction = view === "quests" ? Boolean(canCreateTask || (canCreate && onNewQuest)) : canCreate;
   return (
     <div role="dialog" aria-modal="true" aria-label="Task board" className={cn(WINDOW, "@container pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
@@ -2723,10 +2723,10 @@ function Board({
         subtitle={`${agents.length} ${agents.length === 1 ? "agent" : "agents"}, ${agents.filter((a) => a.jobs?.length).length} on a task${usage ? ` · ${usage} so far` : ""}`}
         onClose={onClose}
         actions={
-          canCreate && (
-            <button type="button" onClick={view === "quests" && onNewQuest ? onNewQuest : onCreate} className={BTN_PRIMARY}>
+          showPrimaryAction && (
+            <button type="button" onClick={triggerCreate} className={BTN_PRIMARY}>
               <Plus size={14} weight="bold" />
-              <span className="hidden sm:inline">{view === "quests" && onNewQuest ? "New task" : "New agent"}</span>
+              <span className="sr-only @lg:not-sr-only">{view === "quests" ? "New task" : "New agent"}</span>
             </button>
           )
         }
@@ -2755,16 +2755,16 @@ function Board({
             {count > 0 && <span className={TAB_COUNT}>{count}</span>}
           </button>
         ))}
-        {canCreate && (
-          <button type="button" onClick={view === "quests" && onNewQuest ? onNewQuest : onCreate} className={cn(BTN_PRIMARY, "ml-auto hidden! self-center group-data-tabs/app:inline-flex!")}>
+        {showPrimaryAction && (
+          <button type="button" onClick={triggerCreate} className={cn(BTN_PRIMARY, "ml-auto hidden! self-center group-data-tabs/app:inline-flex!")}>
             <Plus size={14} weight="bold" />
-            <span className="hidden sm:inline">{view === "quests" && onNewQuest ? "New task" : "New agent"}</span>
+            <span className="sr-only @lg:not-sr-only">{view === "quests" ? "New task" : "New agent"}</span>
           </button>
         )}
       </div>
       <div key={view} className="flex min-h-0 flex-1 animate-[fade-in_160ms_ease-out] flex-col motion-reduce:animate-none">
       {view === "quests" ? (
-        <QuestBoard active={active} agents={allAgents} viewer={viewer} onOpenAgent={onOpen} onOpenQuest={onOpenQuest} />
+        <QuestBoard active={active} agents={allAgents} viewer={viewer} onOpenAgent={onOpen} onOpenQuest={onOpenQuest} createSignal={createTaskSignal} hideCreateButton />
       ) : view === "teams" ? (
         <TeamsView teams={effectiveTeams} agents={allAgents} meId={viewer?.id ?? null} canWrite={canCreate} focusId={teamFocus} onFocusChange={onTeamFocus} />
       ) : (
@@ -2998,7 +2998,7 @@ function TabLabel({ label, still = false }: { label: string; still?: boolean }) 
   return (
     <span className={cn("relative min-w-0 max-w-full overflow-hidden", width !== null && "transition-[width] duration-200 ease-w-out motion-reduce:transition-none")} style={width === null ? undefined : { width }}>
       <span ref={measure} aria-hidden className="pointer-events-none invisible absolute left-0 top-0 w-max whitespace-nowrap">{label}</span>
-      <span key={label} className={cn("block", animate || settling ? "whitespace-nowrap" : "truncate", animate && "animate-w-title motion-reduce:animate-none")}>{label}</span>
+      <span key={label} className={cn("block", (changing && !still) || settling ? "whitespace-nowrap" : "truncate", animate && "animate-w-title motion-reduce:animate-none")}>{label}</span>
     </span>
   );
 }
@@ -3368,7 +3368,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   inCallRef.current = voiceAgentId !== null;
   const talkPressedAt = useRef(0);
   const talkNavigation = useRef<NavigationRequest | null>(null);
-  const [time, setTime] = useState<TimeOfDay>("clock");
   const [touch, setTouch] = useState(false);
   const [feed, setFeed] = useState<{ id: number; text: string; count: number }[]>([]);
   const [asides, setAsides] = useState<Set<string>>(new Set());
@@ -4731,7 +4730,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     }
     engine.setBudgetPaused(list.some(budgetPaused));
     engine.setTeams(teamGroupsRef.current);
-    engine.setTime(timeForRef.current(time));
+    engine.setTime(timeForRef.current("clock"));
     engineRef.current = engine;
     setEngineGen((n) => n + 1);
     return () => {
@@ -4812,11 +4811,10 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   }, [townHidden, engineGen]);
 
   useEffect(() => {
-    engineRef.current?.setTime(timeForRef.current(time));
-    if (time !== "clock") return;
+    engineRef.current?.setTime(timeForRef.current("clock"));
     const id = window.setInterval(() => engineRef.current?.setTime(timeForRef.current("clock")), 60_000);
     return () => window.clearInterval(id);
-  }, [time]);
+  }, []);
 
   const refreshTimer = useRef<number | null>(null);
   const agentRefreshQueued = useRef(false);
@@ -6473,9 +6471,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     }
     changeCompanion((c) => {
       if (inPlace) return rehomeHiddenMain(openInPlace(c, viewTabForWindow));
-      const cols = centerColumns(c);
-      const target = cols[0]?.[0] ?? centerIndex(c);
-      return rehomeHiddenMain(openTab(c, viewTabForWindow, target));
+      return rehomeHiddenMain(openTab(c, viewTabForWindow, centerIndex(c)));
     });
   }, [questRoomInMain, historyFocus?.taskId, viewTabForWindow, windowSyncNonce, changeCompanion, hintPane]);
   openBesideRef.current = (kind, id, title) => {
@@ -7220,7 +7216,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       ...(canWrite ? [{ key: "view:usage", group: "Views", label: "Usage", icon: <Coins size={14} weight="bold" />, run: into(makeViewTab("usage")) }] : []),
       ...(canWrite ? [{ key: "view:feeds", group: "Views", label: "Feeds", icon: <Rss size={14} weight="bold" />, run: into(makeViewTab("feeds")) }] : []),
       ...(canWrite ? [{ key: "view:history", group: "Views", label: "Session history", icon: <ClockCounterClockwise size={14} weight="bold" />, run: into(makeViewTab("history")) }] : []),
-      ...(canRead ? [{ key: "view:academy", group: "Views", label: "Learn", icon: <BookOpenText size={14} weight="bold" />, run: into(makeViewTab("academy")) }] : []),
+      ...(canRead ? [{ key: "view:academy", group: "Views", label: "Learn", icon: <GraduationCap size={14} weight="bold" />, run: into(makeViewTab("academy")) }] : []),
       ...(me ? [{ key: "view:settings", group: "Views", label: "Settings", icon: <GearSix size={14} weight="bold" />, run: into(makeViewTab("settings")) }] : []),
       { key: "view:changelog", group: "Views", label: "What's new", icon: <MeaningIcon.whatsNew size={14} weight="bold" />, run: into(makeViewTab("changelog")) },
     ];
@@ -7244,7 +7240,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     return [
       ...suggested,
       ...mine.filter((agent) => !quickIds.has(agent.id)).map((agent) => ({ key: `agent:${agent.id}`, group: "Agents", label: agent.name, icon: <AgentFace agent={agent} size={16} />, detail: agentDetail(agent), run: into(makeTab("agent", agent.id, agent.name)) })),
-      ...rooms.filter((channel) => channel.kind !== "dm").map((channel) => ({ key: `channel:${channel.id}`, group: "Channels", label: channelLabel(channel), icon: <Hash size={13} weight="bold" />, run: into(makeTab("channel", channel.id, channelLabel(channel))) })),
+      ...rooms.filter((channel) => channel.kind !== "dm").map((channel) => ({ key: `channel:${channel.id}`, group: "Channels", label: channelLabel(channel), icon: <SLOT_ICONS.Chat size={14} weight="bold" />, run: into(makeTab("channel", channel.id, channelLabel(channel))) })),
       ...rooms.filter((channel) => channel.kind === "dm").map((channel) => ({ key: `channel:${channel.id}`, group: "Direct messages", label: channelLabel(channel), icon: <UserIcon size={14} weight="bold" />, run: into(makeTab("channel", channel.id, channelLabel(channel))) })),
       ...terminalDevices.slice(1).map((device) => ({ key: `terminal:${device.id}`, group: "Terminals", label: device.name, icon: <TerminalWindow size={14} weight="bold" />, detail: "New terminal", run: () => openTerminalTab(device.id, target) })),
       ...mine.filter((agent) => agent.runner_id).map((agent) => ({ key: `agentbrowser:${agent.id}`, group: "Agent browsers", label: `${agent.name}'s browser`, icon: <BrowserIcon size={14} weight="bold" />, detail: agentDetail(agent), run: into(makeTab("agentbrowser", agent.id, `${agent.name}'s browser`)) })),
@@ -7300,7 +7296,10 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         setBoard(false);
         setFocusedTeam(null);
       } else if (key === "view:home") setHomeOpen(false);
-      else if (key === "view:settings") setYouOpen(false);
+      else if (key === "view:settings") {
+        setYouOpen(false);
+        setFocusSection(null);
+      }
       else if (key === "view:quick") setQuick(false);
       else if (key === "view:workshop") setFolderShop(false);
       else if (key === "view:academy") setLoka(null);
@@ -7544,6 +7543,21 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       {renderCompanionTabBody(tab, paneIndex)}
     </TabTitleContext.Provider>
   );
+  const VIEW_ICON: Record<string, PhosphorIcon> = { home: House, chat: SLOT_ICONS.Chat, lists: SLOT_ICONS.Lists, pages: SLOT_ICONS.Reports, workspaces: SLOT_ICONS.Workspace, browser: SLOT_ICONS.Browser, terminal: SLOT_ICONS.Terminal, academy: GraduationCap, quests: SLOT_ICONS.Quests, settings: GearSix, quick: SLOT_ICONS.Quick, workshop: SLOT_ICONS.Workshop, schedules: CalendarDots, usage: Coins, feeds: Rss, history: ClockCounterClockwise, changelog: MeaningIcon.whatsNew };
+  const tabIconOf = (tab: CompanionTab): PhosphorIcon => {
+    const viewIcon = tab.kind === "view" && tab.id ? VIEW_ICON[tab.id] : undefined;
+    if (viewIcon) return viewIcon;
+    if (tab.kind === "main") return windowKey === "history" ? Sword : Globe;
+    if (tab.kind === "report") return tab.target === "canvas" ? SLOT_ICONS.Workspace : FileText;
+    if (tab.kind === "quest") return Sword;
+    if (tab.kind === "terminal") return TerminalWindow;
+    if (tab.kind === "patch") return FileCode;
+    if (tab.kind === "channel" || tab.kind === "room") return SLOT_ICONS.Chat;
+    if (tab.kind === "thread") return ChatsCircle;
+    if (tab.kind === "agentbrowser") return BrowserIcon;
+    if (tab.kind === "session") return FolderSimple;
+    return Globe;
+  };
   const homeRecent = (): HomeRecent[] => {
     const list: HomeRecent[] = [];
     if (tabbed) {
@@ -7564,14 +7578,13 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       for (const tab of [...closedTabs.current].reverse()) {
         if (seen.has(tab.key) || tab.key === "view:home" || paneOf(companion, tab.key) >= 0) continue;
         seen.add(tab.key);
-        const viewIcon = tab.kind === "view" && tab.id ? VIEW_ICON[tab.id] : undefined;
-        const TabIcon = viewIcon ?? (tab.kind === "report" ? FileText : tab.kind === "quest" ? Sword : tab.kind === "channel" ? Hash : tab.kind === "terminal" ? TerminalWindow : Globe);
+        const TabIcon = tabIconOf(tab);
         const tabAgent = tab.kind === "agent" && tab.id ? allAgents.find((a) => a.id === tab.id) : undefined;
         list.push({
           key: `tab:${tab.key}`,
           label: tabAgent?.name ?? tabLabel(tab),
           detail: "Closed tab",
-          icon: tabAgent ? <AgentFace agent={tabAgent} size={18} rounded="rounded-md" /> : <TabIcon size={15} weight="duotone" />,
+          ...(tabAgent ? { agent: tabAgent } : { icon: <TabIcon size={15} weight="duotone" /> }),
           run: () => openTabHere(tab),
         });
       }
@@ -7579,9 +7592,9 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     for (const id of recentAgents.current) {
       const agent = chatAgents.find((a) => a.id === id);
       if (!agent || list.some((item) => item.key === `tab:agent:${id}` || item.key === `agent:${id}`)) continue;
-      list.push({ key: `agent:${id}`, label: agent.name, detail: "Chat", icon: <AgentFace agent={agent} size={18} rounded="rounded-md" />, run: () => openAgent(id) });
+      list.push({ key: `agent:${id}`, label: agent.name, detail: "Chat", agent, run: () => openAgent(id) });
     }
-    return list.slice(0, 5);
+    return list.slice(0, 10);
   };
   const openHomeNote = (e: WorldEvent) => {
     if (!openNotification(e, openAgent)) openNotes();
@@ -7671,7 +7684,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
             onNavigateList={(item, request) => item ? void navigate({ kind: "list", id: item.id, item }, request) : navigateSurface(() => setListsOpen(true))}
             onNavigateTodo={(todo) => void navigate({ kind: "todo", id: todo.id, todo })}
             onBeginNavigation={cancelPendingNavigation}
-            sideToggle={sideToggle}
             onClose={closeThis}
             onChanged={() => void refreshItems()}
           />
@@ -7801,6 +7813,8 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
             assistant={assistant}
             voiceReplies={voiceReplies}
             onToggleVoice={toggleVoiceReplies}
+            musicOpen={musicOpen}
+            onToggleMusic={() => setMusicOpen((v) => !v)}
             onRename={rename}
             onStatus={setStatus}
             onNewArt={setNewArt}
@@ -7874,7 +7888,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
           <PlaceSheetView
             key={`view:${v}`}
             pane
-            sideToggle={sideToggle}
             sheet={sheet?.kind === "agents" && sheet.surface === v ? sheet : { kind: "agents", surface: v }}
             agents={agents}
             meId={me?.id ?? null}
@@ -7892,7 +7905,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
           <HistoryPanel
             key={`view:history:${history === false ? "" : history}:${historyFocus?.sessionId ?? historyFocus?.taskId ?? ""}`}
             pane
-            sideToggle={sideToggle}
             agents={agents}
             initialAgentId={history === false ? null : history}
             focus={historyFocus}
@@ -7902,7 +7914,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         );
       }
       if (v === "changelog") {
-        return <ChangelogPanel key="view:changelog" pane sideToggle={sideToggle} onClose={closeThis} />;
+        return <ChangelogPanel key="view:changelog" pane onClose={closeThis} />;
       }
       return null;
     }
@@ -8166,7 +8178,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     });
   };
   openViewRef.current = openView;
-  const VIEW_ICON: Record<string, PhosphorIcon> = { home: House, chat: SLOT_ICONS.Chat, lists: SLOT_ICONS.Lists, pages: SLOT_ICONS.Reports, workspaces: SLOT_ICONS.Workspace, browser: SLOT_ICONS.Browser, terminal: SLOT_ICONS.Terminal, academy: BookOpenText, quests: SLOT_ICONS.Quests, settings: GearSix, quick: SLOT_ICONS.Quick, workshop: SLOT_ICONS.Workshop, schedules: CalendarDots, usage: Coins, feeds: Rss, history: ClockCounterClockwise, changelog: MeaningIcon.whatsNew };
   const tabEntering = (groupKey: string | number, tabKey: string, within = TAB_GROW_MS) => {
     const place = `${groupKey}:${tabKey}`;
     const seen = tabSeenAt.current;
@@ -8197,8 +8208,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   };
   const tabPill = () => <TabPill />;
   const companionTabButton = (tab: CompanionTab, pane: number, on: boolean, rawIndex = -1, rawCount = 0, groupKey: string | number = pane, visibleCount = rawCount) => {
-    const viewIcon = tab.kind === "view" && tab.id ? VIEW_ICON[tab.id] : undefined;
-    const Icon = viewIcon ?? (tab.kind === "main" ? (windowKey === "history" ? Sword : Globe) : tab.kind === "report" ? (tab.target === "canvas" ? SLOT_ICONS.Workspace : FileText) : tab.kind === "quest" ? Sword : tab.kind === "terminal" ? TerminalWindow : tab.kind === "patch" ? FileCode : tab.kind === "channel" ? Hash : tab.kind === "thread" ? ChatsCircle : tab.kind === "agentbrowser" ? BrowserIcon : tab.kind === "session" ? FolderSimple : Globe);
+    const Icon = tabIconOf(tab);
     const threadAgentId = tab.kind === "thread" && tab.target?.startsWith("agent:") ? tab.target.slice("agent:".length) : null;
     const tabAgent = tab.kind === "agent" && tab.id ? allAgents.find((a) => a.id === tab.id) : threadAgentId ? allAgents.find((a) => a.id === threadAgentId) : tab.kind === "main" ? dialogAgent ?? undefined : undefined;
     const label = tab.kind === "main" ? liveTitles[MAIN_TAB] ?? mainTitle : tab.kind === "terminal" && terminalCount > 1 ? `${terminalCount} terminals` : liveTitles[tab.key] ?? tabLabel(tab);
@@ -8297,7 +8307,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         {showBefore && <motion.span initial={{ opacity: 0, scaleY: 0.5 }} animate={{ opacity: 1, scaleY: 1 }} transition={{ duration: 0.12 }} aria-hidden className="pointer-events-none absolute -left-0.5 inset-y-1 z-20 w-0.75 rounded-full bg-w-teal shadow-[0_0_8px_rgb(var(--w-teal)/0.65)]" />}
         {showAfter && <motion.span initial={{ opacity: 0, scaleY: 0.5 }} animate={{ opacity: 1, scaleY: 1 }} transition={{ duration: 0.12 }} aria-hidden className="pointer-events-none absolute -right-0.5 inset-y-1 z-20 w-0.75 rounded-full bg-w-teal shadow-[0_0_8px_rgb(var(--w-teal)/0.65)]" />}
         {on && tabPill()}
-        <button type="button" role="tab" data-companion-tab={tab.key} aria-selected={on} onClick={() => changeCompanion((c) => showTab(c, pane, tab.key))} className={cn("inline-flex h-full min-w-0 flex-1 items-center gap-1.5 pl-2.5 text-w-xs font-semibold transition-[color,padding] duration-200 ease-w-out motion-reduce:transition-none", canClose ? "pr-1" : "pr-2.5", on ? "text-w-strong" : "text-w-text2")}>
+        <button type="button" role="tab" data-companion-tab={tab.key} aria-selected={on} title={label} onClick={() => changeCompanion((c) => showTab(c, pane, tab.key))} className={cn("inline-flex h-full min-w-0 flex-1 items-center gap-1.5 pl-2.5 text-w-xs font-semibold transition-[color,padding] duration-200 ease-w-out motion-reduce:transition-none", canClose ? "pr-1" : "pr-2.5", on ? "text-w-strong" : "text-w-text2")}>
           {tabAgent ? <AgentFace agent={tabAgent} size={14} /> : <Icon size={12} weight={on ? "fill" : "bold"} className="shrink-0" />}
           <TabLabel label={label} still={entering} />
         </button>
@@ -8819,7 +8829,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
     );
   };
 
-  const workshopFeature = useFeature("workshop");
   const callReady = useFeature("live_voice")?.state === "ready";
   useEffect(() => {
     if (!canWrite) return;
@@ -8954,10 +8963,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
   };
   const openWorkshopFor = (agentId: string | null, navigation?: NavigationRequest) => {
     commitForeground(() => {
-      if (workshopFeature?.state === "unavailable") {
-        setSheet({ kind: "setup", feature: "workshop", title: "Folders" });
-        return;
-      }
       if (!agentId) {
         setWorkbench({});
         return;
@@ -9214,7 +9219,7 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       <span className={cn(PIXEL, "text-w-lg leading-none")}>Loka</span>
     </span>
   );
-  const bellButton = <BellButton unread={notes.unread} onClick={openNotes} />;
+  const bellButton = <BellButton unread={notes.unread} open={notesOpen} onClick={openNotes} />;
   const stopExploring = () => {
     setImmersive(false);
     engineRef.current?.rest();
@@ -9352,16 +9357,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         <div className={cn("flex items-center gap-1.5", PHONE_HIDE)}>
         {talkSlot && <TalkButton slot={talkSlot} />}
         {canWrite && <DesktopStatusButton key={me?.id ?? "guest"} controlPlane={controlPlane} onOpen={openDevices} />}
-        <MoreMenu
-          times={TIMES.map(({ id, label, Icon }) => ({ id, label, icon: Icon }))}
-          time={time}
-          onTime={(id) => setTime(id as TimeOfDay)}
-          toggles={[
-            { id: "music", label: "Music player", icon: MusicNotes, on: musicOpen, onToggle: () => commitForeground(() => setMusicOpen((v) => !v)) },
-            ...(canWrite ? [{ id: "voice", label: "Spoken replies", icon: SpeakerHigh, on: voiceReplies, onToggle: toggleVoiceReplies }] : []),
-            { id: "map", label: "Map", icon: MapTrifold, on: Boolean(mapShown), onToggle: () => commitForeground(() => setMapShown((o) => !o)) },
-          ]}
-        />
         <span aria-hidden className="mx-1 h-5 w-0.5 shrink-0 rounded-full bg-w-line2" />
         </div>
         {bellButton}
@@ -9451,10 +9446,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
         className={cn(PIXEL, "absolute inset-0 h-full w-full touch-none outline-hidden")}
       />
 
-      <div style={{ transform: bare && pinned ? `translateY(${SHELL_TOP})` : "translateY(0px)" }} className={cn("pointer-events-none inset-x-0 z-42 flex justify-center px-3 transition-transform duration-300 ease-w-drawer motion-reduce:transition-none sm:absolute sm:px-4", overlay ? "absolute top-17" : "fixed top-[max(4.5rem,calc(env(safe-area-inset-top)+4rem))] sm:top-20")}>
-        <OfflineBanner controlPlane={controlPlane} onHeightChange={setBannerHeight} />
-      </div>
-
       <AnimatePresence>
       {notesOpen && (
         <Fragment key="notes">
@@ -9513,7 +9504,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
       <SpeechPill status={speechStatus} talk={talk.state} onCancel={talk.cancel} />
       <GlobalDictation />
 
-      <Toasts toasts={toasts} dismiss={dismissToast} bannerHeight={bannerHeight} overlay={overlay} />
       <AwayCard meId={me?.id ?? null} agents={agents} ready={(inside || windowOpen) && canWrite} hold={() => homeInFront.current} onAway={setAwayDigest} openRequest={awayRequest} />
       <QuoteSelection />
       <BrowserViews agents={allAgents} />
@@ -9842,7 +9832,6 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
                     initial={historyFocus.page}
                     initialRequest={historyFocus.request}
                     focus={historyFocus.item}
-                    sideToggle={sideToggle}
                     agents={agents}
                     meId={me?.id ?? null}
                     onOpenAgent={openAgent}
@@ -9939,6 +9928,8 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
                 assistant={assistant}
                 voiceReplies={voiceReplies}
                 onToggleVoice={toggleVoiceReplies}
+                musicOpen={musicOpen}
+                onToggleMusic={() => setMusicOpen((v) => !v)}
                 onRename={rename}
                 onStatus={setStatus}
                 onNewArt={setNewArt}
@@ -9948,7 +9939,10 @@ function LokaGame({ initialMe, initialWorld }: { initialMe: Me | null; initialWo
                 controlPlane={controlPlane}
                 focusSection={focusSection}
                 onNavigate={(select) => commitForeground(() => select())}
-                onClose={() => commitForeground(() => setYouOpen(false))}
+                onClose={() => commitForeground(() => {
+                  setYouOpen(false);
+                  setFocusSection(null);
+                })}
               />
             ) : folderShop ? (
               withSide(
@@ -9973,7 +9967,7 @@ workbench && tabbed ? benchView(true) : <FolderWorkshop
                   onClose={() => commitForeground(() => setBrowserOpen(false))}
                 />)
             ) : changelogOpen ? (
-              withSide(<ChangelogPanel sideToggle={sideToggle} onClose={() => commitForeground(() => setChangelogOpen(false))} />)
+              withSide(<ChangelogPanel onClose={() => commitForeground(() => setChangelogOpen(false))} />)
             ) : loka?.kind === "academy" ? (
               withSide(
                 <AcademySheet
@@ -10010,7 +10004,6 @@ workbench && tabbed ? benchView(true) : <FolderWorkshop
                   onNavigateList={(item, request) => item ? void navigate({ kind: "list", id: item.id, item }, request) : navigateSurface(() => setListsOpen(true))}
                   onNavigateTodo={(todo) => void navigate({ kind: "todo", id: todo.id, todo })}
                   onBeginNavigation={cancelPendingNavigation}
-                  sideToggle={sideToggle}
                   onClose={reports ? NOOP : closeLists}
                   onChanged={() => void refreshItems()}
                 />)
@@ -10044,7 +10037,6 @@ workbench && tabbed ? benchView(true) : <FolderWorkshop
                 initial={historyFocus.page}
                 initialRequest={historyFocus.request}
                 focus={historyFocus.item}
-                sideToggle={sideToggle}
                 agents={agents}
                 meId={me?.id ?? null}
                 onOpenAgent={openAgent}
@@ -10065,7 +10057,6 @@ workbench && tabbed ? benchView(true) : <FolderWorkshop
               withSide(
                 <HistoryPanel
                   key={`${history}:${historyFocus?.sessionId ?? historyFocus?.taskId ?? ""}`}
-                  sideToggle={sideToggle}
                   agents={agents}
                   initialAgentId={history}
                   focus={historyFocus}
@@ -10148,7 +10139,6 @@ workbench && tabbed ? benchView(true) : <FolderWorkshop
                 withSide(
                   <PlaceSheetView
                     sheet={sheet}
-                    sideToggle={sideToggle}
                     agents={agents}
                     meId={me?.id ?? null}
                     isAdmin={isAdmin}
@@ -10348,9 +10338,6 @@ workbench && tabbed ? benchView(true) : <FolderWorkshop
           if (to.kind === "device") return openSection("world-devices", to.id, navigation);
           if (to.kind === "you") {
             return void navigate({ kind: "surface", show: (accepted) => {
-              try {
-                window.localStorage.setItem("world.you.page", to.page);
-              } catch {}
               setYouOpen(true);
               setFocusSection({ id: to.focus ?? `page:${to.page}`, at: accepted.request });
             } }, navigation);
@@ -10459,6 +10446,15 @@ workbench && tabbed ? benchView(true) : <FolderWorkshop
         }}
       />
     </div>
+    <div className="pointer-events-none fixed inset-x-0 top-[max(0.625rem,env(safe-area-inset-top))] z-99 flex justify-center px-3 sm:px-4">
+      <OfflineBanner controlPlane={controlPlane} onHeightChange={setBannerHeight} />
+    </div>
+    <Toasts
+      toasts={toasts}
+      dismiss={dismissToast}
+      bannerHeight={bannerHeight}
+      avoidBottom={desktopApp && (browserFrontRef.current || allTabs(companion).some((t) => t.kind === "web" && tabShown(companion, t.key)))}
+    />
     <AnimatePresence>{(engineGen === 0 || !restoreSettled || !loaded) && <WorldSplash key="splash" exit />}</AnimatePresence>
     </>
     </LiveQuestsProvider>

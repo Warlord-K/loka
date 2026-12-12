@@ -214,34 +214,25 @@ impl RunnerStorage {
         })
     }
 
-    pub fn has_transcript(&self, cli: &str, session_id: &str) -> bool {
-        let named = |name: String| name.ends_with(&format!("_{session_id}.jsonl"));
-        match cli {
-            "omp" => plain_entries(&self.root.join(OMP_SESSIONS))
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|path| file_name(&path))
-                .any(named),
-            "codex" => match &self.codex_dir {
-                Some(codex) => crate::codex::find_rollout(&codex.join(CODEX_SESSIONS), session_id).is_some(),
-                None => true,
-            },
-            "cursor" => match &self.cursor_dir {
-                Some(cursor) => crate::cursor::chats::find(cursor, session_id).is_some(),
-                None => true,
-            },
-            "opencode" => opencode_database().is_none_or(|db| db.is_file()),
-            _ => claude_transcript_in(&self.claude_dir, session_id),
+    fn transcript_roots(&self) -> crate::cli::StoredTranscriptRoots<'_> {
+        crate::cli::StoredTranscriptRoots {
+            root: &self.root,
+            claude_dir: &self.claude_dir,
+            codex_dir: self.codex_dir.as_deref(),
+            cursor_dir: self.cursor_dir.as_deref(),
         }
     }
 
+    pub fn has_transcript(&self, cli: &str, session_id: &str) -> bool {
+        crate::cli::registry()
+            .for_cli_or_default(cli)
+            .has_stored_transcript(&self.transcript_roots(), session_id)
+    }
+
     pub fn keeps_sessions_of(&self, cli: &str) -> bool {
-        match cli {
-            "claude" | "omp" => true,
-            "codex" => self.codex_dir.is_some(),
-            "cursor" => self.cursor_dir.is_some(),
-            _ => false,
-        }
+        crate::cli::registry()
+            .for_cli(cli)
+            .is_some_and(|adapter| adapter.keeps_stored_sessions(&self.transcript_roots()))
     }
 
     pub fn memory_dir(&self) -> &Path {
@@ -550,6 +541,19 @@ fn opencode_database() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").filter(|home| !home.is_empty()).map(|home| PathBuf::from(home).join(".local/share")))?;
     Some(data.join("opencode/opencode.db"))
+}
+
+pub(crate) fn has_opencode_database() -> bool {
+    opencode_database().is_none_or(|db| db.is_file())
+}
+
+pub(crate) fn has_omp_transcript(root: &Path, session_id: &str) -> bool {
+    let suffix = format!("_{session_id}.jsonl");
+    plain_entries(&root.join(OMP_SESSIONS))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|path| file_name(&path))
+        .any(|name| name.ends_with(&suffix))
 }
 
 fn prune_sessions(

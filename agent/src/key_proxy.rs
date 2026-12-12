@@ -402,7 +402,10 @@ pub const PROMPT_NOTE: &str = "The model API key in your environment for the mod
 
 pub fn prompt_note<'a>(backend: &str, mut names: impl Iterator<Item = &'a str>) -> Option<&'static str> {
     get()?;
-    if !matches!(backend, "claude" | "codex" | "omp" | "opencode") {
+    if !crate::cli::registry()
+        .for_cli(backend)
+        .is_some_and(|adapter| adapter.capabilities().uses_key_proxy)
+    {
         return None;
     }
     names.any(|name| SPECS.iter().any(|spec| spec.vars.iter().any(|(var, _)| *var == name))).then_some(PROMPT_NOTE)

@@ -1,10 +1,9 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import type { AgentMessage, WorldEvent } from "./world";
+import type { AgentMessage, LiveChatSurface, LiveKind, WorldEvent } from "./world";
 
-export type LiveKind = "thinking" | "submessage" | "text";
-export type LiveChatSurface = "main" | "aside" | "quick" | "thread";
+export type { LiveChatSurface, LiveKind };
 
 export interface LiveBlock {
   id: number;

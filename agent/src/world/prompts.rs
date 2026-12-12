@@ -1334,12 +1334,55 @@ pub fn rules(rules: &[WorldRule], scope: &str, owner: &str) -> String {
 }
 
 pub fn split_main_rules(rules: &[WorldRule], owner: &str) -> (RulesBreakdown, RulesBreakdown) {
+    split_main_rules_with_domains(rules, &[], owner)
+}
+
+pub fn split_main_rules_with_domains(
+    rules: &[WorldRule],
+    other_domains: &[WorldRule],
+    owner: &str,
+) -> (RulesBreakdown, RulesBreakdown) {
     let (shared, targeted): (Vec<WorldRule>, Vec<WorldRule>) =
-        rules.iter().cloned().partition(|rule| !rule.names_who());
-    (
-        rules_breakdown(&shared, &[], "talk", owner, None),
-        rules_breakdown(&targeted, &[], "talk", owner, None),
-    )
+        rules.iter().cloned().partition(|rule| !rule.names_who() && rule.domain.is_none());
+    let shared_bd = rules_breakdown(&shared, &[], "talk", owner, None);
+    let mut targeted_bd = rules_breakdown(&targeted, &[], "talk", owner, None);
+    let index = domain_rules_index(other_domains, "talk");
+    if !index.is_empty() {
+        targeted_bd.rules_bytes += index.len();
+        if targeted_bd.text.is_empty() {
+            targeted_bd.text = index;
+        } else {
+            targeted_bd.text.push_str("\n\n");
+            targeted_bd.text.push_str(&index);
+        }
+    }
+    (shared_bd, targeted_bd)
+}
+
+pub fn domain_rules_index(other_domains: &[WorldRule], scope: &str) -> String {
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for rule in other_domains {
+        if !rule.enabled || rule.body.trim().is_empty() {
+            continue;
+        }
+        let scope_matches = rule.scope == "all"
+            || rule.scope == scope
+            || (scope == "work" && rule.scope == loka_shared::approvals::SCOPE);
+        if !scope_matches {
+            continue;
+        }
+        if let Some(domain) = rule.domain.as_deref() {
+            *counts.entry(domain).or_default() += 1;
+        }
+    }
+    if counts.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = counts
+        .into_iter()
+        .map(|(domain, count)| format!("{domain} ({count})"))
+        .collect();
+    format!("Domain rules available via read_rules(domain): {}.", parts.join(", "))
 }
 
 fn brief_cites_rule(rule: &WorldRule, brief_lower: Option<&str>) -> bool {
@@ -1409,7 +1452,28 @@ pub fn rules_for_work(
     owner: &str,
     brief: Option<&str>,
 ) -> RulesBreakdown {
-    rules_breakdown(matching, other_scoped_approvals, "work", owner, brief)
+    rules_for_work_with_domains(matching, other_scoped_approvals, &[], owner, brief)
+}
+
+pub fn rules_for_work_with_domains(
+    matching: &[WorldRule],
+    other_scoped_approvals: &[WorldRule],
+    other_domains: &[WorldRule],
+    owner: &str,
+    brief: Option<&str>,
+) -> RulesBreakdown {
+    let mut bd = rules_breakdown(matching, other_scoped_approvals, "work", owner, brief);
+    let index = domain_rules_index(other_domains, "work");
+    if !index.is_empty() {
+        bd.rules_bytes += index.len();
+        if bd.text.is_empty() {
+            bd.text = index;
+        } else {
+            bd.text.push_str("\n\n");
+            bd.text.push_str(&index);
+        }
+    }
+    bd
 }
 pub fn rules_breakdown(
     rules: &[WorldRule],
@@ -1491,6 +1555,9 @@ fn approval_list(rules: &[WorldRule], other_scoped_approvals: &[WorldRule], owne
 
 fn approval_scope_tag(rule: &WorldRule) -> String {
     let mut tags = Vec::new();
+    if let Some(domain) = rule.domain.as_deref() {
+        tags.push(format!("domain {domain}"));
+    }
     if !rule.github_repos.is_empty() {
         tags.push(format!("in {}", rule.github_repos.join(", ")));
     }
@@ -1529,20 +1596,33 @@ fn summary_line(body: &str) -> String {
     loka_shared::approvals::summary_line(body)
 }
 
+pub struct SplitRules {
+    pub matching: Vec<WorldRule>,
+    pub other_approvals: Vec<WorldRule>,
+    pub other_domains: Vec<WorldRule>,
+}
+
 pub fn split_rules_for_place(
     all_rules: Vec<WorldRule>,
     place: &loka_shared::world::RulePlace<'_>,
-) -> (Vec<WorldRule>, Vec<WorldRule>) {
+) -> SplitRules {
     let mut matching = Vec::new();
     let mut other_approvals = Vec::new();
+    let mut other_domains = Vec::new();
     for rule in all_rules {
         if rule.reaches(place) {
             matching.push(rule);
+        } else if rule.domain.is_some()
+            && rule.reaches_who(place)
+            && rule.reaches_repo(place.repo)
+            && rule.reaches_kind(place.kind)
+        {
+            other_domains.push(rule);
         } else if rule.scope == loka_shared::approvals::SCOPE && rule.reaches_who(place) {
             other_approvals.push(rule);
         }
     }
-    (matching, other_approvals)
+    SplitRules { matching, other_approvals, other_domains }
 }
 
 pub fn measure_run_prefix(
@@ -3029,6 +3109,7 @@ mod tests {
             default_key: None,
             stock: false,
             model: None,
+            domain: None,
         };
         let long = format!("Restart the trial VM on the Utah node when its health check fails. {}", "Then wait for the drain and check the logs again. ".repeat(20));
         let mut repo_only = rule("work", "Use the fal-ai PR template");
@@ -4826,6 +4907,7 @@ report -->"#;
             default_key: None,
             stock: false,
             model: None,
+            domain: None,
         };
         let mut agent_rule = shared_rule.clone();
         agent_rule.id = Uuid::new_v4();
@@ -4865,6 +4947,7 @@ report -->"#;
             default_key: None,
             stock: false,
             model: None,
+            domain: None,
         };
         let talk_rule = mk_rule("talk", "Keep replies short.");
         let work_rule = mk_rule("work", "Run cargo clippy and check migrations.");
@@ -4982,5 +5065,59 @@ report -->"#;
         assert!(checks.len() < 13_000);
         assert!(checks.contains("shortened") && checks.is_char_boundary(checks.len()));
         assert!(evidence.len() > checks.len() && evidence.matches('✓').count() == 16_000);
+    }
+
+    #[test]
+    fn domain_scoped_rules_shrink_irrelevant_prompts_and_keep_index() {
+        let mk = |body: &str, domain: Option<&str>| loka_shared::world::WorldRule {
+            id: Uuid::new_v4(),
+            user_id: None,
+            scope: "all".into(),
+            body: body.into(),
+            enabled: true,
+            position: 0,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            github_repos: Vec::new(),
+            agent_ids: Vec::new(),
+            team_ids: Vec::new(),
+            task_kinds: Vec::new(),
+            default_key: None,
+            stock: false,
+            model: None,
+            domain: domain.map(str::to_string),
+        };
+        let fleet_body_a = format!("Never run daemon-reload on Nomad nodes. {}", "Rollout cap 6 nodes max per wave. ".repeat(60));
+        let fleet_body_b = format!("Use isolate-dev-hot-rooster for fleet checks. {}", "Verify drain before kernel upgrade. ".repeat(60));
+        let all_rules = vec![
+            mk("Write plainly with zero code comments.", None),
+            mk("Use w-* theme tokens in Loka web UI.", Some("loka")),
+            mk(&fleet_body_a, Some("ops-fleet")),
+            mk(&fleet_body_b, Some("ops-fleet")),
+            mk("Keep founder posts balanced 3-5 fal to 1-2 Loka.", Some("x-posting")),
+        ];
+        let loka_place = loka_shared::world::RulePlace {
+            agent: Uuid::new_v4(),
+            teams: &[],
+            repo: Some("acme/castle"),
+            kind: Some("task"),
+            domains: &["loka".to_string(), "world".to_string()],
+        };
+        let split = split_rules_for_place(all_rules.clone(), &loka_place);
+        let scoped = rules_for_work_with_domains(&split.matching, &split.other_approvals, &split.other_domains, "Ana", Some("Update Rules UI"));
+        let unscoped = rules_for_work(&all_rules, &[], "Ana", Some("Update Rules UI"));
+
+        assert!(scoped.text.contains("Write plainly with zero code comments."));
+        assert!(scoped.text.contains("Use w-* theme tokens in Loka web UI."));
+        assert!(!scoped.text.contains("Never run daemon-reload on Nomad nodes."));
+        assert!(scoped.text.contains("Domain rules available via read_rules(domain): ops-fleet (2), x-posting (1)"));
+        assert!(scoped.text.len() * 4 < unscoped.text.len(), "scoped {} bytes should be much smaller than unscoped {} bytes", scoped.text.len(), unscoped.text.len());
+
+        let (main_shared, main_targeted) = split_main_rules_with_domains(&split.matching, &split.other_domains, "Ana");
+        assert!(main_shared.text.contains("Write plainly with zero code comments."));
+        assert!(main_targeted.text.contains("Use w-* theme tokens in Loka web UI."));
+        assert!(main_targeted.text.contains("Domain rules available via read_rules(domain): ops-fleet (2), x-posting (1)"));
+        assert!(!main_shared.text.contains("Never run daemon-reload on Nomad nodes."));
+        assert!(!main_targeted.text.contains("Never run daemon-reload on Nomad nodes."));
     }
 }

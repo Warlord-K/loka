@@ -1,36 +1,29 @@
 import { EMBEDS, type CanvasEmbed } from "./canvas-embeds";
+import type {
+  CanvasDoc,
+  CanvasEdge,
+  CanvasItem,
+  CanvasKind,
+  CanvasMark,
+  PageFormat,
+  Report,
+  ReportBrief,
+  ReportKind,
+  StickyColor,
+} from "./generated/world-contracts";
 export { reportCollection, type ReportCollection } from "./exact-world-navigation";
-
-export interface ReportBrief {
-  id: string;
-  owner_user_id: string;
-  author_agent_id: string | null;
-  author_user_id: string | null;
-  title: string;
-  slug: string;
-  tags: string[];
-  folder: string;
-  pinned: boolean;
-  visibility: "private" | "public";
-  revision: number;
-  task_id: string | null;
-  created_at: string;
-  updated_at: string;
-  excerpt: string;
-  size: number;
-  kind: ReportKind;
-  open_marks: number;
-  item_count: number;
-  practice?: { subject: string; coach_agent_id?: string | null } | null;
-  challenge_id?: string | null;
-  shared?: boolean;
-  format?: PageFormat;
-  link_shared?: boolean;
-}
-
-export type ReportKind = "doc" | "canvas";
-
-export type PageFormat = "markdown" | "html";
+export type {
+  CanvasDoc,
+  CanvasEdge,
+  CanvasItem,
+  CanvasKind,
+  CanvasMark,
+  PageFormat,
+  Report,
+  ReportBrief,
+  ReportKind,
+  StickyColor,
+};
 
 export function isHtmlPage(report: { format?: PageFormat } | null | undefined): boolean {
   return report?.format === "html";
@@ -49,41 +42,6 @@ export function shareToken(url: string | null | undefined): string | null {
   return match ? match[1] : null;
 }
 
-export type CanvasKind = "image" | "video" | "model" | "note" | "sticky" | "ref" | "run" | "frame" | "ink" | "ui" | "embed";
-
-export type StickyColor = "lemon" | "rose" | "mint" | "aqua" | "honey" | "sand";
-
-export interface CanvasItem {
-  id: string;
-  kind: CanvasKind;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  text?: string;
-  caption?: string;
-  upload_id?: string;
-  target?: string;
-  command?: string;
-  color?: StickyColor;
-  locked?: boolean;
-  points?: [number, number][];
-  spec?: unknown;
-  embed?: CanvasEmbed;
-  by?: string;
-}
-
-export interface CanvasEdge {
-  id: string;
-  from: string;
-  to: string;
-  label?: string;
-}
-
-export interface CanvasDoc {
-  items: CanvasItem[];
-  edges: CanvasEdge[];
-}
 
 export type CanvasOp =
   | { op: "add"; items: Partial<CanvasItem>[]; edges?: Omit<CanvasEdge, "id">[] }
@@ -92,29 +50,6 @@ export type CanvasOp =
   | { op: "connect"; edges: (Omit<CanvasEdge, "id"> & { id?: string })[] }
   | { op: "disconnect"; ids: string[] };
 
-export interface CanvasMark {
-  id: string;
-  report_id: string;
-  item_id: string | null;
-  x: number;
-  y: number;
-  kind: "pin" | "sticky";
-  body: string;
-  status: "open" | "resolved";
-  reply: string | null;
-  author_user_id: string | null;
-  resolved_by_agent_id: string | null;
-  resolved_by_user_id: string | null;
-  created_at: string;
-  resolved_at: string | null;
-}
-
-export interface Report extends Omit<ReportBrief, "excerpt" | "size" | "open_marks" | "item_count" | "link_shared"> {
-  body: string;
-  links: string[];
-  canvas: CanvasDoc | null;
-  channel_id?: string | null;
-}
 
 export type MemberRole = "view" | "edit";
 

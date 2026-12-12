@@ -16,7 +16,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use loka_shared::world::{
-    AgentMessage, AgentSchedule, AgentSession, AgentUpdate, HandleRename, McpServerEntry, RunEvent, SessionBrief, NewAgent, NewEvent, NewMessage, RenameHandleError, RetryRunError, Rewound, RuleTargets, SessionRunView, SkillEntry, WorldRule, SessionRun, WorldAgent, WorldEvent,
+    AgentMessage, AgentSchedule, AgentSession, AgentUpdate, AgentView, HandleRename, McpServerEntry, RunEvent, SessionBrief, NewAgent, NewEvent, NewMessage, RenameHandleError, RetryRunError, Rewound, RuleTargets, SessionRunView, SkillEntry, WorldRule, SessionRun, WorldAgent, WorldEvent,
 };
 use loka_shared::links::LinkedMessage;
 use loka_shared::quests::{ClarificationAnswer, ClarificationReply, PlanAnswer};
@@ -31,19 +31,6 @@ use crate::auth::UserId;
 use loka_shared::access::{self, Role, Viewer};
 use loka_shared::environment::secret_reference_names;
 use crate::AppState;
-
-#[derive(Serialize)]
-pub struct AgentView {
-    #[serde(flatten)]
-    agent: WorldAgent,
-    cost_usd: f64,
-    tokens: i64,
-    #[serde(rename = "input_tokens")]
-    measured_input_tokens: Option<i64>,
-    #[serde(rename = "cached_input_tokens")]
-    measured_cached_input_tokens: Option<i64>,
-    pending_switch: Option<Value>,
-}
 
 #[derive(Serialize)]
 pub struct AgentDetail {
@@ -1791,6 +1778,8 @@ pub struct AnswerRuleOffer {
     body: Option<String>,
     scope: Option<String>,
     target: Option<String>,
+    #[serde(default)]
+    domain: Option<String>,
 }
 
 pub async fn answer_rule_offer(
@@ -1821,6 +1810,7 @@ pub async fn answer_rule_offer(
             body.body.as_deref(),
             body.scope.as_deref(),
             body.target.as_deref(),
+            body.domain.as_deref(),
         )
         .await
     {
@@ -2233,6 +2223,55 @@ pub async fn list_schedules(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<AgentSchedule>>, StatusCode> {
     Ok(Json(state.world.list_agent_schedules(id).await.map_err(internal)?))
+}
+
+#[derive(Deserialize)]
+pub struct WaitsQuery {
+    kind: Option<String>,
+    task_id: Option<Uuid>,
+    #[serde(default)]
+    include_terminal: bool,
+}
+
+pub async fn list_waits(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<WaitsQuery>,
+) -> Result<Json<Vec<loka_shared::durable_wait::DurableWaitView>>, StatusCode> {
+    let kind = match query.kind.as_deref() {
+        None | Some("") => None,
+        Some(raw) => Some(loka_shared::durable_wait::DurableWaitKind::parse(raw).ok_or(StatusCode::BAD_REQUEST)?),
+    };
+    let filter = loka_shared::durable_wait::DurableWaitFilter {
+        agent_id: Some(id),
+        task_id: query.task_id,
+        kind,
+        include_terminal: query.include_terminal,
+    };
+    Ok(Json(state.world.list_agent_durable_waits(id, filter).await.map_err(internal)?))
+}
+
+pub async fn cancel_wait(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Path((id, kind, wait_id)): Path<(Uuid, String, Uuid)>,
+) -> Result<Json<Value>, StatusCode> {
+    let Some(kind) = loka_shared::durable_wait::DurableWaitKind::parse(&kind) else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    let by = state
+        .world
+        .user_display_name(user.0)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "the owner".to_string());
+    let cancelled = state
+        .world
+        .cancel_durable_wait(id, kind, wait_id, &by)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({ "cancelled": cancelled })))
 }
 
 pub async fn get_schedule(
@@ -2804,6 +2843,8 @@ pub struct CreateRule {
     github_repos: Option<Vec<String>>,
     #[serde(default)]
     task_kinds: Option<Vec<String>>,
+    #[serde(default)]
+    domain: Option<String>,
 }
 fn valid_scope(scope: &str) -> bool {
     matches!(scope, "all" | "talk" | "work" | "allow" | "care")
@@ -2844,16 +2885,21 @@ pub async fn create_rule(
     if let Some(Err(error)) = body.task_kinds.as_deref().map(loka_shared::world::clean_task_kinds) {
         return Err(refuse(StatusCode::BAD_REQUEST, &error.to_string()));
     }
+    let clean_domain = match loka_shared::world::clean_rule_domain(body.domain.as_deref()) {
+        Ok(domain) => domain,
+        Err(error) => return Err(refuse(StatusCode::BAD_REQUEST, &error.to_string())),
+    };
     let owner = if body.global.unwrap_or(false) { None } else { Some(user.0) };
     let global_org = viewer.org.filter(|_| owner.is_none());
-    let untargeted = [
-        body.agent_ids.as_ref().map(Vec::len),
-        body.team_ids.as_ref().map(Vec::len),
-        body.github_repos.as_ref().map(Vec::len),
-        body.task_kinds.as_ref().map(Vec::len),
-    ]
-    .iter()
-    .all(|n| n.unwrap_or(0) == 0);
+    let untargeted = clean_domain.is_none()
+        && [
+            body.agent_ids.as_ref().map(Vec::len),
+            body.team_ids.as_ref().map(Vec::len),
+            body.github_repos.as_ref().map(Vec::len),
+            body.task_kinds.as_ref().map(Vec::len),
+        ]
+        .iter()
+        .all(|n| n.unwrap_or(0) == 0);
     if scope == "care" && untargeted && owner.is_some() {
         if let Some(existing) = state.world.untargeted_care_rule(user.0, viewer.org).await.map_err(failed)? {
             let updated = state.world.update_rule(existing.id, user.0, None, None, Some(&text), Some(true)).await.map_err(failed)?.unwrap_or(existing);
@@ -2886,7 +2932,19 @@ pub async fn create_rule(
             rule = saved;
         }
     }
+    if let Some(domain) = clean_domain.as_deref() {
+        if let Some(saved) = state.world.set_rule_domain(rule.id, user.0, global_org, Some(domain)).await.map_err(failed)? {
+            rule = saved;
+        }
+    }
     Ok((StatusCode::CREATED, Json(rule)))
+}
+
+fn deserialize_optional_nullable_string<'de, D>(deserializer: D) -> std::result::Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -2903,6 +2961,8 @@ pub struct UpdateRule {
     task_kinds: Option<Vec<String>>,
     #[serde(default)]
     model: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    domain: Option<Option<String>>,
 }
 pub async fn update_rule(
     State(state): State<AppState>,
@@ -2930,6 +2990,13 @@ pub async fn update_rule(
     if let Some(Err(error)) = body.task_kinds.as_deref().map(loka_shared::world::clean_task_kinds) {
         return Err(refuse(StatusCode::BAD_REQUEST, &error.to_string()));
     }
+    let clean_domain = match &body.domain {
+        None => None,
+        Some(raw) => match loka_shared::world::clean_rule_domain(raw.as_deref()) {
+            Ok(domain) => Some(domain),
+            Err(error) => return Err(refuse(StatusCode::BAD_REQUEST, &error.to_string())),
+        },
+    };
     let pin = match body.model.as_ref().map(loka_shared::variety::rule_model).transpose() {
         Ok(pin) => pin,
         Err(error) => return Err(refuse(StatusCode::BAD_REQUEST, &error)),
@@ -2973,16 +3040,25 @@ pub async fn update_rule(
             .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "That rule is gone."))?,
         None => rule,
     };
-    let Some(kinds) = body.task_kinds.as_deref() else {
-        return Ok(Json(rule));
+    let rule = match body.task_kinds.as_deref() {
+        Some(kinds) => state
+            .world
+            .set_rule_task_kinds(rule.id, user.0, global_org, kinds)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "That rule is gone."))?,
+        None => rule,
     };
-    state
-        .world
-        .set_rule_task_kinds(rule.id, user.0, global_org, kinds)
-        .await
-        .map_err(failed)?
-        .map(Json)
-        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "That rule is gone."))
+    let rule = match clean_domain {
+        Some(domain) => state
+            .world
+            .set_rule_domain(rule.id, user.0, global_org, domain.as_deref())
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "That rule is gone."))?,
+        None => rule,
+    };
+    Ok(Json(rule))
 }
 
 pub async fn delete_rule(

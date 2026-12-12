@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { Bell, Globe, BellRinging, BookOpenText, CaretDown, ChatsTeardrop, ClockCounterClockwise, CrownSimple, Hammer, Keyboard, Lightning, Microphone, Newspaper, Notepad, Palette, Scroll, SquaresFour, TerminalWindow, X, type Icon } from "@phosphor-icons/react";
+import { Bell, Globe, BellRinging, BookOpenText, CaretDown, ChatsTeardrop, ClockCounterClockwise, CrownSimple, FolderOpen, Keyboard, Lightning, Microphone, Newspaper, Notepad, Palette, Scroll, SquaresFour, TerminalWindow, X, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import type { Progress } from "@/lib/loka";
 import { PlayerAvatar, usePortrait, type Portrait } from "./channel-ui";
@@ -167,12 +167,12 @@ export interface Slot {
   onCancel?: () => void;
 }
 
-export function BellButton({ unread, onClick }: { unread: number; onClick: () => void }) {
+export function BellButton({ unread, open = false, onClick }: { unread: number; open?: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      title="Needs your attention (N)"
+      title={open ? undefined : "Needs your attention (N)"}
       aria-label={`Notifications, ${unread} unread`}
       className={cn(BAR_ICON, "relative")}
     >
@@ -331,12 +331,13 @@ export function Toasts({
   toasts,
   dismiss,
   bannerHeight = 0,
-  overlay = false,
+  avoidBottom = false,
 }: {
   toasts: Toast[];
   dismiss: (id: number) => void;
   bannerHeight?: number;
   overlay?: boolean;
+  avoidBottom?: boolean;
 }) {
   const ordered = [...toasts].reverse().slice(0, 3);
   const count = ordered.length;
@@ -386,12 +387,10 @@ export function Toasts({
         role="status"
         aria-live="polite"
         className={cn(
-          "pointer-events-none inset-x-0 z-40 flex justify-center px-3 sm:absolute sm:px-4",
-          frontSleek
-            ? "fixed bottom-[max(1rem,calc(env(safe-area-inset-bottom)+0.75rem))] sm:bottom-5"
-            : overlay
-              ? "absolute top-17"
-              : "fixed top-[max(4.5rem,calc(env(safe-area-inset-top)+4rem))] sm:top-20",
+          "pointer-events-none fixed inset-x-0 z-98 flex justify-center px-3 sm:px-4",
+          frontSleek && !avoidBottom
+            ? "bottom-[max(1rem,calc(env(safe-area-inset-bottom)+0.75rem))] sm:bottom-5"
+            : "top-[max(0.625rem,env(safe-area-inset-top))]",
         )}
       >
         <motion.div
@@ -460,4 +459,4 @@ export function Toasts({
   );
 }
 
-export const SLOT_ICONS = { Quick: Lightning, Quests: Scroll, Chat: ChatsTeardrop, History: ClockCounterClockwise, Workshop: Hammer, Main: CrownSimple, Talk: Microphone, Lists: Notepad, Reports: BookOpenText, Terminal: TerminalWindow, Workspace: SquaresFour, Browser: Globe };
+export const SLOT_ICONS = { Quick: Lightning, Quests: Scroll, Chat: ChatsTeardrop, History: ClockCounterClockwise, Workshop: FolderOpen, Main: CrownSimple, Talk: Microphone, Lists: Notepad, Reports: BookOpenText, Terminal: TerminalWindow, Workspace: SquaresFour, Browser: Globe };

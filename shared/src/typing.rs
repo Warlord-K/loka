@@ -1,8 +1,9 @@
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::guests::{asked_by_user, in_thread};
+use crate::guests::asked_by_user;
 use crate::world::{InboxItem, NewEvent, WorldAgent, WorldStore};
 
 pub const EVENT: &str = "agent.typing";
@@ -11,6 +12,18 @@ pub const EVENT: &str = "agent.typing";
 pub enum Place {
     Chat(Uuid),
     Channel(Uuid, Option<i64>),
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTypingPayload {
+    pub typing: bool,
+    pub agent: String,
+    pub quiet: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_user_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<i64>,
 }
 
 fn thread_root(value: Option<&Value>) -> Option<i64> {
@@ -54,17 +67,33 @@ pub fn aside_place(asked_by: &Value) -> Option<Place> {
     }
 }
 
-pub fn payload(agent_name: &str, place: Place, typing: bool) -> Value {
-    let base = json!({ "typing": typing, "agent": agent_name, "quiet": true });
+pub fn typed_payload(agent_name: &str, place: Place, typing: bool) -> AgentTypingPayload {
     match place {
-        Place::Chat(user) => in_thread(base, Some(user)),
-        Place::Channel(id, root) => {
-            let mut base = base;
-            base["channel_id"] = json!(id);
-            base["reply_to"] = json!(root);
-            base
-        }
+        Place::Chat(user) => AgentTypingPayload {
+            typing,
+            agent: agent_name.to_string(),
+            quiet: true,
+            thread_user_id: Some(user),
+            channel_id: None,
+            reply_to: None,
+        },
+        Place::Channel(id, root) => AgentTypingPayload {
+            typing,
+            agent: agent_name.to_string(),
+            quiet: true,
+            thread_user_id: None,
+            channel_id: Some(id),
+            reply_to: root,
+        },
     }
+}
+
+pub fn payload(agent_name: &str, place: Place, typing: bool) -> Value {
+    let mut value = serde_json::to_value(typed_payload(agent_name, place, typing)).unwrap_or_else(|_| json!({}));
+    if let Place::Channel(_, None) = place {
+        value["reply_to"] = Value::Null;
+    }
+    value
 }
 
 impl WorldStore {

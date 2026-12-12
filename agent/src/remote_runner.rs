@@ -7,10 +7,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use futures_util::StreamExt;
 use loka_shared::runners::{
     LeaseBeat, LeaseSteers, RunCheckpoint, RunnerCompletion, RunnerEvent, RunnerHeartbeat, RunnerJob, RunnerPoll,
-    RunnerPolled, RunnerPrCheck, RunnerPrCheckResult, RunnerPublish, RunnerUsage, RunnerWorkspace,
+    RunnerPrCheck, RunnerPrCheckResult, RunnerPublish, RunnerUsage, RunnerWorkspace,
     RUNNER_INTERRUPTED_ERROR, RUNNER_LEASE_SECONDS,
 };
 use loka_shared::context::SentContext;
@@ -25,6 +24,8 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::cli::{self, CliOptions, JobUid, Redactor, StreamEvent};
+use crate::runner_transport::{Claims, McpReply, RunnerTransport};
+pub(crate) use crate::runner_transport::{HttpRunnerTransport, RunnerApi};
 use crate::world::warm::{self, Pool};
 
 mod build_cache;
@@ -32,12 +33,12 @@ mod control;
 mod github_feed;
 mod health;
 mod media;
-mod outbox;
+pub(crate) mod outbox;
 mod rpc;
-mod storage;
+pub(crate) mod storage;
 mod vault_refs;
 mod workspaces;
-use outbox::{Batch, Deliver, EventSink, Outbox, Sent};
+use outbox::{EventSink, Outbox};
 use storage::RunnerStorage;
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
@@ -45,7 +46,7 @@ const GATE_LEASE_WAIT: Duration = Duration::from_secs(10);
 const BROWSER_CLOSE_LIMIT: Duration = Duration::from_secs(30);
 const UPDATE_DRAIN: Duration = Duration::from_secs(20);
 const IDLE_WAIT: Duration = Duration::from_secs(45);
-const STREAM_SILENCE: Duration = Duration::from_secs(45);
+pub(crate) const STREAM_SILENCE: Duration = Duration::from_secs(45);
 const WORKSPACE_CLEANUP_INTERVAL: Duration = Duration::from_secs(600);
 const FATAL_DRAIN: Duration = Duration::from_secs(30);
 const GIT_HEAD_TIMEOUT: Duration = Duration::from_secs(2);
@@ -378,7 +379,11 @@ async fn host_access(
             notes.push(format!("You may also write to these folders your owner allowed: {}.", granted.join(", ")));
         }
     }
-    let brokered = job.cli == "claude" && crate::claude::sandbox::mode() != crate::claude::sandbox::Mode::Off && crate::cmd_hub::get().is_some();
+    let brokered = cli::registry()
+        .for_cli(&job.cli)
+        .is_some_and(|adapter| adapter.capabilities().supports_host_exec_broker)
+        && crate::claude::sandbox::mode() != crate::claude::sandbox::Mode::Off
+        && crate::cmd_hub::get().is_some();
     if !brokered {
         return (None, notes);
     }
@@ -412,11 +417,9 @@ fn github_brokered(job: &RunnerJob, room_answer: bool, own_device: bool, environ
 }
 
 fn cli_brokers_github(cli: &str, approval: cli::Approval) -> bool {
-    match cli {
-        "claude" | "opencode" | "cursor" | "codex" => true,
-        "omp" => approval != cli::Approval::ReadOnly,
-        _ => false,
-    }
+    cli::registry()
+        .for_cli(cli)
+        .is_some_and(|adapter| adapter.brokers_github(approval))
 }
 
 fn brokers_github(job: &RunnerJob, room_answer: bool, own_device: bool, environment: &BTreeMap<String, String>) -> bool {
@@ -459,40 +462,8 @@ fn screen_grant_for_process(pid: u32) -> Option<Uuid> {
     by_ancestry(pid, |current| runs.values().find(|run| spawned_by(&run.pids, current)).map(|run| run.agent_id))
 }
 
-#[derive(Clone)]
-pub(crate) struct RunnerApi {
-    client: Client,
-    stream_client: Client,
-    base_url: String,
-    runner_id: Uuid,
-    token: String,
-}
-
-#[derive(Deserialize)]
-struct RunnerStatus {
-    status: String,
-}
-
-#[derive(Deserialize)]
-struct ClosedTasks {
-    #[serde(default)]
-    closed: Vec<Uuid>,
-    #[serde(default)]
-    entries: Vec<loka_shared::runners::ClosedTask>,
-    #[serde(default)]
-    closed_sessions: Vec<Uuid>,
-    #[serde(default)]
-    quests: Vec<PrefixMatch>,
-}
-
-#[derive(Deserialize)]
-struct PrefixMatch {
-    prefix: String,
-    id: Uuid,
-}
-
 #[derive(Debug)]
-struct StreamPaused;
+pub(crate) struct StreamPaused;
 
 impl std::fmt::Display for StreamPaused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -502,25 +473,12 @@ impl std::fmt::Display for StreamPaused {
 
 impl std::error::Error for StreamPaused {}
 
-struct Claims {
-    poll: bool,
-    shell: bool,
-    terminal: bool,
-}
-
 #[derive(Default)]
 struct Stages {
     prepare_ms: Option<u128>,
     run_ms: Option<u128>,
     checkpoint_ms: Option<u128>,
 }
-
-enum CompletionState {
-    Accepted,
-    Stale,
-    Blocked(StatusCode),
-}
-
 pub(crate) struct ExecutionOutcome {
     pub(crate) result: crate::cli::CliResult,
     pub(crate) pr_url: Option<String>,
@@ -560,14 +518,14 @@ fn pause_for_update() {
     update_notify().notify_waiters();
 }
 
-fn gzip(raw: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn gzip(raw: &[u8]) -> Result<Vec<u8>> {
     use std::io::Write;
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(raw)?;
     Ok(encoder.finish()?)
 }
 
-async fn send_json<T: serde::Serialize + ?Sized>(make: impl Fn() -> reqwest::RequestBuilder, body: &T) -> Result<reqwest::Response> {
+pub(crate) async fn send_json<T: serde::Serialize + ?Sized>(make: impl Fn() -> reqwest::RequestBuilder, body: &T) -> Result<reqwest::Response> {
     let raw = serde_json::to_vec(body)?;
     let plain = |raw: Vec<u8>| make().header(reqwest::header::CONTENT_TYPE, "application/json").body(raw);
     if PLAIN_BODIES.load(Ordering::Relaxed) {
@@ -596,7 +554,7 @@ fn refused(error: &anyhow::Error) -> bool {
     error.downcast_ref::<reqwest::Error>().is_some_and(|error| error.is_connect())
 }
 
-async fn send_json_through_restart<T: serde::Serialize + ?Sized>(make: impl Fn() -> reqwest::RequestBuilder, body: &T) -> Result<reqwest::Response> {
+pub(crate) async fn send_json_through_restart<T: serde::Serialize + ?Sized>(make: impl Fn() -> reqwest::RequestBuilder, body: &T) -> Result<reqwest::Response> {
     let started = Instant::now();
     let mut delay = Duration::from_millis(500);
     loop {
@@ -610,346 +568,6 @@ async fn send_json_through_restart<T: serde::Serialize + ?Sized>(make: impl Fn()
     }
 }
 
-impl RunnerApi {
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base_url)
-    }
-
-    fn runner_url(&self, suffix: &str) -> String {
-        self.url(&format!("/api/runner/{}{suffix}", self.runner_id))
-    }
-
-    fn lease_url(&self, lease_id: Uuid, suffix: &str) -> String {
-        self.url(&format!("/api/runner/leases/{lease_id}{suffix}"))
-    }
-
-    fn authorized(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        request.header("Authorization", format!("Runner {}", self.token))
-    }
-
-    async fn heartbeat_runner(&self, leases: &[Uuid]) -> Result<RunnerStatus> {
-        let response = send_json(|| self.authorized(self.client.post(self.runner_url("/heartbeat"))), &json!({ "capabilities": capabilities(), "leases": leases }))
-            .await
-            .context("runner heartbeat failed")?;
-        ensure_success(response.status(), "runner heartbeat")?;
-        Ok(response.json().await?)
-    }
-
-    async fn closed_tasks(&self, tasks: &[Uuid], pressure: bool) -> Result<Vec<loka_shared::runners::ClosedTask>> {
-        let response = send_json(|| self.authorized(self.client.post(self.runner_url("/workspaces"))), &json!({ "tasks": tasks, "pressure": pressure }))
-            .await
-            .context("runner workspaces request failed")?;
-        ensure_success(response.status(), "runner workspaces")?;
-        let body = response.json::<ClosedTasks>().await?;
-        if !body.entries.is_empty() {
-            return Ok(body.entries);
-        }
-        Ok(body
-            .closed
-            .into_iter()
-            .map(|id| loka_shared::runners::ClosedTask { id, status: "closed".into(), idle_since: None })
-            .collect())
-    }
-
-    async fn quests_by_prefix(&self, prefixes: &[String]) -> Result<Vec<(String, Uuid)>> {
-        let response = send_json(|| self.authorized(self.client.post(self.runner_url("/workspaces"))), &json!({ "prefixes": prefixes }))
-            .await
-            .context("runner quest prefix request failed")?;
-        ensure_success(response.status(), "runner quest prefixes")?;
-        Ok(response.json::<ClosedTasks>().await?.quests.into_iter().map(|found| (found.prefix, found.id)).collect())
-    }
-
-    async fn closed_sessions(&self, sessions: &[Uuid]) -> Result<Vec<Uuid>> {
-        let response = send_json(|| self.authorized(self.client.post(self.runner_url("/workspaces"))), &json!({ "sessions": sessions }))
-            .await
-            .context("runner closed sessions request failed")?;
-        ensure_success(response.status(), "runner closed sessions")?;
-        Ok(response.json::<ClosedTasks>().await?.closed_sessions)
-    }
-
-    async fn disk_low(&self, notice: &loka_shared::runners::DiskNotice) -> Result<()> {
-        let response = send_json(|| self.authorized(self.client.post(self.runner_url("/disk"))), notice)
-            .await
-            .context("runner disk notice failed")?;
-        ensure_success(response.status(), "runner disk notice")
-    }
-
-    async fn finish_pr_check(&self, result: &RunnerPrCheckResult) -> Result<()> {
-        let response = send_json(|| self.authorized(self.client.post(self.runner_url("/pr-checks"))), result)
-            .await
-            .context("runner PR check failed")?;
-        ensure_success(response.status(), "runner PR check")
-    }
-
-    async fn poll(&self, poll: &RunnerPoll) -> Result<Option<RunnerPolled>> {
-        let response = send_json(|| self.authorized(self.client.post(self.runner_url("/poll"))), poll)
-            .await
-            .context("runner poll failed")?;
-        if matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED) {
-            return Ok(None);
-        }
-        ensure_success(response.status(), "runner poll")?;
-        let polled: RunnerPolled = response.json().await.context("invalid runner poll")?;
-        if polled.job.as_ref().is_some_and(|job| job.runner_id != self.runner_id) {
-            bail!("claimed job belongs to another runner");
-        }
-        Ok(Some(polled))
-    }
-
-    async fn poll_separately(&self, poll: &RunnerPoll, claims: &mut Claims) -> Result<RunnerPolled> {
-        let status = match &poll.heartbeat {
-            Some(heartbeat) => self.heartbeat_runner(&heartbeat.leases).await?.status,
-            None => "online".to_string(),
-        };
-        let mut polled = RunnerPolled { status, ..RunnerPolled::default() };
-        if polled.status == "paused" {
-            return Ok(polled);
-        }
-        let kinds: Vec<&str> = poll.kinds.iter().map(String::as_str).collect();
-        let (shell, terminal, job) = tokio::join!(
-            async { if poll.shell { Some(self.shell_claim().await) } else { None } },
-            async { if poll.terminal { Some(self.terminal_claim().await) } else { None } },
-            async { if kinds.is_empty() { None } else { Some(self.claim(&kinds).await) } },
-        );
-        match shell {
-            Some(Ok(shell)) => polled.shell = shell,
-            Some(Err(error)) if format!("{error:#}").contains("unsupported by this API") => {
-                info!("Loka API does not support shell commands yet, shell claiming disabled until restart");
-                claims.shell = false;
-            }
-            Some(Err(error)) => warn!(error = %format!("{error:#}"), "Shell claim failed"),
-            None => {}
-        }
-        match terminal {
-            Some(Ok(terminal)) => polled.terminal = terminal,
-            Some(Err(error)) if format!("{error:#}").contains("unsupported by this API") => {
-                info!("Loka API does not support terminals yet, terminal claiming disabled until restart");
-                claims.terminal = false;
-            }
-            Some(Err(error)) => warn!(error = %format!("{error:#}"), "Terminal claim failed"),
-            None => {}
-        }
-        match job {
-            Some(Ok(job)) => polled.job = job,
-            Some(Err(error)) => {
-                warn!(error = %format!("{error:#}"), "Runner claim failed");
-                polled.retry = true;
-            }
-            None => {}
-        }
-        Ok(polled)
-    }
-
-    async fn claim(&self, kinds: &[&str]) -> Result<Option<RunnerJob>> {
-        let response = send_json(|| self.authorized(self.client.post(self.runner_url("/claim"))), &json!({ "kinds": kinds }))
-            .await
-            .context("runner claim failed")?;
-        if response.status() == StatusCode::NO_CONTENT {
-            return Ok(None);
-        }
-        ensure_success(response.status(), "runner claim")?;
-        let job: RunnerJob = response.json().await.context("invalid runner job")?;
-        if job.runner_id != self.runner_id {
-            bail!("claimed job belongs to another runner");
-        }
-        Ok(Some(job))
-    }
-
-    async fn listen_for_wakes(&self, wake: &Notify, nudge: &Notify) -> Result<()> {
-        let response = self
-            .authorized(self.stream_client.get(self.runner_url("/stream")))
-            .send()
-            .await
-            .context("runner stream failed")?;
-        if response.status() == StatusCode::CONFLICT {
-            return Err(anyhow!(StreamPaused));
-        }
-        ensure_success(response.status(), "runner stream")?;
-        let mut stream = response.bytes_stream();
-        let mut buffered = String::new();
-        loop {
-            let chunk = match tokio::time::timeout(STREAM_SILENCE, stream.next()).await {
-                Err(_) => bail!("runner stream went silent"),
-                Ok(None) => return Ok(()),
-                Ok(Some(chunk)) => chunk?,
-            };
-            buffered.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(index) = buffered.find('\n') {
-                let line = buffered[..index].trim_end_matches('\r').to_string();
-                buffered.drain(..=index);
-                if line == "event: wake" {
-                    wake.notify_one();
-                    nudge.notify_waiters();
-                }
-            }
-        }
-    }
-
-    async fn claim_host_grant(&self, lease_id: Uuid, grant: Uuid) -> Result<bool> {
-        let response = self.authorized(self.client.post(self.lease_url(lease_id, &format!("/host-grants/{grant}/claim")))).send().await?;
-        match response.status() {
-            StatusCode::OK => Ok(response.json::<serde_json::Value>().await?.get("claimed").and_then(serde_json::Value::as_bool).unwrap_or(false)),
-            StatusCode::CONFLICT | StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED => Ok(false),
-            status => Err(anyhow!("host grant claim returned {status}")),
-        }
-    }
-
-    async fn heartbeat_lease(&self, lease_id: Uuid, beat: Option<&LeaseBeat>) -> Result<Option<LeaseSteers>> {
-        let make = || self.authorized(self.client.post(self.lease_url(lease_id, "/heartbeat")));
-        let response = match beat {
-            Some(beat) => send_json(make, beat).await?,
-            None => make().send().await?,
-        };
-        match response.status() {
-            StatusCode::OK if beat.is_some() => {
-                Ok(Some(response.json::<LeaseSteers>().await.unwrap_or_default()))
-            }
-            StatusCode::NO_CONTENT | StatusCode::OK => Ok(Some(LeaseSteers::default())),
-            StatusCode::CONFLICT | StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND => Ok(None),
-            status => Err(anyhow!("lease heartbeat returned {status}")),
-        }
-    }
-
-    async fn events(&self, lease_id: Uuid, events: &[RunnerEvent]) -> Result<StatusCode> {
-        let response = send_json_through_restart(|| self.authorized(self.client.post(self.lease_url(lease_id, "/events"))), &json!({ "events": events })).await?;
-        Ok(response.status())
-    }
-
-    async fn send_live(
-        &self,
-        lease_id: Uuid,
-        frames: &[loka_shared::live_stream::LiveFrame],
-    ) -> Result<StatusCode> {
-        let response = tokio::time::timeout(
-            Duration::from_secs(4),
-            send_json(
-                || self.authorized(self.client.post(self.lease_url(lease_id, "/live"))),
-                &loka_shared::live_stream::RunnerLiveFrames {
-                    frames: frames.to_vec(),
-                },
-            ),
-        )
-        .await
-        .context("runner live frame timed out")??;
-        Ok(response.status())
-    }
-
-    async fn complete(
-        &self,
-        lease_id: Uuid,
-        completion: &RunnerCompletion,
-    ) -> Result<CompletionState> {
-        let response = send_json(|| self.authorized(self.client.post(self.lease_url(lease_id, "/complete"))), completion).await?;
-        match response.status() {
-            status if status.is_success() => Ok(CompletionState::Accepted),
-            StatusCode::CONFLICT | StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND => {
-                Ok(CompletionState::Stale)
-            }
-            StatusCode::FORBIDDEN | StatusCode::BAD_REQUEST => Ok(CompletionState::Blocked(response.status())),
-            status => Err(anyhow!("runner completion returned {status}")),
-        }
-    }
-
-    async fn shell_claim(&self) -> Result<Option<ShellJob>> {
-        let response = self
-            .authorized(self.client.post(self.runner_url("/shell/claim")))
-            .send()
-            .await
-            .context("shell claim failed")?;
-        if response.status() == StatusCode::NO_CONTENT {
-            return Ok(None);
-        }
-        if response.status() == StatusCode::NOT_FOUND {
-            bail!("shell claims unsupported by this API");
-        }
-        ensure_success(response.status(), "shell claim")?;
-        Ok(Some(response.json().await.context("invalid shell job")?))
-    }
-
-    async fn shell_output(&self, run_id: Uuid, chunk: &str) -> Result<Option<bool>> {
-        let response = send_json(
-            || self.authorized(self.client.post(self.runner_url(&format!("/shell/{run_id}/output")))),
-            &json!({ "chunk": chunk }),
-        )
-        .await
-        .context("shell output failed")?;
-        match response.status() {
-            status if status.is_success() => Ok(Some(
-                response
-                    .json::<Value>()
-                    .await?
-                    .get("cancel")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-            )),
-            StatusCode::CONFLICT => Ok(None),
-            status => Err(anyhow!("shell output returned {status}")),
-        }
-    }
-
-    async fn shell_finish(&self, run_id: Uuid, finish: &ShellFinish) -> Result<()> {
-        let response = send_json(
-            || self.authorized(self.client.post(self.runner_url(&format!("/shell/{run_id}/finish")))),
-            finish,
-        )
-        .await
-        .context("shell finish failed")?;
-        match response.status() {
-            status if status.is_success() || status == StatusCode::CONFLICT => Ok(()),
-            status => Err(anyhow!("shell finish returned {status}")),
-        }
-    }
-
-    async fn terminal_claim(&self) -> Result<Option<loka_shared::terminal::TerminalJob>> {
-        let response = self
-            .authorized(self.client.post(self.runner_url("/terminal/claim")))
-            .send()
-            .await
-            .context("terminal claim failed")?;
-        if response.status() == StatusCode::NO_CONTENT {
-            return Ok(None);
-        }
-        if response.status() == StatusCode::NOT_FOUND {
-            bail!("terminal claims unsupported by this API");
-        }
-        ensure_success(response.status(), "terminal claim")?;
-        Ok(Some(response.json().await.context("invalid terminal session")?))
-    }
-
-    pub(crate) fn terminal_socket_url(&self, session: Uuid) -> String {
-        self.runner_url(&format!("/terminal/{session}/socket")).replacen("http", "ws", 1)
-    }
-
-    pub(crate) fn rpc_socket_url(&self) -> String {
-        self.runner_url("/rpc").replacen("http", "ws", 1)
-    }
-
-    pub(crate) fn runner_token(&self) -> &str {
-        &self.token
-    }
-}
-
-impl Deliver for RunnerApi {
-    fn deliver<'a>(&'a self, lease_id: Uuid, batch: &'a Batch) -> futures_util::future::BoxFuture<'a, Sent> {
-        Box::pin(async move {
-            match batch {
-                Batch::Events(events) => match self.events(lease_id, events).await {
-                    Ok(status) if status.is_success() => Sent::Delivered,
-                    Ok(StatusCode::CONFLICT | StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND) => Sent::Stale,
-                    Ok(status) if status.is_client_error() => Sent::Refused(format!("runner events returned {status}")),
-                    Ok(status) => Sent::Retry(anyhow!("runner events returned {status}")),
-                    Err(error) => Sent::Retry(error),
-                },
-                Batch::Completion(completion) => match self.complete(lease_id, completion).await {
-                    Ok(CompletionState::Accepted) => Sent::Delivered,
-                    Ok(CompletionState::Stale) => Sent::Stale,
-                    Ok(CompletionState::Blocked(status)) => Sent::Refused(format!("runner completion returned {status}")),
-                    Err(error) => Sent::Retry(error),
-                },
-            }
-        })
-    }
-}
 
 fn job_metrics(kind: &str, cli: &str, outcome: &str, claim_ms: u128, stages: &Stages, execute_ms: u128, complete_ms: u128) {
     use loka_shared::telemetry;
@@ -1052,7 +670,7 @@ pub async fn run() -> Result<()> {
     crate::model_catalog::spawn_refresh();
     crate::tools_check::spawn_refresh();
     crate::git::workspace::ensure_loka_key();
-    let api = RunnerApi {
+    let api: Arc<dyn RunnerTransport> = Arc::new(HttpRunnerTransport {
         client: Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(70))
@@ -1061,7 +679,7 @@ pub async fn run() -> Result<()> {
         base_url,
         runner_id,
         token,
-    };
+    });
     let outbox = Outbox::open(&root, Arc::new(api.clone()))?;
     let _ = tokio::fs::remove_file(root.join("busy")).await;
     let worker_version = std::env::var(control::VERSION_ENV)
@@ -1132,7 +750,79 @@ pub async fn run() -> Result<()> {
     }
 }
 
-async fn wake_stream(api: RunnerApi, wake: Arc<Notify>, nudge: Arc<Notify>) {
+pub(crate) async fn run_direct(
+    transport: Arc<dyn RunnerTransport>,
+    root: PathBuf,
+    budget: crate::resources::Budget,
+    shutdown: Arc<AtomicBool>,
+    shutdown_notify: Arc<Notify>,
+) -> Result<()> {
+    prepare_root(&root).await?;
+    if cfg!(target_os = "macos") {
+        cli::load_device_private_paths()?;
+        crate::omp::load_local_auth(&root)?;
+    }
+    let control_dir = control::control_dir(&root)?;
+    let running: Arc<Mutex<BTreeMap<Uuid, String>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    let outbox = Outbox::open(&root, Arc::new(transport.clone()))?;
+    let (stop_tx, stop_rx) = mpsc::channel::<()>(2);
+    let stop_tx_control = stop_tx.clone();
+    tokio::spawn(async move {
+        while !shutdown.load(Ordering::SeqCst) {
+            shutdown_notify.notified().await;
+        }
+        let _ = stop_tx.send(()).await;
+    });
+    let control_handle = Arc::new(control::ControlHandle::new(
+        env!("WORLD_BUILD").to_string(),
+        String::new(),
+        running.clone(),
+        outbox.clone(),
+        stop_tx_control,
+    ));
+    let pid = std::process::id();
+    let mut worker_sockets = Vec::new();
+    let mcp_socket = listen_for_mcp_at(
+        transport.clone(),
+        cli::socket_path(&root.join(format!("leases/mcp-{pid}.sock")))?,
+    )
+    .await?;
+    worker_sockets.push(mcp_socket);
+    match crate::browser::socket_for_worker(&root, pid) {
+        Ok(browser_sock) => match listen_for_browser_at(&root, browser_sock.clone()) {
+            Ok(()) => worker_sockets.push(browser_sock),
+            Err(error) => warn!(error = %format!("{error:#}"), "The agent browser is off on this worker, its socket could not open"),
+        },
+        Err(error) => warn!(error = %format!("{error:#}"), "The agent browser is off on this worker, its socket path failed"),
+    }
+    if crate::mcp_hub::enabled() {
+        let hub_sock = cli::socket_path(&root.join(format!("leases/mcp-hub-{pid}.sock")))?;
+        crate::mcp_hub::start(hub_sock.clone()).await?;
+        worker_sockets.push(hub_sock);
+    }
+    if crate::key_proxy::enabled() {
+        crate::key_proxy::start().await?;
+    }
+    if crate::cmd_hub::enabled() {
+        let cmd_sock = root.join("cmd-hub").join(format!("hub-{pid}.sock"));
+        let hub = crate::cmd_hub::start(cmd_sock, root.join("cmd-hub")).await?;
+        worker_sockets.push(hub.socket().to_path_buf());
+    }
+    if cfg!(target_os = "macos") {
+        if let Err(error) = crate::github_gate::start(&root).await {
+            warn!(error = %format!("{error:#}"), "GitHub for quests on this Mac is off, its gate could not open");
+        }
+    }
+    let _socket_cleanup = WorkerSocketCleanup(worker_sockets);
+    crate::model_catalog::spawn_refresh();
+    crate::tools_check::spawn_refresh();
+    crate::git::workspace::ensure_loka_key();
+    info!(pid, root = %root.display(), "Unified cloud runner starting");
+    watch_disk(root.clone());
+    runner_loop(transport, root, None, budget, running, outbox, stop_rx, control_handle, control_dir).await
+}
+
+async fn wake_stream(api: Arc<dyn RunnerTransport>, wake: Arc<Notify>, nudge: Arc<Notify>) {
     let mut outage = Outage::new("wake stream");
     loop {
         let connected = Instant::now();
@@ -1287,7 +977,7 @@ async fn pr_check_view(repo: &str, pr_number: i64) -> Result<Value> {
 }
 #[allow(clippy::too_many_arguments)]
 async fn runner_loop(
-    api: RunnerApi,
+    api: Arc<dyn RunnerTransport>,
     root: PathBuf,
     storage: Option<Arc<RunnerStorage>>,
     budget: crate::resources::Budget,
@@ -1303,7 +993,8 @@ async fn runner_loop(
     let terminals = Arc::new(Semaphore::new(loka_shared::terminal::max_per_device().max(1) as usize));
     let views = Arc::new(Semaphore::new(loka_shared::terminal::max_views_per_device().max(1) as usize));
     let pr_checks = Arc::new(Semaphore::new(1));
-    let mut claims = Claims { poll: true, shell: true, terminal: true };
+    let has_http = api.http_api().is_some();
+    let mut claims = Claims { poll: true, shell: has_http, terminal: has_http };
     let warm = Pool::new(budget.warm_sessions);
     tokio::spawn(warm.clone().reap_loop());
     let freed = Arc::new(Notify::new());
@@ -1311,10 +1002,11 @@ async fn runner_loop(
     let nudge = Arc::new(Notify::new());
     let listener = tokio::spawn(wake_stream(api.clone(), wake.clone(), nudge.clone()));
     let _listener = AbortOnDrop(listener);
-    let rpc_listener = rpc::spawn(api.clone());
-    let _rpc_listener = AbortOnDrop(rpc_listener);
+    let _rpc_listener = api.http_api().cloned().map(|http| AbortOnDrop(rpc::spawn(http)));
     let github_switch = Arc::new(std::sync::atomic::AtomicU8::new(github_feed::UNKNOWN));
-    github_feed::spawn(api.clone(), root.clone(), github_switch.clone());
+    if let Some(http) = api.http_api().cloned() {
+        github_feed::spawn(http, root.clone(), github_switch.clone());
+    }
     let active_progress: ActiveProgress = Arc::new(Mutex::new(BTreeMap::new()));
     let mut cleaned_at = Instant::now();
     let sweeping = Arc::new(AtomicBool::new(false));
@@ -1328,12 +1020,12 @@ async fn runner_loop(
     let mut poll_outage = Outage::new("poll");
     loop {
         if stop_rx.try_recv().is_ok() {
-            return stop_after_sigterm(&api, &root, &warm, &running, &active_progress, &outbox, &freed, &control_dir).await;
+            return stop_after_sigterm(api.as_ref(), &root, &warm, &running, &active_progress, &outbox, &freed, &control_dir).await;
         }
         if control.is_draining() {
             drop(_listener);
             drop(_rpc_listener);
-            return drain_until_idle(&api, &root, &warm, &running, &active_progress, &outbox, &freed, &mut stop_rx, &control_dir).await;
+            return drain_until_idle(api.as_ref(), &root, &warm, &running, &active_progress, &outbox, &freed, &mut stop_rx, &control_dir).await;
         }
         let cleanup_due = cleaned_at.elapsed() >= WORKSPACE_CLEANUP_INTERVAL
             || (cleaned_at.elapsed() >= workspaces::LOW_DISK_RECHECK && workspaces::low_disk(&root));
@@ -1478,7 +1170,7 @@ async fn runner_loop(
                 let _permit = permit;
                 let uid = JobUid::take().await.context("job uid setup failed");
                 let finished = match uid {
-                    Ok(uid) => JobUid::scope(uid, execute_shell(&api, &root, job)).await,
+                    Ok(uid) => JobUid::scope(uid, execute_shell(api.as_ref(), &root, job)).await,
                     Err(error) => api.shell_finish(job.id, &failed_shell(loka_shared::cli_errors::chain(&error))).await,
                 };
                 if let Err(error) = finished {
@@ -1495,18 +1187,20 @@ async fn runner_loop(
                     lane.clone().acquire_owned().await?
                 }
             };
-            let (api, root) = (api.clone(), root.clone());
-            tokio::spawn(async move {
-                let _permit = permit;
-                let uid = JobUid::take().await.context("job uid setup failed");
-                let finished = match uid {
-                    Ok(uid) => JobUid::scope(uid, crate::terminal::run_session(&api, &root, job)).await,
-                    Err(error) => Err(error),
-                };
-                if let Err(error) = finished {
-                    warn!(error = %format!("{error:#}"), "Terminal session failed");
-                }
-            });
+            if let Some(http) = api.http_api().cloned() {
+                let root = root.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let uid = JobUid::take().await.context("job uid setup failed");
+                    let finished = match uid {
+                        Ok(uid) => JobUid::scope(uid, crate::terminal::run_session(&http, &root, job)).await,
+                        Err(error) => Err(error),
+                    };
+                    if let Err(error) = finished {
+                        warn!(error = %format!("{error:#}"), "Terminal session failed");
+                    }
+                });
+            }
         }
 
         if let Some(job) = polled.job {
@@ -1662,10 +1356,10 @@ async fn runner_loop(
             _ = control.drain_requested() => {
                 drop(_listener);
                 drop(_rpc_listener);
-                return drain_until_idle(&api, &root, &warm, &running, &active_progress, &outbox, &freed, &mut stop_rx, &control_dir).await;
+                return drain_until_idle(api.as_ref(), &root, &warm, &running, &active_progress, &outbox, &freed, &mut stop_rx, &control_dir).await;
             }
             Some(()) = stop_rx.recv() => {
-                return stop_after_sigterm(&api, &root, &warm, &running, &active_progress, &outbox, &freed, &control_dir).await;
+                return stop_after_sigterm(api.as_ref(), &root, &warm, &running, &active_progress, &outbox, &freed, &control_dir).await;
             }
         }
     }
@@ -1680,7 +1374,7 @@ impl Drop for AbortOnDrop {
 }
 
 async fn flush_shell(
-    api: &RunnerApi,
+    api: &dyn RunnerTransport,
     run_id: Uuid,
     pending: &mut String,
     live_sent: &mut usize,
@@ -1708,7 +1402,7 @@ async fn flush_shell(
     }
 }
 
-async fn execute_shell(api: &RunnerApi, root: &Path, job: ShellJob) -> Result<()> {
+async fn execute_shell(api: &dyn RunnerTransport, root: &Path, job: ShellJob) -> Result<()> {
     info!(run_id = %job.id, "Running a shell command from chat");
     let workspace = prepare_workspace(
         root,
@@ -1845,7 +1539,7 @@ where
 }
 #[allow(clippy::too_many_arguments)]
 async fn drain_until_idle(
-    api: &RunnerApi,
+    api: &dyn RunnerTransport,
     root: &Path,
     warm: &Pool,
     running: &Mutex<BTreeMap<Uuid, String>>,
@@ -1894,7 +1588,7 @@ async fn drain_until_idle(
 }
 #[allow(clippy::too_many_arguments)]
 async fn stop_after_sigterm(
-    api: &RunnerApi,
+    api: &dyn RunnerTransport,
     root: &Path,
     warm: &Pool,
     running: &Mutex<BTreeMap<Uuid, String>>,
@@ -1920,7 +1614,7 @@ async fn stop_after_sigterm(
 }
 #[allow(clippy::too_many_arguments)]
 async fn wind_down(
-    api: &RunnerApi,
+    api: &dyn RunnerTransport,
     warm: &Pool,
     running: &Mutex<BTreeMap<Uuid, String>>,
     active_progress: &Mutex<BTreeMap<Uuid, Arc<Mutex<RunProgress>>>>,
@@ -2158,7 +1852,7 @@ struct LeaseKeeper {
 }
 
 impl LeaseKeeper {
-    fn start(api: RunnerApi, root: PathBuf, config: LeaseKeeperConfig, nudge: Arc<Notify>) -> Self {
+    fn start(api: Arc<dyn RunnerTransport>, root: PathBuf, config: LeaseKeeperConfig, nudge: Arc<Notify>) -> Self {
         let pids = config.pids.clone();
         let keys_changed = Arc::new(Notify::new());
         let steer_slot: Arc<Mutex<Option<cli::SteerSender>>> = Arc::new(Mutex::new(None));
@@ -2298,7 +1992,7 @@ impl LeaseKeeper {
 
 #[allow(clippy::too_many_arguments)]
 async fn execute_job(
-    api: &RunnerApi,
+    api: &Arc<dyn RunnerTransport>,
     root: &Path,
     job: RunnerJob,
     storage: Option<&RunnerStorage>,
@@ -2350,10 +2044,10 @@ async fn execute_job(
     let event_drain_ref = &mut event_drain;
     let mut execution = Box::pin(async move {
         if WORK_KINDS.contains(&job_ref.kind.as_str()) {
-            workspaces::guard(api, root).await?;
+            workspaces::guard(api.as_ref(), root).await?;
         }
         let _active = workspaces::activate(root, job_ref.lease_id, &job_ref.workspace.key);
-        let outcome = execute_job_inner(api, root, job_ref, storage, warm, job_state, event_drain_ref).await;
+        let outcome = execute_job_inner(api.as_ref(), root, job_ref, storage, warm, job_state, event_drain_ref).await;
         if let ("task" | "followup", Some(repo)) = (job_ref.kind.as_str(), job_ref.workspace.repo.clone()) {
             let (root, tree) = (root.to_path_buf(), root.join("workspaces").join(&job_ref.workspace.key));
             tokio::spawn(async move { build_cache::keep_seed(&root, &repo, &tree).await });
@@ -2414,16 +2108,9 @@ async fn execute_job(
                 .as_ref()
                 .is_none_or(|s| s.end_byte.is_none() && s.end_root.is_none())
             {
-                let start = if job.cli == "cursor" {
-                    Some(crate::transcripts::TranscriptStart::CursorRoot(
-                        captured_span.as_ref().and_then(|s| s.start_root.clone()),
-                    ))
-                } else {
-                    captured_span
-                        .as_ref()
-                        .and_then(|s| s.start_byte)
-                        .map(crate::transcripts::TranscriptStart::Byte)
-                };
+                let start = cli::registry()
+                    .for_cli(&job.cli)
+                    .and_then(|adapter| adapter.transcript_start_from_span(captured_span.as_ref()));
                 if let Some(span) = crate::transcripts::capture_span_async(
                     &job.cli,
                     session_id.as_deref(),
@@ -2449,16 +2136,9 @@ async fn execute_job(
                 .as_ref()
                 .is_none_or(|s| s.end_byte.is_none() && s.end_root.is_none())
             {
-                let start = if job.cli == "cursor" {
-                    Some(crate::transcripts::TranscriptStart::CursorRoot(
-                        captured_span.as_ref().and_then(|s| s.start_root.clone()),
-                    ))
-                } else {
-                    captured_span
-                        .as_ref()
-                        .and_then(|s| s.start_byte)
-                        .map(crate::transcripts::TranscriptStart::Byte)
-                };
+                let start = cli::registry()
+                    .for_cli(&job.cli)
+                    .and_then(|adapter| adapter.transcript_start_from_span(captured_span.as_ref()));
                 if let Some(span) = crate::transcripts::capture_span_async(
                     &job.cli,
                     session_id.as_deref(),
@@ -2614,7 +2294,10 @@ fn start_fresh_if_transcript_missing(job: RunnerJob, storage: Option<&RunnerStor
 }
 
 fn started_fresh(mut job: RunnerJob) -> RunnerJob {
-    job.cli_session_id = (job.cli == "claude").then(|| Uuid::new_v4().to_string());
+    job.cli_session_id = cli::registry()
+        .for_cli(&job.cli)
+        .is_some_and(|adapter| adapter.capabilities().preassigns_session_id)
+        .then(|| Uuid::new_v4().to_string());
     job.resume = false;
     job.fork = false;
     job.rewind_to = None;
@@ -2652,7 +2335,7 @@ struct JobState {
     rules_refresh: crate::cmd_hub::RulesRefresh,
 }
 
-fn grant_claim(api: &RunnerApi, lease_id: Uuid) -> crate::host_exec::Claim {
+fn grant_claim(api: &Arc<dyn RunnerTransport>, lease_id: Uuid) -> crate::host_exec::Claim {
     let api = api.clone();
     Arc::new(move |grant| {
         let api = api.clone();
@@ -2660,7 +2343,7 @@ fn grant_claim(api: &RunnerApi, lease_id: Uuid) -> crate::host_exec::Claim {
     })
 }
 
-fn gate_lease_check(api: &RunnerApi) -> crate::github_gate::LeaseCheck {
+fn gate_lease_check(api: &Arc<dyn RunnerTransport>) -> crate::github_gate::LeaseCheck {
     let api = api.clone();
     Arc::new(move |lease_id| {
         let api = api.clone();
@@ -2674,7 +2357,7 @@ fn gate_lease_check(api: &RunnerApi) -> crate::github_gate::LeaseCheck {
     })
 }
 
-fn gate_repo_check(api: &RunnerApi) -> crate::github_gate::RepoCheck {
+fn gate_repo_check(api: &Arc<dyn RunnerTransport>) -> crate::github_gate::RepoCheck {
     let api = api.clone();
     Arc::new(move |lease_id| {
         let api = api.clone();
@@ -2690,7 +2373,7 @@ fn gate_repo_check(api: &RunnerApi) -> crate::github_gate::RepoCheck {
     })
 }
 
-fn grant_refresh(api: &RunnerApi) -> crate::host_exec::Refresh {
+fn grant_refresh(api: &Arc<dyn RunnerTransport>) -> crate::host_exec::Refresh {
     let api = api.clone();
     Arc::new(move |lease_id| {
         let api = api.clone();
@@ -2706,7 +2389,7 @@ fn grant_refresh(api: &RunnerApi) -> crate::host_exec::Refresh {
     })
 }
 
-fn rules_refresh(api: &RunnerApi) -> crate::cmd_hub::RulesRefresh {
+fn rules_refresh(api: &Arc<dyn RunnerTransport>) -> crate::cmd_hub::RulesRefresh {
     let api = api.clone();
     Arc::new(move |lease_id| {
         let api = api.clone();
@@ -2722,7 +2405,7 @@ fn rules_refresh(api: &RunnerApi) -> crate::cmd_hub::RulesRefresh {
     })
 }
 async fn execute_job_inner(
-    api: &RunnerApi,
+    api: &dyn RunnerTransport,
     root: &Path,
     job: &RunnerJob,
     storage: Option<&RunnerStorage>,
@@ -2787,15 +2470,13 @@ async fn execute_job_inner(
     if let ("task" | "followup", Some(repo)) = (job.kind.as_str(), job.workspace.repo.as_deref()) {
         build_cache::seed_quest(&work_root, repo, &workspace).await;
     }
-    if !loka_shared::backends::is_agent_cli(&job.cli) {
+    let Some(adapter) = cli::registry().for_cli(&job.cli) else {
         bail!("local runners support Claude, Codex, Cursor, OpenCode and omp jobs");
-    }
-    if storage.is_some() && !matches!(job.cli.as_str(), "claude" | "omp") {
+    };
+    if storage.is_some() && !adapter.capabilities().supports_checkpointed_storage {
         bail!("checkpointed runners support Claude and omp jobs only");
     }
-    if job.cli == "cursor" && cli::job_user().is_some() && !cli::cursor_homes_set() {
-        bail!("runners with a separate job user run Cursor jobs only when CURSOR_CONFIG_DIR and CURSOR_DATA_DIR point at folders the job group shares");
-    }
+    adapter.validate_runner_environment()?;
     let mut granted = job.environment.clone();
     let mut vault_values = Vec::new();
     if let Some(name) = job.vault_refs.keys().next() {
@@ -3119,7 +2800,8 @@ async fn execute_job_inner(
     if compact_first {
         warm.evict(job.session_id).await;
     }
-    let warm_turn = (job.kind == "turn" && job.lean || job.kind == "direct" && job.cli == "claude")
+    let warm_turn = (job.kind == "turn" && job.lean
+        || job.kind == "direct" && adapter.capabilities().warm_direct_sessions)
         && job.rewind_to.is_none()
         && !compacting
         && !compact_first
@@ -3317,7 +2999,7 @@ async fn script_schedule_job(job: &RunnerJob) -> Result<ExecutionOutcome> {
     })
 }
 
-async fn conditional_schedule_job(api: &RunnerApi, root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
+async fn conditional_schedule_job(api: &dyn RunnerTransport, root: &Path, job: &RunnerJob) -> Result<ExecutionOutcome> {
     use loka_shared::conditional_schedules::{CheckConfig, CheckOutcome};
     let outcome = match job.conditional_schedule.as_ref() {
         None => CheckOutcome::failed("this job carried no conditional schedule"),
@@ -3339,21 +3021,23 @@ async fn conditional_schedule_job(api: &RunnerApi, root: &Path, job: &RunnerJob)
                         "method": "tools/call",
                         "params": { "name": spec.tool_name, "arguments": spec.tool_args }
                     });
-                    let call_fut = send_json_through_restart(
-                        || api.client.post(api.lease_url(job.lease_id, "/mcp")).header("Authorization", format!("RunnerMcp {}", job.mcp_token)),
-                        &request,
-                    );
+                    let call_fut = api.mcp(job.lease_id, &job.mcp_token, &request);
                     match tokio::time::timeout(Duration::from_secs(spec.timeout_secs), call_fut).await {
                         Err(_) => {
                             let mut out = CheckOutcome::failed(format!("Loka tool {} timed out after {}s", spec.tool_name, spec.timeout_secs));
                             out.timed_out = true;
                             out
                         }
-                        Ok(Err(err)) => CheckOutcome::failed(format!("Loka tool call failed: {}", loka_shared::cli_errors::chain(&err))),
-                        Ok(Ok(resp)) if !resp.status().is_success() => {
-                            CheckOutcome::failed(format!("Loka tool call refused with HTTP {}", resp.status()))
+                        Ok(Err(err)) | Ok(Ok(McpReply::Offline(err))) => {
+                            CheckOutcome::failed(format!("Loka tool call failed: {}", loka_shared::cli_errors::chain(&err)))
                         }
-                        Ok(Ok(resp)) => match resp.json::<Value>().await {
+                        Ok(Ok(McpReply::Rejected(status))) => {
+                            CheckOutcome::failed(format!("Loka tool call refused with HTTP {status}"))
+                        }
+                        Ok(Ok(McpReply::NoContent)) => {
+                            CheckOutcome::failed("Loka tool returned no content".to_string())
+                        }
+                        Ok(Ok(McpReply::Body(body))) => match serde_json::from_slice::<Value>(&body) {
                             Ok(val) => crate::conditional_schedules::outcome_from_jsonrpc(&val, &check_job.redact_secrets),
                             Err(err) => CheckOutcome::failed(format!("Loka tool returned unreadable JSON: {err}")),
                         },
@@ -3683,7 +3367,7 @@ struct LiveSink {
 }
 
 impl LiveSink {
-    fn new(api: RunnerApi, lease_id: Uuid) -> Self {
+    fn new(api: Arc<dyn RunnerTransport>, lease_id: Uuid) -> Self {
         let (tx, mut rx) = mpsc::channel::<Vec<loka_shared::live_stream::LiveFrame>>(16);
         let handle = tokio::spawn(async move {
             while let Some(frames) = rx.recv().await {
@@ -3968,7 +3652,7 @@ fn collect_json_secrets(value: &Value, sensitive: bool, named: bool, values: &mu
     }
 }
 
-async fn listen_for_mcp_at(api: RunnerApi, path: PathBuf) -> Result<PathBuf> {
+async fn listen_for_mcp_at(api: Arc<dyn RunnerTransport>, path: PathBuf) -> Result<PathBuf> {
     let _ = tokio::fs::remove_file(&path).await;
     let listener = tokio::net::UnixListener::bind(&path).with_context(|| format!("could not open the runner MCP socket {}", path.display()))?;
     cli::share_with_jobs(&path, 0o666)?;
@@ -3996,7 +3680,7 @@ async fn listen_for_mcp_at(api: RunnerApi, path: PathBuf) -> Result<PathBuf> {
 
 const MAX_MCP_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
 
-async fn relay_mcp(api: &RunnerApi, stream: tokio::net::UnixStream) -> Result<()> {
+async fn relay_mcp(api: &Arc<dyn RunnerTransport>, stream: tokio::net::UnixStream) -> Result<()> {
     let pid = stream.peer_cred()?.pid().context("runner MCP peer has no pid")?;
     let mut lease = None;
     for attempt in 0..10 {
@@ -4019,7 +3703,7 @@ async fn relay_mcp(api: &RunnerApi, stream: tokio::net::UnixStream) -> Result<()
     delivery.stamp(&mut request);
     crate::world::tool_catalog::unwrap_use_tool(&mut request);
     if media::wants_upload(&request) {
-        let reply = match media::save_upload(api, lease_id, &token, &roots, &request).await {
+        let reply = match media::save_upload(api.as_ref(), lease_id, &token, &roots, &request).await {
             Ok(text) => media::answer(&request, text),
             Err(message) => media::refusal(&request, &message),
         };
@@ -4037,38 +3721,27 @@ async fn relay_mcp(api: &RunnerApi, stream: tokio::net::UnixStream) -> Result<()
     } else {
         Vec::new()
     };
-    let response = send_json_through_restart(
-        || api.client.post(api.lease_url(lease_id, "/mcp")).header("Authorization", format!("RunnerMcp {token}")),
-        &request,
-    )
-    .await;
-    let response = match response {
-        Ok(response) if response.status().is_server_error() => Err(anyhow!("runner MCP returned {}", response.status())),
-        other => other,
-    };
-    let response = match response {
-        Ok(response) => response,
-        Err(error) => {
-            media::rollback_fresh(api, lease_id, &token, &fresh_uploads).await;
+    match api.mcp(lease_id, &token, &request).await? {
+        McpReply::NoContent => return Ok(()),
+        McpReply::Offline(error) => {
+            media::rollback_fresh(api.as_ref(), lease_id, &token, &fresh_uploads).await;
             warn!(error = %format!("{error:#}"), %lease_id, "Loka is unreachable, answering the agent's tool call with an offline note");
             if let Some(reply) = offline_reply(&request) {
                 writer.write_all(&serde_json::to_vec(&reply)?).await?;
             }
             return Ok(());
         }
-    };
-    if response.status() == StatusCode::NO_CONTENT {
-        return Ok(());
+        McpReply::Rejected(status) => {
+            media::rollback_fresh(api.as_ref(), lease_id, &token, &fresh_uploads).await;
+            ensure_success(status, "runner MCP")?;
+        }
+        McpReply::Body(body) => {
+            if !fresh_uploads.is_empty() && media::mcp_call_failed(&body) {
+                media::rollback_fresh(api.as_ref(), lease_id, &token, &fresh_uploads).await;
+            }
+            writer.write_all(&body).await?;
+        }
     }
-    if !response.status().is_success() {
-        media::rollback_fresh(api, lease_id, &token, &fresh_uploads).await;
-        ensure_success(response.status(), "runner MCP")?;
-    }
-    let body = response.bytes().await?;
-    if !fresh_uploads.is_empty() && media::mcp_call_failed(&body) {
-        media::rollback_fresh(api, lease_id, &token, &fresh_uploads).await;
-    }
-    writer.write_all(&body).await?;
     Ok(())
 }
 
@@ -4141,6 +3814,7 @@ impl Drop for BrowserListener {
         self.accepting.abort();
     }
 }
+
 
 struct BrowserSocket {
     path: Option<(PathBuf, PathBuf)>,
@@ -4483,8 +4157,8 @@ async fn prepare_workspace(root: &Path, workspace: &RunnerWorkspace) -> Result<P
     if target.exists() && !target.join(".git").exists() {
         return Ok(target);
     }
-    let repo_path = repository_path(root, repo).await?;
     if !target.exists() {
+        let repo_path = repository_path(root, repo).await?;
         let branch = workspace
             .branch
             .as_deref()
@@ -4837,7 +4511,11 @@ fn add_gate_environment(
 }
 
 fn readable_files_for_job(job: &RunnerJob, skills: &[PathBuf]) -> Vec<PathBuf> {
-    if (job.lean && job.kind == "turn") || job.cli == "cursor" {
+    if (job.lean && job.kind == "turn")
+        || cli::registry()
+            .for_cli(&job.cli)
+            .is_some_and(|adapter| adapter.capabilities().needs_skill_readable_files)
+    {
         skills.to_vec()
     } else {
         Vec::new()
@@ -4895,7 +4573,9 @@ fn vertex_adc_file_in(
     let valid_job = own_device
         && job.private
         && !room_answer
-        && job.cli == "omp"
+        && cli::registry()
+            .for_cli(&job.cli)
+            .is_some_and(|adapter| adapter.capabilities().supports_vertex_adc_file)
         && loka_shared::environment::gets_credential_file(&job.kind)
         && loka_shared::runners::VERTEX_FILE_ENV.iter().all(|name| !job.vault_refs.contains_key(*name))
         && job.environment.get("GOOGLE_APPLICATION_CREDENTIALS").map(String::as_str) == Some(granted)
@@ -5022,17 +4702,16 @@ fn with_shells(mut capabilities: Value, shells_on: bool) -> Value {
     capabilities
 }
 
-fn capabilities() -> Value {
+pub(crate) fn capabilities() -> Value {
+    let backends: serde_json::Map<String, Value> = cli::registry()
+        .all()
+        .iter()
+        .map(|adapter| (adapter.name().to_string(), json!(adapter.is_available_on_runner())))
+        .collect();
     json!({
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "backends": {
-            "codex": crate::model_catalog::command_exists("codex"),
-            "claude": crate::claude::detect::installed(),
-            "cursor": crate::model_catalog::command_exists("cursor-agent"),
-            "opencode": loka_shared::backends::opencode_enabled() && crate::model_catalog::command_exists("opencode"),
-            "omp": crate::model_catalog::command_exists("omp")
-        },
+        "backends": Value::Object(backends),
         "browser": browser_ready(),
         "browser_unhealthy": crate::browser::unhealthy_reason(),
         "browser_view": crate::browser::shows_live_view(),
@@ -5153,7 +4832,7 @@ fn required_env(name: &str) -> Result<String> {
     Ok(value)
 }
 
-fn ensure_success(status: StatusCode, operation: &str) -> Result<()> {
+pub(crate) fn ensure_success(status: StatusCode, operation: &str) -> Result<()> {
     if status.is_success() {
         Ok(())
     } else {
@@ -5173,7 +4852,7 @@ async fn reconnect_delay() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    use crate::remote_runner::outbox::{Batch, Deliver, Sent};
     static BROWSER_FIXTURES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
@@ -5298,7 +4977,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_github_gate_asks_the_server_whether_a_lease_still_runs() {
-        async fn answering(status: &'static str) -> RunnerApi {
+        async fn answering(status: &'static str) -> Arc<dyn RunnerTransport> {
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
             let port = listener.local_addr().unwrap().port();
             tokio::spawn(async move {
@@ -5310,8 +4989,8 @@ mod tests {
             });
             api_at(format!("http://127.0.0.1:{port}"))
         }
-        fn api_at(base_url: String) -> RunnerApi {
-            RunnerApi { client: Client::new(), stream_client: Client::new(), base_url, runner_id: Uuid::new_v4(), token: "t".into() }
+        fn api_at(base_url: String) -> Arc<dyn RunnerTransport> {
+            Arc::new(HttpRunnerTransport { client: Client::new(), stream_client: Client::new(), base_url, runner_id: Uuid::new_v4(), token: "t".into() })
         }
         let lease = Uuid::new_v4();
         assert_eq!(gate_lease_check(&answering("204 No Content").await)(lease).await, Some(true));
@@ -6106,8 +5785,12 @@ providers:
         let mut gcloud_job = make_job("task");
         let gcloud_str = gcloud_adc.display().to_string();
         gcloud_job.vertex_adc_path = Some(gcloud_str.clone());
-        gcloud_job.environment.insert("GOOGLE_APPLICATION_CREDENTIALS".into(), gcloud_str);
+        gcloud_job.environment.insert("GOOGLE_APPLICATION_CREDENTIALS".into(), gcloud_str.clone());
         assert!(vertex_adc_file_in(&gcloud_job, &gcloud_job.environment, true, false, false, Some(&home)).is_err());
+
+        let mut overridden_env = job.environment.clone();
+        overridden_env.insert("GOOGLE_APPLICATION_CREDENTIALS".into(), gcloud_str);
+        assert!(vertex_adc_file_in(&job, &overridden_env, true, false, false, Some(&home)).is_err());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -6195,13 +5878,13 @@ providers:
                 });
             }
         });
-        let api = RunnerApi {
+        let api: Arc<dyn RunnerTransport> = Arc::new(HttpRunnerTransport {
             client: Client::new(),
             stream_client: Client::new(),
             base_url: format!("http://127.0.0.1:{port}"),
             runner_id: Uuid::new_v4(),
             token: "tok".into(),
-        };
+        });
         let root = std::env::temp_dir().join(format!("loka-keeper-{}", Uuid::new_v4().simple()));
         let keeper_progress = Arc::new(Mutex::new(RunProgress::new(
             "tasks/prep/repo".into(),
@@ -6663,7 +6346,7 @@ providers:
             guard.push_text_delta("Working with top-secret-key");
         }
         let keeper = LeaseKeeper::start(
-            api,
+            Arc::new(api),
             root.clone(),
             LeaseKeeperConfig {
                 lease_id: Uuid::new_v4(),
@@ -6982,12 +6665,14 @@ providers:
             }
         });
 
-        let make_api = |token: &str| RunnerApi {
-            client: Client::builder().build().unwrap(),
-            stream_client: Client::builder().build().unwrap(),
-            base_url: format!("http://{addr}"),
-            runner_id: Uuid::new_v4(),
-            token: token.to_string(),
+        let make_api = |token: &str| -> Arc<dyn RunnerTransport> {
+            Arc::new(HttpRunnerTransport {
+                client: Client::builder().build().unwrap(),
+                stream_client: Client::builder().build().unwrap(),
+                base_url: format!("http://{addr}"),
+                runner_id: Uuid::new_v4(),
+                token: token.to_string(),
+            })
         };
 
         let old_api = make_api("tok-old");

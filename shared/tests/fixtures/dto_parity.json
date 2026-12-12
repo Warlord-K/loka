@@ -1,45 +1,64 @@
 {
   "agent": {
-    "approval_mode": "ask",
-    "archive_delete_at": null,
-    "archived_at": null,
-    "asking": "balanced",
+    "approval_mode": "auto",
+    "archive_delete_at": "2026-12-11T09:21:40Z",
+    "archived_at": "2026-12-11T09:08:40Z",
+    "asking": "crew",
     "avatar_emoji": "A",
+    "cached_input_tokens": 24000,
     "cli": "claude",
+    "cost_usd": 1.25,
     "created_at": "2026-12-11T09:06:40Z",
-    "crew_variants": [],
+    "crew_variants": [
+      {
+        "cli": "claude",
+        "model": "sonnet"
+      }
+    ],
     "daily_budget_usd": 25.0,
-    "daily_token_budget": null,
+    "daily_token_budget": 500000,
     "expertise": "Rust and TypeScript",
-    "gear": [],
+    "gear": {
+      "hat": "cap"
+    },
     "id": "11111111-2222-4333-8444-000000000003",
+    "input_tokens": 30000,
     "is_main": true,
     "jobs": [
       {
-        "activity": "Checking schemas",
+        "activity": "Running verification",
         "kind": "task",
         "run_id": "11111111-2222-4333-8444-000000000007",
         "session_id": "11111111-2222-4333-8444-000000000006",
         "started_at": "2026-12-11T09:06:40Z",
         "status": "running",
         "task_id": "11111111-2222-4333-8444-000000000005",
-        "title": "Verify DTO parity",
-        "waiting": null
+        "title": "Verify DTO contracts",
+        "waiting": "disk"
       }
     ],
     "look": {
-      "palette": "slate",
-      "species": "human"
+      "palette": "amber",
+      "trade": "smith"
     },
     "model": "sonnet",
     "name": "Abhi",
     "org_id": "11111111-2222-4333-8444-000000000001",
     "owner_user_id": "11111111-2222-4333-8444-000000000002",
-    "paused_reason": null,
+    "paused_reason": "Paused by owner",
+    "pending_switch": {
+      "cli": "omp",
+      "model": "google-vertex/gemini-4-neon"
+    },
     "persona": "Calm builder",
-    "quest_context": "fresh",
-    "reviewer": null,
-    "revoked_powers": [],
+    "quest_context": "lean",
+    "reviewer": {
+      "cli": "claude",
+      "model": "claude-sonnet-5-5"
+    },
+    "revoked_powers": [
+      "slack"
+    ],
     "role": "coder",
     "runner_id": "11111111-2222-4333-8444-000000000004",
     "runner_name": "Studio Mac",
@@ -48,129 +67,1109 @@
     "status_detail": "Running verification",
     "system_prompt_addendum": "Stay concise.",
     "tags": [
-      "core",
-      "world"
+      "rust",
+      "contracts"
     ],
+    "tokens": 42000,
     "visibility": "private"
+  },
+  "agent_job": {
+    "activity": "Running verification",
+    "kind": "task",
+    "run_id": "11111111-2222-4333-8444-000000000007",
+    "session_id": "11111111-2222-4333-8444-000000000006",
+    "started_at": "2026-12-11T09:06:40Z",
+    "status": "running",
+    "task_id": "11111111-2222-4333-8444-000000000005",
+    "title": "Verify DTO contracts",
+    "waiting": "disk"
+  },
+  "agent_schedule": {
+    "action": {
+      "kind": "merge",
+      "number": 370,
+      "repo": "acme/castle",
+      "sha": "31406ee7"
+    },
+    "agent_id": "11111111-2222-4333-8444-000000000003",
+    "check_config": {
+      "method": "GET",
+      "source": "http",
+      "timeout_secs": 15,
+      "url": "https://api.loka.example/health"
+    },
+    "checks_run": 5,
+    "condition": {
+      "op": "eq",
+      "type": "status_code",
+      "value": 200
+    },
+    "consecutive_unchanged": 2,
+    "cooldown_minutes": 30,
+    "created_at": "2026-12-11T09:06:40Z",
+    "cron_expression": "*/15 * * * *",
+    "enabled": true,
+    "expires_at": "2026-12-11T09:21:40Z",
+    "fired": {
+      "at": "2026-12-11T09:08:40Z",
+      "type": "task.finished"
+    },
+    "id": "11111111-2222-4333-8444-00000000000e",
+    "kind": "http",
+    "last_checked_at": "2026-12-11T09:08:40Z",
+    "last_output_hash": "deadbeef",
+    "last_signal_at": "2026-12-11T09:08:40Z",
+    "last_signal_state": "ok",
+    "last_signal_summary": "200 OK",
+    "name": "Deploy health check",
+    "next_run_at": "2026-12-11T09:21:40Z",
+    "notify_mode": "on_transition",
+    "notify_recovery": true,
+    "on_event": "task.finished",
+    "one_shot": false,
+    "outcome": {
+      "at": "2026-12-11T09:08:40Z",
+      "merge_sha": "31406ee7",
+      "reason": "Merged cleanly",
+      "status": "ran"
+    },
+    "prompt": "Check production readiness",
+    "run_at": "2026-12-11T09:21:40Z",
+    "run_id": "11111111-2222-4333-8444-000000000007",
+    "script": {
+      "command": "./scripts/verify.sh --quick",
+      "cwd": ".",
+      "label": "Quick verify",
+      "timeout_secs": 300
+    },
+    "target_session_id": "11111111-2222-4333-8444-000000000006",
+    "task_id": "11111111-2222-4333-8444-000000000005",
+    "wait_interval_secs": 60,
+    "wait_reason": "Waiting for deploy",
+    "wait_state": "waiting",
+    "wakes_triggered": 1
+  },
+  "agent_watch": {
+    "change_only": true,
+    "condition": {
+      "type": "contains",
+      "value": "approved"
+    },
+    "cooldown_minutes": 15,
+    "created_at": "2026-12-11T09:06:40Z",
+    "event_type": "github.pr",
+    "events_received": 4,
+    "expires_at": "2026-12-11T09:21:40Z",
+    "id": "11111111-2222-4333-8444-000000000016",
+    "last_digest": "abc123",
+    "last_event_at": "2026-12-11T09:08:40Z",
+    "last_signal_at": "2026-12-11T09:08:40Z",
+    "last_signal_state": "ok",
+    "last_signal_summary": "waiting",
+    "last_suppressed_at": "2026-12-11T09:08:40Z",
+    "last_wake_at": "2026-12-11T09:08:40Z",
+    "match": {
+      "number": 370,
+      "repo": "acme/castle"
+    },
+    "note": "PR #370",
+    "notify_mode": "on_transition",
+    "suppressed_count": 2,
+    "task_id": "11111111-2222-4333-8444-000000000005",
+    "wakes_triggered": 1
+  },
+  "canvas_mark": {
+    "author_user_id": "11111111-2222-4333-8444-000000000002",
+    "body": "Looks sharp",
+    "created_at": "2026-12-11T09:06:40Z",
+    "id": "11111111-2222-4333-8444-000000000015",
+    "item_id": "n1",
+    "kind": "pin",
+    "reply": "Done",
+    "report_id": "11111111-2222-4333-8444-000000000009",
+    "resolved_at": "2026-12-11T09:08:40Z",
+    "resolved_by_agent_id": "11111111-2222-4333-8444-000000000003",
+    "resolved_by_user_id": "11111111-2222-4333-8444-000000000002",
+    "status": "resolved",
+    "x": 120.0,
+    "y": 64.0
+  },
+  "channel_member": {
+    "emoji": "A",
+    "member_id": "11111111-2222-4333-8444-000000000003",
+    "member_kind": "agent",
+    "name": "Abhi"
+  },
+  "channel_message": {
+    "author_agent_id": "11111111-2222-4333-8444-000000000003",
+    "author_emoji": "A",
+    "author_kind": "agent",
+    "author_look": {
+      "trade": "smith"
+    },
+    "author_name": "Abhi",
+    "author_user_id": "11111111-2222-4333-8444-000000000002",
+    "body": "Contracts look clean.",
+    "channel_id": "11111111-2222-4333-8444-00000000000c",
+    "created_at": "2026-12-11T09:06:40Z",
+    "edited_at": "2026-12-11T09:08:40Z",
+    "id": 42,
+    "last_reply_at": "2026-12-11T09:08:40Z",
+    "mentions": [
+      "11111111-2222-4333-8444-000000000003"
+    ],
+    "meta": {
+      "kind": "ui",
+      "ui": {
+        "elements": {
+          "m1": {
+            "props": {
+              "label": "Status",
+              "value": "Green"
+            },
+            "type": "Metric"
+          },
+          "root": {
+            "children": [
+              "m1"
+            ],
+            "props": {
+              "title": "Verification summary"
+            },
+            "type": "Card"
+          }
+        },
+        "root": "root"
+      }
+    },
+    "reply_authors": [
+      {
+        "agent_id": null,
+        "emoji": null,
+        "kind": "user",
+        "name": "Ana",
+        "user_id": "11111111-2222-4333-8444-000000000002"
+      }
+    ],
+    "reply_count": 2,
+    "reply_to": 41,
+    "seen_by": [
+      "11111111-2222-4333-8444-000000000018"
+    ]
+  },
+  "channel_summary": {
+    "id": "11111111-2222-4333-8444-00000000000c",
+    "kind": "team",
+    "last_message_at": "2026-12-11T09:08:40Z",
+    "member": true,
+    "name": "gamedev",
+    "peer_id": "11111111-2222-4333-8444-000000000018",
+    "peers": "Abhi, Polly",
+    "topic": "Games and art",
+    "unread": 3
+  },
+  "decision_summary": {
+    "answered_by_agent": 2,
+    "answered_by_lead": 1,
+    "answered_by_person": 1,
+    "assumed": 0,
+    "avg_wait_ms": 1450,
+    "open": 1,
+    "parked": 0,
+    "passed_up": 1,
+    "tokens": 3200
+  },
+  "durable_wait": {
+    "agent_id": "11111111-2222-4333-8444-000000000003",
+    "checks_run": 3,
+    "created_at": "2026-12-11T09:06:40Z",
+    "expires_at": "2026-12-11T09:08:40Z",
+    "id": "11111111-2222-4333-8444-00000000000b",
+    "kind": "condition",
+    "last_checked_at": "2026-12-11T09:08:40Z",
+    "last_signal_state": "ok",
+    "last_signal_summary": "status 200",
+    "name": "Quest wait: deploy rollout",
+    "next_check_at": "2026-12-11T09:08:40Z",
+    "session_id": "11111111-2222-4333-8444-000000000006",
+    "status": "active",
+    "task_id": "11111111-2222-4333-8444-000000000005",
+    "trigger": "condition (every 60s): HTTP 200",
+    "wakes_triggered": 1
   },
   "event": {
     "actor_user_id": "11111111-2222-4333-8444-000000000002",
     "agent_id": "11111111-2222-4333-8444-000000000003",
-    "created_at": "2026-12-11T09:08:40Z",
+    "created_at": "2026-12-11T09:06:40Z",
     "org_id": "11111111-2222-4333-8444-000000000001",
     "payload": {
-      "quiet": false,
-      "status": "in_progress"
+      "status": "in_progress",
+      "task_id": "11111111-2222-4333-8444-000000000005"
     },
+    "replayed": true,
     "run_id": "11111111-2222-4333-8444-000000000007",
     "seq": 101,
     "session_id": "11111111-2222-4333-8444-000000000006",
     "task_id": "11111111-2222-4333-8444-000000000005",
     "type": "task.updated"
   },
+  "live_events": {
+    "agent_typing": {
+      "actor_user_id": null,
+      "agent_id": "11111111-2222-4333-8444-000000000003",
+      "created_at": "2026-12-11T09:06:40Z",
+      "org_id": "11111111-2222-4333-8444-000000000001",
+      "payload": {
+        "agent": "Abhi",
+        "channel_id": "11111111-2222-4333-8444-00000000000c",
+        "quiet": true,
+        "reply_to": 42,
+        "thread_user_id": "11111111-2222-4333-8444-000000000002",
+        "typing": true
+      },
+      "run_id": null,
+      "seq": 0,
+      "session_id": null,
+      "task_id": null,
+      "type": "agent.typing"
+    },
+    "agent_typing_payload": {
+      "agent": "Abhi",
+      "channel_id": "11111111-2222-4333-8444-00000000000c",
+      "quiet": true,
+      "reply_to": 42,
+      "thread_user_id": "11111111-2222-4333-8444-000000000002",
+      "typing": true
+    },
+    "presence_canvas": {
+      "actor_user_id": "11111111-2222-4333-8444-000000000002",
+      "agent_id": null,
+      "created_at": "2026-12-11T09:06:40Z",
+      "org_id": "11111111-2222-4333-8444-000000000001",
+      "payload": {
+        "here": true,
+        "image": "https://loka.example/avatar.png",
+        "item_id": "n1",
+        "leaving": false,
+        "members": [
+          "11111111-2222-4333-8444-000000000002"
+        ],
+        "name": "Ana",
+        "org_id": "11111111-2222-4333-8444-000000000001",
+        "owner_user_id": "11111111-2222-4333-8444-000000000002",
+        "quiet": true,
+        "report_id": "11111111-2222-4333-8444-000000000009",
+        "tab": "main",
+        "user_id": "11111111-2222-4333-8444-000000000002",
+        "visibility": "private",
+        "x": 240.0,
+        "y": 180.0
+      },
+      "run_id": null,
+      "seq": 0,
+      "session_id": null,
+      "task_id": null,
+      "type": "presence.canvas"
+    },
+    "presence_canvas_payload": {
+      "here": true,
+      "image": "https://loka.example/avatar.png",
+      "item_id": "n1",
+      "leaving": false,
+      "members": [
+        "11111111-2222-4333-8444-000000000002"
+      ],
+      "name": "Ana",
+      "org_id": "11111111-2222-4333-8444-000000000001",
+      "owner_user_id": "11111111-2222-4333-8444-000000000002",
+      "quiet": true,
+      "report_id": "11111111-2222-4333-8444-000000000009",
+      "tab": "main",
+      "user_id": "11111111-2222-4333-8444-000000000002",
+      "visibility": "private",
+      "x": 240.0,
+      "y": 180.0
+    },
+    "run_live": {
+      "actor_user_id": null,
+      "agent_id": "11111111-2222-4333-8444-000000000003",
+      "created_at": "2026-12-11T09:06:40Z",
+      "org_id": "11111111-2222-4333-8444-000000000001",
+      "payload": {
+        "block_id": 2,
+        "chat": true,
+        "chat_surface": "main",
+        "delta": "Contracts verified cleanly.",
+        "done": true,
+        "duration_ms": 1800,
+        "kind": "text",
+        "run_kind": "turn",
+        "seq": 1,
+        "started_at_ms": 150
+      },
+      "run_id": "11111111-2222-4333-8444-000000000007",
+      "seq": 0,
+      "session_id": "11111111-2222-4333-8444-000000000006",
+      "task_id": null,
+      "type": "run.live"
+    },
+    "run_live_payload": {
+      "block_id": 2,
+      "chat": true,
+      "chat_surface": "main",
+      "delta": "Contracts verified cleanly.",
+      "done": true,
+      "duration_ms": 1800,
+      "kind": "text",
+      "quick_session_id": "11111111-2222-4333-8444-000000000012",
+      "reply_to": "11111111-2222-4333-8444-000000000017",
+      "run_kind": "turn",
+      "seq": 1,
+      "started_at_ms": 150
+    }
+  },
+  "mcp_server": {
+    "created_at": "2026-12-11T09:06:40Z",
+    "definition": {
+      "args": [
+        "-y",
+        "slack-mcp"
+      ],
+      "command": "npx"
+    },
+    "duplicate_of": "slack-global",
+    "enabled": true,
+    "id": "11111111-2222-4333-8444-000000000010",
+    "name": "slack",
+    "scope": "global"
+  },
   "message": {
     "agent_id": "11111111-2222-4333-8444-000000000003",
+    "answered_by": {
+      "id": "11111111-2222-4333-8444-000000000003",
+      "kind": "agent",
+      "name": "Abhi"
+    },
+    "asked_by_session": "11111111-2222-4333-8444-000000000006",
     "author_agent_id": "11111111-2222-4333-8444-000000000003",
     "author_kind": "agent",
-    "author_user_id": null,
-    "body": "Verification complete.",
-    "created_at": "2026-12-11T09:08:40Z",
-    "edited_at": null,
+    "author_user_id": "11111111-2222-4333-8444-000000000002",
+    "body": "Verification card ready.",
+    "created_at": "2026-12-11T09:06:40Z",
+    "decision_status": "answered",
+    "edited_at": "2026-12-11T09:08:40Z",
     "id": "11111111-2222-4333-8444-000000000008",
-    "last_reply_at": null,
+    "kind": "chat",
+    "last_reply_at": "2026-12-11T09:08:40Z",
     "meta": {
       "kind": "ui",
-      "status": "done",
-      "task_id": "11111111-2222-4333-8444-000000000005",
-      "title": "Contract Gate",
+      "refs": [
+        "quest:11111111-2222-4333-8444-000000000005"
+      ],
       "ui": {
         "elements": {
-          "metric_row": {
+          "m1": {
             "props": {
-              "hint": "Warm run",
-              "label": "Pass Rate",
-              "value": "100%"
+              "label": "Status",
+              "value": "Green"
             },
             "type": "Metric"
           },
-          "summary": {
+          "root": {
             "children": [
-              "metric_row"
+              "m1"
             ],
             "props": {
-              "subtitle": "All lanes green",
-              "title": "Contract Gate"
+              "title": "Verification summary"
             },
             "type": "Card"
           }
         },
-        "root": "summary"
+        "root": "root"
       }
     },
-    "reply_authors": null,
-    "reply_count": 0,
-    "reply_to": null,
+    "reply_authors": [
+      {
+        "agent_id": null,
+        "emoji": null,
+        "kind": "user",
+        "name": "Ana",
+        "user_id": "11111111-2222-4333-8444-000000000002"
+      }
+    ],
+    "reply_count": 1,
+    "reply_to": "11111111-2222-4333-8444-000000000017",
+    "routes_to": {
+      "id": "11111111-2222-4333-8444-000000000002",
+      "kind": "person",
+      "name": "Ana"
+    },
     "run_id": "11111111-2222-4333-8444-000000000007",
     "seen_at": "2026-12-11T09:08:40Z",
     "session_id": "11111111-2222-4333-8444-000000000006",
-    "session_role": "task"
+    "session_role": "main"
+  },
+  "milestone": {
+    "created_at": "2026-12-11T09:06:40Z",
+    "data": {
+      "sha": "31406ee7"
+    },
+    "detail": "Verified across Rust, TS, and Swift",
+    "done_at": "2026-12-11T09:08:40Z",
+    "id": "11111111-2222-4333-8444-00000000000d",
+    "kind": "work",
+    "next_check_at": "2026-12-11T09:21:40Z",
+    "position": 1,
+    "status": "done",
+    "task_id": "11111111-2222-4333-8444-000000000005",
+    "title": "Emit canonical contracts",
+    "updated_at": "2026-12-11T09:08:40Z"
+  },
+  "minimal": {
+    "agent": {
+      "approval_mode": "auto",
+      "archive_delete_at": null,
+      "archived_at": null,
+      "asking": "off",
+      "avatar_emoji": "A",
+      "cached_input_tokens": null,
+      "cli": "claude",
+      "cost_usd": 0.0,
+      "created_at": "2026-12-11T09:06:40Z",
+      "crew_variants": [],
+      "daily_budget_usd": null,
+      "daily_token_budget": null,
+      "expertise": null,
+      "gear": {},
+      "id": "11111111-2222-4333-8444-000000000003",
+      "input_tokens": null,
+      "is_main": false,
+      "jobs": [],
+      "look": {},
+      "model": "sonnet",
+      "name": "Abhi",
+      "org_id": null,
+      "owner_user_id": null,
+      "paused_reason": null,
+      "pending_switch": null,
+      "persona": null,
+      "quest_context": "lean",
+      "reviewer": null,
+      "revoked_powers": [],
+      "role": "worker",
+      "runner_id": null,
+      "runner_name": null,
+      "slug": "abhi",
+      "status": "idle",
+      "status_detail": null,
+      "system_prompt_addendum": null,
+      "tags": [],
+      "tokens": 0,
+      "visibility": "public"
+    },
+    "agent_job": {
+      "activity": null,
+      "kind": "review",
+      "run_id": "11111111-2222-4333-8444-000000000007",
+      "session_id": null,
+      "started_at": "2026-12-11T09:06:40Z",
+      "status": "queued",
+      "task_id": null,
+      "title": null,
+      "waiting": null
+    },
+    "agent_schedule": {
+      "agent_id": "11111111-2222-4333-8444-000000000003",
+      "checks_run": 0,
+      "consecutive_unchanged": 0,
+      "cron_expression": null,
+      "enabled": false,
+      "expires_at": null,
+      "id": "11111111-2222-4333-8444-00000000000e",
+      "kind": "routine",
+      "last_signal_state": "ok",
+      "name": "Morning check",
+      "next_run_at": null,
+      "notify_mode": "on_transition",
+      "notify_recovery": false,
+      "one_shot": false,
+      "prompt": "Summarize overnight activity",
+      "run_at": null,
+      "task_id": null,
+      "wakes_triggered": 0
+    },
+    "agent_typing_payload": {
+      "agent": "Abhi",
+      "channel_id": "11111111-2222-4333-8444-00000000000c",
+      "quiet": true,
+      "typing": false
+    },
+    "agent_watch": {
+      "change_only": false,
+      "condition": null,
+      "cooldown_minutes": null,
+      "created_at": "2026-12-11T09:06:40Z",
+      "event_type": "task.finished",
+      "events_received": 0,
+      "expires_at": null,
+      "id": "11111111-2222-4333-8444-000000000016",
+      "last_digest": null,
+      "last_event_at": null,
+      "last_signal_at": null,
+      "last_signal_state": "ok",
+      "last_signal_summary": null,
+      "last_suppressed_at": null,
+      "last_wake_at": null,
+      "match": {},
+      "note": null,
+      "notify_mode": "every_match",
+      "suppressed_count": 0,
+      "task_id": null,
+      "wakes_triggered": 0
+    },
+    "canvas_mark": {
+      "author_user_id": null,
+      "body": "Check spacing",
+      "created_at": "2026-12-11T09:06:40Z",
+      "id": "11111111-2222-4333-8444-000000000015",
+      "item_id": null,
+      "kind": "sticky",
+      "reply": null,
+      "report_id": "11111111-2222-4333-8444-000000000009",
+      "resolved_at": null,
+      "resolved_by_agent_id": null,
+      "resolved_by_user_id": null,
+      "status": "open",
+      "x": 10.0,
+      "y": 20.0
+    },
+    "channel_member": {
+      "emoji": null,
+      "member_id": "11111111-2222-4333-8444-000000000002",
+      "member_kind": "user",
+      "name": "Ana"
+    },
+    "channel_message": {
+      "author_agent_id": null,
+      "author_emoji": null,
+      "author_kind": "user",
+      "author_look": null,
+      "author_name": null,
+      "author_user_id": null,
+      "body": "Ship it",
+      "channel_id": "11111111-2222-4333-8444-00000000000c",
+      "created_at": "2026-12-11T09:06:40Z",
+      "edited_at": null,
+      "id": 43,
+      "last_reply_at": null,
+      "mentions": [],
+      "meta": null,
+      "reply_authors": null,
+      "reply_count": 0,
+      "reply_to": null,
+      "seen_by": []
+    },
+    "channel_summary": {
+      "id": "11111111-2222-4333-8444-00000000000c",
+      "kind": "channel",
+      "last_message_at": null,
+      "member": false,
+      "name": "general",
+      "peer_id": null,
+      "peers": null,
+      "topic": null,
+      "unread": 0
+    },
+    "decision_summary": {
+      "answered_by_agent": 0,
+      "answered_by_lead": 0,
+      "answered_by_person": 0,
+      "assumed": 0,
+      "avg_wait_ms": 0,
+      "open": 0,
+      "parked": 0,
+      "passed_up": 0,
+      "tokens": 0
+    },
+    "durable_wait": {
+      "agent_id": "11111111-2222-4333-8444-000000000003",
+      "checks_run": 0,
+      "created_at": "2026-12-11T09:06:40Z",
+      "id": "11111111-2222-4333-8444-00000000000e",
+      "kind": "schedule",
+      "name": "Morning check",
+      "status": "paused",
+      "trigger": "cron 0 9 * * *",
+      "wakes_triggered": 0
+    },
+    "event": {
+      "actor_user_id": null,
+      "agent_id": null,
+      "created_at": "2026-12-11T09:06:40Z",
+      "org_id": null,
+      "payload": {},
+      "run_id": null,
+      "seq": 102,
+      "session_id": null,
+      "task_id": null,
+      "type": "agent.status"
+    },
+    "message": {
+      "agent_id": "11111111-2222-4333-8444-000000000003",
+      "author_agent_id": null,
+      "author_kind": "user",
+      "author_user_id": null,
+      "body": "Hello",
+      "created_at": "2026-12-11T09:06:40Z",
+      "edited_at": null,
+      "id": "11111111-2222-4333-8444-000000000008",
+      "last_reply_at": null,
+      "meta": null,
+      "reply_authors": null,
+      "reply_count": 0,
+      "reply_to": null,
+      "run_id": null,
+      "seen_at": null,
+      "session_id": null,
+      "session_role": null
+    },
+    "milestone": {
+      "created_at": "2026-12-11T09:06:40Z",
+      "data": {},
+      "detail": null,
+      "done_at": null,
+      "id": "11111111-2222-4333-8444-00000000000d",
+      "kind": "merge",
+      "next_check_at": null,
+      "position": 1,
+      "status": "pending",
+      "task_id": "11111111-2222-4333-8444-000000000005",
+      "title": "Open PR",
+      "updated_at": "2026-12-11T09:06:40Z"
+    },
+    "presence_canvas_payload": {
+      "here": false,
+      "item_id": null,
+      "leaving": true,
+      "members": [],
+      "name": "Ana",
+      "org_id": null,
+      "owner_user_id": "11111111-2222-4333-8444-000000000002",
+      "quiet": true,
+      "report_id": "11111111-2222-4333-8444-000000000009",
+      "tab": null,
+      "user_id": "11111111-2222-4333-8444-000000000002",
+      "visibility": "public",
+      "x": null,
+      "y": null
+    },
+    "quest_wait": {
+      "checks_run": 0,
+      "condition_summary": "exit code == 0",
+      "created_at": "2026-12-11T09:06:40Z",
+      "expires_at": "2026-12-11T09:21:40Z",
+      "id": "11111111-2222-4333-8444-00000000000b",
+      "interval_secs": 120,
+      "kind": "script",
+      "last_checked_at": null,
+      "last_signal_state": "ok",
+      "last_signal_summary": null,
+      "reason": "Waiting for build",
+      "session_id": "11111111-2222-4333-8444-000000000006",
+      "task_id": "11111111-2222-4333-8444-000000000005"
+    },
+    "quick_brief": {
+      "agent_id": "11111111-2222-4333-8444-000000000003",
+      "backend": "claude",
+      "busy": false,
+      "created_at": "2026-12-11T09:06:40Z",
+      "id": "11111111-2222-4333-8444-000000000012",
+      "model": "sonnet",
+      "status": "archived",
+      "thread_root": null,
+      "title": null,
+      "updated_at": "2026-12-11T09:06:40Z"
+    },
+    "readiness": {
+      "clis": [],
+      "features": []
+    },
+    "report_brief": {
+      "author_agent_id": null,
+      "author_user_id": null,
+      "challenge_id": null,
+      "created_at": "2026-12-11T09:06:40Z",
+      "excerpt": "",
+      "folder": "",
+      "format": "markdown",
+      "id": "11111111-2222-4333-8444-000000000009",
+      "item_count": 0,
+      "kind": "doc",
+      "link_shared": false,
+      "open_marks": 0,
+      "owner_user_id": "11111111-2222-4333-8444-000000000002",
+      "pinned": false,
+      "practice": null,
+      "revision": 1,
+      "shared": false,
+      "size": 0,
+      "slug": "notes",
+      "tags": [],
+      "task_id": null,
+      "title": "Notes",
+      "updated_at": "2026-12-11T09:06:40Z",
+      "visibility": "public"
+    },
+    "run": {
+      "agent_id": "11111111-2222-4333-8444-000000000003",
+      "cache_usage_measured": false,
+      "cache_write_input_tokens": null,
+      "cached_input_tokens": 0,
+      "cost_usd": 0.0,
+      "created_at": "2026-12-11T09:06:40Z",
+      "error": null,
+      "finished_at": null,
+      "fork_from": null,
+      "id": "11111111-2222-4333-8444-000000000007",
+      "input_tokens": 0,
+      "interrupt": false,
+      "kind": "turn",
+      "output": null,
+      "output_tokens": 0,
+      "prompt": "Hi",
+      "request": null,
+      "retry_mode": null,
+      "retryable": false,
+      "session_id": "11111111-2222-4333-8444-000000000006",
+      "started_at": null,
+      "status": "queued",
+      "steered_into": null,
+      "task_id": null,
+      "timeout_secs": 600,
+      "waiting_for": null
+    },
+    "run_live_payload": {
+      "block_id": 1,
+      "chat": true,
+      "delta": "Checking",
+      "done": false,
+      "kind": "thinking",
+      "run_kind": "turn",
+      "seq": 1,
+      "started_at_ms": 0
+    },
+    "runner": {
+      "app_control": false,
+      "capabilities": {},
+      "created_at": "2026-12-11T09:06:40Z",
+      "id": "11111111-2222-4333-8444-000000000004",
+      "last_seen_at": null,
+      "name": "Cloud Runner",
+      "owner_user_id": "11111111-2222-4333-8444-000000000002",
+      "platform": "linux",
+      "screen_access": false,
+      "shared": false,
+      "status": "offline"
+    },
+    "session_brief": {
+      "agent_id": "11111111-2222-4333-8444-000000000003",
+      "attempt": null,
+      "attempt_state": null,
+      "backend": "claude",
+      "base_branch": null,
+      "cached_input_tokens": 0,
+      "cost_usd": 0.0,
+      "created_at": "2026-12-11T09:06:40Z",
+      "id": "11111111-2222-4333-8444-000000000006",
+      "input_tokens": 0,
+      "model": "sonnet",
+      "plan_state": null,
+      "role": "main",
+      "running": false,
+      "runs": 0,
+      "status": "active",
+      "summary": null,
+      "task_id": null,
+      "task_title": null,
+      "title": null,
+      "tokens": 0,
+      "updated_at": "2026-12-11T09:06:40Z",
+      "working_dir": null
+    },
+    "shell_run": {
+      "agent_id": "11111111-2222-4333-8444-000000000003",
+      "cancel_requested": false,
+      "command": "pwd",
+      "created_at": "2026-12-11T09:06:40Z",
+      "duration_ms": null,
+      "error": null,
+      "exit_code": null,
+      "finished_at": null,
+      "id": "11111111-2222-4333-8444-000000000013",
+      "message_id": null,
+      "output": "",
+      "owner_user_id": "11111111-2222-4333-8444-000000000002",
+      "runner_id": null,
+      "started_at": null,
+      "status": "queued",
+      "total_bytes": 0,
+      "truncated": false
+    },
+    "task": {
+      "assigned_agent_id": null,
+      "assignee_user_id": null,
+      "attempts": null,
+      "handoff_note": null,
+      "id": "11111111-2222-4333-8444-000000000005",
+      "milestones": [],
+      "pace": null,
+      "plan_first": false,
+      "plan_waiting": false,
+      "pr_url": null,
+      "repo": null,
+      "result_content": null,
+      "status": "todo",
+      "title": "Quick check",
+      "updated_at": null,
+      "user_id": null
+    },
+    "todo": {
+      "added_at": "2026-12-11T09:06:40Z",
+      "added_by_agent": null,
+      "added_by_user": null,
+      "decision": null,
+      "done_at": null,
+      "due_at": null,
+      "id": "11111111-2222-4333-8444-00000000000a",
+      "last_nudged_at": null,
+      "nudge_at": null,
+      "nudge_count": 0,
+      "owner_user_id": "11111111-2222-4333-8444-000000000002",
+      "position": null,
+      "priority": 2,
+      "proposals": [],
+      "repeat_nudge": false,
+      "source": null,
+      "started_at": null,
+      "status": "open",
+      "text": "Simple task",
+      "updated_at": "2026-12-11T09:06:40Z"
+    },
+    "todo_proposal": {
+      "body": "Check logs",
+      "kind": "other",
+      "label": "Do this"
+    },
+    "transcript": {
+      "has_more": false,
+      "items": [],
+      "state": "offline"
+    },
+    "workspace": {
+      "author_agent_id": null,
+      "author_user_id": null,
+      "body": "Hello",
+      "canvas": null,
+      "challenge_id": null,
+      "channel_id": null,
+      "created_at": "2026-12-11T09:06:40Z",
+      "folder": "",
+      "format": "html",
+      "id": "11111111-2222-4333-8444-000000000009",
+      "kind": "doc",
+      "links": [],
+      "org_id": null,
+      "owner_user_id": "11111111-2222-4333-8444-000000000002",
+      "pinned": false,
+      "practice": null,
+      "revision": 1,
+      "slug": "plain-page",
+      "tags": [],
+      "task_id": null,
+      "title": "Plain Page",
+      "updated_at": "2026-12-11T09:06:40Z",
+      "visibility": "public"
+    },
+    "world_item": {
+      "created_at": "2026-12-11T09:06:40Z",
+      "created_by_agent": null,
+      "data": {},
+      "fires_at": null,
+      "id": "11111111-2222-4333-8444-000000000014",
+      "kind": "timer",
+      "name": "Standup",
+      "org_id": null,
+      "owner_user_id": null,
+      "region_id": null,
+      "status": "active",
+      "updated_at": "2026-12-11T09:06:40Z"
+    },
+    "world_rule": {
+      "agent_ids": [],
+      "body": "Write plainly.",
+      "created_at": "2026-12-11T09:06:40Z",
+      "default_key": null,
+      "enabled": true,
+      "github_repos": [],
+      "id": "11111111-2222-4333-8444-00000000000f",
+      "position": 0,
+      "scope": "all",
+      "stock": true,
+      "task_kinds": [],
+      "team_ids": [],
+      "updated_at": "2026-12-11T09:06:40Z",
+      "user_id": null
+    }
   },
   "quest_wait": {
-    "checks_run": 2,
-    "condition_summary": "json path status == green",
+    "checks_run": 3,
+    "condition_summary": "status_code == 200",
     "created_at": "2026-12-11T09:06:40Z",
     "expires_at": "2026-12-11T09:21:40Z",
     "id": "11111111-2222-4333-8444-00000000000b",
     "interval_secs": 60,
     "kind": "http",
     "last_checked_at": "2026-12-11T09:08:40Z",
-    "last_signal_state": "waiting",
-    "last_signal_summary": "HTTP 200 pending",
-    "reason": "Waiting for CI pipeline",
+    "last_signal_state": "ok",
+    "last_signal_summary": "200 OK",
+    "reason": "Waiting for deploy rollout",
     "session_id": "11111111-2222-4333-8444-000000000006",
     "task_id": "11111111-2222-4333-8444-000000000005"
+  },
+  "quick_brief": {
+    "agent_id": "11111111-2222-4333-8444-000000000003",
+    "backend": "claude",
+    "busy": true,
+    "created_at": "2026-12-11T09:06:40Z",
+    "id": "11111111-2222-4333-8444-000000000012",
+    "model": "sonnet",
+    "status": "active",
+    "thread_root": "11111111-2222-4333-8444-000000000008",
+    "title": "Quick contract question",
+    "updated_at": "2026-12-11T09:08:40Z"
+  },
+  "readiness": {
+    "clis": [
+      "claude",
+      "codex",
+      "omp"
+    ],
+    "features": [
+      {
+        "action": "devices",
+        "fix": {
+          "kind": "switch",
+          "label": "Turn on app control",
+          "runner_id": "11111111-2222-4333-8444-000000000004",
+          "setting": "app_control"
+        },
+        "key": "apps",
+        "label": "App control",
+        "reason": "App control is off on Studio Mac.",
+        "state": "needs_setup",
+        "step": "Enable App control in Devices."
+      },
+      {
+        "action": null,
+        "fix": null,
+        "key": "devices",
+        "label": "Execution devices",
+        "reason": "Studio Mac is online.",
+        "state": "ready",
+        "step": null
+      }
+    ]
+  },
+  "report_brief": {
+    "author_agent_id": "11111111-2222-4333-8444-000000000003",
+    "author_user_id": "11111111-2222-4333-8444-000000000002",
+    "challenge_id": "11111111-2222-4333-8444-00000000001b",
+    "created_at": "2026-12-11T09:06:40Z",
+    "excerpt": "# Workspace",
+    "folder": "plans",
+    "format": "markdown",
+    "id": "11111111-2222-4333-8444-000000000009",
+    "item_count": 1,
+    "kind": "canvas",
+    "link_shared": true,
+    "open_marks": 1,
+    "owner_user_id": "11111111-2222-4333-8444-000000000002",
+    "pinned": true,
+    "practice": {
+      "coach_agent_id": "11111111-2222-4333-8444-000000000003",
+      "subject": "rust"
+    },
+    "revision": 2,
+    "shared": true,
+    "size": 11,
+    "slug": "architecture-workspace",
+    "tags": [
+      "phase-2"
+    ],
+    "task_id": "11111111-2222-4333-8444-000000000005",
+    "title": "Architecture Workspace",
+    "updated_at": "2026-12-11T09:08:40Z",
+    "visibility": "private"
+  },
+  "reviewer_choice": {
+    "cli": "claude",
+    "model": "claude-sonnet-5-5"
   },
   "run": {
     "agent_id": "11111111-2222-4333-8444-000000000003",
     "cache_usage_measured": true,
-    "cache_write_input_tokens": 300,
-    "cached_input_tokens": 1800,
+    "cache_write_input_tokens": 1500,
+    "cached_input_tokens": 9000,
     "cli_backend": "claude",
-    "cli_session_id": "cli-sess-42",
-    "cost_usd": 0.15,
+    "cli_session_id": "cli-session-001",
+    "cost_usd": 0.42,
     "created_at": "2026-12-11T09:06:40Z",
-    "error": null,
-    "finished_at": null,
-    "fork_from": null,
+    "error": "Transient timeout recovered",
+    "finished_at": "2026-12-11T09:08:40Z",
+    "fork_from": "11111111-2222-4333-8444-00000000001d",
     "id": "11111111-2222-4333-8444-000000000007",
-    "input_tokens": 2400,
+    "input_tokens": 12000,
     "interrupt": false,
     "kind": "task",
-    "output": "All checks passed",
-    "output_tokens": 450,
-    "prompt": "Run contract checks",
+    "output": "All contracts pass.",
+    "output_tokens": 1200,
+    "prompt": "Verify DTO contracts",
     "request": {
       "from": "Ana",
       "text": "Verify contracts"
     },
-    "retry_mode": null,
-    "retryable": false,
+    "retry_mode": "resume",
+    "retryable": true,
     "session_id": "11111111-2222-4333-8444-000000000006",
     "started_at": "2026-12-11T09:06:40Z",
-    "status": "running",
-    "steered_into": null,
+    "status": "completed",
+    "steered_into": "11111111-2222-4333-8444-00000000001c",
     "task_id": "11111111-2222-4333-8444-000000000005",
-    "timeout_secs": 1800,
-    "waiting_for": null
+    "timeout_secs": 3600,
+    "transcript_span": {
+      "end_byte": 2048,
+      "start_byte": 0
+    },
+    "waiting_for": "disk"
+  },
+  "run_event": {
+    "body": "cargo test --locked",
+    "created_at": "2026-12-11T09:06:40Z",
+    "id": 17,
+    "kind": "tool",
+    "run_id": "11111111-2222-4333-8444-000000000007",
+    "tool": "bash"
   },
   "runner": {
     "app_control": false,
     "capabilities": {
+      "browser": true,
       "clis": [
         "claude",
         "codex",
         "omp"
-      ]
+      ],
+      "terminal": true
     },
     "created_at": "2026-12-11T09:06:40Z",
     "id": "11111111-2222-4333-8444-000000000004",
@@ -182,159 +1181,408 @@
     "shared": false,
     "status": "online"
   },
-  "task": {
-    "agent_session_id": "cli-sess-42",
-    "assigned_agent_id": "11111111-2222-4333-8444-000000000003",
-    "assignee_user_id": "11111111-2222-4333-8444-000000000002",
-    "branch": "dto-parity",
-    "capability_grant": null,
-    "cli": "claude",
-    "completed_at": null,
-    "continue_from_task_id": null,
+  "runner_registration": {
+    "runner": {
+      "app_control": false,
+      "capabilities": {
+        "browser": true,
+        "clis": [
+          "claude",
+          "codex",
+          "omp"
+        ],
+        "terminal": true
+      },
+      "created_at": "2026-12-11T09:06:40Z",
+      "id": "11111111-2222-4333-8444-000000000004",
+      "last_seen_at": "2026-12-11T09:08:40Z",
+      "name": "Studio Mac",
+      "owner_user_id": "11111111-2222-4333-8444-000000000002",
+      "platform": "macos",
+      "screen_access": true,
+      "shared": false,
+      "status": "online"
+    },
+    "token": "loka-runner-token-sample"
+  },
+  "session_brief": {
+    "agent_id": "11111111-2222-4333-8444-000000000003",
+    "attempt": 1,
+    "attempt_state": "running",
+    "backend": "claude",
+    "base_branch": "main",
+    "cached_input_tokens": 9000,
     "cost_usd": 0.42,
     "created_at": "2026-12-11T09:06:40Z",
-    "description": "Lock Rust and TS shapes together.",
-    "error_message": null,
-    "external_id": null,
-    "external_source": null,
-    "external_url": null,
-    "feedback": null,
-    "handoff_note": "Ready for verification",
-    "id": "11111111-2222-4333-8444-000000000005",
-    "implementer_agent_id": "11111111-2222-4333-8444-000000000003",
-    "kind": "code",
+    "id": "11111111-2222-4333-8444-000000000006",
+    "input_tokens": 12000,
     "model": "sonnet",
-    "not_before": null,
-    "orchestrator": null,
-    "org_id": "11111111-2222-4333-8444-000000000001",
-    "output_ref": null,
-    "output_target": "pr",
-    "parent_task_id": null,
-    "past_prs": null,
-    "plan_content": null,
-    "planner_agent_id": null,
-    "policy_matches": null,
-    "position": 1.0,
-    "pr_number": 365,
-    "pr_url": "https://github.com/acme/castle/pull/365",
-    "priority": "high",
-    "repo": "acme/castle",
-    "result_content": null,
-    "reviewer_agent_id": null,
-    "slack_channel": null,
-    "slack_thread_ts": null,
-    "source": "chat",
+    "plan_state": "approved",
+    "role": "task",
+    "running": true,
+    "runs": 3,
+    "status": "active",
+    "summary": "Generating TS and Swift fixtures",
+    "task_id": "11111111-2222-4333-8444-000000000005",
+    "task_title": "Verify DTO contracts",
+    "title": "Contract codegen",
+    "tokens": 15000,
+    "updated_at": "2026-12-11T09:08:40Z",
+    "working_dir": "tasks/contract-codegen/world"
+  },
+  "shell_run": {
+    "agent_id": "11111111-2222-4333-8444-000000000003",
+    "cancel_requested": false,
+    "command": "git status",
+    "created_at": "2026-12-11T09:06:40Z",
+    "duration_ms": 45,
+    "error": "none",
+    "exit_code": 0,
+    "finished_at": "2026-12-11T09:08:40Z",
+    "id": "11111111-2222-4333-8444-000000000013",
+    "message_id": "11111111-2222-4333-8444-000000000008",
+    "output": "On branch main",
+    "owner_user_id": "11111111-2222-4333-8444-000000000002",
+    "runner_id": "11111111-2222-4333-8444-000000000004",
     "started_at": "2026-12-11T09:06:40Z",
+    "status": "done",
+    "total_bytes": 14,
+    "truncated": false
+  },
+  "skill": {
+    "body": "# Review Lessons",
+    "created_at": "2026-12-11T09:06:40Z",
+    "description": "Checklist of recurring review patterns",
+    "enabled": true,
+    "id": "11111111-2222-4333-8444-000000000011",
+    "name": "world-review-lessons",
+    "scope": "global",
+    "source_url": "https://github.com/acme/castle"
+  },
+  "task": {
+    "active_wait": {
+      "checks_run": 3,
+      "condition_summary": "status_code == 200",
+      "created_at": "2026-12-11T09:06:40Z",
+      "expires_at": "2026-12-11T09:21:40Z",
+      "id": "11111111-2222-4333-8444-00000000000b",
+      "interval_secs": 60,
+      "kind": "http",
+      "last_checked_at": "2026-12-11T09:08:40Z",
+      "last_signal_state": "ok",
+      "last_signal_summary": "200 OK",
+      "reason": "Waiting for deploy rollout",
+      "session_id": "11111111-2222-4333-8444-000000000006",
+      "task_id": "11111111-2222-4333-8444-000000000005"
+    },
+    "asking": "crew",
+    "assigned_agent_id": "11111111-2222-4333-8444-000000000003",
+    "assignee_user_id": "11111111-2222-4333-8444-000000000002",
+    "attempts": 2,
+    "decisions": {
+      "answered_by_agent": 2,
+      "answered_by_lead": 1,
+      "answered_by_person": 1,
+      "assumed": 0,
+      "avg_wait_ms": 1450,
+      "open": 1,
+      "parked": 0,
+      "passed_up": 1,
+      "tokens": 3200
+    },
+    "handoff_note": "Check iOS parity output",
+    "id": "11111111-2222-4333-8444-000000000005",
+    "milestones": [
+      {
+        "created_at": "2026-12-11T09:06:40Z",
+        "data": {
+          "sha": "31406ee7"
+        },
+        "detail": "Verified across Rust, TS, and Swift",
+        "done_at": "2026-12-11T09:08:40Z",
+        "id": "11111111-2222-4333-8444-00000000000d",
+        "kind": "work",
+        "next_check_at": "2026-12-11T09:21:40Z",
+        "position": 1,
+        "status": "done",
+        "task_id": "11111111-2222-4333-8444-000000000005",
+        "title": "Emit canonical contracts",
+        "updated_at": "2026-12-11T09:08:40Z"
+      }
+    ],
+    "pace": "normal",
+    "plan_first": true,
+    "plan_waiting": false,
+    "pr_url": "https://github.com/acme/castle/pull/370",
+    "repo": "acme/castle",
+    "result_content": "Contracts synchronized across Rust, TypeScript, and Swift.",
     "status": "in_progress",
-    "target_branch": "main",
-    "task_number": 42,
-    "time_limit_secs": 3600,
-    "title": "Verify DTO parity",
+    "title": "Verify DTO contracts",
     "updated_at": "2026-12-11T09:08:40Z",
     "user_id": "11111111-2222-4333-8444-000000000002"
   },
   "todo": {
     "added_at": "2026-12-11T09:06:40Z",
     "added_by_agent": "11111111-2222-4333-8444-000000000003",
-    "added_by_user": null,
+    "added_by_user": "11111111-2222-4333-8444-000000000002",
     "decision": null,
-    "done_at": null,
+    "done_at": "2026-12-11T09:08:40Z",
     "due_at": "2026-12-11T09:21:40Z",
     "id": "11111111-2222-4333-8444-00000000000a",
-    "last_nudged_at": null,
-    "nudge_at": null,
-    "nudge_count": 0,
+    "last_nudged_at": "2026-12-11T09:08:40Z",
+    "nudge_at": "2026-12-11T09:08:40Z",
+    "nudge_count": 1,
     "owner_user_id": "11111111-2222-4333-8444-000000000002",
-    "position": 100.0,
+    "position": 1.0,
     "priority": 1,
     "proposals": [
       {
-        "agent": "Abhi",
-        "body": "Run ./scripts/verify.sh before merge",
-        "kind": "task",
-        "label": "Run verify.sh",
-        "repo": "acme/castle"
+        "agent": "abhi",
+        "body": "All contracts pass.",
+        "kind": "reply",
+        "label": "Send update",
+        "repo": "acme/castle",
+        "title": "Contract pipeline",
+        "to": "Ana",
+        "via": "slack"
       }
     ],
     "repeat_nudge": false,
     "source": {
-      "id": "11111111-2222-4333-8444-000000000005",
-      "kind": "quest"
+      "label": "PR #370",
+      "suggested": false,
+      "url": "https://github.com/acme/castle/pull/370"
     },
-    "started_at": null,
+    "started_at": "2026-12-11T09:06:40Z",
     "status": "open",
-    "text": "Review Phase 0 PR 0.4",
+    "text": "Review generated contracts",
     "updated_at": "2026-12-11T09:08:40Z"
+  },
+  "todo_proposal": {
+    "agent": "abhi",
+    "body": "All contracts pass.",
+    "kind": "reply",
+    "label": "Send update",
+    "repo": "acme/castle",
+    "title": "Contract pipeline",
+    "to": "Ana",
+    "via": "slack"
+  },
+  "transcript": {
+    "device": {
+      "id": "11111111-2222-4333-8444-000000000004",
+      "name": "Studio Mac",
+      "platform": "macos"
+    },
+    "has_more": true,
+    "items": [
+      {
+        "duration_ms": 1200,
+        "id": "t1",
+        "kind": "thinking",
+        "seq": 1,
+        "text": "Planning contract emitter",
+        "truncated": false,
+        "ts": "2026-12-11T09:06:40Z"
+      },
+      {
+        "id": "s1",
+        "kind": "submessage",
+        "phase": "commentary",
+        "seq": 2,
+        "text": "Running checks",
+        "ts": "2026-12-11T09:06:41Z"
+      },
+      {
+        "duration_ms": 4500,
+        "id": "u1",
+        "input": {
+          "command": "./scripts/verify.sh"
+        },
+        "intent": "Run verify",
+        "is_error": false,
+        "kind": "tool",
+        "output": "passed",
+        "seq": 3,
+        "tool": "bash",
+        "truncated": false,
+        "ts": "2026-12-11T09:06:42Z"
+      },
+      {
+        "id": "e1",
+        "kind": "error",
+        "seq": 4,
+        "text": "Tool failed",
+        "ts": "2026-12-11T09:06:43Z"
+      }
+    ],
+    "next_cursor": "cursor-next",
+    "prev_cursor": "cursor-prev",
+    "state": "ok"
   },
   "ui_card": {
     "elements": {
-      "metric_row": {
+      "m1": {
         "props": {
-          "hint": "Warm run",
-          "label": "Pass Rate",
-          "value": "100%"
+          "label": "Status",
+          "value": "Green"
         },
         "type": "Metric"
       },
-      "summary": {
+      "root": {
         "children": [
-          "metric_row"
+          "m1"
         ],
         "props": {
-          "subtitle": "All lanes green",
-          "title": "Contract Gate"
+          "title": "Verification summary"
         },
         "type": "Card"
       }
     },
-    "root": "summary"
+    "root": "root"
   },
   "workspace": {
     "author_agent_id": "11111111-2222-4333-8444-000000000003",
-    "author_user_id": null,
-    "body": "Live workspace overview",
+    "author_user_id": "11111111-2222-4333-8444-000000000002",
+    "body": "# Workspace",
     "canvas": {
       "edges": [
         {
-          "from": "item-1",
-          "id": "edge-1",
-          "label": "checks",
-          "to": "item-1"
+          "from": "n1",
+          "id": "e1",
+          "label": "verifies",
+          "to": "n1"
         }
       ],
       "items": [
         {
-          "h": 140.0,
-          "id": "item-1",
+          "by": "abhi",
+          "caption": "Contract board",
+          "color": "lemon",
+          "command": "./scripts/verify.sh",
+          "embed": {
+            "kind": "web",
+            "target": "https://loka.example"
+          },
+          "h": 180.0,
+          "id": "n1",
           "kind": "note",
-          "text": "Keep verify.sh under 45s warm",
-          "title": "Pre-merge gate",
-          "w": 280.0,
-          "x": 120.0,
+          "locked": true,
+          "points": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              12.0,
+              18.0
+            ]
+          ],
+          "spec": {
+            "elements": {
+              "m1": {
+                "props": {
+                  "label": "Status",
+                  "value": "Green"
+                },
+                "type": "Metric"
+              },
+              "root": {
+                "children": [
+                  "m1"
+                ],
+                "props": {
+                  "title": "Verification summary"
+                },
+                "type": "Card"
+              }
+            },
+            "root": "root"
+          },
+          "target": "quest:11111111-2222-4333-8444-000000000005",
+          "text": "Parity check",
+          "upload_id": "11111111-2222-4333-8444-00000000001a",
+          "w": 320.0,
+          "x": 40.0,
           "y": 80.0
         }
       ]
     },
-    "challenge_id": null,
-    "channel_id": null,
+    "challenge_id": "11111111-2222-4333-8444-00000000001b",
+    "channel_id": "11111111-2222-4333-8444-00000000000c",
     "created_at": "2026-12-11T09:06:40Z",
-    "folder": "plans/loka",
+    "folder": "plans",
     "format": "markdown",
     "id": "11111111-2222-4333-8444-000000000009",
     "kind": "canvas",
-    "links": [],
+    "links": [
+      "11111111-2222-4333-8444-000000000009"
+    ],
     "org_id": "11111111-2222-4333-8444-000000000001",
     "owner_user_id": "11111111-2222-4333-8444-000000000002",
-    "pinned": true,
-    "practice": null,
-    "revision": 3,
-    "slug": "phase-0-board",
+    "pinned": false,
+    "practice": {
+      "coach_agent_id": "11111111-2222-4333-8444-000000000003",
+      "subject": "rust"
+    },
+    "revision": 2,
+    "slug": "architecture-workspace",
     "tags": [
-      "phase-0"
+      "phase-2"
     ],
     "task_id": "11111111-2222-4333-8444-000000000005",
-    "title": "Phase 0 Board",
+    "title": "Architecture Workspace",
     "updated_at": "2026-12-11T09:08:40Z",
     "visibility": "private"
+  },
+  "world_item": {
+    "created_at": "2026-12-11T09:06:40Z",
+    "created_by_agent": "11111111-2222-4333-8444-000000000003",
+    "data": {
+      "items": [
+        {
+          "done": true,
+          "text": "Run verify.sh"
+        }
+      ]
+    },
+    "done_count": 1,
+    "fires_at": "2026-12-11T09:21:40Z",
+    "id": "11111111-2222-4333-8444-000000000014",
+    "kind": "list",
+    "name": "Release checks",
+    "org_id": "11111111-2222-4333-8444-000000000001",
+    "owner_user_id": "11111111-2222-4333-8444-000000000002",
+    "region_id": "11111111-2222-4333-8444-00000000001e",
+    "status": "active",
+    "updated_at": "2026-12-11T09:08:40Z"
+  },
+  "world_rule": {
+    "agent_ids": [
+      "11111111-2222-4333-8444-000000000003"
+    ],
+    "body": "Run verify.sh before merging.",
+    "created_at": "2026-12-11T09:06:40Z",
+    "default_key": "verify_before_merge",
+    "domain": "ops-fleet",
+    "enabled": true,
+    "github_repos": [
+      "acme/castle"
+    ],
+    "id": "11111111-2222-4333-8444-00000000000f",
+    "model": {
+      "cli": "claude"
+    },
+    "position": 1,
+    "scope": "work",
+    "stock": false,
+    "task_kinds": [
+      "task"
+    ],
+    "team_ids": [
+      "11111111-2222-4333-8444-000000000019"
+    ],
+    "updated_at": "2026-12-11T09:08:40Z",
+    "user_id": "11111111-2222-4333-8444-000000000002"
   }
 }

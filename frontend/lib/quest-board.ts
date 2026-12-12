@@ -1,7 +1,9 @@
+import type { Asking, DecisionSummary } from "./generated/world-contracts";
+
+export type { Asking, DecisionSummary };
 export type RoomMessageKind = "chat" | "question" | "answer" | "decision" | "needs_you" | "assumed";
 export type DecisionStatus = "open" | "answered" | "passed_up" | "assumed" | "parked";
 export type QuestionAbout = "fact" | "choice" | "taste" | "credentials" | "money" | "irreversible";
-export type Asking = "off" | "ask_agent" | "crew";
 export type MemberKind = "agent" | "person" | "session";
 export type MemberRole = "owner" | "lead" | "helper" | "guest";
 
@@ -95,17 +97,6 @@ export function roomMentionHandles(bases: string[]): string[] {
   });
 }
 
-export interface DecisionSummary {
-  open: number;
-  answered_by_agent: number;
-  answered_by_lead?: number | null;
-  answered_by_person: number;
-  passed_up: number;
-  assumed: number;
-  parked: number;
-  avg_wait_ms?: number | null;
-  tokens?: number | null;
-}
 
 export interface RoomAsking {
   mode: Asking;

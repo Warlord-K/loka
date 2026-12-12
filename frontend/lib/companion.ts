@@ -283,6 +283,16 @@ function dropTab(panes: CompanionPane[], key: string): CompanionPane[] {
   });
 }
 
+function besideActiveIndex(pane: CompanionPane): number {
+  const at = pane.tabs.findIndex((t) => t.key === pane.active);
+  if (at < 0) return pane.tabs.length;
+  const group = pane.tabs[at].group;
+  if (!group) return at + 1;
+  let end = at;
+  while (end + 1 < pane.tabs.length && pane.tabs[end + 1].group === group) end += 1;
+  return end + 1;
+}
+
 export function openTab(state: Companion, tab: CompanionTab, target?: number): Companion {
   const at = paneOf(state, tab.key);
   if (at >= 0) {
@@ -290,7 +300,12 @@ export function openTab(state: Companion, tab: CompanionTab, target?: number): C
     return tidy(panes, at, state.open || state.panes[at].region !== "center");
   }
   const into = Math.min(Math.max(target ?? state.focus, 0), state.panes.length - 1);
-  let panes = state.panes.map((p, i) => (i === into ? { ...p, tabs: [...p.tabs, tab], active: tab.key } : p));
+  let panes = state.panes.map((p, i) => {
+    if (i !== into) return p;
+    const tabs = [...p.tabs];
+    tabs.splice(besideActiveIndex(p), 0, tab);
+    return { ...p, tabs, active: tab.key };
+  });
   while (allTabs({ ...state, panes }).length > MAX_TABS) {
     const oldest = allTabs({ ...state, panes }).find((t) => t.key !== tab.key && t.key !== MAIN_TAB);
     if (!oldest) break;
@@ -361,6 +376,7 @@ export function moveTab(state: Companion, key: string, index: number, position?:
   const source = state.panes[from];
   const tab = source.tabs.find((t) => t.key === key)!;
   const opening = index >= state.panes.length;
+  if (!opening && from === index && position === undefined) return showTab(state, index, key);
   const intoRegion = opening ? (region ?? source.region) : state.panes[index].region;
   if (key === MAIN_TAB && intoRegion !== "center") return state;
   const emptiesSource = from > 0 && source.tabs.length === 1;
@@ -384,7 +400,7 @@ export function moveTab(state: Companion, key: string, index: number, position?:
   panes = panes.map((p, i) => {
     if (i !== into) return p;
     const tabs = [...p.tabs];
-    const at = Math.min(Math.max(targetPos ?? tabs.length, 0), tabs.length);
+    const at = Math.min(Math.max(targetPos ?? besideActiveIndex(p), 0), tabs.length);
     const left = tabs[at - 1]?.group;
     const right = tabs[at]?.group;
     const stays = !!tab.group && from === into && (left === tab.group || right === tab.group);

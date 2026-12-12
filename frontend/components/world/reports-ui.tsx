@@ -2238,7 +2238,7 @@ export function ReportsPanel({
         {detail.backlinks.length === 0 && (
           <>
             <h3 className="mb-1.5 mt-6 text-w-xs font-medium text-w-muted">Linked from</h3>
-            <ListEmpty className="px-2 py-1.5 text-w-xs">No other page links here yet.</ListEmpty>
+            <ListEmpty className="px-2 py-1.5 text-w-xs">No other page links.</ListEmpty>
           </>
         )}
         <LinkList title={`Links to (${detail.outlinks.length})`} items={detail.outlinks} onOpen={(linked) => requestSelection({ id: linked.id, collection: reportCollection(linked) })} />
@@ -2362,29 +2362,33 @@ export function ReportsPanel({
             SIDEBAR,
           )}
         >
-          {!pane && !canvasChrome && !pageChrome && (
-            <div className="hidden shrink-0 items-center justify-between gap-2 px-3 pt-3 group-data-tabs/app:flex @2xl:hidden!">
-              <ScopeToggle others={othersCount} labelClassName="sr-only @lg:not-sr-only" />
-              <div className="ml-auto flex items-center gap-2">
+          <div
+            className={cn(
+              "flex shrink-0 flex-wrap items-center gap-2 p-3 @2xl:min-w-[16rem]",
+              (libraryEmpty || firstLoadFailed) && (pane || canvasChrome || pageChrome ? "hidden" : "hidden group-data-tabs/app:flex @2xl:hidden!"),
+            )}
+          >
+            {!(libraryEmpty || firstLoadFailed) && (
+              <FilterField
+                value={query}
+                onChange={(value) => {
+                  setQuery(value);
+                  setSearchError(false);
+                  setSearching(Boolean(value.trim()));
+                }}
+                placeholder={collection === "workspaces" ? "Search workspaces" : "Search pages"}
+                className="min-w-36 max-w-64 flex-1 @2xl:max-w-none"
+                findTarget={!readerOpen}
+                onEnter={() => shown[0] && requestSelection({ id: shown[0].id })}
+                onArrowDown={() => listRef.current?.querySelector<HTMLButtonElement>("button[data-report]")?.focus()}
+              />
+            )}
+            {!pane && !canvasChrome && !pageChrome && (
+              <div className="ml-auto hidden shrink-0 items-center gap-2 group-data-tabs/app:flex @2xl:hidden!">
+                <ScopeToggle others={othersCount} labelClassName="sr-only @lg:not-sr-only" />
                 {createAction}
-                {sideToggle}
               </div>
-            </div>
-          )}
-          <div className={cn("shrink-0 p-3 @2xl:min-w-[16rem]", (libraryEmpty || firstLoadFailed) && "hidden")}>
-            <FilterField
-              value={query}
-              onChange={(value) => {
-                setQuery(value);
-                setSearchError(false);
-                setSearching(Boolean(value.trim()));
-              }}
-              placeholder={collection === "workspaces" ? "Search workspaces" : "Search pages"}
-              className="w-full"
-              findTarget={!readerOpen}
-              onEnter={() => shown[0] && requestSelection({ id: shown[0].id })}
-              onArrowDown={() => listRef.current?.querySelector<HTMLButtonElement>("button[data-report]")?.focus()}
-            />
+            )}
           </div>
           <div className={cn("min-h-0 flex-1 overflow-y-auto px-3 pb-4 @2xl:min-w-[16rem]", NAV_GLIDE)}>
             <Glide hover=".nav-off" className={NAV_PILL} />
@@ -2424,7 +2428,7 @@ export function ReportsPanel({
                   <div className="ml-auto flex items-center gap-2">
                     <ScopeToggle others={othersCount} labelClassName="sr-only @3xl/reader:not-sr-only" />
                     {createAction}
-                    {sideToggle}
+                    {readerOpen && sideToggle}
                   </div>
                 </>
               )}

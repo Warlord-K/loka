@@ -55,12 +55,12 @@ export function WSelect({
       <SelectPrimitive.Trigger disabled={disabled} aria-label={ariaLabel} className={cn(TRIGGER, size === "sm" ? "h-8 rounded-md px-2 text-w-xs" : "h-10", className)}>
         <span className={cn("flex min-w-0 items-center", size === "sm" ? "gap-1.5" : "gap-2")}>
           {icon && <span aria-hidden className="grid shrink-0 place-items-center text-w-muted">{icon}</span>}
-          <span className="truncate">
+          <span className="flex min-w-0 items-center truncate">
             <SelectPrimitive.Value placeholder={placeholder} />
           </span>
         </span>
-        <SelectPrimitive.Icon>
-          <CaretDown size={size === "sm" ? 12 : 14} weight="bold" className={CARET} />
+        <SelectPrimitive.Icon asChild>
+          <CaretDown size={size === "sm" ? 13 : 14} weight="bold" className={CARET} />
         </SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>

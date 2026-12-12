@@ -1,12 +1,9 @@
 "use client";
 
-import { Fragment, useState } from "react";
-import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { Check, DotsThree, MapTrifold, Microphone, type Icon } from "@phosphor-icons/react";
+import { Fragment } from "react";
+import { MapTrifold, Microphone, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { portraitRendering } from "./channel-ui";
-import { MENU } from "./controls";
-import Glide from "./glide";
 import type { Slot } from "./hud";
 import { BAR_ICON, FOCUS } from "./styles";
 
@@ -116,70 +113,5 @@ export function TalkButton({ slot }: { slot: Slot }) {
     >
       <Microphone size={17} weight={live ? "fill" : "bold"} />
     </button>
-  );
-}
-
-export type MoreToggle = { id: string; label: string; icon: Icon; on: boolean; onToggle: () => void };
-export type MoreChoice = { id: string; label: string; icon: Icon };
-
-const MORE_ROW = cn(
-  "relative z-1 flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm font-medium text-w-text2 outline-hidden transition-colors duration-100 hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
-);
-
-export function MoreMenu({ times, time, onTime, toggles }: { times: MoreChoice[]; time: string; onTime: (id: string) => void; toggles: MoreToggle[] }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
-      <PopoverPrimitive.Trigger asChild>
-        <button type="button" aria-label="More controls" title={open ? undefined : "Time of day, music and map"} className={cn(BAR_ICON, "data-[state=open]:bg-w-sand")}>
-          <DotsThree size={18} weight="bold" />
-        </button>
-      </PopoverPrimitive.Trigger>
-      <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
-          side="bottom"
-          align="end"
-          sideOffset={8}
-          collisionPadding={12}
-          tabIndex={-1}
-          onOpenAutoFocus={(e) => {
-            e.preventDefault();
-            (e.currentTarget as HTMLElement).focus();
-          }}
-          className={cn(MENU, "w-64 p-1.5 outline-hidden")}
-        >
-          <p className="px-2.5 pb-1.5 pt-1 text-w-xs font-semibold text-w-muted">Time of day</p>
-          <div role="radiogroup" aria-label="Time of day" className="mx-1 grid grid-cols-4 gap-1 rounded-lg border-2 border-w-line bg-w-field p-1">
-            {times.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                role="radio"
-                aria-checked={time === t.id}
-                aria-label={t.label}
-                title={t.label}
-                onClick={() => onTime(t.id)}
-                className={cn("grid h-8 place-items-center rounded-md transition-colors duration-150", FOCUS, "focus-visible:ring-offset-0", time === t.id ? "bg-w-invert text-w-oninvert" : "text-w-text2 hover:bg-w-sand hover:text-w-strong")}
-              >
-                <t.icon size={16} weight={time === t.id ? "fill" : "bold"} />
-              </button>
-            ))}
-          </div>
-          <div aria-hidden className="mx-1 my-1.5 h-0.5 rounded-full bg-w-line" />
-          <div className="relative">
-          <Glide hover="button[data-glide-item]" className="rounded-lg bg-w-sand" />
-          {toggles.map((t) => (
-            <button key={t.id} type="button" data-glide-item role="menuitemcheckbox" aria-checked={t.on} onClick={t.onToggle} className={MORE_ROW}>
-              <t.icon size={16} weight="bold" className="shrink-0 text-w-muted" />
-              <span className="min-w-0 flex-1 truncate">{t.label}</span>
-              <span aria-hidden className={cn("grid h-4 w-4 place-items-center rounded-[0.3rem] border-2 transition-colors duration-150", t.on ? "border-w-ink bg-w-teal text-w-strong" : "border-w-line")}>
-                {t.on && <Check size={10} weight="bold" />}
-              </span>
-            </button>
-          ))}
-          </div>
-        </PopoverPrimitive.Content>
-      </PopoverPrimitive.Portal>
-    </PopoverPrimitive.Root>
   );
 }

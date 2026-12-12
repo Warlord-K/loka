@@ -8,7 +8,7 @@ import { runningTerminals, terminalSummaries, watchTerminals, type TerminalDevic
 import { keyProfile, shortcutKeycaps } from "@/lib/terminal-keys";
 import { Command } from "cmdk";
 import Glide from "./glide";
-import { AppleLogo, Globe, ArrowsClockwise, Crown, ArrowCounterClockwise, Bell, BookOpenText, Buildings, CalendarDots, ChatCircleDots, CheckSquare, CircleHalf, ClockCounterClockwise, Code, Coins, Compass, Star, Desktop, DeviceMobile, DownloadSimple, FileText, FlowArrow, Gavel, GearSix, GraduationCap, Hash, Hammer, House, IdentificationBadge, IdentificationCard, Key, Keyboard, Lightning, ListChecks, MagnifyingGlass, MapTrifold, Microphone, Monitor, Moon, MusicNotes, Pause, PaperPlaneRight, Play, Plugs, Plus, PuzzlePiece, Rss, Scroll, ShareNetwork, SignOut, SkipForward, SlackLogo, Smiley, SpeakerHigh, SpeakerSlash, Square, SquareSplitHorizontal, SquareSplitVertical, SquaresFour, Student, Sun, Sword, TerminalWindow, TextAa, Timer, Trophy, UploadSimple, User, UserCircle, UserSwitch, UsersThree, X } from "@phosphor-icons/react";
+import { Notepad, ChatsTeardrop, FolderOpen, AppleLogo, Globe, ArrowsClockwise, Crown, ArrowCounterClockwise, Bell, BookOpenText, Buildings, CalendarDots, ChatCircleDots, CheckSquare, CircleHalf, ClockCounterClockwise, Code, Coins, Compass, Star, Desktop, DeviceMobile, DownloadSimple, FileText, FlowArrow, Gavel, GearSix, GraduationCap, Hash, Hammer, House, IdentificationBadge, IdentificationCard, Key, Keyboard, Lightning, ListChecks, MagnifyingGlass, MapTrifold, Microphone, Monitor, Moon, MusicNotes, Pause, PaperPlaneRight, Play, Plugs, Plus, PuzzlePiece, Rss, Scroll, ShareNetwork, SignOut, SkipForward, SlackLogo, Smiley, SpeakerHigh, SpeakerSlash, Square, SquareSplitHorizontal, SquareSplitVertical, SquaresFour, Student, Sun, Sword, TerminalWindow, TextAa, Timer, Trophy, UploadSimple, User, UserCircle, UserSwitch, UsersThree, X } from "@phosphor-icons/react";
 import { openBrowser } from "./in-app-browser";
 import { openQuickChat } from "./quick-chat";
 import { cn } from "@/lib/utils";
@@ -371,17 +371,17 @@ export function DesktopCommandPalette({
     { id: "home", label: "Open Home", hint: "", icon: House, available: canWrite, run: onOpenHome, keywords: "home start dashboard overview today", core: true },
     { id: "new-tab", label: "Open a new tab", hint: `${mod} ⌥ T`, icon: Plus, available: canRead, run: () => window.dispatchEvent(new CustomEvent("world:new-tab")), group: "Create", keywords: "new tab open split view chat page browser terminal", core: true },
     { id: "quests", label: "Open tasks", hint: "Q", icon: Scroll, available: canRead, run: onOpenQuests, keywords: "board tasks quests quest work", core: true },
-    { id: "lists", label: "Open your lists (to-dos, lists, timers)", hint: "L", icon: CheckSquare, available: canWrite, run: onOpenLists, keywords: "todos reminders checklist", core: true },
-    { id: "reports", label: "Open pages", hint: "R", icon: FileText, available: canRead, run: () => openReport(), keywords: "library wiki notes docs reports pages", core: true },
+    { id: "lists", label: "Open your lists (to-dos, lists, timers)", hint: "L", icon: Notepad, available: canWrite, run: onOpenLists, keywords: "todos reminders checklist", core: true },
+    { id: "reports", label: "Open pages", hint: "R", icon: BookOpenText, available: canRead, run: () => openReport(), keywords: "library wiki notes docs reports pages", core: true },
     { id: "browser", label: "Open the browser", hint: "", icon: Globe, available: canRead, run: () => openBrowser(), keywords: "web page site internet surf profile logins chrome safari", core: true },
     { id: "workspace", label: "Open workspaces", hint: "B", icon: SquaresFour, available: canRead, run: () => window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE)), keywords: "workspace canvas board live cursors agents team channels call", core: true },
-    { id: "chat", label: "Open chat", hint: "C", icon: ChatCircleDots, available: canRead, run: onOpenChat, keywords: "channels messages dm post office", core: true },
+    { id: "chat", label: "Open chat", hint: "C", icon: ChatsTeardrop, available: canRead, run: onOpenChat, keywords: "channels messages dm post office", core: true },
     { id: "quick", label: "Quick chat with an agent", hint: "K", icon: Lightning, available: canWrite, run: () => openQuickChat(), keywords: "aside side question ask memory throwaway research", core: true },
     { id: "history", label: "Open session history", hint: "H", icon: ClockCounterClockwise, available: canWrite, run: onOpenHistory, keywords: "sessions runs rewind library main session conversation", core: true },
-    { id: "folder-workshop", label: "Work in a folder with an agent", hint: "O", icon: Hammer, available: canWrite, run: onOpenFolderWorkshop, keywords: "workshop folders mac directory", core: true },
+    { id: "folder-workshop", label: "Work in a folder with an agent", hint: "O", icon: FolderOpen, available: canWrite, run: onOpenFolderWorkshop, keywords: "workshop folders mac directory", core: true },
     { id: "terminal", label: terminalsRunning ? `Terminals, ${terminalsRunning} running` : "Open terminal", hint: "T", icon: TerminalWindow, available: canTerminal, run: onOpenTerminal, keywords: "terminals shell forge console minimized hidden running show back restore", core: true },
     { id: "terminal-chat", label: "Ask an agent about the terminal", hint: "", icon: ChatCircleDots, available: canTerminal && canWrite, run: onTerminalChat, keywords: "terminal shell output error side chat quote explain" },
-    { id: "workshop", label: "Open folders", hint: "", icon: Hammer, available: canWorkshop, run: onOpenWorkshop, keywords: "workshop workbench files editor code folders", core: true },
+    { id: "workshop", label: "Open folders", hint: "", icon: FolderOpen, available: canWorkshop, run: onOpenWorkshop, keywords: "workshop workbench files editor code folders", core: true },
     { id: "assistant", label: "Open your main agent", hint: "P", icon: Star, available: canWrite, run: onOpenAssistant, keywords: "assistant main", core: true },
     { id: "notifications", label: "Open notifications", hint: "N", icon: Bell, available: true, run: go({ kind: "notifications" }), keywords: "bell inbox alerts unread" },
     { id: "teams", label: "Open teams", hint: "", icon: UsersThree, available: canRead, run: go({ kind: "teams" }), keywords: "groups builders squad crew swarm" },
@@ -673,7 +673,7 @@ export function DesktopCommandPalette({
                       <span aria-hidden="true" className="shrink-0 pt-0.5">{(() => {
                         const agent = hit.kind === "agent" ? agents.find((a) => a.id === hit.agent_id) : null;
                         if (agent) return <AgentFace agent={agent} size={16} />;
-                        return hit.channel_kind === "dm" ? <ChatCircleDots size={16} weight="duotone" className="text-w-link" /> : <Hash size={16} weight="duotone" className="text-w-link" />;
+                        return hit.channel_kind === "dm" ? <ChatCircleDots size={16} weight="duotone" className="text-w-link" /> : <ChatsTeardrop size={16} weight="duotone" className="text-w-link" />;
                       })()}</span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-baseline gap-1.5 text-w-xs text-w-muted">

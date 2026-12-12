@@ -43,6 +43,7 @@ pub fn is_recoverable_interruption(error: &str, checkpoint: &crate::runners::Run
         || update_pause(raw)
         || lower.contains("runner lease expired")
         || lower.contains("runner stopped before")
+        || lower.contains("worker stopped responding")
         || lower.contains("device was asleep")
         || lower.contains("could not reach loka")
 }

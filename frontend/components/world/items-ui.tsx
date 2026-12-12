@@ -815,8 +815,8 @@ export function ListsPanel({
             {itemError}
           </InlineError>
         )}
-        {!focusId && !creating && !(shown === "todos" && todosFailed) && <div className="mb-3 flex shrink-0 items-center gap-3">
-          <FilterField value={filter} onChange={setFilter} placeholder={shown === "todos" ? "Filter to-dos" : "Filter lists"} className="w-full max-w-xs" />
+        {!focusId && !creating && !(shown === "todos" && todosFailed) && <div className="mb-3 flex shrink-0 flex-wrap items-center gap-2">
+          <FilterField value={filter} onChange={setFilter} placeholder={shown === "todos" ? "Filter to-dos" : "Filter lists"} className="min-w-36 max-w-64 flex-1" />
           <ScopeToggle others={othersCount} className="ml-auto @xl:hidden" />
         </div>}
         {focusId ? (

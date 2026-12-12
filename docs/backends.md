@@ -4,7 +4,7 @@ Loka drives five coding CLIs: Claude Code (`claude`), Codex (`codex`), oh-my-pi 
 
 ## Feature map
 
-Dispatch lives in [`agent/src/cli.rs`](../agent/src/cli.rs) (`run`, `relay`, `Steer`). The warm pool is in [`agent/src/world/warm.rs`](../agent/src/world/warm.rs), and model discovery in [`agent/src/model_catalog.rs`](../agent/src/model_catalog.rs).
+Dispatch lives in [`agent/src/cli/mod.rs`](../agent/src/cli/mod.rs) (`run`, `relay`, `Steer`) backed by `CliRuntimeAdapter` and `BackendRegistry` in [`agent/src/cli/adapter.rs`](../agent/src/cli/adapter.rs). The warm pool is in [`agent/src/world/warm.rs`](../agent/src/world/warm.rs), and model discovery in [`agent/src/model_catalog.rs`](../agent/src/model_catalog.rs).
 
 Every cell still marked **No** carries the reason underneath its table.
 
@@ -130,7 +130,7 @@ The `node_repl` helper in a warm Codex session comes from this Mac's own `~/.cod
 What stands out:
 
 - **Claude is the fastest shell on every operation.** A reused warm Claude process answers in 0.75 s, cold turns take 1.6 s, and an interrupt lands in 1.3 s.
-- **A parent Claude Code session slowed every Claude turn.** When the runner starts from inside the Claude desktop app, it inherits `CLAUDE_CODE_ENTRYPOINT=claude-desktop`. That variable makes Claude Code emit a `system/post_turn_summary` event before its `result` line, 0.7 to 4 s after the answer, and World waits for `result`. The child environment now drops it with the other host-session variables (`HOST_SESSION_ENV` in `agent/src/cli.rs`): the tail fell to 7 to 33 ms, and a warm turn from 2.6 s to 0.75 s.
+- **A parent Claude Code session slowed every Claude turn.** When the runner starts from inside the Claude desktop app, it inherits `CLAUDE_CODE_ENTRYPOINT=claude-desktop`. That variable makes Claude Code emit a `system/post_turn_summary` event before its `result` line, 0.7 to 4 s after the answer, and World waits for `result`. The child environment now drops it with the other host-session variables (`HOST_SESSION_ENV` in `agent/src/cli/mod.rs`): the tail fell to 7 to 33 ms, and a warm turn from 2.6 s to 0.75 s.
 - **Warm reuse pays off for every CLI now**: Codex 1.4 s per reused turn against 4.2 s cold, omp 0.8 s against 2.2 s, OpenCode 0.9 s against 2.2 s, Cursor 4.3 s against 8.2 s. Cursor's ACP server takes 7 to 9 s to open or load a session, so the first warm Cursor turn is slower than a cold one; it pays off from the second turn.
 - **Codex lean turns are leaner now, but not lean.** A one-word main turn sent 20,456 input tokens because Codex keeps its built-in tools on under `--sandbox read-only`. Lean turns now switch off the feature tools (multi-agent, image generation, browser and computer use, apps, plugins, goals, view image, skill search, hooks and others), and the shell too unless the turn has skill files to read (`codex::lean_overrides`). That brings it to 13,658 tokens. Claude's tool-less turn sends 621. Most of the remaining 10k is this Mac's own `~/.codex` (the skill list, custom agents, a personal `AGENTS.md`) plus Codex's base instructions. Only a separate `CODEX_HOME` would drop them on a Mac, and copying the OAuth file there risks logging the person out of Codex when tokens rotate.
 - **Codex rewinds start with a cold prompt cache.**

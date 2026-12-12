@@ -124,7 +124,9 @@ fn clip_json_walk(value: Value, budget: &mut usize, truncated: &mut bool) -> Val
 }
 
 pub fn supports_jsonl_span(cli_backend: &str) -> bool {
-    matches!(cli_backend, "claude" | "codex" | "omp")
+    crate::cli::registry()
+        .for_cli(cli_backend)
+        .is_some_and(|adapter| adapter.capabilities().transcript_kind == crate::cli::TranscriptKind::Jsonl)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,17 +159,22 @@ pub async fn capture_start_in(
     cli_backend: &str,
     cli_session_id: Option<&str>,
 ) -> Option<TranscriptStart> {
-    if supports_jsonl_span(cli_backend) {
-        return capture_start_byte_in(roots, cli_backend, cli_session_id).map(TranscriptStart::Byte);
+    match crate::cli::registry()
+        .for_cli(cli_backend)
+        .map(|adapter| adapter.capabilities().transcript_kind)
+    {
+        Some(crate::cli::TranscriptKind::Jsonl) => {
+            capture_start_byte_in(roots, cli_backend, cli_session_id).map(TranscriptStart::Byte)
+        }
+        Some(crate::cli::TranscriptKind::CursorSqlite) => {
+            let root = match cli_session_id.filter(|id| valid_cli_session_id(id)) {
+                Some(sid) => cursor::capture_root_in(roots, sid).await,
+                None => None,
+            };
+            Some(TranscriptStart::CursorRoot(root))
+        }
+        _ => None,
     }
-    if cli_backend == "cursor" {
-        let root = match cli_session_id.filter(|id| valid_cli_session_id(id)) {
-            Some(sid) => cursor::capture_root_in(roots, sid).await,
-            None => None,
-        };
-        return Some(TranscriptStart::CursorRoot(root));
-    }
-    None
 }
 
 pub async fn capture_span_async(
@@ -184,23 +191,28 @@ pub async fn capture_span_async_in(
     cli_session_id: Option<&str>,
     start: Option<&TranscriptStart>,
 ) -> Option<TranscriptSpan> {
-    if supports_jsonl_span(cli_backend) {
-        let start_byte = match start {
-            Some(TranscriptStart::Byte(byte)) => Some(*byte),
-            _ => None,
-        };
-        return capture_span_in(roots, cli_backend, cli_session_id, start_byte);
+    match crate::cli::registry()
+        .for_cli(cli_backend)
+        .map(|adapter| adapter.capabilities().transcript_kind)
+    {
+        Some(crate::cli::TranscriptKind::Jsonl) => {
+            let start_byte = match start {
+                Some(TranscriptStart::Byte(byte)) => Some(*byte),
+                _ => None,
+            };
+            capture_span_in(roots, cli_backend, cli_session_id, start_byte)
+        }
+        Some(crate::cli::TranscriptKind::CursorSqlite) => {
+            let sid = cli_session_id.filter(|id| valid_cli_session_id(id))?;
+            let end_root = cursor::capture_root_in(roots, sid).await?;
+            let start_root = match start {
+                Some(TranscriptStart::CursorRoot(root)) => root.clone(),
+                _ => None,
+            };
+            Some(TranscriptSpan::root_range(start_root, Some(end_root)))
+        }
+        _ => None,
     }
-    if cli_backend == "cursor" {
-        let sid = cli_session_id.filter(|id| valid_cli_session_id(id))?;
-        let end_root = cursor::capture_root_in(roots, sid).await?;
-        let start_root = match start {
-            Some(TranscriptStart::CursorRoot(root)) => root.clone(),
-            _ => None,
-        };
-        return Some(TranscriptSpan::root_range(start_root, Some(end_root)));
-    }
-    None
 }
 
 pub fn capture_start_byte_in(
@@ -283,20 +295,29 @@ fn decode_cursor(raw: &str) -> Option<PageCursor> {
     serde_json::from_slice(&bytes).ok()
 }
 
-enum Parser {
+pub(crate) enum Parser {
     Claude(ClaudeParser),
     Codex(CodexParser),
     Omp(OmpParser),
 }
 
 impl Parser {
+    pub(crate) fn claude() -> Self {
+        Self::Claude(ClaudeParser::new())
+    }
+
+    pub(crate) fn codex() -> Self {
+        Self::Codex(CodexParser::new())
+    }
+
+    pub(crate) fn omp() -> Self {
+        Self::Omp(OmpParser::new())
+    }
+
     fn for_backend(backend: &str) -> Option<Self> {
-        match backend {
-            "claude" => Some(Self::Claude(ClaudeParser::new())),
-            "codex" => Some(Self::Codex(CodexParser::new())),
-            "omp" => Some(Self::Omp(OmpParser::new())),
-            _ => None,
-        }
+        crate::cli::registry()
+            .for_cli(backend)
+            .and_then(|adapter| adapter.transcript_parser())
     }
 
     fn line_timestamp(&self, entry: &Value) -> Option<DateTime<Utc>> {
@@ -366,7 +387,10 @@ pub async fn read_transcript_async(
     request: ReadTranscriptRequest,
     runner_token: Option<String>,
 ) -> TranscriptResponse {
-    if request.cli_backend == "cursor" {
+    if crate::cli::registry()
+        .for_cli(&request.cli_backend)
+        .is_some_and(|adapter| adapter.capabilities().transcript_kind == crate::cli::TranscriptKind::CursorSqlite)
+    {
         let roots = TranscriptRoots::from_env();
         let redactor = Layer1Redactor::for_runner(runner_token.as_deref(), &[]);
         return cursor::read_cursor_transcript_in(&roots, &request, &redactor).await;

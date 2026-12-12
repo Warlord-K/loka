@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Hammer } from "@phosphor-icons/react";
+import { FolderOpen } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { requestWorkshop, workbenchSupport, type OpenWorkshopDetail } from "./bridge";
 
@@ -45,7 +45,7 @@ export function OpenWorkshop({
           className,
         )}
       >
-        <Hammer size={12} weight="bold" />
+        <FolderOpen size={12} weight="bold" />
         {label && <span>{label}</span>}
       </button>
       {note && (
