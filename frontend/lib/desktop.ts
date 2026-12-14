@@ -50,6 +50,7 @@ type DesktopCommand =
   | "reveal_path"
   | "desktop_status"
   | "pair_device"
+  | "close_window"
   | "pause_runner"
   | "resume_runner"
   | "disconnect_device"
@@ -179,6 +180,7 @@ export type BrowserBox = { x: number; y: number; width: number; height: number; 
 export type BrowserPage = { url: string; loading: boolean; profile: string; pane?: number };
 export type PageRead = { url: string; title: string; selection: string; text: string };
 export const BROWSER_EVENT = "loka:browser";
+export const CLOSE_TAB_EVENT = "world:close-tab";
 export type BrowserStep = "back" | "forward" | "reload" | "stop";
 
 export const browserApi = {
@@ -196,6 +198,7 @@ export const browserApi = {
 export const desktopApi = {
   status: () => invoke<DesktopStatus>("desktop_status"),
   pair: (name: string) => invoke<DesktopStatus>("pair_device", { name }),
+  closeWindow: () => invoke<void>("close_window"),
   pause: () => invoke<DesktopStatus>("pause_runner"),
   resume: () => invoke<DesktopStatus>("resume_runner"),
   disconnect: () => invoke<DesktopStatus>("disconnect_device"),

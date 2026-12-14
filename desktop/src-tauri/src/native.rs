@@ -166,6 +166,7 @@ pub fn run() {
             crate::browser::browser_grant,
             desktop_status,
             pair_device,
+            close_window,
             pause_runner,
             resume_runner,
             disconnect_device,
@@ -286,6 +287,11 @@ pub fn run() {
             "command-menu" => {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.eval("window.dispatchEvent(new CustomEvent('world:desktop-command',{detail:'palette'}))");
+                }
+            }
+            "close-tab" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.eval("window.dispatchEvent(new CustomEvent('world:close-tab'))");
                 }
             }
             "pause-runner" => {
@@ -529,6 +535,7 @@ fn build_menu(app: &tauri::App) -> tauri::Result<()> {
         true,
         &[&reload, &separator()?, &PredefinedMenuItem::fullscreen(app, None)?],
     )?;
+    let close_tab = MenuItem::with_id(app, "close-tab", "Close Tab", true, Some("CmdOrCtrl+W"))?;
     let window = Submenu::with_items(
         app,
         "Window",
@@ -537,7 +544,7 @@ fn build_menu(app: &tauri::App) -> tauri::Result<()> {
             &PredefinedMenuItem::minimize(app, None)?,
             &PredefinedMenuItem::maximize(app, Some("Zoom"))?,
             &separator()?,
-            &PredefinedMenuItem::close_window(app, None)?,
+            &close_tab,
             &PredefinedMenuItem::bring_all_to_front(app, None)?,
         ],
     )?;
@@ -588,6 +595,12 @@ async fn pair_device(window: WebviewWindow, name: String) -> Result<DesktopStatu
         }
     }
     status(&window).await
+}
+
+#[tauri::command]
+async fn close_window(window: WebviewWindow) -> Result<(), String> {
+    require_trusted(&window)?;
+    window.close().map_err(display_error)
 }
 
 #[tauri::command]

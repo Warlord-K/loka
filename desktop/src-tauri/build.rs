@@ -49,6 +49,7 @@ fn main() {
                 "browser_grant",
                 "desktop_status",
                 "pair_device",
+                "close_window",
                 "pause_runner",
                 "resume_runner",
                 "disconnect_device",

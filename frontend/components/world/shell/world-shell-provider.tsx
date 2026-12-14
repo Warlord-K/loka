@@ -30,7 +30,7 @@ import {
   type CompanionTab,
 } from "@/lib/companion";
 import { markChangelogSeen, takeChangelogToast } from "@/lib/changelog";
-import { isDesktopApp } from "@/lib/desktop";
+import { CLOSE_TAB_EVENT, desktopApi, isDesktopApp } from "@/lib/desktop";
 import type { ConversationForeground } from "@/lib/exact-world-navigation";
 import { useFeature } from "../setup-hint";
 import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
@@ -729,6 +729,17 @@ function useWorldShellValue({
     companionStore.closedTabs.current = companionStore.closedTabs.current.slice(0, -1);
     changeCompanion((c) => rehomeHiddenMain(openTab(c, last)));
   };
+  const closeFrontTab = useRef<() => void>(() => {});
+  closeFrontTab.current = () => {
+    const key = tabbed && companionStore.newTabReady.current ? activeKey(companionRef.current) : null;
+    if (key && companionStore.canCloseTab(companionRef.current, key)) closeCompanionTab(key);
+    else void desktopApi.closeWindow().catch(() => {});
+  };
+  useEffect(() => {
+    const onCloseFrontTab = () => closeFrontTab.current();
+    window.addEventListener(CLOSE_TAB_EVENT, onCloseFrontTab);
+    return () => window.removeEventListener(CLOSE_TAB_EVENT, onCloseFrontTab);
+  }, []);
 
   engine.interactRef.current = (t) => {
     const navigation = nav.cancelPendingNavigation();
