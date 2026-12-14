@@ -731,8 +731,9 @@ function useWorldShellValue({
   };
   const closeFrontTab = useRef<() => void>(() => {});
   closeFrontTab.current = () => {
-    const key = tabbed && companionStore.newTabReady.current ? activeKey(companionRef.current) : null;
-    if (key && companionStore.canCloseTab(companionRef.current, key)) closeCompanionTab(key);
+    const state = companionRef.current;
+    const key = tabbed && companionStore.newTabReady.current ? activeTabInPane(state.panes[state.focus])?.key : null;
+    if (key && companionStore.canCloseTab(state, key)) closeCompanionTab(key);
     else void desktopApi.closeWindow().catch(() => {});
   };
   useEffect(() => {
