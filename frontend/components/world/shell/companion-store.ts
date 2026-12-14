@@ -564,7 +564,8 @@ export function useCompanionStore(deps: CompanionStoreDeps) {
       }),
     );
     if (!landed) return false;
-    if (existing >= 0 && landedPane >= 0 && (centerColumns(prev).flat().length > 1 || prev.panes[existing]?.active === prepared.tab.key)) {
+    const isChatTab = prepared.tab.kind === "agent" || prepared.tab.kind === "channel" || prepared.tab.kind === "thread";
+    if (isChatTab && existing >= 0 && landedPane >= 0 && centerColumns(prev).flat().length > 1) {
       hintPane(landedPane);
     }
     prepared.onPlaced?.();
@@ -654,16 +655,15 @@ export function useCompanionStore(deps: CompanionStoreDeps) {
     return tab && paneOf(state, tab.key) >= 0 ? tab.key : null;
   };
 
-  const openWithPaneHint = (tab: CompanionTab, fromPane: number | undefined, apply: (current: Companion) => Companion) => {
+  const openWithPaneHint = (tab: CompanionTab, _fromPane: number | undefined, apply: (current: Companion) => Companion) => {
     const prev = companionRef.current;
     const existing = paneOf(prev, tab.key);
     changeCompanion((c) => rehomeHiddenMain(apply(c)));
-    if (existing >= 0) {
+    const isChatTab = tab.kind === "agent" || tab.kind === "channel" || tab.kind === "thread";
+    if (isChatTab && existing >= 0) {
       const next = rehomeHiddenMain(apply(prev));
       const landed = paneOf(next, tab.key);
-      const multiPane = centerColumns(prev).flat().length > 1;
-      const wasActive = prev.panes[existing]?.active === tab.key;
-      if (landed >= 0 && (multiPane || wasActive || (fromPane !== undefined && landed !== fromPane))) {
+      if (landed >= 0 && centerColumns(prev).flat().length > 1) {
         hintPane(landed);
       }
     }

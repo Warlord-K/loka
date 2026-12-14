@@ -260,7 +260,7 @@ function SetupFixRow({ fix }: { fix: SetupFix }) {
     <span className="mt-2 block">
       <span className="flex items-center gap-2 rounded-md border border-w-line2 bg-w-sand/60 px-2 py-1.5">
         <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-w-xs text-w-strong">{fix.command}</code>
-        <button type="button" onClick={() => void copy()} aria-label={copied ? "Copied" : "Copy command"} title={copied ? "Copied" : "Copy command"} className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-w-muted hover:text-w-strong">
+        <button type="button" onClick={() => void copy()} aria-label={copied ? "Copied" : "Copy command"} title={copied ? "Copied" : "Copy command"} className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-w-muted hover:text-w-strong touch:h-9 touch:w-9">
           {copied ? <Check size={13} weight="bold" className="text-w-ok" /> : <Copy size={13} weight="bold" />}
         </button>
       </span>

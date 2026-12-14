@@ -405,9 +405,24 @@ impl Server {
                     let mut check_config = None;
                     match kind {
                         loka_shared::conditional_schedules::KIND_SCRIPT => {
+                            let resolved_cwd = match arg("cwd") {
+                                Some(raw) => {
+                                    let session_dir = if let Some(sid) = self.session.filter(|_| self.caller.id == a.id) {
+                                        self.store
+                                            .get_session(sid)
+                                            .await?
+                                            .and_then(|s| s.working_dir)
+                                            .filter(|d| !d.trim().is_empty())
+                                    } else {
+                                        None
+                                    };
+                                    loka_shared::script_schedules::resolve_script_cwd(Some(raw), session_dir.as_deref())?
+                                }
+                                None => None,
+                            };
                             script_spec = Some(loka_shared::script_schedules::ScriptSpec::validated(
                                 need("command")?,
-                                arg("cwd"),
+                                resolved_cwd.as_deref(),
                                 timeout_secs,
                                 Some(need("name")?),
                             )?);

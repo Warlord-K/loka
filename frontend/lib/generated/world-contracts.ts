@@ -135,6 +135,7 @@ export interface WorldAgent {
   quest_context?: QuestContext;
   asking?: Asking;
   crew_variants?: MixSlot[] | null;
+  reasoning_effort?: string | null;
   is_main: boolean;
   jobs?: AgentJob[];
   cost_usd: number;
@@ -592,6 +593,7 @@ export interface ChannelMember {
   member_id: string;
   name: string;
   emoji: string | null;
+  look?: LokaLook | null;
 }
 
 export interface ChannelMessage {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { ChatsCircle, Check, Copy, CrownSimple, Monitor, User } from "@phosphor-icons/react";
@@ -13,6 +13,14 @@ import { POPOVER_MOTION } from "./motion";
 import { BTN_PRIMARY_SM, PIXEL } from "./styles";
 import { AgentStatus } from "./work-ui";
 import { CliMark } from "./runtime-controls";
+
+export type ChatPresence = {
+  agentIds?: readonly string[];
+  personIds?: readonly string[];
+  sideAgentId?: string | null;
+};
+
+export const ChatPresenceContext = createContext<ChatPresence>({});
 
 function compactHandle(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9_-]+/g, "").slice(0, 24);
@@ -62,6 +70,13 @@ export function AuthorProfilePopover({
   const displayName = agent ? agent.name : displayPersonName(person, personSub?.name ?? "Someone");
   const handle = agent ? agent.slug || compactHandle(agent.name) : compactHandle(person?.name || person?.email?.split("@")[0] || displayName);
   const isYou = !!personSub?.you;
+  const presence = useContext(ChatPresenceContext);
+  const personKey = person?.id ?? personSub?.userId ?? null;
+  const hereWithAgent = !!agent && !!presence.agentIds?.includes(agent.id);
+  const hereWithPerson = !!personKey && !!presence.personIds?.includes(personKey);
+  const agentAction = agentSub?.onOpen && !hereWithAgent ? agentSub.onOpen : null;
+  const personAction = !isYou && personSub?.onMessage && !hereWithPerson ? personSub.onMessage : null;
+  const agentActionLabel = agent && presence.sideAgentId === agent.id ? "Open main chat" : `Message ${displayName}`;
   const bannerTone = agent
     ? agent.status === "error"
       ? "bg-w-rose/65"
@@ -96,7 +111,7 @@ export function AuthorProfilePopover({
                 className="z-95 flex max-h-[min(32rem,var(--radix-popover-content-available-height))] w-[min(19.5rem,calc(100vw-1.5rem))] origin-(--radix-popover-content-transform-origin) flex-col overflow-hidden rounded-2xl border-2 border-w-ink bg-w-paper text-w-text shadow-[0_3px_0_rgb(var(--w-ink)),0_18px_38px_-14px_rgb(0_0_0/0.35)] outline-hidden"
               >
                 <div className="min-h-0 flex-1 overflow-y-auto">
-                  <div className={cn("relative z-0 flex h-12 items-center justify-end border-b-2 border-dashed border-w-line2 px-3.5", bannerTone)}>
+                  <div className={cn("relative z-0 flex h-12 items-center justify-end border-b border-w-line px-3.5", bannerTone)}>
                     {agent ? (
                       <span className="inline-flex max-w-50 items-center gap-1.5 whitespace-nowrap rounded-md border border-w-ink/25 bg-w-paper/90 px-2 py-0.5 text-w-2xs font-semibold text-w-strong">
                         <CliMark cli={agent.cli} size={12} />
@@ -188,27 +203,27 @@ export function AuthorProfilePopover({
                   </div>
                 </div>
 
-                {(agentSub?.onOpen || (!isYou && personSub?.onMessage)) && (
+                {(agentAction || personAction) && (
                   <div className="shrink-0 border-t-2 border-dashed border-w-line bg-w-sand/45 px-4 py-2.5">
-                    {agentSub?.onOpen && (
+                    {agentAction && (
                       <button
                         type="button"
                         onClick={() => {
                           setOpen(false);
-                          agentSub.onOpen?.();
+                          agentAction();
                         }}
                         className={cn(BTN_PRIMARY_SM, "w-full justify-center")}
                       >
                         <ChatsCircle size={14} weight="bold" />
-                        <span className="truncate">Message {displayName}</span>
+                        <span className="truncate">{agentActionLabel}</span>
                       </button>
                     )}
-                    {!isYou && personSub?.onMessage && (
+                    {personAction && (
                       <button
                         type="button"
                         onClick={() => {
                           setOpen(false);
-                          personSub.onMessage?.();
+                          personAction();
                         }}
                         className={cn(BTN_PRIMARY_SM, "w-full justify-center")}
                       >

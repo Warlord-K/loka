@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BookmarkSimple, CaretDown, Lightning, Phone, Plus, TerminalWindow, User, X } from "@phosphor-icons/react";
 import { createRetainedCache } from "@/lib/agent-chat";
-import { canAutoFocusComposer } from "@/lib/focus-guard";
 import type { NavigationRequest } from "@/lib/exact-world-navigation";
 import { cn } from "@/lib/utils";
 import { QUICK_KEEP, QUICK_SKIP, tradeFor, WorldApiError, worldApi, type AgentMessage, type QuickBrief, type QuickChat, type WorldAgent, type WorldEvent } from "@/lib/world";
@@ -16,14 +15,14 @@ import { useDraft } from "./drafts";
 import { CollapsibleContent, WSelect } from "./controls";
 import { SearchPicker } from "./search-picker";
 import { MESSAGE_ROW_BODY_PAD, MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
-import { AuthorProfilePopover, type ProfileSubject } from "./profile-card";
+import { AuthorProfilePopover, ChatPresenceContext, type ProfileSubject } from "./profile-card";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { useEscape } from "./panels";
 import { QuotedBlock, QuotePreview, quoteProps, useQuote, type MessageQuote } from "./quote";
 import { RelativeTime } from "./relative-time";
 import { InlineError } from "./error-ui";
 import { EmptyState, GHOST_ICON_BTN, SidebarEdgeToggle, WindowHeader, ListEmpty } from "./settings-shell";
-import { BTN_SECONDARY_SM, CHUNKY, FOCUS, NAV_GLIDE, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, WINDOW } from "./styles";
+import { BTN_SECONDARY_SM, CHUNKY, FOCUS, NAV_GLIDE, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, SIDEBAR_BAR, VIEW_BAR, WINDOW } from "./styles";
 import { ChatSkeleton } from "./skeleton";
 import { attachesByDefault } from "@/lib/terminal-context";
 import { ChatStart } from "./chat-start";
@@ -67,12 +66,10 @@ export function QuickChatWindow({
   onCallSlot,
   embedded = false,
   pane = false,
-  active = true,
   attach,
 }: {
   embedded?: boolean;
   pane?: boolean;
-  active?: boolean;
   attach?: { on: string; off: string; read: () => MessageQuote | null };
   agents: WorldAgent[];
   mentionAgents?: WorldAgent[];
@@ -233,7 +230,6 @@ export function QuickChatWindow({
   const conversation = (
     <Conversation
       embedded={embedded}
-      active={active}
       attach={attach}
       agents={agents}
       mainAgentId={mainAgentId}
@@ -275,7 +271,7 @@ export function QuickChatWindow({
     const switcher = mine.length > 0 || !!sessionId;
     return (
       <section aria-label="Quick chat" className="flex min-h-0 flex-1 flex-col @container/quick">
-        {switcher && <div className="flex shrink-0 items-center justify-between gap-2 border-b border-w-line bg-w-paper/60 px-3 py-1.5 @lg/quick:px-5">
+        {switcher && <div className={cn(VIEW_BAR, "justify-between bg-w-paper/60 @lg/quick:px-5")}>
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <WSelect
               size="sm"
@@ -306,7 +302,7 @@ export function QuickChatWindow({
                 onClick={() => onCall(chatAgent.id, sessionId)}
                 aria-label={`Call ${chatAgent.name} from this chat`}
                 title="Call from this chat"
-                className={cn(CHUNKY, "inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-md bg-w-teal px-0 text-w-xs font-semibold text-w-strong hover:bg-w-teal2 @sm/quick:w-auto @sm/quick:px-2.5 pointer-coarse:h-10")}
+                className={cn(CHUNKY, "inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-md bg-w-teal px-0 text-w-xs font-semibold text-w-strong hover:bg-w-teal2 @sm/quick:w-auto @sm/quick:px-2.5 touch:h-10")}
               >
                 <Phone size={13} weight="bold" />
                 <span className="sr-only @sm/quick:not-sr-only">Call</span>
@@ -363,22 +359,20 @@ export function QuickChatWindow({
         <div
           aria-hidden={listHidden || undefined}
           className={cn(
-            "flex h-full w-full min-w-0 flex-1 flex-col overflow-hidden border-r-2 border-w-line shadow-[8px_0_24px_-12px_rgb(0_0_0/0.3)] @2xl:shadow-none *:min-w-56",
+            "flex h-full w-full min-w-0 flex-1 flex-col overflow-hidden border-r border-w-line shadow-[8px_0_24px_-12px_rgb(0_0_0/0.3)] @2xl:shadow-none *:min-w-56",
             listMoving && "transition-[opacity,visibility,border-color] duration-300 ease-w-drawer motion-reduce:transition-none",
             listHidden && "invisible border-r-transparent opacity-0",
             SIDEBAR,
           )}
         >
-          <ul className={cn("relative flex-1 space-y-0.5 overflow-y-auto px-2 pb-2 pt-2.5", NAV_GLIDE)}>
+          <div className={cn(SIDEBAR_BAR, "px-2")}>
+            <button type="button" onClick={() => onNavigate(() => startNew())} className={cn("relative flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-w-sm font-semibold transition-colors", sessionId === null ? NAV_ON : NAV_OFF)}>
+              <Plus size={14} weight="bold" />
+              New chat
+            </button>
+          </div>
+          <ul className={cn("relative flex-1 space-y-0.5 overflow-y-auto px-2 pb-2 pt-1", NAV_GLIDE)}>
             <Glide hover=".nav-off" className={NAV_PILL} />
-            <li>
-              <button type="button" onClick={() => onNavigate(() => startNew())} className={cn("relative z-1 w-full rounded-lg px-2.5 py-2 text-left text-w-sm transition-colors", sessionId === null ? NAV_ON : NAV_OFF)}>
-                <span className="flex items-center gap-2 font-semibold">
-                  <Plus size={14} weight="bold" />
-                  New chat
-                </span>
-              </button>
-            </li>
             {list === null && (
               <li className="px-3 py-3 text-w-sm">
                 <Shimmer>Loading chats</Shimmer>
@@ -406,7 +400,7 @@ export function QuickChatWindow({
                     type="button"
                     onClick={() => void close(q.id)}
                     aria-label={`Close ${q.title || "this chat"}`}
-                    className="absolute right-1.5 top-2 grid h-6 w-6 place-items-center rounded-md text-w-muted opacity-0 transition-opacity hover:bg-w-paper hover:text-w-text focus-visible:opacity-100 group-hover:opacity-100"
+                    className="absolute right-1.5 top-2 grid h-6 w-6 place-items-center rounded-md text-w-muted opacity-0 transition-opacity hover:bg-w-paper hover:text-w-text focus-visible:opacity-100 group-hover:opacity-100 touch:h-9 touch:w-9"
                   >
                     <X size={12} weight="bold" />
                   </button>
@@ -431,7 +425,6 @@ export function QuickChatWindow({
 
 function Conversation({
   embedded = false,
-  active = true,
   agents,
   mainAgentId,
   mentionAgents,
@@ -455,7 +448,6 @@ function Conversation({
   attach,
 }: {
   embedded?: boolean;
-  active?: boolean;
   agents: WorldAgent[];
   mainAgentId?: string | null;
   mentionAgents: WorldAgent[];
@@ -491,8 +483,6 @@ function Conversation({
   const rootRef = useRef<HTMLDivElement>(null);
   const composerBoxRef = useRef<HTMLDivElement>(null);
   const composerFocus = useComposerFocus(composerBoxRef);
-  const activeRef = useRef(active);
-  activeRef.current = active;
   const inputRef = useRef<HTMLElement | null>(null);
   const artVersion = useArtVersion();
   const portraits = useMemo(() => Object.fromEntries(mentionAgents.map((a) => [a.id, portraitOf(a)])), [mentionAgents, artVersion]);
@@ -576,18 +566,6 @@ function Conversation({
   useConversationReveal(sessionId ?? `new:${agentId}`, !sessionId || chat?.id === sessionId, threadBody);
   const runner = useRunCommand(agent, meId, { where: agent ? (agent.runner_name ? `on ${agent.runner_name}, output goes to ${agent.name}'s main chat` : `on ${agent.name}'s device, output goes to its main chat`) : undefined });
   const thinking = chatWaiting(chat?.busy);
-
-  useEffect(() => {
-    if (!activeRef.current) return;
-    if (!window.matchMedia("(pointer: fine)").matches) return;
-    const id = window.setTimeout(() => {
-      if (!activeRef.current) return;
-      const input = inputRef.current;
-      if (!canAutoFocusComposer(input)) return;
-      input?.focus({ preventScroll: true });
-    }, 60);
-    return () => window.clearTimeout(id);
-  }, [sessionId]);
 
   const send = async (raw: string, fromDraft: boolean) => {
     const text = raw.trim();
@@ -687,12 +665,14 @@ function Conversation({
     ],
     [agents, mainAgentId],
   );
+  const presence = useMemo(() => ({ sideAgentId: agent?.id ?? null }), [agent?.id]);
 
   return (
+    <ChatPresenceContext.Provider value={presence}>
     <div ref={rootRef} className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden [@media(max-height:500px)]:overflow-y-auto" {...(chat?.status === "archived" ? {} : files.dropProps)}>
       {!embedded && agent && (
-        <div className="shrink-0 border-b border-w-line bg-w-paper px-3 py-1.5 @lg:px-5">
-          <div className="flex min-h-8 items-center gap-2">
+        <div className={cn(VIEW_BAR, "bg-w-paper @lg:px-5")}>
+          <div className="flex min-h-8 min-w-0 flex-1 items-center gap-2">
             {!sessionId && agents.length > 1 ? (
               <SearchPicker
                 align="start"
@@ -709,7 +689,7 @@ function Conversation({
                     type="button"
                     aria-label={`Agent: ${name}. Switch agent`}
                     className={cn(
-                      "group/pick inline-flex h-8 min-w-0 max-w-[min(14rem,100%)] shrink-0 items-center gap-2 rounded-lg border border-w-line2 bg-w-card/85 pl-1.5 pr-2 text-left text-w-sm font-semibold text-w-strong shadow-[0_1px_0_rgb(var(--w-ink)/0.06)] transition-[background-color,border-color,color,box-shadow] duration-150 ease-w-out hover:border-w-ink/45 hover:bg-w-sand/75 data-[state=open]:border-w-teal data-[state=open]:bg-w-paper data-[state=open]:ring-1 data-[state=open]:ring-w-teal/25 pointer-coarse:h-10",
+                      "group/pick inline-flex h-8 min-w-0 max-w-[min(14rem,100%)] shrink-0 items-center gap-2 rounded-lg border border-w-line2 bg-w-card/85 pl-1.5 pr-2 text-left text-w-sm font-semibold text-w-strong shadow-[0_1px_0_rgb(var(--w-ink)/0.06)] transition-[background-color,border-color,color,box-shadow] duration-150 ease-w-out hover:border-w-ink/45 hover:bg-w-sand/75 data-[state=open]:border-w-teal data-[state=open]:bg-w-paper data-[state=open]:ring-1 data-[state=open]:ring-w-teal/25 touch:h-10",
                       FOCUS,
                       "focus-visible:ring-offset-0",
                     )}
@@ -794,7 +774,7 @@ function Conversation({
         )}
         {!sessionId && agents.length === 0 && (
           <div className="my-auto grid place-items-center px-4">
-            <EmptyState size="lg" icon={Lightning} title="No agents to chat with yet" description="Create an agent in Agents first, then come back here for a quick side conversation." />
+            <EmptyState size="lg" icon={Lightning} title="No agents to chat with yet" description="Create an agent in Agents first, then come back here for a quick side conversation." docs={{ slug: "agents", label: "How agents work" }} />
           </div>
         )}
         {sessionId && !chat && (
@@ -913,6 +893,7 @@ function Conversation({
         </div>
       )}
     </div>
+    </ChatPresenceContext.Provider>
   );
 }
 

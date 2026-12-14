@@ -329,15 +329,17 @@ impl Server {
                 "avatar_emoji": s("One emoji"),
                 "look": { "type": "object", "description": look_guide("Appearance.") },
                 "gear": { "type": "object", "description": "Outfit they put on when they go do a task" },
-                "visibility": s("private (only your owner can use them; needed to hold environment keys) or public (anyone with write access can use it), default private")
+                "visibility": s("private (only your owner can use them; needed to hold environment keys) or public (anyone with write access can use it), default private"),
+                "reasoning_effort": { "type": ["string", "null"], "enum": ["minimal", "low", "medium", "high", "xhigh", "max", "default", null], "description": "Optional default reasoning/thinking effort level for this agent (clamped to what its CLI and model support; omit, null, or default for Loka's default)" }
             }), &["name", "persona"]));
             tools.push(tool("remove_agent", "Remove an agent from the world for good: their memory, sessions, routines and thread are deleted. Main agents cannot be removed (make another agent main first), and you cannot remove yourself. Only do this when your person asks; if they may want it back, archive_agent keeps it.", json!({
                 "agent": s("Agent name or slug")
             }), &["agent"]));
-            tools.push(tool("update_agent", "Change an agent: model, CLI, persona, name, look, quest gear, expertise tags or expertise. Any model name the CLI accepts works, including brand new ones (claude: opus, sonnet, haiku or a full model id; codex or cursor: a supported model id). A model change applies on the agent's next turn. Changing the CLI moves the agent to a new mind on the same device and carries their memory over with a handoff, right away or once their current work finishes.", json!({
+            tools.push(tool("update_agent", "Change an agent: model, CLI, reasoning_effort, persona, name, look, quest gear, expertise tags or expertise. Any model name the CLI accepts works, including brand new ones (claude: opus, sonnet, haiku or a full model id; codex or cursor: a supported model id). A model or reasoning_effort change applies on the agent's next turn. Changing the CLI moves the agent to a new mind on the same device and carries their memory over with a handoff, right away or once their current work finishes.", json!({
                 "agent": s("Agent name or slug"),
                 "cli": s(&clis),
                 "model": s("Model name"),
+                "reasoning_effort": { "type": ["string", "null"], "enum": ["minimal", "low", "medium", "high", "xhigh", "max", "default", null], "description": "Default reasoning/thinking effort level for this agent (clamped to what its CLI and model support; pass default or null to clear back to Loka's default)" },
                 "memory": s("Carry-over memory for a CLI change, optional for others (defaults to their recent quests), required when you change your own CLI"),
                 "name": s("New display name"),
                 "handle": s("New @handle: lowercase letters, digits and dashes. Fails when another agent, another agent's old handle or a person already uses it (dashes are ignored when matching mentions); the old one keeps working as an alias, and an agent can switch back to one of its own old handles"),

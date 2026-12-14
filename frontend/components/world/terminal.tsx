@@ -1,5 +1,6 @@
 "use client";
 
+import Glide from "./glide";
 import "@xterm/xterm/css/xterm.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { ArrowClockwise, CaretDown, ChatCircleDots, DotsSixVertical, Monitor, Plus, Skull, SquareSplitHorizontal, SquareSplitVertical, TerminalWindow, X } from "@phosphor-icons/react";
@@ -1069,7 +1070,7 @@ export function TerminalPanel({
     <div
       role="tablist"
       aria-label="Terminals"
-      className="flex h-10 shrink-0 items-center gap-1 border-b border-w-term-line bg-w-term-bar px-2"
+      className="flex h-12 shrink-0 items-center gap-1 border-b border-w-term-line bg-w-term-bar px-2"
       onDragEnter={(e) => drag && acceptDrop(e)}
       onDragOver={(e) => drag && acceptDrop(e)}
       onDrop={(e) => {
@@ -1190,7 +1191,7 @@ export function TerminalPanel({
         />
       )}
       {(typedNote || notice || queuedNote) && (
-        <div role="status" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b-2 border-dashed border-w-line2 bg-w-sand px-4 py-2 text-w-sm text-w-text2 sm:px-5">
+        <div role="status" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-w-line bg-w-sand px-4 py-2 text-w-sm text-w-text2 sm:px-5">
           {queuedNote && (
             <span className="flex min-w-0 flex-1 basis-full items-center gap-3">
               <Shimmer className="min-w-0 flex-1">{queuedNote}</Shimmer>
@@ -1296,7 +1297,8 @@ function NewOnMenu({
         </button>
       </PopoverPrimitive.Trigger>
       <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content side="bottom" align="start" sideOffset={6} collisionPadding={12} className={cn(MENU, "z-80 w-72")}>
+        <PopoverPrimitive.Content side="bottom" align="start" sideOffset={6} collisionPadding={12} className={cn(MENU, "relative z-80 w-72")}>
+          <Glide hover='button:not([aria-disabled="true"])' className="rounded-md bg-w-sand" />
           <p className="px-2.5 pb-1.5 pt-1 text-w-2xs text-w-muted">New terminal on</p>
           {choices.map((d) => {
             const full = blocked(d.id);

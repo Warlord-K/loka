@@ -26,7 +26,6 @@ Git commit rules:\n\
 - NEVER add Co-Authored-By trailers to commits\n\
 - NEVER add Signed-off-by trailers to commits";
 
-const THINKING_LEVELS: &[&str] = loka_shared::backends::OMP_THINKING_LEVELS;
 const COPIED_CONFIG: &[&str] = &["models.yml", "models.yaml", "config.yml"];
 const MODEL_CONFIG: &[&str] = &["models.yml", "models.yaml"];
 const LOCAL_AUTH_FILE: &str = "model-auth/omp-vertex.json";
@@ -187,57 +186,11 @@ pub(crate) fn validated_vertex_adc_path_in(value: &str, home: &Path) -> Result<P
     Ok(canonical)
 }
 
-fn is_vertex_gemini_provider(name: &str, provider: &serde_yaml::Mapping) -> bool {
-    name == "google-vertex"
-        || matches!(
-            provider.get("api").and_then(serde_yaml::Value::as_str),
-            Some("google-vertex" | "google-generative-ai")
-        )
-}
-
-fn ensure_vertex_gemini_image_input(config: &mut serde_yaml::Value) -> bool {
-    let Some(providers) = config.get_mut("providers").and_then(serde_yaml::Value::as_mapping_mut) else {
-        return false;
-    };
-    let mut changed = false;
-    for (name, provider) in providers.iter_mut() {
-        let Some(provider_map) = provider.as_mapping_mut() else {
-            continue;
-        };
-        if !is_vertex_gemini_provider(name.as_str().unwrap_or_default(), provider_map) {
-            continue;
-        }
-        let Some(models) = provider_map.get_mut("models").and_then(serde_yaml::Value::as_sequence_mut) else {
-            continue;
-        };
-        for model in models.iter_mut() {
-            let Some(model_map) = model.as_mapping_mut() else {
-                continue;
-            };
-            let is_gemini = model_map
-                .get("id")
-                .and_then(serde_yaml::Value::as_str)
-                .is_some_and(|id| id.to_ascii_lowercase().starts_with("gemini-"));
-            if is_gemini && !model_map.contains_key("input") {
-                model_map.insert(
-                    serde_yaml::Value::from("input"),
-                    serde_yaml::Value::Sequence(vec![
-                        serde_yaml::Value::from("text"),
-                        serde_yaml::Value::from("image"),
-                    ]),
-                );
-                changed = true;
-            }
-        }
-    }
-    changed
-}
-
 fn normalize_models_yml(text: &str) -> String {
     let Ok(mut config) = serde_yaml::from_str::<serde_yaml::Value>(text) else {
         return text.to_string();
     };
-    if !ensure_vertex_gemini_image_input(&mut config) {
+    if !loka_shared::omp_config::normalize_vertex_gemini_models(&mut config) {
         return text.to_string();
     }
     serde_yaml::to_string(&config).unwrap_or_else(|_| text.to_string())
@@ -266,7 +219,7 @@ fn local_auth_models_for(
     }
     let text = job.omp_models.as_deref().context("local omp authentication needs the agent's omp model configuration")?;
     let mut config: serde_yaml::Value = serde_yaml::from_str(text).context("Failed to read the agent's omp model configuration")?;
-    ensure_vertex_gemini_image_input(&mut config);
+    loka_shared::omp_config::normalize_vertex_gemini_models(&mut config);
     let provider = config
         .get_mut("providers")
         .and_then(serde_yaml::Value::as_mapping_mut)
@@ -381,11 +334,99 @@ fn mcp_startup_timeout_ms_from(raw: Option<&str>) -> u64 {
     raw.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(DEFAULT_MCP_STARTUP_TIMEOUT_MS)
 }
 
-fn merge_omp_config(existing: Option<&str>, startup_timeout_ms: u64, has_mcp: bool) -> Result<String> {
+fn models_yml_efforts(model: &str, models_yml: &str) -> Option<Vec<String>> {
+    let config: serde_yaml::Value = serde_yaml::from_str(models_yml).ok()?;
+    let providers = config.get("providers")?.as_mapping()?;
+    let target = model.trim().to_ascii_lowercase();
+    let target_short = target.rsplit('/').next().unwrap_or(target.as_str());
+    for (provider, block) in providers {
+        let Some(provider_name) = provider.as_str() else {
+            continue;
+        };
+        let Some(models) = block.get("models").and_then(serde_yaml::Value::as_sequence) else {
+            continue;
+        };
+        for entry in models {
+            let Some(id) = entry.get("id").and_then(serde_yaml::Value::as_str) else {
+                continue;
+            };
+            let full = format!("{provider_name}/{id}").to_ascii_lowercase();
+            let short = id.to_ascii_lowercase();
+            if full == target || short == target || short == target_short {
+                let efforts: Vec<String> = entry
+                    .get("thinking")
+                    .and_then(|thinking| thinking.get("efforts"))
+                    .and_then(serde_yaml::Value::as_sequence)?
+                    .iter()
+                    .filter_map(serde_yaml::Value::as_str)
+                    .map(|level| level.trim().to_ascii_lowercase())
+                    .filter(|level| !level.is_empty())
+                    .collect();
+                if !efforts.is_empty() {
+                    return Some(efforts);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn clamp_omp_effort(model: &str, models_yml: Option<&str>, effort: Option<&str>) -> Option<String> {
+    let effort = effort?;
+    if let Some(efforts) = models_yml.and_then(|yml| models_yml_efforts(model, yml)) {
+        let refs: Vec<&str> = efforts.iter().map(String::as_str).collect();
+        return loka_shared::backends::clamp_effort_against(effort, &refs);
+    }
+    loka_shared::backends::clamp_effort("omp", model, Some(effort))
+}
+
+fn merge_omp_config(
+    existing: Option<&str>,
+    startup_timeout_ms: u64,
+    has_mcp: bool,
+    compact_tokens: Option<i64>,
+    model: Option<&str>,
+    models_yml: Option<&str>,
+) -> Result<String> {
     let mut root = match existing.and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(text).ok()) {
         Some(serde_yaml::Value::Mapping(map)) => map,
         _ => serde_yaml::Mapping::new(),
     };
+    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+        let thinking_key = serde_yaml::Value::String("defaultThinkingLevel".to_string());
+        if let Some(level) = root.get(&thinking_key).and_then(serde_yaml::Value::as_str).map(str::to_string) {
+            if let Some(clamped) = clamp_omp_effort(model, models_yml, Some(&level)) {
+                root.insert(thinking_key, serde_yaml::Value::String(clamped));
+            } else {
+                root.remove(&thinking_key);
+            }
+        }
+    }
+    if let Some(tokens) = compact_tokens.filter(|tokens| *tokens > 0) {
+        let compaction_key = serde_yaml::Value::String("compaction".to_string());
+        let compaction_entry = root
+            .entry(compaction_key)
+            .or_insert_with(|| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+        if !compaction_entry.is_mapping() {
+            *compaction_entry = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
+        }
+        if let Some(compaction) = compaction_entry.as_mapping_mut() {
+            let enabled_key = serde_yaml::Value::String("enabled".to_string());
+            let disabled = compaction.get(&enabled_key).and_then(serde_yaml::Value::as_bool) == Some(false);
+            if !disabled {
+                compaction.entry(enabled_key).or_insert(serde_yaml::Value::Bool(true));
+                compaction
+                    .entry(serde_yaml::Value::String("midTurnEnabled".to_string()))
+                    .or_insert(serde_yaml::Value::Bool(true));
+                let threshold_key = serde_yaml::Value::String("thresholdTokens".to_string());
+                let existing_threshold = compaction.get(&threshold_key).and_then(serde_yaml::Value::as_i64);
+                let should_set = !matches!(existing_threshold, Some(current) if current > 0 && current <= tokens);
+                if should_set {
+                    compaction.insert(threshold_key, serde_yaml::Value::Number(tokens.into()));
+                }
+            }
+        }
+    }
     let mcp_key = serde_yaml::Value::String("mcp".to_string());
     let mcp_entry = root
         .entry(mcp_key)
@@ -530,8 +571,23 @@ async fn prepare_run_dir_from(opts: &CliOptions<'_>, source: &Path) -> Result<Ru
     }
     let config_path = dir.0.join("config.yml");
     let existing_config = tokio::fs::read_to_string(&config_path).await.ok();
+    let models_yml = tokio::fs::read_to_string(dir.0.join("models.yml")).await.ok();
+    let resolved_model = if opts.model.is_empty() {
+        String::new()
+    } else {
+        resolve_model(opts.model, models_yml.as_deref())
+    };
+    let compact_tokens = loka_shared::context_budget::auto_compaction_active("omp")
+        .then(|| loka_shared::context_budget::budget("omp", &resolved_model));
     let startup_timeout_ms = mcp_startup_timeout_ms_from(std::env::var(MCP_STARTUP_TIMEOUT_ENV).ok().as_deref());
-    let merged = merge_omp_config(existing_config.as_deref(), startup_timeout_ms, has_mcp)?;
+    let merged = merge_omp_config(
+        existing_config.as_deref(),
+        startup_timeout_ms,
+        has_mcp,
+        compact_tokens,
+        (!resolved_model.is_empty()).then_some(resolved_model.as_str()),
+        models_yml.as_deref(),
+    )?;
     let _ = tokio::fs::remove_file(&config_path).await;
     write_private(&config_path, merged.as_bytes()).await?;
     give_to_job_user(&dir.0)?;
@@ -1233,11 +1289,11 @@ async fn build_command_with_program(program: &str, opts: &CliOptions<'_>, rpc: b
         cmd.args(["--print", "--mode", "json", "--auto-approve", "--no-title"]);
     }
     cmd.arg("--session-dir").arg(&sessions);
+    let initial_models_yml = tokio::fs::read_to_string(run_dir.0.join("models.yml")).await.ok();
     let model = if opts.model.is_empty() {
         String::new()
     } else {
-        let models_yml = tokio::fs::read_to_string(run_dir.0.join("models.yml")).await.ok();
-        resolve_model(opts.model, models_yml.as_deref())
+        resolve_model(opts.model, initial_models_yml.as_deref())
     };
     let hidden_paths = if let Some(broker) = vertex_broker {
         apply_vertex_broker(&mut cmd, &mut run_dir, broker).await?
@@ -1245,16 +1301,16 @@ async fn build_command_with_program(program: &str, opts: &CliOptions<'_>, rpc: b
         shield_models(&mut cmd, &run_dir.0, &model).await?;
         Vec::new()
     };
+    let active_models_yml = tokio::fs::read_to_string(run_dir.0.join("models.yml")).await.ok();
     if !model.is_empty() {
         cmd.arg("--model").arg(&model);
     }
     if let Some(sid) = opts.session_id.filter(|_| opts.resume) {
         cmd.arg(if opts.fork { "--fork" } else { "--resume" }).arg(sid);
     }
-    if let Some(level) = opts.effort.filter(|e| THINKING_LEVELS.contains(e)) {
+    if let Some(level) = clamp_omp_effort(&model, active_models_yml.as_deref(), opts.effort) {
         cmd.arg("--thinking").arg(level);
     }
-
     let system_path = run_dir.0.join("system.md");
     if opts.lean {
         cmd.args(["--no-tools", "--no-skills", "--no-rules", "--no-extensions", "--no-lsp"]);
@@ -1468,6 +1524,13 @@ impl Reader {
         true
     }
 
+    fn mark_stalled_after_compaction_failed(&mut self, reason: &str) {
+        let error = self.error_message.as_deref().unwrap_or("Provider stream stalled while waiting for the next event");
+        self.stalled_out = Some(format!(
+            "{error}. Context compaction could not recover the stalled session ({reason})."
+        ));
+    }
+
     fn named(&mut self, sid: &str) {
         if self.session_id.is_none() {
             self.unsaved = Some(sid.to_string());
@@ -1604,6 +1667,25 @@ struct Turn {
     first_output_ms: Option<u64>,
 }
 
+const STALL_COMPACT_CONTINUE: &str = "Context was compacted after a provider stream stall. Continue from where you stopped without repeating completed side effects.";
+
+fn should_compact_on_stall(
+    stalls: usize,
+    stall_limit: usize,
+    compactions_done: usize,
+    context_tokens: u64,
+    compact_budget: i64,
+    resumed: bool,
+) -> bool {
+    if stall_limit == 0 || compactions_done > 0 || stalls == 0 {
+        return false;
+    }
+    if compact_budget > 0 && context_tokens >= compact_budget as u64 {
+        return true;
+    }
+    resumed && stalls >= stall_limit.saturating_sub(1).max(1)
+}
+
 async fn drive<W, R>(
     stdin: &mut W,
     lines: &mut tokio::io::Lines<R>,
@@ -1618,6 +1700,7 @@ where
     R: tokio::io::AsyncBufRead + Unpin,
 {
     let stall_limit = crate::cli::stream_stall_limit();
+    let compact_budget = loka_shared::context_budget::budget("omp", opts.model);
     let interrupt_after = crate::cli::steer_interrupt_after();
     let hang_after = crate::cli::tool_hang_after();
     let background_cap = crate::cli::background_wait_cap();
@@ -1636,8 +1719,11 @@ where
     let mut bg_wait_stopped = false;
     let mut pending_abort_id: Option<String> = None;
     let mut pending_interrupts: Vec<String> = Vec::new();
+    let mut pending_stall_abort_id: Option<String> = None;
+    let mut pending_stall_compact_id: Option<String> = None;
+    let mut stall_compactions = 0usize;
+    let mut had_assistant_progress = false;
     let mut last_prompt: Option<String> = Some(opts.prompt.to_string());
-
     loop {
         tokio::select! {
             line = lines.next_line() => {
@@ -1677,6 +1763,46 @@ where
                             }
                         }
                     }
+                    "response"
+                        if pending_stall_abort_id.is_some()
+                            && json.get("id").and_then(Value::as_str) == pending_stall_abort_id.as_deref() =>
+                    {
+                        pending_stall_abort_id = None;
+                        let compact_id = format!("compact-stall-{sent}");
+                        *sent += 1;
+                        pending_stall_compact_id = Some(compact_id.clone());
+                        stdin.write_all(frame("compact", &compact_id, None).as_bytes()).await?;
+                        stdin.flush().await?;
+                    }
+                    "response"
+                        if pending_stall_compact_id.is_some()
+                            && json.get("id").and_then(Value::as_str) == pending_stall_compact_id.as_deref() =>
+                    {
+                        pending_stall_compact_id = None;
+                        if json.get("success").and_then(Value::as_bool) == Some(true) {
+                            reader.stalls = 0;
+                            reader.error_message = None;
+                            reader.totals.usage.context_tokens = 0;
+                            let resume_text = if had_assistant_progress {
+                                STALL_COMPACT_CONTINUE.to_string()
+                            } else {
+                                last_prompt.clone().unwrap_or_else(|| STALL_COMPACT_CONTINUE.to_string())
+                            };
+                            let id = format!("prompt-{sent}");
+                            *sent += 1;
+                            stdin.write_all(prompt_steer_frame(&id, &resume_text).as_bytes()).await?;
+                            stdin.flush().await?;
+                            open += 1;
+                            streaming = true;
+                            last_prompt = Some(resume_text);
+                            info!("Compacted stalled omp session and resumed turn");
+                        } else {
+                            let reason = rpc_error_text(&json);
+                            warn!(%reason, "omp stall compaction failed, stopping for fresh handoff");
+                            reader.mark_stalled_after_compaction_failed(&reason);
+                            break;
+                        }
+                    }
                     "response" if json.get("success").and_then(Value::as_bool) == Some(false) => {
                         let error = rpc_error_text(&json);
                         warn!(%error, "omp rejected a command");
@@ -1710,6 +1836,8 @@ where
                                 && active_bg_jobs.is_empty()
                                 && open == 0
                                 && pending_abort_id.is_none()
+                                && pending_stall_abort_id.is_none()
+                                && pending_stall_compact_id.is_none()
                                 && pending_interrupts.is_empty()
                             {
                                 waiting_for_settle = false;
@@ -1741,7 +1869,12 @@ where
                         bg_wait_since = None;
                         streaming = false;
                         reader.settle();
-                        if open == 0 && pending_abort_id.is_none() && pending_interrupts.is_empty() {
+                        if open == 0
+                            && pending_abort_id.is_none()
+                            && pending_stall_abort_id.is_none()
+                            && pending_stall_compact_id.is_none()
+                            && pending_interrupts.is_empty()
+                        {
                             let mut next: Vec<String> = Vec::new();
                             if let Some(rx) = steer.as_mut() {
                                 while let Ok(steer) = rx.try_recv() {
@@ -1800,7 +1933,13 @@ where
                         let bg_pending = background_cap.is_some()
                             && !bg_wait_stopped
                             && (waiting_for_settle || !active_bg_jobs.is_empty());
-                        if open > 0 || pending_abort_id.is_some() || !pending_interrupts.is_empty() || bg_pending {
+                        if open > 0
+                            || pending_abort_id.is_some()
+                            || pending_stall_abort_id.is_some()
+                            || pending_stall_compact_id.is_some()
+                            || !pending_interrupts.is_empty()
+                            || bg_pending
+                        {
                             continue;
                         }
                         let mut next: Vec<String> = Vec::new();
@@ -1825,15 +1964,44 @@ where
                         if track_bg_jobs(&json, &mut active_bg_jobs) && background_cap.is_some() && !bg_wait_stopped {
                             waiting_for_settle = true;
                         }
-                        reader.feed(&json, opts.event_tx.as_ref());
-                        if first_output_ms.is_none() && !reader.output.is_empty() {
-                            first_output_ms = Some(started.elapsed().as_millis() as u64);
+                        if json.get("type").and_then(Value::as_str) == Some("tool_execution_start") {
+                            had_assistant_progress = true;
                         }
-                        if reader.give_up_on_stalls(stall_limit) {
-                            warn!(stalls = reader.stalls, "omp keeps stalling on the same request, giving up");
-                            let _ = stdin.write_all(frame("abort_retry", "abort-retry", None).as_bytes()).await;
-                            let _ = stdin.flush().await;
-                            break;
+                        reader.feed(&json, opts.event_tx.as_ref());
+                        if !reader.output.is_empty() {
+                            had_assistant_progress = true;
+                            if first_output_ms.is_none() {
+                                first_output_ms = Some(started.elapsed().as_millis() as u64);
+                            }
+                        }
+                        if pending_stall_abort_id.is_none() && pending_stall_compact_id.is_none() {
+                            if should_compact_on_stall(
+                                reader.stalls,
+                                stall_limit,
+                                stall_compactions,
+                                reader.totals.usage.context_tokens,
+                                compact_budget,
+                                opts.resume,
+                            ) {
+                                stall_compactions += 1;
+                                warn!(
+                                    stalls = reader.stalls,
+                                    context_tokens = reader.totals.usage.context_tokens,
+                                    compact_budget,
+                                    resumed = opts.resume,
+                                    "omp stream stalled on large or resumed context, aborting retry to compact"
+                                );
+                                let abort_id = format!("abort-retry-{sent}");
+                                *sent += 1;
+                                pending_stall_abort_id = Some(abort_id.clone());
+                                stdin.write_all(frame("abort_retry", &abort_id, None).as_bytes()).await?;
+                                stdin.flush().await?;
+                            } else if reader.give_up_on_stalls(stall_limit) {
+                                warn!(stalls = reader.stalls, "omp keeps stalling on the same request, giving up");
+                                let _ = stdin.write_all(frame("abort_retry", "abort-retry", None).as_bytes()).await;
+                                let _ = stdin.flush().await;
+                                break;
+                            }
                         }
                     }
                 }
@@ -2214,15 +2382,39 @@ pub(crate) mod tests {
         assert_eq!(mcp_startup_timeout_ms_from(Some("9000")), 9000);
         assert_eq!(mcp_startup_timeout_ms_from(Some("bad")), DEFAULT_MCP_STARTUP_TIMEOUT_MS);
 
-        let merged = merge_omp_config(Some("defaultThinkingLevel: high\nmcp:\n  renderMarkdownResults: false\n"), 15_000, true).unwrap();
+        let merged = merge_omp_config(
+            Some("defaultThinkingLevel: high\nmcp:\n  renderMarkdownResults: false\n"),
+            15_000,
+            true,
+            Some(250_000),
+            Some("google-vertex/gemini-4-neon"),
+            None,
+        )
+        .unwrap();
         let parsed: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
         assert_eq!(parsed["defaultThinkingLevel"].as_str(), Some("high"));
+        assert_eq!(parsed["compaction"]["enabled"].as_bool(), Some(true));
+        assert_eq!(parsed["compaction"]["midTurnEnabled"].as_bool(), Some(true));
+        assert_eq!(parsed["compaction"]["thresholdTokens"].as_i64(), Some(250_000));
         assert_eq!(parsed["mcp"]["renderMarkdownResults"].as_bool(), Some(false));
         assert_eq!(parsed["mcp"]["enableProjectConfig"].as_bool(), Some(false));
         assert_eq!(parsed["mcp"]["notifications"].as_bool(), Some(false));
         assert_eq!(parsed["mcp"]["startupTimeoutMs"].as_u64(), Some(15_000));
 
-        let no_mcp = merge_omp_config(None, 15_000, false).unwrap();
+        let clamped_cfg = merge_omp_config(
+            Some("defaultThinkingLevel: minimal\ncompaction:\n  thresholdTokens: 120000\n"),
+            15_000,
+            false,
+            Some(250_000),
+            Some("google-vertex/gemini-4-neon"),
+            None,
+        )
+        .unwrap();
+        let parsed_clamped: serde_yaml::Value = serde_yaml::from_str(&clamped_cfg).unwrap();
+        assert_eq!(parsed_clamped["defaultThinkingLevel"].as_str(), Some("low"));
+        assert_eq!(parsed_clamped["compaction"]["thresholdTokens"].as_i64(), Some(120_000));
+
+        let no_mcp = merge_omp_config(None, 15_000, false, None, None, None).unwrap();
         let parsed_no_mcp: serde_yaml::Value = serde_yaml::from_str(&no_mcp).unwrap();
         assert_eq!(parsed_no_mcp["mcp"]["enableProjectConfig"].as_bool(), Some(false));
         assert!(parsed_no_mcp["mcp"]["startupTimeoutMs"].is_null());
@@ -2835,6 +3027,87 @@ mod unsaved_session_tests {
     }
 
     #[tokio::test]
+    async fn omp_large_context_stall_aborts_retry_compacts_and_resumes_cleanly() {
+        let big_turn = serde_json::json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "working"}],
+                "stopReason": "toolUse",
+                "usage": { "input": 260_000, "output": 400, "cacheRead": 0, "cacheWrite": 0 }
+            }
+        })
+        .to_string();
+        let abort_ok = r#"{"type":"response","id":"abort-retry-1","command":"abort_retry","success":true}"#.to_string();
+        let aborted_prompt = r#"{"type":"prompt_result","id":"prompt-0","status":"error","error":{"message":"aborted"}}"#.to_string();
+        let compact_ok = r#"{"type":"response","id":"compact-stall-2","command":"compact","success":true,"data":{"tokensBefore":260000}}"#.to_string();
+        let final_done = r#"{"type":"prompt_result","id":"prompt-3","status":"ok"}"#.to_string();
+        let mut child = fake_omp(&[big_turn, stall_retry(1), abort_ok, aborted_prompt, compact_ok, answer("finished after compact"), final_done]);
+        let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
+        let dir = std::env::temp_dir();
+        let opts = super::tests::options(&dir, "go", "google-vertex/gemini-4-neon", None, false);
+        let mut stdin = Vec::new();
+        let turn = super::drive(&mut stdin, &mut out, &opts, &mut None, &mut 1, std::time::Instant::now(), None)
+            .await
+            .unwrap();
+        let sent_frames = String::from_utf8(stdin).unwrap();
+        assert!(sent_frames.contains(r#""type":"abort_retry""#), "{sent_frames}");
+        assert!(sent_frames.contains(r#""type":"compact""#), "{sent_frames}");
+        assert!(sent_frames.contains("Context was compacted after a provider stream stall"), "{sent_frames}");
+        assert!(turn.reader.stalled_out.is_none());
+        let result = super::turn_result(turn, None, "").unwrap();
+        assert!(result.output.contains("finished after compact"), "{}", result.output);
+    }
+
+    #[tokio::test]
+    async fn omp_stall_compaction_failure_hands_off_as_overflow_without_looping() {
+        let big_turn = serde_json::json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "working"}],
+                "stopReason": "toolUse",
+                "usage": { "input": 300_000, "output": 400, "cacheRead": 0, "cacheWrite": 0 }
+            }
+        })
+        .to_string();
+        let abort_ok = r#"{"type":"response","id":"abort-retry-1","command":"abort_retry","success":true}"#.to_string();
+        let compact_err = r#"{"type":"response","id":"compact-stall-2","command":"compact","success":false,"error":"Nothing to compact"}"#.to_string();
+        let mut child = fake_omp(&[big_turn, stall_retry(1), abort_ok, compact_err]);
+        let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
+        let dir = std::env::temp_dir();
+        let opts = super::tests::options(&dir, "go", "google-vertex/gemini-4-neon", None, false);
+        let mut stdin = Vec::new();
+        let turn = super::drive(&mut stdin, &mut out, &opts, &mut None, &mut 1, std::time::Instant::now(), None)
+            .await
+            .unwrap();
+        let error = super::turn_result(turn, None, "").err().unwrap().to_string();
+        assert!(error.contains("Nothing to compact"), "{error}");
+        assert!(loka_shared::cli_errors::is_context_overflow(&error), "{error}");
+    }
+
+    #[tokio::test]
+    async fn omp_build_command_clamps_minimal_effort_for_vertex_gemini_models() {
+        let dir = std::env::temp_dir().join(format!("loka-omp-clamp-{}", uuid::Uuid::new_v4()));
+        let sessions = dir.join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut opts = super::tests::options(&dir, "hi", "google-vertex/gemini-4-neon", None, false);
+        opts.effort = Some("minimal");
+        let (cmd, _run_dir, _) = super::build_command_in(&opts, true, sessions.clone()).await.unwrap();
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let pos = args.iter().position(|a| a == "--thinking").expect("clamped effort sets --thinking");
+        assert_eq!(args.get(pos + 1).map(String::as_str), Some("low"));
+
+        let mut xhigh_opts = super::tests::options(&dir, "hi", "google-vertex/gemini-4-neon", None, false);
+        xhigh_opts.effort = Some("xhigh");
+        let (cmd2, _run_dir2, _) = super::build_command_in(&xhigh_opts, true, sessions).await.unwrap();
+        let args2: Vec<String> = cmd2.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let pos2 = args2.iter().position(|a| a == "--thinking").expect("clamped effort sets --thinking");
+        assert_eq!(args2.get(pos2 + 1).map(String::as_str), Some("high"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn omp_that_dies_before_answering_leaves_no_session_to_resume() {
         assert_eq!(print_mode(&[header()]).await, (None, vec![]), "omp saves nothing before the first answer");
         let user = r#"{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"#.to_string();
@@ -2927,14 +3200,25 @@ providers:
             vertex_models[0]["input"],
             serde_yaml::Value::Sequence(vec![serde_yaml::Value::from("text"), serde_yaml::Value::from("image")]),
         );
+        assert_eq!(vertex_models[0]["reasoning"], serde_yaml::Value::Bool(true));
+        assert_eq!(vertex_models[0]["thinking"]["mode"], serde_yaml::Value::from("google-level"));
+        assert_eq!(
+            vertex_models[0]["thinking"]["efforts"],
+            serde_yaml::Value::Sequence(vec![
+                serde_yaml::Value::from("low"),
+                serde_yaml::Value::from("medium"),
+                serde_yaml::Value::from("high"),
+            ]),
+        );
         assert_eq!(
             vertex_models[1]["input"],
             serde_yaml::Value::Sequence(vec![serde_yaml::Value::from("text")]),
         );
         assert!(vertex_models[2].get("input").is_none());
+        assert!(vertex_models[2].get("reasoning").is_none());
         assert!(parsed["providers"]["openai"]["models"][0].get("input").is_none());
+        assert!(parsed["providers"]["openai"]["models"][0].get("reasoning").is_none());
     }
-
     #[tokio::test]
     async fn omp_interrupt_aborts_before_prompting_with_steer_and_recovers_from_already_processing() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};

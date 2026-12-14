@@ -12,6 +12,12 @@
 
 @custom-variant stacked (& > :not([hidden]) ~ :not([hidden]));
 
+@custom-variant touch {
+  @media (pointer: coarse), (max-width: 767px) {
+    @slot;
+  }
+}
+
 @custom-variant hover {
   @media (hover: hover) and (pointer: fine) {
     &:hover {
@@ -66,6 +72,10 @@
   --color-w-link: rgb(var(--w-link));
   --color-w-ok: rgb(var(--w-ok));
   --color-w-warn: rgb(var(--w-warn));
+  --color-w-sky: rgb(var(--w-sky));
+  --color-w-violet: rgb(var(--w-violet));
+  --color-w-indigo: rgb(var(--w-indigo));
+  --color-w-orange: rgb(var(--w-orange));
   --color-w-teal: rgb(var(--w-teal));
   --color-w-teal2: rgb(var(--w-teal2));
   --color-w-gold: rgb(var(--w-gold));
@@ -82,6 +92,9 @@
   --color-w-lemon: rgb(var(--w-lemon));
   --color-w-invert: rgb(var(--w-invert));
   --color-w-oninvert: rgb(var(--w-oninvert));
+  --color-w-onaction: rgb(var(--w-onaction));
+  --color-w-action: rgb(var(--w-action));
+  --color-w-action-hover: rgb(var(--w-action-hover));
   --color-w-alert: rgb(var(--w-alert));
   --color-w-onalert: rgb(var(--w-onalert));
   --color-w-scrim: rgb(var(--w-scrim));
@@ -93,6 +106,14 @@
   --color-w-chart-4: rgb(var(--w-chart-4));
   --color-w-chart-5: rgb(var(--w-chart-5));
   --color-w-wood: rgb(var(--w-wood));
+  --color-w-github: #0D1117;
+  --color-w-github-raised: #161B22;
+  --color-w-github-line: #30363D;
+  --color-w-github-text: #F0F6FC;
+  --color-w-github-muted: #8B949E;
+  --color-w-github-open: #3FB950;
+  --color-w-github-merged: #AB7DF8;
+  --color-w-github-closed: #F85149;
 
   --color-w-term-bg: rgb(var(--w-term-bg));
   --color-w-term-bar: rgb(var(--w-term-bar));
@@ -816,7 +837,7 @@
     --w-light-text: 59 42 26;
     --w-light-text2: 107 80 64;
     --w-card: var(--w-light-card);
-    --w-field: 255 255 255;
+    --w-field: 252 246 233;
     --w-line: 231 211 166;
     --w-line2: 217 191 138;
     --w-ink: 38 24 34;
@@ -829,6 +850,10 @@
     --w-link: 11 111 111;
     --w-ok: 14 143 99;
     --w-warn: 138 90 43;
+    --w-sky: 20 116 166;
+    --w-violet: 111 73 180;
+    --w-indigo: 64 83 178;
+    --w-orange: 190 79 34;
     --w-teal: 15 163 163;
     --w-teal2: 25 184 184;
     --w-gold: 232 182 74;
@@ -845,8 +870,13 @@
     --w-lemon: 255 241 201;
     --w-invert: 38 24 34;
     --w-oninvert: 251 243 224;
-    --w-alert: 224 102 61;
+    --w-onaction: 38 24 34;
+    --w-action: 15 163 163;
+    --w-action-hover: 25 184 184;
+    --w-alert: 181 67 53;
     --w-onalert: 255 255 255;
+    --w-lift-highlight: rgb(255 255 255 / 0.72);
+    --w-lift-pressed-highlight: rgb(255 255 255 / 0.42);
     --w-scrim: 4 18 26;
     --w-onscrim: 238 244 244;
     --w-quiet: 156 154 147;
@@ -908,6 +938,10 @@
     --w-link: 111 214 204;
     --w-ok: 116 217 168;
     --w-warn: 240 196 106;
+    --w-sky: 107 199 232;
+    --w-violet: 195 155 255;
+    --w-indigo: 151 166 255;
+    --w-orange: 244 155 91;
     --w-teal: 11 110 110;
     --w-teal2: 13 128 128;
     --w-gold: 132 91 18;
@@ -924,8 +958,13 @@
     --w-lemon: 59 49 25;
     --w-invert: 242 232 216;
     --w-oninvert: 38 24 34;
-    --w-alert: 214 92 56;
+    --w-onaction: 38 24 34;
+    --w-action: 111 214 204;
+    --w-action-hover: 135 226 217;
+    --w-alert: 189 77 60;
     --w-onalert: 255 255 255;
+    --w-lift-highlight: rgb(255 255 255 / 0.14);
+    --w-lift-pressed-highlight: rgb(255 255 255 / 0.08);
     --w-scrim: 4 18 26;
     --w-onscrim: 238 244 244;
     --w-quiet: 156 154 147;
@@ -941,6 +980,92 @@
     --w-media-shadow-far: rgb(0 0 0 / 0.44);
     --w-media-shadow-hover: rgb(0 0 0 / 0.56);
   }
+  :root[data-theme="dark"][data-loka-palette="ink"]:not(:has([data-landing])) {
+    --w-sky-1: 14 17 24;
+    --w-sky-2: 21 25 35;
+    --w-sky-3: 30 36 51;
+    --w-paper: 14 17 24;
+    --w-sand: 30 36 51;
+    --w-card: 21 25 35;
+    --w-field: 21 25 35;
+    --w-line: 44 52 71;
+    --w-line2: 61 72 96;
+    --w-ink: 8 11 16;
+    --w-strong: 236 239 246;
+    --w-text: 236 239 246;
+    --w-text2: 190 198 214;
+    --w-muted: 155 165 185;
+    --w-faint: 122 133 154;
+    --w-link: 123 224 195;
+    --w-ok: 123 224 195;
+    --w-teal: 27 130 113;
+    --w-teal2: 32 148 128;
+    --w-invert: 123 224 195;
+    --w-oninvert: 11 17 20;
+    --w-onaction: 11 17 20;
+    --w-action: 123 224 195;
+    --w-action-hover: 147 232 207;
+  }
+  :root[data-theme="dark"][data-loka-palette="espresso"]:not(:has([data-landing])) {
+    --w-sky-1: 18 16 15;
+    --w-sky-2: 26 23 21;
+    --w-sky-3: 37 33 30;
+    --w-paper: 18 16 15;
+    --w-sand: 37 33 30;
+    --w-card: 26 23 21;
+    --w-field: 26 23 21;
+    --w-line: 54 48 43;
+    --w-line2: 76 67 60;
+    --w-ink: 11 10 9;
+    --w-strong: 241 237 231;
+    --w-text: 241 237 231;
+    --w-text2: 203 195 186;
+    --w-muted: 169 159 149;
+    --w-faint: 134 125 116;
+    --w-link: 127 220 193;
+    --w-ok: 127 220 193;
+    --w-teal: 30 128 109;
+    --w-teal2: 37 146 124;
+    --w-invert: 127 220 193;
+    --w-oninvert: 16 18 17;
+    --w-onaction: 16 18 17;
+    --w-action: 127 220 193;
+    --w-action-hover: 151 229 207;
+    --w-aqua: 28 51 45;
+    --w-mint: 34 57 47;
+    --w-rose: 61 35 32;
+    --w-wood: 30 24 20;
+  }
+  :root[data-theme="dark"][data-loka-palette="pine"]:not(:has([data-landing])) {
+    --w-sky-1: 12 19 18;
+    --w-sky-2: 19 29 27;
+    --w-sky-3: 28 42 39;
+    --w-paper: 12 19 18;
+    --w-sand: 28 42 39;
+    --w-card: 19 29 27;
+    --w-field: 19 29 27;
+    --w-line: 42 61 57;
+    --w-line2: 59 82 76;
+    --w-ink: 7 13 12;
+    --w-strong: 237 243 241;
+    --w-text: 237 243 241;
+    --w-text2: 193 207 203;
+    --w-muted: 152 171 166;
+    --w-faint: 116 139 133;
+    --w-link: 124 227 195;
+    --w-ok: 124 227 195;
+    --w-teal: 27 132 109;
+    --w-teal2: 34 151 125;
+    --w-invert: 124 227 195;
+    --w-oninvert: 10 18 16;
+    --w-onaction: 10 18 16;
+    --w-action: 124 227 195;
+    --w-action-hover: 150 235 211;
+    --w-aqua: 22 55 47;
+    --w-mint: 29 61 49;
+    --w-rose: 57 35 32;
+    --w-wood: 21 31 26;
+  }
   :root[data-world],
   :root:has([data-world]) {
     --background: 208 79% 96%;
@@ -950,6 +1075,18 @@
   :root[data-theme="dark"]:has([data-world]) {
     --background: 285 20% 8%;
     background-color: rgb(var(--w-sky-1));
+  }
+  :root[data-world][data-theme="dark"][data-loka-palette="ink"],
+  :root[data-theme="dark"][data-loka-palette="ink"]:has([data-world]) {
+    --background: 222 26% 7%;
+  }
+  :root[data-world][data-theme="dark"][data-loka-palette="espresso"],
+  :root[data-theme="dark"][data-loka-palette="espresso"]:has([data-world]) {
+    --background: 20 9% 6%;
+  }
+  :root[data-world][data-theme="dark"][data-loka-palette="pine"],
+  :root[data-theme="dark"][data-loka-palette="pine"]:has([data-world]) {
+    --background: 170 23% 6%;
   }
 }
 
@@ -1007,8 +1144,13 @@
     :not([data-scrolling])::-webkit-scrollbar-thumb {
       background: transparent;
     }
+    .scrollbar-hover:hover::-webkit-scrollbar-thumb {
+      background: hsl(30 6% 45% / 0.32);
+    }
     ::-webkit-scrollbar-thumb:hover,
-    ::-webkit-scrollbar-thumb:active {
+    ::-webkit-scrollbar-thumb:active,
+    .scrollbar-hover:hover::-webkit-scrollbar-thumb:hover,
+    .scrollbar-hover:hover::-webkit-scrollbar-thumb:active {
       background: hsl(30 6% 45% / 0.55);
     }
   }
@@ -1017,6 +1159,7 @@
       scrollbar-width: thin;
       scrollbar-color: transparent transparent;
     }
+    .scrollbar-hover:hover:not(.scrollbar-none):not(.no-scrollbar):not(.mobile-hide-scrollbar),
     [data-scrolling]:not(.scrollbar-none):not(.no-scrollbar):not(.mobile-hide-scrollbar) {
       scrollbar-color: hsl(30 6% 45% / 0.35) transparent;
     }

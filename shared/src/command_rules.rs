@@ -795,6 +795,27 @@ impl std::fmt::Display for RuleError {
     }
 }
 
+pub fn has_url_scheme(text: &str) -> bool {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return false;
+    };
+    let mut scheme_chars = scheme.chars();
+    let valid_scheme = scheme_chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme_chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    let valid_host = rest.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '[');
+    valid_scheme && valid_host
+}
+
+pub fn plain_host_word(word: &str) -> bool {
+    if word.starts_with('~') || word.contains(['*', '[', '$', '`']) {
+        return false;
+    }
+    if word.contains('?') && !has_url_scheme(word) {
+        return false;
+    }
+    true
+}
+
 pub fn normalized(words: &[String]) -> String {
     words
         .iter()
@@ -1045,5 +1066,22 @@ mod tests {
         assert!(check_shell_args(&p, &["-lc".into(), "git push".into()]).is_err());
         assert!(check_shell_args(&p, &["script.sh".into()]).is_err());
         assert!(check_shell_args(&Policy::default(), &["script.sh".into()]).is_ok());
+    }
+
+    #[test]
+    fn plain_host_word_allows_safe_urls_and_rejects_globs_or_variables() {
+        assert!(has_url_scheme("http://127.0.0.1:49226/abc"));
+        assert!(has_url_scheme("https://accounts.example.com/auth?code=1&state=2"));
+        assert!(!has_url_scheme("://no-scheme"));
+        assert!(!has_url_scheme("1bad://host"));
+        assert!(!has_url_scheme("http:///no-host"));
+        assert!(plain_host_word("http://127.0.0.1:49226/cb?code=1&state=2"));
+        assert!(plain_host_word("https://example.com/~user/page?x=1"));
+        assert!(!plain_host_word("file?.txt"));
+        assert!(!plain_host_word("*.txt"));
+        assert!(!plain_host_word("~/secret"));
+        assert!(!plain_host_word("http://example.com/$TOKEN"));
+        assert!(!plain_host_word("http://example.com/`id`"));
+        assert!(!plain_host_word("http://example.com/[a-z]"));
     }
 }

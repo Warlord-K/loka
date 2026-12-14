@@ -327,7 +327,7 @@ export function useSurfaceRenderers() {
       aria-pressed={besideShown}
       aria-label={besideShown ? "Hide agent chat" : "Talk to an agent here"}
       title={besideShown ? "Hide agent chat" : "Open a chat beside this"}
-      className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 px-0 text-w-sm font-semibold @lg:w-auto @lg:px-3 pointer-coarse:h-10", besideShown ? "bg-w-lemon" : "bg-w-card hover:bg-w-sand")}
+      className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 px-0 text-w-sm font-semibold @lg:w-auto @lg:px-3 touch:h-10", besideShown ? "bg-w-lemon" : "bg-w-card hover:bg-w-sand")}
     >
       <ChatCircleDots size={14} weight="bold" /> <span className="sr-only @lg:not-sr-only">Chat</span>
     </button>
@@ -343,7 +343,7 @@ export function useSurfaceRenderers() {
       aria-pressed={roomShown}
       aria-label={roomShown ? "Hide the chat" : "Show the chat"}
       title={roomShown ? "Hide the chat" : "Open the room and your agents beside the board"}
-      className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 px-0 text-w-sm font-semibold @lg:w-auto @lg:px-3 pointer-coarse:h-10", roomShown ? "bg-w-lemon" : "bg-w-card hover:bg-w-sand")}
+      className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 px-0 text-w-sm font-semibold @lg:w-auto @lg:px-3 touch:h-10", roomShown ? "bg-w-lemon" : "bg-w-card hover:bg-w-sand")}
     >
       <ChatCircleDots size={14} weight="bold" /> <span className="sr-only @lg:not-sr-only">Chat</span>
     </button>
@@ -427,16 +427,15 @@ export function useSurfaceRenderers() {
     }
     return entry;
   }, []);
-  const quickRendererCacheRef = useRef(new Map<string, (agentId: string, dialogActive?: boolean) => React.ReactNode>());
+  const quickRendererCacheRef = useRef(new Map<string, (agentId: string) => React.ReactNode>());
   const quickRendererFor = useCallback((attachKey: string, attachOverride?: { on: string; off: string; read: () => MessageQuote | null }) => {
     let fn = quickRendererCacheRef.current.get(attachKey);
     if (!fn) {
-      fn = (agentId: string, dialogActive = true) => {
+      fn = (agentId: string) => {
         const cur = agentRenderRef.current;
         return (
           <QuickChatWindow
             embedded
-            active={dialogActive}
             attach={attachOverride ?? cur.activeTerminalAttach}
             key={`quick:${agentId}`}
             agents={cur.engine.myAgents.filter((a) => a.id === agentId)}
@@ -746,7 +745,7 @@ export function useSurfaceRenderers() {
                 : nav.chatAgent ?? (nav.chatLast.agentId && chatAgents.some((a) => a.id === nav.chatLast.agentId) ? nav.chatLast.agentId : nav.chatLast.channelId ? null : mainId)
             }
             onSelect={nav.rememberChat}
-            onNavigate={(target, request) => void nav.navigate(target, request)}
+            onNavigate={(target, request) => void nav.navigate({ ...target, quiet: true }, request)}
             onBeginNavigation={nav.cancelPendingNavigation}
             talkable={chatAgents}
             mainId={mainId}
@@ -945,7 +944,6 @@ export function useSurfaceRenderers() {
           <QuickChatWindow
             key="view:quick"
             pane
-            active={isFocusedPane}
             attach={activeTerminalAttach}
             agents={engine.myAgents}
             mentionAgents={agents}

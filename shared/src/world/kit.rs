@@ -28,25 +28,462 @@ pub fn keyless_definition(definition: &Value) -> bool {
     let args_clean = definition
         .get("args")
         .and_then(Value::as_array)
-        .is_none_or(|args| args.iter().filter_map(Value::as_str).all(|arg| !looks_secret(arg)));
+        .is_none_or(|args| args.iter().filter_map(Value::as_str).all(|arg| !looks_secret(arg) && (!arg.contains("://") || mask_url(arg) == arg)));
     let url_clean = definition.get("url").and_then(Value::as_str).is_none_or(|url| mask_url(url) == url);
     refs_only && args_clean && url_clean
 }
 
-pub(crate) fn looks_secret(text: &str) -> bool {
-    if text.contains("${secret:") {
-        return false;
+const SENSITIVE_QUERY_PARAMS: &[&str] = &[
+    "token",
+    "access_token",
+    "id_token",
+    "refresh_token",
+    "api_key",
+    "apikey",
+    "key",
+    "secret",
+    "client_secret",
+    "sig",
+    "signature",
+    "auth",
+    "authorization",
+    "password",
+    "passwd",
+    "pwd",
+    "jwt",
+    "session",
+    "session_id",
+    "sessionid",
+    "cookie",
+    "pat",
+    "bearer",
+    "credential",
+    "credentials",
+    "private_key",
+    "x-amz-signature",
+    "x-amz-credential",
+    "x-amz-security-token",
+    "x-goog-signature",
+    "x-goog-credential",
+];
+
+const SENSITIVE_PARAM_SEGMENTS: &[&str] = &[
+    "key",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "pwd",
+    "pass",
+    "apikey",
+    "jwt",
+    "bearer",
+    "credential",
+    "credentials",
+    "signature",
+    "sig",
+    "auth",
+    "authorization",
+    "cookie",
+    "session",
+    "pat",
+    "private",
+];
+
+const NON_SECRET_KEY_WORDS: &[&str] = &["monkey", "donkey", "turkey", "hockey", "hotkey", "jockey", "whiskey"];
+
+const NON_CREDENTIAL_KEY_NAMES: &[&str] = &[
+    "primary_key",
+    "foreign_key",
+    "sort_key",
+    "partition_key",
+    "group_key",
+    "join_key",
+    "shard_key",
+];
+
+const NON_SECRET_PLACEHOLDERS: &[&str] = &[
+    "null",
+    "none",
+    "nil",
+    "true",
+    "false",
+    "yes",
+    "no",
+    "optional",
+    "required",
+    "default",
+    "value",
+    "string",
+    "text",
+    "empty",
+    "enabled",
+    "disabled",
+    "auto",
+    "manual",
+    "missing",
+    "valid",
+    "invalid",
+    "unknown",
+    "redacted",
+    "masked",
+    "hidden",
+    "omitted",
+    "vault",
+    "env",
+    "oauth",
+    "bearer",
+    "basic",
+    "token",
+    "key",
+    "secret",
+    "password",
+    "n/a",
+    "tbd",
+    "todo",
+    "set",
+    "unset",
+    "header",
+    "headers",
+];
+
+fn is_secret_ref(text: &str) -> bool {
+    text.strip_prefix("${secret:").and_then(|s| s.strip_suffix('}')).is_some_and(crate::environment::valid_name)
+}
+
+pub(crate) fn strip_secret_refs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find("${secret:") {
+        let start = cursor + rel;
+        out.push_str(&text[cursor..start]);
+        if let Some(end_rel) = text[start..].find('}') {
+            let end = start + end_rel + 1;
+            let inner = &text[start + 9..end - 1];
+            if crate::environment::valid_name(inner) {
+                cursor = end;
+                continue;
+            }
+        }
+        out.push_str("${secret:");
+        cursor = start + 9;
     }
-    let lower = text.to_ascii_lowercase();
-    if ["token", "key", "secret", "password", "bearer", "authorization"].iter().any(|word| lower.contains(word)) && text.contains(['=', ':']) {
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn split_identifier_words(raw: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = raw.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        if !ch.is_ascii_alphanumeric() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        let prev_lower = i > 0 && chars[i - 1].is_ascii_lowercase();
+        let next_lower = i + 1 < chars.len() && chars[i + 1].is_ascii_lowercase();
+        let prev_upper = i > 0 && chars[i - 1].is_ascii_uppercase();
+        if ch.is_ascii_uppercase() && !current.is_empty() && (prev_lower || (prev_upper && next_lower)) {
+            words.push(std::mem::take(&mut current));
+        }
+        current.push(ch.to_ascii_lowercase());
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+pub(crate) fn is_sensitive_query_param(name: &str) -> bool {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if SENSITIVE_QUERY_PARAMS.contains(&lower.as_str()) {
         return true;
     }
-    let value = text.rsplit(['=', ' ']).next().unwrap_or(text);
-    value.len() >= 20
-        && !value.contains('/')
-        && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        && value.chars().any(|c| c.is_ascii_digit())
-        && value.chars().any(|c| c.is_ascii_alphabetic())
+    let words = split_identifier_words(trimmed);
+    if words.iter().any(|w| SENSITIVE_PARAM_SEGMENTS.contains(&w.as_str())) {
+        return true;
+    }
+    lower.contains("apikey")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("passwd")
+        || lower.contains("credential")
+        || lower.contains("signature")
+        || (lower.ends_with("key") && !NON_SECRET_KEY_WORDS.contains(&lower.as_str()))
+}
+
+fn is_harmless_query_value(value: &str) -> bool {
+    if value.is_empty() || value == "***" || is_secret_ref(value) {
+        return true;
+    }
+    if crate::setup_scan::has_secret_prefix(value) || crate::setup_scan::is_opaque_secret_token(value) {
+        return false;
+    }
+    if crate::setup_scan::is_rfc4122_uuid(value) {
+        return true;
+    }
+    if matches!(value.len(), 32 | 40) && value.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')) {
+        return true;
+    }
+    if value.len() <= 24 && value.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-')) && value.bytes().any(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if let Some(rest) = value.strip_prefix('v') {
+        if !rest.is_empty() && rest.len() <= 16 && rest.bytes().all(|b| b.is_ascii_digit() || b == b'.') && rest.bytes().any(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    if (8..=13).contains(&value.len())
+        && matches!(value.as_bytes()[0], b'C' | b'D' | b'G' | b'U' | b'T' | b'W' | b'B')
+        && value.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
+        return true;
+    }
+    value.len() <= 32
+        && value.bytes().all(|b| b.is_ascii_alphabetic() || matches!(b, b'-' | b'_' | b'.'))
+        && value.bytes().any(|b| b.is_ascii_alphabetic())
+}
+fn unquote(raw: &str) -> (&str, bool) {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 {
+        let first = bytes[0];
+        let last = bytes[bytes.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') || (first == b'`' && last == b'`') {
+            return (&raw[1..raw.len() - 1], true);
+        }
+    }
+    (raw, false)
+}
+
+fn is_non_secret_placeholder(val: &str) -> bool {
+    let v = val.trim();
+    if v.is_empty() || v == "***" || is_secret_ref(v) {
+        return true;
+    }
+    if (v.starts_with('<') && v.ends_with('>')) || v.starts_with('$') {
+        return true;
+    }
+    if v.chars().all(|c| matches!(c, '*' | '.' | '-' | '_')) {
+        return true;
+    }
+    let lower = v.to_ascii_lowercase();
+    NON_SECRET_PLACEHOLDERS.contains(&lower.as_str())
+}
+
+fn is_credential_lhs(lhs: &str, sep: char, quoted: bool) -> bool {
+    let clean = lhs.trim_start_matches('-');
+    if clean.is_empty() || clean.len() > 64 {
+        return false;
+    }
+    if !clean.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+        return false;
+    }
+    let lower = clean.to_ascii_lowercase();
+    if sep == ':' && !quoted && matches!(lower.as_str(), "secrets" | "keys" | "tokens" | "passwords" | "credentials" | "headers") {
+        return false;
+    }
+    let has_lowercase = clean.bytes().any(|b| b.is_ascii_lowercase());
+    if sep == ':' && !quoted && has_lowercase && NON_CREDENTIAL_KEY_NAMES.contains(&lower.as_str()) {
+        return false;
+    }
+    let words = split_identifier_words(clean);
+    if words.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "token" | "secret" | "password" | "passwd" | "pwd" | "pass" | "apikey" | "authorization" | "bearer" | "credential" | "credentials" | "cookie" | "pat" | "auth"
+        )
+    }) {
+        return true;
+    }
+    if words.last().map(String::as_str) == Some("key") {
+        return true;
+    }
+    lower.ends_with("apikey")
+        || lower.ends_with("token")
+        || lower.ends_with("secret")
+        || lower.ends_with("password")
+        || lower.ends_with("passwd")
+        || lower.ends_with("credential")
+        || (lower.ends_with("key") && !NON_SECRET_KEY_WORDS.contains(&lower.as_str()))
+}
+
+fn is_title_case_word(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_uppercase() => chars.all(|c| c.is_ascii_lowercase()),
+        _ => false,
+    }
+}
+
+fn looks_like_auth_header(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find("authorization:") {
+        let pos = search_from + rel;
+        let preceded_ok = pos == 0 || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric();
+        search_from = pos + "authorization:".len();
+        if !preceded_ok {
+            continue;
+        }
+        let rest = text[search_from..].trim_start();
+        let end = rest.find(['\'', '"', '`', '\n', '\r']).unwrap_or(rest.len());
+        let val = rest[..end].trim().trim_end_matches([',', ';']);
+        let parts: Vec<&str> = val.split_whitespace().collect();
+        match parts.as_slice() {
+            [scheme, tok] if matches!(scheme.to_ascii_lowercase().as_str(), "bearer" | "basic" | "token") => {
+                let (tok, _) = unquote(tok);
+                if !is_non_secret_placeholder(tok) && !tok.ends_with('.') {
+                    return true;
+                }
+            }
+            [tok] => {
+                let (tok, _) = unquote(tok);
+                if !is_non_secret_placeholder(tok) && !tok.ends_with('.') {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    if let [scheme, tok] = parts.as_slice() {
+        if matches!(scheme.to_ascii_lowercase().as_str(), "bearer" | "basic") {
+            let (tok, _) = unquote(tok.trim_end_matches([',', ';']));
+            if !is_non_secret_placeholder(tok)
+                && !tok.ends_with('.')
+                && (crate::setup_scan::has_secret_prefix(tok)
+                    || tok.len() >= 16
+                    || tok.chars().any(|c| c.is_ascii_digit() || matches!(c, '_' | '-' | '.')))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn find_assignment_sep(text: &str) -> Option<(usize, char)> {
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'=' {
+            return Some((i, '='));
+        }
+        if b == b':' {
+            if bytes.get(i + 1..i + 3) == Some(b"//") {
+                return None;
+            }
+            return Some((i, ':'));
+        }
+    }
+    None
+}
+
+fn looks_like_assignment(segment: &str) -> bool {
+    let mut s = segment.trim();
+    if let Some(rest) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+        s = rest.trim_start();
+    }
+    if let Some(rest) = s.strip_prefix("export ") {
+        s = rest.trim_start();
+    }
+    let Some((at, sep)) = find_assignment_sep(s) else {
+        return false;
+    };
+    let raw_lhs = s[..at].trim();
+    let (lhs, lhs_quoted) = unquote(raw_lhs);
+    if !is_credential_lhs(lhs, sep, lhs_quoted) {
+        return false;
+    }
+    let raw_rhs = s[at + 1..].trim().trim_end_matches([',', ';']).trim();
+    if raw_rhs.is_empty() {
+        return false;
+    }
+    let (rhs, rhs_quoted) = unquote(raw_rhs);
+    let rhs = rhs.trim();
+    if is_non_secret_placeholder(rhs) {
+        return false;
+    }
+    if rhs.contains("://") {
+        return crate::setup_scan::extract_url_token(rhs).is_some_and(url_has_secret);
+    }
+    let parts: Vec<&str> = rhs.split_whitespace().collect();
+    if let [scheme, tok] = parts.as_slice() {
+        if matches!(scheme.to_ascii_lowercase().as_str(), "bearer" | "basic" | "token") {
+            let (tok, _) = unquote(tok);
+            return !is_non_secret_placeholder(tok) && !tok.ends_with('.');
+        }
+    }
+    if parts.len() > 1 {
+        return lhs_quoted && rhs_quoted && parts.len() <= 4 && !rhs.ends_with('.');
+    }
+    if !rhs_quoted && rhs.ends_with('.') {
+        return false;
+    }
+    if sep == ':' && !lhs_quoted && !rhs_quoted && is_title_case_word(lhs) {
+        return crate::setup_scan::has_secret_prefix(rhs)
+            || rhs.chars().any(|c| c.is_ascii_digit() || matches!(c, '_' | '-' | '+' | '/' | '='));
+    }
+    true
+}
+
+fn quoted_segments(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let q = bytes[i];
+        if q == b'\'' || q == b'"' {
+            let start = i + 1;
+            if let Some(rel) = bytes[start..].iter().position(|&b| b == q) {
+                let end = start + rel;
+                if end > start {
+                    out.push(&text[start..end]);
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+pub(crate) fn looks_secret(text: &str) -> bool {
+    let cleaned = strip_secret_refs(text);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed == "***" {
+        return false;
+    }
+    if trimmed.contains("-----BEGIN ") && trimmed.contains("PRIVATE KEY") {
+        return true;
+    }
+    if looks_like_auth_header(trimmed) || looks_like_assignment(trimmed) {
+        return true;
+    }
+    for quoted in quoted_segments(trimmed) {
+        if looks_like_assignment(quoted) {
+            return true;
+        }
+    }
+    for word in trimmed.split_whitespace() {
+        if word.contains('=') && !word.contains("://") && looks_like_assignment(word) {
+            return true;
+        }
+    }
+    if !trimmed.contains(char::is_whitespace) {
+        if let Some(url) = crate::setup_scan::extract_url_token(trimmed) {
+            return url_has_secret(url);
+        }
+        let value = trimmed.rsplit('=').next().unwrap_or(trimmed);
+        let (value, _) = unquote(value);
+        return crate::setup_scan::has_secret_prefix(value) || crate::setup_scan::is_opaque_secret_token(value);
+    }
+    false
 }
 
 pub(crate) fn mask_text(text: &str) -> String {
@@ -56,10 +493,14 @@ pub(crate) fn mask_text(text: &str) -> String {
     }
 }
 
-pub(crate) fn mask_url(url: &str) -> String {
-    let (base, query) = match url.split_once('?') {
-        Some((base, query)) => (base, Some(query)),
+fn mask_url_with(url: &str, mask_all_query: bool) -> String {
+    let (without_frag, fragment) = match url.split_once('#') {
+        Some((base, frag)) => (base, Some(frag)),
         None => (url, None),
+    };
+    let (base, query) = match without_frag.split_once('?') {
+        Some((base, query)) => (base, Some(query)),
+        None => (without_frag, None),
     };
     let base = match base.split_once("://") {
         Some((scheme, rest)) => {
@@ -71,12 +512,20 @@ pub(crate) fn mask_url(url: &str) -> String {
         }
         None => base.to_string(),
     };
-    match query {
+    let mut out = match query {
         Some(query) => {
             let masked = query
                 .split('&')
                 .map(|pair| match pair.split_once('=') {
-                    Some((name, _)) => format!("{name}=***"),
+                    Some((name, value)) => {
+                        if value.is_empty() || value == "***" || is_secret_ref(value) {
+                            pair.to_string()
+                        } else if mask_all_query || is_sensitive_query_param(name) || !is_harmless_query_value(value) {
+                            format!("{name}=***")
+                        } else {
+                            pair.to_string()
+                        }
+                    }
                     None => pair.to_string(),
                 })
                 .collect::<Vec<_>>()
@@ -84,7 +533,24 @@ pub(crate) fn mask_url(url: &str) -> String {
             format!("{base}?{masked}")
         }
         None => base,
+    };
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
     }
+    out
+}
+
+pub(crate) fn mask_url(url: &str) -> String {
+    mask_url_with(url, true)
+}
+
+pub(crate) fn mask_prose_url(url: &str) -> String {
+    mask_url_with(url, false)
+}
+
+pub(crate) fn url_has_secret(url: &str) -> bool {
+    mask_prose_url(url) != url
 }
 
 impl McpServerEntry {
@@ -98,8 +564,17 @@ impl McpServerEntry {
         }
         if let Some(args) = self.definition.get_mut("args").and_then(Value::as_array_mut) {
             for arg in args.iter_mut() {
-                if let Some(text) = arg.as_str().filter(|text| looks_secret(text)) {
-                    *arg = Value::String(mask_text(text));
+                if let Some(text) = arg.as_str() {
+                    if text.contains("://") {
+                        let hidden = mask_url(text);
+                        if hidden != text {
+                            *arg = Value::String(hidden);
+                            continue;
+                        }
+                    }
+                    if looks_secret(text) {
+                        *arg = Value::String(mask_text(text));
+                    }
                 }
             }
         }

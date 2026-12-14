@@ -77,8 +77,8 @@ export function DesktopStatusButton({ controlPlane, onOpen }: { controlPlane: "c
   const stateLabel =
     plane === "connecting" ? "Connecting to Loka" : plane === "off" ? "Loka is not reachable" : device === "ok" ? "All connected" : device === "connecting" ? "Device connecting" : device === "paused" ? "Device paused" : device === "disabled" ? "No device yet" : "Device not connected";
   return (
-    <button type="button" onClick={onOpen} title={`${label}: ${stateLabel}`} aria-label={`${label}: ${stateLabel}`} className={cn(BAR_CHIP, "hidden h-9 items-center gap-2 px-2.5 text-w-sm font-semibold text-w-text lg:flex")}>
-      <Desktop size={18} weight="bold" className="shrink-0" />
+    <button type="button" onClick={onOpen} title={`${label}: ${stateLabel}`} aria-label={`${label}: ${stateLabel}`} className={cn(BAR_CHIP, "hidden h-9 items-center gap-2 px-2.5 text-w-sm font-semibold text-w-text lg:flex", state === "ok" && "bg-w-mint! ring-w-ok/35! hover:bg-w-mint!")}>
+      <Desktop size={18} weight="bold" className={cn("shrink-0", state === "ok" && "text-w-ok")} />
       <span className="hidden max-w-36 truncate min-[1680px]:inline">{label}</span>
       <ConnectionMark state={state} size={16} label={stateLabel} />
     </button>

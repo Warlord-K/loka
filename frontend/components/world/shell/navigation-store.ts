@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type Ref
 import type { BrowserShow } from "@/lib/in-app-browser";
 import {
   centerColumns,
-  centerIndex,
   EMPTY_COMPANION,
   makeTab,
   openBeside,
@@ -12,7 +11,6 @@ import {
   placeBeside,
   rehomeHiddenMain,
   type Beside,
-  type Companion,
 } from "@/lib/companion";
 import {
   applyNavigationDestination,
@@ -253,6 +251,8 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
   const [browserShow, setBrowserShow] = useState<BrowserShow | null>(null);
   const showAgentBrowsersRef = useRef<(show: BrowserShow) => void>(() => {});
   const { sideId, rememberSide, sideRef, chatLast, rememberChat, recentAgents } = useChatMemory(me?.id ?? null);
+  const chatLastRef = useRef(chatLast);
+  chatLastRef.current = chatLast;
   const terminalSplitRef = useRef<(side: Beside, then?: () => void) => boolean>(() => false);
   const terminalTabShown = useRef(false);
   const terminalHasTabRef = useRef(false);
@@ -290,7 +290,11 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
   }, [folderShop, tabbed, setWorkbench, commitForeground]);
 
   const [chatChannel, setChatChannel] = useState<string | null>(null);
+  const chatChannelRef = useRef(chatChannel);
+  chatChannelRef.current = chatChannel;
   const [chatAgent, setChatAgent] = useState<string | null>(null);
+  const chatAgentRef = useRef(chatAgent);
+  chatAgentRef.current = chatAgent;
   const [agentMessageFocus, setAgentMessageFocus] = useState<AgentMessageFocus>();
   const [agentTabRequest, setAgentTabRequest] = useState<{ agentId: string; nonce: number; tab: "work" } | null>(null);
   const [messageJump, setMessageJump] = useState<{ link: LinkedMessage; current: () => boolean; tabKey?: string } | null>(null);
@@ -317,6 +321,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
   const openViewRef = useRef<(view: ViewTab) => void>(() => {});
   const lastWindowSync = useRef<string>("");
   const railNavigation = useRef(false);
+  const hintOnSync = useRef(false);
   const openActionRef = useRef<(action: OpenAction) => void>(() => {});
   const windowOpenRef = useRef(false);
   const overlayRef = useRef(false);
@@ -493,6 +498,29 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
         (resolved) => {
           if (resolved.kind === "team" && resolved.teamAccess !== teamAccess.current) return;
           const wasChatOpen = chatOpenRef.current;
+          const prevChatTarget = chatChannelRef.current
+            ? `channel:${chatChannelRef.current}`
+            : chatAgentRef.current
+              ? `agent:${chatAgentRef.current}`
+              : chatLastRef.current.channelId
+                ? `channel:${chatLastRef.current.channelId}`
+                : chatLastRef.current.agentId
+                  ? `agent:${chatLastRef.current.agentId}`
+                  : null;
+          const quiet = "quiet" in target && Boolean(target.quiet);
+          const sameChatTarget =
+            !quiet &&
+            (resolved.kind === "agent"
+              ? true
+              : resolved.kind === "channel"
+                ? prevChatTarget === `channel:${resolved.id}`
+                : resolved.kind === "chat-agent"
+                  ? prevChatTarget === `agent:${resolved.id}`
+                  : resolved.kind === "message"
+                    ? resolved.link.kind === "agent" && resolved.link.agent_id
+                      ? !(wasChatOpen && chatAgentsRef.current.some((agent) => agent.id === resolved.link.agent_id)) || prevChatTarget === `agent:${resolved.link.agent_id}`
+                      : Boolean(resolved.link.channel_id && prevChatTarget === `channel:${resolved.link.channel_id}`)
+                    : false);
           applyNavigationDestination(
             resolved,
             {
@@ -617,6 +645,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
               threadedMessage: resolved.kind === "message" && Boolean(resolved.thread || resolved.agentThread),
             },
           );
+          hintOnSync.current = sameChatTarget;
           setWindowSyncNonce((n) => n + 1);
         },
         (error) => {
@@ -1069,16 +1098,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
   openViewRef.current = openView;
 
   const openHome = (homeFront: boolean) => {
-    if (homeFront) {
-      const cs = companionStoreRef.current;
-      if (cs && tabbed && !benchOver) {
-        const current = cs.companionRef.current;
-        const at = paneOf(current, "view:home");
-        const pane = at >= 0 ? at : current.panes[current.focus]?.region === "center" ? current.focus : centerIndex(current);
-        if (pane >= 0) cs.hintPane(pane);
-      }
-      return;
-    }
+    if (homeFront) return;
     railNavigation.current = true;
     window.setTimeout(() => {
       railNavigation.current = false;
@@ -1250,9 +1270,9 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
         const prev = cs.companionRef.current;
         const existing = paneOf(prev, tab.key);
         cs.changeCompanion((current) => rehomeHiddenMain(openBeside(current, tab, besideSide())));
-        if (existing >= 0) {
+        if (existing >= 0 && (tab.kind === "agent" || tab.kind === "channel" || tab.kind === "thread")) {
           const landed = paneOf(rehomeHiddenMain(openBeside(prev, tab, besideSide())), tab.key);
-          if (landed >= 0 && (centerColumns(prev).flat().length > 1 || prev.panes[existing]?.active === tab.key)) cs.hintPane(landed);
+          if (landed >= 0 && centerColumns(prev).flat().length > 1) cs.hintPane(landed);
         }
       }, cancelPendingNavigation());
       return true;
@@ -1269,14 +1289,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
         moveTerminal("open");
         moveTerminal("minimize");
         cs.setCenterHosted(true);
-        const prev = cs.companionRef.current;
-        const existing = paneOf(prev, tab.key);
-        const apply = (c: Companion) => rehomeHiddenMain(openBeside(c, tab, side));
-        cs.changeCompanion(apply);
-        if (existing >= 0) {
-          const landed = paneOf(apply(prev), tab.key);
-          if (landed >= 0 && (centerColumns(prev).flat().length > 1 || prev.panes[existing]?.active === tab.key)) cs.hintPane(landed);
-        }
+        cs.changeCompanion((c) => rehomeHiddenMain(openBeside(c, tab, side)));
         then?.();
       }, cancelPendingNavigation());
       return true;
@@ -1311,6 +1324,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
   const openVoiceDialog = useCallback((agentId: string, navigation: NavigationRequest) => {
     closePanelsForNavigation(true, navigation);
     commitForeground(() => { raiseLayer("agent"); setDialog({ kind: "resident", id: agentId }); }, navigation);
+    hintOnSync.current = true;
     setWindowSyncNonce((n) => n + 1);
   }, [closePanelsForNavigation, commitForeground, raiseLayer]);
   const openQuickForCall = useCallback((agentId: string, sessionId: string) => commitForeground(() => setQuick({ agentId, sessionId })), [commitForeground]);
@@ -1399,7 +1413,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
       chatChannel, chatAgent, agentMessageFocus, setAgentMessageFocus, agentTabRequest, setAgentTabRequest,
       messageJump, setMessageJump, chatFocus, chatChannelFocus, chatLast, rememberChat, chatAgentsRef, recentAgents, recent,
       windowSyncNonce, setWindowSyncNonce, pagesReport, setPagesReport, workspacesReport, setWorkspacesReport,
-      lastAgentsView, setLastAgentsView, lastAcademy, lastWindowSync, railNavigation, openViewRef, windowOpenRef, overlayRef,
+      lastAgentsView, setLastAgentsView, lastAcademy, lastWindowSync, railNavigation, hintOnSync, openViewRef, windowOpenRef, overlayRef,
       boardSelection, boardId, workspaceDetail, setWorkspaceDetail, railDetail, inWorkspace, focusedTeamRecord,
       clearMessageFocus, dismissMessageFocus, showAuxiliary, closeChat, closePanelsForNavigation,
       navigate, navigateRef, navigateSurface, openTerminal, runTerminalCommand, openSettings, openAgent, openSection,

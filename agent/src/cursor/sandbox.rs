@@ -172,6 +172,7 @@ fn policy_with_gates(
     write.extend(crate::claude::sandbox::git_write_roots(working_dir).into_iter().map(PathBuf::from));
     if let Some(home) = home.as_ref() {
         read.extend(crate::claude::sandbox::owner_ssh_readable(Some(home)));
+        read.extend(crate::claude::sandbox::owner_developer_readable(Some(home)));
         read.extend(std::env::var_os("SSH_AUTH_SOCK").filter(|v| !v.is_empty()).map(PathBuf::from));
         write.extend(crate::claude::sandbox::OWNER_WRITABLE_HOME.iter().map(|rel| home.join(rel)));
     }

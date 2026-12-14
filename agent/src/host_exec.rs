@@ -19,9 +19,9 @@ const RUN_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OUTPUT_CAP: usize = 2 * 1024 * 1024;
 const STOPPED: &str = "Loka stopped this run, so it can no longer run commands on your owner's Mac. Stop working and end your turn.";
 const PLAIN_ONLY: &str = "Your owner allowed this command, but Loka runs allowed commands on their Mac only in a plain form: the program and its arguments, several joined with &&, optionally starting with cd into your quest folder. Run it again without pipes, redirections, variables, wildcards, ~ or extra shell commands, and save output inside your quest or outputs folder by the program's own flags.";
-const WRAPPER_COMMANDS: &[&str] = &["source", ".", "setopt", "shopt", "set", "unalias", "true", "pwd", "eval", "export", "builtin", "unset"];
+const WRAPPER_COMMANDS: &[&str] = &["source", ".", "setopt", "unsetopt", "shopt", "set", "unalias", "true", "pwd", "eval", "export", "builtin", "unset"];
 const IF_COMMANDS: &[&str] = &["[", ":", "fi"];
-const BUILTIN_TARGETS: &[&str] = &["setopt", "shopt", "set", "unalias", "unset"];
+const BUILTIN_TARGETS: &[&str] = &["setopt", "unsetopt", "shopt", "set", "unalias", "unset"];
 const HOST_VALUES: &[&str] = &["--pid", "--network", "--net", "--ipc", "--uts", "--userns", "--cgroupns"];
 const GIT_RUNS_PROGRAMS: &[&str] = &["--upload-pack", "--receive-pack", "--exec"];
 const ALWAYS_ASK_DOCKER: &[&str] = &["--privileged", "--cap-add", "--device", "--security-opt", "--volumes-from", "--use-api-socket", "--env-file", "--label-file", "--cidfile", "--device-cgroup-rule", "--gpus", "--rootfs", "--pod"];
@@ -216,6 +216,7 @@ fn plain_chain(text: &str) -> Option<Plan> {
                     other => current.push(other),
                 }
             }
+            '?' | '#' if started && loka_shared::command_rules::has_url_scheme(&current) => current.push(c),
             ';' | '|' | '&' | '<' | '>' | '(' | ')' | '$' | '`' | '*' | '?' | '[' | ']' | '{' | '}' | '\n' | '#' | '!' => return None,
             '~' if !started => return None,
             '=' if !started => return None,
@@ -413,7 +414,12 @@ fn claude_payload(script: &str) -> Option<String> {
         return evals.is_empty().then(|| script.to_string());
     };
     let joined = commands[*at].words[1..].join(" ");
-    let payload = joined.strip_suffix(" < /dev/null").unwrap_or(&joined).trim().to_string();
+    let payload = joined
+        .strip_suffix(" < /dev/null")
+        .or_else(|| joined.strip_suffix(" </dev/null"))
+        .unwrap_or(&joined)
+        .trim()
+        .to_string();
     let inner = loka_shared::command_rules::every_command(&payload).ok()?.len();
     let mut eval_segments = 0;
     let wrapper = wrapper_segments(script)?.iter().all(|segment| {
@@ -460,7 +466,15 @@ fn inside(path: &Path, roots: &[PathBuf]) -> bool {
 
 fn pick<'a>(grants: &'a [JobGrant], step: &[String]) -> Option<&'a JobGrant> {
     let lasting = grants.iter().find(|grant| !grant.once && loka_shared::command_rules::rule_matches(&grant.words, step));
-    lasting.or_else(|| grants.iter().find(|grant| grant.once && grant.words == step))
+    lasting.or_else(|| {
+        grants.iter().find(|grant| {
+            grant.once
+                && grant.words.len() == step.len()
+                && !step.is_empty()
+                && basename(&grant.words[0]) == basename(&step[0])
+                && grant.words[1..] == step[1..]
+        })
+    })
 }
 
 fn denial_hint(can_ask_to_run: bool, similar: Option<&str>) -> String {
@@ -910,6 +924,49 @@ mod tests {
             assert_eq!(claude_payload(guard), None, "{guard}");
         }
         assert_eq!(claude_payload(&claude_wrapper("docker ps").replace("&& pwd -P", "&& rm -rf x && pwd -P")), None);
+    }
+
+    #[test]
+    fn plain_commands_with_safe_urls_pass_while_shell_injection_stays_rejected() {
+        let plan = |text: &str| plain_chain(text);
+        for (cmd, expected) in [
+            ("open http://127.0.0.1:49226/550e8400-e29b-41d4-a716-446655440000", vec!["open", "http://127.0.0.1:49226/550e8400-e29b-41d4-a716-446655440000"]),
+            ("/usr/bin/open http://127.0.0.1:49226/550e8400-e29b-41d4-a716-446655440000", vec!["/usr/bin/open", "http://127.0.0.1:49226/550e8400-e29b-41d4-a716-446655440000"]),
+            ("open https://example.com:8443/oauth/start?client_id=abc", vec!["open", "https://example.com:8443/oauth/start?client_id=abc"]),
+            ("open https://example.com/docs/page#install", vec!["open", "https://example.com/docs/page#install"]),
+            ("open https://example.com/~user/file?v=1#top", vec!["open", "https://example.com/~user/file?v=1#top"]),
+            ("open 'https://accounts.example.com/auth?client_id=1&redirect_uri=http://127.0.0.1:49226/cb'", vec!["open", "https://accounts.example.com/auth?client_id=1&redirect_uri=http://127.0.0.1:49226/cb"]),
+            ("open \"http://127.0.0.1:49226/cb?code=1&state=2#done\"", vec!["open", "http://127.0.0.1:49226/cb?code=1&state=2#done"]),
+        ] {
+            assert_eq!(plan(cmd), Some(Plan { cwd: None, steps: vec![expected.into_iter().map(String::from).collect()] }), "{cmd}");
+        }
+        for bad in [
+            "open http://127.0.0.1:49226/cb; id",
+            "open http://127.0.0.1:49226/cb | sh",
+            "open http://127.0.0.1:49226/cb?a=1&id",
+            "open http://127.0.0.1:49226/$(id)",
+            "open http://127.0.0.1:49226/`id`",
+            "open \"http://127.0.0.1:49226/$(id)\"",
+            "open http://127.0.0.1:49226/cb > /tmp/out",
+            "open http://127.0.0.1:49226/cb < /etc/passwd",
+            "open http://127.0.0.1:49226/*",
+            "open http://127.0.0.1:49226/[a-z]",
+            "ls file?.txt",
+            "echo #not-a-url",
+            "open ://no-scheme?x=1",
+            "open 1http://bad-scheme?x=1",
+            "open http:///no-host?x=1",
+        ] {
+            assert_eq!(plan(bad), None, "{bad}");
+        }
+        let once = JobGrant {
+            id: Uuid::new_v4(),
+            words: vec!["open".into(), "http://127.0.0.1:49226/cb?code=1".into()],
+            once: true,
+        };
+        let wrapped = "source /Users/s/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB 2>/dev/null || true && eval '/usr/bin/open http://127.0.0.1:49226/cb?code=1' \\< /dev/null && pwd -P >| /tmp/claude-1-cwd";
+        let parsed = claude_payload(wrapped).and_then(|payload| plain_chain(&payload));
+        assert!(match_plan(&[once], wrapped, parsed.as_ref(), true).is_ok());
     }
 
     #[test]

@@ -442,14 +442,32 @@ impl WorldStore {
                daily_token_budget = CASE WHEN $16::jsonb IS NULL THEN daily_token_budget
                                          WHEN jsonb_typeof($16::jsonb) <> 'number' OR ($16::jsonb #>> '{{}}')::float8 < 1 THEN NULL
                                          ELSE round(($16::jsonb #>> '{{}}')::float8)::int8 END,
-               quest_context = COALESCE($17, quest_context),
-               asking = COALESCE($18, asking),
-               crew_variants = COALESCE($19, crew_variants),
-               updated_at = NOW()
-             WHERE id = $1 RETURNING {AGENT_COLUMNS}"
+              quest_context = COALESCE($17, quest_context),
+              asking = COALESCE($18, asking),
+              crew_variants = COALESCE($19, crew_variants),
+              reasoning_effort = CASE WHEN $20::jsonb IS NULL THEN reasoning_effort
+                                      WHEN $20::jsonb = 'null'::jsonb THEN NULL
+                                      ELSE $20::jsonb #>> '{{}}' END,
+              updated_at = NOW()
+            WHERE id = $1 RETURNING {AGENT_COLUMNS}"
         );
         let trim = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
         let visibility = trim(&u.visibility);
+        let effort_patch = match &u.reasoning_effort {
+            None => None,
+            Some(serde_json::Value::Null) => Some(serde_json::Value::Null),
+            Some(serde_json::Value::String(raw)) => {
+                let trimmed = raw.trim().to_ascii_lowercase();
+                if trimmed.is_empty() || matches!(trimmed.as_str(), "default" | "inherit" | "none") {
+                    Some(serde_json::Value::Null)
+                } else if crate::backends::AGENT_REASONING_EFFORTS.contains(&trimmed.as_str()) {
+                    Some(serde_json::Value::String(trimmed))
+                } else {
+                    None
+                }
+            }
+            Some(_) => None,
+        };
         let save = || {
             sqlx::query_as::<_, WorldAgent>(&sql)
                 .bind(id)
@@ -471,19 +489,29 @@ impl WorldStore {
                 .bind(u.quest_context.as_deref().and_then(|c| crate::context::QuestContext::parse(c).ok()).map(|c| c.as_str()))
                 .bind(u.asking.as_deref().and_then(|a| crate::quest_questions::Asking::parse(a).ok()).map(|a| a.as_str()))
                 .bind(u.crew_variants.as_deref().and_then(|v| crate::quest_questions::clean_crew_variants(v, None).ok()))
+                .bind(&effort_patch)
         };
-        if visibility.is_none() {
+        let cli_or_model_changed = trim(&u.cli).is_some() || trim(&u.model).is_some();
+        let clamp_needed = cli_or_model_changed || effort_patch.is_some();
+        if visibility.is_none() && !clamp_needed {
             return Ok(save().fetch_optional(&self.pool).await?);
         }
         let mut tx = self.pool.begin().await?;
-        if let Some(org) = sqlx::query_scalar::<_, Uuid>("SELECT org_id FROM agent_profiles WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-        {
-            crate::orgs::lock_org_parent(&mut tx, org).await?;
+        if visibility.is_some() {
+            if let Some(org) = sqlx::query_scalar::<_, Uuid>("SELECT org_id FROM agent_profiles WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+            {
+                crate::orgs::lock_org_parent(&mut tx, org).await?;
+            }
         }
-        let updated = save().fetch_optional(&mut *tx).await?;
+        let mut updated = save().fetch_optional(&mut *tx).await?;
+        if clamp_needed {
+            if let Some(agent) = updated.as_mut() {
+                agent.reasoning_effort = clamp_agent_efforts_in(&mut tx, id, &agent.cli, &agent.model).await?;
+            }
+        }
         tx.commit().await?;
         Ok(updated)
     }
@@ -767,4 +795,130 @@ impl WorldStore {
         Ok(())
     }
 
+}
+
+pub(crate) async fn clamp_agent_efforts_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    agent_id: Uuid,
+    cli: &str,
+    model: &str,
+) -> Result<Option<String>> {
+    let current_profile_effort: Option<String> = sqlx::query_scalar(
+        "SELECT reasoning_effort FROM agent_profiles WHERE id = $1",
+    )
+    .bind(agent_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    let clamped_profile_effort = crate::backends::clamp_effort(cli, model, current_profile_effort.as_deref());
+    if clamped_profile_effort != current_profile_effort {
+        sqlx::query("UPDATE agent_profiles SET reasoning_effort = $2, updated_at = NOW() WHERE id = $1")
+            .bind(agent_id)
+            .bind(&clamped_profile_effort)
+            .execute(&mut **tx)
+            .await?;
+    }
+
+    let inbox_rows: Vec<(i64, serde_json::Value)> = sqlx::query_as(
+        "SELECT id, payload FROM agent_inbox
+         WHERE agent_id = $1 AND status = 'pending' AND jsonb_typeof(payload->'options') = 'object' AND payload->'options' ? 'effort'",
+    )
+    .bind(agent_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (row_id, mut payload) in inbox_rows {
+        let current = payload
+            .pointer("/options/effort")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        let clamped = crate::backends::clamp_effort(cli, model, current.as_deref());
+        if clamped != current {
+            if let Some(options) = payload.get_mut("options").and_then(serde_json::Value::as_object_mut) {
+                match clamped {
+                    Some(next) => {
+                        options.insert("effort".into(), serde_json::Value::String(next));
+                    }
+                    None => {
+                        options.remove("effort");
+                    }
+                }
+            }
+            sqlx::query("UPDATE agent_inbox SET payload = $2 WHERE id = $1")
+                .bind(row_id)
+                .bind(&payload)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
+
+    let session_rows: Vec<(Uuid, String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT id, backend, model, asked_by FROM agent_sessions
+         WHERE agent_id = $1 AND status <> 'archived' AND asked_by IS NOT NULL AND asked_by ? 'effort'",
+    )
+    .bind(agent_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (session_id, backend, session_model, mut asked_by) in session_rows {
+        let current = asked_by.get("effort").and_then(serde_json::Value::as_str).map(str::to_string);
+        let clamped = crate::backends::clamp_effort(&backend, &session_model, current.as_deref());
+        if clamped != current {
+            if let Some(obj) = asked_by.as_object_mut() {
+                match clamped {
+                    Some(next) => {
+                        obj.insert("effort".into(), serde_json::Value::String(next));
+                    }
+                    None => {
+                        obj.remove("effort");
+                    }
+                }
+            }
+            sqlx::query("UPDATE agent_sessions SET asked_by = $2, updated_at = NOW() WHERE id = $1")
+                .bind(session_id)
+                .bind(&asked_by)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
+
+    let task_rows: Vec<(Uuid, serde_json::Value, i16, serde_json::Value)> = sqlx::query_as(
+        "SELECT id, persistent_config, attempts, attempt_variants FROM agent_tasks
+         WHERE assigned_agent_id = $1 AND status NOT IN ('done', 'failed', 'cancelled')
+           AND persistent_config ? 'reasoning_effort'",
+    )
+    .bind(agent_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (task_id, mut config, attempts, attempt_variants) in task_rows {
+        let single_variant = (attempts == 1)
+            .then(|| attempt_variants.as_array().and_then(|arr| arr.first()))
+            .flatten();
+        let task_cli = single_variant
+            .and_then(|v| v.get("cli"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(cli);
+        let task_model = single_variant
+            .and_then(|v| v.get("model"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(model);
+        let current = config.get("reasoning_effort").and_then(serde_json::Value::as_str).map(str::to_string);
+        let clamped = crate::backends::clamp_effort(task_cli, task_model, current.as_deref());
+        if clamped != current {
+            if let Some(obj) = config.as_object_mut() {
+                match clamped {
+                    Some(next) => {
+                        obj.insert("reasoning_effort".into(), serde_json::Value::String(next));
+                    }
+                    None => {
+                        obj.remove("reasoning_effort");
+                    }
+                }
+            }
+            sqlx::query("UPDATE agent_tasks SET persistent_config = $2, updated_at = NOW() WHERE id = $1")
+                .bind(task_id)
+                .bind(&config)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
+    Ok(clamped_profile_effort)
 }

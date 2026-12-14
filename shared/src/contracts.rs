@@ -470,6 +470,7 @@ pub fn build_registry() -> ContractRegistry {
             quest_context: "lean".into(),
             asking: "crew".into(),
             crew_variants: json!([{ "cli": "claude", "model": "sonnet" }]),
+            reasoning_effort: Some("medium".into()),
             is_main: true,
             jobs: json!([agent_job_pop]),
         },
@@ -513,6 +514,7 @@ pub fn build_registry() -> ContractRegistry {
             quest_context: "lean".into(),
             asking: "off".into(),
             crew_variants: json!([]),
+            reasoning_effort: None,
             is_main: false,
             jobs: json!([]),
         },
@@ -1523,12 +1525,14 @@ pub fn build_registry() -> ContractRegistry {
         member_id: agent_id,
         name: "Abhi".into(),
         emoji: Some("A".into()),
+        look: Some(json!({ "trade": "smith" })),
     };
     let channel_member_min = ChannelMember {
         member_kind: "user".into(),
         member_id: user_id,
         name: "Ana".into(),
         emoji: None,
+        look: None,
     };
 
     let channel_message_pop = ChannelMessage {
@@ -2235,6 +2239,7 @@ pub fn build_registry() -> ContractRegistry {
                 FieldSpec::opt("quest_context", "QuestContext", JsonKind::StringEnum(QUEST_CONTEXTS)),
                 FieldSpec::opt("asking", "Asking", JsonKind::StringEnum(ASKING_MODES)),
                 FieldSpec::opt_null("crew_variants", "MixSlot[]", JsonKind::Array),
+                FieldSpec::opt_null("reasoning_effort", "string", JsonKind::String),
                 FieldSpec::req("is_main", "boolean", JsonKind::Bool),
                 FieldSpec::opt("jobs", "AgentJob[]", JsonKind::Array),
                 FieldSpec::req("cost_usd", "number", JsonKind::Number),
@@ -2835,6 +2840,7 @@ pub fn build_registry() -> ContractRegistry {
                 FieldSpec::req("member_id", "string", JsonKind::String),
                 FieldSpec::req("name", "string", JsonKind::String),
                 FieldSpec::req_null("emoji", "string", JsonKind::String),
+                FieldSpec::opt_null("look", "LokaLook", JsonKind::Object),
             ],
             populated: serde_json::to_value(&channel_member_pop).unwrap(),
             minimal: serde_json::to_value(&channel_member_min).unwrap(),

@@ -392,8 +392,8 @@ export function AgentBrowserTab({ agent, agents, visible, consent, crew, onConse
   if (!agent) return <p className="m-4 text-w-sm text-w-text2">This agent is not here anymore.</p>;
   return (
     <section aria-label={`${agent.name}'s browser`} className="flex min-h-0 min-w-0 flex-1 flex-col bg-w-paper">
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 px-3 text-w-xs">
-        <AgentFace agent={agent} size={16} />
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-w-line px-3 text-w-xs">
+        <AgentFace agent={agent} size={18} />
         <span className="min-w-0 flex-1 truncate font-semibold text-w-text">{agent.status === "thinking" ? <Shimmer>{`${agent.name} is browsing`}</Shimmer> : agent.name}</span>
         {crew && crew.length > 1 && onTalk && (
           <button type="button" disabled={talking} onClick={() => void talk()} title="Open a channel with these agents" className={cn(GHOST_ICON_BTN, "w-auto gap-1.5 px-2.5 text-w-xs font-semibold")}>
@@ -454,13 +454,13 @@ function PaneBar({
   children,
 }: PaneProps & { label: string; icon: ReactNode; choosing: boolean; onChoose: () => void; loading?: boolean; children: ReactNode }) {
   return (
-    <div className={cn("@container/bar relative flex shrink-0 items-center gap-0.5 border-b-2 border-dashed border-w-line2 bg-w-paper px-2", trailing ? "h-15" : "h-12")}>
+    <div className={cn("@container/bar relative flex shrink-0 items-center gap-0.5 border-b border-w-line bg-w-paper px-2", trailing ? "h-15" : "h-12")}>
       <button
         type="button"
         aria-expanded={choosing}
         onClick={onChoose}
         title={pane.kind === "web" ? "Pick a profile or an agent for this page" : "Pick who this page shows"}
-        className={cn("mr-1 flex h-9 max-w-44 shrink-0 items-center gap-1.5 rounded-lg border-2 px-2 text-w-xs font-semibold transition-colors duration-150", choosing ? CHIP_ON : CHIP_OFF, FOCUS)}
+        className={cn("mr-1 flex h-8 max-w-44 shrink-0 items-center gap-1.5 rounded-md border px-2 text-w-xs font-semibold transition-colors duration-150", choosing ? CHIP_ON : CHIP_OFF, FOCUS)}
       >
         {icon}
         <span className="hidden truncate @[34rem]/bar:inline">{label}</span>
@@ -1006,7 +1006,7 @@ function AddressField({
         spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"
-        className={cn(INPUT, "h-9 w-full pl-8 font-medium transition-[color,box-shadow,background-color] duration-150", parts && "text-transparent caret-transparent selection:bg-transparent")}
+        className={cn(INPUT, "h-8 w-full pl-8 font-medium transition-[color,box-shadow,background-color] duration-150", parts && "text-transparent caret-transparent selection:bg-transparent")}
       />
       <span aria-hidden className="pointer-events-none absolute inset-y-0 left-2.5 grid place-items-center text-w-muted">
         {display?.secure === false ? (

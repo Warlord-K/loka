@@ -410,7 +410,7 @@ pub(crate) fn command(opts: &CliOptions<'_>, mcp_config_path: Option<&Path>, lau
     }
     cmd.arg("--max-turns").arg(opts.max_turns.to_string());
     cmd.arg("--model").arg(opts.model);
-    if let Some(level) = launch.caps.effort(effort) {
+    if let Some(level) = launch.caps.effort(&effort) {
         cmd.arg("--effort").arg(level);
     }
     let sandbox_mode = if opts.lean { sandbox::Mode::Off } else { sandbox::mode() };
@@ -1536,22 +1536,24 @@ async fn run_steerable_with_watchdog(
     Ok((reader.into_result(exit_code), timing))
 }
 
-fn select_effort<'a>(
-    explicit: Option<&'a str>,
-    configured: Option<&'a str>,
+fn select_effort(
+    explicit: Option<&str>,
+    configured: Option<&str>,
     lean: bool,
-) -> Result<&'a str> {
+) -> Result<String> {
     if let Some(effort) = explicit {
-        return Ok(effort);
+        if let Some(clamped) = loka_shared::backends::clamp_effort("claude", "", Some(effort)) {
+            return Ok(clamped);
+        }
     }
     if let Some(effort) = configured {
         anyhow::ensure!(
             matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"),
             "invalid WORLD_CLAUDE_EFFORT `{effort}`; expected low, medium, high, xhigh, or max"
         );
-        return Ok(effort);
+        return Ok(effort.to_string());
     }
-    Ok(if lean { "medium" } else { "high" })
+    Ok(if lean { "medium" } else { "high" }.to_string())
 }
 
 #[cfg(test)]
@@ -2348,6 +2350,10 @@ mod tests {
         assert_eq!(
             select_effort(Some("max"), Some("medium"), false).unwrap(),
             "max"
+        );
+        assert_eq!(
+            select_effort(Some("minimal"), Some("medium"), false).unwrap(),
+            "low"
         );
     }
 

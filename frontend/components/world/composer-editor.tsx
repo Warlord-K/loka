@@ -275,7 +275,7 @@ const COMPOSER_STYLES = cn(
   "[&_strong]:rounded-[0.1875rem] [&_strong]:animate-w-md-mark",
   "[&_em]:rounded-[0.1875rem] [&_em]:animate-w-md-mark",
   "[&_s]:rounded-[0.1875rem] [&_s]:animate-w-md-mark",
-  "[&_code]:animate-w-md-mark [&_code]:rounded-md [&_code]:bg-w-sand [&_code]:px-1 [&_code]:py-px [&_code]:font-mono [&_code]:text-[0.82em] [&_code]:text-w-warn",
+  "[&_code]:animate-w-md-mark [&_code]:rounded-[0.25rem] [&_code]:border [&_code]:border-w-line/70 [&_code]:bg-w-sand/75 [&_code]:px-1 [&_code]:py-px [&_code]:font-mono [&_code]:text-[0.82em] [&_code]:text-w-text2",
   "[&_pre]:my-1.5 [&_pre]:max-w-full [&_pre]:animate-w-md-block [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:border-2 [&_pre]:border-w-line2 [&_pre]:bg-w-sand/60 [&_pre]:px-2.5 [&_pre]:py-2 [&_pre]:font-mono [&_pre]:text-w-xs [&_pre]:leading-relaxed [&_pre]:text-w-strong",
   "[&_pre_code]:animate-none [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-inherit",
   "[&_a]:animate-w-md-mark [&_a]:cursor-text [&_a]:rounded-[0.1875rem] [&_a]:text-w-link [&_a]:underline [&_a]:decoration-w-teal/50",

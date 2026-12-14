@@ -284,7 +284,7 @@ impl WorldStore {
         let Some((session_status, cli_session_id, plan_state, asked_by)) = session else {
             return Ok(None);
         };
-        if session_status == "archived" || kind == "followup" && cli_session_id.is_none() {
+        if session_status == "archived" {
             return Ok(None);
         }
         let resume = diagnosis.cause == crate::run_causes::Cause::CliError

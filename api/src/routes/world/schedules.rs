@@ -87,10 +87,15 @@ pub async fn create_schedule(
                 let Some(command) = body.command.as_deref() else {
                     return Err(StatusCode::BAD_REQUEST);
                 };
+                let resolved_cwd = match body.cwd.as_deref() {
+                    Some(raw) => loka_shared::script_schedules::resolve_script_cwd(Some(raw), None)
+                        .map_err(|_| StatusCode::BAD_REQUEST)?,
+                    None => None,
+                };
                 script_spec = Some(
                     loka_shared::script_schedules::ScriptSpec::validated(
                         command,
-                        body.cwd.as_deref(),
+                        resolved_cwd.as_deref(),
                         body.timeout_secs,
                         Some(body.name.trim()),
                     )
@@ -357,10 +362,15 @@ pub async fn toggle_schedule(
                 .as_deref()
                 .or_else(|| prev.as_ref().map(|p| p.command.as_str()))
                 .ok_or(StatusCode::BAD_REQUEST)?;
-            let cwd = body.cwd.as_deref().or_else(|| prev.as_ref().and_then(|p| p.cwd.as_deref()));
+            let raw_cwd = body.cwd.as_deref().or_else(|| prev.as_ref().and_then(|p| p.cwd.as_deref()));
+            let resolved_cwd = match raw_cwd {
+                Some(raw) => loka_shared::script_schedules::resolve_script_cwd(Some(raw), None)
+                    .map_err(|_| StatusCode::BAD_REQUEST)?,
+                None => None,
+            };
             let timeout = body.timeout_secs.or_else(|| prev.as_ref().map(|p| p.timeout_secs));
             next_script = Some(
-                loka_shared::script_schedules::ScriptSpec::validated(cmd, cwd, timeout, Some(&existing.name))
+                loka_shared::script_schedules::ScriptSpec::validated(cmd, resolved_cwd.as_deref(), timeout, Some(&existing.name))
                     .map_err(|_| StatusCode::BAD_REQUEST)?,
             );
         } else if existing.is_http()

@@ -1,23 +1,26 @@
 "use client";
 
+import Glide from "./glide";
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AnimatePresence, motion } from "motion/react";
 import { chipMotion, EASE_SNAP, MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { createPortal } from "react-dom";
-import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, ArrowUpRight, ArrowsOut, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, ArrowUpRight, ArrowsOut, CaretDown, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { Keycap } from "./keycap";
 import { cn, safeDecode } from "@/lib/utils";
+import { EMBED_ARROW_CLASS } from "./report-embed-content";
 import { useCopy } from "@/lib/copy";
 import { SCROLL_JUMP } from "@/lib/scroll";
 import { useNow } from "@/lib/clock";
+import { formatElapsedCompact } from "@/lib/thought-steps";
 import { codeLocalPaths, LocalPathContext, parseLocalPath, PathLink } from "./local-path";
 import { causeLabel, dayLabel, draftDecision, formatDateTime, messageStamp, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type MessageMeta, type PersistentSummary, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
-import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, MODAL, SCRIM } from "./styles";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHOICE, CHOICE_TONE, CHUNKY, FOCUS, MODAL, SCRIM, INPUT } from "./styles";
 import { CollapsibleSwap, MENU, WSelect } from "./controls";
-import { CliPicker, EffortControl, FastToggle, ModelPicker, ResetOverridesButton, cliModelsFor, useBackendCatalog, useOmpAgentModels } from "./runtime-controls";
+import { CLI_EFFORTS, CliPicker, EffortControl, FastToggle, ModelPicker, ResetOverridesButton, cliModelsFor, useBackendCatalog, useOmpAgentModels } from "./runtime-controls";
 import { ExternalLink } from "./external-link";
 import { GitHubMark } from "../brand-marks";
 import { OpenWorkshop } from "./workbench/open-workshop";
@@ -35,10 +38,9 @@ import { useLiveQuests } from "./live-quests";
 import { QUEST_STAGE_LABEL, questStage } from "@/lib/quest-status";
 import { persistentSummaryText } from "@/lib/persistent-reasoning";
 import { summaryText } from "@/lib/quest-board";
-import { StatusIcon } from "./quest-ui";
+import { StatusBadge } from "./quest-ui";
 import { milestoneProgress } from "./milestones-ui";
 import { companionSourceProps, companionWebSource } from "./companion-source";
-import { QuestCardFrame } from "./quest-card-frame";
 import { AuthorProfilePopover } from "./profile-card";
 import { ComposerEditor } from "./composer-editor";
 
@@ -344,7 +346,7 @@ function TableSheet({ open, onClose, children }: { open: boolean; onClose: () =>
       {open && (
         <motion.div key="table" {...SCRIM_MOTION} className={cn(SCRIM, "z-150")} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
           <motion.div role="dialog" aria-modal="true" aria-label="Table" {...MODAL_MOTION} className={cn(MODAL, "flex max-h-[min(90dvh,60rem)] w-[min(96vw,96rem)] max-w-none flex-col overflow-hidden")}>
-            <div className="flex shrink-0 items-center justify-end border-b-2 border-dashed border-w-line2 px-3 py-2">
+            <div className="flex shrink-0 items-center justify-end border-b border-w-line px-3 py-2">
               <button type="button" onClick={onClose} aria-label="Close" title="Close (Esc)" className="grid h-9 w-9 place-items-center rounded-lg text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong">
                 <X size={16} weight="bold" />
               </button>
@@ -530,8 +532,8 @@ function RichTextInner({
             </AuthorProfilePopover>
           );
         }
-        if (href && PR.test(href)) return <PrChip url={href} />;
-        if (href && GH_ISSUE.test(href)) return <IssueChip url={href} />;
+        if (href && title !== "card" && PR.test(href)) return <PrChip url={href} />;
+        if (href && title !== "card" && GH_ISSUE.test(href)) return <IssueChip url={href} />;
         if (href && title === "card" && /^https?:\/\//i.test(href)) return <LinkPreview url={href}>{children}</LinkPreview>;
         return (
           <ExternalLink href={href} className="wrap-break-word text-w-link underline decoration-w-teal/50 hover:decoration-w-link">
@@ -571,7 +573,7 @@ function RichTextInner({
         const agent = pathRef.current;
         const target = agent ? parseLocalPath(textOf(children)) : null;
         if (agent && target) return <PathLink agent={agent} target={target} />;
-        return <code className="rounded-md bg-w-sand px-1 py-px font-mono text-[0.82em] text-w-warn">{children}</code>;
+        return <code className="rounded-[0.25rem] border border-w-line/70 bg-w-sand/75 px-1 py-px font-mono text-[0.82em] text-w-text2">{children}</code>;
       },
       pre: ({ children, node }) => {
         const source = uiRef.current ? uiSource(node) : null;
@@ -1602,15 +1604,7 @@ export function AskChoices({
               key={c}
               type="button"
               onClick={() => onAnswer(withScope(c))}
-              className={cn(
-                "inline-flex min-h-8 max-w-full items-center justify-center gap-1.5 rounded-[0.375rem] border px-3 py-1 text-left text-w-xs font-semibold whitespace-normal transition-colors",
-                FOCUS,
-                isPrimary
-                  ? "border-w-teal/65 bg-w-aqua/65 text-w-strong shadow-[0_1px_0_rgb(var(--w-teal)/0.25)] hover:border-w-teal hover:bg-w-aqua"
-                  : isDecline
-                    ? "border-w-line2 bg-w-paper text-w-text2 hover:border-w-danger/50 hover:bg-w-rose/55 hover:text-w-danger"
-                    : "border-w-line2 bg-w-card text-w-strong shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] hover:border-w-ink/55 hover:bg-w-sand/70",
-              )}
+              className={cn(CHOICE, CHOICE_TONE[isPrimary ? "primary" : isDecline ? "danger" : "secondary"])}
             >
               {c}
             </button>
@@ -1621,8 +1615,8 @@ export function AskChoices({
             type="button"
             onClick={() => setReplying(true)}
             className={cn(
-              "inline-flex min-h-8 items-center gap-1.5 rounded-[0.375rem] border border-w-line2 bg-w-paper px-2.5 py-1 text-w-xs font-semibold text-w-text2 transition-colors hover:border-w-ink/55 hover:bg-w-sand/70 hover:text-w-strong",
-              FOCUS,
+              CHUNKY,
+              "inline-flex min-h-8 items-center gap-1.5 bg-w-card px-2.5 py-1 text-w-xs font-semibold text-w-text2 hover:bg-w-sand hover:text-w-strong",
             )}
           >
             <PencilSimple size={12} weight="bold" aria-hidden />
@@ -1652,7 +1646,7 @@ export function AskChoices({
               onChange={(event) => setReply(event.target.value)}
               placeholder="Write your reply..."
               aria-label="Your answer"
-              className={cn("min-w-0 flex-1 resize-none rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 py-2 text-w-sm text-w-text placeholder:text-w-faint", FOCUS)}
+              className={cn(INPUT, "resize-none")}
             />
             <button type="submit" disabled={!reply.trim()} className={BTN_PRIMARY_SM}>Send</button>
           </motion.form>
@@ -1800,6 +1794,58 @@ export function DraftQueue({ drafts, answered, onAnswer }: { drafts: Draft[]; an
   );
 }
 
+function resultParts(value: string): string[] {
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      return [url.hostname, ...url.pathname.split("/").filter(Boolean)];
+    } catch {}
+  }
+  return value.replace(/^file:\/\//, "").split(/[\\/]/).filter(Boolean);
+}
+
+function questResults(outputs: string[], prUrl: string | null | undefined): { value: string; label: string }[] {
+  const values = [...new Set(outputs.filter((value) => value !== prUrl))];
+  const parts = values.map(resultParts);
+  const basenames = parts.map((value, index) => value.at(-1) || values[index]);
+  const repeats = new Map<string, number>();
+  for (const basename of basenames) repeats.set(basename, (repeats.get(basename) ?? 0) + 1);
+  return values.map((value, index) => ({
+    value,
+    label: repeats.get(basenames[index]) === 1
+      ? basenames[index]
+      : parts[index].slice(-2).join("/") || value,
+  }));
+}
+
+function QuestResult({ value, label }: { value: string; label: string }) {
+  const [copied, copy] = useCopy();
+  const embed = embedFromHref(value);
+  const className = "group/result flex min-w-0 items-center gap-2 rounded-[0.25rem] px-1.5 py-1 text-left text-w-xs text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong";
+  if (embed) return <span title={value} className="block min-w-0"><EmbedView embed={embed} card={false} /></span>;
+  if (/^https?:\/\//i.test(value)) {
+    return (
+      <ExternalLink href={value} title={value} className={className}>
+        <FileIcon size={13} weight="bold" className="shrink-0 text-w-muted" />
+        <span className="min-w-0 flex-1 truncate font-mono">{label}</span>
+        <ArrowUpRight size={12} weight="bold" className="shrink-0 opacity-0 transition-opacity group-hover/result:opacity-100 group-focus-visible/result:opacity-100" />
+      </ExternalLink>
+    );
+  }
+  return (
+    <button
+      type="button"
+      title={value}
+      onClick={() => void copy(value)}
+      className={className}
+    >
+      <FileIcon size={13} weight="bold" className="shrink-0 text-w-muted" />
+      <span className="min-w-0 flex-1 truncate font-mono">{label}</span>
+      {copied ? <Check size={12} weight="bold" className="shrink-0 text-w-ok" /> : <Copy size={12} weight="bold" className="shrink-0 opacity-0 transition-opacity group-hover/result:opacity-100 group-focus-visible/result:opacity-100" />}
+    </button>
+  );
+}
+
 function QuestDecisionSummary({ taskId, handles }: { taskId: string; handles: Map<string, WorldAgent> }) {
   const quests = useLiveQuests();
   const quest = quests?.find((q) => q.id === taskId);
@@ -1826,6 +1872,7 @@ export function QuestCard({
   onOpenAgent,
   onOpenSession,
   live,
+  fullWidth = false,
 }: {
   meta: MessageMeta;
   body: string;
@@ -1833,6 +1880,7 @@ export function QuestCard({
   onOpenAgent: (id: string) => void;
   onOpenSession?: (sessionId: string) => void;
   live?: React.ReactNode;
+  fullWidth?: boolean;
 }) {
   const quests = useLiveQuests();
   const taskId = typeof meta.task_id === "string" ? meta.task_id : null;
@@ -1844,6 +1892,13 @@ export function QuestCard({
   const started = liveQuest ? !liveDone && !liveFailed : meta.status === "started";
   const prUrl = liveQuest?.pr_url ?? meta.pr_url;
   const outputs = (Array.isArray(meta.outputs) ? meta.outputs : []).filter((o): o is string => typeof o === "string" && o.trim() !== "");
+  const results = questResults(outputs, prUrl);
+  const durationSecs = typeof meta.timing?.total_secs === "number" && meta.timing.total_secs >= 0
+    ? meta.timing.total_secs
+    : typeof meta.duration_ms === "number" && meta.duration_ms >= 0
+      ? meta.duration_ms / 1000
+      : null;
+  const duration = durationSecs === null ? null : formatElapsedCompact(Math.round(durationSecs));
   const reviewable = !failed && Boolean(prUrl) && (liveQuest ? liveQuest.status === "review" : !started);
   const progressText = liveQuest ? milestoneProgress(liveQuest.milestones) : null;
   const counted = liveQuest?.milestones?.filter((m) => m.status !== "skipped") ?? [];
@@ -1863,64 +1918,102 @@ export function QuestCard({
             ? meta.watching ? "PR open, watching for reviews" : "Ready for review"
             : "Complete";
   const showStaleStartedBody = Boolean(liveQuest && meta.status === "started" && body && /^.+ started the task\.?$/i.test(body.trim()));
-  const displayBody = showStaleStartedBody ? "" : body;
-  const hasActions = Boolean(prUrl || taskId || (meta.session_id && onOpenSession) || meta.session_id);
-  const cardFooterBtn = cn(
-    "inline-flex h-7 items-center gap-1 rounded-[0.375rem] border border-w-line2 bg-w-card px-2.5 text-w-xs font-semibold text-w-strong transition-colors hover:border-w-ink/55 hover:bg-w-sand/70",
-    FOCUS,
-  );
+  const rawDisplayBody = showStaleStartedBody ? "" : body;
+  const displayBody = prUrl
+    ? rawDisplayBody.split("\n").filter((line) => line.trim() !== prUrl).join("\n").trim()
+    : rawDisplayBody;
+  const hasActions = Boolean(prUrl || (meta.session_id && onOpenSession) || meta.session_id);
+  const HeadTag = taskId ? "button" : "div";
+  const openTask = () => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId, agentId: null } }));
+  const badgeStatus = stage
+    ? { cancelled: "cancelled", stuck: "failed", needs_you: "review", in_review: "review", waiting: "review", working: "in_progress", done: "done" }[stage]
+    : failed
+      ? "failed"
+      : started
+        ? "in_progress"
+        : meta.status === "review" || meta.status === "waiting"
+          ? "review"
+          : "done";
+  const progressPct = progress ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : null;
   return (
-    <QuestCardFrame
-      title={liveQuest?.title ?? meta.title}
-      label={label}
-      stage={stage}
-      repo={liveQuest?.repo}
-      progress={progress}
-      icon={liveQuest ? <StatusIcon status={stage === "needs_you" ? "failed" : liveQuest.status} size={13} /> : undefined}
-      started={started}
-      failed={failed}
-      verdict={meta.verdict}
-    >
-      {started && !displayBody && !live && !progress && (
-        <p className="mt-1 text-w-xs text-w-text2">
-          {taskId ? "Work started. Open the task room to follow the swarm." : "Work started. Open the session to follow along."}
-        </p>
-      )}
-      {activeMilestone && !liveDone && (
-        <p className="mt-1.5 truncate text-w-xs text-w-text2">
-          <span className="text-w-muted">Now:</span> {activeMilestone}
-        </p>
-      )}
-      {liveQuest?.persistent_summary && (
-        <button
-          type="button"
-          onClick={() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: liveQuest.id, agentId: null, focus: "reasoning" } }))}
-          className="mt-1.5 block max-w-full truncate rounded-md text-left font-mono text-w-2xs font-semibold text-w-link hover:text-w-strong focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal"
+    <div className={cn("@container/task-card w-full overflow-hidden rounded-xl border border-w-line2 bg-w-card", !fullWidth && "max-w-[min(100%,32rem)]")}>
+      <div className="px-3.5 py-2.5">
+        <HeadTag
+          {...(taskId ? { type: "button" as const, onClick: openTask, "aria-label": `Open task room: ${liveQuest?.title ?? meta.title ?? "task"}` } : {})}
+          className={cn("group/embed block w-full text-left", taskId && cn("-mx-1.5 -my-1 w-[calc(100%+0.75rem)] rounded-lg px-1.5 py-1 transition-colors duration-150 hover:bg-w-sand/40", FOCUS, "focus-visible:ring-offset-0"))}
         >
-          <PersistentQuestProgress summary={liveQuest.persistent_summary} />
-        </button>
-      )}
-      {live}
-      {outputs.length > 0 && (
-        <div className="mt-2 rounded-lg border border-w-line bg-w-paper/65 px-2.5 py-2">
-          <p className="text-w-2xs font-semibold text-w-muted">{outputs.length > 1 ? "Results" : "Result"}</p>
-          <RichText text={outputs.join("\n\n")} handles={handles} onOpenAgent={onOpenAgent} className="mt-0.5 text-w-sm text-w-text" />
-        </div>
-      )}
-      {taskId && <QuestDecisionSummary taskId={taskId} handles={handles} />}
-      {meta.watching && !liveDone && <p className="mt-1 text-w-xs text-w-text2">The PR is checked every 30 minutes. Review comments go back to the task, and it finishes once the PR merges.</p>}
-      {displayBody && <RichText text={displayBody} handles={handles} onOpenAgent={onOpenAgent} className="mt-1 text-w-sm text-w-text" />}
-      {meta.cause && (
-        <p className="mt-1 text-w-xs text-w-danger">
-          <span className="font-semibold">{causeLabel(meta.cause)}.</span> {meta.reason}
-        </p>
-      )}
-      {meta.error && meta.error !== meta.reason && <p className="mt-1 text-w-xs text-w-danger">{meta.error}</p>}
+        <span className="flex min-w-0 items-center gap-2 text-w-xs">
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 font-semibold text-w-muted">
+            <span>Task</span>
+            <span aria-hidden className="text-w-faint">·</span>
+            <StatusBadge status={badgeStatus} label={label} size={12} />
+            {liveQuest?.repo && (
+              <>
+                <span aria-hidden className="text-w-faint">·</span>
+                <span className="min-w-0 truncate font-mono text-w-2xs font-medium">{liveQuest.repo}</span>
+              </>
+            )}
+          </span>
+          {duration && <span className="shrink-0 font-mono text-w-2xs tabular-nums text-w-muted">{duration}</span>}
+          {progress && <span className="shrink-0 font-mono text-w-2xs font-semibold tabular-nums text-w-text2">{progress.label}</span>}
+          {taskId && <ArrowUpRight size={12} weight="bold" aria-hidden className={EMBED_ARROW_CLASS} />}
+        </span>
+        {(liveQuest?.title ?? meta.title) && <span className="mt-1.5 block text-w-sm font-semibold leading-snug text-w-strong group-hover/embed:text-w-link">{liveQuest?.title ?? meta.title}</span>}
+        {progressPct !== null && (
+          <span role="progressbar" aria-label="Task progress" aria-valuemin={0} aria-valuemax={progress?.total} aria-valuenow={progress?.done} className="mt-2 block h-px w-full bg-w-line">
+            <span style={{ width: `${progressPct}%` }} className="block h-full bg-w-ok transition-[width] duration-300 ease-w-out motion-reduce:transition-none" />
+          </span>
+        )}
+        </HeadTag>
+        {meta.verdict && <p className="mt-1 text-w-2xs font-semibold text-w-text2">Reviewer: {meta.verdict}</p>}
+        {started && !displayBody && !live && !progress && (
+          <p className="mt-1 text-w-xs text-w-text2">
+            {taskId ? "Work started." : "Work started. Open the session to follow along."}
+          </p>
+        )}
+        {activeMilestone && !liveDone && (
+          <p className="mt-1.5 truncate text-w-xs text-w-text2">
+            <span className="text-w-muted">Now:</span> {activeMilestone}
+          </p>
+        )}
+        {liveQuest?.persistent_summary && (
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: liveQuest.id, agentId: null, focus: "reasoning" } }))}
+            className="mt-1.5 block max-w-full truncate rounded-md text-left font-mono text-w-2xs font-semibold text-w-link hover:text-w-strong focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal"
+          >
+            <PersistentQuestProgress summary={liveQuest.persistent_summary} />
+          </button>
+        )}
+        {live}
+        {displayBody && <RichText text={displayBody} handles={handles} onOpenAgent={onOpenAgent} className="mt-1 text-w-sm text-w-text" />}
+        {results.length > 0 && (
+          <details className="group/results mt-2 border-t border-w-line pt-1.5">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-[0.25rem] px-1 py-1 text-w-xs font-semibold text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong [&::-webkit-details-marker]:hidden">
+              <CaretDown size={12} weight="bold" className="transition-transform duration-150 group-open/results:rotate-180 motion-reduce:transition-none" />
+              Results
+              <span className="font-mono text-w-2xs font-medium tabular-nums text-w-faint">{results.length}</span>
+            </summary>
+            <div className="mt-0.5 grid gap-0.5">
+              {results.map((result) => <QuestResult key={result.value} {...result} />)}
+            </div>
+          </details>
+        )}
+        {taskId && <QuestDecisionSummary taskId={taskId} handles={handles} />}
+        {meta.watching && !liveDone && <p className="mt-1 text-w-xs text-w-text2">The PR is checked every 30 minutes. Review comments go back to the task, and it finishes once the PR merges.</p>}
+        {meta.cause && (
+          <p className="mt-1 text-w-xs text-w-danger">
+            <span className="font-semibold">{causeLabel(meta.cause)}.</span> {meta.reason}
+          </p>
+        )}
+        {meta.error && meta.error !== meta.reason && <p className="mt-1 text-w-xs text-w-danger">{meta.error}</p>}
+      </div>
       {hasActions && (
-        <div className="-mx-3.5 -mb-2.5 mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-w-line/80 bg-w-paper/65 px-3.5 py-2">
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-w-line bg-w-paper/45 px-3.5 py-2">
           {prUrl && <PrChip url={prUrl} />}
           {meta.session_id && onOpenSession && (
-            <button type="button" onClick={() => onOpenSession(meta.session_id as string)} className={cardFooterBtn}>
+            <button type="button" onClick={() => onOpenSession(meta.session_id as string)} className={cn(BTN_SECONDARY_SM, "border-w-sky/45 [&_svg]:text-w-sky")}>
+              <TerminalWindow size={12} weight="bold" aria-hidden />
               {started ? "Open session" : "View session"}
             </button>
           )}
@@ -1928,22 +2021,11 @@ export function QuestCard({
             <OpenWorkshop
               detail={{ sessionId: meta.session_id as string, taskId: (meta.task_id as string | undefined) ?? null, diff: reviewable }}
               label={reviewable ? "Review changes" : "Folder"}
-              className="h-7! border! border-w-line2! bg-w-card! shadow-none! hover:border-w-ink/55! hover:bg-w-sand/70!"
             />
-          )}
-          {taskId && (
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId, agentId: null } }))}
-              className={cn(cardFooterBtn, "group/open @sm/task-card:ml-auto")}
-            >
-              Open task room
-              <ArrowUpRight size={12} weight="bold" aria-hidden className="shrink-0 transition-[transform,translate] duration-200 ease-w-out group-hover/open:translate-x-0.5 group-hover/open:-translate-y-0.5 motion-reduce:transition-none motion-reduce:translate-none" />
-            </button>
           )}
         </div>
       )}
-    </QuestCardFrame>
+    </div>
   );
 }
 
@@ -2145,7 +2227,7 @@ export function useAttachments() {
   return { pending, add, remove, retry, clear, ready, uploading, dragging, notice, dropProps };
 }
 
-const ATTACH_ROW = "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-hidden transition-colors duration-100 hover:bg-w-sand focus-visible:bg-w-sand";
+const ATTACH_ROW = "relative z-1 flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left outline-hidden focus-visible:bg-w-sand";
 
 export function SendButton({ disabled, label = "Send", busy }: { disabled?: boolean; label?: string; busy?: boolean }) {
   const status = label === "Reply" ? "Replying" : label === "Answer" ? "Answering" : label === "Ask" ? "Asking" : "Sending";
@@ -2156,7 +2238,7 @@ export function SendButton({ disabled, label = "Send", busy }: { disabled?: bool
       aria-label={busy ? status : label}
       aria-busy={busy || undefined}
       title={label}
-      className={cn(CHUNKY, "inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-1.5 bg-w-teal px-2 text-w-xs font-semibold text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] hover:bg-w-teal2 active:translate-y-0.5 @[22rem]/composer:min-w-17 @[22rem]/composer:px-2.5 @[22rem]/composer:text-w-sm pointer-coarse:h-9 pointer-coarse:min-w-9")}
+      className={cn(CHUNKY, "inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-1.5 bg-w-action px-2 text-w-xs font-semibold text-w-onaction hover:bg-w-action-hover active:translate-y-0.5 @[22rem]/composer:min-w-17 @[22rem]/composer:px-2.5 @[22rem]/composer:text-w-sm touch:h-9 touch:min-w-9")}
     >
       <PaperPlaneRight size={14} weight="bold" />
       <span className="hidden @[22rem]/composer:inline">{busy ? <Shimmer>{status}</Shimmer> : label}</span>
@@ -2182,7 +2264,7 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
       <input ref={media} type="file" multiple accept="image/*,video/*" className="hidden" onChange={take} />
       <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
         <PopoverPrimitive.Trigger asChild>
-          <button type="button" aria-label="Add files" title={open ? undefined : "Add images or files"} className={cn("group/attach grid size-7 shrink-0 place-items-center rounded-lg text-w-text2 outline-hidden transition-colors duration-150 hover:bg-w-sand hover:text-w-strong data-[state=open]:bg-w-sand data-[state=open]:text-w-strong pointer-coarse:size-9", FOCUS)}>
+          <button type="button" aria-label="Add files" title={open ? undefined : "Add images or files"} className={cn("group/attach grid size-7 shrink-0 place-items-center rounded-lg text-w-text2 outline-hidden transition-colors duration-150 hover:bg-w-sand hover:text-w-strong data-[state=open]:bg-w-sand data-[state=open]:text-w-strong touch:size-9", FOCUS)}>
             <Plus size={15} weight="bold" className="transition-transform duration-200 ease-w-out group-data-[state=open]/attach:rotate-45 motion-reduce:transition-none" />
           </button>
         </PopoverPrimitive.Trigger>
@@ -2205,10 +2287,11 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
               const at = items.indexOf(document.activeElement as HTMLElement);
               items[(at + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
             }}
-            className={cn(MENU, "w-[min(18rem,calc(100vw-1.5rem))] p-1.5 outline-hidden")}
+            className={cn(MENU, "relative w-[min(18rem,calc(100vw-1.5rem))] p-1 outline-hidden")}
           >
+            <Glide hover="[role=menuitem]" className="rounded-lg bg-w-sand" />
             <button type="button" role="menuitem" onClick={() => pick(media.current)} className={ATTACH_ROW}>
-              <span className="grid size-9 shrink-0 place-items-center rounded-lg border-2 border-w-line2 bg-w-mint text-w-strong">
+              <span className="grid size-8 shrink-0 place-items-center rounded-md border border-w-line2 bg-w-mint text-w-strong">
                 <ImageSquare size={17} weight="duotone" />
               </span>
               <span className="min-w-0">
@@ -2217,7 +2300,7 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
               </span>
             </button>
             <button type="button" role="menuitem" onClick={() => pick(files.current)} className={ATTACH_ROW}>
-              <span className="grid size-9 shrink-0 place-items-center rounded-lg border-2 border-w-line2 bg-w-aqua text-w-strong">
+              <span className="grid size-8 shrink-0 place-items-center rounded-md border border-w-line2 bg-w-aqua text-w-strong">
                 <FileArrowUp size={17} weight="duotone" />
               </span>
               <span className="min-w-0">
@@ -2225,7 +2308,7 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
                 <span className="block text-w-xs text-w-muted">Docs, logs, PDFs and more</span>
               </span>
             </button>
-            <div aria-hidden className="mx-1 my-1.5 h-0.5 rounded-full bg-w-line" />
+            <div aria-hidden className="mx-1 my-1 h-px bg-w-line" />
             <p className="flex items-center gap-1 whitespace-nowrap px-2.5 pb-1 text-w-2xs text-w-muted">
               Drop or paste <Keycap size="sm">⌘</Keycap>
               <Keycap size="sm">V</Keycap>
@@ -2409,11 +2492,13 @@ export function useTurnOptions(agent: WorldAgent) {
       } catch {}
       return next;
     });
+  const allowedEfforts = CLI_EFFORTS[agent.cli] ?? [];
+  const validEffort = options.effort && allowedEfforts.some((item) => item.value === options.effort) ? options.effort : undefined;
   const effective: TurnOptions | undefined =
-    options.model || options.effort || options.fast
-      ? { model: options.model || undefined, effort: options.effort || undefined, fast: Boolean(options.fast) }
+    options.model || validEffort || options.fast
+      ? { model: options.model || undefined, effort: validEffort, fast: Boolean(options.fast) }
       : undefined;
-  return { options, update, effective };
+  return { options: validEffort === options.effort ? options : { ...options, effort: "" }, update, effective };
 }
 
 export function useComposerFocus(boxRef: RefObject<HTMLElement | null>) {

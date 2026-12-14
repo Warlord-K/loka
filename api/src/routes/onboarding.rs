@@ -67,7 +67,7 @@ pub async fn start(
             None => {
                 settle_default_cli(&state, &user, &agent).await?;
                 let mut begun = begun;
-                ask_goal(&state, &user, &agent, &mut begun, &intro).await?;
+                ask_connect(&state, &agent, &mut begun, &intro, user.0).await?;
             }
         }
     }
@@ -111,6 +111,11 @@ pub async fn answer(state: &AppState, user: &UserId, agent_id: Uuid, text: &str)
         goal_answer(state, user, &agent, &mut progress, text).await?;
         return Ok(true);
     }
+    if progress.step == Step::Connect {
+        let lead = if ob::connect_later(text) { "No problem, you can connect tools any time from Settings > Connections." } else { "Thanks, that helps." };
+        ask_goal(state, user, &agent, &mut progress, lead).await?;
+        return Ok(true);
+    }
     if ob::is_skip(text) {
         finish(state, user, &agent, &progress, true, "").await?;
         return Ok(true);
@@ -130,7 +135,7 @@ pub async fn answer(state: &AppState, user: &UserId, agent_id: Uuid, text: &str)
                     settle_default_cli(state, user, &agent).await?;
                     let agent = load(state, agent_id).await?;
                     let lead = if ready { "Everything I need is ready." } else { "That is enough to start; the rest can wait." };
-                    ask_goal(state, user, &agent, &mut progress, lead).await?;
+                    ask_connect(state, &agent, &mut progress, lead, user.0).await?;
                 }
             }
         }
@@ -223,7 +228,7 @@ pub async fn answer(state: &AppState, user: &UserId, agent_id: Uuid, text: &str)
             }
             offer_scan(state, user, &agent, &mut progress).await?;
         }
-        Step::Scan | Step::Starter | Step::Goal => {}
+        Step::Scan | Step::Starter | Step::Goal | Step::Connect => {}
     }
     Ok(true)
 }
@@ -283,6 +288,15 @@ pub async fn after_scan(state: &AppState, user: &UserId, agent_id: Uuid) -> Resu
     }
     let agent = load(state, agent_id).await?;
     ask_goal(state, user, &agent, &mut progress, "").await
+}
+
+async fn ask_connect(state: &AppState, agent: &WorldAgent, progress: &mut Onboarding, lead: &str, user: Uuid) -> Result<(), StatusCode> {
+    progress.step = Step::Connect;
+    state.world.set_onboarding(user, progress).await.map_err(internal)?;
+    let lead = if lead.is_empty() { String::new() } else { format!("{lead}\n\n") };
+    let google = loka_shared::connections::google_oauth_configured();
+    let body = format!("{lead}{}\n\n{}", ob::CONNECT_QUESTION, ob::connect_cards(google));
+    say(state, agent, &body, choices(vec![ob::CONNECT_DONE.to_string(), ob::CONNECT_LATER.to_string()]), Step::Connect).await
 }
 
 async fn ask_goal(state: &AppState, user: &UserId, agent: &WorldAgent, progress: &mut Onboarding, lead: &str) -> Result<(), StatusCode> {
@@ -370,6 +384,8 @@ async fn finish(state: &AppState, user: &UserId, before: &WorldAgent, progress: 
         " One thing before I can think: I need an execution device. Open Settings with the gear at the top right and connect this computer under Devices.".to_string()
     };
     let goal = progress.goal.as_deref().filter(|g| !g.trim().is_empty());
+    let connected = connected_tools(state, user.0).await;
+    write_welcome(state, user.0, &agent).await;
     let body = if skipped {
         format!(
             "No problem, I kept my defaults: {} {}. You can change my CLI, model and persona any time in my Settings tab.{device} Say hi whenever you are ready.",
@@ -406,6 +422,7 @@ async fn finish(state: &AppState, user: &UserId, before: &WorldAgent, progress: 
                     "persona_changed": progress.changed.iter().any(|c| c == "persona"),
                     "starter_team": progress.changed.iter().any(|c| c == "starter_team"),
                     "goal": goal,
+                    "connected": connected,
                     "has_device": has_device,
                     "quiet": true,
                 })),
@@ -414,6 +431,35 @@ async fn finish(state: &AppState, user: &UserId, before: &WorldAgent, progress: 
         .await
         .map_err(internal)?;
     Ok(())
+}
+
+async fn connected_tools(state: &AppState, user: Uuid) -> Vec<String> {
+    let Ok(Some(org)) = state.world.active_org(user).await else {
+        return Vec::new();
+    };
+    state
+        .world
+        .list_connections(user, org)
+        .await
+        .map(|list| list.into_iter().filter(|c| c.state == "connected" || c.state == "pending").map(|c| c.provider).collect())
+        .unwrap_or_default()
+}
+
+async fn write_welcome(state: &AppState, user: Uuid, agent: &WorldAgent) {
+    let page = loka_shared::reports::NewReport {
+        owner_user_id: user,
+        by: loka_shared::reports::ReportActor::Agent(agent.id),
+        title: ob::WELCOME_TITLE.to_string(),
+        body: ob::welcome_page(&agent.name),
+        folder: None,
+        tags: vec![ob::WELCOME_TAG.to_string()],
+        visibility: None,
+        pinned: true,
+        task_id: None,
+    };
+    if let Err(err) = state.world.create_report(page).await {
+        tracing::warn!(error = %err, "could not write the welcome page");
+    }
 }
 
 async fn apply(state: &AppState, user: &UserId, id: Uuid, update: AgentUpdate) -> Result<Result<(), String>, StatusCode> {

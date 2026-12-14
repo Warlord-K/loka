@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, memo } from "react";
+import { Fragment, memo, useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   activeKey,
@@ -25,10 +25,11 @@ import {
   updateGroup,
 } from "@/lib/companion";
 import { cn } from "@/lib/utils";
+import { playArrival } from "../arrive";
 import { AwayCard } from "../away-card";
 import { BrowserViews } from "../browser-view";
 import { ConfirmDialog, ConfirmHost } from "../confirm-dialog";
-import { DesktopCommandPalette } from "../desktop-command-palette";
+import { DesktopCommandPalette, type PaletteContext } from "../desktop-command-palette";
 import { DockMenu, NewTabMenu, SourceMenu, TabGroupMenu, TabListMenu } from "../dock-menu";
 import { FindBar } from "../find-bar";
 import { GlobalDictation } from "../global-dictation";
@@ -43,6 +44,7 @@ import { QuoteSelection } from "../quote";
 import { ownsAgent } from "../scope";
 import { ShortcutSheet } from "../shortcuts";
 import { TodoPeek } from "../todos-ui";
+import { ListPeekHost } from "../items-ui";
 import { SpeechPill } from "../voice-ui";
 import { WorldSplash } from "../world-splash";
 import { focusCompanionTabButton } from "./helpers";
@@ -73,6 +75,34 @@ export const ShellOverlays = memo(function ShellOverlays() {
   const activePaneIndex = activeTabKey ? paneOf(companionStore.companion, activeTabKey) : -1;
   const activePane = activePaneIndex >= 0 ? companionStore.companion.panes[activePaneIndex] : null;
   const visibleActiveTabs = activePane ? companionStore.visiblePaneTabs(activePane) : [];
+  const activeTab = activePane?.tabs.find((t) => t.key === activeTabKey) ?? null;
+  const viewReport =
+    activeTab?.kind === "view" && (activeTab.id === "pages" || activeTab.id === "workspaces")
+      ? activeTab.id === "pages"
+        ? nav.reports && nav.reports.collection !== "workspaces" && !nav.reports.workspace ? nav.reports : nav.pagesReport
+        : nav.reports && (nav.reports.collection === "workspaces" || nav.reports.workspace) ? nav.reports : nav.workspacesReport
+      : null;
+  const chatAgentId =
+    activeTab?.kind === "view" && activeTab.id === "chat" && !nav.chatLast.channelId ? nav.chatLast.agentId : activeTab?.kind === "agent" ? activeTab.id : null;
+  const chatAgent = chatAgentId ? agents.find((a) => a.id === chatAgentId) ?? null : null;
+  const paletteContext: PaletteContext | null =
+    !activeTab?.id || nav.benchOver
+      ? null
+      : viewReport
+        ? viewReport.id
+          ? {
+              kind: "report",
+              id: viewReport.id,
+              title: (viewReport.detail?.report.title ?? viewReport.title ?? activeTab.title ?? "").trim() || "This page",
+            }
+          : null
+      : activeTab.kind === "report" && !activeTab.target
+        ? { kind: "report", id: activeTab.id, title: activeTab.title?.trim() || "This page" }
+        : activeTab.kind === "quest"
+          ? { kind: "quest", id: activeTab.id, title: activeTab.title?.trim() || "This task" }
+          : chatAgent
+            ? { kind: "agent", id: chatAgent.id, title: chatAgent.name }
+            : null;
   const activePaneStacked = activePane
     ? companionStore.companion.panes.some((p, i) => i !== activePaneIndex && p.region === "center" && p.column === activePane.column)
     : false;
@@ -129,7 +159,7 @@ export const ShellOverlays = memo(function ShellOverlays() {
         {nav.notesOpen && (
           <Fragment key="notes">
             <div className="absolute inset-0 z-45" onPointerDown={nav.closeNotes} />
-            <motion.div {...POPOVER_MOTION} className={cn("absolute z-50 flex max-h-[min(70vh,36rem)] w-[min(24rem,calc(100%-1.5rem))]", bare ? "left-3 top-14 origin-top-left" : "right-2 top-2 origin-top-right")}>
+            <motion.div {...POPOVER_MOTION} className={cn("absolute z-50 flex max-h-[min(70vh,36rem)] w-[min(24rem,calc(100%-1.5rem))]", bare ? "left-3 top-14 origin-top-left" : "right-2 top-2 origin-top-right md:max-lg:bottom-2 md:max-lg:left-2 md:max-lg:right-auto md:max-lg:top-auto md:max-lg:origin-bottom-left")}>
               <NotificationsPanel notes={notes} agents={agents} onChanged={loadNotes} onClose={nav.closeNotes} onOpenAgent={nav.openAgent} />
             </motion.div>
           </Fragment>
@@ -175,6 +205,8 @@ export const ShellOverlays = memo(function ShellOverlays() {
         )}
       </AnimatePresence>
 
+      <ListPeekHost meId={me?.id ?? null} canWrite={canWrite} />
+
       <SpeechPill status={voice.speechStatus} talk={voice.talk.state} onCancel={voice.talk.cancel} />
       <GlobalDictation />
       <AwayCard meId={me?.id ?? null} agents={agents} ready={(engine.inside || nav.windowOpen) && canWrite} hold={() => homeInFront.current} onAway={nav.setAwayDigest} openRequest={nav.awayRequest} />
@@ -183,6 +215,7 @@ export const ShellOverlays = memo(function ShellOverlays() {
 
       <DesktopCommandPalette
         open={nav.paletteOpen}
+        context={paletteContext}
         initialSearch={nav.paletteQuery}
         canWorkshop={canWrite}
         onOpenWorkshop={() => {
@@ -355,6 +388,14 @@ export const ShellGlobalOverlays = memo(function ShellGlobalOverlays() {
   const companionStore = useWorldCompanionSlice();
   const engine = useWorldEngineSlice();
   const { desktopApp } = useWorldChromeSlice();
+  const splashUp = engine.engineGen === 0 || !companionStore.restoreSettled || !data.loaded;
+  const splashShown = useRef(splashUp);
+  const { splashGone, setSplashGone } = engine;
+  useEffect(() => {
+    if (splashUp || splashGone) return;
+    setSplashGone(true);
+    if (splashShown.current) playArrival(document, 140);
+  }, [splashUp, splashGone, setSplashGone]);
   return (
     <>
       <div className="pointer-events-none fixed inset-x-0 top-[max(0.625rem,env(safe-area-inset-top))] z-99 flex justify-center px-3 sm:px-4">
@@ -366,7 +407,7 @@ export const ShellGlobalOverlays = memo(function ShellGlobalOverlays() {
         bannerHeight={data.bannerHeight}
         avoidBottom={desktopApp && (nav.browserFrontRef.current || allTabs(companionStore.companion).some((t) => t.kind === "web" && tabShown(companionStore.companion, t.key)))}
       />
-      <AnimatePresence>{(engine.engineGen === 0 || !companionStore.restoreSettled || !data.loaded) && <WorldSplash key="splash" exit />}</AnimatePresence>
+      <AnimatePresence>{splashUp && <WorldSplash key="splash" exit />}</AnimatePresence>
     </>
   );
 });

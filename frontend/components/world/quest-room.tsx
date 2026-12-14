@@ -3,7 +3,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { ArrowRight, ArrowSquareOut, CaretDown, CaretRight, Check, CheckCircle, Clock, ClockCounterClockwise, GitMerge, GitPullRequest, HandPalm, Hourglass, Link as LinkIcon, ListChecks, Play, Robot, Scales, SidebarSimple, SquaresFour, TerminalWindow, WarningCircle } from "@phosphor-icons/react";
+import { ArrowRight, ArrowSquareOut, Article, CaretDown, CaretRight, Check, CheckCircle, Clock, ClockCounterClockwise, GitMerge, GitPullRequest, HandPalm, Hourglass, Info, Link as LinkIcon, ListChecks, Note, Play, Robot, Scales, SidebarSimple, SquaresFour, TerminalWindow, UsersThree, WarningCircle, type Icon } from "@phosphor-icons/react";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { AgentProfileAvatar } from "./profile-card";
 import { CliMark } from "./runtime-controls";
@@ -22,10 +22,10 @@ import {
 } from "@/lib/world-cache-guard";
 import { getWorldScopeTag, runTextQueryOptions, seedQuestRoomCache, usePeopleQuery, useSwitchTaskModel, useTaskReasoningQuery, useUpdateTaskReasoning, useWorldScopeTag } from "@/lib/world-queries";
 import { causeLabel, compactNumber, formatUsage, WAITING_FOR_DISK, worldApi, WorldApiError, type AgentMessage, type QuestPart, type QuestRoomPage, type QuestRoomTask, type QuestTiming, type RunEvent, type SessionBrief, type SessionRun, type WorldAgent, type WorldEvent } from "@/lib/world";
-import { APP_HIDE, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, ICON_BTN, LIFT, PILL_DANGER, PILL_INFO, PILL_NEUTRAL, PILL_OK, PILL_WARN, WINDOW } from "./styles";
+import { APP_HIDE, BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, ICON_BTN, PILL_DANGER, PILL_INFO, PILL_NEUTRAL, PILL_OK, PILL_WARN, WINDOW } from "./styles";
 import { AskChoices, AttachButton, AttachmentGrid, CornerCopy, DropHint, DayDivider, DayPill, MessageStamp, NewMessagesPill, PendingStrip, PrChip, QuestCard, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom } from "./chat-kit";
 import { ReportCard, ROLE_LABEL, RunTurn, runIsLive, StatusLine, useEscape, useWorldRefresh, type Progress } from "./panels";
-import { formatTiming, paceLabel, personName, StatusIcon, statusLabel } from "./quest-ui";
+import { formatTiming, paceLabel, personName, StatusBadge, StatusIcon, statusLabel } from "./quest-ui";
 import { TaskContextSummary, useAgentContext } from "./context-control";
 import { Shimmer } from "./work-ui";
 import { stripControlBlocks, useLiveRun } from "@/lib/live-stream";
@@ -121,7 +121,7 @@ function TaskSpendSummary({
             setOpen(true);
           }}
           onMouseLeave={scheduleClose}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border-2 border-w-line2 bg-w-paper px-2 py-1 font-mono text-w-xs tabular-nums text-w-text shadow-[0_1px_0_rgb(var(--w-ink)/0.14)] hover:border-w-ink hover:bg-w-sand hover:text-w-strong active:translate-y-px active:shadow-none"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border-2 border-w-sky/45 bg-w-sky/10 px-2 py-1 font-mono text-w-xs tabular-nums text-w-text shadow-[0_1px_0_rgb(var(--w-ink)/0.14)] hover:border-w-sky/70 hover:bg-w-sky/15 hover:text-w-strong active:translate-y-px active:shadow-none"
         >
           {costLabel && <span className="font-semibold text-w-strong">{costLabel}</span>}
           {costLabel && tokenLabel && <span aria-hidden className="text-w-faint">·</span>}
@@ -189,7 +189,8 @@ function timelineEventMeta(e: WorldEvent) {
   if (e.type === "task.plan_ready" || e.type === "task.plan_redirected") return { icon: ListChecks, tile: "border-w-warn/45 bg-w-lemon text-w-warn" };
   if (e.type === "quest.waiting" || e.type === "run.waiting") return { icon: Hourglass, tile: "border-w-line2 bg-w-sand text-w-text2" };
   if (e.type === "task.started" || e.type === "quest.wait_resumed") return { icon: Play, tile: "border-w-teal/45 bg-w-aqua text-w-link" };
-  if (e.type === "milestones.updated") return { icon: ListChecks, tile: "border-w-line2 bg-w-sand text-w-text2" };
+  if (e.type === "milestones.updated") return { icon: ListChecks, tile: "border-w-warn/45 bg-w-lemon text-w-warn" };
+  if (e.type === "harness.issue") return { icon: WarningCircle, tile: "border-w-danger/45 bg-w-rose text-w-danger" };
   return { icon: ClockCounterClockwise, tile: "border-w-line2 bg-w-sand text-w-muted" };
 }
 
@@ -234,7 +235,7 @@ const TimelineEventRow = memo(function TimelineEventRow({
 
     if (settled) {
       return (
-        <div className={cn(LIFT, "flex max-w-[min(100%,44rem)] items-center gap-2.5 rounded-xl bg-w-card px-3 py-2 text-w-xs text-w-text2")}>
+        <div className="flex w-full items-center gap-2.5 rounded-lg border border-w-line bg-w-card/60 px-3 py-2 text-w-xs text-w-text2">
           <span className="grid size-6 shrink-0 place-items-center rounded-lg border border-w-ok/40 bg-w-mint text-w-ok">
             <CheckCircle size={13} weight="bold" aria-hidden />
           </span>
@@ -248,7 +249,7 @@ const TimelineEventRow = memo(function TimelineEventRow({
     }
 
     return (
-      <section aria-label="Needs your decision" className="max-w-[min(100%,44rem)] rounded-xl border-2 border-w-warn/70 bg-w-lemon/75 px-3.5 py-3 shadow-[0_2px_0_rgb(var(--w-ink))]">
+      <section aria-label="Needs your decision" className="w-full rounded-lg border border-w-warn/60 bg-w-lemon/60 px-3.5 py-3">
         <div className="flex flex-wrap items-center gap-2 text-w-xs">
           {agent ? (
             <button
@@ -329,7 +330,7 @@ const TimelineEventRow = memo(function TimelineEventRow({
   }
 
   return (
-    <div className={cn(LIFT, "flex max-w-[min(100%,44rem)] items-center gap-2.5 rounded-xl bg-w-card px-2.5 py-1.5 text-w-xs text-w-text2")}>
+    <div className="flex w-full items-center gap-2.5 rounded-lg border border-w-line bg-w-card/60 px-2.5 py-1.5 text-w-xs text-w-text2">
       <span className={cn("grid size-6 shrink-0 place-items-center rounded-lg border", meta.tile)}>
         <Icon size={12} weight="bold" aria-hidden />
       </span>
@@ -352,7 +353,7 @@ const TimelineEventRow = memo(function TimelineEventRow({
   );
 });
 
-const RAIL_CARD = cn(LIFT, "rounded-xl bg-w-card p-3.5");
+const RAIL_CARD = "rounded-lg border border-w-line bg-w-card/60 p-3.5";
 
 type RoomView = "timeline" | "reasoning" | "changes" | "outputs" | "sessions";
 
@@ -762,12 +763,12 @@ function RunCard({
     <div className="@container/run space-y-2">
       <div
         className={cn(
-          "overflow-hidden rounded-xl border-2 bg-w-card transition-[border-color,box-shadow] duration-200 ease-w-out",
+          "overflow-hidden rounded-lg border bg-w-card/70 transition-[border-color] duration-200 ease-w-out",
           live
-            ? "border-w-teal shadow-[0_2px_0_rgb(var(--w-teal)/0.28)]"
+            ? "border-w-teal/70"
             : isCompleted
-              ? "border-w-line2 shadow-[0_2px_0_rgb(var(--w-ink)/0.1)] hover:border-w-ink/45"
-              : "border-w-danger/65 shadow-[0_2px_0_rgb(var(--w-danger)/0.18)]",
+              ? "border-w-line hover:border-w-line2"
+              : "border-w-danger/50",
         )}
       >
         <div
@@ -910,7 +911,7 @@ const MessageRow = memo(function MessageRow({ message, taskId, meId, byId, membe
   onOpenSession: (sessionId: string) => void;
 }) {
   const meta = message.meta ?? {};
-  if (meta.kind === "quest") return <QuestCard meta={meta} body={message.body} handles={handles} onOpenAgent={onOpenAgent} onOpenSession={onOpenSession} />;
+  if (meta.kind === "quest") return <QuestCard meta={meta} body={message.body} handles={handles} onOpenAgent={onOpenAgent} onOpenSession={onOpenSession} fullWidth />;
   const human = message.author_kind === "user";
   const mine = human && !!meId && message.author_user_id === meId;
   const agent = byId.get(message.author_agent_id ?? message.agent_id);
@@ -919,7 +920,7 @@ const MessageRow = memo(function MessageRow({ message, taskId, meId, byId, membe
   const body = withoutQuestLink(message.body, taskId);
   const said = message.kind === "answer" && !human ? `${who} answered` : who;
   return (
-    <div data-message-id={message.id} className={cn("group relative max-w-[min(92%,40rem)] select-text rounded-lg border-2 border-w-ink px-3 py-2 text-w-base leading-relaxed", mine ? "ml-auto bg-w-teal/15" : "bg-w-card")}>
+    <div data-message-id={message.id} className={cn("group relative w-full select-text rounded-lg border border-w-line px-3 py-2 text-w-base leading-relaxed", mine ? "bg-w-teal/10" : "bg-w-card/70")}>
       <MessageToolbar actions={{ copy: body, link: message.id }} className="right-2" />
       <p className={cn("mb-0.5 text-w-xs font-semibold", mine ? "text-w-link" : "text-w-muted")}>
         {human ? (meta.room_only ? `${who} in the room` : `${who} to ${byId.get(message.agent_id)?.name ?? "the agent"}`) : said}
@@ -942,22 +943,21 @@ function targetName(value: string, targets: ComposerTarget[]): string {
 
 function CrewStrip({ crew, byId, selected, canSteer, onFocus, onSteer, modelSwitch }: { crew: CrewEntry[]; byId: Map<string, WorldAgent>; selected: string | null; canSteer: (entry: CrewEntry) => boolean; onFocus: (key: string) => void; onSteer: (entry: CrewEntry) => void; modelSwitch?: { entryKey: string; content: React.ReactNode } }) {
   return (
-    <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto px-3 py-2 scrollbar-none @lg/room:px-5 [&::-webkit-scrollbar]:hidden">
+    <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto py-1.5 scrollbar-none [&::-webkit-scrollbar]:hidden">
       {crew.map((entry) => {
         const agent = entry.agentId ? byId.get(entry.agentId) : undefined;
         const live = LIVE_STATES.includes(entry.state);
         return (
-          <div key={entry.key} className={cn("flex shrink-0 items-center rounded-lg border-2 bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]", selected === entry.key ? "border-w-teal" : "border-w-ink")}>
-            <button type="button" aria-pressed={selected === entry.key} onClick={() => onFocus(entry.key)} className={cn("flex items-center gap-2 rounded-l-md px-2 py-1.5 text-left", FOCUS)}>
-              {agent ? <AgentFace agent={agent} size={24} /> : entry.kind === "person" ? <PersonAvatar id={entry.id} name={entry.name} size={24} soft /> : <Robot size={18} className="text-w-muted" />}
-              <span className="min-w-0">
-                <span className="block max-w-32 truncate text-w-xs font-semibold text-w-strong">{entry.name}</span>
-                <span className={cn("block max-w-40 truncate text-w-2xs", live ? "text-w-link" : "text-w-muted")}>{live ? <Shimmer>{entry.detail}</Shimmer> : entry.detail}</span>
-              </span>
+          <div key={entry.key} className={cn("flex h-8 shrink-0 items-center rounded-md border bg-w-card/70 transition-colors", selected === entry.key ? "border-w-teal" : "border-w-line hover:border-w-line2")}>
+            <button type="button" aria-pressed={selected === entry.key} onClick={() => onFocus(entry.key)} title={`${entry.name} · ${entry.detail}`} className={cn("flex h-full items-center gap-1.5 rounded-l-md pl-1 pr-2 text-left", FOCUS)}>
+              {agent ? <AgentFace agent={agent} size={20} /> : entry.kind === "person" ? <PersonAvatar id={entry.id} name={entry.name} size={20} soft /> : <Robot size={16} className="text-w-muted" />}
+              <span className="max-w-28 truncate text-w-xs font-medium text-w-strong">{entry.name}</span>
+              {live && <Shimmer className="hidden text-w-2xs text-w-link @3xl/room:inline">{entry.detail}</Shimmer>}
             </button>
             {modelSwitch?.entryKey === entry.key && modelSwitch.content}
             {canSteer(entry) && (
-              <button type="button" onClick={() => onSteer(entry)} className={cn("mr-1 border-l border-w-line2 px-2 py-1 text-w-2xs font-semibold text-w-link hover:bg-w-sand", FOCUS)}>
+              <button type="button" onClick={() => onSteer(entry)} className={cn(FOCUS, "mr-0.5 inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-w-2xs font-medium text-w-link transition-colors hover:bg-w-aqua/60")}>
+                <HandPalm size={11} weight="bold" aria-hidden />
                 {entry.sessionId && live ? "Steer" : "Message"}
               </button>
             )}
@@ -1160,15 +1160,12 @@ function QuestComposer({
     <div hidden={hidden} className="space-y-2">
       {targets.length > 0 ? (
         <>
-          <div className="flex flex-wrap items-center gap-2">
-            <WSelect ariaLabel="Who gets your message" size="sm" className="min-w-0 flex-1 @lg:max-w-64 @lg:flex-none" value={chosen} onChange={setTarget} options={targets} />
-            {steering && (
-              <label className="flex items-center gap-1.5 text-w-xs text-w-text2">
-                <input type="checkbox" checked={interrupt} onChange={(event) => setInterrupt(event.target.checked)} className="accent-w-alert" />
-                Stop the current step first
-              </label>
-            )}
-          </div>
+          {steering && (
+            <label className="flex items-center gap-1.5 text-w-xs text-w-text2">
+              <input type="checkbox" checked={interrupt} onChange={(event) => setInterrupt(event.target.checked)} className="accent-w-alert" />
+              Stop the current step first
+            </label>
+          )}
           <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.12)] has-[textarea:focus]:border-w-ink has-[textarea:focus]:shadow-[0_2px_0_rgb(var(--w-ink))]" {...(chosen === "main" ? files.dropProps : {})}>
           {chosen === "main" && <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />}
           {chosen === "main" && <DropHint show={files.dragging} />}
@@ -1177,7 +1174,21 @@ function QuestComposer({
             <VoiceField
               composer
               tools={{
-                start: chosen === "main" ? <AttachButton onFiles={files.add} /> : undefined,
+                start: (
+                  <>
+                    {chosen === "main" && <AttachButton onFiles={files.add} />}
+                    {targets.length > 1 && (
+                      <WSelect
+                        ariaLabel="Who gets your message"
+                        size="sm"
+                        className="max-w-48 border-transparent! bg-transparent! shadow-none! hover:bg-w-sand!"
+                        value={chosen}
+                        onChange={setTarget}
+                        options={targets}
+                      />
+                    )}
+                  </>
+                ),
                 end: <SendButton busy={sending} disabled={(!text.trim() && !(chosen === "main" && files.ready.length)) || sending || files.uploading} />,
               }}
               placeholder={
@@ -2189,7 +2200,7 @@ export function QuestRoom({
                 onOpenAgent={onOpenAgent}
               />
               {cards.map((card, j) => (
-                <div key={j} className="max-w-[min(92%,40rem)]">
+                <div key={j} className="w-full">
                   <ReportCard card={card} handles={handles} onOpenAgent={onOpenAgent} />
                 </div>
               ))}
@@ -2219,7 +2230,7 @@ export function QuestRoom({
         );
       })}
       {clarification && (
-        <div className="max-w-[min(92%,40rem)] rounded-xl border-2 border-w-teal bg-w-aqua/50 px-3 py-2.5">
+        <div className="w-full rounded-xl border-2 border-w-teal bg-w-aqua/50 px-3 py-2.5">
           <p className="text-w-xs font-semibold text-w-link">Your answer is needed before this task continues</p>
           <div className="mt-1 text-w-sm text-w-text">
             <RichText text={clarification.body} handles={handles} onOpenAgent={onOpenAgent} />
@@ -2321,11 +2332,11 @@ export function QuestRoom({
     };
     return (
       <section aria-label="Task room" className="flex min-h-0 flex-1 flex-col">
-        <div className="shrink-0 border-b-2 border-dashed border-w-line2 px-3 py-2">
-          <p className="flex items-center gap-1.5 text-w-xs font-semibold text-w-muted">
-            {task && <StatusIcon status={task.status} size={12} />}
-            Task room{task ? ` · ${statusLabel(task.status)}` : ""}
-          </p>
+        <div className="shrink-0 border-b border-w-line px-3 py-2">
+          <div className="flex items-center gap-1.5 text-w-xs font-semibold text-w-muted">
+            <span>Task room</span>
+            {task && <StatusBadge status={task.status} size={11} />}
+          </div>
           <div className="mt-0.5 flex items-center gap-2">
             <h3 className="min-w-0 flex-1 truncate text-w-base font-semibold text-w-strong">{gone ? "Task unavailable" : task?.title ?? <span className="inline-block motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]"><Shimmer>Opening the room</Shimmer></span>}</h3>
             {!gone && (
@@ -2408,14 +2419,17 @@ export function QuestRoom({
 
 
   const railCard = RAIL_CARD;
-  const railHeading = (text: React.ReactNode) => <h3 className="mb-2.5 flex items-center gap-1.5 text-w-sm font-semibold text-w-strong">{text}</h3>;
+  const railHeading = (icon: Icon, text: React.ReactNode, tone: string) => {
+    const Glyph = icon;
+    return <h3 className="mb-2.5 flex items-center gap-1.5 text-w-sm font-semibold text-w-strong"><Glyph size={15} weight="duotone" className={tone} />{text}</h3>;
+  };
   const countedMilestones = task?.milestones.filter((milestone) => milestone.status !== "skipped") ?? [];
   const completedMilestones = countedMilestones.filter((milestone) => milestone.status === "done").length;
   const nextMilestone = countedMilestones.find((milestone) => milestone.status !== "done") ?? null;
   const details = task ? (
     <div className="flex flex-col gap-4">
       <section aria-label="Details" className={cn(railCard, "order-3")}>
-        {railHeading("Details")}
+        {railHeading(Info, "Details", "text-w-indigo")}
         <dl className="space-y-2 text-w-xs">
           {personAssigneeId && (
             <div className="flex items-center justify-between gap-3">
@@ -2475,7 +2489,7 @@ export function QuestRoom({
           {main && (
             <div className="flex items-center justify-between gap-3 pt-0.5">
               <dt className="shrink-0 text-w-muted">Context</dt>
-              <dd className="min-w-0">
+              <dd className="min-w-0 rounded-md border border-w-violet/35 bg-w-violet/10 px-1 py-0.5">
                 <TaskContextSummary
                   level={main.quest_context ?? "lean"}
                   inherited
@@ -2488,7 +2502,7 @@ export function QuestRoom({
           {usage && (
             <div className="flex items-center justify-between gap-3">
               <dt className="shrink-0 text-w-muted">Spent</dt>
-              <dd className="min-w-0">
+              <dd className="min-w-0 rounded-md bg-w-sky/10">
                 <TaskSpendSummary
                   cost={cost}
                   tokens={tokens}
@@ -2504,7 +2518,7 @@ export function QuestRoom({
       </section>
       {task.handoff_note && (
         <section aria-label="Handoff note" className={cn(railCard, "order-2")}>
-          {railHeading("Handoff note")}
+          {railHeading(Note, "Handoff note", "text-w-warn")}
           <div className="rounded-lg border border-w-line bg-w-field/70 px-3 py-2 text-w-sm leading-relaxed text-w-text">
             <RichText text={task.handoff_note} handles={handles} onOpenAgent={onOpenAgent} />
           </div>
@@ -2513,7 +2527,7 @@ export function QuestRoom({
       {task.description && (
         <section aria-label="Brief" className={cn(railCard, "order-1")}>
           <div className="mb-2 flex items-center justify-between gap-2">
-            <h3 className="text-w-sm font-semibold text-w-strong">Brief</h3>
+            <h3 className="flex items-center gap-1.5 text-w-sm font-semibold text-w-strong"><Article size={15} weight="duotone" className="text-w-sky" />Brief</h3>
             <button
               type="button"
               onClick={() => setBriefOpen((open) => !open)}
@@ -2539,9 +2553,9 @@ export function QuestRoom({
       {task.milestones.length > 0 && (
         <section aria-label="Checklist" className={cn(railCard, "order-0")}>
           <h3 className="mb-2.5 flex items-center justify-between gap-3 text-w-sm font-semibold text-w-strong">
-            <span>Checklist</span>
+            <span className="flex items-center gap-1.5"><ListChecks size={15} weight="duotone" className="text-w-ok" />Checklist</span>
             {countedMilestones.length > 0 && (
-              <span className="rounded-[0.25rem] bg-w-sand px-1.5 py-0.5 text-w-2xs font-semibold tabular-nums text-w-text2">
+              <span className="rounded-[0.25rem] border border-w-ok/35 bg-w-mint px-1.5 py-0.5 text-w-2xs font-semibold tabular-nums text-w-ok">
                 {completedMilestones}/{countedMilestones.length} complete
               </span>
             )}
@@ -2556,16 +2570,16 @@ export function QuestRoom({
               className="h-1 overflow-hidden rounded-[0.125rem] bg-w-sand"
             >
               <span
-                className="block h-full origin-left rounded-[0.125rem] bg-w-teal transition-transform duration-150 ease-w-out motion-reduce:transition-none"
+                className="block h-full origin-left rounded-[0.125rem] bg-w-ok transition-transform duration-150 ease-w-out motion-reduce:transition-none"
                 style={{ transform: `scaleX(${completedMilestones / countedMilestones.length})` }}
               />
             </div>
           )}
           {nextMilestone && (
-            <p className="mt-2 flex items-center gap-2 text-w-xs text-w-text2">
+            <p className="mt-2 flex items-center gap-2 rounded-md border border-w-warn/30 bg-w-lemon/55 px-2 py-1.5 text-w-xs text-w-text2">
               <StatusIcon status={nextMilestone.status} size={12} />
               <span className="min-w-0 flex-1 truncate font-medium text-w-strong">{nextMilestone.title}</span>
-              <span className="shrink-0 text-w-muted">Next</span>
+              <span className="shrink-0 font-semibold text-w-warn">Next</span>
             </p>
           )}
           <CollapsibleDisclosure
@@ -2580,7 +2594,7 @@ export function QuestRoom({
       )}
       {!!task.parts?.length && (
         <section aria-label="Parts" className={cn(railCard, "order-4")}>
-          {railHeading(<>Parts <span className="tabular-nums">{task.parts.filter((part) => part.status === "done").length}/{task.parts.filter((part) => part.status !== "cancelled").length}</span></>)}
+          {railHeading(SquaresFour, <>Parts <span className="tabular-nums">{task.parts.filter((part) => part.status === "done").length}/{task.parts.filter((part) => part.status !== "cancelled").length}</span></>, "text-w-violet")}
           <ul className="max-h-48 space-y-1.5 overflow-y-auto">
             {task.parts.map((part) => (
               <li key={part.id} className="flex items-center gap-2 rounded-lg px-1.5 py-1 text-w-xs hover:bg-w-sand/60">
@@ -2600,7 +2614,7 @@ export function QuestRoom({
       )}
       {!gone && (
         <section aria-label="Members" className={cn(railCard, "order-5")}>
-          {railHeading("People in this room")}
+          {railHeading(UsersThree, "People in this room", "text-w-orange")}
           <MembersBar
             crew={crewStripEntries}
             byId={byId}
@@ -2640,15 +2654,15 @@ export function QuestRoom({
       />
     ),
   } : undefined;
-  const roomViews: { value: RoomView; label: string; count?: number }[] = [
-    { value: "timeline", label: "Timeline" },
-    ...(persistentEnabled ? [{ value: "reasoning" as const, label: "Reasoning", count: reasoningLedger?.attempts.length ?? reasoningAttempt }] : []),
-    { value: "changes", label: "Changes", count: (task?.pr_url ? 1 : 0) + (task?.parts?.length ?? 0) },
-    { value: "outputs", label: "Outputs", count: outputCards.length + (showResultFallback ? 1 : 0) },
-    { value: "sessions", label: "Sessions", count: visibleSessions.length },
+  const roomViews: { value: RoomView; label: string; icon: Icon; tone: string; count?: number }[] = [
+    { value: "timeline", label: "Timeline", icon: ClockCounterClockwise, tone: "text-w-sky" },
+    ...(persistentEnabled ? [{ value: "reasoning" as const, label: "Reasoning", icon: Robot, tone: "text-w-violet", count: reasoningLedger?.attempts.length ?? reasoningAttempt }] : []),
+    { value: "changes", label: "Changes", icon: GitPullRequest, tone: "text-w-indigo", count: (task?.pr_url ? 1 : 0) + (task?.parts?.length ?? 0) },
+    { value: "outputs", label: "Outputs", icon: CheckCircle, tone: "text-w-ok", count: outputCards.length + (showResultFallback ? 1 : 0) },
+    { value: "sessions", label: "Sessions", icon: TerminalWindow, tone: "text-w-orange", count: visibleSessions.length },
   ];
   const roomNavigation = task ? (
-    <div role="tablist" aria-label="Task room view" className="flex min-w-80 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-none">
+    <div role="tablist" aria-label="Task room view" className="flex min-w-0 flex-1 basis-64 items-center gap-0.5 overflow-x-auto pr-4 scrollbar-none [mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)]">
       {roomViews.map((view) => (
         <button
           key={view.value}
@@ -2670,12 +2684,13 @@ export function QuestRoom({
             event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=tab]")[next]?.focus();
           }}
           className={cn(
-            "relative flex h-9 shrink-0 items-center gap-1.5 px-3 text-w-xs font-medium transition-colors after:absolute after:inset-x-3 after:bottom-0 after:h-0.5 after:rounded-t-sm after:bg-transparent after:transition-colors",
+            "relative flex h-9 shrink-0 items-center gap-1.5 px-3 text-w-xs font-medium transition-colors touch:h-11 after:absolute after:inset-x-3 after:bottom-0 after:h-0.5 after:rounded-t-sm after:bg-transparent after:transition-colors",
             FOCUS,
             roomView === view.value && narrowTab === "room" ? "font-semibold text-w-strong after:bg-w-teal" : "text-w-muted hover:text-w-text hover:after:bg-w-line2",
           )}
         >
-          {view.label}
+          <view.icon size={13} weight="duotone" className={view.tone} />
+          <span className={roomView === view.value && narrowTab === "room" ? undefined : "sr-only @md/room:not-sr-only"}>{view.label}</span>
           {!!view.count && <span className="font-mono text-w-3xs tabular-nums text-w-faint">{view.count}</span>}
         </button>
       ))}
@@ -2787,13 +2802,13 @@ export function QuestRoom({
   const resumeText = resumeNote ?? (task?.resume?.mode === "fresh" ? "Its session is gone. Resuming opens a fresh one on the same branch and hands over the last report." : "Resuming carries on in the same session and task folder.");
   return (
     <div role={pane ? "region" : "dialog"} aria-modal={pane ? undefined : true} aria-label="Task room" className={cn(WINDOW, "@container/room pointer-events-auto flex h-full w-full min-w-0 flex-col overflow-hidden", pane && "border-0 shadow-none ring-0")}>
-      <header className={cn("@container/room-head flex shrink-0 items-center gap-4 border-b border-w-line bg-w-paper", pane ? "min-h-14 px-3 py-2" : "px-5 py-3.5 @xl/room:px-6")}>
+      <header className={cn("@container/room-head flex shrink-0 items-center gap-4 border-b border-w-line bg-w-paper", pane ? "min-h-14 px-3 py-2" : "min-h-16 px-4 py-2.5 @xl/room:px-5")}>
         <div className="min-w-0 flex-1">
-          <h2 className={cn("truncate font-semibold leading-tight tracking-[-0.01em] text-w-strong", pane ? "text-w-base" : "text-w-lg @xl/room-head:text-w-xl")}>
+          <h2 title={task?.title} data-tip-full className={cn("line-clamp-2 font-semibold leading-tight tracking-[-0.01em] text-w-strong wrap-break-word", pane ? "text-w-base" : "text-w-lg")}>
             {gone ? "Task unavailable" : task?.title ?? <span className="inline-block motion-safe:animate-[w-fade_150ms_ease-out_150ms_both]"><Shimmer>Opening the room</Shimmer></span>}
           </h2>
-          <div className="mt-1.5 flex min-w-0 items-center gap-2 overflow-hidden text-w-xs text-w-muted">
-            {task && <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-w-text2"><StatusIcon status={task.status} size={11} />{statusLabel(task.status)}</span>}
+          <div className="mt-1 flex min-w-0 items-center gap-2 overflow-hidden text-w-xs text-w-muted">
+            {task && <StatusBadge status={task.status} size={11} />}
             {task?.assigned_agent_id && byId.get(task.assigned_agent_id) && <><span aria-hidden className="text-w-faint">·</span><span className="shrink-0">{byId.get(task.assigned_agent_id)?.name}</span></>}
             {task?.repo && (
               <span className="hidden min-w-0 items-center gap-2 @md/room-head:flex">
@@ -2839,26 +2854,24 @@ export function QuestRoom({
           {!pane && <CloseButton onClose={onClose} className={APP_HIDE} />}
         </div>
       </header>
-      {!gone && task && crewStripEntries.length > 0 && (
-        <div className="flex shrink-0 items-center border-b border-w-line bg-w-sand/35">
-          <div className="min-w-0 flex-1">
-            <CrewStrip crew={crewStripEntries} byId={byId} selected={participantFocus} canSteer={canSteerCrew} onFocus={focusCrew} onSteer={steerCrew} modelSwitch={leadModelSwitch} />
-          </div>
-          {workshopSession && (
-            <OpenWorkshop detail={{ sessionId: executor?.id ?? null, taskId, agentId: workshopSession.agent_id }} label="Open folder" className={cn(BTN_SECONDARY_SM, "mr-3 shrink-0")} />
-          )}
-          {workspaceId && (
-            <button type="button" onClick={() => window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE, { detail: { id: workspaceId, keepConversations: false } }))} className={cn(BTN_SECONDARY_SM, "mr-3 shrink-0")}>
-              <SquaresFour size={13} weight="bold" />
-              Workspace
-            </button>
-          )}
-        </div>
-      )}
       {!gone && task && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 border-b border-w-line bg-w-paper px-2 @lg/room:px-3">
+        <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-3 border-b border-w-line bg-w-paper px-2 @lg/room:px-3">
           {roomNavigation}
-          <div className="flex shrink-0 items-center gap-2 py-1">
+          <div className="flex min-w-0 items-center gap-2">
+            {crewStripEntries.length > 0 && (
+              <div className="min-w-0 max-w-full">
+                <CrewStrip crew={crewStripEntries} byId={byId} selected={participantFocus} canSteer={canSteerCrew} onFocus={focusCrew} onSteer={steerCrew} modelSwitch={leadModelSwitch} />
+              </div>
+            )}
+            {workshopSession && (
+              <OpenWorkshop detail={{ sessionId: executor?.id ?? null, taskId, agentId: workshopSession.agent_id }} label="Open folder" labelClassName="hidden @3xl/room:inline" className={cn(BTN_SECONDARY_SM, "shrink-0")} />
+            )}
+            {workspaceId && (
+              <button type="button" onClick={() => window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE, { detail: { id: workspaceId, keepConversations: false } }))} aria-label="Open workspace" title="Open workspace" className={cn(BTN_SECONDARY_SM, "shrink-0")}>
+                <SquaresFour size={13} weight="bold" />
+                <span className="hidden @3xl/room:inline">Workspace</span>
+              </button>
+            )}
             {persistentEnabled && (
               <ReasoningSummaryControl
                 attempt={reasoningAttempt}
@@ -2878,7 +2891,7 @@ export function QuestRoom({
                 }}
               />
             )}
-            {usage && <span className="hidden shrink-0 font-mono text-w-2xs tabular-nums text-w-muted @3xl/room:inline">{usage}</span>}
+
           </div>
         </div>
       )}

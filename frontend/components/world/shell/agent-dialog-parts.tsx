@@ -250,7 +250,8 @@ export function AgentRelay({
           <CaretRight size={11} weight="bold" className={cn("shrink-0 transition-transform duration-200 ease-w-out motion-reduce:transition-none", open && "rotate-90")} />
           {other && <AgentFace agent={other} size={16} rounded="rounded-[0.25rem]" />}
           <span className="shrink-0 font-medium text-w-link">{direction === "from" ? `From ${who}` : `To ${who}`}</span>
-          <span className={cn("min-w-0 flex-1 truncate transition-opacity duration-200 ease-w-out motion-reduce:transition-none", open ? "pointer-events-none opacity-0" : "opacity-100")}>{preview}</span>
+          <span className={cn("hidden min-w-0 flex-1 truncate transition-opacity duration-200 ease-w-out motion-reduce:transition-none @md:inline", open ? "pointer-events-none opacity-0" : "opacity-100")}>{preview}</span>
+          <span aria-hidden className="flex-1 @md:hidden" />
         </button>
         <CopyButton text={message.body} className="shrink-0" />
         <LinkButton reference={message.id} className="shrink-0" />
@@ -655,7 +656,7 @@ export function AgentSettings({ agent, onUpdated }: { agent: WorldAgent; onUpdat
             speech().unlock();
             void speech().speak(`Hi, I'm ${name || agent.name}. This is how I sound.`, voice);
           }}
-          className={cn(CHUNKY, "h-8 bg-w-card px-3 text-w-sm hover:bg-w-sand pointer-coarse:h-10")}
+          className={cn(CHUNKY, "h-8 bg-w-card px-3 text-w-sm hover:bg-w-sand touch:h-10")}
         >
           Preview
         </button>

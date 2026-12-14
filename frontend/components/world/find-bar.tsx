@@ -290,13 +290,13 @@ export function FindBar({ onNoScope }: { onNoScope?: () => void }) {
             {!supported ? "" : query.trim() ? (count ? `${index + 1} of ${count >= MAX ? `${MAX}+` : count}` : "No match") : ""}
           </span>
           <span className="mx-0.5 h-4 w-px bg-w-line2" aria-hidden />
-          <button type="button" onClick={() => step(-1)} disabled={!count} title="Previous (Shift Enter)" aria-label="Previous match" className="grid h-7 w-7 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong disabled:opacity-40">
+          <button type="button" onClick={() => step(-1)} disabled={!count} title="Previous (Shift Enter)" aria-label="Previous match" className="grid h-7 w-7 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong disabled:opacity-40 touch:h-9 touch:w-9">
             <CaretUp size={13} weight="bold" />
           </button>
-          <button type="button" onClick={() => step(1)} disabled={!count} title="Next (Enter)" aria-label="Next match" className="grid h-7 w-7 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong disabled:opacity-40">
+          <button type="button" onClick={() => step(1)} disabled={!count} title="Next (Enter)" aria-label="Next match" className="grid h-7 w-7 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong disabled:opacity-40 touch:h-9 touch:w-9">
             <CaretDown size={13} weight="bold" />
           </button>
-          <button type="button" onClick={close} aria-label="Close find" className="grid h-7 w-7 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong">
+          <button type="button" onClick={close} aria-label="Close find" className="grid h-7 w-7 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-sand hover:text-w-strong touch:h-9 touch:w-9">
             <X size={13} weight="bold" />
           </button>
         </motion.div>

@@ -289,4 +289,87 @@ mod tests {
         let quiet = Server::new(store, Database::from_pool(pool), caller).in_quest(Some(task), Some(session)).read_only();
         assert!(!quiet.listed_tools().iter().any(|t| t["name"] == "ask_agent"), "with asking off the tool is not listed");
     }
+
+    #[tokio::test]
+    async fn mcp_agent_tools_manage_and_surface_reasoning_effort() {
+        let Some((pool, store, caller, _task, _session)) = setup().await else { return };
+        let server = Server::new(store.clone(), Database::from_pool(pool.clone()), caller.clone());
+
+        let created_name = format!("EffortBot {}", &Uuid::new_v4().to_string()[..6]);
+        let created_msg = server
+            .call(
+                "create_agent",
+                &json!({
+                    "name": created_name,
+                    "persona": "Tests reasoning effort",
+                    "cli": "omp",
+                    "model": "google-vertex/gemini-4-neon",
+                    "reasoning_effort": "minimal",
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(created_msg.contains("Reasoning effort: low (clamped from minimal)."), "{created_msg}");
+
+        let created = store.find_agent_in(caller.org_id, &created_name).await.unwrap().expect("created agent");
+        assert_eq!(created.reasoning_effort.as_deref(), Some("low"));
+
+        let roster = server.call("world_agents", &json!({})).await.unwrap();
+        assert!(roster.contains(&format!("{} (effort: low)", created.model)), "{roster}");
+        let activity = server.call("agent_activity", &json!({ "agent": created.slug })).await.unwrap();
+        assert!(activity.contains(&format!("Runs on omp {} (effort: low)", created.model)), "{activity}");
+
+        let updated_msg = server
+            .call(
+                "update_agent",
+                &json!({ "agent": created.slug, "reasoning_effort": "xhigh" }),
+            )
+            .await
+            .unwrap();
+        assert!(updated_msg.contains("Reasoning effort: high (clamped from xhigh)."), "{updated_msg}");
+        assert_eq!(store.get_agent(created.id).await.unwrap().unwrap().reasoning_effort.as_deref(), Some("high"));
+
+        let cleared_msg = server
+            .call(
+                "update_agent",
+                &json!({ "agent": created.slug, "reasoning_effort": "default" }),
+            )
+            .await
+            .unwrap();
+        assert!(cleared_msg.contains("Reasoning effort: default."), "{cleared_msg}");
+        assert_eq!(store.get_agent(created.id).await.unwrap().unwrap().reasoning_effort, None);
+
+        let activity_after = server.call("agent_activity", &json!({ "agent": created.slug })).await.unwrap();
+        assert!(!activity_after.contains("(effort:"), "{activity_after}");
+
+        let set_medium = server
+            .call(
+                "update_agent",
+                &json!({ "agent": created.slug, "reasoning_effort": "medium" }),
+            )
+            .await
+            .unwrap();
+        assert!(set_medium.contains("Reasoning effort: medium."), "{set_medium}");
+        let cleared_null = server
+            .call(
+                "update_agent",
+                &json!({ "agent": created.slug, "reasoning_effort": null }),
+            )
+            .await
+            .unwrap();
+        assert!(cleared_null.contains("Reasoning effort: default."), "{cleared_null}");
+        assert_eq!(store.get_agent(created.id).await.unwrap().unwrap().reasoning_effort, None);
+
+        let invalid = server
+            .call(
+                "update_agent",
+                &json!({ "agent": created.slug, "reasoning_effort": "turbo" }),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(invalid.contains("reasoning_effort"), "{invalid}");
+
+        sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(created.id).execute(&pool).await.unwrap();
+    }
 }

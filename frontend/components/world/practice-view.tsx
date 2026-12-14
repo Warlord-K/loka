@@ -443,7 +443,7 @@ export function PracticeView({
         ariaLabel="Tool"
         value={prefs.tool}
         onChange={(tool) => setPrefs((p) => ({ ...p, tool }))}
-        itemClassName="grid h-8 w-9 place-items-center px-0 pointer-coarse:h-10 pointer-coarse:w-11"
+        itemClassName="grid h-8 w-9 place-items-center px-0 touch:h-10 touch:w-11"
         options={TOOLS.map(({ tool, label, icon: ToolIcon }) => ({ value: tool, title: label, ariaLabel: label, label: (on: boolean) => <ToolIcon size={16} weight={on ? "fill" : "bold"} /> }))}
       />
       <Segmented
@@ -451,7 +451,7 @@ export function PracticeView({
         ariaLabel="Size"
         value={prefs.sizes[prefs.tool]}
         onChange={(i) => setPrefs((p) => ({ ...p, sizes: { ...p.sizes, [p.tool]: i } }))}
-        itemClassName="grid h-8 w-8 place-items-center px-0 pointer-coarse:h-10 pointer-coarse:w-10"
+        itemClassName="grid h-8 w-8 place-items-center px-0 touch:h-10 touch:w-10"
         options={TOOL_SIZES[prefs.tool].map((_, i) => ({
           value: i,
           title: ["Thin", "Medium", "Thick"][i],
@@ -469,7 +469,7 @@ export function PracticeView({
               aria-label={INK_COLOR_LABEL[c]}
               title={INK_COLOR_LABEL[c]}
               onClick={() => setPrefs((p) => ({ ...p, color: c }))}
-              className={cn("grid h-8 w-8 place-items-center rounded-md transition-colors pointer-coarse:h-10 pointer-coarse:w-10", EASE, FOCUS, "focus-visible:ring-offset-0", prefs.color === c ? "bg-w-sand" : "hover:bg-w-sand/60")}
+              className={cn("grid h-8 w-8 place-items-center rounded-md transition-colors touch:h-10 touch:w-10", EASE, FOCUS, "focus-visible:ring-offset-0", prefs.color === c ? "bg-w-sand" : "hover:bg-w-sand/60")}
             >
               <span aria-hidden className={cn("block h-4 w-4 rounded-md border-2", SWATCH[c], prefs.color === c ? "border-w-ink" : "border-w-line2")} />
             </button>
@@ -647,7 +647,7 @@ export function PracticeView({
 
   return (
     <div ref={root} className="flex h-full min-h-0 flex-col @container/practice">
-      <div className="flex flex-wrap items-center gap-2 border-b-2 border-dashed border-w-line2 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-w-line px-3 py-2">
         {readOnly ? (
           <h2 className="min-w-0 flex-1 basis-40 truncate px-1 py-0.5 text-w-md font-semibold text-w-strong">{report.title}</h2>
         ) : (

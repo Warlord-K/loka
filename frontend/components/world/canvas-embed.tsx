@@ -49,7 +49,7 @@ import { eventLine, QUIET_EVENTS } from "./quest-room";
 import { StatusIcon } from "./quest-ui";
 import { milestoneProgress } from "./milestones-ui";
 import { Shimmer } from "./shimmer";
-import { EASE, FOCUS } from "./styles";
+import { EASE, FOCUS, INPUT } from "./styles";
 import { useLiveQuests } from "./live-quests";
 import { BrowserTile } from "./browser-view";
 import { openBrowser } from "./in-app-browser";
@@ -829,7 +829,7 @@ export function EmbedPicker({ meId, agents = [], ownsBoard = true, onPick, onClo
             }}
             aria-label="Find a task"
             placeholder="Find a task by name"
-            className="h-9 w-full rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-hidden placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+            className={cn(INPUT, "h-8 w-full flex-none")}
           />
         </div>
       )}
@@ -852,7 +852,7 @@ export function EmbedPicker({ meId, agents = [], ownsBoard = true, onPick, onClo
               }}
               aria-label="Web address"
               placeholder="https://example.com or localhost:3000"
-              className="h-9 min-w-0 flex-1 rounded-md border-2 border-w-ink bg-w-field px-2 text-w-sm outline-hidden placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+              className={cn(INPUT, "h-8")}
             />
             <button type="submit" className={cn("h-9 shrink-0 rounded-md border-2 border-w-ink bg-w-invert px-3 text-w-sm font-semibold text-w-oninvert", EASE, FOCUS)}>
               Add

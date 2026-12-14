@@ -472,3 +472,131 @@ async fn one_writer_holds_a_quest_folder_on_the_local_worker() -> anyhow::Result
     finish(waiting_for_carry).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn switching_cli_and_model_clamps_stored_effort_and_reasoning_effort() -> anyhow::Result<()> {
+    let Some(url) = crate::test_db::url().await? else {
+        return Ok(());
+    };
+    let pool = PgPoolOptions::new().max_connections(test_connections()).connect(&url).await?;
+    let store = WorldStore::new(pool.clone());
+    let tag = Uuid::new_v4().simple().to_string();
+    let user: Uuid = sqlx::query_scalar("INSERT INTO users (email, name) VALUES ($1, 'Tester') RETURNING id")
+        .bind(format!("clamp-{tag}@example.com"))
+        .fetch_one(&pool)
+        .await?;
+    let agent_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id) VALUES ($1, 'Forge', 'codex', 'gpt-5.4', $2) RETURNING id",
+    )
+    .bind(format!("forge-clamp-{tag}"))
+    .bind(user)
+    .fetch_one(&pool)
+    .await?;
+    let inbox_id: i64 = sqlx::query_scalar(
+        "INSERT INTO agent_inbox (agent_id, kind, status, payload)
+         VALUES ($1, 'message', 'pending', $2) RETURNING id",
+    )
+    .bind(agent_id)
+    .bind(json!({ "body": "hello", "options": { "effort": "minimal" } }))
+    .fetch_one(&pool)
+    .await?;
+    let task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_tasks (user_id, assigned_agent_id, title, status, persistent_config)
+         VALUES ($1, $2, 'Bench', 'todo', $3) RETURNING id",
+    )
+    .bind(user)
+    .bind(agent_id)
+    .bind(json!({ "reasoning_effort": "minimal" }))
+    .fetch_one(&pool)
+    .await?;
+    let pinned_task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_tasks (user_id, assigned_agent_id, title, status, persistent_config, attempts, attempt_variants)
+         VALUES ($1, $2, 'Codex Bench', 'todo', $3, 1, $4) RETURNING id",
+    )
+    .bind(user)
+    .bind(agent_id)
+    .bind(json!({ "reasoning_effort": "minimal" }))
+    .bind(json!([{ "cli": "codex", "model": "gpt-5.4" }]))
+    .fetch_one(&pool)
+    .await?;
+
+    let initial = store
+        .update_agent(
+            agent_id,
+            &AgentUpdate { reasoning_effort: Some(json!("minimal")), ..Default::default() },
+        )
+        .await?
+        .expect("agent");
+    assert_eq!(initial.reasoning_effort.as_deref(), Some("minimal"));
+
+    let switched = store
+        .update_agent(
+            agent_id,
+            &AgentUpdate {
+                cli: Some("omp".into()),
+                model: Some("google-vertex/gemini-4-neon".into()),
+                ..Default::default()
+            },
+        )
+        .await?
+        .expect("agent");
+    assert_eq!(switched.reasoning_effort.as_deref(), Some("low"));
+
+    let clamped_high = store
+        .update_agent(
+            agent_id,
+            &AgentUpdate { reasoning_effort: Some(json!("xhigh")), ..Default::default() },
+        )
+        .await?
+        .expect("agent");
+    assert_eq!(clamped_high.reasoning_effort.as_deref(), Some("high"));
+
+    let cleared = store
+        .update_agent(
+            agent_id,
+            &AgentUpdate { reasoning_effort: Some(Value::Null), ..Default::default() },
+        )
+        .await?
+        .expect("agent");
+    assert_eq!(cleared.reasoning_effort, None);
+
+    let set_again = store
+        .update_agent(
+            agent_id,
+            &AgentUpdate { reasoning_effort: Some(json!("medium")), ..Default::default() },
+        )
+        .await?
+        .expect("agent");
+    assert_eq!(set_again.reasoning_effort.as_deref(), Some("medium"));
+    let cleared_default = store
+        .update_agent(
+            agent_id,
+            &AgentUpdate { reasoning_effort: Some(json!("default")), ..Default::default() },
+        )
+        .await?
+        .expect("agent");
+    assert_eq!(cleared_default.reasoning_effort, None);
+
+    let inbox_payload: Value = sqlx::query_scalar("SELECT payload FROM agent_inbox WHERE id = $1")
+        .bind(inbox_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(inbox_payload["options"]["effort"], "low");
+
+    let task_cfg: Value = sqlx::query_scalar("SELECT persistent_config FROM agent_tasks WHERE id = $1")
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(task_cfg["reasoning_effort"], "low");
+
+    let pinned_cfg: Value = sqlx::query_scalar("SELECT persistent_config FROM agent_tasks WHERE id = $1")
+        .bind(pinned_task_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(pinned_cfg["reasoning_effort"], "minimal", "tasks pinned to codex keep minimal");
+
+    sqlx::query("DELETE FROM agent_tasks WHERE id IN ($1, $2)").bind(task_id).bind(pinned_task_id).execute(&pool).await?;
+    sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent_id).execute(&pool).await?;
+    sqlx::query("DELETE FROM users WHERE id = $1").bind(user).execute(&pool).await?;
+    Ok(())
+}

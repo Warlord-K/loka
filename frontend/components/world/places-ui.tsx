@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AnimatePresence, LayoutGroup, motion } from "motion/react";
+import { LayoutGroup, motion } from "motion/react";
 import {
   ArrowLeft,
   BookOpen,
@@ -21,10 +21,10 @@ import { AgentFace } from "./channel-ui";
 import { WSelect } from "./controls";
 import { FilterField } from "./filter-field";
 import Glide from "./glide";
-import { EASE_SMOOTH, SEGMENT_SPRING } from "./motion";
+import { SEGMENT_SPRING } from "./motion";
 import { Shimmer } from "./shimmer";
 import { SetupHint, useFeature } from "./setup-hint";
-import { BTN_GHOST, COUNT, EASE, FOCUS, ITEM_CARD, PILL_NEUTRAL, PILL_WARN, SIDEBAR, WINDOW } from "./styles";
+import { BTN_GHOST, COUNT, EASE, FOCUS, ITEM_CARD, PILL_NEUTRAL, PILL_WARN, SIDEBAR, SIDEBAR_BAR, VIEW_BAR, WINDOW } from "./styles";
 import { EmptyStage, EmptyState, InfoNote, ListEmpty, Loaded, SettingsCard, WindowHeader } from "./settings-shell";
 import { useTabTitle } from "./tab-title";
 import { escapeTaken } from "@/lib/escape";
@@ -292,21 +292,20 @@ function AgentsSheet({
       <div className="flex min-h-0 flex-1 flex-col @3xl:flex-row">
         {hasAgents && (
           <>
-            <aside aria-label="Agents" className={cn(SIDEBAR, "hidden w-60 shrink-0 flex-col border-r-2 border-w-line @3xl:flex @5xl:w-64")}>
-              <div className="shrink-0 space-y-2.5 border-b border-w-line/70 px-3 py-3">
-                <div className="flex items-center gap-2 px-0.5">
-                  <span className="grid size-6 shrink-0 place-items-center rounded-md bg-w-aqua text-w-link">
-                    <MetaIcon size={14} weight="duotone" />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-w-sm font-semibold text-w-strong">{meta.title}</span>
-                  <span className={COUNT}>{mine.length}</span>
-                </div>
-                {mine.length > 4 && (
-                  <FilterField value={filter} onChange={setFilter} placeholder="Filter agents" className="w-full" />
+            <aside aria-label="Agents" className={cn(SIDEBAR, "hidden w-60 shrink-0 flex-col border-r border-w-line @3xl:flex @5xl:w-64")}>
+              <div className={SIDEBAR_BAR}>
+                {mine.length > 4 ? (
+                  <FilterField value={filter} onChange={setFilter} placeholder="Filter agents" className="min-w-0 flex-1" />
+                ) : (
+                  <>
+                    <MetaIcon size={15} weight="duotone" className="shrink-0 text-w-link" />
+                    <span className="min-w-0 flex-1 truncate text-w-sm font-semibold text-w-strong">{meta.title}</span>
+                    <span className={COUNT}>{mine.length}</span>
+                  </>
                 )}
               </div>
               <div className="relative min-h-0 flex-1 overflow-y-auto px-2 py-2">
-                <Glide hover=".nav-off" className="rounded-lg bg-w-paper/70" />
+                <Glide hover=".nav-off" className="rounded-md bg-w-paper/70" />
                 {filteredAgents.length === 0 ? (
                   <ListEmpty search className="m-1">No agents match.</ListEmpty>
                 ) : (
@@ -321,7 +320,7 @@ function AgentsSheet({
                               aria-current={selected ? "page" : undefined}
                               onClick={() => setPicked(a.id)}
                               className={cn(
-                                "relative isolate flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors",
+                                "relative isolate flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors",
                                 EASE,
                                 FOCUS,
                                 "focus-visible:ring-offset-0",
@@ -333,7 +332,7 @@ function AgentsSheet({
                                   layoutId="agents-sheet-pill"
                                   transition={SEGMENT_SPRING}
                                   aria-hidden
-                                  className="pointer-events-none absolute inset-0 -z-10 rounded-lg bg-w-paper ring-2 ring-inset ring-w-line2"
+                                  className="pointer-events-none absolute inset-0 -z-10 rounded-md bg-w-paper ring-1 ring-inset ring-w-line2"
                                 />
                               )}
                               <AgentFace agent={a} size={24} rounded="rounded-md" />
@@ -350,10 +349,8 @@ function AgentsSheet({
                 )}
               </div>
             </aside>
-            <div className="flex min-h-15 shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 bg-w-sand/30 px-4 py-2 @3xl:hidden">
-              <span className="grid size-7 shrink-0 place-items-center rounded-md bg-w-aqua text-w-link">
-                <MetaIcon size={15} weight="duotone" />
-              </span>
+            <div className={cn(VIEW_BAR, "@3xl:hidden")}>
+              <MetaIcon size={15} weight="duotone" className="shrink-0 text-w-link" />
               <WSelect
                 ariaLabel="Choose agent"
                 size="sm"
@@ -373,15 +370,11 @@ function AgentsSheet({
         )}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {agent && (
-            <div className="hidden h-15 shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2 bg-w-paper/80 px-5 @3xl:flex">
-              <AgentFace agent={agent} size={32} rounded="rounded-lg" />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <h3 className="truncate text-w-base font-semibold text-w-strong">{agent.name}</h3>
-                  <span className={PILL_NEUTRAL}>{runtimeName(agent.cli, agent.model)}</span>
-                </div>
-                <p className="mt-0.5 truncate text-w-xs text-w-muted">{meta.subtitle}</p>
-              </div>
+            <div className={cn(VIEW_BAR, "hidden px-4 @3xl:flex")}>
+              <AgentFace agent={agent} size={24} rounded="rounded-md" />
+              <h3 className="min-w-0 truncate text-w-sm font-semibold text-w-strong">{agent.name}</h3>
+              <span className={cn(PILL_NEUTRAL, "shrink-0")}>{runtimeName(agent.cli, agent.model)}</span>
+              <span className="flex-1" />
               {sideToggle && <div className="shrink-0">{sideToggle}</div>}
             </div>
           )}
@@ -398,7 +391,7 @@ function AgentsSheet({
                     )}
                   </div>
                   <InfoNote>
-                    This is what the same tokens would cost on a pay as you go API key. When Claude Code or Codex is signed in with a plan, the plan is what you pay, not this amount.
+                    API list price. With a Claude or ChatGPT plan, you pay the plan instead.
                   </InfoNote>
                 </SettingsCard>
               )}
@@ -412,13 +405,7 @@ function AgentsSheet({
                   />
                 </EmptyStage>
               ) : (
-                <AnimatePresence mode="wait" initial={false}>
-                  <motion.div
-                    key={`${surface}:${agent.id}`}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1, transition: { duration: 0.16, ease: EASE_SMOOTH } }}
-                    exit={{ opacity: 0, transition: { duration: 0.1, ease: EASE_SMOOTH } }}
-                  >
+                <div key={`${surface}:${agent.id}`} className="motion-safe:animate-w-fade">
                     {surface === "schedules" ? (
                       <SchedulesSection key={agent.id} agentId={agent.id} agentName={agent.name} focusId={recordId} />
                     ) : surface === "feeds" ? (
@@ -426,8 +413,7 @@ function AgentsSheet({
                     ) : (
                       <UsageSection key={agent.id} agent={agent} canChange onUpdated={onUpdated} />
                     )}
-                  </motion.div>
-                </AnimatePresence>
+                </div>
               )}
             </div>
           </div>

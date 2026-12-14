@@ -18,6 +18,11 @@ pub const CLIS: &[&str] = &["claude", "codex", "omp", "cursor", "opencode"];
 const MODEL_CHOICES: usize = 5;
 pub const NAME_MAX: usize = 40;
 pub const PERSONA_MAX: usize = 2000;
+pub const CONNECT_DONE: &str = "Continue";
+pub const CONNECT_LATER: &str = "Skip for now";
+pub const CONNECT_QUESTION: &str = "Want me plugged into your tools? Connect any you use and I can work with them for you. Each one asks before it shares anything, and you can change it any time under Settings > Connections.";
+pub const WELCOME_TITLE: &str = "Welcome to Loka";
+pub const WELCOME_TAG: &str = "welcome";
 
 pub const PERSONAS: &[(&str, &str)] = &[
     (
@@ -38,6 +43,7 @@ pub const PERSONAS: &[(&str, &str)] = &[
 #[serde(rename_all = "snake_case")]
 pub enum Step {
     Tools,
+    Connect,
     Cli,
     Model,
     Name,
@@ -57,6 +63,35 @@ pub struct Onboarding {
     pub changed: Vec<String>,
     #[serde(default)]
     pub goal: Option<String>,
+}
+
+pub fn connect_cards(google: bool) -> String {
+    let mut cards = vec!["setup:github_feed", "setup:slack", "connect:linear", "connect:notion"];
+    if google {
+        cards.extend(["connect:gmail", "connect:google_calendar"]);
+    }
+    cards.join("\n\n")
+}
+
+pub fn connect_later(answer: &str) -> bool {
+    let a = answer.trim().trim_end_matches(['.', '!']).to_lowercase();
+    a == CONNECT_LATER.to_lowercase() || is_skip(&a) || ["no", "no thanks", "nope", "none"].contains(&a.as_str())
+}
+
+pub fn welcome_page(agent: &str) -> String {
+    format!(
+        "Your agents live here. Each one keeps one long chat with you, takes on tasks, works on each task in its own copy of your code, and comes back with a pull request and a short report. I am {agent}, your main agent. I keep track of what we work on and bring you only the decisions that are yours.
+
+## Start here
+
+- **Ask for something real.** Type it on Home or in our chat: fix a bug, research a topic, sort out a document. I hand it to a coding agent and you can watch it work.
+- **Connect your tools.** GitHub, Slack, Linear, Notion, Gmail and Google Calendar live under Settings > Connections. Ask me to connect one and I post a card you can click.
+- **Make it yours.** Tell me how you like code and replies written and I save it as a rule every agent follows.
+
+## Stuck?
+
+Press ? anywhere for keyboard shortcuts. Open **Help** at the bottom of the left bar for shortcuts and what is new, or just ask me in chat. You can ask me about this page too."
+    )
 }
 
 pub fn is_skip(answer: &str) -> bool {
@@ -453,6 +488,22 @@ mod tests {
 
     fn list(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn connect_step_lists_cards_and_reads_answers() {
+        let cards = connect_cards(false);
+        assert!(cards.starts_with("setup:github_feed"));
+        assert!(cards.contains("connect:linear") && cards.contains("connect:notion"));
+        assert!(!cards.contains("connect:gmail"), "Google cards need Google sign-in set up on the server");
+        assert!(connect_cards(true).contains("connect:google_calendar"));
+        assert!(cards.split("\n\n").all(|line| !line.trim().is_empty()));
+        assert!(connect_later(CONNECT_LATER) && connect_later("skip") && connect_later("no thanks."));
+        assert!(!connect_later(CONNECT_DONE));
+        assert_eq!(serde_json::to_value(Step::Connect).unwrap(), serde_json::json!("connect"));
+        let page = welcome_page("Priya");
+        assert!(page.contains("I am Priya") && page.contains("## Start here"));
+        assert!(!page.contains('\u{2014}'));
     }
 
     #[test]

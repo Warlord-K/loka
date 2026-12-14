@@ -269,7 +269,7 @@ export function PracticePad({
       colors.current = colorCache();
       redraw();
     });
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-loka-palette"] });
     const media = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
     const dprChanged = () => fit();
     media.addEventListener("change", dprChanged);

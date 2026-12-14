@@ -52,6 +52,7 @@
     },
     "persona": "Calm builder",
     "quest_context": "lean",
+    "reasoning_effort": "medium",
     "reviewer": {
       "cli": "claude",
       "model": "claude-sonnet-5-5"
@@ -240,6 +241,9 @@
   },
   "channel_member": {
     "emoji": "A",
+    "look": {
+      "trade": "smith"
+    },
     "member_id": "11111111-2222-4333-8444-000000000003",
     "member_kind": "agent",
     "name": "Abhi"
@@ -632,6 +636,7 @@
       "pending_switch": null,
       "persona": null,
       "quest_context": "lean",
+      "reasoning_effort": null,
       "reviewer": null,
       "revoked_powers": [],
       "role": "worker",
@@ -744,6 +749,7 @@
     },
     "channel_member": {
       "emoji": null,
+      "look": null,
       "member_id": "11111111-2222-4333-8444-000000000002",
       "member_kind": "user",
       "name": "Ana"

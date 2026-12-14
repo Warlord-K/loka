@@ -216,7 +216,7 @@ export function reviewerLabel(choice: ReviewerChoice | null | undefined, agent: 
   return `${choice.cli ?? agent.cli} ${choice.model}`;
 }
 
-export type OnboardingStep = "tools" | "cli" | "model" | "name" | "persona" | "scan" | "starter" | "goal";
+export type OnboardingStep = "tools" | "connect" | "cli" | "model" | "name" | "persona" | "scan" | "starter" | "goal";
 
 export interface OnboardingTool {
   key: string;
@@ -464,6 +464,7 @@ export interface MessageMeta {
   device?: string;
   exit_code?: number | null;
   duration_ms?: number | null;
+  timing?: QuestTiming | null;
   truncated?: boolean;
   shell_share?: boolean;
   hidden?: boolean;
@@ -1643,7 +1644,7 @@ export const worldApi = {
     fetch("/api/world/assistant", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).then((r) =>
       json<WorldAgent>(r),
     ),
-  update: (id: string, patch: Partial<Pick<WorldAgent, "name" | "persona" | "cli" | "model" | "avatar_emoji" | "look" | "gear" | "tags" | "expertise" | "revoked_powers" | "visibility" | "approval_mode" | "quest_context" | "asking" | "crew_variants" | "reviewer" | "daily_budget_usd" | "daily_token_budget">> & { handle?: string; paused?: boolean; archived?: boolean; delete_after_days?: number | null }) =>
+  update: (id: string, patch: Partial<Pick<WorldAgent, "name" | "persona" | "cli" | "model" | "avatar_emoji" | "look" | "gear" | "tags" | "expertise" | "revoked_powers" | "visibility" | "approval_mode" | "quest_context" | "asking" | "crew_variants" | "reasoning_effort" | "reviewer" | "daily_budget_usd" | "daily_token_budget">> & { handle?: string; paused?: boolean; archived?: boolean; delete_after_days?: number | null }) =>
     fetch(`/api/world/agents/${id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },

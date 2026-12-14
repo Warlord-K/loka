@@ -8,7 +8,7 @@ import { Shimmer } from "./work-ui";
 function PanelLoading() {
   return (
     <div aria-busy="true" className={cn(PANEL, "pointer-events-auto flex h-full w-full flex-col overflow-hidden")}>
-      <div className="h-17 shrink-0 border-b-2 border-dashed border-w-line2" />
+      <div className="h-17 shrink-0 border-b border-w-line" />
       <div className="grid flex-1 place-items-center text-w-sm text-w-muted">
         <Shimmer>Opening</Shimmer>
       </div>

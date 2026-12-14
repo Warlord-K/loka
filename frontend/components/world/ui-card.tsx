@@ -9,7 +9,7 @@ import { checkUiSpec, uiCatalog } from "@/lib/ui-catalog";
 import type { WorldAgent } from "@/lib/world";
 import { RichText } from "./chat-kit";
 import { EmbedView, embedFromHref } from "./embeds";
-import { FOCUS, INPUT, PILL, PILL_DANGER, PILL_NEUTRAL, PILL_OK, PILL_WARN, PIXEL } from "./styles";
+import { BTN, BTN_PRIMARY_SM, BTN_SECONDARY_SM, BTN_SM, INPUT, PILL, PILL_DANGER, PILL_NEUTRAL, PILL_OK, PILL_WARN } from "./styles";
 import { WSelect } from "./controls";
 import { ChartView } from "./ui-chart";
 import { DiffView } from "./diff-view";
@@ -46,15 +46,10 @@ const BADGE_TONE: Record<string, string> = {
 
 const GAP: Record<string, string> = { sm: "gap-1.5", md: "gap-3", lg: "gap-5" };
 
-const UI_BTN_BASE = cn(
-  "inline-flex h-8 items-center justify-center gap-1.5 rounded-[0.375rem] border px-3 text-w-xs font-semibold transition-colors disabled:pointer-events-none disabled:opacity-50",
-  FOCUS,
-);
-
 const BUTTON: Record<string, string> = {
-  primary: cn(UI_BTN_BASE, "border-w-teal bg-w-teal text-w-paper shadow-[0_1px_0_rgb(var(--w-ink)/0.18)] hover:bg-w-teal/90"),
-  secondary: cn(UI_BTN_BASE, "border-w-line2 bg-w-paper text-w-strong shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] hover:border-w-ink/55 hover:bg-w-sand/70"),
-  danger: cn(UI_BTN_BASE, "border-w-danger/45 bg-w-rose/65 text-w-danger hover:border-w-danger hover:bg-w-rose"),
+  primary: BTN_PRIMARY_SM,
+  secondary: BTN_SECONDARY_SM,
+  danger: cn(BTN, BTN_SM, "bg-w-card text-w-danger hover:bg-w-rose"),
 };
 
 function Bar({ value, label }: { value: number; label?: string }) {
@@ -65,10 +60,10 @@ function Bar({ value, label }: { value: number; label?: string }) {
     return () => cancelAnimationFrame(id);
   }, [target]);
   return (
-    <div className="h-3 overflow-hidden rounded-md border-2 border-w-ink bg-w-field" role="progressbar" aria-valuenow={value} aria-valuemin={0} aria-valuemax={100} aria-label={label ?? "Progress"}>
+    <div className="h-1.5 overflow-hidden rounded-sm bg-w-line" role="progressbar" aria-valuenow={value} aria-valuemin={0} aria-valuemax={100} aria-label={label ?? "Progress"}>
       <div
-        className="h-full border-r-2 border-w-ink bg-w-teal bg-[linear-gradient(135deg,rgb(255_255_255/0.22)_25%,transparent_25%,transparent_50%,rgb(255_255_255/0.22)_50%,rgb(255_255_255/0.22)_75%,transparent_75%)] bg-size-[0.75rem_0.75rem] transition-[width] duration-700 ease-w-out motion-reduce:transition-none"
-        style={{ width: `${shown}%`, borderRightWidth: shown >= 100 || shown <= 0 ? 0 : undefined }}
+        className="h-full rounded-sm bg-w-ok transition-[width] duration-500 ease-w-out motion-reduce:transition-none"
+        style={{ width: `${shown}%` }}
       />
     </div>
   );
@@ -97,8 +92,8 @@ const { registry } = defineRegistry(uiCatalog, {
     Card: ({ props, children }) => (
       <div className="max-w-full overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)]">
         {(props.title || props.subtitle) && (
-          <div className="border-b border-w-line/80 bg-w-paper/55 px-3.5 py-2.5">
-            {props.title && <p className={cn(PIXEL, "text-w-base leading-tight text-w-strong")}>{props.title}</p>}
+          <div className="border-b border-w-line bg-w-paper/45 px-3.5 py-2.5">
+            {props.title && <p className="text-w-sm font-semibold leading-snug text-w-strong">{props.title}</p>}
             {props.subtitle && <p className="mt-0.5 max-w-208 text-w-xs leading-relaxed text-w-text2">{props.subtitle}</p>}
           </div>
         )}
@@ -193,7 +188,7 @@ const { registry } = defineRegistry(uiCatalog, {
     Button: ({ props, emit }) => {
       const { locked } = useContext(UiContext);
       return (
-        <button type="button" disabled={locked} onClick={() => emit("press")} className={cn(BUTTON[props.variant ?? "primary"], "w-fit min-w-24")}>
+        <button type="button" disabled={locked} onClick={() => emit("press")} className={cn(BUTTON[props.variant ?? "primary"], "w-fit")}>
           {props.label}
         </button>
       );
@@ -225,7 +220,7 @@ const { registry } = defineRegistry(uiCatalog, {
       return (
         <label className="flex max-w-sm flex-col gap-1 text-w-xs font-semibold text-w-text2">
           {props.label}
-          <WSelect size="sm" ariaLabel={props.label} disabled={locked} value={value ?? ""} onChange={setValue} placeholder="Choose" className="w-full font-normal" options={props.options.map((o) => ({ value: o, label: o }))} />
+          <WSelect ariaLabel={props.label} disabled={locked} value={value ?? ""} onChange={setValue} placeholder="Choose" className="w-full font-normal" options={props.options.map((o) => ({ value: o, label: o }))} />
         </label>
       );
     },
@@ -234,7 +229,7 @@ const { registry } = defineRegistry(uiCatalog, {
       const [checked, setChecked] = useBoundProp<boolean>(typeof props.checked === "boolean" ? props.checked : undefined, bindings?.checked);
       return (
         <label className="flex w-fit items-center gap-2 text-w-sm">
-          <input type="checkbox" className="h-4 w-4 accent-w-teal" disabled={locked} checked={!!checked} onChange={(e) => setChecked(e.target.checked)} />
+          <input type="checkbox" className="h-4 w-4 rounded-sm accent-w-teal" disabled={locked} checked={!!checked} onChange={(e) => setChecked(e.target.checked)} />
           {props.label}
         </label>
       );

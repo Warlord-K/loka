@@ -1,6 +1,29 @@
 #[allow(unused_imports)]
 use super::*;
 
+fn format_effort_note(requested: Option<&Value>, previous: Option<&str>, applied: Option<&str>, target_cli: &str) -> String {
+    if let Some(raw) = requested {
+        let req_level = raw
+            .as_str()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| loka_shared::backends::AGENT_REASONING_EFFORTS.contains(&s.as_str()));
+        return match (req_level.as_deref(), applied) {
+            (Some(req), Some(actual)) if req == actual => format!(" Reasoning effort: {actual}."),
+            (Some(req), Some(actual)) => format!(" Reasoning effort: {actual} (clamped from {req})."),
+            (Some(req), None) => format!(" Reasoning effort: default ({target_cli} does not support {req})."),
+            (None, None) => " Reasoning effort: default.".to_string(),
+            (None, Some(actual)) => format!(" Reasoning effort: {actual}."),
+        };
+    }
+    if applied != previous {
+        return match applied {
+            Some(actual) => format!(" Reasoning effort adjusted to {actual}."),
+            None => " Reasoning effort reset to default.".to_string(),
+        };
+    }
+    String::new()
+}
+
 impl Server {
     pub(super) async fn call_agents(&self, name: &str, args: &Value) -> Result<String> {
         let arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
@@ -25,13 +48,15 @@ impl Server {
                         continue;
                     }
                     let open = self.store.agent_tasks(Some(a.id), true, 50).await?.len();
+                    let effort_note = a.reasoning_effort.as_deref().map(|e| format!(" (effort: {e})")).unwrap_or_default();
                     out.push(format!(
-                        "- {} (@{}) {} runs on {} {} on {} [{}]{} open tasks: {}{}",
+                        "- {} (@{}) {} runs on {} {}{} on {} [{}]{} open tasks: {}{}",
                         a.name,
                         a.slug,
                         a.avatar_emoji,
                         a.cli,
                         a.model,
+                        effort_note,
                         device_label(&a),
                         if a.paused_reason.is_some() { "paused" } else { a.status.as_str() },
                         a.status_detail.as_ref().map(|d| format!(" {d}")).unwrap_or_default(),
@@ -65,7 +90,8 @@ impl Server {
                     a.status,
                     a.status_detail.map(|d| format!(": {d}")).unwrap_or_default()
                 )];
-                out.push(format!("Runs on {} {} on {}", a.cli, a.model, device));
+                let effort_note = a.reasoning_effort.as_deref().map(|e| format!(" (effort: {e})")).unwrap_or_default();
+                out.push(format!("Runs on {} {}{} on {}", a.cli, a.model, effort_note, device));
                 out.push("Tasks:".into());
                 for t in tasks {
                     out.push(format!(
@@ -433,7 +459,13 @@ impl Server {
                 }
                 let cli = arg("cli").unwrap_or("claude");
                 let model = arg("model").unwrap_or(loka_shared::backends::default_model(cli));
-                let agent = self
+                let parsed_effort = loka_shared::backends::parse_agent_reasoning_effort(
+                    args.get("reasoning_effort"),
+                    cli,
+                    model,
+                )
+                .map_err(|e| anyhow!(e))?;
+                let mut agent = self
                     .store
                     .create_agent(NewAgent {
                         slug: &slug,
@@ -454,6 +486,18 @@ impl Server {
                         org_id: self.caller.org_id,
                     })
                     .await?;
+                if let Some(Some(level)) = parsed_effort {
+                    if let Some(updated) = self
+                        .store
+                        .update_agent(
+                            agent.id,
+                            &AgentUpdate { reasoning_effort: Some(Value::String(level)), ..Default::default() },
+                        )
+                        .await?
+                    {
+                        agent = updated;
+                    }
+                }
                 self.store
                     .emit(
                         NewEvent::new("agent.created")
@@ -462,7 +506,13 @@ impl Server {
                         None,
                     )
                     .await?;
-                Ok(format!("{} ({}) has moved into the world.", agent.name, agent.slug))
+                let effort_note = format_effort_note(
+                    args.get("reasoning_effort"),
+                    None,
+                    agent.reasoning_effort.as_deref(),
+                    &agent.cli,
+                );
+                Ok(format!("{} ({}) has moved into the world.{effort_note}", agent.name, agent.slug))
             }
             "world_usage" => {
                 let owner = self
@@ -594,7 +644,7 @@ impl Server {
                         bail!("a move to {queued} is queued; cancel it or change the CLI there");
                     }
                     if runners.backend_change_requires_handoff(a.id, &cli).await? {
-                        return self.hand_off(&a, owner, target_id, &place, cli, model, arg("memory")).await;
+                        return self.hand_off(&a, owner, target_id, &place, cli, model, arg("memory"), None).await;
                     }
                     runners.drop_in_place_move(a.id).await?;
                     let update = AgentUpdate { cli: Some(cli.clone()), model: Some(model.clone()), ..Default::default() };
@@ -631,7 +681,7 @@ impl Server {
                     Err(AssignRunnerError::ActiveHistory) => {}
                     Err(_) => bail!("could not find that agent or device"),
                 }
-                self.hand_off(&a, owner, target_id, &place, cli, model, arg("memory")).await
+                self.hand_off(&a, owner, target_id, &place, cli, model, arg("memory"), None).await
             }
             "remove_agent" => {
                 self.require(powers::MANAGE_AGENTS)?;
@@ -699,6 +749,15 @@ impl Server {
                     }
                     _ => None,
                 };
+                let target_cli = cli.unwrap_or(a.cli.as_str());
+                let parsed_effort = loka_shared::backends::parse_agent_reasoning_effort(
+                    args.get("reasoning_effort"),
+                    target_cli,
+                    next_model,
+                )
+                .map_err(|e| anyhow!(e))?;
+                let effort_value = parsed_effort.as_ref().map(|level| level.clone().map(Value::String).unwrap_or(Value::Null));
+                let pending_effort = if switch_on.is_some() { effort_value.clone() } else { None };
                 if !handoff && (cli.is_some() || arg("model").is_some()) {
                     runners.drop_in_place_move(a.id).await?;
                 }
@@ -741,6 +800,7 @@ impl Server {
                         }
                         None => None,
                     },
+                    reasoning_effort: if switch_on.is_some() { None } else { effort_value },
                 };
                 let updated = self.store.update_agent(a.id, &update).await?.ok_or_else(|| anyhow!("agent vanished"))?;
                 let new_tags: Option<Vec<String>> = args
@@ -760,13 +820,32 @@ impl Server {
                 };
                 if let (Some((owner, runner)), Some(cli)) = (switch_on, cli) {
                     let model = arg("model").unwrap_or(&a.model).to_string();
-                    let handed = self.hand_off(&updated, owner, Some(runner.id), &runner.name, cli.to_string(), model, arg("memory")).await?;
-                    return Ok(format!("{handed}{vertex_note}"));
+                    let handed = self
+                        .hand_off(&updated, owner, Some(runner.id), &runner.name, cli.to_string(), model.clone(), arg("memory"), pending_effort)
+                        .await?;
+                    let applied_effort = if runners.has_pending_move(a.id).await? {
+                        match parsed_effort {
+                            Some(level) => level,
+                            None => loka_shared::backends::clamp_effort(cli, &model, a.reasoning_effort.as_deref()),
+                        }
+                    } else {
+                        self.store.get_agent(a.id).await?.and_then(|after| after.reasoning_effort)
+                    };
+                    let effort_note = format_effort_note(
+                        args.get("reasoning_effort"),
+                        a.reasoning_effort.as_deref(),
+                        applied_effort.as_deref(),
+                        cli,
+                    );
+                    return Ok(format!("{handed}{effort_note}{vertex_note}"));
                 }
                 let mut payload = json!({
                     "name": updated.name, "cli": updated.cli, "model": updated.model, "handle": updated.slug,
                     "previous": { "cli": a.cli, "model": a.model }, "by": self.caller.name,
                 });
+                if updated.reasoning_effort != a.reasoning_effort || args.get("reasoning_effort").is_some() {
+                    payload["reasoning_effort"] = json!(updated.reasoning_effort);
+                }
                 let renamed_text = match &renamed {
                     Some(HandleRename::Renamed { from, to }) => {
                         payload["previous_handle"] = json!(from);
@@ -774,13 +853,19 @@ impl Server {
                     }
                     _ => String::new(),
                 };
+                let effort_note = format_effort_note(
+                    args.get("reasoning_effort"),
+                    a.reasoning_effort.as_deref(),
+                    updated.reasoning_effort.as_deref(),
+                    &updated.cli,
+                );
                 self.store
                     .emit(
                         NewEvent::new("agent.updated").agent(a.id).payload(payload),
                         None,
                     )
                     .await?;
-                Ok(format!("{} now runs on {} {}; the next turn uses it.{renamed_text}{vertex_note}", updated.name, updated.cli, updated.model))
+                Ok(format!("{} now runs on {} {}; the next turn uses it.{effort_note}{renamed_text}{vertex_note}", updated.name, updated.cli, updated.model))
             }
             "set_powers" => {
                 self.require(powers::MANAGE_POWERS)?;

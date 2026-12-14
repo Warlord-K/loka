@@ -157,6 +157,7 @@ pub(crate) const OWNER_MACH_SERVICES: &[&str] = &[
     "com.apple.windowserver",
     "com.apple.windowserver.active",
     "com.apple.hiservices*",
+    "com.apple.hiservices-xpcservice",
     "com.apple.CARenderServer",
     "com.apple.MTLCompilerService",
     "com.apple.AGXCompilerService*",
@@ -165,7 +166,31 @@ pub(crate) const OWNER_MACH_SERVICES: &[&str] = &[
     "com.apple.CoreServices.coreservicesd",
     "com.apple.coreservices.*",
     "com.apple.lsd.*",
+    "com.apple.mobileassetd*",
+    "com.apple.security.cryptexd*",
+    "com.apple.dt.*",
 ];
+
+pub(crate) const OWNER_DEVELOPER_READABLE_SYSTEM: &[&str] = &[
+    "/Library/Developer",
+    "/System/Library/AssetsV2/com_apple_MobileAsset_MetalToolchain",
+    "/private/var/run/com.apple.security.cryptexd/mnt",
+];
+
+pub(crate) const OWNER_DEVELOPER_READABLE_HOME: &[&str] = &[
+    "Library/Developer/Xcode",
+    "Library/Developer/CoreSimulator",
+    "Library/Developer/DVTDownloads",
+    "Library/Developer/CoreDevice",
+];
+
+pub(crate) fn owner_developer_readable(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = OWNER_DEVELOPER_READABLE_SYSTEM.iter().map(PathBuf::from).collect();
+    if let Some(home) = home {
+        paths.extend(OWNER_DEVELOPER_READABLE_HOME.iter().map(|rel| home.join(rel)));
+    }
+    paths
+}
 
 #[cfg(target_os = "macos")]
 pub(crate) fn user_temp_dirs() -> Vec<PathBuf> {
@@ -474,6 +499,20 @@ pub fn open_for_owner(settings: &mut Value) {
                 read.push(path);
             }
         }
+        for sys in OWNER_DEVELOPER_READABLE_SYSTEM {
+            for spelling in [*sys, sys.trim_start_matches("/private")] {
+                let path = Value::String(spelling.to_string());
+                if !read.contains(&path) {
+                    read.push(path);
+                }
+            }
+        }
+        for rel in OWNER_DEVELOPER_READABLE_HOME {
+            let path = Value::String(format!("~/{rel}"));
+            if !read.contains(&path) {
+                read.push(path);
+            }
+        }
     }
     if let Some(write) = sandbox["filesystem"]["allowWrite"].as_array_mut() {
         write.extend(OWNER_WRITABLE_HOME.iter().map(|rel| Value::String(format!("~/{rel}"))));
@@ -641,6 +680,7 @@ mod tests {
             "com.apple.CoreSimulator.*",
             "com.apple.windowserver.active",
             "com.apple.hiservices*",
+            "com.apple.hiservices-xpcservice",
             "com.apple.CARenderServer",
             "com.apple.MTLCompilerService",
             "com.apple.AGXCompilerService*",
@@ -649,9 +689,35 @@ mod tests {
             "com.apple.CoreServices.coreservicesd",
             "com.apple.coreservices.*",
             "com.apple.lsd.*",
+            "com.apple.mobileassetd*",
+            "com.apple.security.cryptexd*",
+            "com.apple.dt.*",
         ] {
             assert!(OWNER_MACH_SERVICES.contains(&required), "{required} missing from OWNER_MACH_SERVICES");
         }
+        for forbidden in ["pasteboard", "tsm", "distributed_notifications", "SecurityServer", "securityd"] {
+            assert!(
+                !OWNER_MACH_SERVICES.iter().any(|s| s.contains(forbidden)),
+                "OWNER_MACH_SERVICES must not expose {forbidden}"
+            );
+        }
+        let read: Vec<&str> = owner["sandbox"]["filesystem"]["allowRead"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        let guest_read: Vec<&str> = guest["sandbox"]["filesystem"]["allowRead"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        for dev_path in [
+            "/Library/Developer",
+            "/System/Library/AssetsV2/com_apple_MobileAsset_MetalToolchain",
+            "/private/var/run/com.apple.security.cryptexd/mnt",
+            "/var/run/com.apple.security.cryptexd/mnt",
+            "~/Library/Developer/Xcode",
+            "~/Library/Developer/CoreSimulator",
+            "~/Library/Developer/DVTDownloads",
+            "~/Library/Developer/CoreDevice",
+        ] {
+            assert!(read.contains(&dev_path), "{dev_path} missing from owner allowRead");
+            assert!(!guest_read.contains(&dev_path), "{dev_path} must not be exposed to guests");
+        }
+        assert!(denies(&owner, "~/Library/Keychains"));
+        assert!(denies(&owner, "~/Library/Cookies"));
         assert!(guest["sandbox"]["network"].get("allowMachLookup").is_none());
         let write: Vec<&str> = owner["sandbox"]["filesystem"]["allowWrite"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         let guest_write: Vec<&str> = guest["sandbox"]["filesystem"]["allowWrite"].as_array().unwrap().iter().filter_map(Value::as_str).collect();

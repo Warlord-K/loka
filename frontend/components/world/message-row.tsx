@@ -170,7 +170,7 @@ export const MessageAuthor = memo(function MessageAuthor({
       ) : (
         <span className="font-semibold tracking-[-0.015em] text-w-strong">{name}</span>
       )}
-      {agent && <span className="self-center rounded-lg bg-w-sand px-1.5 py-px text-w-2xs font-medium text-w-muted">Agent</span>}
+      {agent && <span className="self-center rounded-[0.25rem] bg-w-sand px-1.5 py-px text-w-2xs font-medium text-w-muted">Agent</span>}
       {you && <span className="text-w-2xs font-medium text-w-faint">you</span>}
       {badges}
       <MessageStamp createdAt={createdAt} editedAt={editedAt} />
@@ -236,7 +236,7 @@ export const MessageRow = memo(function MessageRow({
           </time>
         )}
       </div>
-      <div className="min-w-0 flex-1 pb-0.5">
+      <div className="min-w-0 max-w-[52rem] flex-1 pb-0.5">
         {first && header}
         {children}
       </div>

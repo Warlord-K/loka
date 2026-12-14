@@ -1,5 +1,6 @@
 "use client";
 
+import { SOLO } from "@/lib/edition";
 import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
 import { CARD_LAYOUT, SEGMENT_SPRING } from "./motion";
 import { LayoutGroup, motion } from "motion/react";
@@ -35,9 +36,8 @@ import {
   type Person,
 } from "@/lib/world";
 import { INPUTS_CLEARED_EVENT, type InputsClearedDetail } from "@/lib/chat-input-anchors";
-import { SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, FOCUS, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PIXEL, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD, WINDOW } from "./styles";
+import { SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, FOCUS, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PIXEL, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD, WINDOW, VIEW_BAR } from "./styles";
 import { AgentFace, PersonAvatar } from "./channel-ui";
-import { SOLO } from "@/lib/edition";
 import { BoardColumn } from "./board-kit";
 import { requestSetup } from "./setup-hint";
 import { milestoneProgress } from "./milestones-ui";
@@ -1425,7 +1425,7 @@ export function SessionDetail({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="border-b-2 border-dashed border-w-line px-4 py-3">
+      <div className="border-b border-w-line px-4 py-3">
         <div className="flex items-center gap-2">
           <h3 className="min-w-0 flex-1 truncate text-w-lg font-semibold text-w-strong">{sessionTitle(session, agent?.name)}</h3>
           {workshop && session.role === "direct" && <OpenWorkshop detail={{ sessionId: session.id, agentId: session.agent_id }} label="Folder" />}
@@ -1864,6 +1864,8 @@ export function QuestBoard({
   onOpenQuest,
   createSignal = 0,
   hideCreateButton = false,
+  createInHeader = false,
+  onHeaderCreateChange,
 }: {
   active?: boolean;
   agents: WorldAgent[];
@@ -1872,6 +1874,8 @@ export function QuestBoard({
   onOpenQuest: (task: TaskBrief) => void;
   createSignal?: number;
   hideCreateButton?: boolean;
+  createInHeader?: boolean;
+  onHeaderCreateChange?: (show: boolean) => void;
 }) {
   const prefetchers = useWorldPrefetchers();
   const tasks = useLiveQuests() ?? [];
@@ -2036,6 +2040,7 @@ export function QuestBoard({
         icon: Scroll,
         title: "No agent tasks yet",
         description: "Give an agent a task and follow its progress from planning through pull request.",
+        docs: { slug: "quests", label: "How tasks work" },
         action: (
           <div className="flex flex-wrap items-center justify-center gap-2">
             {canCreateTask && (
@@ -2081,7 +2086,8 @@ export function QuestBoard({
     return {
       icon: Scroll,
       title: "Your tasks will live here",
-      description: "Create a task for an agent or a teammate and track every step from brief to shipped.",
+      description: `An agent takes a task, works in its own copy of your code and comes back with a pull request and a report.${SOLO ? "" : " You can hand tasks to teammates too."}`,
+      docs: { slug: "quests", label: "How tasks work" },
       action: canCreateTask ? (
         <button type="button" onClick={() => setCreating(true)} className={BTN_PRIMARY}>
           <Plus size={14} weight="bold" />
@@ -2092,13 +2098,17 @@ export function QuestBoard({
   }, [shown.length, filter, who, canCreateTask, hasTasksInAll, everyone, others]);
 
   const emptyHasCreate = Boolean(emptyState && !filter.trim() && canCreateTask);
+  const headerCreate = canCreateTask && !emptyHasCreate;
+  useEffect(() => {
+    onHeaderCreateChange?.(headerCreate);
+  }, [headerCreate, onHeaderCreateChange]);
 
   return (
     <div className="@container/board relative flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 border-b border-w-line bg-w-paper px-4 py-2.5 sm:px-5">
+      <div className={cn(VIEW_BAR, "gap-3 bg-w-paper")}>
         <FilterField value={filter} onChange={setFilter} placeholder="Filter tasks" className="min-w-36 max-w-64 flex-1" />
         {filter && <span className="shrink-0 text-w-xs tabular-nums text-w-muted">{shown.length} of {tasks.length}</span>}
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-2">
           {!SOLO && (
             <Segmented
               ariaLabel="Whose tasks"
@@ -2109,7 +2119,7 @@ export function QuestBoard({
           )}
           {(who === "all" || who === "agents") && <ScopeToggle others={others} />}
           {canCreateTask && !hideCreateButton && !emptyHasCreate && (
-            <button type="button" onClick={() => setCreating(true)} aria-label="New task" title="New task" className={cn(BTN_PRIMARY, "w-8 px-0 @lg/board:w-auto @lg/board:px-3")}>
+            <button type="button" onClick={() => setCreating(true)} aria-label="New task" title="New task" className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @lg/board:w-auto @lg/board:px-3!", createInHeader && "hidden! group-data-tabs/app:inline-flex!")}>
               <Plus size={14} weight="bold" />
               <span className="sr-only @lg/board:not-sr-only">New task</span>
             </button>
@@ -2127,6 +2137,7 @@ export function QuestBoard({
             title={emptyState.title}
             description={emptyState.description}
             action={emptyState.action}
+            docs={"docs" in emptyState ? emptyState.docs : undefined}
           />
         </EmptyStage>
       ) : (
@@ -2134,7 +2145,6 @@ export function QuestBoard({
         {columns.map((col) => (
           <BoardColumn
             key={col.id}
-            fill
             label={col.label}
             count={col.items.length}
             icon={<StatusIcon status={col.id} />}
@@ -2215,7 +2225,7 @@ export function QuestBoard({
                       }}
                       className={cn(
                         ITEM_CARD,
-                        "group relative rounded-md! px-3 py-3 text-w-sm outline-hidden [-webkit-user-drag:element] focus-visible:ring-2 focus-visible:ring-w-teal",
+                        "group relative rounded-md! px-3 py-2.5 text-w-sm outline-hidden [-webkit-user-drag:element] focus-visible:ring-2 focus-visible:ring-w-teal",
                         picked && "border-w-teal! bg-w-aqua/45 hover:border-w-teal!",
                         dragging?.includes(t.id) && "opacity-50",
                         canEdit && "cursor-grab active:cursor-grabbing",
@@ -2242,10 +2252,10 @@ export function QuestBoard({
                           type="button"
                           onClick={() => onOpenQuest(t)}
                           title="Open the task"
-                          className="min-w-0 flex-1 rounded text-left outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal disabled:cursor-default"
+                          className={cn("min-w-0 flex-1 rounded text-left outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal disabled:cursor-default", canEdit && "pr-5", canEdit && q.selected.size === 0 && "pointer-coarse:pr-0")}
                           disabled={!a && !t.assignee_user_id}
                         >
-                          <span className="block text-pretty font-semibold leading-snug text-w-strong">{t.title}</span>
+                          <span title={t.title} data-tip-full className="line-clamp-2 text-pretty font-semibold leading-snug text-w-strong">{t.title}</span>
                           {t.handoff_note && (
                             <span className="mt-1 line-clamp-2 block text-w-xs leading-snug text-w-text2">
                               {t.handoff_note}
@@ -2610,7 +2620,7 @@ export function NotificationsPanel({
   const openCount = list.length && view === "open" ? list.reduce((n, g) => n + g.seqs.length, 0) : 0;
   return (
     <div role="dialog" aria-label="Notifications" className={cn(PANEL, "pointer-events-auto flex max-h-full w-full flex-col overflow-hidden")}>
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 pl-4 pr-2">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-w-line pl-4 pr-2">
         <h2 className={cn(PIXEL, "min-w-0 flex-1 truncate text-w-base leading-none text-w-strong")}>Needs you</h2>
         <LayoutGroup id="notif-view">
         <div role="tablist" aria-label="Show" className="flex shrink-0 rounded-lg border-2 border-w-line bg-w-field p-0.5">

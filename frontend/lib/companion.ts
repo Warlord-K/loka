@@ -67,7 +67,7 @@ const THREAD_TARGET = /^(channel|agent):[0-9a-f-]{36}$/i;
 
 const GROUP_ID = /^[0-9a-f]{6,32}$/;
 
-const VIEW_LABELS: Record<ViewId, string> = {
+export const VIEW_LABELS: Record<ViewId, string> = {
   home: "Home",
   chat: "Chat",
   lists: "Lists",

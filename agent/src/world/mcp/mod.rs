@@ -628,6 +628,7 @@ impl Server {
         cli: String,
         model: String,
         memory: Option<&str>,
+        reasoning_effort: Option<Value>,
     ) -> Result<String> {
         let runners = RunnerStore::new(self.store.pool().clone());
         let moving_self = a.id == self.caller.id;
@@ -636,7 +637,14 @@ impl Server {
             None if moving_self => bail!("memory is required when you switch yourself: write everything your next self needs to stay you"),
             None => self.store.handoff_memory(a.id, &format!("{} moved you to {place} with {cli} {model}.", self.caller.name)).await?,
         };
-        let target_move = AgentMove { runner_id: target_id, cli: cli.clone(), model: model.clone(), summary, by: Some(self.caller.name.clone()) };
+        let target_move = AgentMove {
+            runner_id: target_id,
+            cli: cli.clone(),
+            model: model.clone(),
+            summary,
+            by: Some(self.caller.name.clone()),
+            reasoning_effort,
+        };
         runners.queue_move(a.id, &target_move).await?;
         if !moving_self {
             runners.apply_pending_move(a.id).await?;

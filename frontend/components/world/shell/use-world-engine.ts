@@ -179,17 +179,20 @@ export function useWorldEngine(deps: WorldEngineDeps) {
   const engineReady = engineGen > 0;
   const [onboardingDone, setOnboardingDone] = useState(false);
   const [onboardingRevealing, setOnboardingRevealing] = useState(false);
+  const [onboardingStageIn, setOnboardingStageIn] = useState(false);
   const onboardingFinishing = useRef(false);
   const onboardingSyncRef = useRef<Promise<[WorldAgent[] | null | undefined, unknown]> | null>(null);
-  const onboardingActive = !started && Boolean(me?.onboarding) && atLeast(me, "write") && !onboardingDone;
+  const onboardingActive = !started && (Boolean(me?.onboarding) || onboardingRevealing) && atLeast(me, "write") && !onboardingDone;
   const onboardingFull = onboardingActive && !onboardingRevealing;
+  const onboardingStageHidden = onboardingActive && !onboardingStageIn;
   const [shellBoot, setShellBoot] = useState<ShellBoot>("out");
+  const [splashGone, setSplashGone] = useState(false);
   useEffect(() => {
-    if (!engineReady || onboardingFull) return;
+    if (!engineReady || !splashGone || onboardingFull) return;
     setShellBoot((phase) => (phase === "out" ? "in" : phase));
     const id = window.setTimeout(() => setShellBoot("done"), 1100);
     return () => window.clearTimeout(id);
-  }, [engineReady, onboardingFull]);
+  }, [engineReady, splashGone, onboardingFull]);
 
   const roomActions = useRef<Record<string, PlaceAction>>({});
   const sceneRoomRef = useRef<PlaceRoom | null>(null);
@@ -303,7 +306,7 @@ export function useWorldEngine(deps: WorldEngineDeps) {
   const travelRef = useRef(travel);
   travelRef.current = travel;
 
-  const townHidden = menu || Boolean(benchOver) || !documentVisible;
+  const townHidden = (menu && !onboardingStageHidden) || Boolean(benchOver) || !documentVisible;
   const townHiddenRef = useRef(townHidden);
   townHiddenRef.current = townHidden;
   const [townRevealed, setTownRevealed] = useState(() => !townHidden);
@@ -414,8 +417,8 @@ export function useWorldEngine(deps: WorldEngineDeps) {
   }, [playerLookKey, engineGen]);
 
   useEffect(() => {
-    engineRef.current?.setPaused(overlay);
-  }, [overlay]);
+    engineRef.current?.setPaused(overlay || onboardingActive);
+  }, [overlay, onboardingActive, engineGen]);
 
   useEffect(() => {
     engineRef.current?.setHidden(townHidden);
@@ -611,11 +614,15 @@ export function useWorldEngine(deps: WorldEngineDeps) {
       setOnboardingDone,
       onboardingRevealing,
       setOnboardingRevealing,
+      onboardingStageHidden,
+      setOnboardingStageIn,
       onboardingFinishing,
       onboardingSyncRef,
       onboardingActive,
       onboardingFull,
       shellBoot,
+      splashGone,
+      setSplashGone,
       roomActions,
       interactRef,
       offer,
@@ -646,9 +653,11 @@ export function useWorldEngine(deps: WorldEngineDeps) {
       engineReady,
       onboardingDone,
       onboardingRevealing,
+      onboardingStageHidden,
       onboardingActive,
       onboardingFull,
       shellBoot,
+      splashGone,
       offer,
       showOffer,
       dismissOffer,

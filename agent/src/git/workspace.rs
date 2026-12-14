@@ -1028,6 +1028,7 @@ pub async fn publish_commits(worktree_path: &Path, committed: &PublishCommit, ta
     if !is_quest_branch(branch, target.quest_branch) {
         bail!("Publish refused to push to {branch}: a quest only pushes its own branch ({}). Its pull request opens from that branch instead.", target.quest_branch);
     }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     if committed.api {
         match super::api_commits::replay(worktree_path, target.repo, target.onto, branch, target.quest_branch).await {
             Ok(super::api_commits::Replay::Published { .. }) => return Ok(()),
@@ -1036,9 +1037,9 @@ pub async fn publish_commits(worktree_path: &Path, committed: &PublishCommit, ta
             }
             Err(error) => warn!(branch, "Publishing through the GitHub API failed, using a signed push instead: {error:#}"),
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from);
         sign_leftover_in_place(worktree_path, committed, home.as_deref(), None).await?;
     }
+    sign_unsigned_commits_as(&GitHost::INHERITED, worktree_path, target.base, home.as_deref(), None).await?;
     ensure_signed_commits(worktree_path, target.base).await?;
     push_quest_branch(worktree_path, branch, target.quest_branch).await
 }
@@ -1052,6 +1053,81 @@ async fn sign_leftover_in_place(worktree_path: &Path, committed: &PublishCommit,
         bail!("Publish stopped: the commit it made for the uncommitted changes ({leftover}) is no longer the newest commit, so it was not signed. Publish again.");
     }
     sign_new_commit(worktree_path, home, gnupg_home).await
+}
+
+async fn unsigned_commits_in(worktree_path: &Path, base_branch: &str) -> Result<Vec<String>> {
+    let base_ref = format!("origin/{base_branch}");
+    let listed = run_git_checked_output(worktree_path, &["rev-list", "--reverse", &format!("{base_ref}..HEAD")]).await?;
+    let mut unsigned = Vec::new();
+    for sha in listed.lines().map(str::trim).filter(|sha| !sha.is_empty()) {
+        if !commit_is_signed(worktree_path, sha).await? {
+            unsigned.push(sha.to_string());
+        }
+    }
+    Ok(unsigned)
+}
+
+async fn sign_unsigned_commits_as(
+    host: &GitHost,
+    worktree_path: &Path,
+    base_branch: &str,
+    home: Option<&Path>,
+    gnupg_home: Option<&Path>,
+) -> Result<()> {
+    let git = GitSigning::from_config_list(&run_git_output_as(host, worktree_path, &["config", "--list", "-z"]).await?);
+    if !git.gpgsign {
+        return Ok(());
+    }
+    let unsigned = unsigned_commits_in(worktree_path, base_branch).await?;
+    if unsigned.is_empty() {
+        return Ok(());
+    }
+    let path = host.path_var();
+    let flags: Vec<String> = match signing_choice(&git, home, path.as_deref()) {
+        Signing::Unset => bail!("{UNSIGNED_LEFTOVERS} {SIGNING_SETUP}"),
+        Signing::Configured => Vec::new(),
+        Signing::Loka(key) => loka_key_config(&key).into_iter().flat_map(|(name, value)| ["-c".to_string(), format!("{name}={value}")]).collect(),
+    };
+    let orig_head = run_git_checked_output(worktree_path, &["rev-parse", "HEAD"]).await?.trim().to_string();
+    let failure = if unsigned.len() == 1 && unsigned[0] == orig_head {
+        let mut args = flags.clone();
+        args.extend(["commit", "--amend", "--no-edit", "--allow-empty", "-S"].map(String::from));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        match run_signing_git_as(host, worktree_path, &refs, gnupg_home, SIGNING_LIMIT).await {
+            Err(error) => Some(format!("{error:#}")),
+            Ok(()) if commit_is_signed(worktree_path, "HEAD").await? => None,
+            Ok(()) => Some("the commit came out without a signature".to_string()),
+        }
+    } else {
+        let first_parents = run_git_checked_output(worktree_path, &["rev-list", "--parents", "--no-walk", &unsigned[0]]).await?;
+        let onto = first_parents.split_whitespace().nth(1).map(str::to_string);
+        let mut args = flags.clone();
+        args.extend(["-c", "commit.gpgsign=true", "rebase", "--force-rebase", "--rebase-merges"].map(String::from));
+        match &onto {
+            Some(parent) => args.push(parent.clone()),
+            None => args.push("--root".to_string()),
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        match run_signing_git_as(host, worktree_path, &refs, gnupg_home, SIGNING_LIMIT).await {
+            Err(error) => Some(format!("{error:#}")),
+            Ok(()) if unsigned_commits_in(worktree_path, base_branch).await?.is_empty() => None,
+            Ok(()) => Some("at least one commit still came out without a signature".to_string()),
+        }
+    };
+    let Some(failure) = failure else {
+        return Ok(());
+    };
+    let _ = run_git(worktree_path, &["rebase", "--abort"]).await;
+    let _ = run_git(worktree_path, &["reset", "--hard", &orig_head]).await;
+    let key = &git.key;
+    if key.is_empty() && flags.is_empty() {
+        bail!("{UNSIGNED_LEFTOVERS} Details: {failure}");
+    }
+    let which = if flags.is_empty() { format!("the configured signing key ({key})") } else { format!("the Loka signing key (~/{LOKA_SIGNING_KEY})") };
+    let setup = if flags.is_empty() { String::new() } else { format!("{SIGNING_SETUP} ") };
+    bail!(
+        "Publish could not sign the unsigned quest commits with {which}. Loka never signs with another key in its place. {setup}Details: {failure}"
+    )
 }
 
 pub async fn commit_signed(worktree_path: &Path, message: &str) -> Result<bool> {
@@ -3263,6 +3339,75 @@ mod tests {
         let error = sign_leftover_in_place(&repo.0, &moved, Some(&home), Some(&gnupg)).await.unwrap_err();
         assert!(error.to_string().contains("no longer the newest commit"), "{error:#}");
         let _ = std::fs::remove_dir_all(&home);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publish_resigns_unsigned_quest_commits_when_gpgsign_is_enabled() -> Result<()> {
+        let repo = test_repo().await?;
+        let home = repo.0.join(".git/home");
+        tokio::fs::create_dir_all(home.join(".ssh")).await?;
+        let key = home.join(".ssh/owner_key");
+        ssh_key(&key).await?;
+        let host = GitHost::isolated(&home, None);
+        run_git(&repo.0, &["config", "gpg.format", "ssh"]).await?;
+        run_git(&repo.0, &["config", "user.signingkey", &key.to_string_lossy()]).await?;
+        run_git(&repo.0, &["config", "commit.gpgsign", "true"]).await?;
+
+        tokio::fs::write(repo.0.join("one.txt"), "one").await?;
+        run_git(&repo.0, &["add", "one.txt"]).await?;
+        run_git(&repo.0, &["-c", "commit.gpgsign=false", "commit", "-m", "feat: first unsigned"]).await?;
+        assert!(!commit_is_signed(&repo.0, "HEAD").await?);
+
+        sign_unsigned_commits_as(&host, &repo.0, "main", Some(&home), None).await?;
+        ensure_signed_commits(&repo.0, "main").await?;
+        assert!(commit_is_signed(&repo.0, "HEAD").await?);
+        assert_eq!(run_git_checked_output(&repo.0, &["log", "-1", "--format=%s"]).await?.trim(), "feat: first unsigned");
+
+        tokio::fs::write(repo.0.join("two.txt"), "two").await?;
+        run_git(&repo.0, &["add", "two.txt"]).await?;
+        run_git(&repo.0, &["-c", "commit.gpgsign=false", "commit", "-m", "feat: second unsigned"]).await?;
+        tokio::fs::write(repo.0.join("three.txt"), "three").await?;
+        run_git(&repo.0, &["add", "three.txt"]).await?;
+        run_git(&repo.0, &["-c", "commit.gpgsign=false", "commit", "-m", "feat: third unsigned"]).await?;
+        let tree_before = run_git_checked_output(&repo.0, &["rev-parse", "HEAD^{tree}"]).await?;
+
+        sign_unsigned_commits_as(&host, &repo.0, "main", Some(&home), None).await?;
+        ensure_signed_commits(&repo.0, "main").await?;
+        assert_eq!(run_git_checked_output(&repo.0, &["rev-parse", "HEAD^{tree}"]).await?, tree_before);
+        let subjects = run_git_checked_output(&repo.0, &["log", "--reverse", "--format=%s", "origin/main..HEAD"]).await?;
+        let subjects: Vec<&str> = subjects.lines().collect();
+        assert_eq!(subjects, vec!["feat: first unsigned", "feat: second unsigned", "feat: third unsigned"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publish_resign_restores_head_and_refuses_when_configured_key_is_broken() -> Result<()> {
+        let repo = test_repo().await?;
+        let home = repo.0.join(".git/home");
+        tokio::fs::create_dir_all(home.join(".ssh")).await?;
+        ssh_key(&home.join(".ssh/loka_signing")).await?;
+        let host = GitHost::isolated(&home, None);
+        run_git(&repo.0, &["config", "gpg.format", "ssh"]).await?;
+        run_git(&repo.0, &["config", "user.signingkey", &repo.0.join("missing-key").to_string_lossy()]).await?;
+        run_git(&repo.0, &["config", "commit.gpgsign", "true"]).await?;
+
+        tokio::fs::write(repo.0.join("a.txt"), "a").await?;
+        run_git(&repo.0, &["add", "a.txt"]).await?;
+        run_git(&repo.0, &["-c", "commit.gpgsign=false", "commit", "-m", "feat: a"]).await?;
+        tokio::fs::write(repo.0.join("b.txt"), "b").await?;
+        run_git(&repo.0, &["add", "b.txt"]).await?;
+        run_git(&repo.0, &["-c", "commit.gpgsign=false", "commit", "-m", "feat: b"]).await?;
+        let before = run_git_checked_output(&repo.0, &["rev-parse", "HEAD"]).await?;
+
+        let error = sign_unsigned_commits_as(&host, &repo.0, "main", Some(&home), None).await.unwrap_err();
+        assert!(error.to_string().contains("never signs with another key"), "{error:#}");
+        assert_eq!(run_git_checked_output(&repo.0, &["rev-parse", "HEAD"]).await?, before);
+        assert!(!repo.0.join(".git/rebase-merge").exists());
+
+        run_git(&repo.0, &["config", "commit.gpgsign", "false"]).await?;
+        sign_unsigned_commits_as(&host, &repo.0, "main", Some(&home), None).await?;
+        assert_eq!(run_git_checked_output(&repo.0, &["rev-parse", "HEAD"]).await?, before);
         Ok(())
     }
 

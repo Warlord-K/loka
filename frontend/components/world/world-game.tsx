@@ -76,12 +76,12 @@ function LokaShellView() {
               stageFull
                 ? "z-10 rounded-none"
                 : canRead
-                  ? "z-30 rounded-tl-2xl [clip-path:inset(0_round_1rem_0_0_0)] max-md:rounded-none max-md:[clip-path:none] [html[data-pane-resizing]_&]:[clip-path:none]"
+                  ? "z-30 rounded-tl-2xl [clip-path:inset(0_round_1rem_0_0_0)] max-lg:rounded-none max-lg:[clip-path:none] [html[data-pane-resizing]_&]:[clip-path:none]"
                   : "z-30 border-t-2 border-w-line",
             )}
           >
             {!stageFull && canRead && (
-              <div aria-hidden className="pointer-events-none absolute inset-0 z-90 rounded-tl-2xl border-l-2 border-t-2 border-w-line max-md:rounded-none max-md:border-l-0" />
+              <div aria-hidden className="pointer-events-none absolute inset-0 z-90 rounded-tl-2xl border-l-2 border-t-2 border-w-line max-lg:rounded-none max-lg:border-t-0 max-md:border-l-0" />
             )}
             <canvas
               ref={engine.canvasRef}

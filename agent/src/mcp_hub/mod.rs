@@ -289,6 +289,9 @@ impl Instance {
     }
 }
 
+const MAX_CACHED_TOOL_SERVERS: usize = 256;
+
+type ToolParamHeaders = HashMap<String, Vec<(String, String)>>;
 #[derive(Default)]
 struct State {
     regs: HashMap<u64, Reg>,
@@ -300,6 +303,7 @@ struct State {
 
 pub struct Hub {
     state: tokio::sync::Mutex<State>,
+    tool_headers: Mutex<HashMap<String, ToolParamHeaders>>,
     socket: PathBuf,
     http: std::net::SocketAddr,
     exe: String,
@@ -318,6 +322,26 @@ impl Hub {
     pub(crate) fn socket(&self) -> &std::path::Path {
         &self.socket
     }
+    pub(crate) fn record_tool_param_headers(&self, target: &str, tools: ToolParamHeaders) {
+        if tools.is_empty() {
+            return;
+        }
+        let mut cache = self.tool_headers.lock().unwrap();
+        if !cache.contains_key(target) && cache.len() >= MAX_CACHED_TOOL_SERVERS {
+            cache.clear();
+        }
+        cache.entry(target.to_string()).or_default().extend(tools);
+    }
+
+    pub(crate) fn tool_param_headers(&self, target: &str, tool: &str) -> Vec<(String, String)> {
+        self.tool_headers
+            .lock()
+            .unwrap()
+            .get(target)
+            .and_then(|tools| tools.get(tool))
+            .cloned()
+            .unwrap_or_default()
+    }
 }
 
 pub fn enabled() -> bool {
@@ -335,6 +359,7 @@ pub async fn start(socket: PathBuf) -> Result<&'static Hub> {
     let idle = std::env::var("WORLD_MCP_HUB_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60u64);
     let hub: &'static Hub = Box::leak(Box::new(Hub {
         state: tokio::sync::Mutex::new(State::default()),
+        tool_headers: Mutex::new(HashMap::new()),
         socket,
         http: tcp.local_addr()?,
         exe: std::env::current_exe()?.to_string_lossy().to_string(),

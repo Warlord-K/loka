@@ -54,16 +54,15 @@ export const OPEN_ADMIN = "world:open-admin";
 export type ProfileAction = "status" | "settings" | "progress" | "appearance" | "shortcuts" | "changelog";
 
 const PROFILE_ITEM = cn(
-  "relative z-1 flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm font-medium text-w-text2 outline-hidden transition-colors duration-100 hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
+  "relative z-1 flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-w-sm font-medium text-w-text2 outline-hidden transition-colors duration-100 hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
 );
 
-export function ProfileMenu({ me, progress, onAction, popAvatar = false }: { me: Me | null; progress: Progress | null; onAction: (action: ProfileAction) => void; popAvatar?: boolean }) {
-  const [open, setOpen] = useState(false);
+export function ProfileMenuBody({ me, progress, onAction, onDone }: { me: Me | null; progress: Progress | null; onAction: (action: ProfileAction) => void; onDone: () => void }) {
   const portrait = usePortrait(PLAYER_LOOK, 4);
   const name = me?.name || me?.email?.split("@")[0] || "You";
   const status = Boolean(me?.status_emoji || me?.status_text);
   const pick = (action: ProfileAction) => {
-    setOpen(false);
+    onDone();
     onAction(action);
   };
   const items: { action: ProfileAction; label: string; icon: Icon; keys?: string }[] = [
@@ -71,6 +70,46 @@ export function ProfileMenu({ me, progress, onAction, popAvatar = false }: { me:
     { action: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
     { action: "changelog", label: "What's new", icon: Newspaper },
   ];
+  return (
+    <div className="relative">
+      <Glide hover="button[data-glide-item]" className="rounded-lg bg-w-sand" />
+      <button type="button" data-glide-item onClick={() => pick("status")} className="relative z-1 flex w-full cursor-pointer items-center gap-3 rounded-lg p-2 text-left transition-colors duration-100">
+        <PlayerAvatar userId={me?.id} name={name} portrait={portrait} size="2.25rem" tall />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-w-sm font-semibold leading-tight text-w-strong">{name}</span>
+          <span className="mt-0.5 block truncate text-w-xs text-w-muted">
+            {status ? (
+              <>
+                {me?.status_emoji ? <span className="mr-1">{me.status_emoji}</span> : null}
+                {me?.status_text}
+              </>
+            ) : (
+              "Set a status"
+            )}
+          </span>
+        </span>
+      </button>
+      {progress && (
+        <div className="mt-1 overflow-hidden rounded-lg border border-w-line [&>button]:border-t-0">
+          <XpRow progress={progress} onClick={() => pick("progress")} />
+        </div>
+      )}
+      <div aria-hidden className="mx-1 my-1 h-px bg-w-line" />
+      {items.map((item) => (
+        <button key={item.action} type="button" data-glide-item onClick={() => pick(item.action)} className={PROFILE_ITEM}>
+          <item.icon size={16} weight="bold" className="shrink-0 text-w-muted" />
+          <span className="min-w-0 flex-1 truncate">{item.label}</span>
+          {item.keys && <Keycap size="sm">{item.keys}</Keycap>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function ProfileMenu({ me, progress, onAction, popAvatar = false, side = "bottom", align = "end" }: { me: Me | null; progress: Progress | null; onAction: (action: ProfileAction) => void; popAvatar?: boolean; side?: "bottom" | "right"; align?: "start" | "end" }) {
+  const [open, setOpen] = useState(false);
+  const portrait = usePortrait(PLAYER_LOOK, 4);
+  const name = me?.name || me?.email?.split("@")[0] || "You";
   return (
     <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
       <PopoverPrimitive.Trigger asChild>
@@ -81,8 +120,8 @@ export function ProfileMenu({ me, progress, onAction, popAvatar = false }: { me:
       </PopoverPrimitive.Trigger>
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Content
-          side="bottom"
-          align="end"
+          side={side}
+          align={align}
           sideOffset={8}
           collisionPadding={12}
           tabIndex={-1}
@@ -92,38 +131,7 @@ export function ProfileMenu({ me, progress, onAction, popAvatar = false }: { me:
           }}
           className={cn(MENU, "w-72 p-1.5 outline-hidden")}
         >
-          <div className="relative">
-          <Glide hover="button[data-glide-item]" className="rounded-lg bg-w-sand" />
-          <button type="button" data-glide-item onClick={() => pick("status")} className="relative z-1 flex w-full cursor-pointer items-center gap-3 rounded-lg p-2 text-left transition-colors duration-100">
-            <PlayerAvatar userId={me?.id} name={name} portrait={portrait} size="2.75rem" tall />
-            <span className="min-w-0 flex-1">
-              <span className={cn(PIXEL, "block truncate text-w-lg leading-none text-w-strong")}>{name}</span>
-              <span className="mt-1.5 block truncate text-w-xs text-w-muted">
-                {status ? (
-                  <>
-                    {me?.status_emoji ? <span className="mr-1">{me.status_emoji}</span> : null}
-                    {me?.status_text}
-                  </>
-                ) : (
-                  "Set a status"
-                )}
-              </span>
-            </span>
-          </button>
-          {progress && (
-            <div className="mt-1 overflow-hidden rounded-lg border-2 border-w-line [&>button]:border-t-0">
-              <XpRow progress={progress} onClick={() => pick("progress")} />
-            </div>
-          )}
-          <div aria-hidden className="mx-1 my-1.5 h-0.5 rounded-full bg-w-line" />
-          {items.map((item) => (
-            <button key={item.action} type="button" data-glide-item onClick={() => pick(item.action)} className={PROFILE_ITEM}>
-              <item.icon size={16} weight="bold" className="shrink-0 text-w-muted" />
-              <span className="min-w-0 flex-1 truncate">{item.label}</span>
-              {item.keys && <Keycap size="sm">{item.keys}</Keycap>}
-            </button>
-          ))}
-          </div>
+          <ProfileMenuBody me={me} progress={progress} onAction={onAction} onDone={() => setOpen(false)} />
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>
@@ -174,7 +182,7 @@ export function BellButton({ unread, open = false, onClick }: { unread: number; 
       onClick={onClick}
       title={open ? undefined : "Needs your attention (N)"}
       aria-label={`Notifications, ${unread} unread`}
-      className={cn(BAR_ICON, "relative")}
+      className={cn(BAR_ICON, "relative", unread > 0 && "bg-w-rose! ring-w-danger/35! hover:bg-w-rose!")}
     >
       {unread ? <BellRinging key={unread} size={21} weight="duotone" className="origin-top text-w-alert motion-safe:animate-w-ring" /> : <Bell size={21} weight="duotone" className="text-w-text" />}
       {unread > 0 && (

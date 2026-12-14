@@ -1,27 +1,30 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, ClockCounterClockwise, Desktop, FolderOpen, FolderPlus, Info, Trash, UsersThree, WifiSlash } from "@phosphor-icons/react";
-import { AnimatePresence } from "motion/react";
+import { ArrowLeft, ClockCounterClockwise, Desktop, FolderOpen, FolderPlus, Info, Plus, Trash, UsersThree, WifiSlash } from "@phosphor-icons/react";
 import { escapeTaken } from "@/lib/escape";
 import { cn } from "@/lib/utils";
 import { desktopApi, isDesktopApp, type SharedFolder } from "@/lib/desktop";
-import { worldApi, type RunnerView, type SessionBrief, type WorldAgent } from "@/lib/world";
-import { BTN_PRIMARY, BTN_SECONDARY, FOCUS, ITEM_CARD, WINDOW } from "./styles";
+import { matchesQuery, worldApi, type RunnerView, type SessionBrief, type WorldAgent } from "@/lib/world";
+import { BTN_GHOST, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, ITEM_CARD, SIDEBAR, SIDEBAR_BAR, WINDOW, VIEW_BAR } from "./styles";
+import { FilterField } from "./filter-field";
+import Glide from "./glide";
 import { AgentFace } from "./channel-ui";
+import { WSelect } from "./controls";
 import { requestWorkshop, workbenchSupport } from "./workbench/bridge";
 import { Shimmer } from "./work-ui";
-import { EmptyState, Loaded, WindowHeader } from "./settings-shell";
+import { EmptyState, ListEmpty, Loaded, SidebarEdgeToggle, WindowHeader } from "./settings-shell";
+import { PaneResizer, usePaneWidth } from "./pane-resizer";
 
 
 function StepTitle({ step, title, description }: { step?: number; title: string; description?: string }) {
   return (
     <div className="mb-3 flex items-start gap-3">
       {step !== undefined && (
-        <span className="mt-px grid h-6 w-6 shrink-0 place-items-center rounded-full bg-w-sand text-w-2xs font-bold tabular-nums text-w-text2">{step}</span>
+        <span className="mt-px grid size-5 shrink-0 place-items-center rounded-md bg-w-sand text-w-2xs font-semibold tabular-nums text-w-text2">{step}</span>
       )}
       <div className="min-w-0">
-        <h3 className="text-w-md font-semibold text-w-strong">{title}</h3>
+        <h3 className="text-w-base font-semibold text-w-strong">{title}</h3>
         {description && <p className="mt-0.5 text-w-sm text-w-muted">{description}</p>}
       </div>
     </div>
@@ -82,12 +85,15 @@ export function FolderWorkshop({
   meId,
   onClose,
   onHistory,
+  startNew = false,
 }: {
   agents: WorldAgent[];
   meId: string | null;
   onClose: () => void;
   onHistory: () => void;
+  startNew?: boolean;
 }) {
+  const [mode, setMode] = useState<"home" | "new">(startNew ? "new" : "home");
   const [runners, setRunners] = useState<RunnerView[] | null>(() => workshopCache.runners);
   const [local, setLocal] = useState<{ runner: string | null; folders: SharedFolder[] } | null>(() => workshopCache.local);
   const [localKnown, setLocalKnown] = useState(() => workshopCache.localKnown);
@@ -103,14 +109,35 @@ export function FolderWorkshop({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [needsUpdate, setNeedsUpdate] = useState(false);
+  const [filter, setFilter] = useState("");
+  const sessionsPane = usePaneWidth("folders.sessions", 18, 13, 34);
+  const [sidebarHidden, setSidebarHidden] = useState(false);
+  useEffect(() => {
+    try {
+      setSidebarHidden(window.localStorage.getItem("world.folders.sidebar") === "hidden");
+    } catch {}
+  }, []);
+  const toggleSidebar = () => {
+    if (sidebarHidden) sessionsPane.set(null);
+    setSidebarHidden((hidden) => {
+      try {
+        window.localStorage.setItem("world.folders.sidebar", hidden ? "shown" : "hidden");
+      } catch {}
+      return !hidden;
+    });
+  };
   const [dropped, setDropped] = useState<Set<string>>(() => new Set());
   const desktop = isDesktopApp();
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !escapeTaken(e) && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || escapeTaken(e)) return;
+      if (mode === "new" && !startNew) setMode("home");
+      else onClose();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, mode, startNew]);
 
   const loadLocal = useCallback(async () => {
     const known = () => {
@@ -145,7 +172,7 @@ export function FolderWorkshop({
     void worldApi
       .sessions()
       .then((list) => {
-        const found = list.filter((s) => s.role === "direct" && s.status !== "archived").slice(0, 6);
+        const found = list.filter((s) => s.role === "direct" && s.status !== "archived").slice(0, 40);
         workshopCache.recent = found;
         setRecent(found);
       })
@@ -231,67 +258,109 @@ export function FolderWorkshop({
   const ready = runners !== null && recent !== null && localKnown;
   const nativeAdd = desktop && !!local?.runner && macs.some((m) => m.id === local.runner) && !needsUpdate;
 
+  const hasRecent = !!recent && recent.length > 0;
+  const shownRecent = (recent ?? []).filter((s) => !filter.trim() || matchesQuery(filter, s.title, nameOf(s.agent_id)));
+  const newButton = (
+    <button type="button" onClick={() => setMode("new")} className={BTN_PRIMARY}>
+      <Plus size={14} weight="bold" />
+      New folder
+    </button>
+  );
+
   return (
     <div role="dialog" aria-modal="true" aria-label="Folders" className={cn(WINDOW, "@container pointer-events-auto relative flex h-full w-full flex-col overflow-hidden")}>
       <WindowHeader
         title="Folders"
-        subtitle="Quick questions and edits in a folder on your Mac. No task, branch or review"
+        subtitle="Quick questions and edits in a folder on your Mac"
         onClose={onClose}
         className="group-data-tabs/app:hidden"
-        actions={
-          <button type="button" onClick={onHistory} title="Session history (H)" className={BTN_SECONDARY}>
-            <ClockCounterClockwise size={15} weight="bold" />
-            <span className="hidden sm:inline">History</span>
-          </button>
-        }
       />
-
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <Loaded ready={ready} label="Opening Folders" className="mx-auto grid w-full max-w-4xl gap-8 px-4 py-6 sm:px-6 sm:py-8">
-          {recent && recent.length > 0 && (
-            <section>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <StepTitle title="Pick up where you left off" />
-                <button type="button" onClick={onHistory} title="Session history (H)" className={cn(BTN_SECONDARY, "mb-3 hidden! group-data-tabs/app:inline-flex!")}>
-                  <ClockCounterClockwise size={15} weight="bold" />
-                  History
+      {recent === null ? (
+        <Loaded ready={false} label="Opening Folders" className="flex-1">{null}</Loaded>
+      ) : !hasRecent && mode === "home" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="flex min-h-full animate-w-fade flex-col items-center justify-center px-5 py-8 motion-reduce:animate-none @2xl:pb-14">
+            <EmptyState
+              size="lg"
+              icon={FolderOpen}
+              title="Your folders will live here"
+              description="Pick an agent and a folder on your Mac for quick questions and edits. No task, branch or review."
+              action={newButton}
+              docs={{ slug: "devices", label: "How folders work" }}
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1">
+          {hasRecent && (
+            <div className={cn("relative flex min-h-0 shrink-0", mode === "new" ? "hidden @2xl:flex" : "w-full @2xl:w-auto")}>
+            <aside
+              aria-label="Folder sessions"
+              style={sessionsPane.style}
+              className={cn(
+                SIDEBAR,
+                "flex min-h-0 w-full flex-col overflow-hidden",
+                sidebarHidden ? "@2xl:invisible @2xl:w-0! @2xl:opacity-0" : cn("@2xl:border-r @2xl:border-w-line", sessionsPane.custom ? "@2xl:w-(--pane-w)" : "@2xl:w-72 @5xl:w-80"),
+              )}
+            >
+              <div className={cn(SIDEBAR_BAR, "border-w-line @max-2xl:border-b @2xl:min-w-52")}>
+                <FilterField value={filter} onChange={setFilter} placeholder="Search folders" className="min-w-0 flex-1" />
+                <button type="button" onClick={() => setMode("new")} aria-label="New folder" title="New folder" className={cn(BTN_PRIMARY, "w-8 shrink-0 px-0! @2xl:hidden")}>
+                  <Plus size={14} weight="bold" />
                 </button>
               </div>
-              <ul className="grid gap-2 sm:grid-cols-2">
-                {recent.map((s) => (
-                  <li key={s.id}>
-                    <button
-                      type="button"
-                      onClick={() => void open({ sessionId: s.id, agentId: s.agent_id })}
-                      className={cn(ITEM_CARD, FOCUS, "flex w-full items-center gap-3 px-3 py-2.5 text-left")}
-                    >
-                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-w-sand text-w-link">
-                        <FolderOpen size={18} weight="duotone" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-w-base text-w-strong">{s.title ?? "Folder"}</span>
-                        <span className="block truncate text-w-xs text-w-text2">
-                          {nameOf(s.agent_id)} · {ago(s.updated_at)}
-                        </span>
-                      </span>
-                      {s.running && <Shimmer className="shrink-0 text-w-xs">working</Shimmer>}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          <section>
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <StepTitle step={1} title="Pick an agent" description="It works in your folder with its own persona and model." />
-              {!(recent && recent.length > 0) && (
-                <button type="button" onClick={onHistory} title="Session history (H)" className={cn(BTN_SECONDARY, "mb-3 hidden! group-data-tabs/app:inline-flex!")}>
-                  <ClockCounterClockwise size={15} weight="bold" />
-                  History
+              <div className="relative min-h-0 flex-1 overflow-y-auto px-2 py-2 @2xl:min-w-52">
+                <Glide hover=".folder-row" className="rounded-md bg-w-paper/70" />
+                {shownRecent.length === 0 ? (
+                  <ListEmpty search className="m-1">No folders match.</ListEmpty>
+                ) : (
+                  <ul className="space-y-px">
+                    {shownRecent.map((s) => (
+                      <li key={s.id}>
+                        <button
+                          type="button"
+                          onClick={() => void open({ sessionId: s.id, agentId: s.agent_id })}
+                          title={s.title ?? "Folder"}
+                          className={cn("folder-row relative z-1 flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left", FOCUS, "focus-visible:ring-offset-0")}
+                        >
+                          <FolderOpen size={16} weight="duotone" className="shrink-0 text-w-link" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-w-sm font-medium text-w-strong">{s.title ?? "Folder"}</span>
+                            <span className="block truncate text-w-2xs text-w-muted">
+                              {nameOf(s.agent_id)} · {ago(s.updated_at)}
+                            </span>
+                          </span>
+                          {s.running && <Shimmer className="shrink-0 text-w-2xs">working</Shimmer>}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="shrink-0 border-t border-w-line p-2 @2xl:min-w-52">
+                <button type="button" onClick={onHistory} title="Session history (H)" className={cn(BTN_GHOST, "w-full justify-start")}>
+                  <ClockCounterClockwise size={14} weight="bold" />
+                  All sessions
                 </button>
-              )}
+              </div>
+            </aside>
+            {!sidebarHidden && <PaneResizer pane={sessionsPane} edge="right" label="Resize the folder list" className="hidden @2xl:block" onCollapse={toggleSidebar} />}
+            <SidebarEdgeToggle open={!sidebarHidden} onToggle={toggleSidebar} showLabel="Show folders" hideLabel="Hide folders" className="hidden @2xl:grid" />
             </div>
+          )}
+          <div className={cn("flex min-w-0 flex-1 flex-col", hasRecent && mode === "home" && "hidden @2xl:flex")}>
+          <div className={VIEW_BAR}>
+            {!startNew && (
+              <button type="button" onClick={() => setMode("home")} aria-label="Back to folders" title="Back to folders" className={cn(BTN_GHOST, "size-8 px-0", hasRecent && "@2xl:hidden")}>
+                <ArrowLeft size={15} weight="bold" />
+              </button>
+            )}
+            <h2 className="min-w-0 truncate text-w-sm font-semibold text-w-strong">New folder session</h2>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <Loaded ready={ready} label="Opening Folders" className="mx-auto grid w-full max-w-3xl gap-7 px-4 py-6 @lg:px-6">
+          <section>
+            <StepTitle step={1} title="Agent" description="It works in your folder with its own persona and model." />
             {runners === null ? (
               <Shimmer className="text-w-sm">Loading your agents</Shimmer>
             ) : macs.length === 0 ? (
@@ -299,29 +368,18 @@ export function FolderWorkshop({
             ) : mine.length === 0 ? (
               <EmptyState size="lg" icon={UsersThree} title="You have no agents yet" description="Create an agent in Agents first, then pair it with a folder here." />
             ) : (
-              <div className="grid grid-cols-1 gap-2 @md:grid-cols-2 @3xl:grid-cols-3">
-                {mine.map((a) => {
-                  const on = a.id === agentId;
-                  return (
-                    <button
-                      key={a.id}
-                      type="button"
-                      aria-pressed={on}
-                      onClick={() => setAgentId(a.id)}
-                      className={cn(ITEM_CARD, FOCUS, "relative flex items-center gap-3 px-3 py-2.5 text-left", on && "border-w-teal bg-w-aqua/60 hover:border-w-teal")}
-                    >
-                      <AgentFace agent={a} size={36} />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-w-sm font-semibold text-w-strong">{a.name}</span>
-                        <span className="block truncate text-w-xs text-w-muted">{runtimeName(a.cli, a.model)}</span>
-                      </span>
-                      <span className={cn("grid h-5 w-5 shrink-0 place-items-center rounded-full border-2 transition-colors", on ? "border-w-teal bg-w-teal text-w-strong" : "border-w-line2")}>
-                        {on && <Check size={11} weight="bold" />}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              <WSelect
+                ariaLabel="Agent"
+                className="w-full @lg:w-80"
+                value={agentId ?? ""}
+                onChange={setAgentId}
+                options={mine.map((a) => ({
+                  value: a.id,
+                  label: a.name,
+                  hint: runtimeName(a.cli, a.model),
+                  icon: <AgentFace agent={a} size={18} rounded="rounded-[0.25rem]" />,
+                }))}
+              />
             )}
             {agent && folder && agent.runner_id !== folder.runner.id && (
               <p className="mt-2 text-w-xs text-w-muted">
@@ -332,13 +390,13 @@ export function FolderWorkshop({
 
           {agent && macs.length > 0 && (
             <section>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <StepTitle step={2} title={`Choose a folder on ${macs[0].name}`} description="Edits land in your real files, not a copy." />
+              <div className="flex flex-wrap items-start justify-between gap-x-3">
+                <StepTitle step={2} title={`Folder on ${macs[0].name}`} description="Edits land in your real files, not a copy." />
                 {folders.length > 0 && (
-                  <div className="mb-3 flex items-center gap-2">
+                  <div className="mb-3 flex flex-wrap items-center gap-2">
                     {nativeAdd && (
-                      <button type="button" onClick={() => void addFolder()} className={BTN_SECONDARY}>
-                        <FolderPlus size={15} weight="bold" />
+                      <button type="button" onClick={() => void addFolder()} className={BTN_SECONDARY_SM}>
+                        <FolderPlus size={14} weight="bold" />
                         Share a folder
                       </button>
                     )}
@@ -353,6 +411,7 @@ export function FolderWorkshop({
                     icon={FolderPlus}
                     title="No folders shared yet"
                     description="Share a project folder so your agent can read, edit, and run commands directly in your files."
+                    docs={{ slug: "devices", label: "How folders work" }}
                     action={
                       <div className="flex flex-wrap items-center justify-center gap-2">
                         {nativeAdd && (
@@ -368,20 +427,20 @@ export function FolderWorkshop({
                   <EmptyState size="lg" icon={WifiSlash} title="Open the Loka app" description="Folders are shared from the Loka app on this Mac." />
                 )
               ) : (
-                <ul className="grid gap-2 sm:grid-cols-2">
+                <ul className="grid gap-2 @xl:grid-cols-2">
                   {folders.map((f) => (
                     <li key={f.id} className="relative">
                       <button
                         type="button"
                         aria-pressed={f.id === folderId}
                         onClick={() => setFolderId(f.id)}
-                        className={cn(ITEM_CARD, FOCUS, "flex w-full items-center gap-3 px-3 py-2.5 pr-10 text-left", f.id === folderId && "border-w-teal bg-w-aqua/60 hover:border-w-teal")}
+                        className={cn(ITEM_CARD, FOCUS, "flex min-h-14 w-full items-center gap-2.5 px-3 py-2 pr-10 text-left", f.id === folderId && "border-w-teal bg-w-aqua/60 hover:border-w-teal")}
                       >
-                        <span className={cn("grid h-9 w-9 shrink-0 place-items-center rounded-lg", f.id === folderId ? "bg-w-teal text-w-strong" : "bg-w-sand text-w-link")}>
+                        <span className={cn("grid size-8 shrink-0 place-items-center rounded-md", f.id === folderId ? "bg-w-teal text-w-strong" : "bg-w-sand text-w-link")}>
                           <FolderOpen size={18} weight="duotone" />
                         </span>
                         <span className="min-w-0">
-                          <span className="block truncate text-w-base text-w-strong">{f.name}</span>
+                          <span className="block truncate text-w-sm font-semibold text-w-strong">{f.name}</span>
                           <span className="block truncate font-mono text-w-2xs text-w-text2">{f.path}</span>
                           <span className="flex items-center gap-1 truncate text-w-2xs text-w-muted">
                             <Desktop size={11} weight="bold" className="shrink-0" />
@@ -396,7 +455,7 @@ export function FolderWorkshop({
                           onClick={() => void removeFolder(f)}
                           aria-label={`Stop sharing ${f.name}`}
                           title="Stop sharing"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-w-muted hover:bg-w-rose hover:text-w-danger"
+                          className={cn(FOCUS, "absolute right-2 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-md text-w-muted transition-colors hover:bg-w-rose hover:text-w-danger")}
                         >
                           <Trash size={14} weight="bold" />
                         </button>
@@ -410,7 +469,7 @@ export function FolderWorkshop({
 
           {agent && folders.length > 0 && (
             <section>
-              <StepTitle step={3} title="First message" description="Optional. You can also start empty and type in the folder." />
+              <StepTitle step={3} title="First message" description="Optional. You can also start empty." />
               <textarea
                 value={text}
                 onChange={(e) => setText(e.target.value)}
@@ -422,7 +481,7 @@ export function FolderWorkshop({
                 }}
                 rows={3}
                 placeholder={`Ask ${agent.name} something about this folder, or say what to change`}
-                className="w-full resize-y rounded-xl border-2 border-w-line2 bg-w-field px-3.5 py-3 text-w-base outline-hidden transition-colors placeholder:text-w-faint focus:border-w-ink focus:shadow-[0_2px_0_rgb(var(--w-ink))]"
+                className={cn(INPUT, "block w-full resize-y py-2")}
               />
               <p className="mt-2 flex items-center gap-1.5 text-w-xs text-w-muted">
                 <Info size={13} weight="bold" className="shrink-0" />
@@ -432,15 +491,14 @@ export function FolderWorkshop({
           )}
 
           {problem && (
-            <p role="alert" className="rounded-xl border-2 border-w-danger/40 bg-w-rose p-3 text-w-sm text-w-danger">
+            <p role="alert" className="rounded-md border border-w-danger/40 bg-w-rose px-3 py-2 text-w-sm text-w-danger">
               {problem}
             </p>
           )}
         </Loaded>
-      </div>
-
-      <div className="flex shrink-0 items-center justify-end gap-3 border-t-2 border-w-line px-4 py-3 sm:px-5">
-        <p className="mr-auto hidden min-w-0 truncate text-w-xs text-w-muted sm:block">
+          </div>
+      <div className="flex h-14 shrink-0 items-center justify-end gap-3 border-t border-w-line px-4">
+        <p className="mr-auto hidden min-w-0 truncate text-w-xs text-w-muted @md:block">
           {!agent ? "Pick an agent to start" : !folderId ? "Pick a folder to start" : `${agent.name} in ${folders.find((f) => f.id === folderId)?.name ?? "your folder"}`}
         </p>
         <button
@@ -449,10 +507,13 @@ export function FolderWorkshop({
           onClick={() => void start()}
           className={BTN_PRIMARY}
         >
-          <FolderOpen size={16} weight="bold" />
+          <FolderOpen size={15} weight="bold" />
           {busy ? <Shimmer>Opening</Shimmer> : "Open folder"}
         </button>
       </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

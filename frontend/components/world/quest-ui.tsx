@@ -11,7 +11,7 @@ import { usePeopleQuery } from "@/lib/world-queries";
 import { SOLO } from "@/lib/edition";
 import type { Role } from "./hud";
 import { BOTTOM_TOAST_MOTION } from "./motion";
-import { BTN, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, MODAL, SCRIM, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
+import { BTN, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, MODAL, PILL_DANGER, PILL_INFO, PILL_NEUTRAL, PILL_OK, PILL_WARN, SCRIM, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON } from "./styles";
 import { Keycap } from "./keycap";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
@@ -82,6 +82,24 @@ export function StatusIcon({ status, size = 14 }: { status: string; size?: numbe
       {group === "failed" && <path d="M7 3.6 V7.8 M7 9.4 V10.4" stroke="#fff8ea" strokeWidth="1.8" />}
       {group === "cancelled" && <path d="M4.8 4.8 L9.2 9.2 M9.2 4.8 L4.8 9.2" stroke="#fff8ea" strokeWidth="1.7" />}
     </svg>
+  );
+}
+
+export function StatusBadge({ status, label, size = 12 }: { status: string; label?: string; size?: number }) {
+  const group = statusGroup(status);
+  const tone = {
+    todo: PILL_NEUTRAL,
+    in_progress: PILL_INFO,
+    review: PILL_WARN,
+    done: PILL_OK,
+    failed: PILL_DANGER,
+    cancelled: PILL_NEUTRAL,
+  }[group] ?? PILL_NEUTRAL;
+  return (
+    <span className={cn(tone, "shrink-0 py-0.5")}>
+      <StatusIcon status={status} size={size} />
+      {label ?? statusLabel(status)}
+    </span>
   );
 }
 
@@ -198,7 +216,7 @@ function Picker({ title, options, current, anchor, onPick, onClose }: { title: s
   return (
     <Popover anchor={anchor} onClose={onClose}>
       <Command label={title} loop>
-        <div className="flex items-center gap-2 border-b-2 border-dashed border-w-line2 px-2.5">
+        <div className="flex items-center gap-2 border-b border-w-line px-2.5">
           <MagnifyingGlass size={14} weight="bold" className="text-w-muted" />
           <Command.Input
             ref={input}

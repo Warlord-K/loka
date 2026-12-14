@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { portraitRendering } from "./channel-ui";
 import type { Slot } from "./hud";
 import { EASE_SMOOTH, SEGMENT_SPRING } from "./motion";
-import { FOCUS } from "./styles";
+import { FOCUS, PIXEL } from "./styles";
 
 export function useMediaQuery(query: string, server = false): boolean {
   return useSyncExternalStore(
@@ -183,6 +183,8 @@ export function AppTabBar({
   home,
   onHome,
   extra,
+  head,
+  foot,
   hidden = false,
   homeLabel = "Loka",
   homeIcon = MapTrifold,
@@ -191,7 +193,9 @@ export function AppTabBar({
   active: string | null;
   home: boolean;
   onHome: () => void;
-  extra?: { key: string; label: string; icon: Icon; onClick: () => void; active?: boolean }[];
+  extra?: { key: string; label: string; icon: Icon; onClick: () => void; active?: boolean; badge?: number }[];
+  head?: (close: () => void) => ReactNode;
+  foot?: (close: () => void) => ReactNode;
   hidden?: boolean;
   homeLabel?: string;
   homeIcon?: Icon;
@@ -199,7 +203,8 @@ export function AppTabBar({
   const [more, setMore] = useState(false);
   const { tabs, rest } = splitTabs(slots);
   const moreActive = !home && active !== null && !tabs.some((t) => t.key === active);
-  const moreBadge = rest.reduce((sum, s) => sum + (s.badge ?? 0), 0);
+  const moreBadge = rest.reduce((sum, s) => sum + (s.badge ?? 0), 0) + (extra ?? []).reduce((sum, e) => sum + (e.badge ?? 0), 0);
+  const close = () => setMore(false);
   const pick = (fn?: () => void) => {
     setMore(false);
     fn?.();
@@ -221,15 +226,17 @@ export function AppTabBar({
         ))}
         <TabButton label="More" icon={DotsThreeOutline} badge={moreBadge} active={moreActive || more} onClick={() => setMore(true)} />
       </nav>
-      <Sheet open={more} onClose={() => setMore(false)} label="More" title={<p className="text-w-base font-semibold text-w-strong">More</p>}>
+      <Sheet open={more} onClose={close} label="More" title={<p className={cn(PIXEL, "text-w-xl leading-tight text-w-strong")}>More</p>}>
+        {head && <div className="px-3 pb-2 pt-1">{head(close)}</div>}
         <div className="grid grid-cols-3 gap-2 px-3 pb-2 pt-1 min-[420px]:grid-cols-4">
           {rest.map((s) => (
             <MoreTile key={s.key} label={s.label} icon={s.icon} image={s.image} badge={s.badge} active={active === s.key && !home} onClick={() => pick(s.onClick)} />
           ))}
           {extra?.map((e) => (
-            <MoreTile key={e.key} label={e.label} icon={e.icon} active={Boolean(e.active)} onClick={() => pick(e.onClick)} />
+            <MoreTile key={e.key} label={e.label} icon={e.icon} badge={e.badge} active={Boolean(e.active)} onClick={() => pick(e.onClick)} />
           ))}
         </div>
+        {foot && <div className="mx-3 mt-2 border-t-2 border-w-line pt-2">{foot(close)}</div>}
       </Sheet>
     </>
   );

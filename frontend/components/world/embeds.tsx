@@ -1,18 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { ArrowSquareOut, ArrowUpRight, Globe, Play, Books, Buildings, CalendarDots, CheckSquare, Clock, Devices, FileText, Hash, Heartbeat, ListChecks, MapTrifold, Square, SquaresFour, Student, Terminal, Timer, UserCircle, UsersThree } from "@phosphor-icons/react";
+import { ArrowSquareOut, ArrowUpRight, Play, Books, Buildings, CalendarDots, CheckSquare, Clock, Devices, FileText, Hash, Heartbeat, ListChecks, MapTrifold, Square, SquaresFour, Student, Terminal, Timer, UserCircle, UsersThree, VideoCamera } from "@phosphor-icons/react";
 import { latestOnly } from "@/lib/latest";
 import { externalFeatureHref, featureLinkFromHref } from "@/lib/feature-links";
 import { cn, safeDecode } from "@/lib/utils";
 import { messageTime, dayLabel, prActionState, worldApi, type ChannelSummary, type TaskBrief, type Todo, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { AgentFace } from "./channel-ui";
-import { SiteIcon } from "./site-icon";
-import { MessageLink, messageRefFromHref, openWorldLink, worldRefFromHref } from "./message-links";
+import { MessageLink, messageRefFromHref, openWorldLink, peekList, worldRefFromHref } from "./message-links";
 import { requestSetup, SetupCard } from "./setup-hint";
 import { ConnectCard } from "./connections-ui";
 import { CatalogCard } from "./kit-catalog";
-import { FigmaMark, GitHubMark, GitLabMark, GmailMark, GoogleCalendarMark, GoogleMeetMark, LinearMark, LoomMark, NotionMark, SentryMark, SlackMark, TeamsMark, VercelMark, XMark, YouTubeMark, ZoomMark } from "../brand-marks";
+import { GoogleMeetMark, LinearMark, NotionMark, SlackMark, TeamsMark, YouTubeMark, ZoomMark } from "../brand-marks";
 export { LinearMark, NotionMark, YouTubeMark } from "../brand-marks";
 import { StatusIcon } from "./quest-ui";
 import { countdown, focusTodo, isTimerTodo } from "./todos-ui";
@@ -34,7 +33,8 @@ import { ExternalLink } from "./external-link";
 import { EMBED_ARROW_CLASS, EMBED_CARD_CLASS, plainReportExcerpt, ReportEmbedContent } from "./report-embed-content";
 import { milestoneProgress } from "./milestones-ui";
 import { companionSourceProps, companionWebSource, type CompanionSource } from "./companion-source";
-import { MEDIA_FRAME_INTERACTIVE } from "./styles";
+import { MEDIA_FRAME_INTERACTIVE, PILL_NEUTRAL } from "./styles";
+import { parseLinkSite, PlainSiteCard, PREVIEW_CARD_SURFACE, RichLinkCard, type LinkDetail } from "./link-preview-card";
 
 const REF_SOURCE = "ch\\d{1,18}|[0-9a-fA-F][0-9a-fA-F-]{5,35}";
 const ID_SOURCE = "[0-9a-fA-F][0-9a-fA-F-]{5,35}";
@@ -76,7 +76,6 @@ const YOUTUBE = /^https:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?(?:[^#\s]*&
 const MEET = /^https:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:[/?#]|$)/i;
 const ZOOM = /^https:\/\/(?:[a-z0-9-]+\.)?zoom\.us\/[jw]\/(\d{9,11})(?:[/?#]|$)/i;
 const TEAMS_MEET = /^https:\/\/teams\.(?:microsoft|live)\.com\/l\/meetup-join\//i;
-const X_STATUS = /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,20})\/status(?:es)?\/(\d+)/i;
 
 function youtubeStart(href: string): number {
   const raw = href.match(/[?&#](?:t|start)=([0-9hms]+)/i)?.[1];
@@ -149,7 +148,7 @@ export function allowedEmbedUrl(url: string): boolean {
 const SETUP = /^setup:([a-z][a-z_-]{1,31})$/i;
 const CONNECT = /^connect:([a-z][a-z0-9_-]{1,31})$/i;
 const CATALOG = /^catalog:([a-z0-9][a-z0-9_-]{0,63})$/i;
-const CARD_LINE = new RegExp(`^([ \\t]*)((?:msg|todo|quest|report):(?:${REF_SOURCE})(?:${ITEM_SOURCE})?|(?:team|list|place|region|challenge|course|schedule):(?:${EXACT_ID_SOURCE})|practice:(?:${ATTEMPT_ID_SOURCE})|setup:[A-Za-z][A-Za-z_-]{1,31}|connect:[A-Za-z][A-Za-z0-9_-]{1,31}|catalog:[A-Za-z0-9][A-Za-z0-9_-]{0,63}|open:(?:terminal|devices)|https?:\\/\\/\\S+)[ \\t]*$`, "gim");
+const CARD_LINE = new RegExp(`^([ \\t]*)((?:msg|todo|quest|report):(?:${REF_SOURCE})(?:${ITEM_SOURCE})?|(?:team|list|place|region|challenge|course|schedule):(?:${EXACT_ID_SOURCE})|practice:(?:${ATTEMPT_ID_SOURCE})|setup:[A-Za-z][A-Za-z_-]{1,31}|connect:[A-Za-z][A-Za-z0-9_-]{1,31}|catalog:[A-Za-z0-9][A-Za-z0-9_-]{0,63}|open:(?:terminal|devices)|https?:\\/\\/\\S+)[ \\t\\r]*$`, "gim");
 const BARE = new RegExp(`(^|[\\s(])(msg|todo|quest|report):(${REF_SOURCE})(${ITEM_SOURCE})?`, "gi");
 const WORLD_BARE = new RegExp(`(^|[\\s(])(team|list|place|region|challenge|course|schedule):(${EXACT_ID_SOURCE})(?![0-9a-fA-F-])`, "gi");
 const PRACTICE_BARE = new RegExp(`(^|[\\s(])practice:(${ATTEMPT_ID_SOURCE})(?![0-9a-fA-F-])`, "gi");
@@ -618,7 +617,7 @@ function WorldTargetEmbed({ kind, refId, label, card }: { kind: "team" | "list" 
           : (target as WorldItem).kind === "timer"
             ? "Timer"
             : listDetail;
-  return <Shell card={card} icon={icon} label={label || name} byline={`${kind[0].toUpperCase()}${kind.slice(1)} · ${detail}`} body={name} onClick={() => openWorldLink(kind, refId)} />;
+  return <Shell card={card} icon={icon} label={label || name} byline={`${kind[0].toUpperCase()}${kind.slice(1)} · ${detail}`} body={name} onClick={() => (kind === "list" && "kind" in target && target.kind === "list" ? peekList(refId) : openWorldLink(kind, refId))} />;
 }
 
 function ScheduleEmbed({ refId, label, card }: { refId: string; label?: string; card: boolean }) {
@@ -784,6 +783,8 @@ export function clearEmbedCaches() {
   reportSeen.clear();
   itemCache.clear();
   itemLoads.clear();
+  linkCache.clear();
+  linkSeen.clear();
 }
 
 function canvasItem(report: string, item: string): Promise<CanvasItem | null> {
@@ -1056,19 +1057,26 @@ function ChannelEmbed({ id, label }: { id: string; label?: string }) {
   );
 }
 
-type LinkDetail = { url: string; site: string; title: string | null; description: string | null; image: string | null };
-
 const linkCache = new Map<string, Promise<LinkDetail | null>>();
 const linkSeen = new Map<string, LinkDetail | null>();
 
 function linkDetail(url: string): Promise<LinkDetail | null> {
   const hit = linkCache.get(url);
   if (hit) return hit;
+  let cacheable = false;
   const pending = fetch(`/api/world/embeds/link?url=${encodeURIComponent(url)}`)
-    .then((r) => (r.ok ? (r.json() as Promise<LinkDetail>) : null))
+    .then((r) => {
+      if (r.ok) {
+        cacheable = true;
+        return r.json() as Promise<LinkDetail>;
+      }
+      if (r.status === 404) cacheable = true;
+      return null;
+    })
     .catch(() => null)
     .then((d) => {
-      linkSeen.set(url, d);
+      if (cacheable) linkSeen.set(url, d);
+      else if (linkCache.get(url) === pending) linkCache.delete(url);
       return d;
     });
   linkCache.set(url, pending);
@@ -1077,64 +1085,6 @@ function linkDetail(url: string): Promise<LinkDetail | null> {
 
 const linkPictures = new Map<string, "shown" | "failed">();
 const linkPictureRatios = new Map<string, number>();
-
-const SITE_NAMES: Record<string, string> = {
-  "meet.google.com": "Google Meet",
-  "docs.google.com": "Google Docs",
-  "drive.google.com": "Google Drive",
-  "calendar.google.com": "Google Calendar",
-  "mail.google.com": "Gmail",
-  "zoom.us": "Zoom",
-  "teams.microsoft.com": "Microsoft Teams",
-  "figma.com": "Figma",
-  "loom.com": "Loom",
-  "github.com": "GitHub",
-  "gitlab.com": "GitLab",
-  "linear.app": "Linear",
-  "notion.so": "Notion",
-  "notion.site": "Notion",
-  "vercel.com": "Vercel",
-  "sentry.io": "Sentry",
-  "x.com": "X",
-  "twitter.com": "X",
-};
-
-function BrandSiteIcon({ host, size = 16 }: { host: string; size?: number }) {
-  const clean = host.replace(/^www\./, "").toLowerCase();
-  if (clean === "x.com" || clean === "twitter.com" || clean.endsWith(".x.com") || clean.endsWith(".twitter.com")) {
-    return <XMark size={Math.max(12, size - 2)} className="text-w-strong" />;
-  }
-  if (clean === "github.com" || clean.endsWith(".github.com")) return <GitHubMark size={size} className="text-w-strong" />;
-  if (clean === "gitlab.com" || clean.endsWith(".gitlab.com")) return <GitLabMark size={size} />;
-  if (clean === "meet.google.com") return <GoogleMeetMark size={size} />;
-  if (clean === "calendar.google.com") return <GoogleCalendarMark size={size} />;
-  if (clean === "mail.google.com") return <GmailMark size={size} />;
-  if (clean === "zoom.us" || clean.endsWith(".zoom.us")) return <ZoomMark size={size} />;
-  if (clean === "teams.microsoft.com" || clean === "teams.live.com") return <TeamsMark size={size} />;
-  if (clean === "figma.com" || clean.endsWith(".figma.com")) return <FigmaMark size={size} />;
-  if (clean === "loom.com" || clean.endsWith(".loom.com")) return <LoomMark size={size} />;
-  if (clean === "slack.com" || clean.endsWith(".slack.com")) return <SlackMark size={size} />;
-  if (clean === "linear.app") return <LinearMark size={size} />;
-  if (clean === "notion.so" || clean.endsWith(".notion.site")) return <NotionMark size={size} />;
-  if (clean === "vercel.com" || clean.endsWith(".vercel.com")) return <VercelMark size={Math.max(12, size - 2)} className="text-w-strong" />;
-  if (clean === "sentry.io" || clean.endsWith(".sentry.io")) return <SentryMark size={size} />;
-  if (clean === "youtube.com" || clean === "youtu.be" || clean.endsWith(".youtube.com")) return <YouTubeMark size={size} />;
-  return <SiteIcon host={host} size={size} fallback={<Globe size={size} weight="duotone" className="shrink-0 text-w-muted" />} />;
-}
-
-function linkSite(url: string): { host: string; name: string; rest: string; branded: boolean } | null {
-  try {
-    const u = new URL(url);
-    const xMatch = url.match(X_STATUS);
-    if (xMatch) return { host: "x.com", name: `X · @${xMatch[1]}`, rest: `Post #${xMatch[2]}`, branded: true };
-    const host = u.hostname.replace(/^www\./, "");
-    const named = SITE_NAMES[host] ?? Object.entries(SITE_NAMES).find(([h]) => host.endsWith(`.${h}`))?.[1];
-    const rest = `${u.pathname === "/" ? "" : u.pathname}${u.search}`.slice(0, 120);
-    return { host: u.hostname, name: named ?? host, rest, branded: Boolean(named) };
-  } catch {
-    return null;
-  }
-}
 
 export function LinkPreview({ url, children }: { url: string; children: ReactNode }) {
   const known = linkSeen.has(url);
@@ -1158,25 +1108,33 @@ export function LinkPreview({ url, children }: { url: string; children: ReactNod
     setPictureState(state);
   };
   useEffect(() => {
-    if (linkSeen.has(url)) return;
+    const syncImage = (d: LinkDetail | null) => {
+      const image = d?.image;
+      setPictureState((image && linkPictures.get(image)) || "wait");
+      setImageRatio(image ? linkPictureRatios.get(image) ?? null : null);
+    };
+    if (linkSeen.has(url)) {
+      const cachedDetail = linkSeen.get(url) ?? null;
+      setDetail(cachedDetail);
+      syncImage(cachedDetail);
+      setSettled(true);
+      return;
+    }
     let live = true;
     void linkDetail(url).then((d) => {
       if (!live) return;
       setDetail(d);
+      syncImage(d);
       setSettled(true);
     });
     return () => {
       live = false;
     };
   }, [url]);
-  const site = linkSite(url);
-  const hasRich = Boolean(detail?.title || detail?.description || detail?.image);
+  const site = parseLinkSite(url);
+  const hasRich = Boolean(detail?.title || detail?.description || detail?.image || detail?.kind);
   const plain = settled && !hasRich && Boolean(site?.branded);
   const open = hasRich || plain;
-  const compactThumb = imageRatio !== null && imageRatio < 1.25;
-  const heroRatio = imageRatio !== null ? Math.min(2.15, Math.max(1.45, imageRatio)) : 1.91;
-  const cardSurface =
-    "group/embed @container/link w-full max-w-[min(100%,28rem)] overflow-hidden rounded-xl border-[1.5px] border-w-line2 bg-w-card/95 no-underline shadow-[0_2px_0_rgb(var(--w-line2)/0.85)] transition-[border-color,background-color,box-shadow,transform,translate] duration-150 ease-w-out hover:border-w-ink/60 hover:bg-w-card hover:shadow-[0_2px_0_rgb(var(--w-ink)/0.25)] active:translate-y-px active:shadow-none motion-reduce:transition-colors motion-reduce:translate-none";
   return (
     <span className="block min-w-0">
       <ExternalLink href={url} className="wrap-break-word text-w-link underline decoration-w-teal/50 hover:decoration-w-link">
@@ -1186,93 +1144,22 @@ export function LinkPreview({ url, children }: { url: string; children: ReactNod
         aria-hidden={!open}
         className={cn("grid", !instant && "transition-[grid-template-rows,opacity] duration-300 ease-w-out motion-reduce:transition-none", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}
       >
-        <span className="min-h-0 overflow-hidden px-3 -mx-3 pt-1.5 pb-4 -mb-2.5">
-          {plain && site && (
-            <ExternalLink
-              href={url}
-              tabIndex={open ? undefined : -1}
-              onClick={(e) => e.stopPropagation()}
-              className={cn(cardSurface, "flex items-center gap-2.5 px-3 py-2.5")}
-            >
-              <BrandSiteIcon host={site.host} size={18} />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-w-sm font-semibold leading-snug text-w-strong group-hover/embed:text-w-link">{site.name}</span>
-                {site.rest && <span className="truncate text-w-xs leading-snug text-w-text2">{site.rest}</span>}
-              </span>
-              <ArrowUpRight size={12} weight="bold" aria-hidden className={EMBED_ARROW_CLASS} />
-            </ExternalLink>
-          )}
-          {hasRich && detail && (
-            <ExternalLink
-              href={url}
-              tabIndex={open ? undefined : -1}
-              onClick={(e) => e.stopPropagation()}
-              className={cn(cardSurface, compactThumb ? "flex items-center gap-3 px-3.5 py-2.5" : "block")}
-            >
-              {!compactThumb && detail.image && pictured !== "failed" && (
-                <span
-                  style={{ aspectRatio: String(heroRatio) }}
-                  className={cn(
-                    "relative block max-h-52 w-full shrink-0 overflow-hidden border-b border-w-line/70",
-                    pictured !== "shown" && "bg-w-sand/50",
-                  )}
-                >
-                  <img
-                    src={`/api/world/embeds/link/image?url=${encodeURIComponent(detail.image)}`}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    onLoad={(e) => {
-                      const el = e.currentTarget;
-                      setPictured("shown", el.naturalWidth && el.naturalHeight ? el.naturalWidth / el.naturalHeight : undefined);
-                    }}
-                    onError={() => setPictured("failed")}
-                    ref={(el) => {
-                      if (el?.complete && el.naturalWidth && pictured !== "shown") {
-                        setPictured("shown", el.naturalHeight ? el.naturalWidth / el.naturalHeight : undefined);
-                      }
-                    }}
-                    className={cn("absolute inset-0 block h-full w-full object-cover duration-300 ease-w-out group-hover/embed:scale-[1.015] motion-reduce:transform-none", instant ? "transition-transform" : "transition-[transform,opacity]", pictured === "shown" ? "opacity-100" : "opacity-0")}
-                  />
-                </span>
-              )}
-              <span className={cn("flex min-w-0 flex-1 flex-col justify-center gap-0.5", !compactThumb && "px-3.5 py-2.5")}>
-                <span className="flex min-w-0 items-center gap-1.5 text-w-xs font-medium text-w-muted">
-                  {site && <BrandSiteIcon host={site.host} size={13} />}
-                  <span className="min-w-0 flex-1 truncate">{detail.site}</span>
-                  <ArrowUpRight size={12} weight="bold" aria-hidden className={EMBED_ARROW_CLASS} />
-                </span>
-                {detail.title && <span className="line-clamp-2 text-w-sm font-semibold leading-snug text-w-strong group-hover/embed:text-w-link">{detail.title}</span>}
-                {detail.description && <span className="line-clamp-3 text-w-xs leading-snug text-w-text2">{detail.description}</span>}
-              </span>
-              {compactThumb && detail.image && pictured !== "failed" && (
-                <span
-                  className={cn(
-                    "relative block h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-w-line/70 @[20rem]/link:h-20 @[20rem]/link:w-20",
-                    pictured !== "shown" && "bg-w-sand/50",
-                  )}
-                >
-                  <img
-                    src={`/api/world/embeds/link/image?url=${encodeURIComponent(detail.image)}`}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    onLoad={(e) => {
-                      const el = e.currentTarget;
-                      setPictured("shown", el.naturalWidth && el.naturalHeight ? el.naturalWidth / el.naturalHeight : undefined);
-                    }}
-                    onError={() => setPictured("failed")}
-                    ref={(el) => {
-                      if (el?.complete && el.naturalWidth && pictured !== "shown") {
-                        setPictured("shown", el.naturalHeight ? el.naturalWidth / el.naturalHeight : undefined);
-                      }
-                    }}
-                    className={cn("absolute inset-0 block h-full w-full object-cover duration-300 ease-w-out", instant ? "transition-none" : "transition-opacity", pictured === "shown" ? "opacity-100" : "opacity-0")}
-                  />
-                </span>
-              )}
-            </ExternalLink>
-          )}
+        <span className="min-h-0 overflow-hidden px-3 -mx-3">
+          <span className="block pt-1.5 pb-4 -mb-2.5">
+            {plain && site && <PlainSiteCard url={url} site={site} open={open} />}
+            {hasRich && detail && (
+              <RichLinkCard
+                url={url}
+                detail={detail}
+                site={site}
+                open={open}
+                instant={instant}
+                pictured={pictured}
+                imageRatio={imageRatio}
+                onPictureState={setPictured}
+              />
+            )}
+          </span>
         </span>
       </span>
     </span>
@@ -1306,57 +1193,100 @@ function SlackEmbed({ url, workspace, thread, label, card }: { url: string; work
   const team = detail?.team || workspace;
   const fallback = `${team} · ${where}`;
   const chip = label || (detail?.author ? `${detail.author} in ${where}${detail.text ? `: ${detail.text}` : ""}` : `Slack ${fallback}`);
+  if (!card) {
+    return <Shell card={false} href={url} icon={<SlackMark size={12} />} label={chip} />;
+  }
+  const source = companionWebSource(url, chip);
+  const when = detail ? `${dayLabel(detail.created_at)}, ${messageTime(detail.created_at)}` : null;
   return (
-    <Shell
-      card={card}
+    <a
+      {...(source ? companionSourceProps(source) : {})}
       href={url}
-      icon={<SlackMark size={12} />}
-      label={chip}
-      byline={
-        <>
-          {detail?.author ? `${detail.author} in ${where}` : `Slack · ${fallback}`}
-          {detail && <span className="ml-1 font-normal normal-case tracking-normal">{`${dayLabel(detail.created_at)}, ${messageTime(detail.created_at)}`}</span>}
-        </>
-      }
-      body={detail?.text || (card ? "Open in Slack" : undefined)}
-    />
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      className={cn(PREVIEW_CARD_SURFACE, "relative my-1 flex flex-col gap-1.5 py-3 pr-3.5 pl-4")}
+    >
+      <span aria-hidden className="absolute inset-y-2.5 left-1.5 w-[0.1875rem] rounded-xs bg-w-teal" />
+      <span className="flex min-w-0 items-center gap-1.5 text-w-xs text-w-muted">
+        <SlackMark size={14} className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate">
+          <span className="font-semibold text-w-strong">{detail?.author || team}</span>
+          <span>{` in ${where}`}</span>
+          {when && <span className="text-w-faint">{` · ${when}`}</span>}
+        </span>
+        <ArrowUpRight size={12} weight="bold" aria-hidden className={EMBED_ARROW_CLASS} />
+      </span>
+      {detail?.text ? (
+        <span className="line-clamp-4 whitespace-pre-line text-w-sm leading-[1.45] text-w-text">{detail.text}</span>
+      ) : (
+        <span className="text-w-sm font-medium text-w-text2">
+          {thread ? "Open thread in Slack" : "Open message in Slack"}
+        </span>
+      )}
+      <span className="flex items-center gap-1.5 text-w-2xs font-medium text-w-muted">
+        <span>Slack</span>
+        <span aria-hidden className="text-w-faint">·</span>
+        <span className="truncate">{team}</span>
+      </span>
+    </a>
   );
 }
 
 function NotionEmbed({ url, title, workspace, page, published, label, card }: { url: string; title: string; workspace: string; page: string; published: boolean; label?: string; card: boolean }) {
   const [open, setOpen] = useState(false);
-  const shell = (
-    <Shell
-      card={card}
-      href={url}
-      icon={<NotionMark size={12} />}
-      label={label || title || "Notion page"}
-      byline={`Notion${workspace ? ` · ${workspace}` : ""}`}
-      body={title || "Open in Notion"}
-    />
-  );
-  if (!card || !published) return shell;
+  if (!card) {
+    return <Shell card={false} href={url} icon={<NotionMark size={12} />} label={label || title || "Notion page"} />;
+  }
+  const source = companionWebSource(url, label || title || "Notion page");
   return (
-    <span className="my-1 flex w-full max-w-lg flex-col">
-      {shell}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((v) => !v);
-        }}
-        className="mt-1 self-start rounded-md border-2 border-w-ink bg-w-sand px-2 py-0.5 text-w-xs font-semibold text-w-text shadow-[0_2px_0_rgb(var(--w-ink))] hover:bg-w-field active:translate-y-px"
-      >
-        {open ? "Hide preview" : "Preview page"}
-      </button>
-      {open && (
+    <span className="my-1 flex w-full max-w-[min(100%,28rem)] flex-col gap-1.5">
+      <span className={cn(PREVIEW_CARD_SURFACE, "flex flex-col")}>
+        <a
+          {...(source ? companionSourceProps(source) : {})}
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className="flex items-center gap-3 px-3.5 py-3 no-underline"
+        >
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-w-line bg-w-paper/90">
+            <NotionMark size={20} />
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-w-sm font-semibold leading-snug text-w-strong group-hover/embed:text-w-link">
+              {title || "Notion page"}
+            </span>
+            <span className="truncate text-w-xs text-w-muted">
+              Notion{workspace ? ` · ${workspace}` : ""}
+            </span>
+          </span>
+          <ArrowUpRight size={12} weight="bold" aria-hidden className={EMBED_ARROW_CLASS} />
+        </a>
+        {published && (
+          <span className="flex items-center justify-between border-t border-w-line/60 bg-w-sand/35 px-3.5 py-1.5">
+            <span className="text-w-2xs text-w-muted">Published page</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen((v) => !v);
+              }}
+              className="rounded-md border border-w-line2 bg-w-card px-2 py-0.5 text-w-2xs font-semibold text-w-strong transition-colors hover:border-w-ink/60 hover:bg-w-paper"
+            >
+              {open ? "Hide preview" : "Preview page"}
+            </button>
+          </span>
+        )}
+      </span>
+      {published && open && (
         <iframe
           title={title || "Notion page"}
           src={`https://${workspace}.notion.site/ebd/${page}`}
           loading="lazy"
           referrerPolicy="no-referrer"
           sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-          className="mt-1 h-112 w-full rounded-lg border-2 border-w-ink bg-w-card"
+          className="h-112 w-full rounded-xl border-[1.5px] border-w-line2 bg-w-card shadow-[0_2px_0_rgb(var(--w-line2)/0.85)]"
           {...{ credentialless: "" }}
         />
       )}
@@ -1365,15 +1295,29 @@ function NotionEmbed({ url, title, workspace, page, published, label, card }: { 
 }
 
 function LinearEmbed({ url, issue, title, label, card }: { url: string; issue: string; title: string; label?: string; card: boolean }) {
+  if (!card) {
+    return <Shell card={false} href={url} icon={<LinearMark size={12} />} label={label || (title ? `${issue} ${title}` : issue)} />;
+  }
+  const source = companionWebSource(url, label || (title ? `${issue} ${title}` : issue));
   return (
-    <Shell
-      card={card}
+    <a
+      {...(source ? companionSourceProps(source) : {})}
       href={url}
-      icon={<LinearMark size={12} />}
-      label={label || (title ? `${issue} ${title}` : issue)}
-      byline={`Linear · ${issue}`}
-      body={title || "Open in Linear"}
-    />
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      className={cn(PREVIEW_CARD_SURFACE, "my-1 flex flex-col gap-1.5 px-3.5 py-3")}
+    >
+      <span className="flex min-w-0 items-center gap-1.5">
+        <LinearMark size={14} className="shrink-0" />
+        <span className={cn(PILL_NEUTRAL, "font-mono")}>{issue}</span>
+        <span className="min-w-0 flex-1 truncate text-w-xs text-w-muted">Linear issue</span>
+        <ArrowUpRight size={12} weight="bold" aria-hidden className={EMBED_ARROW_CLASS} />
+      </span>
+      <span className="line-clamp-2 text-w-sm font-semibold leading-snug text-w-strong group-hover/embed:text-w-link">
+        {title || `Open ${issue} in Linear`}
+      </span>
+    </a>
   );
 }
 
@@ -1383,7 +1327,7 @@ function YouTubeEmbed({ url, id, start, label, card }: { url: string; id: string
   const name = label || "YouTube video";
   if (!card) return <Shell card={false} href={url} icon={<YouTubeMark />} label={name} />;
   return (
-    <span className={cn("my-1.5 block w-full max-w-md bg-w-card/95", MEDIA_FRAME_INTERACTIVE)} onClick={(e) => e.stopPropagation()}>
+    <span className={cn("my-1.5 block w-full max-w-[min(100%,28rem)] bg-w-card/95", MEDIA_FRAME_INTERACTIVE)} onClick={(e) => e.stopPropagation()}>
       <span className="relative block aspect-video w-full overflow-hidden bg-w-ink">
         {playing ? (
           <iframe
@@ -1408,13 +1352,13 @@ function YouTubeEmbed({ url, id, start, label, card }: { url: string; id: string
               }}
               className={cn("absolute inset-0 h-full w-full object-cover transition-opacity duration-500 ease-w-out", shown ? "opacity-100" : "opacity-0")}
             />
-            <span className="relative grid h-11 w-15 place-items-center rounded-xl bg-[rgb(var(--w-scrim)/0.65)] text-w-onscrim shadow-[0_2px_10px_rgb(0_0_0/0.35)] ring-1 ring-inset ring-w-onscrim/25 backdrop-blur-xs transition-[background-color,color] duration-150 ease-w-press group-hover:bg-w-teal group-hover:text-w-strong">
+            <span className="relative grid h-11 w-15 place-items-center rounded-xl bg-[rgb(var(--w-scrim)/0.65)] text-w-onscrim shadow-[0_2px_10px_rgb(0_0_0/0.35)] ring-1 ring-inset ring-w-onscrim/25 backdrop-blur-xs transition-[background-color,color,transform] duration-150 ease-w-press group-hover:scale-105 group-hover:bg-w-teal group-hover:text-w-strong motion-reduce:transform-none">
               <Play size={19} weight="fill" className="translate-x-px" />
             </span>
           </button>
         )}
       </span>
-      <a href={url} target="_blank" rel="noopener noreferrer" className="group/yt flex min-w-0 items-center gap-1.5 border-t border-w-line/60 px-3 py-2 text-w-xs font-semibold text-w-muted transition-colors hover:text-w-text">
+      <a href={url} target="_blank" rel="noopener noreferrer" className="group/yt flex min-w-0 items-center gap-1.5 border-t border-w-line/60 px-3.5 py-2.5 text-w-xs font-semibold text-w-muted transition-colors hover:text-w-text">
         <YouTubeMark size={13} />
         <span className="min-w-0 truncate leading-none">{label || "Watch on YouTube"}</span>
         <ArrowSquareOut size={11} weight="bold" className="ml-auto shrink-0 transition-[transform,translate,color] duration-200 ease-w-out group-hover/yt:translate-x-0.5 group-hover/yt:-translate-y-0.5 group-hover/yt:text-w-strong motion-reduce:transition-colors motion-reduce:translate-none" />
@@ -1430,32 +1374,55 @@ function formatZoomCode(code: string): string {
 function MeetingEmbed({ provider, url, code, label, card }: { provider: "meet" | "zoom" | "teams"; url: string; code: string | null; label?: string; card: boolean }) {
   const name = provider === "meet" ? "Google Meet" : provider === "zoom" ? "Zoom" : "Microsoft Teams";
   const displayCode = code ? (provider === "zoom" ? formatZoomCode(code) : code) : null;
-  const icon = provider === "meet" ? <GoogleMeetMark size={card ? 14 : 13} /> : provider === "zoom" ? <ZoomMark size={card ? 14 : 13} /> : <TeamsMark size={card ? 14 : 13} />;
+  const smallIcon = provider === "meet" ? <GoogleMeetMark size={13} /> : provider === "zoom" ? <ZoomMark size={13} /> : <TeamsMark size={13} />;
+  const tileIcon = provider === "meet" ? <GoogleMeetMark size={22} /> : provider === "zoom" ? <ZoomMark size={22} /> : <TeamsMark size={22} />;
+  const source = companionWebSource(url, label || name);
   if (!card) {
     return (
       <a
-        {...(companionWebSource(url, label || name) ? companionSourceProps(companionWebSource(url, label || name)!) : {})}
+        {...(source ? companionSourceProps(source) : {})}
         href={url}
         target="_blank"
         rel="noopener noreferrer"
         onClick={(e) => e.stopPropagation()}
         className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-[0.375rem] border border-w-line2 bg-w-card/85 px-2 align-middle text-w-2xs font-medium text-w-strong no-underline transition-colors hover:border-w-ink/60 hover:bg-w-sand/75"
       >
-        {icon}
+        {smallIcon}
         <span className="truncate">{label || (displayCode ? `${name} · ${displayCode}` : name)}</span>
       </a>
     );
   }
   return (
-    <Shell
-      card
+    <a
+      {...(source ? companionSourceProps(source) : {})}
       href={url}
-      icon={icon}
-      label={label || (displayCode ? `${name} · ${displayCode}` : name)}
-      byline={`${name} · Video meeting`}
-      body={label || (displayCode ? displayCode : "Join meeting")}
-      footer="Join meeting"
-    />
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      className={cn(PREVIEW_CARD_SURFACE, "my-1 flex items-center gap-3 px-3.5 py-3")}
+    >
+      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-w-line bg-w-paper/90">
+        {tileIcon}
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-w-sm font-semibold leading-snug text-w-strong group-hover/embed:text-w-link">
+          {label || name}
+        </span>
+        <span className="flex min-w-0 items-center gap-1.5 text-w-xs text-w-muted">
+          <span className="shrink-0">Video meeting</span>
+          {displayCode && (
+            <>
+              <span aria-hidden className="text-w-faint">·</span>
+              <span className="min-w-0 truncate font-mono text-w-2xs font-medium">{displayCode}</span>
+            </>
+          )}
+        </span>
+      </span>
+      <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-w-ink bg-w-teal px-2.5 text-w-xs font-semibold text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))] transition-colors group-hover/embed:bg-w-teal2">
+        <VideoCamera size={13} weight="bold" />
+        Join
+      </span>
+    </a>
   );
 }
 

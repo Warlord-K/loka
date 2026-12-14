@@ -60,7 +60,7 @@ import { EASE_SMOOTH } from "../motion";
 import { OutcomeOfferCard, RuleOfferCard } from "../offer-cards";
 import { EquipCard } from "../omp-models";
 import { HistoryPanel, type SessionFocus } from "../panels";
-import { AuthorProfilePopover } from "../profile-card";
+import { AuthorProfilePopover, ChatPresenceContext } from "../profile-card";
 import type { QuestViewer } from "../quest-ui";
 import { openQuickChat } from "../quick-chat";
 import { QuotedBlock, quoteProps, type MessageQuote } from "../quote";
@@ -78,7 +78,7 @@ import { AgentComposer, LiveDraftRow, type AgentComposerHandle, type OutgoingMes
 import { AgentRelay, AgentSettingsPanel, AgentThreadView, AgentWorkTab, TypingBubble } from "./agent-dialog-parts";
 import { SelfAvatar } from "./board-view";
 import { mergeLatestMessages, reportTitleFrom, reportWorthy, useEscape } from "./helpers";
-import { AGENT_TAB_NAMES, CHAT_REFRESH_MS, CHAT_STILL_EVENTS, HOST_SCOPED_CHOICES, NOOP, NOT_ASSIGNED_NOTE, type AgentMessageFocus } from "./types";
+import { CHAT_REFRESH_MS, CHAT_STILL_EVENTS, HOST_SCOPED_CHOICES, NOOP, NOT_ASSIGNED_NOTE, type AgentMessageFocus } from "./types";
 
 const MESSAGE_CACHE = createAgentMessageCache();
 const ANCHOR_REFRESH_DEBOUNCE_MS = 350;
@@ -419,7 +419,7 @@ export const AgentDialog = memo(function AgentDialog({
   asides: Set<string>;
   onAside: (sessionId: string) => void;
   onHistory: (focus?: SessionFocus) => void;
-  renderQuick?: (agentId: string, active?: boolean) => ReactNode;
+  renderQuick?: (agentId: string) => ReactNode;
   agents: WorldAgent[];
   onOpenAgent: (id: string) => void;
   onNavigate: (select: () => void) => void;
@@ -437,7 +437,7 @@ export const AgentDialog = memo(function AgentDialog({
   const conversationForegroundRef = useRef(foreground);
   conversationForegroundRef.current = foreground;
   const [tab, setTab] = useState<"talk" | "aside" | "quick" | "work" | "history" | "settings">(() => access.use ? "talk" : "work");
-  useTabTitle(tab === "talk" || tab === "aside" ? agent.name : `${agent.name} · ${AGENT_TAB_NAMES[tab]}`);
+  useTabTitle(agent.name);
   const [inlineHistoryFocus, setInlineHistoryFocus] = useState<SessionFocus | null>(null);
   const callSlotEl = useRef<HTMLElement | null>(null);
   const callSlotRef = useCallback(
@@ -1362,7 +1362,7 @@ export const AgentDialog = memo(function AgentDialog({
   const headerActions = (
     <div className="flex shrink-0 items-center gap-0.5 @md:gap-1">
       {access.use && (
-        <button type="button" onClick={onVoice} aria-label="Voice chat" title="Voice chat, hands free" className={cn(GHOST_ICON_BTN, "h-8! w-8!")}>
+        <button type="button" onClick={onVoice} aria-label="Voice chat" title="Voice chat, hands free" className={cn(GHOST_ICON_BTN, "h-8! w-8! touch:h-10! touch:w-10!")}>
           <Waveform size={16} />
         </button>
       )}
@@ -1376,14 +1376,14 @@ export const AgentDialog = memo(function AgentDialog({
           onChanged={refreshContext}
         />
       )}
-      {ownsAgent && !agent.archived_at && browserFeature?.state === "ready" && <WatchBrowserButton agentId={agent.id} iconOnly className={cn(GHOST_ICON_BTN, "hidden! h-8! w-8! @md:grid!")} />}
+      {ownsAgent && !agent.archived_at && browserFeature?.state === "ready" && <WatchBrowserButton agentId={agent.id} iconOnly className={cn(GHOST_ICON_BTN, "hidden! h-8! w-8! touch:h-10! touch:w-10! @2xl:grid!")} />}
       {access.use && !agent.archived_at && (ownsAgent || agent.runner_id) && (
         <button
           type="button"
           onClick={() => openInTerminal({ runnerId: agent.runner_id, agentId: agent.id })}
           aria-label="Open in terminal"
           title="Open in terminal"
-          className={cn(GHOST_ICON_BTN, "hidden! h-8! w-8! @md:grid!")}
+          className={cn(GHOST_ICON_BTN, "hidden! h-8! w-8! touch:h-10! touch:w-10! @2xl:grid!")}
         >
           <TerminalWindow size={16} />
         </button>
@@ -1393,14 +1393,14 @@ export const AgentDialog = memo(function AgentDialog({
   );
   const secondaryActions = (
     <div className="flex shrink-0 items-center gap-1">
-      {ownsAgent && !agent.archived_at && browserFeature?.state === "ready" && <WatchBrowserButton agentId={agent.id} iconOnly className={cn(GHOST_ICON_BTN, "h-8! w-8! @md:hidden!")} />}
+      {ownsAgent && !agent.archived_at && browserFeature?.state === "ready" && <WatchBrowserButton agentId={agent.id} iconOnly className={cn(GHOST_ICON_BTN, "h-8! w-8! @2xl:hidden!")} />}
       {access.use && !agent.archived_at && (ownsAgent || agent.runner_id) && (
         <button
           type="button"
           onClick={() => openInTerminal({ runnerId: agent.runner_id, agentId: agent.id })}
           aria-label="Open in terminal"
           title="Open in terminal"
-          className={cn(GHOST_ICON_BTN, "h-8! w-8! @md:hidden!")}
+          className={cn(GHOST_ICON_BTN, "h-8! w-8! @2xl:hidden!")}
         >
           <TerminalWindow size={16} />
         </button>
@@ -1438,7 +1438,9 @@ export const AgentDialog = memo(function AgentDialog({
       {agent.status === "thinking" ? <Shimmer>{STATUS_LABEL.thinking}</Shimmer> : <><StatusMark status={agent.status} working={!!agent.jobs?.length} size={13} /><span className="sr-only">{STATUS_LABEL[agent.status]}</span></>}
     </span>
   ) : null;
+  const presence = useMemo(() => ({ agentIds: [agent.id] }), [agent.id]);
   return (
+    <ChatPresenceContext.Provider value={presence}>
     <div
       data-message-jump-tab={companionTabKey}
       role={embedded ? "region" : "dialog"}
@@ -1446,12 +1448,11 @@ export const AgentDialog = memo(function AgentDialog({
       aria-label={`Talk to ${agent.name}`}
       className={cn(!embedded && WINDOW, "pointer-events-auto relative flex h-full w-full min-w-0 flex-col overflow-hidden @container [@media(max-height:500px)]:overflow-y-auto")}
     >
-      <div className={cn(TABS, "h-10 gap-0.5 border-b border-w-line bg-w-paper px-2 sm:px-3 @lg:px-4")} role="tablist">
-        <TabUnderline />
+      <div className={cn(TABS, "gap-0.5 overflow-hidden! bg-w-paper px-2 touch:h-14 sm:px-3 @lg:px-4")}>
         {!compact && (
           <div className="mr-1 flex shrink-0 items-center gap-1">
             {embedded && (
-              <button type="button" onClick={onClose} aria-label="Back to chats" className={cn(GHOST_ICON_BTN, "h-8! w-8! sm:hidden")}>
+              <button type="button" onClick={onClose} aria-label="Back to chats" className={cn(GHOST_ICON_BTN, "h-8! w-8! touch:h-10! touch:w-10! sm:hidden")}>
                 <ArrowLeft size={16} weight="bold" />
               </button>
             )}
@@ -1462,15 +1463,17 @@ export const AgentDialog = memo(function AgentDialog({
               aria-label="About this agent"
               title={about ? `Hide ${agent.name}'s details` : `Show ${agent.name}'s details`}
               className={cn(
-                "group/agent inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-1.5 text-left transition-[background-color,color] duration-150 ease-w-out hover:bg-w-sand/75",
+                "group/agent inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-1.5 text-left touch:h-10 touch:px-2 transition-[background-color,color] duration-150 ease-w-out hover:bg-w-sand/75",
                 about && "bg-w-sand/85",
                 FOCUS,
                 "focus-visible:ring-offset-0",
               )}
             >
-              <AgentFace agent={agent} size={22} soft rounded="rounded-md" />
-              <span className="hidden max-w-28 truncate text-w-sm font-semibold leading-none text-w-strong @md:inline">{agent.name}</span>
-              {isMain && <Star size={10} weight="fill" aria-label="Main agent" className="hidden shrink-0 text-w-warn @lg:inline" />}
+              <span data-land-agent={agent.id} className="grid shrink-0 place-items-center">
+                <AgentFace agent={agent} size={22} soft rounded="rounded-md" />
+              </span>
+              <span className="hidden max-w-28 truncate text-w-sm font-semibold leading-none text-w-strong @xl:inline">{agent.name}</span>
+              {isMain && <Star size={10} weight="fill" aria-label="Main agent" className="hidden shrink-0 text-w-warn @xl:inline" />}
               {agent.paused_reason && (
                 <span title={`${agent.paused_reason}. Messages wait until resumed.`} className={cn(PILL_WARN, "hidden shrink-0 @xl:inline-flex")}>
                   <Pause size={9} weight="fill" /> Paused
@@ -1481,6 +1484,8 @@ export const AgentDialog = memo(function AgentDialog({
             <span aria-hidden className="ml-0.5 h-4 w-px shrink-0 bg-w-line" />
           </div>
         )}
+        <div role="tablist" aria-label={`${agent.name} views`} className="relative flex min-w-0 flex-1 items-center gap-0.5 self-stretch overflow-x-auto pr-4 scrollbar-none [mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)] [&::-webkit-scrollbar]:hidden [&:has(>[data-glide=tabs])>[aria-selected=true]]:after:bg-transparent">
+        <TabUnderline />
         {(
           [
             ["talk", "Talk", ChatCircleDots],
@@ -1512,18 +1517,19 @@ export const AgentDialog = memo(function AgentDialog({
                 onClick={() => openQuickChat({ agentId: agent.id })}
                 title={`A side chat with ${agent.name}'s memory`}
                 aria-label={label}
-                className={cn(TAB, TAB_OFF, "px-2")}
+                className={cn(TAB, TAB_OFF, "px-2 touch:px-3")}
               >
                 <Icon size={14} weight="bold" />
                 {!compact && <span className="hidden @3xl:inline">{label}</span>}
               </button>
             ) : (
-              <button key={id} type="button" role="tab" aria-selected={tab === id} aria-label={label} title={tab !== id ? label : undefined} onClick={() => onNavigate(() => setTab(id))} className={cn(TAB, tab === id ? TAB_ON : TAB_OFF, "px-2")}>
+              <button key={id} type="button" role="tab" aria-selected={tab === id} aria-label={label} title={tab !== id ? label : undefined} onClick={() => onNavigate(() => setTab(id))} className={cn(TAB, tab === id ? TAB_ON : TAB_OFF, "px-2 touch:px-3")}>
                 <Icon size={14} weight="bold" />
                 <span className={cn(tab === id ? "hidden @sm:inline" : "hidden @3xl:inline")}>{label}</span>
               </button>
             ),
           )}
+        </div>
         <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-1">
           {statusIcon}
           {headerActions}
@@ -1609,7 +1615,7 @@ export const AgentDialog = memo(function AgentDialog({
       )}
       {onCallSlot && <div ref={callSlotRef} className="shrink-0" />}
 
-      {tab === "quick" && renderQuick && <div className="flex min-h-0 flex-1 flex-col [@media(max-height:500px)]:min-h-28">{renderQuick(agent.id, active)}</div>}
+      {tab === "quick" && renderQuick && <div className="flex min-h-0 flex-1 flex-col [@media(max-height:500px)]:min-h-28">{renderQuick(agent.id)}</div>}
       {tab === "history" && (access.read || access.use) && (
         <div className="flex min-h-0 flex-1 animate-[fade-in_160ms_ease-out] flex-col motion-reduce:animate-none [@media(max-height:500px)]:min-h-28">
           <HistoryPanel
@@ -1801,7 +1807,7 @@ export const AgentDialog = memo(function AgentDialog({
                                 <span className="font-mono text-w-2xs text-w-faint">{[opts.model, opts.effort && `${opts.effort} effort`, opts.fast && "fast"].filter(Boolean).join(" · ")}</span>
                               )}
                               <MessageStamp createdAt={m.created_at} editedAt={m.meta?.kind === "voice" ? null : m.edited_at} />
-                              <span className="font-semibold text-w-strong">{name}</span>
+                              {name !== "You" && <span className="font-semibold text-w-strong">{name}</span>}
                             </p>
                           )}
                           <div className={cn("relative min-w-0 rounded-xl rounded-tr-sm border border-w-teal/25 bg-w-aqua/45 px-3.5 py-2", isEditing ? "w-full max-w-3xl" : "w-fit max-w-[min(85%,56rem)]")}>
@@ -1889,7 +1895,6 @@ export const AgentDialog = memo(function AgentDialog({
                     {!grouped && (
                       <p className="mb-1 flex flex-wrap items-baseline justify-end gap-x-2 text-w-sm">
                         <MessageStamp createdAt={outgoing.at} />
-                        <span className="font-semibold text-w-strong">You</span>
                       </p>
                     )}
                     <div className="relative w-fit min-w-0 max-w-[min(85%,56rem)] rounded-xl rounded-tr-sm border border-w-teal/25 bg-w-aqua/45 px-3.5 py-2">
@@ -1980,7 +1985,6 @@ export const AgentDialog = memo(function AgentDialog({
         ownsAgent={ownsAgent}
         accessUse={access.use}
         accessManage={access.manage}
-        active={active}
         compact={compact}
         tab={tab}
         attach={attach}
@@ -2038,5 +2042,6 @@ export const AgentDialog = memo(function AgentDialog({
         )}
       </AnimatePresence>
     </div>
+    </ChatPresenceContext.Provider>
   );
 });

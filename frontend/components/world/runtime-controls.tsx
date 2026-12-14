@@ -173,7 +173,7 @@ const PICKER_TRIGGER =
   "group inline-flex min-w-0 items-center justify-between gap-2 border-2 border-w-ink bg-w-field text-left text-w-text outline-hidden transition-[background-color,box-shadow] duration-150 ease-w-press hover:bg-w-paper focus-visible:ring-2 focus-visible:ring-w-teal data-[state=open]:bg-w-paper data-[state=open]:ring-2 data-[state=open]:ring-w-teal/60 disabled:pointer-events-none disabled:opacity-50";
 const PICKER_CARET =
   "shrink-0 text-w-muted transition-transform duration-200 ease-w-out group-data-[state=open]:rotate-180 motion-reduce:transition-none";
-const PICKER_OPTION = `${MENU_ITEM} w-full text-left hover:bg-transparent pointer-coarse:py-2.5`;
+const PICKER_OPTION = `${MENU_ITEM} w-full text-left hover:bg-transparent touch:py-2.5`;
 
 interface OptionMenuItem {
   value: string;
@@ -339,7 +339,7 @@ function OptionMenu({
                   footerAction.onClick();
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-w-xs font-medium text-w-link transition-colors hover:bg-w-sand pointer-coarse:py-2.5",
+                  "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-w-xs font-medium text-w-link transition-colors hover:bg-w-sand touch:py-2.5",
                   FOCUS,
                   "focus-visible:ring-offset-0",
                 )}
@@ -480,7 +480,7 @@ export function CliPicker({
           aria-label={ariaLabel}
           className={cn(
             PICKER_TRIGGER,
-            sm ? "h-8 rounded-md px-2 text-w-xs pointer-coarse:h-9" : "h-10 rounded-lg px-3 text-w-sm pointer-coarse:h-11",
+            sm ? "h-8 rounded-md px-2 text-w-xs touch:h-9" : "h-10 rounded-lg px-3 text-w-sm touch:h-11",
             className,
           )}
         >
@@ -560,7 +560,7 @@ export function ModelPicker({
           className={cn(
             PICKER_TRIGGER,
             !autoWidth && "w-full",
-            sm ? "h-8 rounded-md px-2 text-w-xs pointer-coarse:h-9" : "h-10 rounded-lg px-3 text-w-sm pointer-coarse:h-11",
+            sm ? "h-8 rounded-md px-2 text-w-xs touch:h-9" : "h-10 rounded-lg px-3 text-w-sm touch:h-11",
             className,
           )}
         >
@@ -630,9 +630,9 @@ function EffortRail({ value, onChange, options }: { value: string; onChange: (va
                 aria-label={`Reasoning effort ${option.full}`}
                 tabIndex={on || open ? 0 : -1}
                 onClick={() => (on ? setOpen((was) => !was) : onChange(option.value))}
-                className={cn(SEGMENT_ITEM, "relative isolate px-2 py-0.5 text-w-xs", on ? "text-w-oninvert" : SEGMENT_OFF)}
+                className={cn(SEGMENT_ITEM, "relative isolate px-2 py-0.5 text-w-xs", on ? "text-w-strong" : SEGMENT_OFF)}
               >
-                {on && <motion.span layoutId="effort-knob" transition={reduce ? { duration: 0 } : SEGMENT_SPRING} aria-hidden className="absolute inset-0 -z-10 rounded-md bg-w-invert" />}
+                {on && <motion.span layoutId="effort-knob" transition={reduce ? { duration: 0 } : SEGMENT_SPRING} aria-hidden className="absolute inset-0 -z-10 rounded-[0.25rem] border border-w-line bg-w-sand" />}
                 {option.label}
               </button>
             </motion.span>
@@ -664,14 +664,14 @@ export function EffortControl({
   if (compact) {
     return (
       <span className={cn("flex shrink-0", className)}>
-        <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-44 whitespace-nowrap pointer-coarse:h-9" value={value} onChange={onChange} options={selectOptions} />
+        <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-44 whitespace-nowrap touch:h-9" value={value} onChange={onChange} options={selectOptions} />
       </span>
     );
   }
   return (
     <div className={cn("flex shrink-0 items-center", className)}>
       <div className="flex @xl/composer:hidden">
-        <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-44 whitespace-nowrap pointer-coarse:h-9" value={value} onChange={onChange} options={selectOptions} />
+        <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-44 whitespace-nowrap touch:h-9" value={value} onChange={onChange} options={selectOptions} />
       </div>
       <div className="hidden items-center @xl/composer:flex">
         <EffortRail value={value} onChange={onChange} options={segmentOptions.map((option, index) => ({ ...option, full: selectOptions[index].label }))} />
@@ -705,7 +705,7 @@ export function ResetOverridesButton({
           exit={{ opacity: 0, scale: 0.86, rotate: 18, transition: { duration: 0.12, ease: EASE_SMOOTH } }}
           className={cn(
             CHUNKY,
-            "group grid h-8 w-8 shrink-0 place-items-center rounded-md bg-w-card text-w-text2 hover:bg-w-sand hover:text-w-strong pointer-coarse:h-9 pointer-coarse:w-9",
+            "group grid h-8 w-8 shrink-0 place-items-center rounded-md bg-w-card text-w-text2 hover:bg-w-sand hover:text-w-strong touch:h-9 touch:w-9",
             className,
           )}
         >
@@ -741,7 +741,7 @@ export function FastToggle({
       onClick={() => onChange(!checked)}
       title="Faster answers, higher cost"
       className={cn(
-        "inline-flex h-8 shrink-0 items-center gap-1 rounded-md border-2 border-w-ink px-2.5 text-w-xs font-semibold transition-[background-color,box-shadow,transform,translate,scale,rotate] duration-150 ease-w-press active:translate-y-[2px] active:shadow-none motion-reduce:transform-none pointer-coarse:h-9",
+        "inline-flex h-8 shrink-0 items-center gap-1 rounded-md border-2 border-w-ink px-2.5 text-w-xs font-semibold transition-[background-color,box-shadow,transform,translate,scale,rotate] duration-150 ease-w-press active:translate-y-[2px] active:shadow-none motion-reduce:transform-none touch:h-9",
         FOCUS,
         "focus-visible:ring-offset-0",
         checked ? "bg-w-honey text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))]" : "bg-w-field text-w-text hover:bg-w-paper",
@@ -809,7 +809,7 @@ export function DevicePicker({
           aria-label={ariaLabel}
           className={cn(
             PICKER_TRIGGER,
-            "h-10 rounded-lg px-3 text-w-sm pointer-coarse:h-11",
+            "h-10 rounded-lg px-3 text-w-sm touch:h-11",
             className,
           )}
         >

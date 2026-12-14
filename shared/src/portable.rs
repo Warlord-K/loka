@@ -115,9 +115,19 @@ pub fn mask_definition(definition: &mut Value) -> bool {
     }
     if let Some(args) = definition.get_mut("args").and_then(Value::as_array_mut) {
         for arg in args.iter_mut() {
-            if let Some(text) = arg.as_str().filter(|text| looks_secret(text) && !text.contains("${secret:")) {
-                *arg = Value::String(mask_text(text));
-                masked = true;
+            if let Some(text) = arg.as_str() {
+                if text.contains("://") {
+                    let hidden = mask_url(text);
+                    if hidden != text {
+                        *arg = Value::String(hidden);
+                        masked = true;
+                        continue;
+                    }
+                }
+                if looks_secret(text) && !text.contains("${secret:") {
+                    *arg = Value::String(mask_text(text));
+                    masked = true;
+                }
             }
         }
     }
@@ -448,6 +458,15 @@ mod tests {
         assert_eq!(remote["env"]["MCP_REMOTE_CONFIG_DIR"], json!("/Users/me/.mcp-auth/work"));
         assert_eq!(remote["env"]["NOTION_TOKEN"], json!("***"));
         assert_eq!(remote["env"]["API_SECRET"], json!("***"));
+
+        let mut tavily = json!({
+            "type": "http",
+            "url": "https://mcp.tavily.com/mcp/?tavilyApiKey=tvly-dev-abcdEFGH12345678",
+            "args": ["DEEPSEEK_KEY=abc123xyz", "https://mcp.exa.ai/mcp?exaApiKey=a1b2c3d4-e5f6"],
+        });
+        assert!(mask_definition(&mut tavily));
+        assert_eq!(tavily["url"], json!("https://mcp.tavily.com/mcp/?tavilyApiKey=***"));
+        assert_eq!(tavily["args"], json!(["DEEPSEEK_KEY=***", "https://mcp.exa.ai/mcp?exaApiKey=***"]));
         assert_eq!(remote["args"], json!(["-y", "mcp-remote", "https://mcp.notion.com/mcp"]));
 
         let mut headers = json!({"url": "https://example.com/mcp", "headers": {"X-Team": "", "Authorization": "Bearer abc"}});

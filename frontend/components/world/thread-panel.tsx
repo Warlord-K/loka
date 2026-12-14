@@ -7,7 +7,7 @@ import { companionSourceProps, openCompanionSource, type CompanionSource } from 
 import { SIDE_CONTENT_MOTION } from "./motion";
 import { cn } from "@/lib/utils";
 import type { Attachment, Person, ReplyAuthor, WorldAgent, WorldEvent } from "@/lib/world";
-import { AgentAvatar, AgentFace, PersonAvatar, lookPortrait } from "./channel-ui";
+import { AgentAvatar, AgentFace, PersonAvatar, risographPortrait } from "./channel-ui";
 import { RelativeTime } from "./relative-time";
 import { useConversationReveal, AttachButton, AttachmentGrid, DropHint, MessageEditor, NewMessagesPill, PendingStrip, RichText, SendButton, useAttachments, useFollowBottom, useRefetchOnResume } from "./chat-kit";
 import { MESSAGE_ROW_BODY_PAD, MSG_IN, MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
@@ -99,7 +99,7 @@ export function RepliesButton({
               return <AgentFace key={key} agent={agent} size={20} rounded="rounded-md" className="ring-2 ring-w-paper group-hover/replies:ring-w-card" />;
             }
             if (a.kind === "agent") {
-              return <AgentAvatar key={key} portrait={a.look ? lookPortrait(a.look, 3) : null} emoji={a.emoji} size={20} rounded="rounded-md" soft className="ring-2 ring-w-paper group-hover/replies:ring-w-card" />;
+              return <AgentAvatar key={key} portrait={risographPortrait(`agent:${a.agent_id ?? a.name ?? key}`)} emoji={a.emoji} size={20} rounded="rounded-md" soft className="ring-2 ring-w-paper group-hover/replies:ring-w-card" />;
             }
             return <PersonAvatar key={key} id={a.user_id ?? a.agent_id ?? key} name={a.name ?? "?"} size={20} soft className="ring-2 ring-w-paper group-hover/replies:ring-w-card" />;
           })}
@@ -321,12 +321,6 @@ export function ThreadPanel({
   const threadBody = useRef<HTMLDivElement>(null);
   useConversationReveal(draftKey, items !== null, threadBody);
 
-  useEffect(() => {
-    if (!window.matchMedia("(pointer: fine)").matches) return;
-    const id = window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 60);
-    return () => window.clearTimeout(id);
-  }, [draftKey]);
-
   const picker = useMentionPicker({ value: draft, onChange: setDraft, inputRef, candidates });
   const files = useAttachments();
   const [trash, setTrash] = useState<ThreadItem | null>(null);
@@ -441,12 +435,12 @@ export function ThreadPanel({
     >
       <header
         {...(dock ? companionSourceProps(dock.source, undefined, dock.onDocked) : {})}
-        className={cn("flex shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 px-4 py-3", dock && "lg:cursor-grab lg:active:cursor-grabbing")}
+        className={cn("flex h-12 shrink-0 items-center gap-2 border-b border-w-line px-3", dock && "lg:cursor-grab lg:active:cursor-grabbing")}
       >
-        <ChatsCircle size={18} weight="bold" className="shrink-0 text-w-link" />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-w-md font-semibold text-w-strong">{title}</p>
-          {subtitle && <p className="truncate text-w-xs text-w-muted">{subtitle}</p>}
+        <ChatsCircle size={16} weight="bold" className="shrink-0 text-w-link" />
+        <div className="flex min-w-0 flex-1 items-baseline gap-2">
+          <p className="shrink-0 truncate text-w-sm font-semibold text-w-strong">{title}</p>
+          {subtitle && <p className="min-w-0 truncate text-w-xs text-w-muted">{subtitle}</p>}
         </div>
         {dock && (
           <button

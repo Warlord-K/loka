@@ -503,6 +503,7 @@ test("the shared send path keeps guest decisions in the canonical room", () => {
 test("room chat stays quiet and quick asks are explicit", () => {
   const room = readFileSync(new URL("../components/world/quest-room.tsx", import.meta.url), "utf8");
   const boardUi = readFileSync(new URL("../components/world/quest-board-ui.tsx", import.meta.url), "utf8");
+  const chatKit = readFileSync(new URL("../components/world/chat-kit.tsx", import.meta.url), "utf8");
   assert.match(room, /value: "room", label: "Room"/);
   assert.match(room, /canonicalTaskId=\{scope\.canonicalTaskId\}/);
   assert.match(room, /await roomApi\.post\(canonicalTaskId, body\);/);
@@ -514,7 +515,10 @@ test("room chat stays quiet and quick asks are explicit", () => {
   assert.match(room, /const mine = human && !!meId && message\.author_user_id === meId;/);
   assert.match(room, /const person = human \? members\?\.find/);
   assert.match(room, /human \? \(meta\.room_only/);
-  assert.match(room, /mine \? "ml-auto bg-w-teal\/15" : "bg-w-card"/);
+  assert.match(room, /group relative w-full select-text/);
+  assert.match(room, /mine \? "bg-w-teal\/10" : "bg-w-card\/70"/);
+  assert.match(room, /<QuestCard .* fullWidth \/>/);
+  assert.match(chatKit, /!fullWidth && "max-w-\[min\(100%,32rem\)\]"/);
   assert.match(room, /meta\.room_only \? `\$\{who\} in the room`/);
   assert.match(room, /room\\\.part_added\$/);
   assert.match(room, /setNeedsYouMessages\(room\.needs_you_messages \? applyRoomSettlements\(room\.needs_you_messages, localSettlements\.current\) : undefined\)/);

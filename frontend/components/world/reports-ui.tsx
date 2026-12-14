@@ -55,7 +55,7 @@ import { PageShare } from "./page-share";
 import { FilterField } from "./filter-field";
 import { RelativeTime } from "./relative-time";
 import { ScopeToggle, setEveryone, useEveryone } from "./scope";
-import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, COUNT, EASE, FOCUS, ICON_BTN, LIFT, NAV_GLIDE, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, WINDOW } from "./styles";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, COUNT, EASE, FOCUS, ICON_BTN, LIFT, NAV_GLIDE, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, WINDOW, VIEW_BAR, SIDEBAR_BAR } from "./styles";
 import Glide from "./glide";
 import { Shimmer } from "./work-ui";
 import { scrollWithin } from "@/lib/scroll";
@@ -2383,7 +2383,7 @@ export function ReportsPanel({
   const emptyCreateShown = canWrite && mode !== "edit" && !selected && !query.trim() && all !== null && !missing && visible.length === 0;
   const emptyCreateButton = canWrite && collection === "workspaces" ? (
     <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={BTN_PRIMARY}>
-      <SquaresFour size={14} weight="bold" />
+      <Plus size={14} weight="bold" />
       {creatingWorkspace ? "Creating" : "New workspace"}
     </button>
   ) : canWrite && collection === "reports" ? (
@@ -2393,20 +2393,20 @@ export function ReportsPanel({
     </button>
   ) : null;
   const createAction = emptyCreateShown ? null : canWrite && collection === "workspaces" ? (
-    <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={cn(BTN_PRIMARY, "w-8 px-0 @lg:w-auto @lg:px-3")} aria-label="New workspace" title="Start a workspace for images, notes and live cards">
-      <SquaresFour size={14} weight="bold" />
-      <span className="sr-only @lg:not-sr-only">{creatingWorkspace ? "Creating" : "New workspace"}</span>
+    <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @2xl/lib:@lg/reader:w-auto @2xl/lib:@lg/reader:px-3!")} aria-label="New workspace" title="New workspace">
+      <Plus size={14} weight="bold" />
+      <span className="sr-only @2xl/lib:@lg/reader:not-sr-only">{creatingWorkspace ? "Creating" : "New workspace"}</span>
     </button>
   ) : canWrite && collection === "reports" ? (
-    <button type="button" onClick={() => startNew()} className={cn(BTN_PRIMARY, "w-8 px-0 @lg:w-auto @lg:px-3")} aria-label="New page" title="New page">
+    <button type="button" onClick={() => startNew()} className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @2xl/lib:@md/reader:w-auto @2xl/lib:@md/reader:px-3!")} aria-label="New page" title="New page">
       <Plus size={14} weight="bold" />
-      <span className="sr-only @lg:not-sr-only">New page</span>
+      <span className="sr-only @2xl/lib:@md/reader:not-sr-only">New page</span>
     </button>
   ) : null;
   const workspaceActions = workspace ? (
     <>
       {workspace.onCall && (
-        <button type="button" onClick={workspace.onCall} aria-label="Call" className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 bg-w-teal px-0 text-w-sm font-semibold text-w-strong hover:bg-w-teal2 @lg:w-auto @lg:px-3 pointer-coarse:h-10")} title="Call your main agent about this workspace">
+        <button type="button" onClick={workspace.onCall} aria-label="Call" className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 bg-w-teal px-0 text-w-sm font-semibold text-w-strong hover:bg-w-teal2 @lg:w-auto @lg:px-3 touch:h-10")} title="Call your main agent about this workspace">
           <Phone size={14} weight="bold" />
           <span className="sr-only @lg:not-sr-only">Call</span>
         </button>
@@ -2419,7 +2419,7 @@ export function ReportsPanel({
         }}
         aria-pressed={workspaceList}
         aria-label="All workspaces"
-        className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 px-0 text-w-sm font-semibold @lg:w-auto @lg:px-3 pointer-coarse:h-10", workspaceList ? "bg-w-sand" : "bg-w-card hover:bg-w-sand")}
+        className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 px-0 text-w-sm font-semibold @lg:w-auto @lg:px-3 touch:h-10", workspaceList ? "bg-w-sand" : "bg-w-card hover:bg-w-sand")}
         title={workspaceList ? "Back to this workspace's people and decisions" : "Show all workspaces beside the board"}
       >
         <SquaresFour size={14} weight="bold" />
@@ -2429,7 +2429,7 @@ export function ReportsPanel({
     </>
   ) : null;
   return (
-    <div ref={rootRef} role={pane ? "region" : "dialog"} aria-modal={pane ? undefined : true} aria-label={workspaceMode ? "Workspace" : surfaceTitle} className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden @container", pane && "border-0 shadow-none")}>
+    <div ref={rootRef} role={pane ? "region" : "dialog"} aria-modal={pane ? undefined : true} aria-label={workspaceMode ? "Workspace" : surfaceTitle} className={cn(WINDOW, "pointer-events-auto flex h-full w-full flex-col overflow-hidden @container/lib", pane && "border-0 shadow-none")}>
       {pane || canvasChrome || pageChrome ? null : workspaceMode && workspace && report ? (
         <WindowHeader
           title={report.title}
@@ -2501,7 +2501,7 @@ export function ReportsPanel({
         >
           <div
             className={cn(
-              "flex shrink-0 flex-wrap items-center gap-2 p-3 @2xl:min-w-[16rem]",
+              SIDEBAR_BAR, "border-w-line @max-2xl:border-b @2xl:min-w-[16rem]",
               (libraryEmpty || firstLoadFailed) && (pane || canvasChrome || pageChrome ? "hidden" : "hidden group-data-tabs/app:flex @2xl:hidden!"),
             )}
           >
@@ -2522,12 +2522,12 @@ export function ReportsPanel({
             )}
             {!pane && !canvasChrome && !pageChrome && (
               <div className="ml-auto hidden shrink-0 items-center gap-2 group-data-tabs/app:flex @2xl:hidden!">
-                <ScopeToggle others={othersCount} labelClassName="sr-only @lg:not-sr-only" />
+                <ScopeToggle others={othersCount} labelClassName="sr-only" />
                 {createAction}
               </div>
             )}
           </div>
-          <div className={cn("min-h-0 flex-1 overflow-y-auto px-3 pb-4 @2xl:min-w-[16rem]", NAV_GLIDE)}>
+          <div className={cn("min-h-0 flex-1 overflow-y-auto px-3 pb-4 pt-1 @2xl:min-w-[16rem]", NAV_GLIDE)}>
             <Glide hover=".nav-off" className={NAV_PILL} />
             {libraryEmpty ? (
               <p className="px-2.5 py-2 text-w-sm leading-relaxed text-w-muted">{collection === "workspaces" ? "Workspaces you or your agents make show up here." : "Reports you or your agents write show up here."}</p>
@@ -2556,14 +2556,14 @@ export function ReportsPanel({
         </div>
         <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col @container/reader", !readerOpen && !libraryEmpty && "hidden @2xl:flex")}>
           {!pane && !canvasChrome && !pageChrome && (
-            <div className="hidden h-12 shrink-0 items-center gap-2 border-b border-w-line px-4 group-data-tabs/app:flex">
+            <div className={cn(VIEW_BAR, "hidden group-data-tabs/app:flex")}>
               {workspaceMode && workspace && report ? (
                 <div className="ml-auto flex items-center gap-2">{workspaceActions}</div>
               ) : (
                 <>
                   {readerOpen && backButton}
                   <div className="ml-auto flex items-center gap-2">
-                    <ScopeToggle others={othersCount} labelClassName="sr-only @3xl/reader:not-sr-only" />
+                    <ScopeToggle others={othersCount} labelClassName="sr-only @2xl/lib:@3xl/reader:not-sr-only" />
                     {createAction}
                     {readerOpen && sideToggle}
                   </div>
@@ -2693,6 +2693,7 @@ export function ReportsPanel({
                   title="Your workspaces will live here"
                   description="Keep notes, media and live work together on a shared board. Agents can make and update workspaces with you."
                   action={emptyCreateButton}
+                  docs={{ slug: "memory", label: "How workspaces work" }}
                 />
               ) : (
                 <EmptyState
@@ -2701,6 +2702,7 @@ export function ReportsPanel({
                   title="Your pages will live here"
                   description="Agents write a page when their findings are too long for chat, or when you ask for something to share, then post it as a card. You can start one yourself too."
                   action={emptyCreateButton}
+                  docs={{ slug: "memory", label: "How pages work" }}
                 />
               )}
               </div>

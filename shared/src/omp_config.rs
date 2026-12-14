@@ -305,6 +305,128 @@ fn mapping_in<'a>(map: &'a mut Mapping, key: &str) -> Result<&'a mut Mapping> {
     }
     slot.as_mapping_mut().ok_or_else(|| anyhow!("{key} in the omp model config is not a mapping"))
 }
+fn is_vertex_gemini_provider(name: &str, provider: &Mapping) -> bool {
+    name == "google-vertex"
+        || matches!(
+            provider.get("api").and_then(Value::as_str),
+            Some("google-vertex" | "google-generative-ai")
+        )
+}
+fn gemini_major_version(id: &str) -> Option<u32> {
+    let lower = id.trim().to_ascii_lowercase();
+    let rest = lower.strip_prefix("gemini-")?;
+    let digit_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digit_len == 0 {
+        return None;
+    }
+    let tail = &rest[digit_len..];
+    if !tail.is_empty() && !tail.starts_with('.') && !tail.starts_with('-') {
+        return None;
+    }
+    rest[..digit_len].parse::<u32>().ok()
+}
+
+fn gemini_uses_google_level(id: &str) -> bool {
+    gemini_major_version(id).is_some_and(|major| major >= 3)
+}
+
+fn efforts_sequence(efforts: &[&str]) -> Value {
+    Value::Sequence(efforts.iter().map(|level| Value::from(*level)).collect())
+}
+
+pub fn normalize_vertex_gemini_models(config: &mut Value) -> bool {
+    let Some(providers) = config.get_mut("providers").and_then(Value::as_mapping_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    for (name, provider) in providers.iter_mut() {
+        let provider_name = name.as_str().unwrap_or_default();
+        let Some(provider_map) = provider.as_mapping_mut() else {
+            continue;
+        };
+        if !is_vertex_gemini_provider(provider_name, provider_map) {
+            continue;
+        }
+        let Some(models) = provider_map.get_mut("models").and_then(Value::as_sequence_mut) else {
+            continue;
+        };
+        for model in models.iter_mut() {
+            let Some(model_map) = model.as_mapping_mut() else {
+                continue;
+            };
+            let Some(id) = model_map.get("id").and_then(Value::as_str).map(str::to_string) else {
+                continue;
+            };
+            if !id.to_ascii_lowercase().starts_with("gemini-") {
+                continue;
+            }
+            if !model_map.contains_key("input") {
+                model_map.insert(
+                    Value::from("input"),
+                    Value::Sequence(vec![Value::from("text"), Value::from("image")]),
+                );
+                changed = true;
+            }
+            if !gemini_uses_google_level(&id) {
+                continue;
+            }
+            if model_map.get("reasoning").and_then(Value::as_bool) == Some(false) {
+                continue;
+            }
+            let full_model = format!("{provider_name}/{id}");
+            let expected_efforts = crate::backends::supported_efforts("omp", &full_model);
+            if model_map.get("reasoning").is_none_or(Value::is_null) {
+                model_map.insert(Value::from("reasoning"), Value::Bool(true));
+                changed = true;
+            }
+            let thinking_key = Value::from("thinking");
+            if model_map.get(&thinking_key).is_none_or(Value::is_null) {
+                model_map.insert(
+                    thinking_key,
+                    Value::Mapping(Mapping::from_iter([
+                        (Value::from("mode"), Value::from("google-level")),
+                        (Value::from("efforts"), efforts_sequence(expected_efforts)),
+                    ])),
+                );
+                changed = true;
+                continue;
+            }
+            let Some(thinking) = model_map.get_mut(&thinking_key).and_then(Value::as_mapping_mut) else {
+                continue;
+            };
+            let mode_key = Value::from("mode");
+            if thinking.get(&mode_key).is_none_or(Value::is_null) {
+                thinking.insert(mode_key.clone(), Value::from("google-level"));
+                changed = true;
+            }
+            let is_google_level = thinking.get(&mode_key).and_then(Value::as_str) == Some("google-level");
+            let efforts_key = Value::from("efforts");
+            let needs_efforts = match thinking.get(&efforts_key) {
+                None | Some(Value::Null) => is_google_level,
+                Some(Value::Sequence(items)) => items.is_empty() && is_google_level,
+                _ => false,
+            };
+            if needs_efforts {
+                thinking.insert(efforts_key, efforts_sequence(expected_efforts));
+                changed = true;
+                continue;
+            }
+            if !expected_efforts.contains(&"minimal") {
+                if let Some(items) = thinking.get_mut(&efforts_key).and_then(Value::as_sequence_mut) {
+                    let before = items.len();
+                    items.retain(|item| !item.as_str().is_some_and(|level| level.trim().eq_ignore_ascii_case("minimal")));
+                    if items.len() != before {
+                        if items.is_empty() {
+                            *items = expected_efforts.iter().map(|level| Value::from(*level)).collect();
+                        }
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
 
 pub fn with_vertex_provider<'a>(text: Option<&str>, model_ids: impl IntoIterator<Item = &'a str>, project: &str) -> Result<Value> {
     let mut root = match text.map(serde_yaml::from_str::<Value>).transpose()? {
@@ -325,7 +447,9 @@ pub fn with_vertex_provider<'a>(text: Option<&str>, model_ids: impl IntoIterator
             models.push(Value::Mapping(Mapping::from_iter([("id".into(), id.into())])));
         }
     }
-    Ok(Value::Mapping(root))
+    let mut value = Value::Mapping(root);
+    normalize_vertex_gemini_models(&mut value);
+    Ok(value)
 }
 
 pub fn models(text: &str) -> Vec<OmpModel> {
@@ -590,5 +714,53 @@ mod tests {
             ids,
             vec![("mine/big-1".to_string(), Some("Big One".to_string())), ("mine/small-1".to_string(), None)]
         );
+    }
+
+    #[test]
+    fn vertex_provider_populates_gemini_reasoning_and_strips_unsupported_minimal() {
+        let projected = with_vertex_provider(
+            None,
+            ["gemini-4-neon", "gemini-3-flash", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash", "claude-opus-4-6"],
+            "demo-proj",
+        )
+        .unwrap();
+        let models = projected["providers"]["google-vertex"]["models"].as_sequence().unwrap();
+        assert_eq!(models[0]["reasoning"], Value::Bool(true));
+        assert_eq!(models[0]["thinking"]["mode"], Value::from("google-level"));
+        assert_eq!(
+            models[0]["thinking"]["efforts"],
+            Value::Sequence(vec![Value::from("low"), Value::from("medium"), Value::from("high")]),
+        );
+        assert_eq!(models[1]["reasoning"], Value::Bool(true));
+        assert_eq!(
+            models[1]["thinking"]["efforts"],
+            Value::Sequence(vec![Value::from("minimal"), Value::from("low"), Value::from("medium"), Value::from("high")]),
+        );
+        for legacy in &models[2..=4] {
+            assert_eq!(
+                legacy["input"],
+                Value::Sequence(vec![Value::from("text"), Value::from("image")]),
+            );
+            assert!(legacy.get("reasoning").is_none());
+            assert!(legacy.get("thinking").is_none());
+        }
+        assert!(models[5].get("reasoning").is_none());
+
+        let mut custom: Value = serde_yaml::from_str(
+            "providers:\n  google-vertex:\n    api: google-generative-ai\n    models:\n      - id: gemini-4-neon\n        thinking:\n          mode: google-level\n          efforts: [minimal, low, medium, high]\n      - id: gemini-4-argon\n        reasoning: false\n      - id: gemini-2.5-pro\n        thinking:\n          mode: google-budget\n",
+        )
+        .unwrap();
+        assert!(normalize_vertex_gemini_models(&mut custom));
+        let custom_models = custom["providers"]["google-vertex"]["models"].as_sequence().unwrap();
+        assert_eq!(custom_models[0]["reasoning"], Value::Bool(true));
+        assert_eq!(
+            custom_models[0]["thinking"]["efforts"],
+            Value::Sequence(vec![Value::from("low"), Value::from("medium"), Value::from("high")]),
+        );
+        assert_eq!(custom_models[1]["reasoning"], Value::Bool(false));
+        assert!(custom_models[1].get("thinking").is_none());
+        assert!(custom_models[2].get("reasoning").is_none());
+        assert_eq!(custom_models[2]["thinking"]["mode"], Value::from("google-budget"));
+        assert!(custom_models[2]["thinking"].get("efforts").is_none());
     }
 }

@@ -526,13 +526,13 @@ export function LiveThinkingBlock({
   if (!settled) {
     return (
       <div className={cn("@container/think mb-2.5 min-w-0 max-w-full", className)}>
-        <div className="min-w-0 overflow-hidden rounded-xl border border-w-teal/40 bg-w-paper/75 px-2.5 py-2 shadow-[0_2px_0_rgb(var(--w-teal)/0.16)] transition-[border-color,background-color,box-shadow] duration-200 ease-w-out motion-safe:animate-w-fade @sm/think:px-3 @sm/think:py-2.5">
+        <div className="min-w-0 overflow-hidden rounded-lg border border-w-teal/40 bg-w-card px-2.5 py-2 transition-[border-color,background-color] duration-200 ease-w-out motion-safe:animate-w-fade @sm/think:px-3">
           <div className="flex min-w-0 items-center gap-2">
             {agent && (
               <AgentProfileAvatar
                 agent={agent}
-                size={20}
-                rounded="rounded-[0.375rem]"
+                size={28}
+                rounded="rounded-lg"
                 onOpen={onOpenAgent ? () => onOpenAgent(agent.id) : undefined}
               />
             )}
@@ -540,7 +540,7 @@ export function LiveThinkingBlock({
               type="button"
               aria-expanded={open}
               onClick={toggle}
-              className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-md text-left text-w-xs @sm/think:gap-3"
+              className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-[0.25rem] text-left text-w-xs @sm/think:gap-3"
             >
               <span className="min-w-0 flex-1">
                 <ThoughtMatrix mode="live" seed={seed} energy={Math.min(0.24, (text.length % 400) / 1600)} className="h-6 w-full @sm/think:h-7" />
@@ -586,13 +586,13 @@ export function LiveThinkingBlock({
               {sources.slice(0, 4).map((src) => (
                 <span
                   key={src}
-                  className="max-w-full truncate rounded-[0.3125rem] border border-w-line bg-w-field px-1.5 py-px font-mono text-w-3xs text-w-text2 motion-safe:animate-w-fade"
+                  className="max-w-full truncate rounded-[0.25rem] border border-w-line bg-w-field px-1.5 py-px font-mono text-w-3xs text-w-text2 motion-safe:animate-w-fade"
                 >
                   {src}
                 </span>
               ))}
               {sources.length > 4 && (
-                <span className="shrink-0 rounded-[0.3125rem] border border-w-line bg-w-sand/70 px-1.5 py-px font-mono text-w-3xs text-w-muted">
+                <span className="shrink-0 rounded-[0.25rem] border border-w-line bg-w-sand/70 px-1.5 py-px font-mono text-w-3xs text-w-muted">
                   +{sources.length - 4} more
                 </span>
               )}
@@ -616,9 +616,9 @@ export function LiveThinkingBlock({
     <div className={cn("@container/think mb-2 min-w-0 max-w-full", className)}>
       <div
         className={cn(
-          "min-w-0 max-w-full overflow-hidden rounded-xl transition-[border-color,background-color,box-shadow] duration-200 ease-w-out motion-safe:animate-w-fade",
+          "min-w-0 max-w-full overflow-hidden rounded-lg transition-[border-color,background-color] duration-200 ease-w-out motion-safe:animate-w-fade",
           open
-            ? "border border-w-line2 bg-w-card/90 shadow-[0_2px_0_rgb(var(--w-ink)/0.08)]"
+            ? "border border-w-line2 bg-w-card/90"
             : "inline-block border border-transparent hover:border-w-line/80 hover:bg-w-sand/55",
         )}
       >
@@ -727,9 +727,9 @@ export function TranscriptThinkingBlock({
     <div className={cn("@container/think my-1.5 min-w-0 max-w-full", className)}>
       <div
         className={cn(
-          "min-w-0 max-w-full overflow-hidden rounded-xl transition-[border-color,background-color,box-shadow] duration-200 ease-w-out motion-safe:animate-w-fade",
+          "min-w-0 max-w-full overflow-hidden rounded-lg transition-[border-color,background-color] duration-200 ease-w-out motion-safe:animate-w-fade",
           open
-            ? "border border-w-line2 bg-w-card/90 shadow-[0_2px_0_rgb(var(--w-ink)/0.08)]"
+            ? "border border-w-line2 bg-w-card/90"
             : "inline-block border border-transparent hover:border-w-line/80 hover:bg-w-sand/55",
         )}
       >
@@ -1054,9 +1054,9 @@ export function SettledThinkingDisclosure({
     <div className="@container/think mb-2 min-w-0 max-w-full">
       <div
         className={cn(
-          "min-w-0 max-w-full overflow-hidden rounded-xl text-w-xs text-w-text2 transition-[border-color,background-color,box-shadow] duration-200 ease-w-out",
+          "min-w-0 max-w-full overflow-hidden rounded-lg text-w-xs text-w-text2 transition-[border-color,background-color] duration-200 ease-w-out",
           open
-            ? "border border-w-line2 bg-w-card/90 shadow-[0_2px_0_rgb(var(--w-ink)/0.08)]"
+            ? "border border-w-line2 bg-w-card/90"
             : "inline-block border border-transparent hover:border-w-line/80 hover:bg-w-sand/55",
         )}
       >

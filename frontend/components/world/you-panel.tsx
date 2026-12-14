@@ -4,7 +4,7 @@ import { SOLO } from "@/lib/edition";
 import { AgentFace, PlayerAvatar, usePortrait } from "./channel-ui";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ArrowsClockwise, Broom, Camera, HandPalm, Buildings, ClockCounterClockwise, Code, Crown, Database, Desktop, DeviceMobile, LockKey, Package, Plugs, Star, UserPlus, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SignOut, SpeakerHigh, TerminalWindow, UserCircle, UsersThree, Check } from "@phosphor-icons/react";
-import { GitHubMark, SlackMark } from "../brand-marks";
+import { GitHubMark } from "../brand-marks";
 import { AvatarPickerModal } from "./avatar-picker-modal";
 import { useAvatar } from "@/lib/avatars";
 import { cn } from "@/lib/utils";
@@ -18,7 +18,7 @@ import { qk } from "@/lib/query-keys";
 import { CollapsibleSwap, ConfirmDelete, WSelect, Segmented } from "./controls";
 import { PLAYER_LOOK } from "./engine";
 import type { BeforeBigWork, Me } from "./hud";
-import { BTN, BTN_DANGER, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, BTN_SM, INPUT, PILL_NEUTRAL } from "./styles";
+import { BTN, BTN_DANGER, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, BTN_SM, FIELD, FIELD_FOCUS_WITHIN, FOCUS, INPUT, PILL_NEUTRAL } from "./styles";
 import { Shimmer } from "./work-ui";
 import { MicCheck, PushToTalkKeys, VoiceField } from "./voice-ui";
 import { setDictationEngine, useDictationEngine, wisprConfigured, type DictationEngine } from "./dictation-engine";
@@ -33,7 +33,8 @@ import { ConnectionsSection } from "./connections-ui";
 import { ApiTokensSection } from "./api-tokens";
 import { InputTagsSettingsSection } from "./chat-input-anchors";
 import { StorageSection } from "./storage-ui";
-import { useThemeMode, type ThemeMode } from "./theme";
+import { useDarkPalette, useThemeMode, type ThemeMode } from "./theme";
+import { DARK_PALETTES } from "@/lib/theme";
 import { previewSound, SOUND_KINDS, useSoundPrefs } from "./sounds";
 import { newArtStatus, onNewArtStatus } from "./sprites";
 import { useChatThinkingPref } from "./live-thinking";
@@ -81,9 +82,9 @@ const BEFORE_BIG_WORK = [
 ];
 
 const BEFORE_BIG_WORK_HELP: Record<BeforeBigWork, string> = {
-  ask_when_unclear: "Your agents ask a few specific questions when missing details could change the result.",
-  just_build: "Your agents make reasonable assumptions and ask only when they cannot continue.",
-  always_show_plan: "Your agents show you a plan before big work starts.",
+  ask_when_unclear: "They ask when a missing detail could change the result.",
+  just_build: "They assume and ask only when stuck.",
+  always_show_plan: "They show a plan before big work starts.",
 };
 
 const STATUS_PRESETS: [string, string][] = [
@@ -110,7 +111,7 @@ function StatusSection({ me, onStatus }: { me: Me | null; onStatus: (emoji: stri
     }
   };
   return (
-    <SettingsGroup title="Status" description="Shown on your player card and to people who mention you.">
+    <SettingsGroup title="Status">
       <SettingsCard>
         <form
           className="space-y-3"
@@ -125,12 +126,12 @@ function StatusSection({ me, onStatus }: { me: Me | null; onStatus: (emoji: stri
           </div>
           <div className="flex flex-wrap gap-1.5">
             {STATUS_PRESETS.map(([e, t]) => (
-              <button key={t} type="button" onClick={() => void save(e, t)} className="rounded-md border-2 border-w-line2 bg-w-field/60 px-2.5 py-1 text-w-xs transition-colors hover:border-w-ink hover:bg-w-paper">
+              <button key={t} type="button" onClick={() => void save(e, t)} className={cn("h-7 rounded-md border border-w-line2 bg-w-field px-2.5 text-w-xs font-medium text-w-text2 transition-[border-color,background-color,color,scale] duration-150 ease-w-out hover:border-w-faint hover:bg-w-sand/60 hover:text-w-strong active:scale-[0.97] motion-reduce:active:scale-100", FOCUS)}>
                 {e} {t}
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-2 border-t-2 border-w-line pt-3">
+          <div className="flex items-center gap-2 border-t border-w-line pt-3">
             {note && <p role="status" className="min-w-0 flex-1 text-w-xs text-w-text2">{note}</p>}
             <span className="ml-auto flex gap-2">
               {current && (
@@ -157,6 +158,7 @@ const THEMES: { value: ThemeMode; label: string }[] = [
 
 function AppearancePage({ newArt, onNewArt }: { newArt: boolean; onNewArt: (on: boolean) => Promise<boolean> }) {
   const [mode, setMode] = useThemeMode();
+  const [darkPalette, setDarkPalette] = useDarkPalette();
   const [showChatThinking, setShowChatThinking] = useChatThinkingPref();
   const [art, setArt] = useState(newArt);
   const [saving, setSaving] = useState(false);
@@ -182,18 +184,49 @@ function AppearancePage({ newArt, onNewArt }: { newArt: boolean; onNewArt: (on: 
         <SettingsCard rows>
           <SettingsRow
             title="Color theme"
-            description="System follows your computer's light or dark setting. Saved on this device."
+            description="System follows your computer."
             control={
               <Segmented ariaLabel="Theme" value={mode} onChange={setMode} options={THEMES} />
             }
           />
+          <SettingsRow title="Dark palette">
+            <fieldset>
+              <legend className="sr-only">Dark palette</legend>
+              <div className="grid grid-cols-2 gap-2 @2xl:grid-cols-4">
+                {DARK_PALETTES.map((palette) => (
+                  <label
+                    key={palette.value}
+                    className={cn(
+                      "flex min-w-0 cursor-pointer flex-col gap-2 rounded-lg border-2 bg-w-field p-2.5 text-w-xs font-semibold text-w-text shadow-[0_2px_0_rgb(var(--w-line))] transition-[transform,border-color,box-shadow] duration-100 ease-w-out focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-w-action active:translate-y-0.5 active:shadow-none motion-reduce:transition-none",
+                      darkPalette === palette.value ? "border-w-action" : "border-w-line hover:border-w-line2",
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="dark-palette"
+                      value={palette.value}
+                      checked={darkPalette === palette.value}
+                      onChange={() => setDarkPalette(palette.value)}
+                      className="sr-only"
+                    />
+                    <span aria-hidden className="flex h-5 overflow-hidden rounded border border-white/15">
+                      <span className="flex-1" style={{ backgroundColor: palette.colors[0] }} />
+                      <span className="flex-1" style={{ backgroundColor: palette.colors[1] }} />
+                      <span className="w-2.5" style={{ backgroundColor: palette.colors[2] }} />
+                    </span>
+                    <span className="truncate">{palette.label}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          </SettingsRow>
         </SettingsCard>
       </SettingsGroup>
       <SettingsGroup title="Chat">
         <SettingsCard rows>
           <SettingsRow
             title="Show thinking in chat"
-            description="Off shows thinking only for the latest reply, like quick chat. On shows it on every reply in main agent chats. Task rooms and run traces always show thinking. Saved on this device."
+            description="Off shows it only on the latest reply."
             control={<Switch label="Show thinking in chat" checked={showChatThinking} onChange={setShowChatThinking} />}
           />
         </SettingsCard>
@@ -202,7 +235,7 @@ function AppearancePage({ newArt, onNewArt }: { newArt: boolean; onNewArt: (on: 
         <SettingsCard rows>
           <SettingsRow
             title="New art (preview)"
-            description="Draws Loka in the new art: bigger agents in their own colours and redrawn houses, trees and decorations. Off keeps the classic art. Saved to your account."
+            description="Bigger agents and redrawn houses, trees and decorations."
             control={<Switch label="New art (preview)" disabled={saving} checked={art} onChange={(on) => void toggleArt(on)} />}
           >
             {saveFailed ? (
@@ -222,11 +255,11 @@ function AppearancePage({ newArt, onNewArt }: { newArt: boolean; onNewArt: (on: 
 function TerminalPage({ meId }: { meId: string | null }) {
   const [choice, setChoice] = useCloseChoice(meId);
   return (
-    <SettingsGroup title="Terminal">
+    <SettingsGroup>
       <SettingsCard rows>
         <SettingsRow
           title="When you close the terminal"
-          description="Minimize keeps your terminals running, and they come back just as they were. Close all ends them. Ask lets you pick each time. Saved on this device."
+          description="Minimize keeps them running. Close all ends them."
           control={
             <Segmented ariaLabel="When you close the terminal" value={choice} onChange={setChoice} options={CLOSE_CHOICES} />
           }
@@ -245,7 +278,7 @@ function SoundsPage({ musicOpen = false, onToggleMusic }: { musicOpen?: boolean;
           <SettingsCard rows>
             <SettingsRow
               title="Show music player"
-              description="Open the music dock to play YouTube playlists while you work. Pauses during live voice calls."
+              description="Play YouTube playlists while you work."
               control={<Switch label="Show music player" checked={musicOpen} onChange={() => onToggleMusic()} />}
             />
           </SettingsCard>
@@ -253,7 +286,7 @@ function SoundsPage({ musicOpen = false, onToggleMusic }: { musicOpen?: boolean;
       )}
       <SettingsGroup title="Sound effects">
         <SettingsCard rows>
-          <SettingsRow title="Play sounds for Loka events" description="Sounds stay quiet during a live voice call. Saved on this device." control={<Switch label="Play sounds for Loka events" checked={prefs.on} onChange={(on) => setPrefs({ ...prefs, on })} />} />
+          <SettingsRow title="Play sounds for Loka events" description="Quiet during live voice calls." control={<Switch label="Play sounds for Loka events" checked={prefs.on} onChange={(on) => setPrefs({ ...prefs, on })} />} />
           <SettingsRow
             title="Volume"
             control={
@@ -531,7 +564,11 @@ export function YouPanel({
   const avatarUrl = useAvatar(me?.id ?? "");
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [name, setName] = useState(me?.name ?? "");
-  const [nameNote, setNameNote] = useState<string | null>(null);
+  const [nameSaving, setNameSaving] = useState(false);
+  const [nameState, setNameState] = useState<{ kind: "saved" | "error"; text: string } | null>(null);
+  useEffect(() => {
+    setName(me?.name ?? "");
+  }, [me?.name]);
   const [rules, setRules] = useState<WorldRule[]>([]);
   const [draft, setDraft] = useState("");
   const [draftDomain, setDraftDomain] = useState("");
@@ -565,7 +602,7 @@ export function YouPanel({
         { id: "tokens", label: SOLO ? "Connect other tools" : "API tokens", group: "Connections", icon: Code, keywords: "mcp claude cursor api tokens" },
         { id: "pro", label: "Loka Pro", group: "Account", icon: Crown, keywords: "pro team organizations iphone ipad watch share waitlist" },
         canWrite && { id: "storage", label: "Storage", group: "Account", icon: Broom, keywords: "space size cleanup clean delete old disk usage tidy" },
-        { id: "appearance", label: "Appearance", group: "Preferences", icon: Palette, keywords: "theme dark light art new art preview style chat thinking reasoning thoughts" },
+        { id: "appearance", label: "Appearance", group: "Preferences", icon: Palette, keywords: "theme dark light palette deep ink espresso pine classic warm plum charcoal art new art preview style chat thinking reasoning thoughts" },
         { id: "sounds", label: "Sounds & music", group: "Preferences", icon: SpeakerHigh, keywords: "volume audio music player playlist youtube" },
         canWrite && { id: "terminal", label: "Terminal", group: "Preferences", icon: TerminalWindow, keywords: "terminal shell close minimize minimise ask running close all" },
         canWrite && { id: "voice", label: "Voice", group: "Preferences", icon: Microphone, keywords: "speech dictate speak spoken replies" },
@@ -675,7 +712,7 @@ export function YouPanel({
     >
       {active === "profile" && (
         <>
-          <SettingsGroup title="Profile" description="How people and agents see you in Loka.">
+          <SettingsGroup title="Profile">
             <SettingsCard rows>
               <div className="flex items-center gap-4 px-4 py-4">
                 <button
@@ -690,36 +727,91 @@ export function YouPanel({
                     <Camera size={12} weight="bold" />
                   </span>
                 </button>
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <p className="truncate text-w-lg font-semibold leading-tight text-w-strong">{me?.name || "You"}</p>
-                  <p className="mt-1.5 truncate text-w-sm text-w-muted">@{me?.handle}</p>
+                  <p className="mt-1 flex min-w-0 items-center gap-2 text-w-sm text-w-muted">
+                    <span className="truncate">@{me?.handle}</span>
+                  </p>
+                  {me?.email && <p className="mt-0.5 truncate text-w-xs text-w-faint">{me.email}</p>}
                 </div>
+                <button type="button" onClick={() => setAvatarOpen(true)} className={cn(BTN_SECONDARY_SM, "shrink-0 whitespace-nowrap")}>
+                  <Camera size={14} weight="bold" />
+                  {avatarUrl ? "Change picture" : "Choose a picture"}
+                </button>
               </div>
               <SettingsRow
-                title="Profile picture"
-                description="Choose a Loka character or upload a PNG, JPG, WebP, GIF, AVIF or SVG picture."
+                htmlFor="profile-display-name"
+                title="Display name"
+                description={
+                  nameState ? (
+                    <span role="status" className={nameState.kind === "error" ? "text-w-danger" : "text-w-ok"}>
+                      {nameState.text}
+                    </span>
+                  ) : (
+                    "Your @handle is made from it."
+                  )
+                }
                 control={
-                  <button type="button" onClick={() => setAvatarOpen(true)} className={BTN_SECONDARY_SM}>
-                    {avatarUrl ? "Change" : "Choose"}
-                  </button>
+                  <form
+                    className="flex w-full items-center gap-2 @lg:w-auto"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const trimmed = name.trim();
+                      if (!trimmed || trimmed === (me?.name ?? "") || nameSaving) return;
+                      setNameSaving(true);
+                      try {
+                        const ok = await onRename(trimmed);
+                        setNameState(
+                          ok
+                            ? { kind: "saved", text: "Saved. People and agents mention you with your new handle." }
+                            : { kind: "error", text: "Use letters or numbers, up to 40 characters." },
+                        );
+                        if (ok) setName(trimmed);
+                      } finally {
+                        setNameSaving(false);
+                      }
+                    }}
+                  >
+                    <div className="relative min-w-0 flex-1 @lg:w-56 @lg:flex-none">
+                      <input
+                        id="profile-display-name"
+                        value={name}
+                        maxLength={40}
+                        placeholder="Your name"
+                        aria-label="Display name"
+                        aria-invalid={nameState?.kind === "error" || undefined}
+                        onChange={(e) => {
+                          setName(e.target.value);
+                          setNameState(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape" && name !== (me?.name ?? "")) {
+                            e.stopPropagation();
+                            setName(me?.name ?? "");
+                            setNameState(null);
+                          }
+                        }}
+                        className={cn(
+                          INPUT,
+                          "h-8 w-full text-w-strong touch:h-10",
+                          nameState?.kind === "error" && "border-w-danger hover:border-w-danger",
+                          nameState?.kind === "saved" && "pr-7",
+                        )}
+                      />
+                      {nameState?.kind === "saved" && (
+                        <Check size={14} weight="bold" aria-hidden className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-w-ok" />
+                      )}
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={nameSaving || !name.trim() || name.trim() === (me?.name ?? "")}
+                      className={cn(BTN_PRIMARY, "shrink-0 px-3.5 touch:h-10")}
+                    >
+                      {nameSaving ? "Saving" : "Save"}
+                    </button>
+                  </form>
                 }
               />
-              <SettingsRow title="Display name" description={nameNote ?? "People and agents mention you with a handle made from it."}>
-                <form
-                  className="flex gap-2"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const ok = await onRename(name.trim());
-                    setNameNote(ok ? "Saved. People and agents mention you with your new handle." : "Use letters or numbers, up to 40 characters.");
-                  }}
-                >
-                  <input className={INPUT} value={name} maxLength={40} aria-label="Display name" onChange={(e) => setName(e.target.value)} />
-                  <button type="submit" disabled={!name.trim() || name.trim() === me?.name} className={BTN_PRIMARY}>
-                    Save
-                  </button>
-                </form>
-              </SettingsRow>
-              {me?.email && <SettingsRow title="Email" control={<span className="truncate text-w-sm text-w-text2">{me?.email ?? "None"}</span>} />}
             </SettingsCard>
           </SettingsGroup>
           <StatusSection me={me} onStatus={onStatus} />
@@ -728,7 +820,7 @@ export function YouPanel({
 
       {active === "main-agent" && (
         <>
-          <SettingsGroup title="Main agent" description="Your main agent hears about everything first and can reach your other agents.">
+          <SettingsGroup title="Main agent">
             <SettingsCard rows>
             {assistant ? (
               <SettingsRow
@@ -755,10 +847,10 @@ export function YouPanel({
                 }
               />
             )}
-            <SettingsRow title="Change it" description="Any of your agents can be your main agent: use Make main agent in their Settings tab. Change their model, voice, persona or permissions there too." />
+            <SettingsRow title="Change it" description="Use Make main agent in any agent's Settings tab." />
             </SettingsCard>
           </SettingsGroup>
-          <SettingsGroup title="Before big work" description="Choose how your agents begin larger requests. Small, clear work starts right away.">
+          <SettingsGroup title="Before big work">
             <SettingsCard rows>
               <SettingsRow
                 title="How to begin"
@@ -795,13 +887,13 @@ export function YouPanel({
 
       {active === "rules" && (
         <Loaded ready={rulesLoaded} error={rulesFailed ? "Your rules could not load" : null} onRetry={refresh} label="Loading your rules" className="space-y-8">
-          <SettingsGroup title="Rules" description="Instructions every one of your agents follows. Changes reach them on their next turn.">
+          <SettingsGroup title="Rules" description="Instructions every agent follows from its next turn.">
             {canWrite && (
-              <form onSubmit={add} className="overflow-hidden rounded-xl border-2 border-w-line2 bg-w-field transition-colors focus-within:border-w-ink">
+              <form onSubmit={add} className={cn("overflow-hidden", FIELD, FIELD_FOCUS_WITHIN, "rounded-xl")}>
                 <div className="px-2 pt-2 [&_textarea]:min-h-18 [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:shadow-none [&_textarea]:ring-0 focus-visible:[&_textarea]:ring-0">
                   <VoiceField multiline placeholder="For example: always write tests for new code" ariaLabel="New rule" value={draft} onChange={setDraft} />
                 </div>
-                <div className="flex flex-wrap items-center gap-3 border-t-2 border-w-line bg-w-card/60 px-3 py-2.5">
+                <div className="flex flex-wrap items-center gap-3 border-t border-w-line bg-w-card/60 px-3 py-2.5">
                   <WSelect className="w-52" size="sm" ariaLabel="When it applies" value={scope} onChange={setScope} options={SCOPES} />
                   <input
                     className={cn(INPUT, "w-44 font-mono")}
@@ -841,9 +933,9 @@ export function YouPanel({
                 />
               </div>
             )}
-            <InfoNote>Talking rules shape replies, working rules cover tasks, code and reviews. Approved actions are things you allow for good, so the safety check stops asking. Rules for every task add about {everyQuestTokens} tokens to each one, so limit rules by agent, repo or domain when only some work needs them.</InfoNote>
+            <InfoNote>Rules for every task add about {everyQuestTokens} tokens to each one.</InfoNote>
           </SettingsGroup>
-          <SettingsGroup title="How careful" description="How much ceremony agents use: reviews, plans and asking first. Set it for everything, then for repos, agents or teams that differ.">
+          <SettingsGroup title="How careful" description="Reviews, plans and asking first.">
             <SettingsCard rows>
               <div className="space-y-3 px-4 py-3">
                 <Segmented ariaLabel="How careful everywhere" value={careEverywhere?.enabled ? careEverywhere.body : "balanced"} onChange={(v) => void setCareEverywhere(String(v))} options={CARE_LEVELS.map(({ value, label }) => ({ value, label }))} />
@@ -880,7 +972,7 @@ export function YouPanel({
             )}
           </SettingsGroup>
           {defaults.length > 0 && (
-            <SettingsGroup title="Loka defaults" description="Good habits every agent starts with. Edit one, limit it to some agents or repos, or switch it off; Reset brings back the original." action={<span className={COUNT_PILL}>{defaults.filter((r) => r.enabled).length}</span>}>
+            <SettingsGroup title="Loka defaults" description="Good habits every agent starts with." action={<span className={COUNT_PILL}>{defaults.filter((r) => r.enabled).length}</span>}>
               <SettingsCard rows>
                 <ul className="divide-y-2 divide-w-line">
                   {defaults.map((r) => (
@@ -910,13 +1002,13 @@ export function YouPanel({
       )}
 
       {active === "setup" && (
-        <SettingsGroup title="Setup status" description="What works right now, and the next step for anything that needs setup.">
+        <SettingsGroup description="What works right now, and the next step for anything that needs setup.">
           <SetupChecklist onAction={() => select("devices")} />
         </SettingsGroup>
       )}
 
       {active === "devices" && (
-        <SettingsGroup title="Devices" description="Agents use these computers for repositories and coding tools.">
+        <SettingsGroup description="Agents use these computers for repositories and coding tools.">
           <SettingsCard>
             <DevicesPanel controlPlane={controlPlane} focusId={focusSection?.id === "world-devices" ? focusSection.recordId : undefined} embedded />
           </SettingsCard>
@@ -928,14 +1020,13 @@ export function YouPanel({
       )}
 
       {active === "shared-keys" && (
-        <SettingsGroup title="Shared keys" description="Keys admins set for team agents, like a bot's Linear token. Nobody can read a value back, and an agent's own key with the same name wins.">
+        <SettingsGroup description="Keys admins set for team agents. Values can never be read back.">
           <SharedKeysPanel embedded />
         </SettingsGroup>
       )}
 
       {active === "github" && (
         <SettingsGroup
-          title="GitHub"
           description="Let agents hear about your GitHub notifications as they happen."
           action={
             <span className="grid h-10 w-10 place-items-center rounded-xl border-2 border-w-line bg-w-card">
@@ -955,7 +1046,7 @@ export function YouPanel({
       )}
 
       {active === "tokens" && (
-        <SettingsGroup title={SOLO ? "Connect other tools" : "API tokens"} description="Let Claude Code, Cursor or any MCP client talk to your agents and start tasks.">
+        <SettingsGroup description="Let Claude Code, Cursor or any MCP client talk to your agents and start tasks.">
           <ApiTokensSection canWrite={canWrite} />
         </SettingsGroup>
       )}
@@ -967,11 +1058,11 @@ export function YouPanel({
       {active === "updates" && <UpdatesPage state={updates} autoNote="Updates to only the server or the web app apply in place, with no restart." />}
 
       {active === "voice" && (
-        <SettingsGroup title="Voice">
+        <SettingsGroup>
           <SettingsCard rows>
             <SettingsRow
               title="Speak replies to dictated messages"
-              description="Speech runs in your browser (Moonshine to listen, Kokoro to speak), so it is free and private. Each agent's voice is set in their Settings tab."
+              description="Runs in your browser, free and private."
               control={<Switch label="Speak replies to dictated messages" checked={voiceReplies} onChange={() => onToggleVoice()} />}
             />
             <SettingsRow
@@ -990,7 +1081,7 @@ export function YouPanel({
       )}
 
       {active === "shortcuts" && (
-        <SettingsGroup title="Keyboard shortcuts" description="Letter keys work when you are not typing in a field.">
+        <SettingsGroup description="Letter keys work when you are not typing in a field.">
           <ShortcutGroups />
         </SettingsGroup>
       )}
@@ -1029,7 +1120,7 @@ function DictationEngineRow({ onKeys }: { onKeys: () => void }) {
             , or switch back to on-device dictation.
           </>
         ) : engine === "wispr" ? (
-          "What you say is sent to Wispr Flow with your key, which cleans up filler words and punctuation. Words appear at each pause."
+          "Sent to Wispr Flow with your key. Words appear at each pause."
         ) : (
           <>
             Free and private: the voice model downloads once and runs in this browser. For Wispr Flow,{" "}
@@ -1051,10 +1142,10 @@ function KeysPage({ ownerId }: { ownerId: string }) {
   const ready = (environment.data !== undefined || environment.isError) && (rules.data !== undefined || rules.isError);
   return (
     <Loaded ready={ready} label="Loading your keys" className="space-y-8">
-      <SettingsGroup title="Keys" description="Secrets your agents may use while working, kept out of chat.">
+      <SettingsGroup title="Keys" description="Secrets your agents may use, kept out of chat.">
         <EnvironmentPanel ownerId={ownerId} embedded />
       </SettingsGroup>
-      <SettingsGroup title="Command rules" description="Limit which shell commands your agents run. A block rule stops a command anywhere, even in pipes or sudo. Any allow rule means only listed commands run.">
+      <SettingsGroup title="Command rules" description="Limit which shell commands your agents run.">
         <CommandRulesPanel ownerId={ownerId} />
       </SettingsGroup>
     </Loaded>

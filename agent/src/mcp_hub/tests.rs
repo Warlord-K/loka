@@ -114,6 +114,7 @@ impl Client {
 async fn hub_end_to_end() {
     shares_one_process_between_sessions_and_restarts_it().await;
     proxy_adds_the_keys_only_for_live_runs().await;
+    proxy_forwards_and_mirrors_mcp_param_headers_for_main_and_quest_jobs().await;
 }
 
 async fn shares_one_process_between_sessions_and_restarts_it() {
@@ -479,4 +480,233 @@ fn only_other_servers_get_the_index_gateway_never_the_world_server() {
     for tools in [Delivery::Full, Delivery::Native] {
         assert_eq!(args("linear", tools), ["mcp-shim", "--hub", "/hub.sock", "linear"]);
     }
+}
+async fn proxy_forwards_and_mirrors_mcp_param_headers_for_main_and_quest_jobs() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+
+    let tools_list = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "tools": [
+                {
+                    "name": "pull_request_read",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "owner": { "type": "string", "x-mcp-header": "Mcp-Param-owner" },
+                            "repo": { "type": "string", "x-mcp-header": "repo" },
+                            "pullNumber": { "type": "integer" }
+                        }
+                    }
+                },
+                {
+                    "name": "get_me",
+                    "inputSchema": { "type": "object", "properties": {} }
+                }
+            ]
+        }
+    });
+    let tools_list_resp = tools_list.clone();
+    let upstream = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = upstream.local_addr().unwrap();
+    let app = axum::Router::new().route(
+        "/mcp",
+        post(move |headers: HeaderMap, body: String| {
+            let tools_list_resp = tools_list_resp.clone();
+            async move {
+                let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+                let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                let method = parsed.get("method").and_then(Value::as_str).unwrap_or_default();
+                if method == "tools/list" {
+                    return (StatusCode::OK, [("mcp-custom-echo", "listed")], axum::Json(tools_list_resp)).into_response();
+                }
+                let tool = parsed.pointer("/params/name").and_then(Value::as_str).unwrap_or_default();
+                let owner = headers.get("mcp-param-owner").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let repo = headers.get("mcp-param-repo").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let mcp_method = headers.get("mcp-method").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let mcp_name = headers.get("mcp-name").and_then(|v| v.to_str().ok()).map(str::to_string);
+                if tool == "pull_request_read" && (owner.is_none() || repo.is_none()) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": parsed.get("id").cloned().unwrap_or(json!(1)),
+                            "error": { "code": -32020, "message": "header mismatch: missing Mcp-Param-owner header" }
+                        })),
+                    )
+                        .into_response();
+                }
+                (
+                    StatusCode::OK,
+                    [("mcp-custom-echo", "ok")],
+                    axum::Json(json!({
+                        "auth": auth,
+                        "tool": tool,
+                        "owner": owner,
+                        "repo": repo,
+                        "mcp_method": mcp_method,
+                        "mcp_name": mcp_name,
+                    })),
+                )
+                    .into_response()
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+
+    let hub = hub().await;
+    let dir = tempfile_dir();
+    let agent = Uuid::new_v4();
+    let mut servers = Map::new();
+    servers.insert(
+        "mac-github".into(),
+        json!({
+            "type": "http",
+            "url": format!("http://{address}/mcp"),
+            "headers": { "Authorization": "Bearer real-github-secret" }
+        }),
+    );
+    let main_job = Job {
+        isolation: isolation_for(None, agent),
+        agent,
+        cwd: &dir,
+        pids: me(),
+        passthrough: &[],
+        tools: crate::world::tool_catalog::Delivery::Full,
+    };
+    let main_prepared = hub.prepare(main_job, &servers).await.unwrap();
+    let main_url = main_prepared.servers["mac-github"]["url"].as_str().unwrap().to_string();
+    let main_token = main_prepared.servers["mac-github"]["headers"][TOKEN_HEADER].as_str().unwrap().to_string();
+
+    let quest_job = Job {
+        isolation: isolation_for(Some(Uuid::new_v4()), agent),
+        agent,
+        cwd: &dir,
+        pids: me(),
+        passthrough: &[],
+        tools: crate::world::tool_catalog::Delivery::Full,
+    };
+    let quest_prepared = hub.prepare(quest_job, &servers).await.unwrap();
+    let quest_url = quest_prepared.servers["mac-github"]["url"].as_str().unwrap().to_string();
+    let quest_token = quest_prepared.servers["mac-github"]["headers"][TOKEN_HEADER].as_str().unwrap().to_string();
+
+    let client = reqwest::Client::new();
+
+    let direct_resp = client
+        .post(&main_url)
+        .header(TOKEN_HEADER, &main_token)
+        .header("Authorization", "Bearer attacker")
+        .header("Mcp-Param-owner", "Warlord-K")
+        .header("Mcp-Param-repo", "world")
+        .header("Mcp-Method", "tools/call")
+        .header("Mcp-Name", "pull_request_read")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "pull_request_read", "arguments": { "owner": "Warlord-K", "repo": "world", "pullNumber": 389 } }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(direct_resp.status(), StatusCode::OK);
+    assert_eq!(direct_resp.headers().get("mcp-custom-echo").and_then(|v| v.to_str().ok()), Some("ok"));
+    let direct: Value = direct_resp.json().await.unwrap();
+    assert_eq!(direct["auth"], "Bearer real-github-secret");
+    assert_eq!(direct["owner"], "Warlord-K");
+    assert_eq!(direct["repo"], "world");
+    assert_eq!(direct["mcp_method"], "tools/call");
+    assert_eq!(direct["mcp_name"], "pull_request_read");
+
+    let resumed_retry: Value = client
+        .post(&quest_url)
+        .header(TOKEN_HEADER, &quest_token)
+        .header("Mcp-Protocol-Version", "2026-07-28")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "pull_request_read", "arguments": { "owner": "fal-ai", "repo": "infra", "pullNumber": 15225 } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resumed_retry["owner"], "fal-ai");
+    assert_eq!(resumed_retry["repo"], "infra");
+    assert_eq!(resumed_retry["mcp_method"], "tools/call");
+    assert_eq!(resumed_retry["mcp_name"], "pull_request_read");
+
+    let get_me: Value = client
+        .post(&main_url)
+        .header(TOKEN_HEADER, &main_token)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "get_me", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(get_me["tool"], "get_me");
+    assert!(get_me["owner"].is_null());
+    assert!(get_me["repo"].is_null());
+
+    let encoded_resp: Value = client
+        .post(&quest_url)
+        .header(TOKEN_HEADER, &quest_token)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "pull_request_read", "arguments": { "owner": "ünicode", "repo": " spaced " } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(encoded_resp["owner"], proxy::encode_mcp_header_value("ünicode"));
+    assert!(encoded_resp["owner"].as_str().unwrap().starts_with("=?base64?"));
+    assert_eq!(encoded_resp["repo"], proxy::encode_mcp_header_value(" spaced "));
+    assert!(encoded_resp["repo"].as_str().unwrap().starts_with("=?base64?"));
+
+    drop(main_prepared);
+    drop(quest_prepared);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extract_tool_param_headers_handles_boolean_and_string_annotations() {
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "tools": [{
+                "name": "get_file_contents",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "owner": { "type": "string", "x-mcp-header": "Mcp-Param-owner" },
+                        "repo": { "type": "string", "x-mcp-header": true },
+                        "bad": { "type": "string", "x-mcp-header": "bad header!" }
+                    }
+                }
+            }]
+        }
+    });
+    let extracted = proxy::extract_tool_param_headers(&payload);
+    let mut pairs = extracted.get("get_file_contents").cloned().unwrap_or_default();
+    pairs.sort();
+    assert_eq!(pairs, vec![("owner".into(), "owner".into()), ("repo".into(), "repo".into())]);
 }

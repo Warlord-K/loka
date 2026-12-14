@@ -181,14 +181,14 @@ async fn run_steerable(opts: &CliOptions<'_>, steer: crate::cli::SteerReceiver) 
 
 fn work_effort(explicit: Option<&str>, lean: bool) -> Option<String> {
     if let Some(effort) = explicit {
-        return Some(effort.to_string());
+        return loka_shared::backends::clamp_effort("codex", "", Some(effort));
     }
     if lean {
         return None;
     }
     match std::env::var("WORLD_CODEX_EFFORT") {
         Ok(value) if value.trim().is_empty() || value == "default" => None,
-        Ok(value) => Some(value),
+        Ok(value) => loka_shared::backends::clamp_effort("codex", "", Some(&value)).or(Some(value)),
         Err(_) => Some("high".to_string()),
     }
 }

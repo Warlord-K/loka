@@ -183,7 +183,7 @@ export function QuotePreview({ quote, onClear }: { quote: MessageQuote; onClear:
         {quote.label && <p className="truncate text-w-2xs font-semibold text-w-muted">{quote.label}</p>}
         <p className="line-clamp-2 whitespace-pre-wrap wrap-break-word text-w-sm text-w-text2">{quote.text}</p>
       </div>
-      <button type="button" onClick={onClear} aria-label="Remove quote" title="Remove quote" className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-w-muted hover:bg-w-paper hover:text-w-strong">
+      <button type="button" onClick={onClear} aria-label="Remove quote" title="Remove quote" className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-w-muted hover:bg-w-paper hover:text-w-strong touch:h-9 touch:w-9">
         <X size={12} weight="bold" />
       </button>
     </div>

@@ -45,6 +45,9 @@ pub struct ChannelMember {
     pub member_id: Uuid,
     pub name: String,
     pub emoji: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub look: Option<Value>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
@@ -422,7 +425,7 @@ impl WorldStore {
     pub async fn channel_members(&self, channel_id: Uuid) -> Result<Vec<ChannelMember>> {
         Ok(sqlx::query_as::<_, ChannelMember>(
             "SELECT cm.member_kind, cm.member_id,
-                    COALESCE(a.name, u.name, u.email, '?') AS name, a.avatar_emoji AS emoji
+                    COALESCE(a.name, u.name, u.email, '?') AS name, a.avatar_emoji AS emoji, a.look AS look
              FROM channel_members cm
              LEFT JOIN agent_profiles a ON cm.member_kind = 'agent' AND a.id = cm.member_id
              LEFT JOIN users u ON cm.member_kind = 'user' AND u.id = cm.member_id

@@ -5,7 +5,7 @@ import { ChatCircleText, CheckCircle, PaperPlaneTilt, Rocket } from "@phosphor-i
 import { cn } from "@/lib/utils";
 import { Shimmer } from "./shimmer";
 import { worldApi, type Todo, type TodoProposal, type WorldAgent } from "@/lib/world";
-import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM } from "./styles";
 import { LinkedText } from "./review-draft";
 import { MeaningIcon } from "@/lib/meaning-icons";
 
@@ -248,11 +248,11 @@ export function ProposalPanel({ todo, agents, onDecided }: { todo: Todo; agents:
           type="button"
           disabled={busy || !ready}
           onClick={() => void approve()}
-          className={BTN_PRIMARY}
+          className={BTN_PRIMARY_SM}
         >
           {busy ? <Shimmer>Sending</Shimmer> : many ? (picks.length === 0 ? "Tick an action" : `Approve ${picks.length === proposals.length ? "all " : ""}${picks.length}${anyEdited ? " with edits" : ""}`) : edited ? "Approve with edits" : "Approve"}
         </button>
-        <button type="button" disabled={busy} onClick={() => void dismiss()} className={BTN_SECONDARY}>
+        <button type="button" disabled={busy} onClick={() => void dismiss()} className={BTN_SECONDARY_SM}>
           {many ? "Skip all" : "Not now"}
         </button>
         {edited && (

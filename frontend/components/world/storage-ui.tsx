@@ -59,20 +59,20 @@ type Report = { agents: AgentStorage[]; total_bytes: number; cleanups: PastClean
 type Result = { kind: CleanupKind; older_than_days: number; agent_id: string | null; rows: number; bytes: number; applied: boolean };
 
 const KINDS: { kind: CleanupKind; title: string; description: string; scoped?: boolean }[] = [
-  { kind: "run_logs", title: "Run step logs", description: "Every step, prompt and raw output of finished runs. Usually the biggest part. Runs, costs and chats stay." },
-  { kind: "quests", title: "Closed tasks", description: "Done, failed and cancelled tasks with their sessions, runs and logs. Lifetime cost totals stay." },
-  { kind: "chats", title: "Old chat messages", description: "Messages between you, other people and your agents. Agents keep what they remember in their own sessions and notes." },
-  { kind: "activity", title: "Old activity", description: "The activity feed behind task rooms and the bell, including cleared bell items." },
+  { kind: "run_logs", title: "Run step logs", description: "Steps and raw output of finished runs. Usually the biggest part." },
+  { kind: "quests", title: "Closed tasks", description: "Done, failed and cancelled tasks. Cost totals stay." },
+  { kind: "chats", title: "Old chat messages", description: "Agents keep what they remember." },
+  { kind: "activity", title: "Old activity", description: "Task room and bell history." },
   {
     kind: "quest_folders",
     title: "Closed task folders and temp folders",
-    description: "Checkouts, test databases and scratch files of closed tasks on your devices, oldest first. Open tasks keep their checkouts. Branches, commits and pull requests stay.",
+    description: "Checkouts and scratch files of closed tasks. Branches and pull requests stay.",
     scoped: false,
   },
   {
     kind: "caches",
     title: "Build caches",
-    description: "Cargo target, node_modules and .next folders of every task that is not building right now, plus the dependency caches tasks share. Source, branches and unsaved work are never touched. The next build is just slower.",
+    description: "Build output of idle tasks. The next build is just slower.",
     scoped: false,
   },
 ];
@@ -251,7 +251,7 @@ export function StorageSection() {
       {report && report.workspaces.length > 0 && (
         <SettingsGroup
           title="Task folders on your devices"
-          description="Each task works in its own checkout and its own temp folder (build output and test databases) on the device that runs it. Loka clears the temp folder an hour after a task closes, the checkout 3 days after it is done (7 days when it failed), and when the disk runs low it clears on its own the build caches of every task that is not running first, then closed folders."
+          description="Loka clears these a few days after a task closes, sooner when the disk runs low."
         >
           <SettingsCard rows>
             {report.workspaces.map((w) => (
@@ -278,13 +278,13 @@ export function StorageSection() {
         </SettingsGroup>
       )}
 
-      <SettingsGroup title="Clean up" description="Loka never deletes anything on its own. Pick what to remove and how old, check what would go, then confirm.">
+      <SettingsGroup title="Clean up" description="Check what would go, then confirm.">
         <SettingsCard rows>
           {KINDS.map((k) => (
             <Cleanup key={k.kind} {...k} agents={report?.agents ?? []} onDone={load} />
           ))}
         </SettingsCard>
-        <InfoNote>Your main agent can do this too: ask it what is using space. It always shows you what would go and waits for your yes before deleting.</InfoNote>
+        <InfoNote>Your main agent can do this too. It asks before deleting.</InfoNote>
       </SettingsGroup>
 
       {report && report.cleanups.length > 0 && (

@@ -27,7 +27,7 @@ import { ICON_BTN } from "./styles";
 
 export type ZoomKeys = MutableRefObject<((e: KeyboardEvent) => boolean) | null>;
 
-const ZOOM_BTN = cn(ICON_BTN, "disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:w-11");
+const ZOOM_BTN = cn(ICON_BTN, "disabled:opacity-40 touch:h-11 touch:w-11");
 const DOUBLE_TAP_MS = 300;
 const TAP_SLOP = 6;
 

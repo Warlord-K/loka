@@ -2254,6 +2254,21 @@ providers:
         assert!(cold_plan.has_broker());
         assert!(cold_plan.secret_values().iter().any(|s| s == started.proxy_token()));
 
+        let projected = started.project_models_yml("").unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&projected).unwrap();
+        let neon = &parsed["providers"]["google-vertex"]["models"][0];
+        assert_eq!(neon["id"], serde_yaml::Value::from("gemini-4-neon"));
+        assert_eq!(neon["reasoning"], serde_yaml::Value::Bool(true));
+        assert_eq!(neon["thinking"]["mode"], serde_yaml::Value::from("google-level"));
+        assert_eq!(
+            neon["thinking"]["efforts"],
+            serde_yaml::Value::Sequence(vec![
+                serde_yaml::Value::from("low"),
+                serde_yaml::Value::from("medium"),
+                serde_yaml::Value::from("high"),
+            ]),
+        );
+
         drop(started);
         drop(cold_plan);
         drop(plan);
