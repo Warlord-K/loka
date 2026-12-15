@@ -86,6 +86,7 @@ import { acquireShellPool, closeLabel, closeUnownedNative, disposeShellPool, hom
 import { wb } from "./workbench/bridge";
 import { EMBED_DRAG, embedDragData, orphanKeys, terminalTarget } from "@/lib/canvas-embeds";
 import { TerminalCloseDialog, useCloseChoice, type CloseAsk, type ClosePick } from "./terminal-close";
+import { useTerminalFont } from "@/lib/terminal-font";
 
 export type TerminalReader = () => TerminalQuote | null;
 
@@ -327,6 +328,9 @@ export function TerminalPanel({
   onMinimizeRef.current = onMinimize;
   const asks = !!onMinimize && devicesPanel;
   const [closeChoice, setCloseChoice] = useCloseChoice(meId);
+  const [fontFamily] = useTerminalFont(meId);
+  const fontFamilyRef = useRef(fontFamily);
+  fontFamilyRef.current = fontFamily;
   const closeChoiceRef = useRef(closeChoice);
   closeChoiceRef.current = closeChoice;
   const [asking, setAsking] = useState<CloseAsk | null>(null);
@@ -442,7 +446,7 @@ export function TerminalPanel({
         known.setEvents(shellEvents());
         return known;
       }
-      const shell = new Shell(id, shellEvents(), profile);
+      const shell = new Shell(id, shellEvents(), profile, fontFamilyRef.current);
       shell.setScale(fontScaleRef.current);
       shells.current.set(id, shell);
       setStates((prev) => ({ ...prev, [id]: shell.state }));
@@ -518,6 +522,7 @@ export function TerminalPanel({
     const synced: Record<string, ShellState> = {};
     for (const [id, shell] of pool) {
       shell.setEvents(events);
+      shell.setFont(fontFamilyRef.current);
       shell.setScale(fontScaleRef.current);
       synced[id] = shell.state;
     }
@@ -908,8 +913,11 @@ export function TerminalPanel({
   }, [ready, layout, devices, localRunner, fallback, openOn, listed, workshop, embed, devicesPanel, front, closing]);
 
   useEffect(() => {
-    for (const shell of shells.current.values()) shell.setScale(fontScale);
-  }, [fontScale, layout.panes]);
+    for (const shell of shells.current.values()) {
+      shell.setFont(fontFamily);
+      shell.setScale(fontScale);
+    }
+  }, [fontFamily, fontScale, layout.panes, storageKey]);
 
   const handled = useRef<number | null>(null);
   useEffect(() => {

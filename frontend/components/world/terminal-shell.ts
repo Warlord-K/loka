@@ -100,6 +100,7 @@ export class Shell {
   private waiting: { command: string; generation: number; done: (result: Typed | null) => void } | null = null;
   private disposed = false;
   private font = TERMINAL_FONTS;
+  private requestedFont: string | undefined;
   private scale = 1;
   phase: ShellPhase = "idle";
   detail = "";
@@ -108,7 +109,7 @@ export class Shell {
   shell: string | null = null;
   liveSince = 0;
 
-  constructor(id: string, events: ShellEvents, profile: KeyProfile) {
+  constructor(id: string, events: ShellEvents, profile: KeyProfile, font = "") {
     this.id = id;
     this.events = events;
     this.host = document.createElement("div");
@@ -137,11 +138,7 @@ export class Shell {
     parking.appendChild(this.host);
     this.term.open(this.host);
     parking.remove();
-    void loadTerminalFont(terminalFontSize()).then((family) => {
-      if (this.disposed) return;
-      this.font = family;
-      this.fit();
-    });
+    this.setFont(font);
     const textarea = this.term.textarea;
     const onFocus = () => this.events.focused(this.id);
     textarea?.addEventListener("focus", onFocus);
@@ -249,6 +246,16 @@ export class Shell {
 
   focus() {
     this.term.focus();
+  }
+
+  setFont(selected: string) {
+    if (this.disposed || this.requestedFont === selected) return;
+    this.requestedFont = selected;
+    void loadTerminalFont(terminalFontSize(), selected).then((family) => {
+      if (this.disposed || this.requestedFont !== selected) return;
+      this.font = family;
+      this.scheduleFit();
+    });
   }
 
   setScale(scale: number) {

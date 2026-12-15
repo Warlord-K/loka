@@ -7,7 +7,7 @@ import { spotAbove } from "./quote";
 
 const ANSI = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"] as const;
 
-export const TERMINAL_FONTS = '"JetBrains Mono", "SF Mono", ui-monospace, Menlo, Monaco, monospace';
+export const TERMINAL_FONTS = '"JetBrains Mono", "SF Mono", ui-monospace, Menlo, Monaco, "Apple Color Emoji", monospace';
 
 function token(style: CSSStyleDeclaration, name: string, alpha = ""): string | undefined {
   const parts = style.getPropertyValue(name).trim().split(/\s+/).map(Number);
@@ -33,18 +33,16 @@ export function terminalTheme(): Record<string, string> {
   return Object.fromEntries(Object.entries(picked).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
 }
 
-export function terminalFontFamily(): string {
-  const loaded = getComputedStyle(document.documentElement).getPropertyValue("--font-term").trim();
-  return loaded ? `${loaded}, ${TERMINAL_FONTS}` : TERMINAL_FONTS;
-}
-
-export async function loadTerminalFont(size: number): Promise<string> {
-  const family = terminalFontFamily();
-  if (family === TERMINAL_FONTS || !document.fonts) return family;
-  try {
-    await Promise.all([document.fonts.load(`${size}px ${family}`), document.fonts.load(`bold ${size}px ${family}`)]);
-  } catch {
-    return TERMINAL_FONTS;
+export async function loadTerminalFont(size: number, selected: string): Promise<string> {
+  const primary = selected && JSON.stringify(selected);
+  const bundled = getComputedStyle(document.documentElement).getPropertyValue("--font-term").trim();
+  const family = [primary, bundled, TERMINAL_FONTS].filter(Boolean).join(", ");
+  if (document.fonts) {
+    try {
+      await Promise.all([document.fonts.load(`${size}px ${family}`), document.fonts.load(`bold ${size}px ${family}`)]);
+    } catch {
+      return [primary, TERMINAL_FONTS].filter(Boolean).join(", ");
+    }
   }
   return family;
 }

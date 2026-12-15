@@ -16,6 +16,7 @@
     "allow-browser-grants",
     "allow-browser-grant",
     "allow-desktop-status",
+    "allow-terminal-fonts",
     "allow-pair-device",
     "allow-pause-runner",
     "allow-resume-runner",

@@ -6,6 +6,7 @@ import { TerminalPanel, type TerminalReader, type TerminalSource } from "../term
 
 export function TerminalPane({
   sessionKey,
+  meId,
   onHide,
   onError,
   readerRef,
@@ -14,6 +15,7 @@ export function TerminalPane({
   onQuote,
 }: {
   sessionKey: string;
+  meId: string | null;
   onHide: () => void;
   onError: (message: string) => void;
   readerRef?: MutableRefObject<TerminalReader | null>;
@@ -25,7 +27,7 @@ export function TerminalPane({
   const asked = useMemo(() => (request ? { id: request.id, command: request.command, shell: request.shell ?? null, runnerId: null } : null), [request]);
   return (
     <TerminalPanel
-      meId={null}
+      meId={meId}
       source={source}
       onClose={onHide}
       readerRef={readerRef}

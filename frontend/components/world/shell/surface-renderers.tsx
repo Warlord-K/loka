@@ -545,6 +545,7 @@ export function useSurfaceRenderers() {
         framed={canRead}
         request={nav.workbench}
         agents={agents}
+        meId={me?.id ?? null}
         closeRequest={nav.closeWorkbench}
         renderAgent={(agent, attach) =>
           renderAgentDialog(agent, {

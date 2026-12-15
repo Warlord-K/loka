@@ -48,6 +48,7 @@ fn main() {
                 "browser_grants",
                 "browser_grant",
                 "desktop_status",
+                "terminal_fonts",
                 "pair_device",
                 "pause_runner",
                 "resume_runner",

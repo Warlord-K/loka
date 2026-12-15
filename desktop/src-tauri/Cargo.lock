@@ -2388,6 +2388,8 @@ dependencies = [
  "libc",
  "minisign-verify",
  "notify",
+ "objc2-core-foundation",
+ "objc2-core-text",
  "open",
  "portable-pty",
  "reqwest 0.12.28",

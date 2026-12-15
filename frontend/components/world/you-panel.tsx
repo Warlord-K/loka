@@ -43,6 +43,8 @@ import { COUNT_PILL, Disclose, InfoNote, GHOST_ICON_BTN, SEARCH_ROW_FOCUS, SEARC
 import { runtimeName } from "@/lib/model-names";
 import { escapeTaken } from "@/lib/escape";
 import { CLOSE_CHOICES } from "@/lib/terminal-close";
+import { useTerminalFont } from "@/lib/terminal-font";
+import { desktopApi, isDesktopApp } from "@/lib/desktop";
 import { useCloseChoice } from "./terminal-close";
 
 const SCOPES = [
@@ -254,9 +256,30 @@ function AppearancePage({ newArt, onNewArt }: { newArt: boolean; onNewArt: (on: 
 
 function TerminalPage({ meId }: { meId: string | null }) {
   const [choice, setChoice] = useCloseChoice(meId);
+  const [font, setFont] = useTerminalFont(meId);
+  const desktop = isDesktopApp();
+  const { data: fonts, isFetching } = useQuery({ queryKey: qk.terminalFonts(), queryFn: desktopApi.terminalFonts, enabled: desktop, retry: false });
+  const missing = font && !fonts?.includes(font);
   return (
     <SettingsGroup>
       <SettingsCard rows>
+        <SettingsRow
+          title="Font family"
+          description={fonts ? "Applies to all your terminals." : desktop ? "Installed fonts are unavailable." : "Choose installed fonts in the Mac app."}
+          control={isFetching && !fonts ? <Shimmer>Loading fonts</Shimmer> : (
+            <WSelect
+              ariaLabel="Terminal font family"
+              value={font}
+              onChange={setFont}
+              disabled={!fonts?.length && !font}
+              options={[
+                { value: "", label: "Default", hint: "JetBrains Mono" },
+                ...(missing ? [{ value: font, label: font, hint: fonts ? "Unavailable" : undefined }] : []),
+                ...(fonts ?? []).map((family) => ({ value: family, label: family })),
+              ]}
+            />
+          )}
+        />
         <SettingsRow
           title="When you close the terminal"
           description="Minimize keeps them running. Close all ends them."
@@ -604,7 +627,7 @@ export function YouPanel({
         canWrite && { id: "storage", label: "Storage", group: "Account", icon: Broom, keywords: "space size cleanup clean delete old disk usage tidy" },
         { id: "appearance", label: "Appearance", group: "Preferences", icon: Palette, keywords: "theme dark light palette deep ink espresso pine classic warm plum charcoal art new art preview style chat thinking reasoning thoughts" },
         { id: "sounds", label: "Sounds & music", group: "Preferences", icon: SpeakerHigh, keywords: "volume audio music player playlist youtube" },
-        canWrite && { id: "terminal", label: "Terminal", group: "Preferences", icon: TerminalWindow, keywords: "terminal shell close minimize minimise ask running close all" },
+        canWrite && { id: "terminal", label: "Terminal", group: "Preferences", icon: TerminalWindow, keywords: "terminal shell font family monospace close minimize minimise ask running close all" },
         canWrite && { id: "voice", label: "Voice", group: "Preferences", icon: Microphone, keywords: "speech dictate speak spoken replies" },
         { id: "shortcuts", label: "Shortcuts", group: "Preferences", icon: Keyboard, keywords: "keys keyboard hotkeys" },
         updates.view && { id: "updates", label: "Updates", group: "Preferences", icon: ArrowsClockwise, keywords: "version update upgrade automatic install restart" },

@@ -6,6 +6,11 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-12-15",
+    title: "Choose your terminal font",
+    items: ["**Terminal font**: choose an installed monospace font in Settings > Terminal. The change applies across the Terminal tab, Workshop and canvases while your shells keep running."],
+  },
+  {
     date: "2026-12-14",
     title: "Connect your tools during setup, a welcome guide and help one click away",
     items: [

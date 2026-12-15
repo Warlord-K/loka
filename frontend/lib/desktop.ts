@@ -49,6 +49,7 @@ type DesktopCommand =
   | "folder_for_path"
   | "reveal_path"
   | "desktop_status"
+  | "terminal_fonts"
   | "pair_device"
   | "pause_runner"
   | "resume_runner"
@@ -195,6 +196,7 @@ export const browserApi = {
 
 export const desktopApi = {
   status: () => invoke<DesktopStatus>("desktop_status"),
+  terminalFonts: () => invoke<string[]>("terminal_fonts"),
   pair: (name: string) => invoke<DesktopStatus>("pair_device", { name }),
   pause: () => invoke<DesktopStatus>("pause_runner"),
   resume: () => invoke<DesktopStatus>("resume_runner"),
