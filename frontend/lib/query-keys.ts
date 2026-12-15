@@ -62,6 +62,7 @@ export const qk = {
   sharedKeys: () => ["world", "shared-keys"] as const,
   github: () => ["world", "github"] as const,
   connections: () => ["world", "connections"] as const,
+  terminalFonts: () => ["desktop", "terminal-fonts"] as const,
   backends: () => ["world", "backends"] as const,
   mcpLibrary: () => ["world", "kit", "mcp-library"] as const,
   skillLibrary: () => ["world", "kit", "skill-library"] as const,

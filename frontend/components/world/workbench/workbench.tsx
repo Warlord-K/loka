@@ -336,6 +336,7 @@ function Picker({ sessions, agentName, onPick, onClose }: { sessions: SessionBri
 export function Workbench({
   request,
   agents,
+  meId,
   renderAgent,
   onOpenAgent,
   onClose,
@@ -353,6 +354,7 @@ export function Workbench({
   framed?: boolean;
   request: OpenWorkshopDetail;
   agents: WorldAgent[];
+  meId: string | null;
   renderAgent: (agent: WorldAgent, attach: { on: string; off: string; read: () => MessageQuote | null }) => React.ReactNode;
   onOpenAgent: (id: string) => void;
   onClose: () => void;
@@ -1007,6 +1009,7 @@ export function Workbench({
               <div style={{ height: layout.bottom }} className="shrink-0">
                 <TerminalPane
                   sessionKey={wkey}
+                  meId={meId}
                   readerRef={terminalReader}
                   request={typeRequest}
                   onRequestTaken={requestTaken}

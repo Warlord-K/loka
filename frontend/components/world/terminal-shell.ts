@@ -3,6 +3,7 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { bindTerminalKeys, type KeyProfile, type TerminalAction } from "@/lib/terminal-keys";
+import { isDesktopApp } from "@/lib/desktop";
 import type { TerminalQuote } from "@/lib/terminal-context";
 import { settleRemoteOpen } from "@/lib/terminal-close";
 import { NativeShellLifecycle, type NativeAttachLease, type NativeCloseResult } from "@/lib/terminal-lifecycle";
@@ -100,6 +101,7 @@ export class Shell {
   private waiting: { command: string; generation: number; done: (result: Typed | null) => void } | null = null;
   private disposed = false;
   private font = TERMINAL_FONTS;
+  private requestedFont: string | undefined;
   private scale = 1;
   phase: ShellPhase = "idle";
   detail = "";
@@ -108,7 +110,7 @@ export class Shell {
   shell: string | null = null;
   liveSince = 0;
 
-  constructor(id: string, events: ShellEvents, profile: KeyProfile) {
+  constructor(id: string, events: ShellEvents, profile: KeyProfile, font = "") {
     this.id = id;
     this.events = events;
     this.host = document.createElement("div");
@@ -135,13 +137,18 @@ export class Shell {
     parking.className = "fixed left-[-9999px] top-0 h-[300px] w-[800px]";
     document.body.appendChild(parking);
     parking.appendChild(this.host);
-    this.term.open(this.host);
-    parking.remove();
-    void loadTerminalFont(terminalFontSize()).then((family) => {
-      if (this.disposed) return;
-      this.font = family;
-      this.fit();
-    });
+    const offscreenCanvas = isDesktopApp() ? Object.getOwnPropertyDescriptor(window, "OffscreenCanvas") : undefined;
+    if (offscreenCanvas?.configurable) Reflect.deleteProperty(window, "OffscreenCanvas");
+    try {
+      this.term.open(this.host);
+    } finally {
+      if (offscreenCanvas?.configurable) Object.defineProperty(window, "OffscreenCanvas", offscreenCanvas);
+      parking.remove();
+    }
+    this.term.registerCharacterJoiner((text) =>
+      Array.from(text.matchAll(/\p{Regional_Indicator}{2}/gu), (match) => [match.index, match.index + match[0].length]),
+    );
+    this.setFont(font);
     const textarea = this.term.textarea;
     const onFocus = () => this.events.focused(this.id);
     textarea?.addEventListener("focus", onFocus);
@@ -249,6 +256,16 @@ export class Shell {
 
   focus() {
     this.term.focus();
+  }
+
+  setFont(selected: string) {
+    if (this.disposed || this.requestedFont === selected) return;
+    this.requestedFont = selected;
+    void loadTerminalFont(terminalFontSize(), selected).then((family) => {
+      if (this.disposed || this.requestedFont !== selected) return;
+      this.font = family;
+      this.scheduleFit();
+    });
   }
 
   setScale(scale: number) {

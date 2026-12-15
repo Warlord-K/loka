@@ -43,6 +43,9 @@ class MockTerminal {
 
   loadAddon() {}
   open() {}
+  registerCharacterJoiner(join) {
+    this.joinCharacters = join;
+  }
   reset() {}
   write() {}
   writeln() {}
@@ -126,6 +129,7 @@ class MockWebSocket {
 }
 
 const mocks = {
+  loadTerminalFont: async (_size, family) => family || "monospace",
   wb: {
     termClose: async () => {},
     termRelease: () => {},
@@ -174,6 +178,7 @@ globalThis.WebSocket = MockWebSocket;
 const mockedModules = new Map([
   ["@xterm/xterm", moduleUrl(`export const Terminal = globalThis.__terminalShellMocks.Terminal;`)],
   ["@xterm/addon-fit", moduleUrl(`export const FitAddon = globalThis.__terminalShellMocks.FitAddon;`)],
+  ["@/lib/desktop", moduleUrl(`export const isDesktopApp = () => globalThis.__terminalShellMocks.desktop;`)],
   ["@/lib/terminal-keys", moduleUrl(`export function bindTerminalKeys() {}`)],
   ["@/lib/world", moduleUrl(`export const worldApi = globalThis.__terminalShellMocks.worldApi;`)],
   ["./workbench/bridge", moduleUrl(`export const wb = globalThis.__terminalShellMocks.wb;`)],
@@ -181,7 +186,7 @@ const mockedModules = new Map([
     "./terminal-surface",
     moduleUrl(`
       export const TERMINAL_FONTS = "monospace";
-      export const loadTerminalFont = async () => "monospace";
+      export const loadTerminalFont = (...args) => globalThis.__terminalShellMocks.loadTerminalFont(...args);
       export const readTerminal = () => null;
       export const reducedMotion = () => false;
       export const selectionSpot = () => null;
@@ -229,6 +234,7 @@ function resetMocks() {
   MockFitAddon.instances = [];
   resizeObservers.length = 0;
   frames.clear();
+  mocks.loadTerminalFont = async (_size, family) => family || "monospace";
   mocks.wb.termClose = async () => {};
   mocks.wb.termRelease = () => {};
   mocks.wb.termResize = async () => {};
@@ -242,6 +248,13 @@ function resetMocks() {
   };
 }
 
+function flushFits() {
+  for (const [id, run] of [...frames]) {
+    frames.delete(id);
+    run();
+  }
+}
+
 test("resize observations fit once per frame", async () => {
   resetMocks();
   const { instance } = shell("resize-pane");
@@ -253,10 +266,73 @@ test("resize observations fit once per frame", async () => {
   observer.resize();
   observer.resize();
   assert.equal(frames.size, 1);
-  const [[id, run]] = frames;
-  frames.delete(id);
-  run();
+  flushFits();
   assert.equal(fitter.fits, before + 1);
+  instance.dispose();
+});
+
+test("desktop shells use DOM font metrics and preserve flag cell ranges", (context) => {
+  resetMocks();
+  const canvas = Object.getOwnPropertyDescriptor(window, "OffscreenCanvas");
+  class OffscreenCanvas {}
+  Object.defineProperty(window, "OffscreenCanvas", { configurable: true, value: OffscreenCanvas });
+  mocks.desktop = true;
+  context.after(() => {
+    mocks.desktop = false;
+    if (canvas) Object.defineProperty(window, "OffscreenCanvas", canvas);
+    else Reflect.deleteProperty(window, "OffscreenCanvas");
+  });
+  const open = context.mock.method(MockTerminal.prototype, "open", () => {
+    assert.equal(window.OffscreenCanvas, undefined);
+  });
+  const { instance } = shell("desktop-pane");
+  assert.equal(open.mock.callCount(), 1);
+  assert.equal(window.OffscreenCanvas, OffscreenCanvas);
+  const text = "😀 🇺🇸 👩‍💻 🇰🇷";
+  const flags = instance.term.joinCharacters(text).map(([start, end]) => text.slice(start, end));
+  assert.deepEqual(flags, ["🇺🇸", "🇰🇷"]);
+  instance.dispose();
+});
+
+test("a live shell fits with the loaded font and takes the latest choice when revealed", async () => {
+  resetMocks();
+  const initial = deferred();
+  mocks.loadTerminalFont = () => initial.promise;
+  const { instance } = shell("hidden-pane");
+  const fitter = MockFitAddon.instances[0];
+  resizeObservers[0].resize();
+  flushFits();
+  assert.equal(fitter.fits, 1);
+  await instance.openLocal(async () => ({ id: "existing-pty", exited: false }), null, "this Mac");
+  initial.resolve("bundled");
+  await Promise.resolve();
+  flushFits();
+  const stale = deferred();
+  const latest = deferred();
+  mocks.loadTerminalFont = (_size, family) => family === "Menlo" ? stale.promise : latest.promise;
+
+  instance.setSuspended(true);
+  instance.setFont("Menlo");
+  instance.setFont("Monaco");
+  instance.setSuspended(false);
+  flushFits();
+  assert.equal(instance.term.options.fontFamily, "bundled");
+  const fits = fitter.fits;
+
+  instance.setSuspended(true);
+  latest.resolve("Monaco");
+  stale.resolve("Menlo");
+  await Promise.resolve();
+  flushFits();
+  assert.equal(fitter.fits, fits);
+  assert.equal(instance.term.options.fontFamily, "bundled");
+
+  instance.setSuspended(false);
+  flushFits();
+  assert.equal(fitter.fits, fits + 1);
+  assert.equal(instance.term.options.fontFamily, "Monaco");
+  assert.equal(instance.native, "existing-pty");
+  assert.equal(instance.phase, "live");
   instance.dispose();
 });
 

@@ -165,6 +165,7 @@ pub fn run() {
             crate::browser::browser_grants,
             crate::browser::browser_grant,
             desktop_status,
+            terminal_fonts,
             pair_device,
             close_window,
             pause_runner,
@@ -561,6 +562,43 @@ fn build_menu(app: &tauri::App) -> tauri::Result<()> {
 async fn desktop_status(window: WebviewWindow) -> Result<DesktopStatus, String> {
     require_trusted(&window)?;
     status(&window).await
+}
+
+#[tauri::command]
+async fn terminal_fonts(window: WebviewWindow) -> Result<Vec<String>, String> {
+    require_trusted(&window)?;
+    Ok(installed_terminal_fonts())
+}
+
+#[cfg(target_os = "macos")]
+fn installed_terminal_fonts() -> Vec<String> {
+    use objc2_core_foundation::{CFArray, CFRetained};
+    use objc2_core_text::{CTFont, CTFontCollection, CTFontDescriptor, CTFontSymbolicTraits};
+    use std::collections::BTreeSet;
+
+    let collection = unsafe { CTFontCollection::from_available_fonts(None) };
+    let Some(descriptors) = (unsafe { collection.matching_font_descriptors() }) else {
+        return Vec::new();
+    };
+    let descriptors = unsafe { CFRetained::cast_unchecked::<CFArray<CTFontDescriptor>>(descriptors) };
+    descriptors
+        .iter()
+        .filter_map(|descriptor| {
+            let font = unsafe { CTFont::with_font_descriptor(&descriptor, 0.0, std::ptr::null()) };
+            let traits = unsafe { font.symbolic_traits() };
+            traits
+                .contains(CTFontSymbolicTraits::TraitMonoSpace)
+                .then(|| unsafe { font.family_name() }.to_string())
+        })
+        .filter(|name| !name.is_empty() && !name.starts_with('.'))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn installed_terminal_fonts() -> Vec<String> {
+    Vec::new()
 }
 
 #[tauri::command]
