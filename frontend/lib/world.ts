@@ -502,49 +502,7 @@ export interface QuickChat {
 export const QUICK_KEEP = "Remember";
 export const QUICK_SKIP = "Not now";
 
-
-export function answeredAsks(
-  messages: { id: string; author_kind: string; author_user_id?: string | null; body: string; meta?: MessageMeta | null }[],
-  owner?: string | null,
-): Set<string> {
-  const answered = new Set<string>();
-  const open: { id: string; choices: string[]; linkedOnly: boolean }[] = [];
-  const cards = new Set<string>();
-  for (const m of messages) {
-    if (m.author_kind === "user" && owner !== undefined && m.author_user_id !== owner) continue;
-    if (m.meta?.kind === "ui" && m.author_kind !== "user") {
-      cards.add(m.id);
-      continue;
-    }
-    if (m.author_kind === "user" && m.meta?.answers && cards.has(m.meta.answers)) {
-      answered.add(m.meta.answers);
-      continue;
-    }
-    if (m.meta?.kind === "ask" && m.author_kind !== "user") {
-      open.push({
-        id: m.id,
-        choices: m.meta.choices ?? [],
-        linkedOnly: !!m.meta.clarify_request || !!m.meta.clarification,
-      });
-      continue;
-    }
-    if (m.author_kind !== "user" || !open.length) continue;
-    const linked = m.meta?.answers;
-    const text = m.body.trim();
-    const at = linked
-      ? open.findIndex((a) => a.id === linked)
-      : (() => {
-          for (let i = open.length - 1; i >= 0; i--) if (!open[i].linkedOnly && open[i].choices.some((c) => c.trim() === text)) return i;
-          for (let i = open.length - 1; i >= 0; i--) if (!open[i].linkedOnly) return i;
-          return -1;
-        })();
-    if (at < 0) continue;
-    answered.add(open[at].id);
-    open.splice(at, 1);
-  }
-  return answered;
-}
-
+export type ConversationScope = "agent" | "channel";
 
 export interface AgentUsageRow {
   bucket: string;
@@ -1921,11 +1879,15 @@ export const worldApi = {
     }).then((r) => {
       if (!r.ok) throw new Error(`clear failed: ${r.status}`);
     }),
-  seenAgent: (agentId: string) =>
+  seenConversation: (scope: ConversationScope, id: string, upToSeq?: number | null) =>
     fetch("/api/world/notifications/seen", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ agent_id: agentId }),
+      body: JSON.stringify(
+        upToSeq != null
+          ? { scope, id, up_to_seq: upToSeq }
+          : { scope, id },
+      ),
     }),
   channels: (signal?: AbortSignal) => fetch("/api/world/channels", { cache: "no-store", signal }).then((r) => json<ChannelSummary[]>(r)),
   channel: (id: string, signal?: AbortSignal) => fetch(`/api/world/channels/${id}`, { cache: "no-store", signal }).then((r) => json<ChannelDetail>(r)),
@@ -1970,12 +1932,6 @@ export const worldApi = {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ kind, id: memberId }),
-    }),
-  markRead: (id: string, lastId: number) =>
-    fetch(`/api/world/channels/${id}/read`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ last_id: lastId }),
     }),
   people: (signal?: AbortSignal) => fetch("/api/users", { cache: "no-store", signal }).then((r) => json<Person[]>(r)).then(withAvatars),
   setAvatar: (picture: Blob) =>

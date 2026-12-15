@@ -35,6 +35,7 @@ import {
   type WorldEvent,
   type Person,
 } from "@/lib/world";
+import { applyInputResolvedToNotifications, applyNotificationsSync } from "@/lib/notifications-sync";
 import { INPUTS_CLEARED_EVENT, type InputsClearedDetail } from "@/lib/chat-input-anchors";
 import { BAR_SEARCH, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, FOCUS, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PIXEL, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD, WINDOW, VIEW_BAR } from "./styles";
 import { AgentFace, PersonAvatar } from "./channel-ui";
@@ -2476,9 +2477,13 @@ function notificationGroup(e: WorldEvent, names: Map<string, string>): string {
 }
 
 
-function keepNotes(prev: Notifications, next: Notifications): Notifications {
+function keepNotes(prev: Notifications, next: Notifications, selfClearedIds: ReadonlySet<number>): Notifications {
   const nextIds = new Set((next.items ?? []).map((i) => i.id));
-  const items = new Map((prev.items ?? []).filter((i) => i.kind !== "ask" || nextIds.has(i.id)).map((i) => [i.id, i]));
+  const items = new Map(
+    (prev.items ?? [])
+      .filter((i) => nextIds.has(i.id) || (i.kind !== "ask" && selfClearedIds.has(i.id)))
+      .map((i) => [i.id, i]),
+  );
   for (const i of next.items ?? []) items.set(i.id, i);
   const keptSeqs = new Set([...items.values()].map((i) => i.seq));
   const events = new Map(prev.events.filter((e) => keptSeqs.has(e.seq)).map((e) => [e.seq, e]));
@@ -2556,12 +2561,51 @@ export function NotificationsPanel({
       live = false;
     };
   }, [view]);
+  const selfClearedIdsRef = useRef<Set<number>>(new Set());
   const [kept, setKept] = useState<Notifications>(notes);
   useEffect(() => {
-    setKept((prev) => keepNotes(prev, notes));
-    const ids = (notes.items ?? []).filter((i) => i.kind !== "ask").map((i) => i.id);
-    if (ids.length) void worldApi.clearNotes({ ids }).then(onChanged).catch(() => {});
+    setKept((prev) => keepNotes(prev, notes, selfClearedIdsRef.current));
+    const ids = (notes.items ?? [])
+      .filter((i) => i.kind !== "ask" && !selfClearedIdsRef.current.has(i.id))
+      .map((i) => i.id);
+    if (ids.length) {
+      for (const id of ids) selfClearedIdsRef.current.add(id);
+      void worldApi.clearNotes({ ids }).then(onChanged).catch(() => {
+        for (const id of ids) selfClearedIdsRef.current.delete(id);
+      });
+    }
   }, [notes, onChanged]);
+  useEffect(() => {
+    let live = true;
+    const refreshCleared = () => {
+      if (view !== "cleared") return;
+      void worldApi
+        .notifications(true)
+        .then((n) => live && setHistory(n))
+        .catch(() => {});
+    };
+    const onWorldEvent = (event: Event) => {
+      const ev = (event as CustomEvent<WorldEvent>).detail;
+      if (!ev) return;
+      if (ev.type === "notifications.sync") {
+        setKept((prev) => {
+          const patched = applyNotificationsSync(prev, ev, null, selfClearedIdsRef.current);
+          return patched.changed ? patched.next : prev;
+        });
+        refreshCleared();
+        return;
+      }
+      if (ev.type === "message.input_updated" || ev.type === "messages.input_cleared") {
+        setKept((prev) => applyInputResolvedToNotifications(prev, ev));
+        refreshCleared();
+      }
+    };
+    window.addEventListener("world-event", onWorldEvent);
+    return () => {
+      live = false;
+      window.removeEventListener("world-event", onWorldEvent);
+    };
+  }, [view]);
   const shown = view === "open" ? kept : history;
   const names = useMemo(() => new Map(agents.map((a) => [a.id, a.name])), [agents]);
   const byId = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
@@ -2609,6 +2653,7 @@ export function NotificationsPanel({
   };
   const clearAll = () => {
     const prevGone = gone;
+    selfClearedIdsRef.current.clear();
     setGone(new Set((kept.events ?? []).map((e) => e.seq)));
     const op = beginOptimisticInputClear(queryClient, getWorldScopeTag(), { all: true });
     void worldApi

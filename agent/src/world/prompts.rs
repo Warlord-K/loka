@@ -1142,13 +1142,9 @@ pub fn task_for(task: &AgentTask, working_dir: &str, scaffold: loka_shared::ledg
 pub fn review_fix(task: &AgentTask, working_dir: &str, findings: &str, round: i32) -> String {
     let description = task.description.as_deref().unwrap_or("");
     let repo_line = repo_line(task.repo.as_deref());
-    let delivery = task
-        .repo
-        .as_ref()
-        .map(|_| "Do not push branches or open pull requests; the runtime handles that after a done report.")
-        .unwrap_or("");
+    let delivery = if task.repo.is_some() { REPO_GIT_SECTION } else { "" };
     format!(
-        "[review round {round}] Continue the existing task session. Inspect the work already in the quest folder before changing it. Preserve correct work and unrelated edits. Fix every high and medium finding below; low ones are optional. Follow the repository's CLAUDE.md or AGENTS.md.\n\nTask: {}\n{description}\n\nQuest folder: {working_dir}\n{repo_line}\n\nReviewer findings:\n{findings}\n\nWork through the findings without checking in between steps. Permissions, credentials, destructive or irreversible steps and spending past a budget still require your person. If one finding is blocked, finish independent fixes and report the exact blocker and remaining work. {delivery} Use the TMPDIR and CARGO_TARGET_DIR already set for this quest, and leave your changes on the quest branch without changing git signing settings (Loka signs and pushes on publish). Rerun the focused checks affected by your fixes and any repository-required gates. Reuse current passing evidence when your fixes could not affect it.\n\nEnd your final message with a report block:\n<!-- report\n{{\"status\": \"done\" | \"blocked\", \"summary\": \"What you fixed in 2-4 sentences\", \"decisions\": [\"Decision and the reason for it\"], \"followups\": [\"Anything left undone\"], \"pr_title\": \"Conventional-commit style PR title\", \"pr_body\": \"PR description: 2 to 3 plain sentences about the change only, in your own voice, never naming a person in the third person\", \"pr_url\": \"Only if you already pushed and opened the PR yourself: its GitHub URL\", \"commit_message\": \"Conventional-commit style message\", \"checks\": [{{\"check\": \"What must be true\", \"how\": \"The exact command or steps\", \"result\": \"pass\" | \"fail\" | \"not run, and why\"}}], \"findings\": \"Optional markdown write-up for research or analysis quests\", \"repo_notes\": [\"Optional short, durable fact about this repository\"]}}\nreport -->",
+        "[review round {round}] Continue the existing task session. Inspect the work already in the quest folder before changing it. Preserve correct work and unrelated edits. Fix every high and medium finding below; low ones are optional. Follow the repository's CLAUDE.md or AGENTS.md.\n\nTask: {}\n{description}\n\nQuest folder: {working_dir}\n{repo_line}\n\nReviewer findings:\n{findings}\n\nWork through the findings without checking in between steps. Permissions, credentials, destructive or irreversible steps and spending past a budget still require your person. If one finding is blocked, finish independent fixes and report the exact blocker and remaining work. Use the TMPDIR and CARGO_TARGET_DIR already set for this quest.\n{delivery}Rerun the focused checks affected by your fixes and any repository-required gates. Reuse current passing evidence when your fixes could not affect it.\n\nPrefer `submit_report` (see its schema for `checks`, `outputs`, `decisions`, `followups`, `pr_action`, `findings`, `repo_notes`); if unavailable, end with:\n<!-- report {{\"status\": \"done\" | \"blocked\", \"summary\": \"What you fixed in 2-4 sentences\", \"checks\": [...]}} report -->",
         task.title,
     )
 }
@@ -1157,10 +1153,9 @@ pub fn quick_task(task: &AgentTask, working_dir: &str) -> String {
     task_from(QUICK_TASK, task, working_dir)
 }
 
-const NO_REPO_LINE: &str = "No repository is set on this quest, so this quest folder is an empty folder, not a git checkout, and `gh` has no repo-scoped token yet: nothing in it is committed, pushed or opened as a pull request for you. If this work needs a connected GitHub repository, call `attach_repo` with `owner/name` to attach it and unlock `gh` and `git` right away; if you also need a local checkout, clone it into this folder (`git clone https://github.com/owner/name`), work on a new branch there, push it with `git push --no-track origin HEAD`, open the pull request with `gh pr create` and put its link in the report's \"pr_url\". If the work is not code, carry on in this folder.";
+const NO_REPO_LINE: &str = "No repository is set on this quest, so this quest folder is an empty folder, not a git checkout, and `gh` has no repo-scoped token yet: nothing in it is committed, pushed or opened as a pull request for you. If this work needs a connected GitHub repository, call `attach_repo` with `owner/name` to attach it and unlock `gh` and `git` right away; if you also need a local checkout, clone it into this folder (`git clone https://github.com/owner/name`), work on a new branch there, push it with `git push --no-track origin HEAD`, open the pull request with `gh pr create` and put its link in the report's \"pr_url\". Use `gh` (or `attach_repo` first on repo-less quests) for connected repos, and external GitHub MCP tools only for cross-repo reads outside the attached repo. If the work is not code, carry on in this folder.";
 
-const REPO_GIT_SECTION: &str = "Leave your changes on the quest branch (uncommitted is fine; if `git commit` cannot sign inside the sandbox, leave changes uncommitted or let publish sign them) and report done: Loka commits, signs and pushes your work on publish; it never opens a pull request. Never change git signing settings or pick another key from ~/.ssh. Report done as soon as the work is finished: a missing pull request is never a reason to report blocked, and a blocked report pushes nothing. If the work needs a pull request, push (`git push origin HEAD`), open it with `gh pr create` and put its URL in \"pr_url\"; to update an existing one, move your commits onto its branch.\nTo merge a pull request yourself, run `gh pr merge <number> --squash --match-head-commit <reviewed sha>` from this worktree and never add `--delete-branch` (gh would check out the base branch, which another worktree holds), then delete the branch with `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>`; 404 or 422 means it is already gone.\n";
-
+const REPO_GIT_SECTION: &str = "Leave your changes on the quest branch and report done: Loka commits, signs and pushes your work on publish; it never opens a pull request. If local `git commit` fails on a hidden SSH signing key in the sandbox, leave tracked changes uncommitted for Loka to sign on publish, or use `gh api graphql` `createCommitOnBranch` when pushing a signed PR commit directly. Never change git signing settings or pick another key from ~/.ssh. Report done as soon as the work is finished: a missing pull request is never a reason to report blocked, and a blocked report pushes nothing. If the work needs a pull request, push (`git push origin HEAD`), open it with `gh pr create` and put its URL in \"pr_url\"; to update an existing one, move your commits onto its branch.\nTo merge a pull request yourself, run `gh pr merge <number> --squash --match-head-commit <reviewed sha>` from this worktree and never add `--delete-branch` (gh would check out the base branch, which another worktree holds), then delete the branch with `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>`; 404 or 422 means it is already gone.\n";
 pub(crate) const REVIEW_COMMENTS_SECTION: &str = "When reviewing a pull request whose comments would be posted on your person's behalf, do not post them: add \"review_comments\": [{\"pr\": \"owner/repo#123\", \"path\": \"...\", \"line\": 42, \"start_line\": 40, \"side\": \"RIGHT\", \"diff\": \"up to 15 unified diff lines from the PR ending at the commented line\", \"body\": \"the comment\"}] to your report for approval, and post only the approved text a follow-up gives you.\n";
 
 fn has_word(text: &str, word: &str) -> bool {
@@ -3664,11 +3659,17 @@ report -->"#;
         };
         let with_repo = sample("Ship fix", Some("acme/app"));
         let no_repo = sample("Write analysis", None);
-        for rendered in [super::task(&with_repo, "/tmp/q"), super::frontier_task(&with_repo, "/tmp/q"), super::quick_task(&with_repo, "/tmp/q")] {
+        for rendered in [
+            super::task(&with_repo, "/tmp/q"),
+            super::frontier_task(&with_repo, "/tmp/q"),
+            super::quick_task(&with_repo, "/tmp/q"),
+            super::review_fix(&with_repo, "/tmp/q", "Fix nil check", 1),
+        ] {
             assert!(rendered.contains("--match-head-commit"));
             assert!(rendered.contains("git/refs/heads/"));
             assert!(rendered.contains("never add `--delete-branch`"));
-            assert!(!rendered.contains("createCommitOnBranch"));
+            assert!(rendered.contains("createCommitOnBranch"));
+            assert!(!rendered.contains("Do not push branches"));
             assert!(!rendered.contains("review_comments"));
             assert!(!rendered.contains('\u{2014}'));
         }

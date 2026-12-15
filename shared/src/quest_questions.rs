@@ -1129,19 +1129,26 @@ impl WorldStore {
             .await?;
             if status == "passed_up" {
                 if let Some(owner) = owner {
-                    sqlx::query(
-                        "INSERT INTO agent_messages (agent_id, author_kind, author_user_id, body, meta, kind)
-                         SELECT $1, 'user', $2, $4, jsonb_build_object('answers', c.id, 'hidden', true), 'chat'
-                         FROM agent_messages c
-                         WHERE c.agent_id = $1 AND c.kind = 'needs_you' AND c.meta->>'answers_question' = $3::text
-                           AND NOT EXISTS (SELECT 1 FROM agent_messages a WHERE a.agent_id = c.agent_id AND a.meta->>'answers' = c.id::text)",
+                    let settled_cards: Vec<Uuid> = sqlx::query_scalar(
+                        "WITH inserted AS (
+                            INSERT INTO agent_messages (agent_id, author_kind, author_user_id, body, meta, kind)
+                            SELECT $1, 'user', $2, $4, jsonb_build_object('answers', c.id, 'hidden', true), 'chat'
+                            FROM agent_messages c
+                            WHERE c.agent_id = $1 AND c.kind = 'needs_you' AND c.meta->>'answers_question' = $3::text
+                              AND NOT EXISTS (SELECT 1 FROM agent_messages a WHERE a.agent_id = c.agent_id AND a.meta->>'answers' = c.id::text)
+                            RETURNING (meta->>'answers')::uuid AS card_id
+                        )
+                        SELECT card_id FROM inserted",
                     )
                     .bind(row.agent_id)
                     .bind(owner)
                     .bind(question_id)
                     .bind(&body)
-                    .execute(&mut **tx)
+                    .fetch_all(&mut **tx)
                     .await?;
+                    for card_id in settled_cards {
+                        crate::world::emit_answered_card_settlement_in(tx, row.agent_id, card_id, Some(owner)).await?;
+                    }
                 }
             }
         }
@@ -2366,8 +2373,8 @@ mod db_tests {
         let answer = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(150)).await;
             store.settle_question(question, Settle::new(Outcome::Answered, "the urgent one", Who::agent(&agent))).await.unwrap();
-            let _ = tx.send(EventWake { seq: 7, org: None, answered: false });
-            let _ = tx.send(EventWake { seq: 2, org: None, answered: true });
+            let _ = tx.send(EventWake { seq: 7, org: None, answered: false, sync: false });
+            let _ = tx.send(EventWake { seq: 2, org: None, answered: true, sync: false });
             tx
         });
         let settled = f.store.await_on_wakes(question, Duration::from_secs(5), rx).await.unwrap().expect("woken by the relay");

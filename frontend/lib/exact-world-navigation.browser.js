@@ -539,6 +539,7 @@
       workspaceLibraryDeleted = true;
       return new Response(null, { status: 204 });
     }
+    if (path === '/api/world/presence' && method === 'POST') return new Response(null, { status: 204 });
     if (workspaceBatch && path === `/api/world/reports/${workspaceCanvas}/presence` && method === 'POST') return new Response(null, { status: 204 });
     if (batch === 'feature-links' && typeof path === 'string' && new URL(path, location.href).pathname === '/api/world/sessions' && method === 'GET') {
       const query = new URL(path, location.href).searchParams;
@@ -554,7 +555,7 @@
     }
     if (batch === 'agent-panel-races' && path === '/api/world/notifications/seen' && method === 'POST') {
       const body = JSON.parse(init?.body ?? '{}');
-      if (body.agent_id === mainAgent) agentSeenRequests += 1;
+      if ((body.scope === 'agent' && body.id === mainAgent) || body.agent_id === mainAgent) agentSeenRequests += 1;
       return new Response(null, { status: 204 });
     }
     if (batch === 'quest-catchup' && typeof path === 'string' && path.startsWith(`/api/world/tasks/${selectedQuest}/room`) && method === 'GET' && prefetchedQuestRoom && caughtUpQuestRoom) {
@@ -660,7 +661,7 @@
     }
     if ((batch === 'foreground' || batch === 'async-starts') && path === '/api/world/notifications/seen' && method === 'POST') {
       const body = JSON.parse(init?.body ?? '{}');
-      if (createdAgents.has(body.agent_id)) return new Response(null, { status: 204 });
+      if ((body.scope === 'agent' && createdAgents.has(body.id)) || createdAgents.has(body.agent_id)) return new Response(null, { status: 204 });
     }
     if (batch === 'async-starts' && typeof path === 'string' && path.startsWith('/api/world/quick?') && method === 'GET') {
       const created = [...createdQuicks.values()].map(({ messages, ...chat }) => ({ ...chat, created_at: now, updated_at: now }));
@@ -911,9 +912,12 @@
       if (batch === 'review') fixtures.push({ ...last, id: todoMessage, channel_id: launch, body: `Exact to-do fixture\n\ntodo:${oldTodo}`, created_at: now });
       return Response.json([...messages, ...fixtures]);
     }
-    if (path === `/api/world/channels/${launch}/read` && method === 'POST') {
-      markReads.push(JSON.parse(init?.body ?? '{}').last_id);
-      return new Response(null, { status: 204 });
+    if (path === '/api/world/notifications/seen' && method === 'POST') {
+      const body = JSON.parse(init?.body ?? '{}');
+      if (body.scope === 'channel' && body.id === launch) {
+        markReads.push(fakeMessage);
+        return new Response(null, { status: 204 });
+      }
     }
     if (batch === 'review' && path === `/api/world/challenges/${academyLesson}` && method === 'GET') {
       return Response.json({ card: { id: academyLesson, title: 'Stale Academy redirect', type: 'canvas', skill: 'drawing', difficulty: 'easy', xp: 10, minutes: 5, report_id: report, state: 'new', attempts: 0 }, prompt: '', hints: [], reading: [], tests: null, choices: [], coach: null, attempts: [] });

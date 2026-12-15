@@ -104,6 +104,9 @@ pub(super) fn upload_access_cache() -> std::sync::MutexGuard<'static, UploadAcce
     static CACHE: std::sync::OnceLock<std::sync::Mutex<UploadAccess>> = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
+pub fn clear_upload_access_cache() {
+    upload_access_cache().clear();
+}
 
 pub(super) async fn upload_info(state: &AppState, viewer: &Viewer, id: Uuid) -> Result<Option<(String, usize)>, StatusCode> {
     let Some(org) = viewer.org else { return Ok(None) };

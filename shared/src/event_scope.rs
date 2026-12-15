@@ -38,6 +38,7 @@ pub(crate) const ORG_VISIBLE: &[&str] = &[
     "presence.",
     "shell.",
     "slack.",
+    "workspace.reset",
 ];
 
 pub fn org_visible(event_type: &str) -> bool {

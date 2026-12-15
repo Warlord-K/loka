@@ -430,6 +430,52 @@ fn decrypt_secret(aad_owner: Uuid, aad_name: &str, ct: &[u8], nonce: &[u8]) -> R
 }
 
 impl WorldStore {
+    pub(crate) async fn delete_org_connections_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        org_id: Uuid,
+    ) -> Result<Vec<String>> {
+        #[derive(FromRow)]
+        struct TokenRow {
+            id: Uuid,
+            access_token_ciphertext: Option<Vec<u8>>,
+            access_token_nonce: Option<Vec<u8>>,
+            refresh_token_ciphertext: Option<Vec<u8>>,
+            refresh_token_nonce: Option<Vec<u8>>,
+        }
+        let rows: Vec<TokenRow> = sqlx::query_as(
+            "DELETE FROM world_connections
+             WHERE org_id = $1 AND provider IN ('google_calendar', 'gmail')
+             RETURNING id, access_token_ciphertext, access_token_nonce, refresh_token_ciphertext, refresh_token_nonce",
+        )
+        .bind(org_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        sqlx::query("DELETE FROM world_connections WHERE org_id = $1")
+            .bind(org_id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM world_oauth_states WHERE org_id = $1")
+            .bind(org_id)
+            .execute(&mut **tx)
+            .await?;
+        let mut tokens = Vec::new();
+        if environment::configured() {
+            for row in rows {
+                if let (Some(ct), Some(n)) = (&row.refresh_token_ciphertext, &row.refresh_token_nonce) {
+                    if let Ok(tok) = decrypt_secret(row.id, REFRESH_TOKEN_AAD, ct, n) {
+                        tokens.push(tok);
+                    }
+                }
+                if let (Some(ct), Some(n)) = (&row.access_token_ciphertext, &row.access_token_nonce) {
+                    if let Ok(tok) = decrypt_secret(row.id, ACCESS_TOKEN_AAD, ct, n) {
+                        tokens.push(tok);
+                    }
+                }
+            }
+        }
+        Ok(tokens)
+    }
+
     pub async fn list_connections(&self, user_id: Uuid, org_id: Uuid) -> Result<Vec<ConnectionView>> {
         let rows: Vec<ConnectionRow> = sqlx::query_as(
             "SELECT id, user_id, org_id, provider, external_account_email, external_account_label,

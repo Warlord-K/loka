@@ -22,8 +22,17 @@ import {
   sameAnchorRailTicks,
   sampleAnchorRailTicks,
   shortMessageRef,
+  staleAnchorsOlderThan,
   trimRecentMessages,
 } from "./chat-input-anchors.ts";
+import {
+  applyInputResolvedToNotifications,
+  applyNotificationsSync,
+  applyNotificationsSyncToChannels,
+  dedupeHomeNeeds,
+  unifiedChatUnread,
+} from "./notifications-sync.ts";
+import { buildPresencePayload, createPresenceEmitter, PRESENCE_THROTTLE_MS } from "./presence.ts";
 const baseMessage = (overrides = {}) => ({
   id: "11111111-1111-4111-8111-111111111111",
   agent_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -68,10 +77,9 @@ describe("chat input anchors", () => {
     assert.equal(shortMessageRef("11111111-2222-3333-4444-555555555555"), "msg:11111111");
   });
 
-  it("checks open state across resolved and answered sets", () => {
+  it("checks open state strictly from database needs_input and input_resolved_at", () => {
     const open = baseMessage();
     assert.equal(isMessageInputOpen(open), true);
-    assert.equal(isMessageInputOpen(open, new Set([open.id])), false);
     assert.equal(isMessageInputOpen(baseMessage({ input_resolved_at: "2026-12-11T10:05:00Z" })), false);
     assert.equal(isMessageInputOpen(baseMessage({ needs_input: false })), false);
   });
@@ -104,7 +112,6 @@ describe("chat input anchors", () => {
         baseMessage({ id: resolvedRemote.id, input_resolved_at: "2026-12-11T09:15:00Z" }),
         newerLoaded,
       ],
-      new Set(),
       new Set([dismissedRemote.id]),
     );
 
@@ -282,5 +289,147 @@ describe("chat input anchors", () => {
     assert.doesNotMatch(beforeMeasureEffect, /getBoundingClientRect|scrollHeight|querySelector/);
     assert.match(minimapSrc, /requestAnimationFrame\(runMeasure\)/);
     assert.match(minimapSrc, /ResizeObserver/);
+  });
+
+  it("identifies anchors older than 7 days while keeping fresh items intact", () => {
+    const now = Date.parse("2026-12-15T12:00:00Z");
+    const stale = baseAnchor({ id: "stale", created_at: "2026-12-07T11:00:00Z" });
+    const fresh = baseAnchor({ id: "fresh", created_at: "2026-12-14T11:00:00Z" });
+    const result = staleAnchorsOlderThan([stale, fresh], undefined, now);
+    assert.deepEqual(result.map((a) => a.id), ["stale"]);
+  });
+
+  it("patches notifications and channel unreads immediately on notifications.sync and message.input_updated", () => {
+    const notes = {
+      items: [
+        { id: 1, seq: 10, kind: "message", agent_id: "a1", created_at: "2026-12-15T10:00:00Z", cleared_at: null },
+        { id: 2, seq: 11, kind: "ask", agent_id: "a1", created_at: "2026-12-15T10:01:00Z", cleared_at: null },
+        { id: 3, seq: 12, kind: "mention", agent_id: null, created_at: "2026-12-15T10:02:00Z", cleared_at: null },
+      ],
+      events: [
+        { seq: 10, type: "message.created", agent_id: "a1", task_id: null, payload: { message_id: "m1" }, created_at: "2026-12-15T10:00:00Z" },
+        { seq: 11, type: "attention.requested", agent_id: "a1", task_id: null, payload: { message_id: "m2" }, created_at: "2026-12-15T10:01:00Z" },
+        { seq: 12, type: "channel.message", agent_id: null, task_id: null, payload: { channel_id: "c1" }, created_at: "2026-12-15T10:02:00Z" },
+      ],
+      unread_seqs: [10, 11, 12],
+      unread: 3,
+      by_agent: { a1: 2 },
+    };
+
+    const agentSync = applyNotificationsSync(
+      notes,
+      {
+        seq: 13,
+        type: "notifications.sync",
+        agent_id: "a1",
+        task_id: null,
+        payload: { owner_user_id: "u1", scope: "agent", scope_id: "a1", up_to_seq: 11, cleared_ids: [1] },
+        created_at: "2026-12-15T10:03:00Z",
+      },
+      "u1",
+    );
+    assert.equal(agentSync.changed, true);
+    assert.deepEqual(agentSync.next.items.map((i) => i.id), [2, 3]);
+    assert.deepEqual(agentSync.next.by_agent, { a1: 1 });
+
+    const autoResolved = applyInputResolvedToNotifications(agentSync.next, {
+      seq: 14,
+      type: "message.input_updated",
+      agent_id: "a1",
+      task_id: null,
+      payload: { message_id: "m2", input_resolved_at: "2026-12-15T10:04:00Z", input_resolution: "auto_resolved" },
+      created_at: "2026-12-15T10:04:00Z",
+    });
+    assert.deepEqual(autoResolved.items.map((i) => i.id), [3]);
+    assert.deepEqual(autoResolved.by_agent, {});
+
+    const channels = [
+      { id: "c1", name: "launch", topic: "", kind: "channel", unread: 4, member: true, members: 2, agents: 1 },
+      { id: "c2", name: "ops", topic: "", kind: "channel", unread: 2, member: true, members: 2, agents: 1 },
+    ];
+    const patchedChannels = applyNotificationsSyncToChannels(
+      channels,
+      {
+        seq: 15,
+        type: "notifications.sync",
+        agent_id: null,
+        task_id: null,
+        payload: { owner_user_id: "u1", scope: "channel", scope_id: "c1", cleared_ids: [3] },
+        created_at: "2026-12-15T10:05:00Z",
+      },
+      "u1",
+    );
+    assert.ok(patchedChannels);
+    assert.equal(patchedChannels[0].unread, 0);
+    assert.equal(patchedChannels[1].unread, 2);
+  });
+
+  it("unifies Chat unread counts across active agents and channels and dedupes Home Needs you by message_id", () => {
+    const notes = {
+      items: [
+        { id: 1, seq: 20, kind: "ask", agent_id: "a1", created_at: "2026-12-15T10:00:00Z", cleared_at: null },
+        { id: 2, seq: 21, kind: "message", agent_id: "a1", created_at: "2026-12-15T10:00:01Z", cleared_at: null },
+        { id: 3, seq: 22, kind: "message", agent_id: "a1", created_at: "2026-12-15T10:01:00Z", cleared_at: null },
+      ],
+      events: [
+        { seq: 20, type: "attention.requested", agent_id: "a1", task_id: null, payload: { message_id: "dup-msg" }, created_at: "2026-12-15T10:00:00Z" },
+        { seq: 21, type: "message.created", agent_id: "a1", task_id: null, payload: { message_id: "dup-msg" }, created_at: "2026-12-15T10:00:01Z" },
+        { seq: 22, type: "message.created", agent_id: "a1", task_id: null, payload: { message_id: "distinct-msg" }, created_at: "2026-12-15T10:01:00Z" },
+      ],
+      unread_seqs: [20, 21, 22],
+      unread: 3,
+      by_agent: { a1: 2, archived: 5 },
+    };
+    const agents = [
+      { id: "a1", archived_at: null },
+      { id: "archived", archived_at: "2026-12-10T00:00:00Z" },
+    ];
+    assert.deepEqual(unifiedChatUnread(notes, 3, agents), { agentUnread: 2, channelUnread: 3, total: 5 });
+
+    const deduped = dedupeHomeNeeds(
+      [baseAnchor({ id: "dup-msg" }), baseAnchor({ id: "dup-msg" })],
+      notes,
+      new Set(),
+      new Set(),
+    );
+    assert.deepEqual(deduped.openInputAnchors.map((a) => a.id), ["dup-msg"]);
+    assert.deepEqual(deduped.asks.map((e) => e.payload.message_id), ["distinct-msg"]);
+  });
+
+  it("throttles presence emissions to at most once per 15s and silently ignores send failures", () => {
+    let clock = 100_000;
+    const sent = [];
+    let scheduled = null;
+    const emitter = createPresenceEmitter({
+      now: () => clock,
+      minIntervalMs: PRESENCE_THROTTLE_MS,
+      setTimer: (fn, ms) => {
+        scheduled = { fn, ms };
+        return 1;
+      },
+      clearTimer: () => {
+        scheduled = null;
+      },
+      send: (payload) => {
+        sent.push(payload);
+        return Promise.reject(new Error("404 before PR 3"));
+      },
+    });
+
+    emitter.emit(buildPresencePayload("web", true, "agent", "a1"));
+    clock += 2_000;
+    emitter.emit(buildPresencePayload("web", true, "channel", "c1"));
+    clock += 3_000;
+    emitter.emit(buildPresencePayload("web", false, "channel", "c1"));
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0], { surface: "web", focused: true, scope_kind: "agent", scope_id: "a1" });
+    assert.ok(scheduled);
+    assert.equal(scheduled.ms, 13_000);
+
+    clock += 10_000;
+    scheduled.fn();
+    assert.equal(sent.length, 2);
+    assert.deepEqual(sent[1], { surface: "web", focused: false, scope_kind: "channel", scope_id: "c1" });
+    emitter.dispose();
   });
 });

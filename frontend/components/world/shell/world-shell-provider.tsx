@@ -33,6 +33,12 @@ import {
 import { markChangelogSeen, takeChangelogToast } from "@/lib/changelog";
 import { CLOSE_TAB_EVENT, desktopApi, isDesktopApp } from "@/lib/desktop";
 import type { ConversationForeground } from "@/lib/exact-world-navigation";
+import {
+  configureWorldPresence,
+  disposeWorldPresence,
+  emitWorldPresence,
+  type PresenceScopeKind,
+} from "@/lib/presence";
 import { useFeature } from "../setup-hint";
 import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
 import { channelLabel, channelSide, sideTarget, tabQuoteTarget } from "@/lib/side-target";
@@ -204,6 +210,7 @@ function useWorldShellValue({
     runners,
     notesUnread: notes.unread,
     chatUnread,
+    totalUnread: data.titleUnread,
     sightingAt: data.sightingAt,
     budgetAlarmAt: data.budgetAlarmAt,
     worldTeams: data.worldTeams,
@@ -461,6 +468,55 @@ function useWorldShellValue({
     if (!strayBenchSession) return;
     changeCompanion((c) => allTabs(c).filter((t) => t.kind === "session").reduce((state, t) => closeTab(state, t.key), c));
   }, [strayBenchSession, changeCompanion]);
+
+  const presenceScope = useMemo((): { kind: PresenceScopeKind; id: string } | null => {
+    if (companionHost && focusedCenterTab) {
+      if (focusedCenterTab.kind === "agent" && focusedCenterTab.id) {
+        return { kind: "agent", id: focusedCenterTab.id };
+      }
+      if (focusedCenterTab.kind === "channel" && focusedCenterTab.id) {
+        return { kind: "channel", id: focusedCenterTab.id };
+      }
+      if (focusedCenterTab.kind === "view" && focusedCenterTab.id === "chat") {
+        const agentId = nav.chatAgent ?? nav.chatLast.agentId;
+        if (agentId) return { kind: "agent", id: agentId };
+        const channelId = nav.chatChannel ?? nav.chatLast.channelId;
+        if (channelId) return { kind: "channel", id: channelId };
+        return null;
+      }
+      if (focusedCenterTab.kind === "thread" && focusedCenterTab.target) {
+        if (focusedCenterTab.target.startsWith("agent:")) {
+          return { kind: "agent", id: focusedCenterTab.target.slice("agent:".length) };
+        }
+        if (focusedCenterTab.target.startsWith("channel:")) {
+          return { kind: "channel", id: focusedCenterTab.target.slice("channel:".length) };
+        }
+        return null;
+      }
+      if (focusedCenterTab.key !== MAIN_TAB) return null;
+    }
+    if (nav.windowKey.startsWith("agent:")) {
+      const id = nav.dialogAgent?.id ?? nav.windowKey.slice("agent:".length);
+      if (id) return { kind: "agent", id };
+    }
+    if (nav.windowKey === "chat") {
+      const agentId = nav.chatAgent ?? nav.chatLast.agentId;
+      if (agentId) return { kind: "agent", id: agentId };
+      const channelId = nav.chatChannel ?? nav.chatLast.channelId;
+      if (channelId) return { kind: "channel", id: channelId };
+    }
+    return null;
+  }, [companionHost, focusedCenterTab, nav.windowKey, nav.dialogAgent, nav.chatAgent, nav.chatChannel, nav.chatLast]);
+
+  useEffect(() => {
+    configureWorldPresence(!SOLO && Boolean(me?.id), desktopApp ? "desktop" : "web");
+    return () => disposeWorldPresence();
+  }, [me?.id, desktopApp]);
+
+  useEffect(() => {
+    if (!me?.id) return;
+    emitWorldPresence(documentVisible, presenceScope?.kind ?? null, presenceScope?.id ?? null);
+  }, [me?.id, desktopApp, documentVisible, presenceScope?.kind, presenceScope?.id]);
 
   const mainQuestTaskId = nav.questRoomInMain ? nav.historyFocus?.taskId ?? null : null;
   useEffect(() => {

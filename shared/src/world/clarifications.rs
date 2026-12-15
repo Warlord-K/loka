@@ -789,6 +789,7 @@ pub(super) async fn settle_clarification_cards(
             event = event.session(session_id);
         }
         emit_in(tx, &event, None).await?;
+        emit_answered_card_settlement_in(tx, agent_id, card_id, Some(owner)).await?;
         agents.push(agent_id);
     }
     agents.sort_unstable();

@@ -11,6 +11,7 @@ use tracing::info;
 mod access;
 mod auth;
 mod config;
+mod input_resolver;
 mod migrate;
 mod keepalive;
 mod mcp;
@@ -413,6 +414,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/people/{id}/avatar", get(routes::world::get_avatar))
         .route("/world/storage", get(routes::cleanup::report))
         .route("/world/storage/cleanup", post(routes::cleanup::cleanup))
+        .route("/world/factory-reset", post(routes::factory_reset::factory_reset))
         .route("/world/tokens", get(routes::tokens::list).post(routes::tokens::create))
         .route("/world/tokens/{id}", delete(routes::tokens::revoke))
         .route("/world/github", get(routes::github::get).patch(routes::github::update))

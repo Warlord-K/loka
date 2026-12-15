@@ -776,35 +776,46 @@ impl WorldStore {
     }
 
     pub(crate) async fn clear_clarification_waiting(&self, agents: &[Uuid]) -> Result<()> {
-        for agent_id in agents {
-            let reset = sqlx::query_scalar::<_, Uuid>(
-                "UPDATE agent_profiles SET status = 'idle', status_detail = NULL, updated_at = NOW()
-                 WHERE id = $1 AND status = 'waiting'
-                   AND NOT EXISTS (
-                     SELECT 1 FROM agent_sessions
-                     WHERE agent_id = $1 AND plan_state = 'clarifying' AND status <> 'archived'
-                   )
-                   AND NOT EXISTS (
-                     SELECT 1 FROM world_notifications
-                     WHERE agent_id = $1 AND kind = 'ask' AND cleared_at IS NULL
-                   ) RETURNING id",
-            )
-            .bind(agent_id)
-            .fetch_optional(&self.pool)
-            .await?;
-            if reset.is_some() {
-                self.emit(
-                    NewEvent::new("agent.status").agent(*agent_id).payload(json!({ "status": "idle", "detail": null })),
-                    None,
-                )
-                .await?;
-            }
+        if agents.is_empty() {
+            return Ok(());
         }
+        let mut tx = self.pool.begin().await?;
+        clear_clarification_waiting_in(&mut tx, agents).await?;
+        tx.commit().await?;
         Ok(())
     }
 
 }
 
+pub(crate) async fn clear_clarification_waiting_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    agents: &[Uuid],
+) -> Result<()> {
+    for agent_id in agents {
+        let reset = sqlx::query_scalar::<_, Uuid>(
+            "UPDATE agent_profiles SET status = 'idle', status_detail = NULL, updated_at = NOW()
+             WHERE id = $1 AND status = 'waiting'
+               AND NOT EXISTS (
+                 SELECT 1 FROM agent_sessions
+                 WHERE agent_id = $1 AND plan_state = 'clarifying' AND status <> 'archived'
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM world_notifications
+                 WHERE agent_id = $1 AND kind = 'ask' AND cleared_at IS NULL
+               ) RETURNING id",
+        )
+        .bind(agent_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if reset.is_some() {
+            let event = NewEvent::new("agent.status")
+                .agent(*agent_id)
+                .payload(json!({ "status": "idle", "detail": null }));
+            emit_in(tx, &event, None).await?;
+        }
+    }
+    Ok(())
+}
 pub(crate) async fn clamp_agent_efforts_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     agent_id: Uuid,

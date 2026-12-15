@@ -672,7 +672,7 @@ impl WorldStore {
             crate::quests::finish_single_prework_in(&mut tx, session_id).await?;
         }
         let prompt = if plan_skipped { format!("{}\n\n{prompt}", crate::quests::PLAN_SKIPPED) } else { prompt.to_string() };
-        sqlx::query("UPDATE agent_sessions SET status = 'active', review_rounds = 0, updated_at = NOW() WHERE id = $1")
+        sqlx::query("UPDATE agent_sessions SET status = 'active', updated_at = NOW() WHERE id = $1")
             .bind(session_id)
             .execute(&mut *tx)
             .await?;

@@ -591,6 +591,9 @@ impl WorldStore {
                     None,
                 )
                 .await?;
+                let _ = self
+                    .resolve_message_input(message_id, Some(agent.id), crate::world::INPUT_RESOLUTION_DISMISSED, Some(owner))
+                    .await;
                 Ok(Some(RuleOfferOutcome { message, rule: None }))
             }
             "save" => {
@@ -648,6 +651,9 @@ impl WorldStore {
                     None,
                 )
                 .await?;
+                let _ = self
+                    .resolve_message_input(message_id, Some(agent.id), crate::world::INPUT_RESOLUTION_ANSWERED, Some(owner))
+                    .await;
                 Ok(Some(RuleOfferOutcome { message, rule: Some(rule) }))
             }
             _ => bail!("Action must be save or dismiss."),
@@ -797,9 +803,13 @@ impl WorldStore {
                     })),
                 Some((agent.id, "message")),
             )
-            .await?;
+                .await?;
+            let _ = self.settle_answered_message_input(agent.id, message_id, Some(owner)).await;
             Some(reply_msg)
         } else {
+            let _ = self
+                .resolve_message_input(message_id, Some(agent.id), crate::world::INPUT_RESOLUTION_DISMISSED, Some(owner))
+                .await;
             None
         };
         Ok(Some(OutcomeOfferOutcome { message, reply }))

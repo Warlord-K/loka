@@ -153,16 +153,28 @@ export function anchorTagGroups(
   return ordered;
 }
 
+export const STALE_ANCHOR_AGE_MS = 7 * 86_400_000;
+
+export function staleAnchorsOlderThan(
+  anchors: readonly ChatInputAnchor[],
+  maxAgeMs = STALE_ANCHOR_AGE_MS,
+  nowMs = Date.now(),
+): ChatInputAnchor[] {
+  return anchors.filter((anchor) => {
+    const created = Date.parse(anchor.created_at);
+    return Number.isFinite(created) && nowMs - created >= maxAgeMs;
+  });
+}
+
 export function filterAnchorsByTag(anchors: readonly ChatInputAnchor[], tagSlug: string | null): ChatInputAnchor[] {
   if (!tagSlug) return [...anchors];
   const wanted = tagSlug.trim().toLowerCase();
   return anchors.filter((anchor) => (anchor.input_tag ?? "").trim().toLowerCase() === wanted);
 }
 
-export function isMessageInputOpen(message: AgentMessage, answeredIds?: ReadonlySet<string>): boolean {
+export function isMessageInputOpen(message: AgentMessage): boolean {
   if (!message.needs_input) return false;
   if (message.input_resolved_at) return false;
-  if (answeredIds?.has(message.id)) return false;
   return true;
 }
 
@@ -191,12 +203,11 @@ export function messageApprovalChoice(message: AgentMessage): { label: string; a
 export function mergeAnchorsWithMessages(
   remoteAnchors: readonly ChatInputAnchor[],
   messages: readonly AgentMessage[],
-  answeredIds?: ReadonlySet<string>,
   dismissedIds?: ReadonlySet<string>,
 ): ChatInputAnchor[] {
   const byId = new Map<string, ChatInputAnchor>();
   for (const anchor of remoteAnchors) {
-    if (dismissedIds?.has(anchor.id) || answeredIds?.has(anchor.id)) continue;
+    if (dismissedIds?.has(anchor.id)) continue;
     byId.set(anchor.id, {
       ...anchor,
       input_label: cleanAnchorLabel(anchor.input_label),
@@ -206,7 +217,7 @@ export function mergeAnchorsWithMessages(
   for (const message of messages) {
     if (message.reply_to) continue;
     if (message.session_role === "quick" || message.session_role === "aside") continue;
-    if (dismissedIds?.has(message.id) || !isMessageInputOpen(message, answeredIds)) {
+    if (dismissedIds?.has(message.id) || !isMessageInputOpen(message)) {
       byId.delete(message.id);
       continue;
     }

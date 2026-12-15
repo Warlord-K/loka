@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createTrailingLoader } from "./latest.ts";
-import { MOVE_FAILED, moveFailureNote, placeOpenTodo } from "./todo-board.ts";
-
+import { MOVE_FAILED, moveFailureNote, placeOpenTodo, shouldAutoDismissTodoPeek } from "./todo-board.ts";
 const card = (id, priority = 2) => ({ id, priority });
 const lanes = () => ({
   todo: [card("a", 0), card("b"), card("c", 3)],
@@ -147,4 +147,27 @@ test("a move that only partly saved says what stayed instead of claiming it went
   assert.equal(moveFailureNote({ column: true, priority: false }, "In progress"), "Moved to In progress, but its place in the list did not save, so it may sit in a different spot.");
   assert.equal(moveFailureNote({ column: true, priority: true }, "To do"), "Moved to To do, but its place in the list did not save, so it may sit in a different spot.");
   assert.equal(moveFailureNote({ column: false, priority: true }, "To do"), "Could not save the new order, so the list shows the last order that saved.");
+});
+test("chat to-do popup auto-dismisses on approved action or done/cancelled move, never on errors or other edits", () => {
+  assert.equal(shouldAutoDismissTodoPeek({ kind: "approved" }, true), true);
+  assert.equal(shouldAutoDismissTodoPeek({ kind: "approved" }, false), false);
+  assert.equal(shouldAutoDismissTodoPeek({ kind: "dismissed" }, true), false);
+  assert.equal(shouldAutoDismissTodoPeek({ kind: "patched" }, true), false);
+  assert.equal(shouldAutoDismissTodoPeek({ kind: "moved", column: "done" }, true), true);
+  assert.equal(shouldAutoDismissTodoPeek({ kind: "moved", column: "cancelled" }, true), true);
+  assert.equal(shouldAutoDismissTodoPeek({ kind: "moved", column: "done" }, false), false);
+  assert.equal(shouldAutoDismissTodoPeek({ kind: "moved", column: "cancelled" }, false), false);
+  assert.equal(shouldAutoDismissTodoPeek({ kind: "moved", column: "todo" }, true), false);
+  assert.equal(shouldAutoDismissTodoPeek({ kind: "moved", column: "progress" }, true), false);
+});
+
+test("TodoPeek and ProposalPanel wire auto-dismiss on success and keep error states visible on failure", () => {
+  const todosUi = readFileSync(new URL("../components/world/todos-ui.tsx", import.meta.url), "utf8");
+  const todoActions = readFileSync(new URL("../components/world/todo-actions.tsx", import.meta.url), "utf8");
+  assert.match(todoActions, /onDecided\("approved"\)/);
+  assert.match(todoActions, /onDecided\("dismissed"\)/);
+  assert.match(todosUi, /shouldAutoDismissTodoPeek\(outcome, true\)\) onClose\(\)/);
+  assert.match(todosUi, /shouldAutoDismissTodoPeek\(\{ kind: kind \?\? "dismissed" \}, true\)\) onClose\(\)/);
+  assert.match(todosUi, /setError\(failureMessage\)/);
+  assert.match(todosUi, /<InlineError className="mt-4">\{error\}<\/InlineError>/);
 });

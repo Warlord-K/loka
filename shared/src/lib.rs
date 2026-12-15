@@ -63,6 +63,7 @@ pub mod test_db;
 pub mod redaction;
 pub mod text;
 pub mod shell;
+pub mod factory_reset;
 pub mod withdraw;
 pub mod terminal;
 pub mod slack;

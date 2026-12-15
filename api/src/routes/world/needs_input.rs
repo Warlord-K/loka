@@ -1,10 +1,7 @@
 #[allow(unused_imports)]
 use super::*;
 
-use loka_shared::world::{
-    ChatInputAnchor, DismissAllInputResult, INPUT_RESOLUTION_DISMISSED, INPUT_RESOLUTION_QUOTED_REPLY,
-    INPUT_RESOLUTION_REPLIED, InputTag,
-};
+use loka_shared::world::{ChatInputAnchor, DismissAllInputResult, INPUT_RESOLUTION_DISMISSED, InputTag};
 
 pub async fn list_agent_needs_input(
     State(state): State<AppState>,
@@ -225,17 +222,9 @@ pub(super) async fn settle_inputs_for_reply(
     quote: Option<&Value>,
     text: &str,
 ) {
-    if let Some(card) = answers {
-        let _ = state.world.emit_message_input_state(card, Some(viewer)).await;
-    }
-    if let Some(root) = reply_to {
-        let _ = state
-            .world
-            .auto_resolve_referenced_inputs(agent_id, viewer, &[root], INPUT_RESOLUTION_REPLIED)
-            .await;
-    }
     let mut refs: Vec<String> = Vec::new();
-    if let Some(source) = quote.and_then(|q| q.get("source")).and_then(Value::as_str) {
+    let quoted_source = quote.and_then(|q| q.get("source")).and_then(Value::as_str);
+    if let Some(source) = quoted_source {
         if let Some(token) = source.strip_prefix("msg:").or_else(|| source.strip_prefix("MSG:")) {
             if !token.to_ascii_lowercase().starts_with("ch") {
                 refs.push(token.to_string());
@@ -247,14 +236,24 @@ pub(super) async fn settle_inputs_for_reply(
             refs.push(token);
         }
     }
-    if !refs.is_empty() {
-        if let Ok(ids) = state.world.resolve_agent_message_refs(agent_id, &refs).await {
-            if !ids.is_empty() {
-                let _ = state
-                    .world
-                    .auto_resolve_referenced_inputs(agent_id, viewer, &ids, INPUT_RESOLUTION_QUOTED_REPLY)
-                    .await;
+    let req = loka_shared::world::ReplyAttention {
+        agent_id,
+        viewer,
+        answers,
+        reply_to,
+        quoted_msg_refs: refs,
+        quoted_source,
+        text,
+        up_to_seq: None,
+    };
+    match state.world.settle_reply_attention(req).await {
+        Ok(settlement) => {
+            if settlement.remaining_open_anchors > 0 && !text.trim().is_empty() {
+                crate::input_resolver::schedule(state.world.clone(), agent_id, viewer, text);
             }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, agent_id = %agent_id, "failed to settle reply attention");
         }
     }
 }

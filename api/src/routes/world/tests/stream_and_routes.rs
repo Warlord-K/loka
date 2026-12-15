@@ -501,4 +501,123 @@ mod milestone_route_tests {
         sqlx::query("DELETE FROM users WHERE id = $1").bind(user).execute(state.db.pool()).await?;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn notifications_seen_preserves_fyi_on_legacy_seq_and_requires_explicit_all() -> anyhow::Result<()> {
+        let Some(url) = loka_shared::test_db::url().await? else {
+            return Ok(());
+        };
+        let state = state(&url).await?;
+        let tag = Uuid::new_v4().simple().to_string();
+        let user: Uuid = sqlx::query_scalar("INSERT INTO users (email, world_role) VALUES ($1, 'admin') RETURNING id")
+            .bind(format!("seen-{tag}@test.dev"))
+            .fetch_one(state.db.pool())
+            .await?;
+        sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'owner')")
+            .bind(loka_shared::orgs::DEFAULT_ORG)
+            .bind(user)
+            .execute(state.db.pool())
+            .await?;
+        sqlx::query("UPDATE users SET active_org_id = $2 WHERE id = $1")
+            .bind(user)
+            .bind(loka_shared::orgs::DEFAULT_ORG)
+            .execute(state.db.pool())
+            .await?;
+        let agent_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id) VALUES ($1, 'SeenA', 'claude', 'haiku', $2, $3) RETURNING id",
+        )
+        .bind(format!("seen-a-{tag}"))
+        .bind(user)
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(state.db.pool())
+        .await?;
+        let agent_b: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id) VALUES ($1, 'SeenB', 'claude', 'haiku', $2, $3) RETURNING id",
+        )
+        .bind(format!("seen-b-{tag}"))
+        .bind(user)
+        .bind(loka_shared::orgs::DEFAULT_ORG)
+        .fetch_one(state.db.pool())
+        .await?;
+        let viewer = Viewer {
+            user,
+            org: Some(loka_shared::orgs::DEFAULT_ORG),
+            role: Role::Admin,
+            org_role: Some(loka_shared::orgs::OrgRole::Owner),
+            instance_admin: false,
+        };
+        let ask_id = Uuid::new_v4();
+        state
+            .world
+            .emit(
+                loka_shared::world::NewEvent::new("attention.requested")
+                    .agent(agent_a)
+                    .payload(json!({ "text": "Approve?", "message_id": ask_id })),
+                None,
+            )
+            .await?;
+        state
+            .world
+            .emit(
+                loka_shared::world::NewEvent::new("message.created")
+                    .agent(agent_a)
+                    .payload(json!({ "author_kind": "agent", "body": "FYI A" })),
+                None,
+            )
+            .await?;
+        let seq_b = state
+            .world
+            .emit(
+                loka_shared::world::NewEvent::new("message.created")
+                    .agent(agent_b)
+                    .payload(json!({ "author_kind": "agent", "body": "FYI B" })),
+                None,
+            )
+            .await?;
+        assert_eq!(state.world.notifications(user, Some(loka_shared::orgs::DEFAULT_ORG), 50, false).await?.unread, 3);
+
+        let legacy_seq: notifications::Seen = serde_json::from_value(json!({ "seq": seq_b }))?;
+        let status = notifications_seen(State(state.clone()), Extension(UserId(user)), Extension(viewer.clone()), Json(legacy_seq))
+            .await
+            .map_err(|s| anyhow::anyhow!("unexpected status {s}"))?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            state.world.notifications(user, Some(loka_shared::orgs::DEFAULT_ORG), 50, false).await?.unread,
+            3,
+            "legacy {{seq}} payload from shipped iOS/Watch clients must never clear FYI items",
+        );
+
+        let empty: notifications::Seen = serde_json::from_value(json!({}))?;
+        let err = notifications_seen(State(state.clone()), Extension(UserId(user)), Extension(viewer.clone()), Json(empty))
+            .await
+            .unwrap_err();
+        assert_eq!(err, StatusCode::BAD_REQUEST);
+        assert_eq!(state.world.notifications(user, Some(loka_shared::orgs::DEFAULT_ORG), 50, false).await?.unread, 3);
+
+        let legacy_agent: notifications::Seen = serde_json::from_value(json!({ "agent_id": agent_a }))?;
+        let status = notifications_seen(State(state.clone()), Extension(UserId(user)), Extension(viewer.clone()), Json(legacy_agent))
+            .await
+            .map_err(|s| anyhow::anyhow!("unexpected status {s}"))?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            state.world.notifications(user, Some(loka_shared::orgs::DEFAULT_ORG), 50, false).await?.unread,
+            2,
+            "legacy {{agent_id}} clears only that agent's FYI while preserving ask and other agents",
+        );
+
+        let explicit_all: notifications::Seen = serde_json::from_value(json!({ "scope": "all", "seq": seq_b }))?;
+        let status = notifications_seen(State(state.clone()), Extension(UserId(user)), Extension(viewer), Json(explicit_all))
+            .await
+            .map_err(|s| anyhow::anyhow!("unexpected status {s}"))?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let remaining = state.world.notifications(user, Some(loka_shared::orgs::DEFAULT_ORG), 50, false).await?;
+        assert_eq!(remaining.items.iter().map(|i| i.kind.as_str()).collect::<Vec<_>>(), vec!["ask"]);
+
+        sqlx::query("DELETE FROM agent_profiles WHERE id = ANY($1)")
+            .bind(vec![agent_a, agent_b])
+            .execute(state.db.pool())
+            .await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(user).execute(state.db.pool()).await?;
+        Ok(())
+    }
 }

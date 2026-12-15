@@ -210,7 +210,8 @@ pub fn diagnose(end: &RunEnd) -> Diagnosis {
     let error = end.error.map(str::trim).filter(|error| !error.is_empty());
     let (cause, failure, stage, reason, resets_at) = match error {
         Some(error) => {
-            let raw = error.split(FRIENDLY_MARK).last().unwrap_or(error);
+            let cleaned = cli_errors::strip_ansi(error);
+            let raw = cleaned.split(FRIENDLY_MARK).last().unwrap_or(&cleaned);
             let lower = raw.to_ascii_lowercase();
             let first = first_line(raw, 200);
             if update_pause(raw) {
@@ -515,5 +516,15 @@ mod tests {
         assert!(prompt.contains("step 4"));
         assert!(prompt.contains("abcdef123456"));
         assert!(!prompt.contains('\u{2014}'));
+    }
+    #[test]
+    fn ansi_wrapped_codex_credit_error_diagnoses_as_billing_not_raw_cli_error() {
+        let raw = "\u{1b}[31mERROR:\u{1b}[0m \u{1b}[1mYour workspace is out of credits\u{1b}[0m";
+        let diag = diagnose(&end(Some(raw), "", 4));
+        assert_eq!(diag.cause, Cause::CliError);
+        assert_eq!(diag.failure.as_deref(), Some("billing"));
+        assert!(!diag.transient());
+        assert!(diag.reason.starts_with("The provider account is out of credits or billing failed."));
+        assert!(!diag.reason.contains('\u{1b}'));
     }
 }

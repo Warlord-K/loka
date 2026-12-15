@@ -3,7 +3,7 @@
 import { SOLO } from "@/lib/edition";
 import { AgentFace, PlayerAvatar, usePortrait } from "./channel-ui";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { ArrowsClockwise, Broom, Camera, HandPalm, Buildings, ClockCounterClockwise, Code, Crown, Database, Desktop, DeviceMobile, LockKey, Package, Plugs, Star, UserPlus, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SignOut, SpeakerHigh, TerminalWindow, UserCircle, UsersThree, Check } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, ArrowsClockwise, Broom, Camera, HandPalm, Buildings, ClockCounterClockwise, Code, Crown, Database, Desktop, DeviceMobile, LockKey, Package, Plugs, Star, UserPlus, Key, Keyboard, ListChecks, Microphone, Palette, Play, Plus, Scroll, ShareNetwork, SignOut, SpeakerHigh, TerminalWindow, UserCircle, UsersThree, Check } from "@phosphor-icons/react";
 import { GitHubMark } from "../brand-marks";
 import { AvatarPickerModal } from "./avatar-picker-modal";
 import { useAvatar } from "@/lib/avatars";
@@ -34,6 +34,7 @@ import { ApiTokensSection } from "./api-tokens";
 import { SharedKitsSection } from "./kits-ui";
 import { InputTagsSettingsSection } from "./chat-input-anchors";
 import { StorageSection } from "./storage-ui";
+import { FactoryResetSection } from "./factory-reset-ui";
 import { useDarkPalette, useThemeMode, type ThemeMode } from "./theme";
 import { DARK_PALETTES } from "@/lib/theme";
 import { previewSound, SOUND_KINDS, useSoundPrefs } from "./sounds";
@@ -627,6 +628,7 @@ export function YouPanel({
         { id: "tokens", label: SOLO ? "Connect other tools" : "API tokens", group: "Connections", icon: Code, keywords: "mcp claude cursor api tokens" },
         { id: "pro", label: "Loka Pro", group: "Account", icon: Crown, keywords: "pro team organizations iphone ipad watch share waitlist" },
         canWrite && { id: "storage", label: "Storage", group: "Account", icon: Broom, keywords: "space size cleanup clean delete old disk usage tidy" },
+        canWrite && { id: "reset", label: "Factory reset", group: "Account", icon: ArrowCounterClockwise, keywords: "factory reset wipe workspace start fresh clear data onboarding" },
         { id: "appearance", label: "Appearance", group: "Preferences", icon: Palette, keywords: "theme dark light palette deep ink espresso pine classic warm plum charcoal art new art preview style chat thinking reasoning thoughts" },
         { id: "sounds", label: "Sounds & music", group: "Preferences", icon: SpeakerHigh, keywords: "volume audio music player playlist youtube" },
         canWrite && { id: "terminal", label: "Terminal", group: "Preferences", icon: TerminalWindow, keywords: "terminal shell font family monospace close minimize minimise ask running close all" },
@@ -1083,6 +1085,11 @@ export function YouPanel({
       )}
 
       {active === "storage" && canWrite && <StorageSection />}
+      {active === "reset" && canWrite && (
+        <SettingsGroup title="Factory reset" description="Wipe this workspace and start fresh.">
+          <FactoryResetSection />
+        </SettingsGroup>
+      )}
       {active === "appearance" && <AppearancePage newArt={!!me?.new_art} onNewArt={onNewArt} />}
       {active === "sounds" && <SoundsPage musicOpen={musicOpen} onToggleMusic={onToggleMusic} />}
       {active === "terminal" && canWrite && <TerminalPage meId={me?.id ?? null} />}

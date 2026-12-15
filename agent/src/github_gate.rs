@@ -14,12 +14,14 @@ use uuid::Uuid;
 
 pub const SOCKET_ENV: &str = "WORLD_GITHUB_GATE";
 pub const SHIMS_ENV: &str = "WORLD_GITHUB_SHIMS";
+pub const ORIG_ZDOTDIR_ENV: &str = "LOKA_ORIG_ZDOTDIR";
 pub const HIDDEN_LOGINS: &[&str] = &["~/.config/gh", "~/.git-credentials", "~/.config/git/credentials"];
-pub const PROMPT_NOTE: &str = "GitHub in this run goes through Loka: `gh` and `git` work only for this quest's repository. Use `gh` for pull requests, issues, checks, workflow runs, `gh api repos/{owner}/{repo}/...` and `gh api graphql` on this repository, which also make commits, move or delete branches, change files and resolve review threads through GitHub (createCommitOnBranch and contents commits are signed by GitHub, REST git/commits ones are not). `git clone`, `git fetch`, `git ls-remote` and `git push` of your own branches work; `git pull` does not (fetch, then merge or rebase), and pushing the default branch or tags is refused. When a command is refused, the message says what is allowed: do not look for another way around it.";
+pub const PROMPT_NOTE: &str = "GitHub in this run goes through Loka: `gh` and `git` work only for this quest's repository. Use `gh` (or `attach_repo` first on repo-less quests) for connected repos, and external GitHub MCP tools only for cross-repo reads outside the attached repo. Use `gh` for pull requests, issues, checks, workflow runs, `gh api repos/{owner}/{repo}/...` and `gh api graphql` on this repository, which also make commits, move or delete branches, change files and resolve review threads through GitHub (createCommitOnBranch and contents commits are signed by GitHub, REST git/commits ones are not). `git clone`, `git fetch`, `git ls-remote` and `git push` of your own branches work; `git pull` does not (fetch, then merge or rebase), and pushing the default branch or tags is refused. When a command is refused, the message says what is allowed: do not look for another way around it.";
 
-pub const PROMPT_NOTE_NO_REPO: &str = "GitHub in this run goes through Loka, and no repository is attached to this quest yet, so `gh` has no repo-scoped token yet. If this work needs a connected GitHub repository, call `attach_repo` with `owner/repo` to attach it and unlock `gh` and `git` right away without restarting.";
+pub const PROMPT_NOTE_NO_REPO: &str = "GitHub in this run goes through Loka, and no repository is attached to this quest yet, so `gh` has no repo-scoped token yet. If this work needs a connected GitHub repository, call `attach_repo` with `owner/repo` to attach it and unlock `gh` and `git` right away without restarting. Use `gh` (or `attach_repo` first on repo-less quests) for connected repos, and external GitHub MCP tools only for cross-repo reads outside the attached repo.";
 
 const TOOLS: [&str; 2] = ["gh", "git"];
+const ZDOT_FILES: [&str; 4] = [".zshenv", ".zprofile", ".zshrc", ".zlogin"];
 const TEMP_PREFIX: &str = "loka-github-";
 const NETWORK: [&str; 5] = ["fetch", "push", "ls-remote", "pull", "clone"];
 const REQUEST_LIMIT: u64 = 2 * 1024 * 1024;
@@ -184,6 +186,43 @@ pub fn path_with_shims(shims: &str, path: Option<&std::ffi::OsStr>) -> OsString 
     std::env::join_paths(dirs).unwrap_or_else(|_| OsString::from(shims))
 }
 
+fn zdot_script(rc: &str) -> String {
+    format!(
+        "if [ -n \"${{{ORIG_ZDOTDIR_ENV}:-}}\" ] && [ -r \"${{{ORIG_ZDOTDIR_ENV}}}/{rc}\" ]; then\n\
+           . \"${{{ORIG_ZDOTDIR_ENV}}}/{rc}\"\n\
+         elif [ -z \"${{{ORIG_ZDOTDIR_ENV}:-}}\" ] && [ -r \"${{HOME}}/{rc}\" ]; then\n\
+           . \"${{HOME}}/{rc}\"\n\
+         fi\n\
+         if [ -n \"${{{SHIMS_ENV}:-}}\" ]; then\n\
+           case \":${{PATH}}:\" in\n\
+             \":${{{SHIMS_ENV}}}:\"*) ;;\n\
+             *) PATH=\"${{{SHIMS_ENV}}}:${{PATH}}\"; export PATH ;;\n\
+           esac\n\
+         fi\n"
+    )
+}
+
+fn install_zdot(shims: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let zdot = shims.join("zdot");
+    std::fs::create_dir_all(&zdot)?;
+    std::fs::set_permissions(&zdot, std::fs::Permissions::from_mode(0o755))?;
+    for rc in ZDOT_FILES {
+        let path = zdot.join(rc);
+        std::fs::write(&path, zdot_script(rc))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+    }
+    Ok(())
+}
+
+fn strip_host_shims(cmd: &mut tokio::process::Command) {
+    let existing = cmd.as_std().get_envs().find(|(name, _)| *name == "PATH").and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string));
+    let host = std::env::var_os("PATH");
+    if let Some(cleaned) = path_without_stale_shims(existing.as_deref().or(host.as_deref())) {
+        cmd.env("PATH", cleaned);
+    }
+}
+
 pub fn give_shims(cmd: &mut tokio::process::Command, environment: &BTreeMap<String, String>) -> bool {
     let existing = cmd.as_std().get_envs().find(|(name, _)| *name == "PATH").and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string));
     let host = std::env::var_os("PATH");
@@ -196,6 +235,19 @@ pub fn give_shims(cmd: &mut tokio::process::Command, environment: &BTreeMap<Stri
     };
     let path = path_with_shims(shims, current);
     cmd.env("PATH", path).env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN");
+    let zdot = Path::new(shims).join("zdot");
+    if zdot.is_dir() {
+        let existing_zdot = cmd
+            .as_std()
+            .get_envs()
+            .find(|(name, _)| *name == "ZDOTDIR")
+            .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+            .or_else(|| std::env::var_os("ZDOTDIR"));
+        if let Some(orig) = existing_zdot.filter(|orig| !orig.is_empty() && Path::new(orig) != zdot) {
+            cmd.env(ORIG_ZDOTDIR_ENV, orig);
+        }
+        cmd.env("ZDOTDIR", &zdot);
+    }
     true
 }
 
@@ -229,6 +281,7 @@ pub async fn start(root: &Path) -> Result<()> {
             std::os::unix::fs::symlink(&exe, &shim).with_context(|| format!("could not link the GitHub shim at {}", shim.display()))?;
         }
     }
+    install_zdot(&shims)?;
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))?;
@@ -387,6 +440,7 @@ async fn gh_command(cwd: &Path, repo: &str) -> tokio::process::Command {
         .env("NO_COLOR", "1")
         .env_remove("GH_ENTERPRISE_TOKEN")
         .env_remove("GITHUB_ENTERPRISE_TOKEN");
+    strip_host_shims(&mut cmd);
     cmd
 }
 
@@ -413,26 +467,46 @@ async fn serve_git(grant: &Grant, fence: &Fence, cwd: &Path, args: &[String]) ->
     let Some((sub, sub_args)) = rest.split_first() else {
         return Reply::Local;
     };
-    if !dir.starts_with(&grant.workdir) {
+    if !inside(&dir, &grant.files) {
         return Reply::Local;
     }
-    let Some(top) = git_line(&dir, &["rev-parse", "--show-toplevel"]).await.and_then(|top| PathBuf::from(top).canonicalize().ok()) else {
-        return Reply::Local;
+    let top = match git_line(&dir, &["rev-parse", "--show-toplevel"]).await.and_then(|top| PathBuf::from(top).canonicalize().ok()) {
+        Some(top) => Some(top),
+        None if git_line(&dir, &["rev-parse", "--is-bare-repository"]).await.as_deref() == Some("true") => {
+            git_line(&dir, &["rev-parse", "--git-dir"])
+                .await
+                .map(|git_dir| {
+                    let path = PathBuf::from(git_dir);
+                    if path.is_absolute() { path } else { dir.join(path) }
+                })
+                .and_then(|path| path.canonicalize().ok())
+        }
+        None => None,
     };
-    if !top.starts_with(&grant.workdir) {
-        return Reply::Local;
-    }
+    let run_dir = match top {
+        Some(top) => {
+            if !inside(&top, &grant.files) {
+                return Reply::Local;
+            }
+            top
+        }
+        None if *sub == "ls-remote" => dir.clone(),
+        None => return Reply::Local,
+    };
     let parsed = match parse_network(sub, sub_args) {
         Ok(parsed) => parsed,
         Err(message) => return refused(message),
     };
-    let current = git_line(&top, &["symbolic-ref", "--short", "-q", "HEAD"]).await;
+    let current = git_line(&run_dir, &["symbolic-ref", "--short", "-q", "HEAD"]).await;
     let remote = match parsed.remote.clone() {
         Some(remote) => remote,
-        None => default_remote(&top, sub, current.as_deref()).await,
+        None => default_remote(&run_dir, sub, current.as_deref()).await,
     };
-    let urls = remote_urls(&top, &remote, sub == "push").await;
-    let matching = urls.iter().filter(|url| repo_of_url(url).is_some_and(|found| found.eq_ignore_ascii_case(repo))).count();
+    let urls = remote_urls(&run_dir, &remote, sub == "push").await;
+    let matching = urls
+        .iter()
+        .filter(|url| strict_github_clone_repo(url).is_some_and(|found| found.eq_ignore_ascii_case(repo)))
+        .count();
     if matching == 0 {
         return Reply::Local;
     }
@@ -444,7 +518,7 @@ async fn serve_git(grant: &Grant, fence: &Fence, cwd: &Path, args: &[String]) ->
     }
     if sub == "push" {
         let mut protected = base_protected;
-        if let Some(head) = git_line(&top, &["symbolic-ref", "--short", "-q", &format!("refs/remotes/{remote}/HEAD")]).await {
+        if let Some(head) = git_line(&run_dir, &["symbolic-ref", "--short", "-q", &format!("refs/remotes/{remote}/HEAD")]).await {
             protected.push(head.strip_prefix(&format!("{remote}/")).unwrap_or(&head).to_string());
         }
         let targets = match push_targets(&parsed.refspecs, current.as_deref()) {
@@ -456,15 +530,16 @@ async fn serve_git(grant: &Grant, fence: &Fence, cwd: &Path, args: &[String]) ->
         }
         for spec in &parsed.refspecs {
             let source = spec.trim_start_matches('+').split(':').next().unwrap_or_default();
-            if !source.is_empty() && !source.starts_with("refs/") && git_line(&top, &["rev-parse", "--verify", "-q", &format!("refs/tags/{source}")]).await.is_some() {
+            if !source.is_empty() && !source.starts_with("refs/") && git_line(&run_dir, &["rev-parse", "--verify", "-q", &format!("refs/tags/{source}")]).await.is_some() {
                 return refused("pushing tags is not allowed from a run");
             }
         }
-        if fence.stopped().await {
-            return refused(STOPPED);
-        }
     }
-    let mut cmd = crate::cli::workspace_command("git", &top).await;
+    if fence.stopped().await {
+        return refused(STOPPED);
+    }
+    let mut cmd = crate::cli::workspace_command("git", &run_dir).await;
+    strip_host_shims(&mut cmd);
     crate::git::workspace::append_git_config(
         &mut cmd,
         &[("url.https://github.com/.insteadOf", "git@github.com:"), ("url.https://github.com/.insteadOf", "ssh://git@github.com/")],
@@ -519,6 +594,7 @@ async fn serve_git_clone(grant: &Grant, fence: &Fence, repo: &str, cwd: &Path, a
         return refused(STOPPED);
     }
     let mut cmd = crate::cli::workspace_command("git", &dir).await;
+    strip_host_shims(&mut cmd);
     cmd.env_remove("GIT_WORK_TREE").env_remove("GIT_DIR");
     for arg in clone_command_args(&parsed.flags, &canonical_repo, parsed.target.as_deref()) {
         cmd.arg(arg);
@@ -1709,6 +1785,10 @@ fn git_globals(args: &[String]) -> Result<(Vec<String>, &[String]), String> {
                 dirs.push(args.get(index + 1).cloned().ok_or("-C needs a folder")?);
                 index += 2;
             }
+            other if other.starts_with("-C") && other.len() > 2 => {
+                dirs.push(other[2..].to_string());
+                index += 1;
+            }
             "-P" | "--no-pager" | "--no-optional-locks" => index += 1,
             other if other.starts_with('-') => return Err(format!("git {other} before fetch or push is not available for GitHub here; use -C only.")),
             _ => break,
@@ -2659,6 +2739,108 @@ mod tests {
         );
         let _ = child.kill();
         let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[tokio::test]
+    async fn git_fetch_and_ls_remote_work_in_temp_clones_and_keep_cross_repo_fail_closed() {
+        let base = std::env::temp_dir().join(format!("github-gate-fetch-{}", Uuid::new_v4().simple()));
+        let work = base.join("quest");
+        let temp = base.join("temp");
+        let attached_clone = temp.join("attached");
+        let other_clone = temp.join("other");
+        let outside = base.join("outside");
+        for dir in [&work, &attached_clone, &other_clone, &outside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for (dir, url) in [
+            (&work, "https://github.com/Acme/Widgets.git"),
+            (&attached_clone, "https://github.com/Acme/Widgets.git"),
+            (&other_clone, "https://github.com/Other/Secret.git"),
+            (&outside, "https://github.com/Acme/Widgets.git"),
+        ] {
+            assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(dir).status().unwrap().success());
+            assert!(std::process::Command::new("git").args(["remote", "add", "origin", url]).current_dir(dir).status().unwrap().success());
+        }
+        let work_real = work.canonicalize().unwrap();
+        let temp_real = temp.canonicalize().unwrap();
+        let attached_real = attached_clone.canonicalize().unwrap();
+        let other_real = other_clone.canonicalize().unwrap();
+        let outside_real = outside.canonicalize().unwrap();
+        let grant = Grant {
+            repo: Some(REPO.into()),
+            workdir: work_real.clone(),
+            files: vec![work_real.clone(), temp_real.clone()],
+            protected: words("main"),
+        };
+        let stopped = Reply::Refused { message: STOPPED.into() };
+        let f = fence(Some(false));
+
+        assert_eq!(serve_git(&grant, &f, &work_real, &words("fetch origin refs/pull/397/head")).await, stopped);
+        assert_eq!(serve_git(&grant, &f, &attached_real, &words("fetch origin refs/pull/397/head")).await, stopped);
+        assert_eq!(
+            serve_git(&grant, &f, &work_real, &["-C".into(), attached_real.display().to_string(), "fetch".into(), "origin".into(), "refs/pull/397/head".into()]).await,
+            stopped
+        );
+        assert_eq!(
+            serve_git(&grant, &f, &work_real, &[format!("-C{}", attached_real.display()), "fetch".into(), "origin".into(), "main".into()]).await,
+            stopped
+        );
+        assert_eq!(
+            serve_git(&grant, &f, &temp_real, &words("ls-remote https://github.com/Acme/Widgets.git HEAD")).await,
+            stopped
+        );
+
+        assert_eq!(serve_git(&grant, &f, &other_real, &words("fetch origin main")).await, Reply::Local);
+        assert_eq!(serve_git(&grant, &f, &work_real, &words("fetch https://github.com/Other/Secret.git main")).await, Reply::Local);
+        assert_eq!(serve_git(&grant, &f, &work_real, &words("fetch https://github.com/Acme/Widgets/../../Other/Secret.git main")).await, Reply::Local);
+        assert_eq!(serve_git(&grant, &f, &temp_real, &words("ls-remote https://github.com/Other/Secret.git HEAD")).await, Reply::Local);
+        assert_eq!(serve_git(&grant, &f, &outside_real, &words("fetch origin main")).await, Reply::Local);
+        assert_eq!(
+            serve_gh(&grant, &f, &work_real, &words("auth git-credential get"), Some("protocol=https\nhost=github.com\n\n".into())).await,
+            Reply::Refused { message: ALLOWED.into() }
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn give_shims_preserves_git_shim_ahead_of_macos_login_shell_path_helper() {
+        let base = std::env::temp_dir().join(format!("github-gate-zdot-{}", Uuid::new_v4().simple()));
+        let shims = base.join("bin");
+        std::fs::create_dir_all(&shims).unwrap();
+        for tool in TOOLS {
+            let path = shims.join(tool);
+            std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        install_zdot(&shims).unwrap();
+
+        let env = BTreeMap::from([(SHIMS_ENV.to_string(), shims.display().to_string())]);
+        let mut cmd = tokio::process::Command::new("/bin/zsh");
+        assert!(give_shims(&mut cmd, &env));
+        let envs: BTreeMap<String, Option<String>> = cmd
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v.and_then(|v| v.to_str()).map(String::from))))
+            .collect();
+        let zdot = shims.join("zdot");
+        assert_eq!(envs.get("ZDOTDIR").cloned().flatten().as_deref(), Some(zdot.to_str().unwrap()));
+
+        #[cfg(target_os = "macos")]
+        {
+            let out = std::process::Command::new("/bin/zsh")
+                .args(["-l", "-c", "command -v git"])
+                .env("PATH", envs.get("PATH").cloned().flatten().unwrap_or_default())
+                .env(SHIMS_ENV, shims.display().to_string())
+                .env("ZDOTDIR", &zdot)
+                .env("HOME", &base)
+                .output()
+                .unwrap();
+            let resolved = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            assert_eq!(resolved, shims.join("git").display().to_string(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+        }
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

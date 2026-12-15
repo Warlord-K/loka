@@ -173,6 +173,7 @@ pub fn run() {
             pause_runner,
             resume_runner,
             disconnect_device,
+            factory_reset_local,
             choose_repository,
             open_runner_logs,
             set_start_at_login,
@@ -671,6 +672,83 @@ async fn resume_runner(window: WebviewWindow) -> Result<DesktopStatus, String> {
 async fn disconnect_device(window: WebviewWindow) -> Result<DesktopStatus, String> {
     require_trusted(&window)?;
     Err("Loka runs your agents on this Mac, so it stays connected. Pause the runner instead.".into())
+}
+
+const RUNNER_RESET_DIRS: &[&str] = &[
+    "workspaces",
+    "leases",
+    "caches",
+    "outbox",
+    "memory",
+    "omp-sessions",
+    "trash",
+    "browser",
+    "tmp",
+];
+
+fn remove_scoped_entry(path: &Path) -> Result<bool, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(display_error(err)),
+    };
+    if meta.file_type().is_symlink() || meta.is_file() {
+        std::fs::remove_file(path).map_err(display_error)?;
+    } else if meta.is_dir() {
+        std::fs::remove_dir_all(path).map_err(display_error)?;
+    }
+    Ok(true)
+}
+
+fn wipe_local_runner_data(root: &Path, wipe_connections_and_keys: bool) -> Result<usize, String> {
+    if root.as_os_str().is_empty() || root.parent().is_none() {
+        return Err("Refusing to wipe an invalid app data directory.".into());
+    }
+    if std::env::var_os("HOME").is_some_and(|home| Path::new(&home) == root) {
+        return Err("Refusing to wipe the home directory.".into());
+    }
+    let runner = root.join("runner");
+    let mut removed = 0usize;
+    if runner.exists() {
+        for name in RUNNER_RESET_DIRS {
+            if remove_scoped_entry(&runner.join(name))? {
+                removed += 1;
+            }
+        }
+        if remove_scoped_entry(&runner.join(SLACK_STATUS_FILE))? {
+            removed += 1;
+        }
+    }
+    if wipe_connections_and_keys && remove_scoped_entry(&root.join(SLACK_KEY_FILE))? {
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+async fn factory_reset_local(window: WebviewWindow, wipe_connections_and_keys: bool) -> Result<DesktopStatus, String> {
+    require_trusted(&window)?;
+    let app = window.app_handle();
+    let state = app.state::<NativeState>();
+    let paired = state.config.lock().map_err(lock_error)?.runner_id.is_some();
+    crate::workbench::close_all(app);
+    let _ = crate::browser::browser_close(app.clone(), None);
+    stop_worker(app);
+    if wipe_connections_and_keys {
+        stop_slack(app);
+    }
+    wipe_local_runner_data(&state.root, wipe_connections_and_keys)?;
+    let runner = state.root.join("runner");
+    ensure_private_dir(&runner).map_err(display_error)?;
+    if wipe_connections_and_keys {
+        let mut config = state.config.lock().map_err(lock_error)?;
+        config.slack_enabled = false;
+        save_config(&state.config_path, &config).map_err(display_error)?;
+    }
+    if paired {
+        let _ = start_worker(app);
+    }
+    status(&window).await
 }
 
 #[tauri::command]
@@ -2038,5 +2116,36 @@ mod tests {
             .status()
             .unwrap();
         assert!(!status.success());
+    }
+
+    #[test]
+    fn kit_deep_links_validate_schemes_tokens_and_source_urls() {
+        let token = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6";
+        assert_eq!(
+            kit_deep_link(&Url::parse(&format!("loka://kit/{token}")).unwrap()).as_deref(),
+            Some(token)
+        );
+        assert_eq!(
+            kit_deep_link(&Url::parse(&format!(
+                "lokapro://kit/{token}?url=https%3A%2F%2Floka.ygpt.dev%2Fkit%2F{token}%3Ffrom%3Dshare"
+            )).unwrap()).as_deref(),
+            Some(format!("https://loka.ygpt.dev/kit/{token}").as_str())
+        );
+        assert_eq!(
+            kit_deep_link(&Url::parse(&format!(
+                "karnaworld://kit/{token}?url=http%3A%2F%2F127.0.0.1%3A3000%2Fkit%2F{token}"
+            )).unwrap()).as_deref(),
+            Some(format!("http://127.0.0.1:3000/kit/{token}").as_str())
+        );
+        assert!(kit_deep_link(&Url::parse("loka://kit/short").unwrap()).is_none());
+        assert!(kit_deep_link(&Url::parse(&format!(
+            "loka://kit/{token}?url=http%3A%2F%2Fevil.example%2Fkit%2F{token}"
+        )).unwrap()).is_none());
+        assert!(kit_deep_link(&Url::parse(&format!(
+            "loka://kit/{token}?url=https%3A%2F%2Fuser:pass@loka.ygpt.dev%2Fkit%2F{token}"
+        )).unwrap()).is_none());
+        assert!(kit_deep_link(&Url::parse(&format!(
+            "loka://kit/{token}?url=https%3A%2F%2Floka.ygpt.dev%2Fkit%2Fzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+        )).unwrap()).is_none());
     }
 }

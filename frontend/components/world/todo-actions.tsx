@@ -86,7 +86,7 @@ function describe(p: TodoProposal): string {
 
 const FIELD = "w-full rounded-md border-2 border-w-line bg-w-field px-2 py-1 text-w-sm outline-hidden focus:border-w-ink";
 
-export function ProposalPanel({ todo, agents, onDecided }: { todo: Todo; agents: WorldAgent[]; onDecided: () => void }) {
+export function ProposalPanel({ todo, agents, onDecided }: { todo: Todo; agents: WorldAgent[]; onDecided: (kind?: "approved" | "dismissed") => void }) {
   const proposals = todo.proposals ?? [];
   const [pick, setPick] = useState(0);
   const [chosen, setChosen] = useState<Set<number>>(() => new Set([0]));
@@ -142,7 +142,7 @@ export function ProposalPanel({ todo, agents, onDecided }: { todo: Todo; agents:
     try {
       if (many) await worldApi.decideTodos(todo.id, picks.map((i) => ({ index: i, proposal: same(draftOf(i), proposals[i]) ? undefined : draftOf(i) })));
       else await worldApi.decideTodo(todo.id, pick, edited ? current : undefined);
-      onDecided();
+      onDecided("approved");
     } catch {
       setError("That did not go through, so nothing was sent. Try again.");
     } finally {
@@ -153,7 +153,7 @@ export function ProposalPanel({ todo, agents, onDecided }: { todo: Todo; agents:
     setBusy(true);
     try {
       await worldApi.clearTodoProposals(todo.id);
-      onDecided();
+      onDecided("dismissed");
     } catch {
       setError("Could not clear the suggestions.");
     } finally {

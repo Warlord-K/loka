@@ -14,9 +14,9 @@ export const CHANGELOG: ChangelogEntry[] = [
       "**Cmd W closes the tab in front**: it closes the focused tab or split instead of hiding the whole window, and falls back to closing the window only when no tab can close.",
       "**A new Welcome to Loka guide**: the welcome page in Pages shows how Loka works in three steps and has cards that open each part of the app. Home puts it first in Getting started, which counts setup as your first step and adds building your team.",
       "**Per-agent reasoning effort**: pick a default when creating or editing an agent. Each agent shows only the levels its coding tool and model support, shows its default in chat, and you can still change effort per message.",
-      "Select command output in chat to copy or quote it, and right-click any picture to copy it, save it, copy its link or open it full size.",
-      "Headers fold to icons in narrow splits, search fields share one compact size, agent cards show a Message button, and the town loads only when you explore it, with one Exit button and Cmd \\ to start or stop.",
-      "Condition waits and scheduled scripts finish and clean up without leaving stuck runs behind, stopping a single check keeps the wait polling, and running counts show only real agent work.",
+      "Select command output in chat to copy or quote it, right-click any picture to copy or save it, headers fold to icons in narrow splits, agent cards show a Message button, and the town loads only when you explore it.",
+      "**Cleaner notifications and chat badges**: unread counts combine agent and channel messages, reading or replying clears notifications in every open tab, Home lists each question once, and you can clear open questions older than 7 days in one click.",
+      "Settings > Factory reset wipes the workspace to start fresh, condition waits and scripts finish without stuck runs, resumed quick tasks skip extra review pauses, Mac sandboxes run heredocs and git fetches cleanly, and finishing a to-do in chat closes its popup.",
     ],
   },
   {

@@ -608,6 +608,7 @@ pub async fn serve(pid: u32, request: Request) -> Reply {
     env.insert("PATH".into(), std::env::join_paths(&path).ok().and_then(|p| p.into_string().ok()).unwrap_or_default());
     if let Some(temp) = &found.temp {
         env.insert("TMPDIR".into(), temp.display().to_string());
+        env.insert("TMPPREFIX".into(), crate::cli::zsh_tmp_prefix(temp).display().to_string());
     }
     let deadline = tokio::time::Instant::now() + RUN_LIMIT;
     let mut out = Capped::default();

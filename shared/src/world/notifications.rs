@@ -20,10 +20,162 @@ pub struct BellItem {
     pub cleared_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConversationScope {
+    Agent,
+    Channel,
+}
+
+impl ConversationScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Channel => "channel",
+        }
+    }
+}
+
 pub enum BellClear {
     All,
     Items(Vec<i64>),
+    Agent(Uuid),
     UpTo(i64),
+}
+
+pub(crate) async fn emit_notifications_sync_in(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    org_id: Option<Uuid>,
+    scope: &str,
+    scope_id: Option<Uuid>,
+    up_to_seq: Option<i64>,
+    cleared_ids: &[i64],
+) -> Result<i64> {
+    let mut payload = json!({
+        "owner_user_id": user_id,
+        "scope": scope,
+        "cleared_ids": cleared_ids,
+        "quiet": true,
+    });
+    if let Some(id) = scope_id {
+        payload["scope_id"] = json!(id);
+    }
+    if let Some(seq) = up_to_seq {
+        payload["up_to_seq"] = json!(seq);
+    }
+    if let Some(org) = org_id {
+        payload["org_id"] = json!(org);
+    }
+    let event = NewEvent::new("notifications.sync")
+        .actor(Some(user_id))
+        .payload(payload);
+    emit_in(tx, &event, None).await
+}
+
+pub(crate) async fn mark_conversation_read_in(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    scope_kind: ConversationScope,
+    scope_id: Uuid,
+    up_to_seq: Option<i64>,
+) -> Result<(i64, Option<Uuid>, Vec<i64>)> {
+    let effective_seq = match up_to_seq {
+        Some(seq) => seq,
+        None => sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(seq), 0) FROM world_events")
+            .fetch_one(&mut **tx)
+            .await?,
+    };
+    let org_id: Option<Uuid> = match scope_kind {
+        ConversationScope::Agent => sqlx::query_scalar("SELECT org_id FROM agent_profiles WHERE id = $1")
+            .bind(scope_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .flatten(),
+        ConversationScope::Channel => sqlx::query_scalar("SELECT org_id FROM channels WHERE id = $1")
+            .bind(scope_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .flatten(),
+    };
+    sqlx::query(
+        "INSERT INTO conversation_reads (user_id, scope_kind, scope_id, last_read_seq, updated_at)
+         VALUES ($1, $2, $3, $4, NOW())
+         ON CONFLICT (user_id, scope_kind, scope_id) DO UPDATE
+           SET last_read_seq = GREATEST(conversation_reads.last_read_seq, EXCLUDED.last_read_seq),
+               updated_at = NOW()",
+    )
+    .bind(user_id)
+    .bind(scope_kind.as_str())
+    .bind(scope_id)
+    .bind(effective_seq)
+    .execute(&mut **tx)
+    .await?;
+
+    let cleared_ids: Vec<i64> = match scope_kind {
+        ConversationScope::Agent => sqlx::query_scalar(
+            "UPDATE world_notifications
+                SET cleared_at = NOW()
+              WHERE user_id = $1
+                AND agent_id = $2
+                AND kind IN ('message', 'mention', 'quest', 'alert', 'reminder')
+                AND event_seq <= $3
+                AND cleared_at IS NULL
+              RETURNING id",
+        )
+        .bind(user_id)
+        .bind(scope_id)
+        .bind(effective_seq)
+        .fetch_all(&mut **tx)
+        .await?,
+        ConversationScope::Channel => {
+            let channel_last_id: Option<i64> = match up_to_seq {
+                Some(seq) => sqlx::query_scalar(
+                    "SELECT MAX((e.payload->>'message_id')::bigint)
+                       FROM world_events e
+                      WHERE e.type = 'channel.message'
+                        AND e.payload->>'channel_id' = $1::text
+                        AND e.seq <= $2
+                        AND e.payload->>'message_id' ~ '^[0-9]{1,18}$'",
+                )
+                .bind(scope_id)
+                .bind(seq)
+                .fetch_one(&mut **tx)
+                .await?,
+                None => sqlx::query_scalar("SELECT MAX(id) FROM channel_messages WHERE channel_id = $1")
+                    .bind(scope_id)
+                    .fetch_one(&mut **tx)
+                    .await?,
+            };
+            if let Some(last_id) = channel_last_id {
+                sqlx::query(
+                    "INSERT INTO channel_reads (user_id, channel_id, last_read_id) VALUES ($1, $2, $3)
+                     ON CONFLICT (user_id, channel_id) DO UPDATE
+                       SET last_read_id = GREATEST(channel_reads.last_read_id, $3)",
+                )
+                .bind(user_id)
+                .bind(scope_id)
+                .bind(last_id)
+                .execute(&mut **tx)
+                .await?;
+            }
+            sqlx::query_scalar(
+                "UPDATE world_notifications
+                    SET cleared_at = NOW()
+                  WHERE user_id = $1
+                    AND kind = 'mention'
+                    AND ref = $2::text
+                    AND event_seq <= $3
+                    AND cleared_at IS NULL
+                  RETURNING id",
+            )
+            .bind(user_id)
+            .bind(scope_id)
+            .bind(effective_seq)
+            .fetch_all(&mut **tx)
+            .await?
+        }
+    };
+    Ok((effective_seq, org_id, cleared_ids))
 }
 
 impl WorldStore {
@@ -65,30 +217,35 @@ impl WorldStore {
     pub async fn clear_notifications(&self, user_id: Uuid, org: Option<Uuid>, which: BellClear) -> Result<u64> {
         let org_key = org.unwrap_or_else(Uuid::nil);
         let is_all = matches!(which, BellClear::All);
-        let (ids, upto) = match which {
-            BellClear::All => (None, None),
-            BellClear::Items(ids) => (Some(ids), None),
-            BellClear::UpTo(seq) => (None, Some(seq)),
+        let (sync_scope, sync_scope_id, sync_upto, ids, agent_filter, upto) = match which {
+            BellClear::All => ("all", None, None, None, None, None),
+            BellClear::Items(ids) => ("items", None, None, Some(ids), None, None),
+            BellClear::Agent(aid) => ("agent", Some(aid), None, None, Some(aid), None),
+            BellClear::UpTo(seq) => ("all", None, Some(seq), None, None, Some(seq)),
         };
         let mut tx = self.pool.begin().await?;
-        let cleared: Vec<(String, Option<String>, Option<Uuid>)> = sqlx::query_as(
+        type ClearedBellRow = (i64, String, Option<String>, Option<Uuid>, Option<Uuid>);
+        let cleared: Vec<ClearedBellRow> = sqlx::query_as(
             "UPDATE world_notifications SET cleared_at = NOW()
               WHERE user_id = $1 AND org_id = $2 AND cleared_at IS NULL
                 AND ($3::BIGINT[] IS NULL OR id = ANY($3))
-                AND ($4::BIGINT IS NULL OR event_seq <= $4)
-              RETURNING kind, ref, agent_id",
+                AND ($4::UUID IS NULL OR agent_id = $4)
+                AND ($5::BIGINT IS NULL OR event_seq <= $5)
+              RETURNING id, kind, ref, agent_id, message_id",
         )
         .bind(user_id)
         .bind(org_key)
         .bind(ids)
+        .bind(agent_filter)
         .bind(upto)
         .fetch_all(&mut *tx)
         .await?;
+        let mut cleared_ids: Vec<i64> = cleared.iter().map(|(id, _, _, _, _)| *id).collect();
         let cleared_count = cleared.len() as u64;
         let mut waiting_agents: HashSet<Uuid> = cleared
             .iter()
-            .filter(|(kind, _, _)| kind == "ask")
-            .filter_map(|(_, _, aid)| *aid)
+            .filter(|(_, kind, _, _, _)| kind == "ask")
+            .filter_map(|(_, _, _, aid, _)| *aid)
             .collect();
 
         if is_all {
@@ -122,11 +279,19 @@ impl WorldStore {
                 .fetch_all(&mut *tx)
                 .await?;
             if !resolved.is_empty() {
-                let id_strings: Vec<String> = resolved.iter().map(|(id, _, _, _)| id.to_string()).collect();
-                sqlx::query("UPDATE world_notifications SET cleared_at = NOW() WHERE kind = 'ask' AND ref = ANY($1) AND cleared_at IS NULL")
-                    .bind(&id_strings)
-                    .execute(&mut *tx)
-                    .await?;
+                let resolved_uuids: Vec<Uuid> = resolved.iter().map(|(id, _, _, _)| *id).collect();
+                let id_strings: Vec<String> = resolved_uuids.iter().map(Uuid::to_string).collect();
+                let extra_cleared: Vec<i64> = sqlx::query_scalar(
+                    "UPDATE world_notifications SET cleared_at = NOW()
+                      WHERE kind = 'ask' AND cleared_at IS NULL
+                        AND (ref = ANY($1) OR message_id = ANY($2))
+                      RETURNING id",
+                )
+                .bind(&id_strings)
+                .bind(&resolved_uuids)
+                .fetch_all(&mut *tx)
+                .await?;
+                cleared_ids.extend(extra_cleared);
                 let mut by_agent: HashMap<Uuid, (bool, DateTime<Utc>, Vec<Uuid>)> = HashMap::new();
                 for (msg_id, agent_id, owner_id, at) in resolved {
                     waiting_agents.insert(agent_id);
@@ -158,19 +323,34 @@ impl WorldStore {
         } else {
             let ask_ids: Vec<Uuid> = cleared
                 .iter()
-                .filter(|(kind, _, _)| kind == "ask")
-                .filter_map(|(_, reference, _)| reference.as_deref().and_then(|raw| raw.parse::<Uuid>().ok()))
+                .filter(|(_, kind, _, _, _)| kind == "ask")
+                .filter_map(|(_, _, reference, _, msg_id)| {
+                    (*msg_id).or_else(|| reference.as_deref().and_then(|raw| raw.parse::<Uuid>().ok()))
+                })
                 .collect();
             if !ask_ids.is_empty() {
                 let sql = format!(
-                    "UPDATE agent_messages m
+                    "WITH targets AS (
+                        SELECT m.id, m.agent_id, m.run_id
+                          FROM agent_messages m
+                         WHERE m.id = ANY($2)
+                     )
+                     UPDATE agent_messages m
                         SET input_resolved_at = NOW(),
                             input_resolution = $3
                        FROM agent_profiles a
                       WHERE a.id = m.agent_id
-                        AND m.id = ANY($2)
                         AND m.needs_input
                         AND m.input_resolved_at IS NULL
+                        AND (
+                            m.id = ANY($2)
+                            OR EXISTS (
+                                SELECT 1 FROM targets t
+                                 WHERE t.run_id IS NOT NULL
+                                   AND t.agent_id = m.agent_id
+                                   AND t.run_id = m.run_id
+                            )
+                        )
                         AND {}
                       RETURNING m.*, (SELECT role FROM agent_sessions s WHERE s.id = m.session_id) AS session_role",
                     crate::guests::thread_filter("a.id", "$1")
@@ -182,11 +362,19 @@ impl WorldStore {
                     .fetch_all(&mut *tx)
                     .await?;
                 if !resolved.is_empty() {
-                    let id_strings: Vec<String> = resolved.iter().map(|m| m.id.to_string()).collect();
-                    sqlx::query("UPDATE world_notifications SET cleared_at = NOW() WHERE kind = 'ask' AND ref = ANY($1) AND cleared_at IS NULL")
-                        .bind(&id_strings)
-                        .execute(&mut *tx)
-                        .await?;
+                    let resolved_uuids: Vec<Uuid> = resolved.iter().map(|m| m.id).collect();
+                    let id_strings: Vec<String> = resolved_uuids.iter().map(Uuid::to_string).collect();
+                    let extra_cleared: Vec<i64> = sqlx::query_scalar(
+                        "UPDATE world_notifications SET cleared_at = NOW()
+                          WHERE kind = 'ask' AND cleared_at IS NULL
+                            AND (ref = ANY($1) OR message_id = ANY($2))
+                          RETURNING id",
+                    )
+                    .bind(&id_strings)
+                    .bind(&resolved_uuids)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                    cleared_ids.extend(extra_cleared);
                     for message in &resolved {
                         waiting_agents.insert(message.agent_id);
                         let event = NewEvent::new("message.input_updated")
@@ -199,23 +387,126 @@ impl WorldStore {
             }
         }
 
-        tx.commit().await?;
         if !waiting_agents.is_empty() {
             let agents: Vec<Uuid> = waiting_agents.into_iter().collect();
-            let _ = self.clear_clarification_waiting(&agents).await;
+            clear_clarification_waiting_in(&mut tx, &agents).await?;
         }
+        cleared_ids.sort_unstable();
+        cleared_ids.dedup();
+        emit_notifications_sync_in(&mut tx, user_id, org, sync_scope, sync_scope_id, sync_upto, &cleared_ids).await?;
+        tx.commit().await?;
         Ok(cleared_count)
     }
 
-    pub async fn mark_agent_thread_seen(&self, user_id: Uuid, agent_id: Uuid) -> Result<()> {
-        sqlx::query(
-            "UPDATE world_notifications SET cleared_at = NOW()
-              WHERE user_id = $1 AND agent_id = $2 AND kind = 'message' AND cleared_at IS NULL",
+    pub async fn mark_conversation_read(
+        &self,
+        user_id: Uuid,
+        scope_kind: ConversationScope,
+        scope_id: Uuid,
+        up_to_seq: Option<i64>,
+    ) -> Result<Vec<i64>> {
+        let mut tx = self.pool.begin().await?;
+        let (effective_seq, org_id, cleared_ids) =
+            mark_conversation_read_in(&mut tx, user_id, scope_kind, scope_id, up_to_seq).await?;
+        emit_notifications_sync_in(
+            &mut tx,
+            user_id,
+            org_id,
+            scope_kind.as_str(),
+            Some(scope_id),
+            Some(effective_seq),
+            &cleared_ids,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(cleared_ids)
+    }
+
+    pub async fn mark_all_fyi_read(&self, user_id: Uuid, org: Option<Uuid>, up_to_seq: Option<i64>) -> Result<Vec<i64>> {
+        let mut tx = self.pool.begin().await?;
+        let effective_seq = match up_to_seq {
+            Some(seq) => seq,
+            None => sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(seq), 0) FROM world_events")
+                .fetch_one(&mut *tx)
+                .await?,
+        };
+        let cleared: Vec<(i64, Option<Uuid>, String, Option<String>)> = sqlx::query_as(
+            "UPDATE world_notifications
+                SET cleared_at = NOW()
+              WHERE user_id = $1
+                AND ($2::uuid IS NULL OR org_id = $2)
+                AND kind IN ('message', 'mention', 'quest', 'alert', 'reminder', 'share')
+                AND event_seq <= $3
+                AND cleared_at IS NULL
+              RETURNING id, agent_id, kind, ref",
         )
         .bind(user_id)
-        .bind(agent_id)
-        .execute(&self.pool)
+        .bind(org)
+        .bind(effective_seq)
+        .fetch_all(&mut *tx)
         .await?;
+        sqlx::query(
+            "INSERT INTO conversation_reads (user_id, scope_kind, scope_id, last_read_seq, updated_at)
+             SELECT $1, 'agent', a.id, $3, NOW()
+               FROM agent_profiles a
+              WHERE a.owner_user_id = $1
+                AND ($2::uuid IS NULL OR a.org_id = $2)
+             ON CONFLICT (user_id, scope_kind, scope_id) DO UPDATE
+               SET last_read_seq = GREATEST(conversation_reads.last_read_seq, EXCLUDED.last_read_seq),
+                   updated_at = NOW()",
+        )
+        .bind(user_id)
+        .bind(org)
+        .bind(effective_seq)
+        .execute(&mut *tx)
+        .await?;
+        let mut seen_agents = HashSet::new();
+        let mut seen_channels = HashSet::new();
+        let mut cleared_ids = Vec::with_capacity(cleared.len());
+        for (id, agent_id, kind, reference) in cleared {
+            cleared_ids.push(id);
+            if let Some(aid) = agent_id {
+                if seen_agents.insert(aid) {
+                    sqlx::query(
+                        "INSERT INTO conversation_reads (user_id, scope_kind, scope_id, last_read_seq, updated_at)
+                         VALUES ($1, 'agent', $2, $3, NOW())
+                         ON CONFLICT (user_id, scope_kind, scope_id) DO UPDATE
+                           SET last_read_seq = GREATEST(conversation_reads.last_read_seq, EXCLUDED.last_read_seq),
+                               updated_at = NOW()",
+                    )
+                    .bind(user_id)
+                    .bind(aid)
+                    .bind(effective_seq)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+            if kind == "mention" {
+                if let Some(cid) = reference.as_deref().and_then(|r| r.parse::<Uuid>().ok()) {
+                    if seen_channels.insert(cid) {
+                        sqlx::query(
+                            "INSERT INTO conversation_reads (user_id, scope_kind, scope_id, last_read_seq, updated_at)
+                             VALUES ($1, 'channel', $2, $3, NOW())
+                             ON CONFLICT (user_id, scope_kind, scope_id) DO UPDATE
+                               SET last_read_seq = GREATEST(conversation_reads.last_read_seq, EXCLUDED.last_read_seq),
+                                   updated_at = NOW()",
+                        )
+                        .bind(user_id)
+                        .bind(cid)
+                        .bind(effective_seq)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                }
+            }
+        }
+        emit_notifications_sync_in(&mut tx, user_id, org, "all", None, Some(effective_seq), &cleared_ids).await?;
+        tx.commit().await?;
+        Ok(cleared_ids)
+    }
+
+    pub async fn mark_agent_thread_seen(&self, user_id: Uuid, agent_id: Uuid) -> Result<()> {
+        self.mark_conversation_read(user_id, ConversationScope::Agent, agent_id, None).await?;
         Ok(())
     }
 
@@ -230,5 +521,4 @@ impl WorldStore {
         .await?;
         Ok(())
     }
-
 }

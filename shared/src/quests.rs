@@ -1537,6 +1537,15 @@ pub(crate) async fn set_quest_options_in(tx: &mut Transaction<'_, Postgres>, tas
     .bind(merged_persistent_config)
     .execute(&mut **tx)
     .await?;
+    if pace == "quick" {
+        sqlx::query(
+            "UPDATE agent_sessions SET review = FALSE, reviewer = NULL, updated_at = NOW()
+             WHERE task_id = $1 AND role = 'task' AND status <> 'archived'",
+        )
+        .bind(task_id)
+        .execute(&mut **tx)
+        .await?;
+    }
     if next_persistent_mode {
         let _ = crate::persistent_reasoning::ensure_reasoning_state_in(tx, task_id, None).await?;
     }
@@ -3217,6 +3226,7 @@ impl WorldStore {
                 None,
             )
             .await?;
+            self.settle_answered_message_input(agent_id, card, Some(owner)).await?;
         }
         Ok(())
     }

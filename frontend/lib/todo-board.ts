@@ -42,3 +42,15 @@ export function moveFailureNote(saved: { column: boolean; priority: boolean }, c
   if (saved.priority) return "Could not save the new order, so the list shows the last order that saved.";
   return MOVE_FAILED;
 }
+export type TodoPeekOutcome =
+  | { kind: "approved" }
+  | { kind: "dismissed" }
+  | { kind: "moved"; column: "todo" | "progress" | "done" | "cancelled" }
+  | { kind: "patched" };
+
+export function shouldAutoDismissTodoPeek(outcome: TodoPeekOutcome, ok: boolean): boolean {
+  if (!ok) return false;
+  if (outcome.kind === "approved") return true;
+  if (outcome.kind === "moved") return outcome.column === "done" || outcome.column === "cancelled";
+  return false;
+}

@@ -14,15 +14,18 @@ pub struct EventWake {
     pub seq: i64,
     pub org: Option<Uuid>,
     pub answered: bool,
+    pub sync: bool,
 }
 
 impl EventWake {
     pub fn from_payload(payload: &str) -> Self {
         let value = serde_json::from_str::<Value>(payload).unwrap_or(Value::Null);
+        let event_type = value.get("type").and_then(Value::as_str);
         EventWake {
             seq: value.get("seq").and_then(Value::as_i64).unwrap_or(0),
             org: value.get("org_id").and_then(Value::as_str).and_then(|org| org.parse().ok()),
-            answered: value.get("type").and_then(Value::as_str) == Some("session.answered"),
+            answered: event_type == Some("session.answered"),
+            sync: event_type == Some("notifications.sync"),
         }
     }
 
@@ -1064,6 +1067,26 @@ pub const INPUT_RESOLUTION_QUOTED_REPLY: &str = "quoted_reply";
 pub const INPUT_RESOLUTION_REPLIED: &str = "replied";
 pub const INPUT_RESOLUTION_DISMISSED: &str = "dismissed";
 pub const INPUT_RESOLUTION_AGENT_RESOLVED: &str = "agent_resolved";
+pub const INPUT_RESOLUTION_AUTO_RESOLVED: &str = "auto_resolved";
+
+#[derive(Debug, Clone)]
+pub struct ReplyAttention<'a> {
+    pub agent_id: Uuid,
+    pub viewer: Uuid,
+    pub answers: Option<Uuid>,
+    pub reply_to: Option<Uuid>,
+    pub quoted_msg_refs: Vec<String>,
+    pub quoted_source: Option<&'a str>,
+    pub text: &'a str,
+    pub up_to_seq: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ReplySettlement {
+    pub resolved_ids: Vec<Uuid>,
+    pub cleared_notification_ids: Vec<i64>,
+    pub remaining_open_anchors: usize,
+}
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct InputTag {

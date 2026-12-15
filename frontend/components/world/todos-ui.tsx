@@ -16,7 +16,7 @@ import { matchesQuery, worldApi, type Todo, type WorldAgent } from "@/lib/world"
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, ITEM_CARD, MODAL, PILL_INFO, BTN_DANGER_GHOST, BTN_SECONDARY, PIXEL, FOCUS, INPUT } from "./styles";
 import { BoardColumn } from "./board-kit";
 import { StatusIcon } from "./quest-ui";
-import { MOVE_FAILED, moveFailureNote, placeOpenTodo } from "@/lib/todo-board";
+import { MOVE_FAILED, moveFailureNote, placeOpenTodo, shouldAutoDismissTodoPeek, type TodoPeekOutcome } from "@/lib/todo-board";
 import { createTrailingLoader, latestOnly, type TrailingLoader } from "@/lib/latest";
 import { AgentFace } from "./channel-ui";
 import { GHOST_ICON_BTN } from "./settings-shell";
@@ -383,12 +383,14 @@ function TodoDetail({
   onDecided,
   peek = false,
   onExpand,
+  error,
 }: {
   active: boolean;
   agents: WorldAgent[];
-  onDecided: () => void;
+  onDecided: (kind?: "approved" | "dismissed") => void;
   peek?: boolean;
   onExpand?: () => void;
+  error?: string | null;
   todo: Todo;
   agent: WorldAgent | undefined;
   now: number;
@@ -653,6 +655,7 @@ function TodoDetail({
                 />
               </div>
             </div>}
+            {error && <InlineError className="mt-4">{error}</InlineError>}
             <div className="mt-4 empty:hidden">
               <ProposalPanel todo={todo} agents={agents} onDecided={onDecided} />
             </div>
@@ -672,6 +675,7 @@ function sortOpen(list: Todo[]): Todo[] {
 export function TodoPeek({ id, agents, onClose, onExpand }: { id: string; agents: WorldAgent[]; onClose: () => void; onExpand: () => void }) {
   const [todo, setTodo] = useState<Todo | null>(() => todoCache.list?.find((t) => t.id === id) ?? null);
   const [missing, setMissing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const now = useNow(30_000);
   const load = useCallback(() => {
     void worldApi
@@ -688,15 +692,25 @@ export function TodoPeek({ id, agents, onClose, onExpand }: { id: string; agents
   useEffect(() => {
     if (missing && !todo) onClose();
   }, [missing, todo, onClose]);
-  const patch = (change: Partial<Todo>, send: Parameters<typeof worldApi.updateTodo>[1]) => {
+  const patch = (
+    change: Partial<Todo>,
+    send: Parameters<typeof worldApi.updateTodo>[1],
+    outcome: TodoPeekOutcome = { kind: "patched" },
+    failureMessage = SAVE_FAILED,
+  ) => {
+    setError(null);
     setTodo((current) => (current ? { ...current, ...change } : current));
     void worldApi
       .updateTodo(id, send)
       .then((saved) => {
         setTodo(saved);
         window.dispatchEvent(new Event("world:todos-stale"));
+        if (shouldAutoDismissTodoPeek(outcome, true)) onClose();
       })
-      .catch(load);
+      .catch(() => {
+        setError(failureMessage);
+        load();
+      });
   };
   if (!todo) return null;
   return (
@@ -707,12 +721,21 @@ export function TodoPeek({ id, agents, onClose, onExpand }: { id: string; agents
       todo={todo}
       agent={todo.added_by_agent ? agents.find((a) => a.id === todo.added_by_agent) : undefined}
       now={now}
+      error={error}
       onClose={onClose}
       onExpand={onExpand}
-      onMove={(column) => columnOf(todo) !== column && patch(columnChange(column, todo), columnPatch(column))}
-      onPatch={patch}
+      onMove={(column) =>
+        columnOf(todo) !== column &&
+        patch(columnChange(column, todo), columnPatch(column), { kind: "moved", column }, MOVE_FAILED)
+      }
+      onPatch={(change, send) => patch(change, send)}
       agents={agents}
-      onDecided={load}
+      onDecided={(kind) => {
+        setError(null);
+        window.dispatchEvent(new Event("world:todos-stale"));
+        if (shouldAutoDismissTodoPeek({ kind: kind ?? "dismissed" }, true)) onClose();
+        else load();
+      }}
     />
   );
 }

@@ -4,9 +4,10 @@ use std::sync::OnceLock;
 
 pub const QUEST_RUN_PREFIXES: &[&str] = &["CLAUDE_CODE_", "GIT_", "CARGO_PROFILE_"];
 
-pub const QUEST_RUN_NAMES: &[&str] = &["CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "CLAUDE_CODE_TMPDIR", "CLAUDE_CODE_SHELL", "MPLBACKEND"];
+pub const QUEST_RUN_NAMES: &[&str] = &["CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "CLAUDE_CODE_TMPDIR", "CLAUDE_CODE_SHELL", "MPLBACKEND", "TMPPREFIX", "ZDOTDIR"];
 
 pub const REAL_SHELL: &str = "LOKA_REAL_SHELL";
+pub const ORIG_ZDOTDIR: &str = "LOKA_ORIG_ZDOTDIR";
 
 pub const PRIVATE_TEMP_ROOT: &str = "PRIVATE_TEMP_ROOT";
 
@@ -34,6 +35,9 @@ pub fn changes(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsS
         if name.to_str().is_some_and(from_quest_run) {
             if name == REAL_SHELL {
                 restored.push(("SHELL".into(), Some(value.clone())));
+            }
+            if name == ORIG_ZDOTDIR {
+                restored.push(("ZDOTDIR".into(), Some(value.clone())));
             }
             if name == QUEST_TEMP {
                 restored.extend(quest_temp_dir(&value).map(|dir| ("TMPDIR".into(), Some(dir))));

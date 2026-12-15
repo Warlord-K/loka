@@ -13,6 +13,7 @@ import {
   CaretDown,
   CaretUp,
   Check,
+  ClockCounterClockwise,
   Plus,
   Quotes,
   SlidersHorizontal,
@@ -37,6 +38,7 @@ import {
   resolveInputTag,
   sameAnchorRailTicks,
   sampleAnchorRailTicks,
+  staleAnchorsOlderThan,
   type AnchorRailTick,
 } from "@/lib/chat-input-anchors";
 import { plainExcerpt } from "./message-links";
@@ -73,6 +75,7 @@ export const ChatAnchorBar = memo(function ChatAnchorBar({
   onQuote,
   onDismiss,
   onDismissAll,
+  onDismissOlder,
 }: {
   anchors: readonly ChatInputAnchor[];
   tags: readonly InputTag[];
@@ -81,6 +84,7 @@ export const ChatAnchorBar = memo(function ChatAnchorBar({
   onQuote: (anchor: ChatInputAnchor) => void;
   onDismiss: (anchor: ChatInputAnchor) => void;
   onDismissAll?: (tag: string | null) => void;
+  onDismissOlder?: (anchors: readonly ChatInputAnchor[]) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -89,7 +93,8 @@ export const ChatAnchorBar = memo(function ChatAnchorBar({
   const tagGroups = useMemo(() => anchorTagGroups(anchors, tags), [anchors, tags]);
   const effectiveTag = selectedTag && tagGroups.some((g) => g.tag.slug === selectedTag) ? selectedTag : null;
   const filtered = useMemo(() => filterAnchorsByTag(anchors, effectiveTag), [anchors, effectiveTag]);
-
+  const list = filtered.length > 0 ? filtered : anchors;
+  const stale = useMemo(() => staleAnchorsOlderThan(list), [list]);
   useEffect(() => {
     if (!open) return;
     const onPointer = (event: MouseEvent) => {
@@ -107,8 +112,6 @@ export const ChatAnchorBar = memo(function ChatAnchorBar({
   }, [open]);
 
   if (anchors.length === 0) return null;
-
-  const list = filtered.length > 0 ? filtered : anchors;
   const active = list.find((a) => a.id === activeId) ?? list[0];
   const activeIndex = Math.max(0, list.findIndex((a) => a.id === active.id));
   const activeTag = resolveInputTag(active.input_tag, tags);
@@ -355,10 +358,26 @@ export const ChatAnchorBar = memo(function ChatAnchorBar({
             })}
           </ul>
 
-          <div className="flex items-center justify-between border-t border-w-line/60 bg-w-card/50 px-3 py-1.5">
-            <span className="text-w-2xs text-w-muted">Answering or quoting clears an anchor automatically.</span>
+          <div className="flex items-center justify-between gap-2 border-t border-w-line/60 bg-w-card/50 px-3 py-1.5">
+            {stale.length > 0 && onDismissOlder ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (stale.length >= anchors.length) setOpen(false);
+                  onDismissOlder(stale);
+                }}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-w-2xs font-medium text-w-muted transition-colors duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong motion-reduce:transition-none",
+                  FOCUS,
+                )}
+              >
+                <ClockCounterClockwise size={11} weight="bold" />
+                Clear older than 7d ({stale.length})
+              </button>
+            ) : (
+              <span className="text-w-2xs text-w-muted">Answering or quoting clears an anchor automatically.</span>
+            )}
             <button
-              type="button"
               onClick={() => {
                 setOpen(false);
                 openInputTagsSettings();

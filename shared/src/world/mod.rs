@@ -41,7 +41,9 @@ mod bell_tests;
 
 pub use types::*;
 pub use agents::*;
-pub(crate) use agents::clamp_agent_efforts_in;
+pub(crate) use agents::{clamp_agent_efforts_in, clear_clarification_waiting_in};
+pub(crate) use messages::emit_answered_card_settlement_in;
+pub(crate) use notifications::emit_notifications_sync_in;
 pub use schedules::*;
 pub use rules::*;
 pub use kit::*;

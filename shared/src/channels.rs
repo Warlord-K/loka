@@ -560,6 +560,7 @@ impl WorldStore {
     }
 
     pub async fn mark_channel_read(&self, user_id: Uuid, channel_id: Uuid, last_id: i64) -> Result<()> {
+        let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT INTO channel_reads (user_id, channel_id, last_read_id) VALUES ($1, $2, $3)
              ON CONFLICT (user_id, channel_id) DO UPDATE SET last_read_id = GREATEST(channel_reads.last_read_id, $3)",
@@ -567,20 +568,61 @@ impl WorldStore {
         .bind(user_id)
         .bind(channel_id)
         .bind(last_id)
-        .execute(self.pool())
+        .execute(&mut *tx)
+        .await?;
+        let up_to_seq: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(e.seq), 0)
+               FROM world_events e
+              WHERE e.type = 'channel.message'
+                AND e.payload->>'channel_id' = $1::text
+                AND e.payload->>'message_id' ~ '^[0-9]{1,18}$'
+                AND (e.payload->>'message_id')::bigint <= $2",
+        )
+        .bind(channel_id)
+        .bind(last_id)
+        .fetch_one(&mut *tx)
         .await?;
         sqlx::query(
+            "INSERT INTO conversation_reads (user_id, scope_kind, scope_id, last_read_seq, updated_at)
+             VALUES ($1, 'channel', $2, $3, NOW())
+             ON CONFLICT (user_id, scope_kind, scope_id) DO UPDATE
+               SET last_read_seq = GREATEST(conversation_reads.last_read_seq, EXCLUDED.last_read_seq),
+                   updated_at = NOW()",
+        )
+        .bind(user_id)
+        .bind(channel_id)
+        .bind(up_to_seq)
+        .execute(&mut *tx)
+        .await?;
+        let cleared_ids: Vec<i64> = sqlx::query_scalar(
             "UPDATE world_notifications n SET cleared_at = NOW()
                FROM world_events e
               WHERE n.user_id = $1 AND n.kind = 'mention' AND n.ref = $2::text AND n.cleared_at IS NULL
                 AND e.seq = n.event_seq
-                AND CASE WHEN e.payload->>'message_id' ~ '^[0-9]{1,18}$' THEN (e.payload->>'message_id')::bigint END <= $3",
+                AND CASE WHEN e.payload->>'message_id' ~ '^[0-9]{1,18}$' THEN (e.payload->>'message_id')::bigint END <= $3
+              RETURNING n.id",
         )
         .bind(user_id)
         .bind(channel_id)
         .bind(last_id)
-        .execute(self.pool())
+        .fetch_all(&mut *tx)
         .await?;
+        let org_id: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM channels WHERE id = $1")
+            .bind(channel_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+        crate::world::emit_notifications_sync_in(
+            &mut tx,
+            user_id,
+            org_id,
+            "channel",
+            Some(channel_id),
+            Some(up_to_seq),
+            &cleared_ids,
+        )
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 

@@ -7,6 +7,8 @@ import { ArrowRight, ArrowSquareOut, ArrowUp, Check, CalendarCheck, CaretDown, C
 import { cn } from "@/lib/utils";
 import { worldApi, type ChatInputAnchor, type Notifications, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { INPUTS_CLEARED_EVENT, INPUT_TAG_TONE_STYLES, cleanAnchorLabel, resolveInputTag, type InputsClearedDetail } from "@/lib/chat-input-anchors";
+import { dedupeHomeNeeds } from "@/lib/notifications-sync";
+import { notifyPresenceMessageSent } from "@/lib/presence";
 import { openReport, type ReportBrief } from "@/lib/reports";
 import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
 import {
@@ -217,7 +219,7 @@ export function HomeView({
           const next = new Set(prev);
           for (const ev of notesRef.current.events) {
             const msgId = typeof ev.payload.message_id === "string" ? ev.payload.message_id : null;
-            if (ev.type === "attention.requested" && msgId && idSet.has(msgId)) next.add(ev.seq);
+            if (msgId && idSet.has(msgId)) next.add(ev.seq);
           }
           return next;
         });
@@ -301,11 +303,10 @@ export function HomeView({
     };
   }, [agentId, canWrite, syncComposer]);
 
-  const openInputAnchors = useMemo(
-    () => inputAnchors.filter((anchor) => !dismissedInputs.has(anchor.id)),
-    [inputAnchors, dismissedInputs],
+  const { openInputAnchors, asks } = useMemo(
+    () => dedupeHomeNeeds(inputAnchors, notes, gone, dismissedInputs),
+    [inputAnchors, notes, gone, dismissedInputs],
   );
-  const anchoredMessageIds = useMemo(() => new Set(openInputAnchors.map((a) => a.id)), [openInputAnchors]);
   const dismissInput = (anchor: ChatInputAnchor) => {
     setDismissedInputs((prev) => new Set(prev).add(anchor.id));
     const op = beginOptimisticInputClear(queryClient, getWorldScopeTag(), {
@@ -343,17 +344,6 @@ export function HomeView({
       created_at: anchor.created_at,
     });
   };
-  const asks = useMemo(() => {
-    const open = new Map((notes.items ?? []).filter((i) => !i.cleared_at).map((i) => [i.seq, i.kind]));
-    const events = notes.events.filter((e) => {
-      if (!open.has(e.seq) || gone.has(e.seq)) return false;
-      const msgId = typeof e.payload.message_id === "string" ? e.payload.message_id : null;
-      if (e.type === "attention.requested" && msgId && (anchoredMessageIds.has(msgId) || dismissedInputs.has(msgId))) return false;
-      return true;
-    });
-    const rank = (e: WorldEvent) => (open.get(e.seq) === "ask" ? 0 : 1);
-    return [...events].sort((a, b) => rank(a) - rank(b) || b.seq - a.seq);
-  }, [notes, gone, anchoredMessageIds, dismissedInputs]);
   const itemOf = useMemo(() => new Map((notes.items ?? []).map((i) => [i.seq, i] as const)), [notes]);
   const clearNote = (seq: number) => {
     const item = itemOf.get(seq);
@@ -412,6 +402,7 @@ export function HomeView({
     setFailed(false);
     try {
       await onSend(agentId, body);
+      notifyPresenceMessageSent("agent", agentId);
       setText("");
     } catch {
       setFailed(true);

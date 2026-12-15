@@ -484,7 +484,23 @@ impl Server {
                     ));
                 }
                 if let Some(run_id) = self.run {
-                    if let Some(existing) = self.store.latest_run_agent_message(self.caller.id, run_id).await? {
+                    if self.store.run_has_open_anchor(self.caller.id, run_id).await? {
+                        return Ok("This turn already has an open input anchor; keeping a single anchor per turn.".to_string());
+                    }
+                    let ui_target = self
+                        .store
+                        .latest_run_ui_message(self.caller.id, run_id)
+                        .await?
+                        .and_then(|(id, meta)| {
+                            meta.get("ui")
+                                .filter(|spec| loka_shared::ui_cards::is_interactive(spec))
+                                .map(|_| id)
+                        });
+                    let existing = match ui_target {
+                        Some(id) => Some(id),
+                        None => self.store.latest_run_agent_message(self.caller.id, run_id).await?,
+                    };
+                    if let Some(existing) = existing {
                         let marked = self
                             .store
                             .mark_message_needs_input(self.caller.id, Some(existing), &label, tag.as_deref())
@@ -508,17 +524,7 @@ impl Server {
                         ));
                     }
                 }
-                let marked = self
-                    .store
-                    .mark_message_needs_input(self.caller.id, None, &label, tag.as_deref())
-                    .await?
-                    .ok_or_else(|| anyhow!("no reply found in this chat to mark; send your reply with needs_input and input_label instead"))?;
-                Ok(format!(
-                    "Marked msg:{} as needing your person's input{}: \"{}\".",
-                    loka_shared::links::short_ref(marked.id),
-                    marked.input_tag.as_deref().map(|t| format!(" [{t}]")).unwrap_or_default(),
-                    marked.input_label.as_deref().unwrap_or(&label)
-                ))
+                bail!("require_user_input needs a message_id or an active turn; send your reply with needs_input and input_label instead")
             }
             "resolve_user_input" => {
                 if self.quick.is_some() || self.aside || self.read_only {

@@ -19,6 +19,13 @@ import { ME_AVATAR_EVENT, rememberAvatars } from "@/lib/avatars";
 import { guardedDetailLoader } from "@/lib/exact-world-navigation";
 import type { Progress, Region, RegionDetail } from "@/lib/loka";
 import { navigationDetails } from "@/lib/navigation-details";
+import {
+  applyInputResolvedToNotifications,
+  applyNotificationsSync,
+  applyNotificationsSyncToChannels,
+  isOwnNotificationsSync,
+  unifiedChatUnread,
+} from "@/lib/notifications-sync";
 import { reachableSideChannels } from "@/lib/side-target";
 import { TEAMS_CHANGED, TeamRequestError, useTeams, type Team } from "@/lib/teams";
 import { pollWhileVisible } from "@/lib/visible-poll";
@@ -251,16 +258,18 @@ export function useWorldData({
     void worldApi.setTeachMeDismissed(true).catch(() => {});
   }, []);
 
-  const [chatUnread, setChatUnread] = useState(0);
   const [channelList, setChannelList] = useState<ChannelSummary[]>([]);
   const sideChannels = useMemo(() => reachableSideChannels(channelList), [channelList]);
+  const channelUnread = useMemo(
+    () => channelList.filter((c) => c.kind !== "room" && (c.member || c.kind === "dm")).reduce((n, c) => n + c.unread, 0),
+    [channelList],
+  );
   const loadChatUnread = useCallback(() => {
     const scopeTag = getWorldScopeTag();
     return queryClient
       .fetchQuery({ ...channelsQueryOptions(scopeTag), staleTime: 0 })
       .then((list) => {
         if (getWorldScopeTag() !== scopeTag) return;
-        setChatUnread(list.filter((c) => c.kind !== "room" && (c.member || c.kind === "dm")).reduce((n, c) => n + c.unread, 0));
         setChannelList(list);
       })
       .catch(() => {});
@@ -312,8 +321,34 @@ export function useWorldData({
     window.addEventListener("world:notes-stale", loadNotes);
     return () => window.removeEventListener("world:notes-stale", loadNotes);
   }, [loadNotes]);
-  const titleUnread = notes.unread + chatUnread;
-
+  useEffect(() => {
+    const onWorldEvent = (event: Event) => {
+      const ev = (event as CustomEvent<WorldEvent>).detail;
+      if (!ev) return;
+      if (ev.type === "notifications.sync") {
+        const viewerId = meRef.current?.id ?? null;
+        if (!isOwnNotificationsSync(ev, viewerId)) return;
+        setNotes((cur) => {
+          const patched = applyNotificationsSync(cur, ev, viewerId);
+          return patched.changed ? patched.next : cur;
+        });
+        if (ev.payload.scope === "channel") {
+          setChannelList((cur) => applyNotificationsSyncToChannels(cur, ev, viewerId) ?? cur);
+        }
+        return;
+      }
+      if (ev.type === "message.input_updated" || ev.type === "messages.input_cleared") {
+        setNotes((cur) => applyInputResolvedToNotifications(cur, ev));
+      }
+    };
+    window.addEventListener("world-event", onWorldEvent);
+    return () => window.removeEventListener("world-event", onWorldEvent);
+  }, []);
+  const { total: chatUnread } = useMemo(
+    () => unifiedChatUnread(notes, channelUnread, allAgents),
+    [notes, channelUnread, allAgents],
+  );
+  const titleUnread = notes.unread + channelUnread;
   const [items, setItems] = useState<WorldItem[]>([]);
   const [mapKey, setMapKey] = useState("");
   const itemsRef = useRef<WorldItem[]>([]);

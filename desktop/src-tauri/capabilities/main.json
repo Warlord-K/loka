@@ -22,6 +22,7 @@
     "allow-pause-runner",
     "allow-resume-runner",
     "allow-disconnect-device",
+    "allow-factory-reset-local",
     "allow-choose-repository",
     "allow-open-runner-logs",
     "allow-set-start-at-login",

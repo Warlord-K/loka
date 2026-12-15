@@ -19,8 +19,11 @@ import { ArrowLeft, CaretRight, ChatsCircle, Hash, PencilSimple, Plus, Star, Use
 import { latestOnly } from "@/lib/latest";
 import { conversationIsForeground, conversationIsForegroundNow, guardedDetailLoader, type ConversationForeground, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
+import { applyNotificationsSyncToChannels } from "@/lib/notifications-sync";
+import { notifyPresenceMessageSent } from "@/lib/presence";
 import { dmPeerId, formatDmTitle, sideTarget } from "@/lib/side-target";
 import type { Team } from "@/lib/teams";
+import { useMarkConversationRead } from "@/lib/use-mark-conversation-read";
 import { cn } from "@/lib/utils";
 import { useTabTitle } from "./tab-title";
 import { Shimmer, StatusMark } from "./work-ui";
@@ -85,8 +88,6 @@ type ChannelReadMode = "append" | "full";
 type ChannelReadScope = {
   channel: string;
   cursor: number | null;
-  readCursor: number | null;
-  readPending: Set<number>;
   targets: Set<number>;
   running: boolean;
   queued: ChannelReadMode | null;
@@ -469,6 +470,8 @@ export function ChatPanel({
   const selectedAgent = agentId ? talkable.find((a) => a.id === agentId) ?? null : null;
   const channelCache = useRef(channelStore);
   const [readChannel, setReadChannel] = useState<string | null>(null);
+  const [channelReadReady, setChannelReadReady] = useState<{ channel: string; messageId: number; upToSeq: number | null } | null>(null);
+  const pendingChannelSeqRef = useRef<{ channel: string; seq: number } | null>(null);
   const channelTenant = useMemo(() => `${scopeTag}:${meId ?? "guest"}:${agents.map((agent) => agent.id).sort().join(",")}`, [scopeTag, agents, meId]);
   const channelScopeKey = useCallback((id: string) => `${channelTenant}:${id}`, [channelTenant]);
   const cachedChannel = current ? channelCache.current.get(channelScopeKey(current)) : undefined;
@@ -687,8 +690,6 @@ export function ChatPanel({
       scope = {
         channel: current,
         cursor: warm?.cursor ?? (warmMessages.length ? warmMessages[warmMessages.length - 1].id : null),
-        readCursor: null,
-        readPending: new Set(),
         targets: new Set(),
         running: false,
         queued: null,
@@ -746,15 +747,9 @@ export function ChatPanel({
           if (mode === "append") scope.queued = stronger(scope.queued, "full");
           else for (const expected of scope.targets) if (expected <= cursor) scope.targets.delete(expected);
         }
-        if (last && last.id > (scope.readCursor ?? 0) && !scope.readPending.has(last.id) && conversationIsForegroundNow(foreground.current, "chat")) {
-          scope.readPending.add(last.id);
-          void worldApi.markRead(scope.channel, last.id).then((response) => {
-            scope.readPending.delete(last.id);
-            if (!active() || !response.ok) return;
-            scope.readCursor = Math.max(scope.readCursor ?? last.id, last.id);
-            scheduleChannels();
-            unreadRef.current();
-          }).catch(() => scope.readPending.delete(last.id));
+        if (last) {
+          const pendingSeq = pendingChannelSeqRef.current?.channel === scope.channel ? pendingChannelSeqRef.current.seq : null;
+          setChannelReadReady({ channel: scope.channel, messageId: last.id, upToSeq: pendingSeq });
         }
       }).catch((error: Error) => {
         if (!active() || !/^(403|404)\b/.test(error.message)) return;
@@ -793,7 +788,44 @@ export function ChatPanel({
     run(requested);
   }, [current, agentId, channelScopeKey, rememberChannel, scheduleChannels]);
 
+  const isChannelForegroundNow = useCallback(
+    () => conversationIsForegroundNow(foreground.current, "chat"),
+    [],
+  );
+  const onChannelMarked = useCallback(
+    ({ id }: { id: string }) => {
+      setChannelState((cur) => {
+        let changed = false;
+        const next = cur.map((channel) => {
+          if (channel.id !== id || channel.unread === 0) return channel;
+          changed = true;
+          return { ...channel, unread: 0 };
+        });
+        if (!changed) return cur;
+        queryClient.setQueryData<ChannelSummary[]>(qk.scoped(getWorldScopeTag()).channels(), next);
+        return next;
+      });
+      scheduleChannels();
+      unreadRef.current();
+    },
+    [queryClient, scheduleChannels],
+  );
+  useMarkConversationRead({
+    scope: "channel",
+    id: !agentId ? current : null,
+    enabled: Boolean(!agentId && current && channelReadReady && channelReadReady.channel === current),
+    foreground: conversationVisible,
+    isForegroundNow: isChannelForegroundNow,
+    readyKey: channelReadReady && channelReadReady.channel === current ? channelReadReady.messageId : null,
+    upToSeq: channelReadReady && channelReadReady.channel === current ? channelReadReady.upToSeq : null,
+    onMarked: onChannelMarked,
+  });
+
   useEffect(() => {
+    setChannelReadReady(null);
+    if (pendingChannelSeqRef.current && pendingChannelSeqRef.current.channel !== current) {
+      pendingChannelSeqRef.current = null;
+    }
     loadDetail();
     loadCurrent();
     return () => {
@@ -820,6 +852,15 @@ export function ChatPanel({
   useEffect(() => {
     const onEvent = (e: Event) => {
       const ev = (e as CustomEvent<WorldEvent>).detail;
+      if (ev.type === "notifications.sync") {
+        setChannelState((cur) => {
+          const patched = applyNotificationsSyncToChannels(cur, ev, meId);
+          if (!patched) return cur;
+          queryClient.setQueryData<ChannelSummary[]>(qk.scoped(getWorldScopeTag()).channels(), patched);
+          return patched;
+        });
+        return;
+      }
       if (ev.type.startsWith("team.")) {
         scheduleChannels();
         loadDetail();
@@ -833,7 +874,12 @@ export function ChatPanel({
         if (channel && Number.isFinite(gone)) removeCommittedMessage(channel, gone);
       }
       if (ev.type !== "channel.message" && ev.type !== "channel.edited" && ev.type !== "channel.deleted") return;
-      if (ev.payload.channel_id === current) {
+      if (current && ev.payload.channel_id === current) {
+        if (ev.type === "channel.message") {
+          const prev = pendingChannelSeqRef.current;
+          const nextSeq = prev && prev.channel === current ? Math.max(prev.seq, ev.seq) : ev.seq;
+          pendingChannelSeqRef.current = { channel: current, seq: nextSeq };
+        }
         const append = ev.type === "channel.message" && ev.payload.reply_to === null;
         const target = append ? Number(ev.payload.message_id) : undefined;
         loadCurrent(append ? "append" : "full", CHANNEL_EVENT_SETTLE_MS, Number.isSafeInteger(target) ? target : undefined);
@@ -841,7 +887,7 @@ export function ChatPanel({
     };
     window.addEventListener("world-event", onEvent);
     return () => window.removeEventListener("world-event", onEvent);
-  }, [current, loadCurrent, loadDetail, removeCommittedMessage, scheduleChannels]);
+  }, [current, loadCurrent, loadDetail, meId, queryClient, removeCommittedMessage, scheduleChannels]);
 
   const lastId = messages[messages.length - 1]?.id;
   const follow = useFollowBottom(endRef, lastId, current);
@@ -1008,6 +1054,7 @@ export function ChatPanel({
         const next = rows.some((message) => message.id === sent.id) ? rows : [...rows, sent].sort((a, b) => a.id - b.id);
         rememberChannel(sent.channel_id, { messages: next });
       }
+      notifyPresenceMessageSent("channel", sent.channel_id);
       if (item.spoken) expectSpokenReply(`channel:${item.targetKey}`);
     }
     if (activeChannel.current === item.targetKey) loadCurrent();
@@ -1420,6 +1467,7 @@ export function ChatPanel({
             <ChatSection
               id="agents"
               title="Agents"
+              unread={shownAgents.reduce((n, a) => n + (agentUnread[a.id] ?? 0), 0)}
               count={shownAgents.length}
               collapsed={folded("agents")}
               onToggle={toggleSection}

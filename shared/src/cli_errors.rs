@@ -171,8 +171,50 @@ fn lost_session_shape(error: &str) -> Option<Option<String>> {
     }
 }
 
+pub fn strip_ansi(text: &str) -> String {
+    if !text.contains('\u{1b}') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('[') => {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                chars.next();
+                while let Some(next) = chars.next() {
+                    if next == '\u{7}' {
+                        break;
+                    }
+                    if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            Some(_) => {
+                chars.next();
+            }
+            None => {}
+        }
+    }
+    out
+}
+
 pub fn classify(error: &str) -> Option<CliFailure> {
-    let raw = error.split(FRIENDLY_MARK).last().unwrap_or(error);
+    let cleaned = strip_ansi(error);
+    let raw = cleaned.split(FRIENDLY_MARK).last().unwrap_or(&cleaned);
     let lower = raw.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
     let vault_failure = |line: &str| line.trim_start().starts_with(VAULT_FAILURE) || line.contains(&format!(": {VAULT_FAILURE}"));
@@ -192,7 +234,17 @@ pub fn classify(error: &str) -> Option<CliFailure> {
         && has(&["api.responses", "api.model.", "/responses", "openai", "chatgpt"])
     {
         FailureKind::MissingScope
-    } else if has(&["credit balance is too low", "insufficient_quota", "billing_error", "payment required"]) {
+    } else if has(&[
+        "credit balance is too low",
+        "out of credits",
+        "no credits remaining",
+        "insufficient credits",
+        "credits exhausted",
+        "billing hard limit",
+        "insufficient_quota",
+        "billing_error",
+        "payment required",
+    ]) {
         FailureKind::Billing
     } else if has(&[
         "usage limit",
@@ -314,12 +366,13 @@ pub fn describe_run(error: &str, run_kind: &str) -> String {
 }
 
 fn describe_for(error: &str, run_kind: Option<&str>) -> String {
-    if error.contains(FRIENDLY_MARK) {
-        return error_text(error);
+    let cleaned = strip_ansi(error);
+    if cleaned.contains(FRIENDLY_MARK) {
+        return error_text(&cleaned);
     }
-    match classify(error) {
-        Some(failure) => format!("{}{FRIENDLY_MARK}{}", failure.summary_for(run_kind), error_text(error.trim())),
-        None => error_text(error),
+    match classify(&cleaned) {
+        Some(failure) => format!("{}{FRIENDLY_MARK}{}", failure.summary_for(run_kind), error_text(cleaned.trim())),
+        None => error_text(&cleaned),
     }
 }
 
@@ -344,9 +397,10 @@ pub fn status_detail_run(error: &str, run_kind: &str) -> String {
 }
 
 fn status_detail_for(error: &str, run_kind: Option<&str>) -> String {
-    match classify(error) {
+    let cleaned = strip_ansi(error);
+    match classify(&cleaned) {
         Some(failure) => failure.summary_for(run_kind),
-        None => clip(error, STATUS_DETAIL_MAX),
+        None => clip(&cleaned, STATUS_DETAIL_MAX),
     }
 }
 
@@ -355,7 +409,7 @@ pub fn chain(error: &anyhow::Error) -> String {
 }
 
 pub fn error_text(error: &str) -> String {
-    clip(error, ERROR_TEXT_MAX)
+    clip(&strip_ansi(error), ERROR_TEXT_MAX)
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -621,5 +675,26 @@ mod tests {
         assert!(describe(&long).ends_with(&long));
         assert_eq!(error_text(&"y".repeat(9000)).chars().count(), ERROR_TEXT_MAX + 3);
         assert_eq!(status_detail(&"z".repeat(9000)).chars().count(), STATUS_DETAIL_MAX + 3);
+    }
+    #[test]
+    fn ansi_wrapped_codex_out_of_credits_classifies_as_billing_without_escape_codes() {
+        let raw = "\u{1b}[31mERROR:\u{1b}[0m \u{1b}[1mYour workspace is out of credits.\u{1b}[0m Purchase more credits to continue.";
+        let failure = classify(raw).expect("out of credits classified");
+        assert_eq!(failure.kind, FailureKind::Billing);
+        assert_eq!(failure.retry_at(Utc::now()), None);
+        let described = describe(raw);
+        assert!(described.starts_with("The provider account is out of credits or billing failed."), "{described}");
+        assert!(!described.contains('\u{1b}'), "{described}");
+        assert!(described.contains("Your workspace is out of credits."), "{described}");
+        assert_eq!(strip_ansi("\u{1b}]0;title\u{7}\u{1b}[38;5;196mfail\u{1b}[0m"), "fail");
+        for variant in [
+            "Codex turn failed: Your workspace is out of credits",
+            "API Error: insufficient credits for workspace",
+            "Your account has no credits remaining",
+            "Workspace credits exhausted",
+            "Billing hard limit has been reached",
+        ] {
+            assert_eq!(classify(variant).map(|f| f.kind), Some(FailureKind::Billing), "{variant}");
+        }
     }
 }

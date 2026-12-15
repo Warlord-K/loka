@@ -537,10 +537,15 @@ pub(crate) fn room_answer_dir(session: uuid::Uuid) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+pub(crate) fn zsh_tmp_prefix(dir: &Path) -> PathBuf {
+    dir.join("zsh")
+}
+
 pub(crate) fn set_temp_env(cmd: &mut tokio::process::Command, dir: &Path) {
     for name in ["TMPDIR", "TMP", "TEMP"] {
         cmd.env(name, dir);
     }
+    cmd.env("TMPPREFIX", zsh_tmp_prefix(dir));
 }
 
 fn prepare_private_temp_dir(dir: &Path, working_dir: &Path) -> std::io::Result<()> {
@@ -579,7 +584,17 @@ pub(crate) fn quest_temp_dir(working_dir: &Path) -> Option<PathBuf> {
 
 pub(crate) const QUEST_TARGET_DIR: &str = "cargo-target";
 
-const QUEST_SHELL_ENV: [&str; 6] = ["TMP", "TEMP", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "MPLBACKEND"];
+const QUEST_SHELL_ENV: [&str; 9] = [
+    "TMP",
+    "TEMP",
+    "TMPPREFIX",
+    "ZDOTDIR",
+    crate::github_gate::ORIG_ZDOTDIR_ENV,
+    "CARGO_TARGET_DIR",
+    "CARGO_INCREMENTAL",
+    "CARGO_PROFILE_DEV_DEBUG",
+    "MPLBACKEND",
+];
 
 const LEAN_CARGO_ENV: [(&str, &str); 2] = [("CARGO_INCREMENTAL", "0"), ("CARGO_PROFILE_DEV_DEBUG", "0")];
 
@@ -2435,7 +2450,7 @@ mod environment_tests {
             .chain(super::QUEST_DEFAULT_ENV.iter())
             .map(|(name, _)| *name)
             .chain(super::RUNTIME_ENV)
-            .chain(["CARGO_TARGET_DIR", "CLAUDE_CODE_TMPDIR", "GIT_CONFIG_COUNT", "GIT_TEMPLATE_DIR", crate::cmd_hub::HUB_ENV, crate::cmd_hub::REAL_SHELL_ENV])
+            .chain(["CARGO_TARGET_DIR", "CLAUDE_CODE_TMPDIR", "TMPPREFIX", "ZDOTDIR", "GIT_CONFIG_COUNT", "GIT_TEMPLATE_DIR", crate::cmd_hub::HUB_ENV, crate::cmd_hub::REAL_SHELL_ENV])
             .chain([crate::cmd_hub::Hook::ClaudeShell, crate::cmd_hub::Hook::Shell].map(crate::cmd_hub::Hook::variable).into_iter().filter(|name| *name != "SHELL"))
             .collect()
     }
@@ -2764,6 +2779,7 @@ mod environment_tests {
         for name in ["TMPDIR", "TMP", "TEMP"] {
             assert_eq!(env[name].as_deref(), Some(dir.to_str().unwrap()), "{name}: every CLI and every shell it starts gets the quest dir");
         }
+        assert_eq!(env["TMPPREFIX"].as_deref(), Some(super::zsh_tmp_prefix(&dir).to_str().unwrap()));
         assert_eq!(env["CARGO_TARGET_DIR"].as_deref(), Some(dir.join(super::QUEST_TARGET_DIR).to_str().unwrap()));
         let grants = super::both_spellings(&dir);
         assert!(grants.contains(&dir) && grants.contains(&std::fs::canonicalize(&dir).unwrap()));
@@ -2933,6 +2949,10 @@ mod environment_tests {
         let mut command = tokio::process::Command::new("true");
         super::set_temp_env(&mut command, std::path::Path::new("/run/private"));
         assert_eq!(temp_vars(&command), vec![Some("/run/private".to_string()); 3]);
+        assert_eq!(
+            child_env(&command).get("TMPPREFIX").cloned().flatten().as_deref(),
+            Some("/run/private/zsh")
+        );
     }
 
     #[test]

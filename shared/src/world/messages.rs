@@ -1040,35 +1040,46 @@ impl WorldStore {
         actor: Option<Uuid>,
     ) -> Result<Option<AgentMessage>> {
         let mut tx = self.pool.begin().await?;
-        let updated = sqlx::query_as::<_, AgentMessage>(
-            "UPDATE agent_messages
-                SET input_resolved_at = NOW(),
-                    input_resolution = $3
-              WHERE id = $1
-                AND ($2::uuid IS NULL OR agent_id = $2)
-                AND needs_input
-                AND input_resolved_at IS NULL
-              RETURNING *, (SELECT role FROM agent_sessions s WHERE s.id = agent_messages.session_id) AS session_role",
+        let row: Option<(Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+            "SELECT m.agent_id, a.owner_user_id, a.org_id
+               FROM agent_messages m
+               JOIN agent_profiles a ON a.id = m.agent_id
+              WHERE m.id = $1 AND ($2::uuid IS NULL OR m.agent_id = $2)",
         )
         .bind(message_id)
         .bind(agent_id)
-        .bind(resolution)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some(message) = updated else {
+        let Some((resolved_agent_id, owner_user_id, org_id)) = row else {
             return Ok(None);
         };
-        sqlx::query("UPDATE world_notifications SET cleared_at = NOW() WHERE kind = 'ask' AND ref = $1 AND cleared_at IS NULL")
-            .bind(message.id.to_string())
-            .execute(&mut *tx)
+        let (resolved, cleared_ids) = resolve_inputs_with_siblings_in(
+            &mut tx,
+            resolved_agent_id,
+            &[message_id],
+            resolution,
+            actor,
+            None,
+        )
+        .await?;
+        let primary = resolved.into_iter().find(|m| m.id == message_id);
+        let Some(message) = primary else {
+            return Ok(None);
+        };
+        clear_clarification_waiting_in(&mut tx, &[resolved_agent_id]).await?;
+        if let Some(sync_user) = actor.or(owner_user_id) {
+            emit_notifications_sync_in(
+                &mut tx,
+                sync_user,
+                org_id,
+                "agent",
+                Some(resolved_agent_id),
+                None,
+                &cleared_ids,
+            )
             .await?;
-        let event = NewEvent::new("message.input_updated")
-            .agent(message.agent_id)
-            .actor(actor)
-            .payload(input_event_payload(&message));
-        emit_in(&mut tx, &event, None).await?;
+        }
         tx.commit().await?;
-        let _ = self.clear_clarification_waiting(&[message.agent_id]).await;
         Ok(Some(message))
     }
 
@@ -1085,11 +1096,12 @@ impl WorldStore {
             },
             _ => None,
         };
-        let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_user_id FROM agent_profiles WHERE id = $1")
-            .bind(agent_id)
-            .fetch_optional(&self.pool)
-            .await?
-            .flatten();
+        let owner_org: Option<(Option<Uuid>, Option<Uuid>)> =
+            sqlx::query_as("SELECT owner_user_id, org_id FROM agent_profiles WHERE id = $1")
+                .bind(agent_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let (owner, org_id) = owner_org.unwrap_or((None, None));
         let owns = owner == Some(viewer);
         let shell_filter = if owns {
             ""
@@ -1124,10 +1136,16 @@ impl WorldStore {
         let ids: Vec<Uuid> = resolved.iter().map(|(id, _)| *id).collect();
         if !ids.is_empty() {
             let id_strings: Vec<String> = ids.iter().map(Uuid::to_string).collect();
-            sqlx::query("UPDATE world_notifications SET cleared_at = NOW() WHERE kind = 'ask' AND ref = ANY($1) AND cleared_at IS NULL")
-                .bind(&id_strings)
-                .execute(&mut *tx)
-                .await?;
+            let cleared_ids: Vec<i64> = sqlx::query_scalar(
+                "UPDATE world_notifications SET cleared_at = NOW()
+                  WHERE kind = 'ask' AND cleared_at IS NULL
+                    AND (ref = ANY($1) OR message_id = ANY($2))
+                  RETURNING id",
+            )
+            .bind(&id_strings)
+            .bind(&ids)
+            .fetch_all(&mut *tx)
+            .await?;
             let resolved_at = resolved.first().and_then(|(_, at)| *at).unwrap_or_else(Utc::now);
             let mut payload = json!({
                 "owner_user_id": viewer,
@@ -1146,11 +1164,19 @@ impl WorldStore {
                 .actor(Some(viewer))
                 .payload(payload);
             emit_in(&mut tx, &event, None).await?;
+            clear_clarification_waiting_in(&mut tx, &[agent_id]).await?;
+            emit_notifications_sync_in(
+                &mut tx,
+                viewer,
+                org_id,
+                "agent",
+                Some(agent_id),
+                None,
+                &cleared_ids,
+            )
+            .await?;
         }
         tx.commit().await?;
-        if !ids.is_empty() {
-            let _ = self.clear_clarification_waiting(&[agent_id]).await;
-        }
         Ok(DismissAllInputResult { dismissed: ids.len(), message_ids: ids, tag: clean_tag })
     }
 
@@ -1175,11 +1201,12 @@ impl WorldStore {
             "UPDATE world_notifications SET cleared_at = NULL
               WHERE id = (
                 SELECT id FROM world_notifications
-                 WHERE kind = 'ask' AND ref = $1
+                 WHERE kind = 'ask' AND (ref = $1 OR message_id = $2)
                  ORDER BY id DESC LIMIT 1
               )",
         )
         .bind(message.id.to_string())
+        .bind(message.id)
         .execute(&mut *tx)
         .await?;
         let event = NewEvent::new("message.input_updated")
@@ -1187,42 +1214,31 @@ impl WorldStore {
             .actor(actor)
             .payload(input_event_payload(&message));
         emit_in(&mut tx, &event, None).await?;
+        let owner_org: Option<(Option<Uuid>, Option<Uuid>)> =
+            sqlx::query_as("SELECT owner_user_id, org_id FROM agent_profiles WHERE id = $1")
+                .bind(message.agent_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let (owner, org_id) = owner_org.unwrap_or((None, None));
+        if let Some(sync_user) = actor.or(owner) {
+            emit_notifications_sync_in(
+                &mut tx,
+                sync_user,
+                org_id,
+                "agent",
+                Some(message.agent_id),
+                None,
+                &[],
+            )
+            .await?;
+        }
         tx.commit().await?;
         Ok(Some(message))
     }
 
     pub async fn resolve_agent_message_refs(&self, agent_id: Uuid, refs: &[String]) -> Result<Vec<Uuid>> {
-        let mut out = Vec::new();
-        for raw in refs {
-            let trimmed = raw.trim();
-            let stripped = trimmed.strip_prefix("msg:").or_else(|| trimmed.strip_prefix("MSG:")).unwrap_or(trimmed).trim();
-            if let Ok(id) = stripped.parse::<Uuid>() {
-                if !out.contains(&id) {
-                    out.push(id);
-                }
-                continue;
-            }
-            let hex: String = stripped.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_ascii_lowercase();
-            if hex.len() < 6 || hex.len() > 32 {
-                continue;
-            }
-            if let Some(id) = sqlx::query_scalar::<_, Uuid>(
-                "SELECT id FROM agent_messages
-                  WHERE agent_id = $1 AND needs_input AND input_resolved_at IS NULL
-                    AND replace(id::text, '-', '') LIKE $2
-                  ORDER BY created_at DESC LIMIT 1",
-            )
-            .bind(agent_id)
-            .bind(format!("{hex}%"))
-            .fetch_optional(&self.pool)
-            .await?
-            {
-                if !out.contains(&id) {
-                    out.push(id);
-                }
-            }
-        }
-        Ok(out)
+        let mut conn = self.pool.acquire().await?;
+        resolve_agent_message_refs_with(&mut conn, agent_id, refs).await
     }
 
     pub async fn auto_resolve_referenced_inputs(
@@ -1235,47 +1251,264 @@ impl WorldStore {
         if target_ids.is_empty() {
             return Ok(Vec::new());
         }
+        let owner_org: Option<(Option<Uuid>, Option<Uuid>)> =
+            sqlx::query_as("SELECT owner_user_id, org_id FROM agent_profiles WHERE id = $1")
+                .bind(agent_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let (owner, org_id) = owner_org.unwrap_or((None, None));
+        let mut tx = self.pool.begin().await?;
+        let (resolved, cleared_ids) = resolve_inputs_with_siblings_in(
+            &mut tx,
+            agent_id,
+            target_ids,
+            resolution,
+            Some(viewer),
+            Some((viewer, owner == Some(viewer))),
+        )
+        .await?;
+        if !resolved.is_empty() || !cleared_ids.is_empty() {
+            clear_clarification_waiting_in(&mut tx, &[agent_id]).await?;
+            emit_notifications_sync_in(
+                &mut tx,
+                viewer,
+                org_id,
+                "agent",
+                Some(agent_id),
+                None,
+                &cleared_ids,
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(resolved)
+    }
+
+    pub async fn settle_answered_message_input(&self, agent_id: Uuid, card_id: Uuid, actor: Option<Uuid>) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        emit_answered_card_settlement_in(&mut tx, agent_id, card_id, actor).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn settle_reply_attention(&self, req: ReplyAttention<'_>) -> Result<ReplySettlement> {
+        let mut tx = self.pool.begin().await?;
+        let (effective_seq, org_id, mut cleared_ids) = mark_conversation_read_in(
+            &mut tx,
+            req.viewer,
+            ConversationScope::Agent,
+            req.agent_id,
+            req.up_to_seq,
+        )
+        .await?;
+        let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_user_id FROM agent_profiles WHERE id = $1")
+            .bind(req.agent_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+        let owns = owner == Some(req.viewer);
+        let viewer_scope = Some((req.viewer, owns));
+        let mut resolved_ids: Vec<Uuid> = Vec::new();
+        let mut had_explicit_target = false;
+
+        if let Some(card_id) = req.answers {
+            had_explicit_target = true;
+            let (resolved, extra_cleared) = emit_answered_card_input_events_in(
+                &mut tx,
+                req.agent_id,
+                card_id,
+                Some(req.viewer),
+                viewer_scope,
+            )
+            .await?;
+            resolved_ids.extend(resolved);
+            cleared_ids.extend(extra_cleared);
+        }
+
+        if let Some(root) = req.reply_to {
+            had_explicit_target = true;
+            let (resolved, extra_cleared) = resolve_inputs_with_siblings_in(
+                &mut tx,
+                req.agent_id,
+                &[root],
+                INPUT_RESOLUTION_REPLIED,
+                Some(req.viewer),
+                viewer_scope,
+            )
+            .await?;
+            resolved_ids.extend(resolved.into_iter().map(|m| m.id));
+            cleared_ids.extend(extra_cleared);
+        }
+
+        if !req.quoted_msg_refs.is_empty() {
+            let ids = resolve_agent_message_refs_with(&mut tx, req.agent_id, &req.quoted_msg_refs).await?;
+            if !ids.is_empty() {
+                had_explicit_target = true;
+                let (resolved, extra_cleared) = resolve_inputs_with_siblings_in(
+                    &mut tx,
+                    req.agent_id,
+                    &ids,
+                    INPUT_RESOLUTION_QUOTED_REPLY,
+                    Some(req.viewer),
+                    viewer_scope,
+                )
+                .await?;
+                resolved_ids.extend(resolved.into_iter().map(|m| m.id));
+                cleared_ids.extend(extra_cleared);
+            }
+        }
+
+        let mut report_refs = extract_entity_refs(req.text, "report");
+        let mut quest_refs = extract_entity_refs(req.text, "quest");
+        let mut from_quote = false;
+        if let Some(src) = req.quoted_source {
+            for r in extract_entity_refs(src, "report") {
+                if !report_refs.contains(&r) {
+                    report_refs.push(r);
+                }
+                from_quote = true;
+            }
+            for q in extract_entity_refs(src, "quest") {
+                if !quest_refs.contains(&q) {
+                    quest_refs.push(q);
+                }
+                from_quote = true;
+            }
+        }
+        if (!report_refs.is_empty() || !quest_refs.is_empty())
+            && (is_explicit_card_or_approval_reply(req.text) || from_quote)
+        {
+            let candidates = open_anchors_for_settlement_in(&mut tx, req.agent_id, req.viewer, owns).await?;
+            let matched: Vec<Uuid> = candidates
+                .iter()
+                .filter(|c| {
+                    report_refs.iter().any(|r| anchor_matches_ref(&c.body, &c.meta, "report", r))
+                        || quest_refs.iter().any(|q| anchor_matches_ref(&c.body, &c.meta, "quest", q))
+                })
+                .map(|c| c.id)
+                .collect();
+            if !matched.is_empty() {
+                had_explicit_target = true;
+                let resolution = if from_quote {
+                    INPUT_RESOLUTION_QUOTED_REPLY
+                } else {
+                    INPUT_RESOLUTION_REPLIED
+                };
+                let (resolved, extra_cleared) = resolve_inputs_with_siblings_in(
+                    &mut tx,
+                    req.agent_id,
+                    &matched,
+                    resolution,
+                    Some(req.viewer),
+                    viewer_scope,
+                )
+                .await?;
+                resolved_ids.extend(resolved.into_iter().map(|m| m.id));
+                cleared_ids.extend(extra_cleared);
+            }
+        }
+
+        let mut remaining_open = open_anchors_for_settlement_in(&mut tx, req.agent_id, req.viewer, owns).await?;
+        if !had_explicit_target && !req.text.trim().is_empty() && !remaining_open.is_empty() {
+            let auto_targets: Vec<Uuid> = if remaining_open.len() == 1 {
+                vec![remaining_open[0].id]
+            } else {
+                let cutoff = Utc::now() - chrono::Duration::hours(24);
+                remaining_open
+                    .iter()
+                    .find(|c| {
+                        c.created_at >= cutoff
+                            && matches!(c.effective_tag.as_deref(), None | Some("ask") | Some("reply"))
+                    })
+                    .map(|c| vec![c.id])
+                    .unwrap_or_default()
+            };
+            if !auto_targets.is_empty() {
+                let (resolved, extra_cleared) = resolve_inputs_with_siblings_in(
+                    &mut tx,
+                    req.agent_id,
+                    &auto_targets,
+                    INPUT_RESOLUTION_REPLIED,
+                    Some(req.viewer),
+                    viewer_scope,
+                )
+                .await?;
+                let newly_resolved: HashSet<Uuid> = resolved.iter().map(|m| m.id).collect();
+                resolved_ids.extend(resolved.into_iter().map(|m| m.id));
+                cleared_ids.extend(extra_cleared);
+                remaining_open.retain(|c| !newly_resolved.contains(&c.id));
+            }
+        }
+
+        clear_clarification_waiting_in(&mut tx, &[req.agent_id]).await?;
+        resolved_ids.sort_unstable();
+        resolved_ids.dedup();
+        cleared_ids.sort_unstable();
+        cleared_ids.dedup();
+        emit_notifications_sync_in(
+            &mut tx,
+            req.viewer,
+            org_id,
+            "agent",
+            Some(req.agent_id),
+            Some(effective_seq),
+            &cleared_ids,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(ReplySettlement {
+            resolved_ids,
+            cleared_notification_ids: cleared_ids,
+            remaining_open_anchors: remaining_open.len(),
+        })
+    }
+
+    pub async fn has_open_input_anchors(&self, agent_id: Uuid) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                 SELECT 1 FROM agent_messages
+                  WHERE agent_id = $1 AND needs_input AND input_resolved_at IS NULL
+             )",
+        )
+        .bind(agent_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn recent_conversation_context(
+        &self,
+        agent_id: Uuid,
+        viewer: Uuid,
+        limit: i64,
+    ) -> Result<Vec<(String, String)>> {
         let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_user_id FROM agent_profiles WHERE id = $1")
             .bind(agent_id)
             .fetch_optional(&self.pool)
             .await?
             .flatten();
-        let mut tx = self.pool.begin().await?;
+        let owns = owner == Some(viewer);
         let sql = format!(
-            "UPDATE agent_messages m
-                SET input_resolved_at = NOW(),
-                    input_resolution = $3
+            "SELECT m.author_kind, left(m.body, 280)
+               FROM agent_messages m
+               LEFT JOIN agent_sessions s ON s.id = m.session_id
               WHERE m.agent_id = $1
-                AND m.id = ANY($2)
-                AND m.needs_input
-                AND m.input_resolved_at IS NULL
+                AND m.reply_to IS NULL
+                AND s.role IS DISTINCT FROM 'quick'
+                AND m.kind IN ('chat', 'needs_you')
+                AND NOT (COALESCE(m.meta, '{{}}'::jsonb) ? 'room_only')
                 AND {}
-              RETURNING m.*, (SELECT role FROM agent_sessions s WHERE s.id = m.session_id) AS session_role",
-            crate::guests::thread_filter_known(owner == Some(viewer), "$4")
+              ORDER BY m.created_at DESC
+              LIMIT $2",
+            crate::guests::thread_filter_known(owns, "$3")
         );
-        let resolved = sqlx::query_as::<_, AgentMessage>(&sql)
+        let mut rows: Vec<(String, String)> = sqlx::query_as(&sql)
             .bind(agent_id)
-            .bind(target_ids)
-            .bind(resolution)
+            .bind(limit)
             .bind(viewer)
-            .fetch_all(&mut *tx)
+            .fetch_all(&self.pool)
             .await?;
-        for message in &resolved {
-            sqlx::query("UPDATE world_notifications SET cleared_at = NOW() WHERE kind = 'ask' AND ref = $1 AND cleared_at IS NULL")
-                .bind(message.id.to_string())
-                .execute(&mut *tx)
-                .await?;
-            let event = NewEvent::new("message.input_updated")
-                .agent(message.agent_id)
-                .actor(Some(viewer))
-                .payload(input_event_payload(message));
-            emit_in(&mut tx, &event, None).await?;
-        }
-        tx.commit().await?;
-        if !resolved.is_empty() {
-            let _ = self.clear_clarification_waiting(&[agent_id]).await;
-        }
-        Ok(resolved)
+        rows.reverse();
+        Ok(rows)
     }
 
     pub async fn list_open_input_anchors(&self, agent_id: Uuid, viewer: Uuid, limit: i64) -> Result<Vec<ChatInputAnchor>> {
@@ -1465,6 +1698,33 @@ impl WorldStore {
         .await?)
     }
 
+    pub async fn latest_run_ui_message(&self, agent_id: Uuid, run_id: Uuid) -> Result<Option<(Uuid, Value)>> {
+        Ok(sqlx::query_as::<_, (Uuid, Value)>(
+            "SELECT id, meta FROM agent_messages
+              WHERE agent_id = $1 AND run_id = $2 AND author_kind = 'agent'
+                AND COALESCE(meta->>'kind', '') = 'ui'
+              ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(agent_id)
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn run_has_open_anchor(&self, agent_id: Uuid, run_id: Uuid) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                 SELECT 1 FROM agent_messages
+                  WHERE agent_id = $1 AND run_id = $2
+                    AND needs_input AND input_resolved_at IS NULL
+             )",
+        )
+        .bind(agent_id)
+        .bind(run_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     pub async fn resolve_agent_message_id(&self, agent_id: Uuid, raw: &str) -> Result<Option<Uuid>> {
         let trimmed = raw.trim().strip_prefix("msg:").unwrap_or(raw.trim()).trim();
         if trimmed.is_empty() {
@@ -1492,4 +1752,378 @@ impl WorldStore {
         .fetch_optional(&self.pool)
         .await?)
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct OpenAnchorCandidate {
+    id: Uuid,
+    body: String,
+    meta: Value,
+    created_at: DateTime<Utc>,
+    effective_tag: Option<String>,
+}
+
+async fn open_anchors_for_settlement_in(
+    tx: &mut Transaction<'_, Postgres>,
+    agent_id: Uuid,
+    viewer: Uuid,
+    owns: bool,
+) -> Result<Vec<OpenAnchorCandidate>> {
+    let shell_filter = if owns {
+        ""
+    } else {
+        "AND COALESCE(m.meta->>'kind', '') <> 'shell' AND NOT (m.meta ? 'shell_share') AND NOT (m.meta ? 'shell_command')"
+    };
+    let sql = format!(
+        "SELECT m.id, m.body, COALESCE(m.meta, '{{}}'::jsonb) AS meta, m.created_at,
+                COALESCE(NULLIF(btrim(m.input_tag), ''), world_derive_input_tag(m.meta, m.kind)) AS effective_tag
+           FROM agent_messages m
+           LEFT JOIN agent_sessions s ON s.id = m.session_id
+          WHERE m.agent_id = $1
+            AND m.needs_input
+            AND m.input_resolved_at IS NULL
+            AND m.reply_to IS NULL
+            AND s.role IS DISTINCT FROM 'quick'
+            AND m.kind IN ('chat', 'needs_you')
+            AND NOT (COALESCE(m.meta, '{{}}'::jsonb) ? 'room_only')
+            {shell_filter}
+            AND {}
+          ORDER BY m.created_at DESC
+          LIMIT 50",
+        crate::guests::thread_filter_known(owns, "$2")
+    );
+    Ok(sqlx::query_as::<_, OpenAnchorCandidate>(&sql)
+        .bind(agent_id)
+        .bind(viewer)
+        .fetch_all(&mut **tx)
+        .await?)
+}
+
+async fn resolve_agent_message_refs_with(
+    conn: &mut sqlx::PgConnection,
+    agent_id: Uuid,
+    refs: &[String],
+) -> Result<Vec<Uuid>> {
+    let mut out = Vec::new();
+    for raw in refs {
+        let trimmed = raw.trim();
+        let stripped = trimmed
+            .strip_prefix("msg:")
+            .or_else(|| trimmed.strip_prefix("MSG:"))
+            .unwrap_or(trimmed)
+            .trim();
+        if let Ok(id) = stripped.parse::<Uuid>() {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+            continue;
+        }
+        let hex: String = stripped
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if hex.len() < 6 || hex.len() > 32 {
+            continue;
+        }
+        if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM agent_messages
+              WHERE agent_id = $1 AND needs_input AND input_resolved_at IS NULL
+                AND replace(id::text, '-', '') LIKE $2
+              ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(agent_id)
+        .bind(format!("{hex}%"))
+        .fetch_optional(&mut *conn)
+        .await?
+        {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn resolve_inputs_with_siblings_in(
+    tx: &mut Transaction<'_, Postgres>,
+    agent_id: Uuid,
+    target_ids: &[Uuid],
+    resolution: &str,
+    actor: Option<Uuid>,
+    viewer_scope: Option<(Uuid, bool)>,
+) -> Result<(Vec<AgentMessage>, Vec<i64>)> {
+    if target_ids.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let resolved = if let Some((viewer, owns)) = viewer_scope {
+        let sql = format!(
+            "WITH targets AS (
+                SELECT id, run_id FROM agent_messages WHERE agent_id = $1 AND id = ANY($2)
+             )
+             UPDATE agent_messages m
+                SET input_resolved_at = NOW(),
+                    input_resolution = $3
+              WHERE m.agent_id = $1
+                AND m.needs_input
+                AND m.input_resolved_at IS NULL
+                AND (
+                    m.id = ANY($2)
+                    OR EXISTS (
+                        SELECT 1 FROM targets t
+                         WHERE t.run_id IS NOT NULL AND t.run_id = m.run_id
+                    )
+                )
+                AND {}
+              RETURNING m.*, (SELECT role FROM agent_sessions s WHERE s.id = m.session_id) AS session_role",
+            crate::guests::thread_filter_known(owns, "$4")
+        );
+        sqlx::query_as::<_, AgentMessage>(&sql)
+            .bind(agent_id)
+            .bind(target_ids)
+            .bind(resolution)
+            .bind(viewer)
+            .fetch_all(&mut **tx)
+            .await?
+    } else {
+        sqlx::query_as::<_, AgentMessage>(
+            "WITH targets AS (
+                SELECT id, run_id FROM agent_messages WHERE agent_id = $1 AND id = ANY($2)
+             )
+             UPDATE agent_messages m
+                SET input_resolved_at = NOW(),
+                    input_resolution = $3
+              WHERE m.agent_id = $1
+                AND m.needs_input
+                AND m.input_resolved_at IS NULL
+                AND (
+                    m.id = ANY($2)
+                    OR EXISTS (
+                        SELECT 1 FROM targets t
+                         WHERE t.run_id IS NOT NULL AND t.run_id = m.run_id
+                    )
+                )
+              RETURNING m.*, (SELECT role FROM agent_sessions s WHERE s.id = m.session_id) AS session_role",
+        )
+        .bind(agent_id)
+        .bind(target_ids)
+        .bind(resolution)
+        .fetch_all(&mut **tx)
+        .await?
+    };
+
+    let mut notif_uuids: Vec<Uuid> = resolved.iter().map(|m| m.id).collect();
+    for id in target_ids {
+        if !notif_uuids.contains(id) {
+            notif_uuids.push(*id);
+        }
+    }
+    let notif_strings: Vec<String> = notif_uuids.iter().map(Uuid::to_string).collect();
+    let cleared_ids: Vec<i64> = sqlx::query_scalar(
+        "UPDATE world_notifications
+            SET cleared_at = NOW()
+          WHERE agent_id = $1
+            AND kind = 'ask'
+            AND cleared_at IS NULL
+            AND (ref = ANY($2) OR message_id = ANY($3))
+          RETURNING id",
+    )
+    .bind(agent_id)
+    .bind(&notif_strings)
+    .bind(&notif_uuids)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    for message in &resolved {
+        let event = NewEvent::new("message.input_updated")
+            .agent(message.agent_id)
+            .actor(actor)
+            .payload(input_event_payload(message));
+        emit_in(tx, &event, None).await?;
+    }
+    Ok((resolved, cleared_ids))
+}
+
+async fn emit_answered_card_input_events_in(
+    tx: &mut Transaction<'_, Postgres>,
+    agent_id: Uuid,
+    card_id: Uuid,
+    actor: Option<Uuid>,
+    viewer_scope: Option<(Uuid, bool)>,
+) -> Result<(Vec<Uuid>, Vec<i64>)> {
+    let (newly_resolved, mut cleared_ids) = resolve_inputs_with_siblings_in(
+        tx,
+        agent_id,
+        &[card_id],
+        INPUT_RESOLUTION_ANSWERED,
+        actor,
+        viewer_scope,
+    )
+    .await?;
+    let mut emitted_ids: Vec<Uuid> = newly_resolved.iter().map(|m| m.id).collect();
+    let already: Vec<AgentMessage> = sqlx::query_as(
+        "WITH target AS (
+            SELECT id, run_id FROM agent_messages WHERE id = $1 AND agent_id = $2
+         )
+         SELECT m.*, (SELECT role FROM agent_sessions s WHERE s.id = m.session_id) AS session_role
+           FROM agent_messages m
+           JOIN target t ON (
+               m.id = t.id
+               OR (t.run_id IS NOT NULL AND m.agent_id = $2 AND m.run_id = t.run_id)
+           )
+          WHERE m.needs_input
+            AND m.input_resolved_at IS NOT NULL
+            AND NOT (m.id = ANY($3))",
+    )
+    .bind(card_id)
+    .bind(agent_id)
+    .bind(&emitted_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    if !already.is_empty() {
+        let already_uuids: Vec<Uuid> = already.iter().map(|m| m.id).collect();
+        let already_strings: Vec<String> = already_uuids.iter().map(Uuid::to_string).collect();
+        let extra: Vec<i64> = sqlx::query_scalar(
+            "UPDATE world_notifications
+                SET cleared_at = NOW()
+              WHERE agent_id = $1
+                AND kind = 'ask'
+                AND cleared_at IS NULL
+                AND (ref = ANY($2) OR message_id = ANY($3))
+              RETURNING id",
+        )
+        .bind(agent_id)
+        .bind(&already_strings)
+        .bind(&already_uuids)
+        .fetch_all(&mut **tx)
+        .await?;
+        cleared_ids.extend(extra);
+        for message in &already {
+            let event = NewEvent::new("message.input_updated")
+                .agent(message.agent_id)
+                .actor(actor)
+                .payload(input_event_payload(message));
+            emit_in(tx, &event, None).await?;
+            emitted_ids.push(message.id);
+        }
+    }
+    Ok((emitted_ids, cleared_ids))
+}
+
+pub(crate) async fn emit_answered_card_settlement_in(
+    tx: &mut Transaction<'_, Postgres>,
+    agent_id: Uuid,
+    card_id: Uuid,
+    actor: Option<Uuid>,
+) -> Result<Vec<i64>> {
+    let (_, cleared_ids) =
+        emit_answered_card_input_events_in(tx, agent_id, card_id, actor, None).await?;
+    clear_clarification_waiting_in(tx, &[agent_id]).await?;
+    let owner_org: Option<(Option<Uuid>, Option<Uuid>)> =
+        sqlx::query_as("SELECT owner_user_id, org_id FROM agent_profiles WHERE id = $1")
+            .bind(agent_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let (owner, org_id) = owner_org.unwrap_or((None, None));
+    if let Some(sync_user) = actor.or(owner) {
+        emit_notifications_sync_in(
+            tx,
+            sync_user,
+            org_id,
+            "agent",
+            Some(agent_id),
+            None,
+            &cleared_ids,
+        )
+        .await?;
+    }
+    Ok(cleared_ids)
+}
+
+pub fn extract_entity_refs(text: &str, prefix: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let needle = format!("{prefix}:");
+    let nlen = needle.len();
+    let mut i = 0;
+    while i + nlen <= bytes.len() {
+        let lead_ok = i == 0 || !(bytes[i - 1] as char).is_ascii_alphanumeric();
+        if lead_ok && text.is_char_boundary(i) && text.is_char_boundary(i + nlen) && text[i..i + nlen].eq_ignore_ascii_case(&needle) {
+            let start = i + nlen;
+            let end = text[start..]
+                .find(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+                .map(|n| start + n)
+                .unwrap_or(text.len());
+            let hex: String = text[start..end]
+                .chars()
+                .filter(char::is_ascii_hexdigit)
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if (6..=32).contains(&hex.len()) && !out.contains(&hex) {
+                out.push(hex);
+                if out.len() >= 8 {
+                    break;
+                }
+            }
+            i = end.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn is_explicit_card_or_approval_reply(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    if trimmed.len() >= 13 && trimmed[..13].eq_ignore_ascii_case("about report:") {
+        return true;
+    }
+    if trimmed.len() >= 12 && trimmed[..12].eq_ignore_ascii_case("about quest:") {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let phrases = ["go ahead", "ship it", "looks good"];
+    if phrases.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "approve" | "approved" | "lgtm" | "reject" | "rejected" | "skip" | "cancel" | "dismiss" | "deny" | "denied"))
+}
+
+fn hex_ref_matches(candidate: &str, target: &str) -> bool {
+    if candidate.len() < 6 || target.len() < 6 {
+        return false;
+    }
+    candidate.starts_with(target) || target.starts_with(candidate)
+}
+
+fn anchor_matches_ref(body: &str, meta: &Value, prefix: &str, ref_hex: &str) -> bool {
+    if extract_entity_refs(body, prefix)
+        .iter()
+        .any(|candidate| hex_ref_matches(candidate, ref_hex))
+    {
+        return true;
+    }
+    let meta_ids: Vec<&str> = match prefix {
+        "report" => meta.get("report_id").and_then(Value::as_str).into_iter().collect(),
+        "quest" => [
+            meta.get("task_id").and_then(Value::as_str),
+            meta.pointer("/clarification/task_id").and_then(Value::as_str),
+            meta.pointer("/clarify_request/task_id").and_then(Value::as_str),
+            meta.pointer("/plan/task_id").and_then(Value::as_str),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        _ => Vec::new(),
+    };
+    meta_ids.into_iter().any(|raw| {
+        let hex: String = raw
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        hex_ref_matches(&hex, ref_hex)
+    })
 }

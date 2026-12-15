@@ -629,6 +629,11 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/world");
         let mut files = Vec::new();
         collect_rs_files(&dir, &mut files);
+        files.sort();
+        assert!(
+            files.iter().any(|path| path.ends_with("mcp/schema.rs")),
+            "recursive scan must discover agent/src/world/mcp/schema.rs"
+        );
         let mut names = BTreeSet::new();
         for path in files {
             let source = std::fs::read_to_string(&path).expect("read world rs");
@@ -668,6 +673,9 @@ mod tests {
     fn every_create_tool_has_crud_parity_or_explicit_exemption() {
         let tools = extract_world_tool_names();
         assert!(tools.len() >= 150, "expected >=150 world tools, found {}", tools.len());
+        for submodule_tool in ["create_task", "create_agent", "create_schedule", "create_channel"] {
+            assert!(tools.contains(submodule_tool), "missing submodule tool {submodule_tool} from mcp/schema.rs");
+        }
         let creates: Vec<&str> = tools.iter().map(String::as_str).filter(|name| name.starts_with("create_")).collect();
         assert!(!creates.is_empty(), "expected create_* tools");
 

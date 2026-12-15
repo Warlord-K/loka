@@ -7,6 +7,31 @@ pub const MAX_ELEMENTS: usize = 80;
 pub const MAX_DEPTH: usize = 12;
 
 const ACTIONS: &[&str] = &["reply", "submit", "setState", "pushState", "removeState", "validateForm"];
+pub fn is_interactive(spec: &Value) -> bool {
+    let Some(elements) = spec.get("elements").and_then(Value::as_object) else {
+        return false;
+    };
+    for element in elements.values() {
+        let kind = element.get("type").and_then(Value::as_str).unwrap_or("");
+        if matches!(kind, "Button" | "TextInput" | "Select" | "Checkbox") {
+            return true;
+        }
+        if let Some(on) = element.get("on").and_then(Value::as_object) {
+            for binding in on.values() {
+                let list = match binding {
+                    Value::Array(items) => items.iter().collect::<Vec<_>>(),
+                    other => vec![other],
+                };
+                if list.iter().any(|b| {
+                    matches!(b.get("action").and_then(Value::as_str), Some("reply" | "submit"))
+                }) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
 
 struct Component {
     name: &'static str,

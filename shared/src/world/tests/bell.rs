@@ -50,16 +50,15 @@ async fn bell_holds_what_needs_you_and_clears_itself() -> Result<()> {
     assert_eq!(bell.by_agent.get(&agent), Some(&2));
     assert_eq!(bell.events.len(), 3);
 
+    store.mark_agent_thread_seen(user, agent).await?;
+    let bell = store.notifications(user, org, 60, false).await?;
+    assert_eq!(bell.items.iter().map(|i| i.kind.as_str()).collect::<Vec<_>>(), vec!["ask"]);
     sqlx::query("INSERT INTO agent_messages (agent_id, author_kind, author_user_id, body, meta) VALUES ($1, 'user', $2, 'A', $3)")
         .bind(agent)
         .bind(user)
         .bind(serde_json::json!({ "answers": ask }))
         .execute(&pool)
         .await?;
-    store.mark_agent_thread_seen(user, agent).await?;
-    let bell = store.notifications(user, org, 60, false).await?;
-    assert_eq!(bell.items.iter().map(|i| i.kind.as_str()).collect::<Vec<_>>(), vec!["quest"]);
-    assert_eq!(store.clear_notifications(user, org, BellClear::Items(vec![bell.items[0].id])).await?, 1);
     assert_eq!(store.notifications(user, org, 60, false).await?.unread, 0);
     assert_eq!(store.notifications(user, org, 60, true).await?.items.len(), 3);
 
@@ -1286,5 +1285,325 @@ async fn centered_message_window_and_bulk_dismiss_sync_bell_agent_and_home() -> 
         .bind(vec![owner, other_user])
         .execute(&pool)
         .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unified_notifications_dedupe_read_sync_and_smart_reply_settlement() -> Result<()> {
+    let Some(db) = crate::test_db::connect_isolated_db_with_max(4).await? else {
+        return Ok(());
+    };
+    let pool = db.pool().clone();
+    let store = WorldStore::new(pool.clone());
+    let tag = Uuid::new_v4().simple().to_string();
+    let owner: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (email, world_role) VALUES ($1, 'admin') RETURNING id",
+    )
+    .bind(format!("unified-{tag}@test.dev"))
+    .fetch_one(&pool)
+    .await?;
+    let agent: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, status)
+         VALUES ($1, 'Uni', 'claude', 'haiku', $2, 'waiting') RETURNING id",
+    )
+    .bind(format!("uni-{tag}"))
+    .bind(owner)
+    .fetch_one(&pool)
+    .await?;
+    let org_opt: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM agent_profiles WHERE id = $1")
+        .bind(agent)
+        .fetch_one(&pool)
+        .await?;
+
+    let main_session: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_sessions (agent_id, role, backend, model, status) VALUES ($1, 'main', 'claude', 'haiku', 'active') RETURNING id",
+    )
+    .bind(agent)
+    .fetch_one(&pool)
+    .await?;
+    let quick_session: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_sessions (agent_id, role, backend, model, status) VALUES ($1, 'quick', 'claude', 'haiku', 'active') RETURNING id",
+    )
+    .bind(agent)
+    .fetch_one(&pool)
+    .await?;
+    let run_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt)
+         VALUES ($1, $2, 'turn', 'running', 'hi') RETURNING id",
+    )
+    .bind(main_session)
+    .bind(agent)
+    .fetch_one(&pool)
+    .await?;
+
+    let quick_msg = store
+        .insert_message(NewMessage {
+            agent_id: agent,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent),
+            body: "Quick ask should not auto-flag",
+            session_id: Some(quick_session),
+            run_id: None,
+            meta: json!({ "kind": "ask", "choices": ["A", "B"] }),
+        })
+        .await?;
+    assert!(!quick_msg.needs_input, "quick-session ask must never auto-flag needs_input");
+
+    let first_run_ask = store
+        .insert_message(NewMessage {
+            agent_id: agent,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent),
+            body: "First ask in run",
+            session_id: Some(main_session),
+            run_id: Some(run_id),
+            meta: json!({ "kind": "ask", "choices": ["Yes", "No"] }),
+        })
+        .await?;
+    let second_run_ask = store
+        .insert_message(NewMessage {
+            agent_id: agent,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent),
+            body: "Second ask in same run",
+            session_id: Some(main_session),
+            run_id: Some(run_id),
+            meta: json!({ "kind": "ask", "choices": ["Yes", "No"] }),
+        })
+        .await?;
+    assert!(first_run_ask.needs_input, "first ask in run auto-flags");
+    assert!(!second_run_ask.needs_input, "trigger must avoid auto-flagging a second anchor in same run");
+
+    store
+        .emit(
+            NewEvent::new("message.created")
+                .agent(agent)
+                .payload(json!({
+                    "message_id": first_run_ask.id,
+                    "author": "Uni",
+                    "author_kind": "agent",
+                    "body": "First ask in run"
+                })),
+            None,
+        )
+        .await?;
+    store
+        .emit(
+            NewEvent::new("attention.requested")
+                .agent(agent)
+                .payload(json!({
+                    "message_id": first_run_ask.id,
+                    "question": "First ask in run"
+                })),
+            None,
+        )
+        .await?;
+    let bell_rows: Vec<(String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT kind, message_id FROM world_notifications
+          WHERE user_id = $1 AND message_id = $2 AND cleared_at IS NULL",
+    )
+    .bind(owner)
+    .bind(first_run_ask.id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(bell_rows.len(), 1, "message.created + attention.requested must upgrade in place to 1 row");
+    assert_eq!(bell_rows[0].0, "ask");
+
+    let fyi_msg = store
+        .insert_message(NewMessage {
+            agent_id: agent,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent),
+            body: "FYI update",
+            session_id: Some(main_session),
+            run_id: None,
+            meta: json!({}),
+        })
+        .await?;
+    store
+        .emit(
+            NewEvent::new("message.created")
+                .agent(agent)
+                .payload(json!({
+                    "message_id": fyi_msg.id,
+                    "author": "Uni",
+                    "author_kind": "agent",
+                    "body": "FYI update"
+                })),
+            None,
+        )
+        .await?;
+
+    let cleared_fyi = store
+        .mark_conversation_read(owner, ConversationScope::Agent, agent, None)
+        .await?;
+    assert!(!cleared_fyi.is_empty());
+    let remaining_kinds: Vec<String> = sqlx::query_scalar(
+        "SELECT kind FROM world_notifications WHERE user_id = $1 AND agent_id = $2 AND cleared_at IS NULL",
+    )
+    .bind(owner)
+    .bind(agent)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(remaining_kinds, vec!["ask"], "mark_conversation_read clears FYI while keeping open ask");
+
+    let read_seq: i64 = sqlx::query_scalar(
+        "SELECT last_read_seq FROM conversation_reads WHERE user_id = $1 AND scope_kind = 'agent' AND scope_id = $2",
+    )
+    .bind(owner)
+    .bind(agent)
+    .fetch_one(&pool)
+    .await?;
+    assert!(read_seq > 0);
+
+    store
+        .mark_message_needs_input(agent, Some(second_run_ask.id), "Sibling ask", Some("ask"))
+        .await?;
+    let settled_b = store
+        .settle_reply_attention(ReplyAttention {
+            agent_id: agent,
+            viewer: owner,
+            answers: None,
+            reply_to: Some(first_run_ask.id),
+            quoted_msg_refs: Vec::new(),
+            quoted_source: None,
+            text: "Yes go for it",
+            up_to_seq: None,
+        })
+        .await?;
+    assert!(settled_b.resolved_ids.contains(&first_run_ask.id));
+    assert!(settled_b.resolved_ids.contains(&second_run_ask.id), "same-run sibling must clear atomically");
+    assert_eq!(settled_b.remaining_open_anchors, 0);
+
+    let report_id = Uuid::new_v4();
+    let report_anchor = store
+        .insert_message(NewMessage {
+            agent_id: agent,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent),
+            body: &format!("Plan ready in report:{}. Approve?", crate::links::short_ref(report_id)),
+            session_id: Some(main_session),
+            run_id: None,
+            meta: json!({ "report_id": report_id }),
+        })
+        .await?;
+    store
+        .mark_message_needs_input(agent, Some(report_anchor.id), "Approve plan", Some("decision"))
+        .await?;
+    let conv_anchor = store
+        .insert_message(NewMessage {
+            agent_id: agent,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent),
+            body: "Want me to also clean old branches?",
+            session_id: Some(main_session),
+            run_id: None,
+            meta: json!({}),
+        })
+        .await?;
+    store
+        .mark_message_needs_input(agent, Some(conv_anchor.id), "Clean branches", Some("ask"))
+        .await?;
+
+    let rule_c = store
+        .settle_reply_attention(ReplyAttention {
+            agent_id: agent,
+            viewer: owner,
+            answers: None,
+            reply_to: None,
+            quoted_msg_refs: Vec::new(),
+            quoted_source: None,
+            text: "Sure, clean them up",
+            up_to_seq: None,
+        })
+        .await?;
+    assert_eq!(rule_c.resolved_ids, vec![conv_anchor.id], "Rule C resolves untagged/ask prompt while keeping decision open");
+    assert_eq!(rule_c.remaining_open_anchors, 1);
+
+    let rule_a_ref = store
+        .settle_reply_attention(ReplyAttention {
+            agent_id: agent,
+            viewer: owner,
+            answers: None,
+            reply_to: None,
+            quoted_msg_refs: Vec::new(),
+            quoted_source: None,
+            text: &format!("Approved report:{}, go ahead", crate::links::short_ref(report_id)),
+            up_to_seq: None,
+        })
+        .await?;
+    assert_eq!(rule_a_ref.resolved_ids, vec![report_anchor.id], "Rule A matches explicit report:<id> approval");
+    assert_eq!(rule_a_ref.remaining_open_anchors, 0);
+
+    let single_ask = store
+        .insert_message(NewMessage {
+            agent_id: agent,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent),
+            body: "Deploy to prod?",
+            session_id: Some(main_session),
+            run_id: None,
+            meta: json!({}),
+        })
+        .await?;
+    store
+        .mark_message_needs_input(agent, Some(single_ask.id), "Deploy prod", Some("decision"))
+        .await?;
+    let rule_b = store
+        .settle_reply_attention(ReplyAttention {
+            agent_id: agent,
+            viewer: owner,
+            answers: None,
+            reply_to: None,
+            quoted_msg_refs: Vec::new(),
+            quoted_source: None,
+            text: "Go ahead",
+            up_to_seq: None,
+        })
+        .await?;
+    assert_eq!(rule_b.resolved_ids, vec![single_ask.id], "Rule B resolves single open ask on plain reply");
+    assert_eq!(rule_b.remaining_open_anchors, 0);
+
+    let bell_agent_ask = store
+        .insert_message(NewMessage {
+            agent_id: agent,
+            author_kind: "agent",
+            author_user_id: None,
+            author_agent_id: Some(agent),
+            body: "Another prompt",
+            session_id: Some(main_session),
+            run_id: None,
+            meta: json!({ "kind": "ask", "choices": ["Ok"] }),
+        })
+        .await?;
+    store
+        .emit(
+            NewEvent::new("attention.requested")
+                .agent(agent)
+                .payload(json!({ "message_id": bell_agent_ask.id, "question": "Another prompt" })),
+            None,
+        )
+        .await?;
+    let cleared_agent = store.clear_notifications(owner, org_opt, BellClear::Agent(agent)).await?;
+    assert!(cleared_agent >= 1);
+    assert!(store.list_open_input_anchors(agent, owner, 20).await?.is_empty());
+
+    let sync_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM world_events WHERE type = 'notifications.sync' AND actor_user_id = $1",
+    )
+    .bind(owner)
+    .fetch_one(&pool)
+    .await?;
+    assert!(sync_count >= 5, "every read/reply/clear emits notifications.sync");
+
+    sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent).execute(&pool).await?;
+    sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(&pool).await?;
     Ok(())
 }

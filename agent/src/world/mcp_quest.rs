@@ -272,13 +272,13 @@ impl Server {
                 if self.session.is_some() {
                     tools.push(tool(
                         "wait_for_condition",
-                        "Pause this quest with 0 AI tokens while Loka polls a local command or HTTP endpoint until a condition matches (or max_wait_minutes expires), then automatically resumes this exact session with the check output. Use this instead of sleeping or polling in bash for long waits (host drain, CI/CodeBuild bake, Dagster job, deploy, external job). End your turn right after calling it.",
+                        "Pause this quest at 0 AI tokens while Loka polls a local offline command or HTTP endpoint until matched (or max_wait_minutes expires), then resumes this session with the output. Use instead of bash sleeps for long waits (drain, build, job, deploy); end your turn right after.",
                         json!({
-                            "reason": s("Short plain label shown to your person while waiting (e.g. 'Waiting for host drain' or 'Waiting for CodeBuild image bake')"),
-                            "check_command": s("Optional shell command run on your device in the same read-only sandbox as script schedules. Provide either check_command or check_http, not both."),
+                            "reason": s("Short plain label shown to your person while waiting (e.g. 'Waiting for host drain')"),
+                            "check_command": s("Local read-only offline sandbox command (no network or gh); exclusive with check_http."),
                             "check_http": {
                                 "type": "object",
-                                "description": "Optional HTTP check: { url, method (GET/HEAD/POST), headers (supports ${secret:KEY} from your own agent secrets), body, timeout_secs }. Provide either check_command or check_http, not both.",
+                                "description": "HTTP/API check (use for any network or API polling, exclusive with check_command): { url, method, headers (supports ${secret:KEY}), body, timeout_secs }.",
                                 "properties": {
                                     "url": s("HTTP or HTTPS URL to poll"),
                                     "method": s("GET, HEAD or POST (default GET)"),
@@ -294,7 +294,7 @@ impl Server {
                             "interval_secs": { "type": "integer", "description": format!("Check interval in seconds ({MIN_WAIT_INTERVAL_SECS}-{MAX_WAIT_INTERVAL_SECS}, default {DEFAULT_WAIT_INTERVAL_SECS})") },
                             "interval_minutes": { "type": "number", "description": "Check interval in minutes (alternative to interval_secs, e.g. 1, 2, 5)" },
                             "max_wait_minutes": { "type": "integer", "description": format!("Maximum wait before auto-resuming with a timeout payload ({MIN_WAIT_MAX_MINUTES}-{MAX_WAIT_MAX_MINUTES}, default {DEFAULT_WAIT_MAX_MINUTES})") },
-                            "working_dir": s("Optional working directory inside the runner workspaces folder (relative or absolute path inside it)"),
+                            "working_dir": s("Optional working directory inside this quest folder"),
                             "timeout_secs": { "type": "integer", "description": "Optional per-check timeout in seconds for check_command (5-180, default 60)" }
                         }),
                         &["reason", "match"],

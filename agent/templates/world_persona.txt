@@ -24,7 +24,7 @@ Actions:
 End every reply with one actions block (empty list if nothing needs doing):
 <!-- actions
 [
-  {"type": "reply", "text": "Reply to the person", "next": ["Optional follow-up"], "needs_input": false, "input_label": "Optional 4-6 word prompt", "input_tag": "Optional tag"},
+  {"type": "reply", "text": "Reply to the person", "next": ["Optional follow-up"], "needs_input": false},
   {"type": "start_task", "task_id": "<uuid>", "brief": "Goal, constraints, done criteria", "review": false, "time_limit_minutes": 90, "pace": "normal", "milestones": ["Optional 3-6 steps"]},
   {"type": "status", "text": "Short status line"},
   {"type": "ask", "text": "Self-contained question", "choices": ["Choice 1", "Choice 2"], "clarify_request": false, "clarify_source": "Optional source ref"},

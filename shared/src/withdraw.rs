@@ -17,6 +17,10 @@ impl StoppedWork {
     }
 }
 
+pub fn stop_error(why: &str) -> String {
+    format!("Stopped by {STOPPED_BY}. {why} Do not restart this work unless they ask.")
+}
+
 pub const BUDGET_PAUSES: [&str; 2] = ["Daily budget of", "Organization daily budget of"];
 
 pub fn is_budget_pause(reason: &str) -> bool {
@@ -57,6 +61,29 @@ pub async fn stop_budget_paused_work(pool: &PgPool, near: Option<Uuid>) -> Resul
     Ok(all)
 }
 
+pub(crate) async fn stop_agents_work(tx: &mut Transaction<'_, Postgres>, agents: &[Uuid], why: &str) -> Result<StoppedWork> {
+    if agents.is_empty() {
+        return Ok(StoppedWork::default());
+    }
+    sqlx::query("UPDATE session_runs SET status = 'cancelled', finished_at = NOW(), error = COALESCE(error, $2) WHERE agent_id = ANY($1) AND status = 'queued'")
+        .bind(agents)
+        .bind(why)
+        .execute(&mut **tx)
+        .await?;
+    let stopped = stop_running(tx, agents, &stop_error(why)).await?;
+    sqlx::query(
+        "UPDATE shell_runs SET
+           status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
+           cancel_requested = TRUE,
+           finished_at = CASE WHEN status = 'queued' THEN NOW() ELSE finished_at END
+         WHERE agent_id = ANY($1) AND status IN ('queued', 'running')",
+    )
+    .bind(agents)
+    .execute(&mut **tx)
+    .await?;
+    Ok(stopped)
+}
+
 async fn stop_running(tx: &mut Transaction<'_, Postgres>, agents: &[Uuid], error: &str) -> Result<StoppedWork> {
     let rows: Vec<(Uuid, bool, Option<Uuid>)> = sqlx::query_as(
         "UPDATE session_runs SET stop_requested_by = $2
@@ -84,6 +111,14 @@ async fn stop_running(tx: &mut Transaction<'_, Postgres>, agents: &[Uuid], error
             .await?;
     }
     Ok(StoppedWork { runs: rows.into_iter().map(|(id, _, _)| id).collect(), on_runners, runners })
+}
+
+pub(crate) async fn close_terminals_of(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<()> {
+    sqlx::query("UPDATE terminal_sessions SET status = 'closed', close_reason = 'access_withdrawn', closed_at = NOW() WHERE owner_user_id = $1 AND closed_at IS NULL")
+    .bind(user)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn announce_stopped(pool: &PgPool, stopped: &StoppedWork) {

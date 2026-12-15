@@ -54,6 +54,7 @@ fn main() {
                 "pause_runner",
                 "resume_runner",
                 "disconnect_device",
+                "factory_reset_local",
                 "choose_repository",
                 "open_runner_logs",
                 "set_start_at_login",

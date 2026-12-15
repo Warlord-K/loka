@@ -2,6 +2,7 @@ pub mod config;
 pub mod connections;
 pub mod environment;
 pub mod move_out;
+pub mod factory_reset;
 pub mod feeds;
 pub mod kits;
 pub mod github;

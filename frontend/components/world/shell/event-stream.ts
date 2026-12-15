@@ -5,7 +5,10 @@ import { handleWorldResync, patchWorldQueriesFromEvent } from "@/lib/world-queri
 
 import { useEffect, useRef, type RefObject } from "react";
 import type { AgentProgressStore } from "@/lib/agent-chat";
+import { desktopApi, isDesktopApp } from "@/lib/desktop";
+import { clearClientCachesForReset, isLocalFactoryResetInFlight, markLocalFactoryResetInFlight, shouldRunLocalDesktopReset } from "@/lib/factory-reset";
 import { applyLiveEvent, clearLiveRun, markRunCompleted } from "@/lib/live-stream";
+import { isOwnNotificationsSync } from "@/lib/notifications-sync";
 import { openPractice } from "@/lib/practice";
 import { roomAsk } from "@/lib/quest-board";
 import { clearRefusals } from "@/lib/refusals";
@@ -156,6 +159,23 @@ export function useWorldEvents(deps: WorldEventsDeps) {
       } catch {
         return;
       }
+      if (ev.type === "workspace.reset") {
+        if (isLocalFactoryResetInFlight()) return;
+        markLocalFactoryResetInFlight(true);
+        source?.close();
+        const wipeKeys = Boolean(ev.payload.wipe_connections_and_keys);
+        const runLocalReset = shouldRunLocalDesktopReset(ev, meRef.current?.id);
+        void (async () => {
+          if (runLocalReset && isDesktopApp()) {
+            try {
+              await desktopApi.factoryResetLocal(wipeKeys);
+            } catch {}
+          }
+          await clearClientCachesForReset(queryClient);
+          window.location.replace("/world");
+        })();
+        return;
+      }
       if (LIVE_EVENTS.has(ev.type)) {
         if (ev.type === "run.live") {
           applyLiveEvent(ev);
@@ -279,13 +299,14 @@ export function useWorldEvents(deps: WorldEventsDeps) {
           actionsRef.current.pushToast({ id: ev.seq, kind: "timer.done", target: "lists", bell: true, text: `Timer done: ${String(ev.payload.label ?? "")}`, onClick: () => (todoId ? focusTodo(todoId) : actionsRef.current.onOpenLists()) });
         }
       }
-      if (bellWorthy(ev, meRef.current?.id) || ev.type === "message.input_updated" || ev.type === "messages.input_cleared") {
+      const ownSync = isOwnNotificationsSync(ev, meRef.current?.id ?? null);
+      if (bellWorthy(ev, meRef.current?.id) || ev.type === "message.input_updated" || ev.type === "messages.input_cleared" || ownSync) {
         if (notesTimer === null) notesTimer = window.setTimeout(() => {
           notesTimer = null;
           loadNotes();
-        }, ev.type === "message.input_updated" || ev.type === "messages.input_cleared" ? 150 : 1200);
+        }, ev.type === "message.input_updated" || ev.type === "messages.input_cleared" || ownSync ? 150 : 1200);
       }
-      if (ev.type === "channel.message") scheduleChatUnread();
+      if (ev.type === "channel.message" || (ownSync && ev.payload.scope === "channel")) scheduleChatUnread();
       const spokenFrom =
         ev.type === "message.created" && ev.agent_id && ev.payload.author_kind === "agent" && !ev.payload.author_agent_id && !ev.payload.quiet
           ? takeSpokenReply(`agent:${ev.agent_id}`) && ev.agent_id

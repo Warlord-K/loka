@@ -19,8 +19,11 @@ import {
   getWorldScopeTag,
   useWorldScopeTag,
 } from "@/lib/world-queries";
-import { answeredAsks, deviceLabel, formatUsage, tradeFor, worldApi, type AgentMessage, type Attachment, type ChatInputAnchor, type WorldAgent, type WorldEvent } from "@/lib/world";
+import { deviceLabel, formatUsage, tradeFor, worldApi, type AgentMessage, type Attachment, type ChatInputAnchor, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { INPUTS_CLEARED_EVENT, applyInputEventToMessages, applyInputsClearedToMessages, cleanAnchorLabel, filterAnchorsByTag, isMessageInputOpen, mergeAnchorsWithMessages, shortMessageRef, trimRecentMessages, type InputsClearedDetail } from "@/lib/chat-input-anchors";
+import { isOwnNotificationsSync } from "@/lib/notifications-sync";
+import { notifyPresenceMessageSent } from "@/lib/presence";
+import { useMarkConversationRead } from "@/lib/use-mark-conversation-read";
 import { dedupeAgentJobs } from "@/lib/world-jobs";
 import { TagChips } from "../agent-manage";
 import { BrowserHelpButton, WatchBrowserButton } from "../browser-view";
@@ -94,7 +97,7 @@ interface AgentRowHandlers {
   onSaveEdit: (message: AgentMessage, text: string) => Promise<void>;
   onRewind: (message: AgentMessage) => void;
   onSaveReport: (message: AgentMessage) => void;
-  onSendNext: (option: string) => void;
+  onSendNext: (option: string, answersId?: string) => void;
   onAnswer: (askId: string, choice: string) => Promise<boolean>;
   onAnswerWithPending: (askId: string, choice: string) => void;
   onRuleUpdated: (updated: AgentMessage) => void;
@@ -305,7 +308,7 @@ const AgentMessageRowItem = memo(function AgentMessageRowItem({
                 key={option}
                 type="button"
                 disabled={actionBusy}
-                onClick={() => handlers.onSendNext(option)}
+                onClick={() => handlers.onSendNext(option, m.needs_input && !m.input_resolved_at ? m.id : undefined)}
                 className={cn(BTN_SECONDARY_SM, "h-auto min-h-8 min-w-0 max-w-full whitespace-normal wrap-break-word py-1 text-left")}
               >
                 {option}
@@ -583,28 +586,31 @@ export const AgentDialog = memo(function AgentDialog({
   useEscape(embedded || !active ? NOOP : onClose);
   const lastMessageId = messages.length ? messages[messages.length - 1].id : null;
   const inTalk = tab === "talk" && access.use;
-  const canMarkSeen = active && inTalk;
-  const receiptVisible = useRef(canMarkSeen);
-  receiptVisible.current = canMarkSeen;
-  const markSeen = useCallback(() => {
-    if (!receiptVisible.current || !conversationIsForegroundNow(conversationForegroundRef.current, surface)) return;
-    void worldApi
-      .seenAgent(agent.id)
-      .then(() => window.dispatchEvent(new Event("world:notes-stale")))
-      .catch(() => {});
-  }, [agent.id, surface]);
+  const isForegroundNow = useCallback(
+    () => conversationIsForegroundNow(conversationForegroundRef.current, surface),
+    [surface],
+  );
+  const onConversationMarked = useCallback(() => {
+    window.dispatchEvent(new Event("world:notes-stale"));
+  }, []);
+  const { markSeq: markAgentReadSeq } = useMarkConversationRead({
+    scope: "agent",
+    id: agent.id,
+    enabled: inTalk,
+    foreground: active,
+    isForegroundNow,
+    readyKey: lastMessageId,
+    onMarked: onConversationMarked,
+  });
   useEffect(() => {
-    if (canMarkSeen && lastMessageId) markSeen();
-  }, [canMarkSeen, lastMessageId, markSeen]);
-  useEffect(() => {
-    if (!canMarkSeen) return;
+    if (!inTalk) return;
     const onEvent = (e: Event) => {
       const ev = (e as CustomEvent<WorldEvent>).detail;
-      if (ev.type === "message.created" && ev.agent_id === agent.id) markSeen();
+      if (ev.type === "message.created" && ev.agent_id === agent.id) markAgentReadSeq(ev.seq);
     };
     window.addEventListener("world-event", onEvent);
     return () => window.removeEventListener("world-event", onEvent);
-  }, [canMarkSeen, agent.id, markSeen]);
+  }, [inTalk, agent.id, markAgentReadSeq]);
 
   const messagesRef = useRef(loadedMessages);
   messagesRef.current = loadedMessages;
@@ -772,6 +778,13 @@ export const AgentDialog = memo(function AgentDialog({
     refreshAnchors();
     const onEvent = (e: Event) => {
       const ev = (e as CustomEvent<WorldEvent>).detail;
+      if (isOwnNotificationsSync(ev, meId)) {
+        const scope = ev.payload.scope;
+        if (scope === "all" || scope === "items" || (scope === "agent" && ev.payload.scope_id === agent.id)) {
+          scheduleRefreshAnchors();
+        }
+        return;
+      }
       if ((ev.type === "message.input_updated" || ev.type === "messages.input_cleared") && ev.agent_id === agent.id) {
         setMessages((cur) => applyInputEventToMessages(cur, ev) ?? cur);
         setDetachedWindow((cur) => {
@@ -779,18 +792,28 @@ export const AgentDialog = memo(function AgentDialog({
           const next = applyInputEventToMessages(cur.messages, ev);
           return next ? { ...cur, messages: next } : cur;
         });
-        if (ev.type === "message.input_updated" && typeof ev.payload.message_id === "string" && ev.payload.input_resolved_at === null) {
-          setDismissedAnchors((prev) => {
-            if (!prev.has(ev.payload.message_id as string)) return prev;
-            const next = new Set(prev);
-            next.delete(ev.payload.message_id as string);
-            return next;
-          });
+        if (ev.type === "message.input_updated" && typeof ev.payload.message_id === "string") {
+          const targetId = ev.payload.message_id;
+          if (ev.payload.input_resolved_at === null && ev.payload.needs_input !== false) {
+            setDismissedAnchors((prev) => {
+              if (!prev.has(targetId)) return prev;
+              const next = new Set(prev);
+              next.delete(targetId);
+              return next;
+            });
+          } else if (ev.payload.input_resolved_at != null || ev.payload.needs_input === false) {
+            setRemoteAnchors((cur) => {
+              const next = cur.filter((anchor) => anchor.id !== targetId);
+              return next.length === cur.length ? cur : next;
+            });
+            setActiveAnchorId((cur) => (cur === targetId ? null : cur));
+          }
         }
         if (ev.type === "messages.input_cleared" && Array.isArray(ev.payload.message_ids)) {
           const cleared = new Set(ev.payload.message_ids.filter((id): id is string => typeof id === "string"));
           if (cleared.size > 0) {
             setRemoteAnchors((cur) => cur.filter((anchor) => !cleared.has(anchor.id)));
+            setActiveAnchorId((cur) => (cur && cleared.has(cur) ? null : cur));
           }
         }
         scheduleRefreshAnchors();
@@ -829,7 +852,7 @@ export const AgentDialog = memo(function AgentDialog({
       if (anchorRefreshTimer.current !== null) window.clearTimeout(anchorRefreshTimer.current);
       anchorRefreshTimer.current = null;
     };
-  }, [agent.id, refreshMessages, refreshNewMessages, refreshAnchors, scheduleRefreshAnchors]);
+  }, [agent.id, meId, refreshMessages, refreshNewMessages, refreshAnchors, scheduleRefreshAnchors]);
   useRefetchOnResume(() => {
     refreshMessages();
     refreshAnchors();
@@ -972,6 +995,7 @@ export const AgentDialog = memo(function AgentDialog({
       setDetachedWindow(null);
       setFallbackExactId(null);
       setMessages((cur) => trimRecentMessages(cur));
+      notifyPresenceMessageSent("agent", agent.id);
       window.dispatchEvent(new CustomEvent<InputsClearedDetail>(INPUTS_CLEARED_EVENT, { detail: { agentId: agent.id, messageIds: [askId] } }));
       window.dispatchEvent(new Event("world:notes-stale"));
       refreshMessages();
@@ -1007,11 +1031,12 @@ export const AgentDialog = memo(function AgentDialog({
         if (!confirmedThrough.current || stored.created_at > confirmedThrough.current) confirmedThrough.current = stored.created_at;
         setMessages((cur) => (cur.some((m) => m.id === stored.id) ? cur : [...cur, stored]));
       }
+      notifyPresenceMessageSent("agent", agent.id);
       refreshMessages();
     },
-    [refreshMessages],
+    [agent.id, refreshMessages],
   );
-  const sendNext = async (text: string) => {
+  const sendNext = async (text: string, answersId?: string) => {
     if (busy) return;
     const clientId = nextClientMutationId("amsg");
     setBusy(true);
@@ -1024,7 +1049,13 @@ export const AgentDialog = memo(function AgentDialog({
     setMessages((cur) => trimRecentMessages(cur));
     follow.stick();
     try {
-      await worldApi.send(agent.id, text, [], turn.effective);
+      await worldApi.send(agent.id, text, [], turn.effective, answersId);
+      notifyPresenceMessageSent("agent", agent.id);
+      if (answersId) {
+        window.dispatchEvent(new CustomEvent<InputsClearedDetail>(INPUTS_CLEARED_EVENT, { detail: { agentId: agent.id, messageIds: [answersId] } }));
+        window.dispatchEvent(new Event("world:notes-stale"));
+        refreshAnchors();
+      }
       refreshMessages();
     } catch (err) {
       setWaiting(null);
@@ -1057,7 +1088,6 @@ export const AgentDialog = memo(function AgentDialog({
       return !!m && m.author_kind === "user" && m.body.trim() === sentNow.text;
     },
   );
-  const answeredSet = useMemo(() => answeredAsks(visible, agent.owner_user_id), [visible, agent.owner_user_id]);
   const cardAnswers = useMemo(() => {
     const map = new Map<string, string>();
     for (const m of visible) {
@@ -1076,8 +1106,8 @@ export const AgentDialog = memo(function AgentDialog({
   );
   const inputTags = useInputTags(ownsAgent);
   const openAnchors = useMemo(
-    () => (ownsAgent ? mergeAnchorsWithMessages(remoteAnchors, messages, answeredSet, dismissedAnchors) : []),
-    [ownsAgent, remoteAnchors, messages, answeredSet, dismissedAnchors],
+    () => (ownsAgent ? mergeAnchorsWithMessages(remoteAnchors, messages, dismissedAnchors) : []),
+    [ownsAgent, remoteAnchors, messages, dismissedAnchors],
   );
   const openAnchorsRef = useRef(openAnchors);
   openAnchorsRef.current = openAnchors;
@@ -1221,6 +1251,67 @@ export const AgentDialog = memo(function AgentDialog({
     },
     [agent.id, queryClient, refreshAnchors, refreshMessages],
   );
+  const dismissOlderInputAnchors = useCallback(
+    (targets: readonly ChatInputAnchor[]) => {
+      const targetIds = targets.map((a) => a.id);
+      if (targetIds.length === 0) return;
+      const resolvedAt = new Date().toISOString();
+      const idSet = new Set(targetIds);
+      const detail: InputsClearedDetail = { agentId: agent.id, messageIds: targetIds };
+      const coversAllOpen = openAnchorsRef.current.length > 0 && openAnchorsRef.current.every((a) => idSet.has(a.id));
+      if (undoTimer.current !== null) {
+        window.clearTimeout(undoTimer.current);
+        undoTimer.current = null;
+      }
+      setUndoDismiss(null);
+      setDismissedAnchors((prev) => {
+        const next = new Set(prev);
+        for (const id of targetIds) next.add(id);
+        return next;
+      });
+      setRemoteAnchors((cur) => cur.filter((a) => !idSet.has(a.id)));
+      setActiveAnchorId((cur) => (cur && idSet.has(cur) ? null : cur));
+      setMessages((cur) => applyInputsClearedToMessages(cur, detail, resolvedAt) ?? cur);
+      setDetachedWindow((cur) => {
+        if (!cur || cur.agentId !== agent.id) return cur;
+        const next = applyInputsClearedToMessages(cur.messages, detail, resolvedAt);
+        return next ? { ...cur, messages: next } : cur;
+      });
+      const op = beginOptimisticInputClear(queryClient, getWorldScopeTag(), detail);
+      const run = async () => {
+        if (coversAllOpen) {
+          await worldApi.dismissAllAgentInput(agent.id, null);
+          return;
+        }
+        const batchSize = 6;
+        for (let i = 0; i < targetIds.length; i += batchSize) {
+          const results = await Promise.allSettled(
+            targetIds.slice(i, i + batchSize).map((id) => worldApi.dismissMessageInput(id)),
+          );
+          if (results.some((r) => r.status === "rejected")) {
+            throw new Error("partial dismiss failure");
+          }
+        }
+      };
+      void run()
+        .then(() => {
+          op.acknowledge();
+          refreshAnchors();
+          window.dispatchEvent(new Event("world:notes-stale"));
+        })
+        .catch(() => {
+          op.rollback();
+          setDismissedAnchors((prev) => {
+            const next = new Set(prev);
+            for (const id of targetIds) next.delete(id);
+            return next;
+          });
+          refreshAnchors();
+          refreshMessages();
+        });
+    },
+    [agent.id, queryClient, refreshAnchors, refreshMessages],
+  );
   const undoDismissInputAnchor = useCallback(() => {
     if (!undoDismiss) return;
     const { id } = undoDismiss;
@@ -1285,7 +1376,7 @@ export const AgentDialog = memo(function AgentDialog({
       onSaveEdit: (message, text) => rowActionsRef.current.saveEdit(message, text),
       onRewind: (message) => void rowActionsRef.current.rewindTo(message),
       onSaveReport: (message) => void rowActionsRef.current.saveAsReport(message),
-      onSendNext: (option) => void rowActionsRef.current.sendNext(option),
+      onSendNext: (option, answersId) => void rowActionsRef.current.sendNext(option, answersId),
       onAnswer: (askId, choice) => rowActionsRef.current.answer(askId, choice),
       onAnswerWithPending: (askId, choice) => {
         setAnswering((prev) => new Set(prev).add(askId));
@@ -1652,6 +1743,7 @@ export const AgentDialog = memo(function AgentDialog({
             onQuote={quoteAnchor}
             onDismiss={dismissAnchor}
             onDismissAll={dismissAllInputAnchors}
+            onDismissOlder={dismissOlderInputAnchors}
           />
         )}
         <div ref={chatBody} className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-4 @lg:px-5 @lg:pt-5 [@media(max-height:500px)]:pt-2", (tab === "talk" || tab === "aside") ? "flex flex-col pb-5" : "pb-2", tab === "talk" && ownsAgent && openAnchors.length > 0 && "@md:pr-8")}>
@@ -1770,7 +1862,7 @@ export const AgentDialog = memo(function AgentDialog({
                       </Fragment>
                     );
                   }
-                  const answered = answeredSet.has(m.id) || answering.has(m.id) || !ownsAgent;
+                  const answered = Boolean(m.input_resolved_at) || cardAnswers.has(m.id) || answering.has(m.id) || !ownsAgent;
                   const opts = m.meta?.options;
                   const mine = m.author_kind === "user" && !!meId && m.author_user_id === meId && !!m.body;
                   const prev = visible[i - 1];
@@ -1836,7 +1928,7 @@ export const AgentDialog = memo(function AgentDialog({
                   }
                   const isLastVisible = m.id === lastVisible?.id;
                   const showNextChoices = tab === "talk" && ownsAgent && m.author_kind === "agent" && isLastVisible && !!m.meta?.next?.length && !waiting;
-                  const showOpenInputFooter = tab === "talk" && ownsAgent && !dismissedAnchors.has(m.id) && isMessageInputOpen(m, answeredSet);
+                  const showOpenInputFooter = tab === "talk" && ownsAgent && !dismissedAnchors.has(m.id) && isMessageInputOpen(m);
                   const settledRow = isHistorical && !isHighlighted && !isEditing && !isFresh && !pendingAsk && !showOpenInputFooter && !isLastVisible;
                   return (
                     <AgentMessageRowItem

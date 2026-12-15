@@ -27,7 +27,7 @@ export type CatalogItemKind = "mcp_server" | "skill";
 export type CatalogCategory = "engineering" | "productivity" | "communication" | "data" | "design" | "research" | "automation";
 export type CatalogAuthKind = "none" | "oauth" | "api_key";
 export type CatalogInstallStatus = "installed" | "already_installed" | "needs_oauth" | "needs_keys";
-export type InputResolution = "answered" | "quoted_reply" | "replied" | "dismissed" | "agent_resolved";
+export type InputResolution = "answered" | "quoted_reply" | "replied" | "dismissed" | "agent_resolved" | "auto_resolved";
 export type InputTagTone = "ink" | "amber" | "blue" | "green" | "rose";
 export type SetupAction = ReadinessAction | "connections";
 

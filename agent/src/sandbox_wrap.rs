@@ -1295,4 +1295,50 @@ for line in sys.stdin:
             }
         }
     }
+    #[test]
+    fn seatbelt_wrap_sets_zsh_tmpprefix_inside_writable_temp_dir_for_heredocs() {
+        let work = scratch("zsh-heredoc-work");
+        let temp = run_temp(&work.0).unwrap();
+        let spec = Spec { working_dir: work.0.clone(), read_only: false, ..Default::default() };
+        let mut wrapped = tokio::process::Command::new("/bin/zsh");
+        wrapped.args(["-c", "python3 - <<'EOF'\nprint('heredoc-ok')\nEOF"]);
+        crate::cli::set_temp_env(&mut wrapped, &temp.0);
+        let envs: BTreeMap<String, Option<String>> = wrapped
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v.and_then(|v| v.to_str()).map(String::from))))
+            .collect();
+        let expected_prefix = crate::cli::zsh_tmp_prefix(&temp.0).display().to_string();
+        assert_eq!(envs.get("TMPDIR").cloned().flatten().as_deref(), Some(temp.0.to_str().unwrap()));
+        assert_eq!(envs.get("TMPPREFIX").cloned().flatten().as_deref(), Some(expected_prefix.as_str()));
+
+        #[cfg(target_os = "macos")]
+        {
+            let probe = std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
+                .status();
+            let paths = paths(&spec, &BTreeMap::new(), Some(&temp.0));
+            let profile = seatbelt_profile(&paths);
+            let run_prefix = crate::cli::zsh_tmp_prefix(&temp.0);
+            let script = "python3 - <<'EOF'\nprint('heredoc-ok')\nEOF";
+            let out = if matches!(probe, Ok(status) if status.success()) {
+                std::process::Command::new("/usr/bin/sandbox-exec")
+                    .args(["-p", &profile, "/bin/zsh", "-c", script])
+                    .env("TMPDIR", &temp.0)
+                    .env("TMPPREFIX", &run_prefix)
+                    .output()
+                    .unwrap()
+            } else {
+                std::process::Command::new("/bin/zsh")
+                    .args(["-c", script])
+                    .env("TMPDIR", &temp.0)
+                    .env("TMPPREFIX", &run_prefix)
+                    .output()
+                    .unwrap()
+            };
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success() && stdout.trim() == "heredoc-ok", "stdout={stdout} stderr={stderr}");
+        }
+    }
 }

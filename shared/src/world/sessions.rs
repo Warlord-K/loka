@@ -848,6 +848,13 @@ impl WorldStore {
         .fetch_one(&self.pool)
         .await?)
     }
+    pub async fn reset_session_review_rounds(&self, id: Uuid) -> Result<()> {
+        sqlx::query("UPDATE agent_sessions SET review_rounds = 0, updated_at = NOW() WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 
     pub async fn take_fork_baseline(&self, child: Uuid, parent: Uuid) -> Result<Option<Value>> {
         Ok(sqlx::query_scalar::<_, Value>(

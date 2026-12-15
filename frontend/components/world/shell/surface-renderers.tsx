@@ -535,7 +535,7 @@ export function useSurfaceRenderers() {
       />
     );
   };
-  const benchView = (inline: boolean) =>
+  const benchView = (inline: boolean, focused = true) =>
     nav.workbench ? (
       <Workbench
         inline={inline}
@@ -553,7 +553,7 @@ export function useSurfaceRenderers() {
             embedded: true,
             attach,
             surface: "workbench",
-            foreground: { ...conversationForeground, workbenchOpen: Boolean(nav.workbench) },
+            foreground: { ...conversationForeground, workbenchOpen: Boolean(nav.workbench) && focused },
             onClose: () => {},
             onOpenAgent: nav.openAgent,
           })
@@ -563,7 +563,7 @@ export function useSurfaceRenderers() {
       />
     ) : null;
 
-  const renderRailChannel = (channelId: string, readOnly: boolean, tabKey: string) => (
+  const renderRailChannel = (channelId: string, readOnly: boolean, tabKey: string, focused = true) => (
     <ChatPanel
       key={`room:${channelId}`}
       compact
@@ -579,7 +579,7 @@ export function useSurfaceRenderers() {
       renderAgent={(agent, navArg) =>
         renderAgentDialog(agent, { key: `room:${agent.id}`, embedded: true, foreground: navArg.foreground, surface: "chat", onClose: navArg.back, onOpenAgent: navArg.open })
       }
-      foreground={{ ...conversationForeground, top: nav.windowKey === "reports" ? "chat" : conversationForeground.top }}
+      foreground={foregroundFor(focused ? "chat" : "covered")}
       onClose={() => closeCompanionTab(tabKey)}
       onOpenAgent={nav.openAgent}
       onUnreadChange={() => {
@@ -593,7 +593,7 @@ export function useSurfaceRenderers() {
     />
   );
 
-  const renderDockChannel = (channelId: string, tabKey: string) => (
+  const renderDockChannel = (channelId: string, tabKey: string, focused = true) => (
     <ChatPanel
       key={`dock-channel:${channelId}`}
       companionTabKey={tabKey}
@@ -610,7 +610,7 @@ export function useSurfaceRenderers() {
       renderAgent={(agent, navArg) =>
         renderAgentDialog(agent, { key: `dock-room:${channelId}:${agent.id}`, embedded: true, foreground: navArg.foreground, surface: "chat", onClose: navArg.back, onOpenAgent: navArg.open })
       }
-      foreground={conversationForeground}
+      foreground={foregroundFor(focused ? "chat" : "covered")}
       onClose={() => closeCompanionTab(tabKey)}
       onOpenAgent={nav.openAgent}
       onUnreadChange={() => {
@@ -627,7 +627,7 @@ export function useSurfaceRenderers() {
     />
   );
 
-  const renderRoomTab = (tab: CompanionTab) => {
+  const renderRoomTab = (tab: CompanionTab, focused = true) => {
     const reportId = tab.id!;
     return (
       <TabTitleContext.Provider value={null}>
@@ -637,7 +637,7 @@ export function useSurfaceRenderers() {
           agents={agents}
           meId={me?.id ?? null}
           viewerRole={me?.role ?? null}
-          renderChannel={(channelId, readOnly) => renderRailChannel(channelId, readOnly, tab.key)}
+          renderChannel={(channelId, readOnly) => renderRailChannel(channelId, readOnly, tab.key, focused)}
           onOpenAgent={nav.openAgent}
           onOpenSession={(sessionId, agentId) => nav.openHistorySession(agentId, { sessionId })}
           onOpenQuest={(id) => void nav.navigate({ kind: "quest", id })}
@@ -964,7 +964,7 @@ export function useSurfaceRenderers() {
         );
       if (v === "workshop")
         return nav.workbench && tabbed ? (
-          benchView(true)
+          benchView(true, isFocusedPane)
         ) : (
           <FolderWorkshop
             key="view:workshop"
@@ -1142,8 +1142,8 @@ export function useSurfaceRenderers() {
         surface: "agent",
       });
     }
-    if (tab.kind === "channel" && tab.id) return renderDockChannel(tab.id, tab.key);
-    if (tab.kind === "room" && tab.id) return renderRoomTab(tab);
+    if (tab.kind === "channel" && tab.id) return renderDockChannel(tab.id, tab.key, isFocusedPane);
+    if (tab.kind === "room" && tab.id) return renderRoomTab(tab, isFocusedPane);
     if (tab.kind === "web" && webSlot(tab) !== null)
       return (
         <WebTab

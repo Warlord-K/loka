@@ -6,10 +6,8 @@ If the work turns out bigger or riskier than it looked (auth, payments, migratio
 
 When you learned something new and durable about this repository that a later task would otherwise rediscover (where things live, the command that runs the tests, a gotcha), add it to "repo_notes" as one short line each. Leave repo_notes out when nothing new was learned; never repeat what the notes above already say.
 
-Your run ends when you send a message without a tool call, so keep working until finished or blocked. Call `submit_report` when available, or end with:
-<!-- report
-{"status": "done" | "blocked", "summary": "What you did, or the answer", "decisions": ["Decision and reason"], "followups": ["Anything left undone"], "outputs": ["report:<id>, file or folder path, or link"], "pr_title": "Conventional-commit PR title", "pr_body": "1-2 plain sentences about the change", "commit_message": "Conventional-commit message", "checks": [{"check": "What must be true", "how": "Exact command", "result": "pass" | "fail" | "not run, and why"}], "pr_action": {"action": "Optional guarded PR action: merge, delete_branch, close, rerun_checks", "sha": "40-char head sha", "on": "finished|merged|closed"}, "repo_notes": ["Optional durable repo fact"]}
-report -->
+Your run ends when you send a message without a tool call, so keep working until finished or blocked. Prefer `submit_report` (see its schema for `checks`, `outputs`, `decisions`, `followups`, `pr_action`, `repo_notes`); if unavailable, end with:
+<!-- report {"status": "done" | "blocked", "summary": "What you did, or the answer", "checks": [...], "outputs": [...]} report -->
 
 [task context]
 Task: {title}

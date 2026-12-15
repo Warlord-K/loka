@@ -786,7 +786,7 @@ so stick to snapshots and text. If a site needs a login or does not work, say so
     format!(
         "---
 name: browser
-description: Browse the web on your owner's Mac with a real Chrome browser in the background: read pages, check dashboards, fill forms, click through flows.
+description: Browse the web on your owner's Mac with a real Chrome browser in the background: read pages, check dashboards, fill forms, click through flows. Run the browser launcher as a standalone command (no cd, &&, or pipes) and close all tabs before finishing.
 ---
 # Browser
 
@@ -3211,7 +3211,8 @@ mod tests {
         assert!(note.contains("no pipe") && note.contains("`cd`"));
         assert!(note_for(false, failure).is_none());
         assert!(note_for(true, "Navigation failed: net::ERR_CONNECTION_REFUSED").is_none());
-        assert!(skill_for(Engine::Chrome, "/x/loka-agent browser a", Reach::Loopback).contains("pipes"));
+        let skill = skill_for(Engine::Chrome, "/x/loka-agent browser a", Reach::Loopback);
+        assert!(skill.contains("standalone command (no cd, &&, or pipes) and close all tabs before finishing"));
     }
 
     #[test]

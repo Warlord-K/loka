@@ -53,6 +53,7 @@ pub fn min_role(method: &Method, path: &str) -> Role {
         ["world", "notifications"] | ["world", "notifications", "seen"] => Role::View,
         ["world", "runners", ..] => Role::Write,
         ["world", "storage", ..] => Role::Write,
+        ["world", "factory-reset"] => Role::Admin,
         ["world", "environment", ..] => Role::Write,
         ["world", "command-rules", ..] | ["world", "host-permissions", ..] => Role::Write,
         ["world", "shared-keys", ..] => Role::Admin,

@@ -373,7 +373,7 @@ impl Server {
                         author_agent_id: Some(me.id),
                         body: summary,
                         session_id: None,
-                        run_id: None,
+                        run_id: self.run,
                         meta: json!({ "kind": "ui", "ui": spec }),
                     })
                     .await?;

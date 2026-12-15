@@ -55,6 +55,7 @@ export interface WorldEngineDeps {
   runners: RunnerView[];
   notesUnread: number;
   chatUnread: number;
+  totalUnread: number;
   sightingAt: number;
   budgetAlarmAt: number;
   worldTeams: Team[];
@@ -104,6 +105,7 @@ export function useWorldEngine(deps: WorldEngineDeps) {
     runners,
     notesUnread,
     chatUnread,
+    totalUnread,
     sightingAt,
     budgetAlarmAt,
     worldTeams,
@@ -441,9 +443,9 @@ export function useWorldEngine(deps: WorldEngineDeps) {
   }, null);
   const runCount = agents.reduce((n, a) => n + dedupeAgentJobs(a.jobs).length, 0);
   const reading = agents.some((a) => a.jobs?.some((j) => j.kind === "review"));
-  const signsKey = JSON.stringify([nextTimer, notesUnread + chatUnread, runCount, devices, sightingAt, reading]);
+  const signsKey = JSON.stringify([nextTimer, totalUnread, runCount, devices, sightingAt, reading]);
   useEffect(() => {
-    engineRef.current?.setSigns({ nextTimer, unread: notesUnread + chatUnread, runs: runCount, devices, sightingAt, reading });
+    engineRef.current?.setSigns({ nextTimer, unread: totalUnread, runs: runCount, devices, sightingAt, reading });
   }, [signsKey, engineGen]);
 
   const civicCtx: CivicContext = {
