@@ -3,7 +3,7 @@
 import Glide from "./glide";
 import "@xterm/xterm/css/xterm.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { ArrowClockwise, CaretDown, ChatCircleDots, DotsSixVertical, Monitor, Plus, Skull, SquareSplitHorizontal, SquareSplitVertical, TerminalWindow, X } from "@phosphor-icons/react";
+import { ArrowClockwise, CaretDown, DotsSixVertical, Monitor, Plus, Skull, SquareSplitHorizontal, SquareSplitVertical, TerminalWindow, X } from "@phosphor-icons/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { cn } from "@/lib/utils";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
@@ -218,8 +218,6 @@ export function TerminalPanel({
   meId,
   onClose,
   onMinimize,
-  sideToggle,
-  chatSide,
   readerRef,
   closerRef,
   front = true,
@@ -237,8 +235,6 @@ export function TerminalPanel({
   meId: string | null;
   onClose: () => void;
   onMinimize?: () => void;
-  sideToggle?: ReactNode;
-  chatSide?: { open: boolean; onToggle: (e?: React.MouseEvent<HTMLButtonElement>) => void };
   readerRef?: MutableRefObject<TerminalReader | null>;
   closerRef?: MutableRefObject<TerminalCloser | null>;
   front?: boolean;
@@ -1139,24 +1135,6 @@ export function TerminalPanel({
             <Skull size={15} weight="bold" />
           </button>
         )}
-        {docked && chatSide && (
-          <button
-            type="button"
-            onClick={chatSide.onToggle}
-            aria-pressed={chatSide.open}
-            aria-label={chatSide.open ? "Hide agent chat" : "Talk to an agent here"}
-            title={chatSide.open ? "Hide agent chat" : "Open a chat beside this"}
-            className={cn(
-              "ml-1 inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-w-xs font-semibold transition-colors motion-reduce:transition-none",
-              chatSide.open ? "bg-w-term-raise text-w-term-focus" : "text-w-term-dim hover:bg-w-term-raise hover:text-w-term-text",
-              FOCUS,
-              "focus-visible:ring-offset-0",
-            )}
-          >
-            <ChatCircleDots size={14} weight="bold" />
-            <span className="hidden sm:inline">Chat</span>
-          </button>
-        )}
         {workshop && (
           <button type="button" onClick={onClose} aria-label="Hide terminal panel" title="Hide the terminal, your shells keep running" className={cn(CHROME_BTN, "ml-1")}>
             <CaretDown size={15} weight="bold" />
@@ -1184,9 +1162,8 @@ export function TerminalPanel({
           onClose={() => requestCloseTerminals("window")}
           closeTitle={closeHint(closeChoice)}
           actions={
-            (sideToggle || focusedState?.phase === "live" || focusedState?.phase === "connecting" || focusedState?.phase === "starting") && (
+            (focusedState?.phase === "live" || focusedState?.phase === "connecting" || focusedState?.phase === "starting") && (
               <>
-                {sideToggle}
                 {focus && shells.current.get(focus)?.busy && (
                   <button type="button" onClick={() => endShell(focus)} title="End the shell in the focused terminal" className={BTN_SECONDARY_DANGER}>
                     <Skull size={14} weight="bold" />

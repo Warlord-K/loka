@@ -1,19 +1,13 @@
 "use client";
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
 import { getWorldScopeTag, useInputTagsQuery } from "@/lib/world-queries";
 import {
-  ArrowBendUpLeft,
   ArrowCounterClockwise,
   ArrowDown,
   ArrowUp,
-  CaretDown,
-  CaretUp,
-  Check,
-  ClockCounterClockwise,
   Plus,
   Quotes,
   SlidersHorizontal,
@@ -21,31 +15,24 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { worldApi, type AgentMessage, type ChatInputAnchor, type InputTag, type InputTagTone } from "@/lib/world";
+import { worldApi, type ChatInputAnchor, type InputTag, type InputTagTone } from "@/lib/world";
 import {
   INPUT_TAG_TONE_LABELS,
   INPUT_TAG_TONE_ORDER,
   INPUT_TAG_TONE_STYLES,
   MAX_RAIL_TICKS,
   anchorRelativeTime,
-  anchorTagGroups,
   cleanAnchorLabel,
   computeAnchorRailTicks,
-  cycleAnchor,
-  dismissAllLabel,
-  filterAnchorsByTag,
-  messageApprovalChoice,
   resolveInputTag,
   sameAnchorRailTicks,
   sampleAnchorRailTicks,
-  staleAnchorsOlderThan,
   type AnchorRailTick,
 } from "@/lib/chat-input-anchors";
 import { plainExcerpt } from "./message-links";
 import { SettingsCard, SettingsGroup } from "./settings-shell";
 import { SETUP_EVENT } from "./setup-hint";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, INPUT, LIFT } from "./styles";
-import { POPOVER_MOTION } from "./motion";
 
 export const INPUT_TAGS_CHANGED = "world:input-tags-changed";
 
@@ -66,337 +53,6 @@ export function useInputTags(enabled: boolean): InputTag[] {
   }, [enabled, queryClient]);
   return tags;
 }
-
-export const ChatAnchorBar = memo(function ChatAnchorBar({
-  anchors,
-  tags,
-  activeId,
-  onJump,
-  onQuote,
-  onDismiss,
-  onDismissAll,
-  onDismissOlder,
-}: {
-  anchors: readonly ChatInputAnchor[];
-  tags: readonly InputTag[];
-  activeId: string | null;
-  onJump: (anchor: ChatInputAnchor) => void;
-  onQuote: (anchor: ChatInputAnchor) => void;
-  onDismiss: (anchor: ChatInputAnchor) => void;
-  onDismissAll?: (tag: string | null) => void;
-  onDismissOlder?: (anchors: readonly ChatInputAnchor[]) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [selectedTag, setSelectedTag] = useState<string | null>(null);
-  const wrapRef = useRef<HTMLDivElement>(null);
-
-  const tagGroups = useMemo(() => anchorTagGroups(anchors, tags), [anchors, tags]);
-  const effectiveTag = selectedTag && tagGroups.some((g) => g.tag.slug === selectedTag) ? selectedTag : null;
-  const filtered = useMemo(() => filterAnchorsByTag(anchors, effectiveTag), [anchors, effectiveTag]);
-  const list = filtered.length > 0 ? filtered : anchors;
-  const stale = useMemo(() => staleAnchorsOlderThan(list), [list]);
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (event: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("mousedown", onPointer);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onPointer);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  if (anchors.length === 0) return null;
-  const active = list.find((a) => a.id === activeId) ?? list[0];
-  const activeIndex = Math.max(0, list.findIndex((a) => a.id === active.id));
-  const activeTag = resolveInputTag(active.input_tag, tags);
-  const activeTone = activeTag ? INPUT_TAG_TONE_STYLES[activeTag.tone] : INPUT_TAG_TONE_STYLES.amber;
-
-  const step = (direction: "prev" | "next") => {
-    const target = cycleAnchor(list, active.id, direction);
-    if (target) onJump(target);
-  };
-
-  return (
-    <div
-      ref={wrapRef}
-      role="region"
-      aria-label="Messages waiting for your input"
-      className="relative z-20 shrink-0 border-b border-w-line bg-w-paper px-4 py-2 @lg:px-5"
-    >
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          className={cn(
-            "inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-w-2xs font-semibold text-w-warn hover:bg-w-sand",
-            open && "bg-w-sand",
-            FOCUS,
-          )}
-        >
-          <span>{anchors.length === 1 ? "1 waiting" : `${anchors.length} waiting`}</span>
-          <CaretDown
-            size={11}
-            weight="bold"
-            className={cn("transition-transform duration-150 ease-w-out motion-reduce:transition-none", open && "rotate-180")}
-          />
-        </button>
-        <span aria-hidden="true" className="h-3 w-px shrink-0 bg-w-line2" />
-        <button
-          type="button"
-          onClick={() => onJump(active)}
-          className={cn(
-            "flex min-w-0 flex-1 items-baseline gap-2 rounded-md py-0.5 text-left transition-colors duration-150 ease-w-out hover:text-w-strong motion-reduce:transition-none",
-            FOCUS,
-          )}
-        >
-          {activeTag && (
-            <span className={cn("shrink-0 font-mono text-w-2xs font-medium", activeTone.text)}>
-              {activeTag.label}
-            </span>
-          )}
-          <span className="min-w-0 truncate text-w-xs font-medium text-w-strong">
-            {cleanAnchorLabel(active.input_label)}
-          </span>
-        </button>
-        {list.length > 1 ? (
-          <div className="flex shrink-0 items-center gap-0.5">
-            <span className="mr-1 font-mono text-w-2xs text-w-muted">
-              {activeIndex + 1}/{list.length}
-            </span>
-            <button
-              type="button"
-              aria-label="Previous waiting message"
-              title="Previous waiting message"
-              onClick={() => step("prev")}
-              className={cn(
-                "inline-flex h-6 w-6 items-center justify-center rounded-md text-w-text2 transition-colors duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong motion-reduce:transition-none",
-                FOCUS,
-              )}
-            >
-              <CaretUp size={13} weight="bold" />
-            </button>
-            <button
-              type="button"
-              aria-label="Next waiting message"
-              title="Next waiting message"
-              onClick={() => step("next")}
-              className={cn(
-                "inline-flex h-6 w-6 items-center justify-center rounded-md text-w-text2 transition-colors duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong motion-reduce:transition-none",
-                FOCUS,
-              )}
-            >
-              <CaretDown size={13} weight="bold" />
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onJump(active)}
-            className={cn(
-              "inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-w-2xs font-medium text-w-text2 transition-colors duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong motion-reduce:transition-none",
-              FOCUS,
-            )}
-          >
-            <ArrowDown size={11} weight="bold" />
-            Jump
-          </button>
-        )}
-      </div>
-
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            {...POPOVER_MOTION}
-            role="dialog"
-            aria-label="Filter and jump to messages waiting for your input"
-            className={cn(LIFT, "absolute inset-x-4 top-full mt-1.5 max-w-128 overflow-hidden rounded-lg bg-w-paper @lg:inset-x-5")}
-          >
-          <div className="flex items-center gap-2 border-b border-w-line/70 px-3 pt-2">
-            {tagGroups.length > 0 ? (
-              <div
-                role="tablist"
-                aria-label="Filter by tag"
-                className="flex min-w-0 flex-1 items-center gap-3 overflow-x-auto"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={effectiveTag === null}
-                  onClick={() => setSelectedTag(null)}
-                  className={cn(
-                    "shrink-0 border-b-2 pb-1.5 text-w-xs font-medium transition-colors duration-150 ease-w-out motion-reduce:transition-none",
-                    effectiveTag === null
-                      ? "border-w-strong text-w-strong"
-                      : "border-transparent text-w-muted hover:text-w-text",
-                    FOCUS,
-                  )}
-                >
-                  All <span className="ml-0.5 font-mono text-w-2xs text-w-muted">{anchors.length}</span>
-                </button>
-                {tagGroups.map(({ tag, count }) => {
-                  const selected = effectiveTag === tag.slug;
-                  const tone = INPUT_TAG_TONE_STYLES[tag.tone];
-                  return (
-                    <button
-                      key={tag.slug}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      onClick={() => setSelectedTag(tag.slug)}
-                      className={cn(
-                        "shrink-0 border-b-2 pb-1.5 text-w-xs font-medium transition-colors duration-150 ease-w-out motion-reduce:transition-none",
-                        selected
-                          ? cn("border-w-strong", tone.text)
-                          : "border-transparent text-w-muted hover:text-w-text",
-                        FOCUS,
-                      )}
-                    >
-                      {tag.label} <span className="ml-0.5 font-mono text-w-2xs text-w-muted">{count}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <span className="min-w-0 flex-1 pb-1.5 text-w-xs font-medium text-w-strong">
-                All <span className="ml-0.5 font-mono text-w-2xs text-w-muted">{anchors.length}</span>
-              </span>
-            )}
-            {onDismissAll && (
-              <button
-                type="button"
-                onClick={() => {
-                  const clearingTag = effectiveTag;
-                  if (!clearingTag || list.length >= anchors.length) {
-                    setOpen(false);
-                  } else {
-                    setSelectedTag(null);
-                  }
-                  onDismissAll(clearingTag);
-                }}
-                className={cn(
-                  "mb-1.5 inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-w-2xs font-medium text-w-muted transition-colors duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong motion-reduce:transition-none",
-                  FOCUS,
-                )}
-              >
-                <X size={11} weight="bold" />
-                <span>{dismissAllLabel(effectiveTag, tags)}</span>
-              </button>
-            )}
-          </div>
-
-          <ul className="max-h-72 divide-y divide-w-line/50 overflow-y-auto">
-            {list.map((anchor) => {
-              const resolved = resolveInputTag(anchor.input_tag, tags);
-              const tone = resolved ? INPUT_TAG_TONE_STYLES[resolved.tone] : INPUT_TAG_TONE_STYLES.amber;
-              const snippet = plainExcerpt(anchor.excerpt);
-              return (
-                <li
-                  key={anchor.id}
-                  className="px-3 py-2.5 transition-colors duration-150 ease-w-out hover:bg-w-sand/45 motion-reduce:transition-none"
-                >
-                  <div className="flex items-baseline justify-between gap-2">
-                    <div className="flex min-w-0 items-baseline gap-2">
-                      {resolved && (
-                        <span className={cn("shrink-0 font-mono text-w-2xs font-medium", tone.text)}>
-                          {resolved.label}
-                        </span>
-                      )}
-                      <span className="truncate text-w-xs font-semibold text-w-strong">
-                        {cleanAnchorLabel(anchor.input_label)}
-                      </span>
-                    </div>
-                    <span className="shrink-0 text-w-2xs text-w-muted">
-                      {anchorRelativeTime(anchor.created_at)}
-                    </span>
-                  </div>
-                  {snippet && (
-                    <p className="mt-0.5 line-clamp-1 text-w-xs text-w-text2">{snippet}</p>
-                  )}
-                  <div className="mt-2 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpen(false);
-                        onJump(anchor);
-                      }}
-                      className={cn(BTN_SECONDARY_SM, "h-6! px-2! text-w-2xs!")}
-                    >
-                      Jump
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpen(false);
-                        onQuote(anchor);
-                      }}
-                      className={cn(BTN_SECONDARY_SM, "h-6! px-2! text-w-2xs!")}
-                    >
-                      <Quotes size={11} weight="bold" />
-                      Quote & reply
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDismiss(anchor)}
-                      className={cn(
-                        "ml-auto inline-flex h-6 items-center gap-1 rounded-md px-2 text-w-2xs font-medium text-w-muted transition-colors duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong motion-reduce:transition-none",
-                        FOCUS,
-                      )}
-                    >
-                      <X size={11} weight="bold" />
-                      Dismiss
-                    </button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-
-          <div className="flex items-center justify-between gap-2 border-t border-w-line/60 bg-w-card/50 px-3 py-1.5">
-            {stale.length > 0 && onDismissOlder ? (
-              <button
-                type="button"
-                onClick={() => {
-                  if (stale.length >= anchors.length) setOpen(false);
-                  onDismissOlder(stale);
-                }}
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-w-2xs font-medium text-w-muted transition-colors duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong motion-reduce:transition-none",
-                  FOCUS,
-                )}
-              >
-                <ClockCounterClockwise size={11} weight="bold" />
-                Clear older than 7d ({stale.length})
-              </button>
-            ) : (
-              <span className="text-w-2xs text-w-muted">Answering or quoting clears an anchor automatically.</span>
-            )}
-            <button
-              onClick={() => {
-                setOpen(false);
-                openInputTagsSettings();
-              }}
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-w-2xs font-medium text-w-text2 transition-colors duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong motion-reduce:transition-none",
-                FOCUS,
-              )}
-            >
-              <SlidersHorizontal size={11} weight="bold" />
-              Manage tags
-            </button>
-          </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-});
 
 export const ChatAnchorMinimap = memo(function ChatAnchorMinimap({
   anchors,
@@ -638,72 +294,6 @@ export const ChatAnchorMinimap = memo(function ChatAnchorMinimap({
     </aside>
   );
 });
-
-export function MessageInputFooter({
-  message,
-  tags,
-  busy = false,
-  onQuote,
-  onApprove,
-  onDismiss,
-}: {
-  message: AgentMessage;
-  tags: readonly InputTag[];
-  busy?: boolean;
-  onQuote: (message: AgentMessage) => void;
-  onApprove?: (message: AgentMessage, answer: string) => void;
-  onDismiss: (message: AgentMessage) => void;
-}) {
-  const approval = messageApprovalChoice(message);
-  const label = cleanAnchorLabel(message.input_label);
-  const resolved = resolveInputTag(message.input_tag, tags);
-  const tone = resolved ? INPUT_TAG_TONE_STYLES[resolved.tone] : INPUT_TAG_TONE_STYLES.amber;
-
-  return (
-    <div
-      data-needs-input-footer={message.id}
-      className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-w-line/55 pt-2"
-    >
-      <span className={cn("mr-1 inline-flex min-w-0 items-center gap-1.5 text-w-2xs font-medium", tone.text)}>
-        <ArrowBendUpLeft size={12} weight="bold" className="shrink-0" />
-        {resolved && <span className="shrink-0 font-mono">{resolved.label}:</span>}
-        <span className="truncate text-w-strong">{label}</span>
-      </span>
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => onQuote(message)}
-        className={cn(BTN_SECONDARY_SM, "h-6.5! px-2! text-w-2xs!")}
-      >
-        <Quotes size={11} weight="bold" />
-        Quote & reply
-      </button>
-      {approval && onApprove && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => onApprove(message, approval.answer)}
-          className={cn(BTN_SECONDARY_SM, "h-6.5! px-2! text-w-2xs!")}
-        >
-          <Check size={11} weight="bold" />
-          {approval.label}
-        </button>
-      )}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => onDismiss(message)}
-        className={cn(
-          "ml-auto inline-flex h-6.5 items-center gap-1 rounded-md px-2 text-w-2xs font-medium text-w-muted transition-colors duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong disabled:opacity-50 motion-reduce:transition-none",
-          FOCUS,
-        )}
-      >
-        <X size={11} weight="bold" />
-        Dismiss
-      </button>
-    </div>
-  );
-}
 
 export function ChatAnchorUndoToast({
   label,

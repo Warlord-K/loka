@@ -75,7 +75,7 @@ import { Lightbox } from "./media-view";
 import { UiCard } from "./lazy";
 import { MAIN_TARGET, sendQuote } from "./quote";
 import { openInTerminal, RunCommandContext, useRunCommand, type RunCommand } from "./run-command";
-import { BTN_PRIMARY, BTN_SECONDARY_SM, BTN_GHOST, BTN_DANGER_GHOST, BTN_SM, EASE, FOCUS, LIFT, MEDIA_FRAME } from "./styles";
+import { BTN_PRIMARY, BTN_SECONDARY_SM, BTN_GHOST, BTN_DANGER_GHOST, BTN_SM, EASE, FOCUS, LIFT, MEDIA_FRAME, VIEW_BAR } from "./styles";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
 import { BOTTOM_TOAST_MOTION, NOTICE_MOTION, POPOVER_MOTION } from "./motion";
 import { useCopy } from "@/lib/copy";
@@ -492,10 +492,9 @@ interface BoardProps {
   backLabel?: string;
   onAllWorkspaces?: () => void;
   allWorkspacesOn?: boolean;
-  chatToggle?: React.ReactNode;
 }
 
-function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgent, onChanged, onHistory, onRename, folders, onMoveFolder, onWorkspace, inWorkspace = false, workspaceChannel = null, onShowChannel, onBack, backLabel = "Back", onAllWorkspaces, allWorkspacesOn = false, chatToggle }: BoardProps) {
+function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgent, onChanged, onHistory, onRename, folders, onMoveFolder, onWorkspace, inWorkspace = false, workspaceChannel = null, onShowChannel, onBack, backLabel = "Back", onAllWorkspaces, allWorkspacesOn = false }: BoardProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const moreBox = useRef<HTMLDivElement>(null);
@@ -1287,8 +1286,8 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
           </div>
         )}
 
-        <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
-          <div className={cn("pointer-events-auto relative flex h-9 min-w-0 items-center gap-2 whitespace-nowrap rounded-lg bg-w-paper", LIFT, onBack ? (canEdit ? "pl-0.5 pr-3" : "px-0.5 @lg/board:pr-3") : "px-3")}>
+        <div className={cn(VIEW_BAR, "absolute! inset-x-0 top-0 z-20 justify-between bg-w-paper")}>
+          <div className="relative flex h-8 min-w-0 items-center gap-2 whitespace-nowrap">
             {onBack && (
               <>
                 <button type="button" onClick={onBack} aria-label={backLabel} className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-md text-w-text2 hover:bg-w-sand hover:text-w-strong", FOCUS)}>
@@ -1395,12 +1394,12 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
               )}
             </AnimatePresence>
           </div>
-          <div className="pointer-events-auto flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
           {report.task_id && (
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId: report.task_id, agentId: report.author_agent_id, primary: true } }))}
-              className={cn("pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-lg bg-w-card px-3 text-w-sm font-semibold text-w-strong transition-transform active:translate-y-0.5 active:shadow-none hover:bg-w-sand", LIFT, FOCUS)}
+              className={cn("inline-flex h-8 items-center gap-1.5 rounded-lg bg-w-card px-3 text-w-sm font-semibold text-w-strong transition-transform active:translate-y-0.5 active:shadow-none hover:bg-w-sand", LIFT, FOCUS)}
             >
               <Scroll size={16} weight="bold" />
               <span>Open task</span>
@@ -1412,13 +1411,13 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
               type="button"
               onClick={() => setSharing(true)}
               aria-label={detail.can_manage ? "Share" : "Shared with"}
-              className={cn("pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-lg bg-w-teal px-2.5 text-w-sm font-semibold text-w-strong transition-transform active:translate-y-0.5 active:shadow-none hover:bg-w-teal2 @2xl/board:px-3", LIFT, FOCUS)}
+              className={cn("inline-flex h-8 items-center gap-1.5 rounded-lg bg-w-teal px-2.5 text-w-sm font-semibold text-w-strong transition-transform active:translate-y-0.5 active:shadow-none hover:bg-w-teal2 @2xl/board:px-3", LIFT, FOCUS)}
             >
               <UsersThree size={16} weight="bold" />
               <span className="hidden @2xl/board:inline">Share</span>
             </button>
           )}
-          <div ref={moreBox} className={cn("pointer-events-auto relative flex h-9 shrink-0 items-center gap-0.5 rounded-lg bg-w-paper p-0.5", LIFT)}>
+          <div ref={moreBox} className="relative flex h-8 shrink-0 items-center gap-0.5">
             {onAllWorkspaces && <ClusterButton icon={SquaresFour} label={allWorkspacesOn ? "Back to this workspace's side" : "All workspaces"} active={allWorkspacesOn} onClick={onAllWorkspaces} />}
             <ClusterButton icon={ChatCircleDots} label="Marks" active={marksOpen} onClick={() => setMarksOpen((v) => !v)} />
             <span className="hidden @4xl/board:contents">
@@ -1460,7 +1459,6 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
               )}
             </AnimatePresence>
           </div>
-          {chatToggle}
           </div>
         </div>
 

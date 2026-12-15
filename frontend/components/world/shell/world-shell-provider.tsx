@@ -1149,16 +1149,17 @@ function useWorldShellValue({
     () => ({ documentVisible, top: conversationTop, wide }),
     [documentVisible, conversationTop, wide],
   );
+  const terminalVisible = nav.terminalOpen || terminalInPane;
   const activeTerminalAttach = useMemo(
     () =>
-      terminalActive
+      terminalVisible
         ? {
             on: "Sends your terminal selection, or its last lines",
             off: "Terminal not sent",
             read: () => navRefForSlots.current.terminalReader.current?.() ?? null,
           }
         : undefined,
-    [terminalActive],
+    [terminalVisible],
   );
   const besideChat = useMemo(() => chatTabFor(nav.sideId), [nav.sideId, channelList, chatAgents, mainId]);
   const besideShown = tabbed && !!besideChat && tabShown(companion, besideChat.key);

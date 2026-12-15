@@ -145,7 +145,7 @@ function TabShortcuts() {
   const bindings = useShortcutBindings();
   return (
     <section className="space-y-2">
-      <h3 className="px-1 text-w-xs font-semibold text-w-muted">Tabs (click a shortcut to change it)</h3>
+      <h3 className="px-1 text-w-xs font-semibold text-w-muted">Tabs and questions (click a shortcut to change it)</h3>
       <div className="divide-y-2 divide-w-line overflow-hidden rounded-xl border-2 border-w-line bg-w-card/70">
         {bindings
           ? SHORTCUT_ACTIONS.map((action) => <ShortcutRow key={action.id} id={action.id} label={action.label} bindings={bindings} />)
@@ -176,7 +176,7 @@ export function ShortcutList({ className }: { className?: string }) {
     <div className={cn("flex flex-col gap-3", className)}>
       <KeyRows rows={SHORTCUTS} />
       <div className="flex flex-col gap-1.5">
-        <h3 className="text-w-xs font-semibold text-w-muted">Tabs (change these in Settings)</h3>
+        <h3 className="text-w-xs font-semibold text-w-muted">Tabs and questions (change these in Settings)</h3>
         <KeyRows rows={tabRows(bindings)} />
       </div>
       <div className="flex flex-col gap-1.5">

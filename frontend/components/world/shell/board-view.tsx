@@ -18,7 +18,7 @@ import { RelativeTime } from "../relative-time";
 import { ownsAgent, ScopeToggle, useEveryone } from "../scope";
 import { CLOSE_BTN, EmptyStage, EmptyState, WindowHeader } from "../settings-shell";
 import { StarterTeamCard, prefetchStarterPlan } from "../starter-team-ui";
-import { BAR_SEARCH, BTN_PRIMARY, BTN_SECONDARY, FOCUS, ITEM_CARD, PANEL, PILL_NEUTRAL, SECTION_TITLE, TAB, TAB_COUNT, TAB_OFF, TAB_ON, VIEW_TABS, WINDOW } from "../styles";
+import { BAR_SEARCH, BTN_PRIMARY, BTN_SECONDARY, FOCUS, ITEM_CARD, PANEL, PILL_NEUTRAL, SECTION_TITLE, TAB, TAB_COUNT, TAB_LABEL, TAB_OFF, TAB_ON, VIEW_TABS, WINDOW } from "../styles";
 import { TeamsView } from "../teams-ui";
 import { Shimmer, STATUS_LABEL, StatusMark } from "../work-ui";
 import { useEscape } from "./helpers";
@@ -149,7 +149,7 @@ export function Board({
 }) {
   useEscape(active ? onClose : NOOP);
   const prefetchers = useWorldPrefetchers();
-  const everyone = useEveryone();
+  const everyone = useEveryone("agents");
   const othersAgents = allAgents.filter((a) => !ownsAgent(a, viewer?.id)).length;
   const agents = everyone ? allAgents : allAgents.filter((a) => ownsAgent(a, viewer?.id));
   const myArchived = archived.filter((a) => a.owner_user_id === viewer?.id);
@@ -272,7 +272,7 @@ export function Board({
             className={cn(TAB, view === v ? TAB_ON : TAB_OFF)}
           >
             <TabIcon size={15} weight={view === v ? "fill" : "regular"} />
-            <span className="sr-only @2xl:not-sr-only">{label}</span>
+            <span className={TAB_LABEL}>{label}</span>
             {count > 0 && <span className={cn(TAB_COUNT, "@max-xl:hidden!")}>{count}</span>}
           </button>
         ))}
@@ -285,7 +285,7 @@ export function Board({
                 </span>
               )}
               <FilterField value={agentFilter} onChange={setAgentFilter} placeholder="Filter agents" className={BAR_SEARCH} />
-              <ScopeToggle others={othersAgents} labelClassName="sr-only @4xl:not-sr-only" />
+              <ScopeToggle view="agents" others={othersAgents} labelClassName="sr-only @4xl:not-sr-only" />
             </>
           )}
           {showHeaderCreate && (

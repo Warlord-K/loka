@@ -21,13 +21,17 @@ import {
 } from "@/lib/world-queries";
 import { deviceLabel, formatUsage, tradeFor, worldApi, type AgentMessage, type Attachment, type ChatInputAnchor, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { INPUTS_CLEARED_EVENT, applyInputEventToMessages, applyInputsClearedToMessages, cleanAnchorLabel, filterAnchorsByTag, isMessageInputOpen, mergeAnchorsWithMessages, shortMessageRef, trimRecentMessages, type InputsClearedDetail } from "@/lib/chat-input-anchors";
+import { choiceAnswers, needsYouItems, uiReplyChoices, withoutReplyButtons, type NeedsYouItem } from "@/lib/needs-you";
+import { matchShortcut } from "@/lib/shortcuts";
 import { isOwnNotificationsSync } from "@/lib/notifications-sync";
 import { notifyPresenceMessageSent } from "@/lib/presence";
 import { useMarkConversationRead } from "@/lib/use-mark-conversation-read";
 import { dedupeAgentJobs } from "@/lib/world-jobs";
 import { TagChips } from "../agent-manage";
 import { BrowserHelpButton, WatchBrowserButton } from "../browser-view";
-import { ChatAnchorBar, ChatAnchorMinimap, ChatAnchorUndoToast, MessageInputFooter, useInputTags } from "../chat-input-anchors";
+import { ChatAnchorMinimap, ChatAnchorUndoToast, openInputTagsSettings, useInputTags } from "../chat-input-anchors";
+import { ChosenMark, NeedsYouDock, NextStepChips, useNeedsYouCursor } from "../needs-you-dock";
+import { isMac } from "../keycap";
 import { AgentFace, startsGroup } from "../channel-ui";
 import {
   AskChoices,
@@ -72,7 +76,7 @@ import { CliMark } from "../runtime-controls";
 import { CloseButton, GHOST_ICON_BTN } from "../settings-shell";
 import { useFeature } from "../setup-hint";
 import { ShellRunCard } from "../shell-run";
-import { BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, FOCUS, PILL_NEUTRAL, PILL_WARN, TAB, TAB_OFF, TAB_ON, TABS, WINDOW } from "../styles";
+import { BTN_SECONDARY, CHUNKY, FOCUS, PILL_WARN, TAB, TAB_OFF, TAB_ON, TABS, WINDOW } from "../styles";
 import { useTabTitle } from "../tab-title";
 import { RepliesButton } from "../thread-panel";
 import { SpokenMark } from "../voice-ui";
@@ -80,6 +84,7 @@ import { AgentStatus, JobList, LiveJobLine, Shimmer, STATUS_LABEL, StatusMark } 
 import { AgentComposer, LiveDraftRow, type AgentComposerHandle, type OutgoingMessageState } from "./agent-composer";
 import { AgentRelay, AgentSettingsPanel, AgentThreadView, AgentWorkTab, TypingBubble } from "./agent-dialog-parts";
 import { SelfAvatar } from "./board-view";
+import { ThoughtMatrix } from "../thought-matrix";
 import { mergeLatestMessages, reportTitleFrom, reportWorthy, useEscape } from "./helpers";
 import { CHAT_REFRESH_MS, CHAT_STILL_EVENTS, HOST_SCOPED_CHOICES, NOOP, NOT_ASSIGNED_NOTE, type AgentMessageFocus } from "./types";
 
@@ -87,7 +92,7 @@ const MESSAGE_CACHE = createAgentMessageCache();
 const ANCHOR_REFRESH_DEBOUNCE_MS = 350;
 const SETTLED_TAIL_WINDOW = 24;
 const EMPTY_AGENTS: WorldAgent[] = [];
-const EMPTY_INPUT_TAGS: ReturnType<typeof useInputTags> = [];
+const EMPTY_NEEDS_YOU: NeedsYouItem[] = [];
 
 interface AgentRowHandlers {
   onOpenAgent: (id: string) => void;
@@ -104,6 +109,7 @@ interface AgentRowHandlers {
   onOutcomeUpdated: (updated: AgentMessage, reply?: AgentMessage | null) => void;
   onQuoteInput: (id: string, body: string, label?: string | null) => void;
   onDismissInput: (id: string, label?: string | null) => void;
+  onFocusQuestion: (id: string) => void;
 }
 
 const AgentMessageRowItem = memo(function AgentMessageRowItem({
@@ -119,11 +125,10 @@ const AgentMessageRowItem = memo(function AgentMessageRowItem({
   freshIn,
   answered,
   answeringThis,
-  pendingAsk,
   mine,
   showSettledThought,
-  showNextChoices,
-  showOpenInputFooter,
+  inDock,
+  choiceAnswer,
   adjacentQuestIdsKey,
   cardAnswer,
   meId,
@@ -131,12 +136,10 @@ const AgentMessageRowItem = memo(function AgentMessageRowItem({
   accessUse,
   accessManage,
   canInstall,
-  actionBusy,
   tab,
   handles,
   localPathAgent,
   runCommand,
-  inputTags,
   handlers,
 }: {
   m: AgentMessage;
@@ -151,11 +154,10 @@ const AgentMessageRowItem = memo(function AgentMessageRowItem({
   freshIn: boolean;
   answered: boolean;
   answeringThis: boolean;
-  pendingAsk: boolean;
   mine: boolean;
   showSettledThought: boolean;
-  showNextChoices: boolean;
-  showOpenInputFooter: boolean;
+  inDock: boolean;
+  choiceAnswer: string | undefined;
   adjacentQuestIdsKey: string;
   cardAnswer: string | undefined;
   meId: string | null | undefined;
@@ -163,17 +165,17 @@ const AgentMessageRowItem = memo(function AgentMessageRowItem({
   accessUse: boolean;
   accessManage: boolean;
   canInstall: boolean;
-  actionBusy: boolean;
   tab: "talk" | "aside";
   handles: Map<string, WorldAgent>;
   localPathAgent: WorldAgent | null;
   runCommand: ReturnType<typeof useRunCommand>;
-  inputTags: ReturnType<typeof useInputTags>;
   handlers: AgentRowHandlers;
 }) {
   const speaker = m.author_kind === "agent" ? sender ?? agent : null;
   const name = speaker ? speaker.name : m.author_kind === "system" ? "Loka" : meId && m.author_user_id === meId ? "You" : "Someone";
   const opts = m.meta?.options;
+  const docksCard = (inDock || answered) && m.author_kind === "agent" && m.meta?.kind === "ui" && uiReplyChoices(m.meta.ui).length > 0;
+  const reviewAsk = m.meta?.kind === "ask" && !!(m.meta.drafts?.length || m.meta.browser_help || m.meta.host_access);
   const adjacentQuestIds = useMemo(
     () => (adjacentQuestIdsKey ? adjacentQuestIdsKey.split("\u0001") : undefined),
     [adjacentQuestIdsKey],
@@ -209,14 +211,9 @@ const AgentMessageRowItem = memo(function AgentMessageRowItem({
         createdAt={m.created_at}
         highlighted={highlighted}
         editing={editing}
-        hover={!pendingAsk}
         fresh={freshIn && "in"}
         settled={settled}
-        className={cn(
-          "-mx-4 @lg:-mx-5 @lg:px-5",
-          pendingAsk && "mx-0! rounded-lg border border-w-warn/25 bg-w-lemon/20 py-3 @lg:mx-0! @lg:px-4",
-          m.author_kind === "system" && "text-w-muted",
-        )}
+        className={cn("-mx-4 @lg:-mx-5 @lg:px-5", m.author_kind === "system" && "text-w-muted")}
         avatar={
           speaker ? (
             <AuthorProfilePopover subject={{ kind: "agent", agent: speaker, onOpen: () => handlers.onOpenAgent(speaker.id) }}>
@@ -241,8 +238,8 @@ const AgentMessageRowItem = memo(function AgentMessageRowItem({
             badges={
               <>
                 {speaker && sender && <span className="text-w-2xs text-w-muted">to {agent.name}</span>}
-                {m.meta?.kind === "ask" && (
-                  <span className={cn(answered ? PILL_NEUTRAL : PILL_WARN, "self-center")}>{!ownsAgent ? "Question for the owner" : answered ? "Asked you" : "Needs your answer"}</span>
+                {m.meta?.kind === "ask" && !answered && !inDock && (
+                  <span className={cn(PILL_WARN, "self-center")}>{ownsAgent ? "Needs your answer" : "Question for the owner"}</span>
                 )}
               </>
             }
@@ -301,31 +298,17 @@ const AgentMessageRowItem = memo(function AgentMessageRowItem({
           </RunCommandContext.Provider>
         )}
         <AttachmentGrid items={m.meta?.attachments ?? []} collapsed={m.meta?.media?.collapsed} />
-        {showNextChoices && !!m.meta?.next?.length && (
-          <div role="group" aria-label="Suggested next steps" className="mt-2.5 flex min-w-0 max-w-full flex-wrap gap-1.5 border-t border-dashed border-w-line pt-2 motion-safe:animate-w-fade">
-            {m.meta.next.slice(0, 3).map((option) => (
-              <button
-                key={option}
-                type="button"
-                disabled={actionBusy}
-                onClick={() => handlers.onSendNext(option, m.needs_input && !m.input_resolved_at ? m.id : undefined)}
-                className={cn(BTN_SECONDARY_SM, "h-auto min-h-8 min-w-0 max-w-full whitespace-normal wrap-break-word py-1 text-left")}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-        )}
         {tab === "talk" && <RepliesButton count={m.reply_count ?? 0} lastAt={m.last_reply_at} authors={m.reply_authors} agents={replyAgents} onOpen={() => handlers.onOpenThread(m.id)} />}
         {m.meta?.kind === "ui" && m.author_kind === "agent" && (
           <div className="mt-2">
             <UiCard
-              spec={m.meta.ui}
+              spec={docksCard ? withoutReplyButtons(m.meta.ui) : m.meta.ui}
               stateKey={`msg:${m.id}`}
               handles={handles}
               onOpenAgent={handlers.onOpenAgent}
               canAnswer={ownsAgent}
               answered={answered}
+              answeredLabel={choiceAnswer ? "" : undefined}
               answerText={cardAnswer}
               onAnswer={(text) => handlers.onAnswer(m.id, text)}
             />
@@ -338,30 +321,18 @@ const AgentMessageRowItem = memo(function AgentMessageRowItem({
         {m.meta?.kind === "ask" && m.meta.browser_help && !answered && (
           <BrowserHelpButton agentId={agent.id} cardId={m.id} help={m.meta.browser_help} />
         )}
-        {m.meta?.kind === "ask" && (
+        {m.meta?.kind === "ask" && (!inDock || reviewAsk) && (
           <AskChoices
             choices={m.meta.choices ?? []}
             answered={answered}
+            recommended={m.meta.suggestion}
             allowReply={!!m.meta.clarify_request || !!m.meta.clarification}
             scopes={m.meta.host_access?.scopes}
             scoped={m.meta.host_access ? HOST_SCOPED_CHOICES : undefined}
             onAnswer={(c) => handlers.onAnswerWithPending(m.id, c)}
           />
         )}
-        {showOpenInputFooter && (
-          <MessageInputFooter
-            message={m}
-            tags={inputTags}
-            busy={actionBusy || answeringThis}
-            onQuote={(msg) => handlers.onQuoteInput(msg.id, msg.body, msg.input_label)}
-            onApprove={
-              m.meta?.kind === "ask" || m.meta?.drafts?.length
-                ? (msg, choice) => handlers.onAnswerWithPending(msg.id, choice)
-                : undefined
-            }
-            onDismiss={(msg) => handlers.onDismissInput(msg.id, msg.input_label)}
-          />
-        )}
+        {choiceAnswer && <ChosenMark answer={choiceAnswer} />}
       </MessageRow>
     </>
   );
@@ -673,6 +644,10 @@ export const AgentDialog = memo(function AgentDialog({
     return cached ? dismissalTombstones.filterAnchors(cached) : [];
   });
   const [dismissedAnchors, setDismissedAnchors] = useState<Set<string>>(() => new Set());
+  const [dockOpen, setDockOpen] = useState(true);
+  const [hiddenNextFor, setHiddenNextFor] = useState<string | null>(null);
+  const focusQuestionRef = useRef<(id: string) => void>(() => {});
+  const dialogRootRef = useRef<HTMLDivElement>(null);
   const [activeAnchorId, setActiveAnchorId] = useState<string | null>(null);
   const [undoDismiss, setUndoDismiss] = useState<{ id: string; label: string } | null>(null);
   const undoTimer = useRef<number | null>(null);
@@ -1402,6 +1377,7 @@ export const AgentDialog = memo(function AgentDialog({
       },
       onQuoteInput: (id, body, label) => rowActionsRef.current.quoteForInput(id, body, label),
       onDismissInput: (id, label) => rowActionsRef.current.dismissInputAnchor(id, label),
+      onFocusQuestion: (id) => focusQuestionRef.current(id),
     }),
     [],
   );
@@ -1415,6 +1391,79 @@ export const AgentDialog = memo(function AgentDialog({
   );
   const { context, loading: contextLoading, refresh: refreshContext } = useAgentContext(agent.id, access.use, agent.status);
   const lastVisible = visible[visible.length - 1];
+  const docked = tab === "talk" && ownsAgent;
+  const folded = useMemo(() => (docked ? choiceAnswers(visible) : null), [docked, visible]);
+  const needsYou = useMemo(
+    () => (docked ? needsYouItems(openAnchors, visible, answering, cardAnswers) : EMPTY_NEEDS_YOU),
+    [docked, openAnchors, visible, answering, cardAnswers],
+  );
+  const dockIds = useMemo(() => new Set(needsYou.map((item) => item.id)), [needsYou]);
+  const cursor = useNeedsYouCursor(needsYou);
+  const jumpToQuestion = useCallback(
+    (id: string) => {
+      const anchor = openAnchorsRef.current.find((item) => item.id === id);
+      if (anchor) return jumpToAnchor(anchor);
+      const message = messagesRef.current.find((item) => item.id === id);
+      if (!message) return;
+      jumpToAnchor({
+        id: message.id,
+        agent_id: message.agent_id,
+        author_kind: message.author_kind,
+        input_label: cleanAnchorLabel(message.input_label),
+        excerpt: message.body.slice(0, 320),
+        created_at: message.created_at,
+        has_choices: !!message.meta?.choices?.length,
+        has_drafts: !!message.meta?.drafts?.length,
+      });
+    },
+    [jumpToAnchor],
+  );
+  focusQuestionRef.current = (id: string) => {
+    cursor.go(id);
+    setDockOpen(true);
+  };
+  const shortcutRef = useRef({ needsYou, cursor, jumpToQuestion, docked });
+  shortcutRef.current = { needsYou, cursor, jumpToQuestion, docked };
+  const lastShortcutJump = useRef<string | null>(null);
+  useEffect(() => {
+    const root = dialogRootRef.current;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const height = root.clientHeight;
+      root.style.setProperty("--chat-h", `${height}px`);
+      root.toggleAttribute("data-chat-short", height > 0 && height < 560);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat) return;
+      const action = matchShortcut(event, isMac());
+      if (action !== "prevNeedsYou" && action !== "nextNeedsYou") return;
+      const state = shortcutRef.current;
+      const root = dialogRootRef.current;
+      if (!state.docked || !state.needsYou.length || !root || root.getClientRects().length === 0) return;
+      const focused = document.activeElement instanceof Element ? document.activeElement.closest("[data-agent-chat]") : null;
+      if (focused ? focused !== root : document.querySelector("[data-agent-chat][data-needs-you]") !== root) return;
+      event.preventDefault();
+      const current = state.cursor.active;
+      const target = current && lastShortcutJump.current !== current.id ? current : state.cursor.step(action === "nextNeedsYou" ? 1 : -1);
+      if (!target) return;
+      lastShortcutJump.current = target.id;
+      setDockOpen(true);
+      state.jumpToQuestion(target.id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const nextFor =
+    docked && !viewingHistory && !waiting && !needsYou.length && lastVisible?.author_kind === "agent" && lastVisible.meta?.next?.length && hiddenNextFor !== lastVisible.id
+      ? lastVisible
+      : null;
+  const answerTo = docked && dockOpen && cursor.active?.ask && !cursor.active.review ? cursor.active.id : null;
   const lastAgentId = useMemo(
     () => [...messages].reverse().find((m) => m.agent_id === agent.id && m.author_kind === "agent")?.id,
     [messages, agent.id],
@@ -1524,15 +1573,20 @@ export const AgentDialog = memo(function AgentDialog({
       )}
     </div>
   );
-  const statusIcon = agent.status !== "idle" && !(agent.status === "error" && agent.status_detail) ? (
+  const busyElsewhere = agent.status === "thinking" && tab !== "talk";
+  const statusIcon = agent.status !== "idle" && !(agent.status === "error" && agent.status_detail) && agent.status !== "thinking" ? (
     <span title={agent.status_detail ? `${STATUS_LABEL[agent.status]}: ${agent.status_detail}` : STATUS_LABEL[agent.status]} className="flex h-7 shrink-0 items-center px-1 text-w-2xs font-semibold text-w-muted">
-      {agent.status === "thinking" ? <Shimmer>{STATUS_LABEL.thinking}</Shimmer> : <><StatusMark status={agent.status} working={!!agent.jobs?.length} size={13} /><span className="sr-only">{STATUS_LABEL[agent.status]}</span></>}
+      <StatusMark status={agent.status} working={!!agent.jobs?.length} size={13} />
+      <span className="sr-only">{STATUS_LABEL[agent.status]}</span>
     </span>
   ) : null;
   const presence = useMemo(() => ({ agentIds: [agent.id] }), [agent.id]);
   return (
     <ChatPresenceContext.Provider value={presence}>
     <div
+      ref={dialogRootRef}
+      data-agent-chat=""
+      data-needs-you={needsYou.length ? "" : undefined}
       data-message-jump-tab={companionTabKey}
       role={embedded ? "region" : "dialog"}
       aria-modal={embedded ? undefined : true}
@@ -1614,8 +1668,8 @@ export const AgentDialog = memo(function AgentDialog({
                 {!compact && <span className="hidden @3xl:inline">{label}</span>}
               </button>
             ) : (
-              <button key={id} type="button" role="tab" aria-selected={tab === id} aria-label={label} title={tab !== id ? label : undefined} onClick={() => onNavigate(() => setTab(id))} className={cn(TAB, tab === id ? TAB_ON : TAB_OFF, "px-2 touch:px-3")}>
-                <Icon size={14} weight="bold" />
+              <button key={id} type="button" role="tab" aria-selected={tab === id} aria-label={id === "talk" && busyElsewhere ? `${label}, ${agent.name} is thinking` : label} title={tab !== id ? (id === "talk" && busyElsewhere ? `${agent.name} is thinking` : label) : undefined} onClick={() => onNavigate(() => setTab(id))} className={cn(TAB, tab === id ? TAB_ON : TAB_OFF, "px-2 touch:px-3")}>
+                {id === "talk" && busyElsewhere ? <ThoughtMatrix mode="badge" badgeVariant="scan" className="size-3.5" /> : <Icon size={14} weight="bold" />}
                 <span className={cn(tab === id ? "hidden @sm:inline" : "hidden @3xl:inline")}>{label}</span>
               </button>
             ),
@@ -1734,18 +1788,6 @@ export const AgentDialog = memo(function AgentDialog({
         />
       )}
       <div key={tab} className={cn("relative flex min-h-0 flex-1 animate-[fade-in_160ms_ease-out] flex-col motion-reduce:animate-none [@media(max-height:500px)]:min-h-28", ((tab === "quick" && renderQuick) || ((tab === "history" || tab === "settings") && (access.read || access.use))) && "hidden")}>
-        {tab === "talk" && ownsAgent && openAnchors.length > 0 && (
-          <ChatAnchorBar
-            anchors={openAnchors}
-            tags={inputTags}
-            activeId={highlighted ?? activeAnchorId}
-            onJump={jumpToAnchor}
-            onQuote={quoteAnchor}
-            onDismiss={dismissAnchor}
-            onDismissAll={dismissAllInputAnchors}
-            onDismissOlder={dismissOlderInputAnchors}
-          />
-        )}
         <div ref={chatBody} className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-4 @lg:px-5 @lg:pt-5 [@media(max-height:500px)]:pt-2", (tab === "talk" || tab === "aside") ? "flex flex-col pb-5" : "pb-2", tab === "talk" && ownsAgent && openAnchors.length > 0 && "@md:pr-8")}>
           {!access.read && !access.use ? (
             <p className="text-w-md text-w-text2">You can watch {agent.name} around Loka. Ask an admin for more access to see their tasks or talk to them.</p>
@@ -1881,6 +1923,7 @@ export const AgentDialog = memo(function AgentDialog({
                   const isEditing = editing === m.id;
                   const isHistorical = i < visible.length - SETTLED_TAIL_WINDOW;
                   if (m.author_kind === "user") {
+                    if (folded?.folded.has(m.id) && !isHighlighted && !isEditing) return <Fragment key={m.id}>{divider}</Fragment>;
                     const settledUser = isHistorical && !isHighlighted && !isEditing && !isFresh;
                     return (
                       <Fragment key={m.id}>
@@ -1927,9 +1970,11 @@ export const AgentDialog = memo(function AgentDialog({
                     );
                   }
                   const isLastVisible = m.id === lastVisible?.id;
-                  const showNextChoices = tab === "talk" && ownsAgent && m.author_kind === "agent" && isLastVisible && !!m.meta?.next?.length && !waiting;
                   const showOpenInputFooter = tab === "talk" && ownsAgent && !dismissedAnchors.has(m.id) && isMessageInputOpen(m);
-                  const settledRow = isHistorical && !isHighlighted && !isEditing && !isFresh && !pendingAsk && !showOpenInputFooter && !isLastVisible;
+                  const pendingOffer =
+                    (m.meta?.kind === "rule_offer" && !m.meta.rule_offer_answered) ||
+                    (m.meta?.kind === "outcome_offer" && !m.meta.outcome_offer_answered);
+                  const settledRow = isHistorical && !isHighlighted && !isEditing && !isFresh && !pendingAsk && !pendingOffer && !showOpenInputFooter && !isLastVisible;
                   return (
                     <AgentMessageRowItem
                       key={stableKey}
@@ -1945,11 +1990,10 @@ export const AgentDialog = memo(function AgentDialog({
                       freshIn={isFresh}
                       answered={answered}
                       answeringThis={answering.has(m.id)}
-                      pendingAsk={pendingAsk}
                       mine={mine}
                       showSettledThought={showSettledThought}
-                      showNextChoices={showNextChoices}
-                      showOpenInputFooter={showOpenInputFooter}
+                      inDock={dockIds.has(m.id)}
+                      choiceAnswer={m.meta?.kind === "ask" || m.meta?.kind === "ui" ? folded?.byAsk.get(m.id) : undefined}
                       adjacentQuestIdsKey={adjacentQuestIds.join("\u0001")}
                       cardAnswer={m.meta?.kind === "ui" ? cardAnswers.get(m.id) : undefined}
                       meId={meId}
@@ -1957,12 +2001,10 @@ export const AgentDialog = memo(function AgentDialog({
                       accessUse={access.use}
                       accessManage={access.manage}
                       canInstall={canInstall}
-                      actionBusy={showNextChoices || showOpenInputFooter ? busy : false}
                       tab={tab === "aside" ? "aside" : "talk"}
                       handles={handles}
                       localPathAgent={localPathAgent}
                       runCommand={runCommand}
-                      inputTags={showOpenInputFooter ? inputTags : EMPTY_INPUT_TAGS}
                       handlers={rowHandlers}
                     />
                   );
@@ -2071,8 +2113,36 @@ export const AgentDialog = memo(function AgentDialog({
         </div>
       )}
 
+      {docked && !viewingHistory && (
+        <NeedsYouDock
+          items={needsYou}
+          cursor={cursor}
+          tags={inputTags}
+          open={dockOpen}
+          onOpenChange={setDockOpen}
+          onAnswer={(item, text) => rowHandlers.onAnswerWithPending(item.id, text)}
+          onReply={(item) => quoteForInput(item.id, item.body, item.label)}
+          onJump={(item) => jumpToQuestion(item.id)}
+          onDismiss={(item) => dismissInputAnchor(item.id, item.label)}
+          onDismissAll={() => dismissAllInputAnchors(null)}
+          onDismissOlder={(ids) => dismissOlderInputAnchors(openAnchors.filter((anchor) => ids.includes(anchor.id)))}
+          onManageTags={openInputTagsSettings}
+        />
+      )}
+      <AnimatePresence initial={false}>
+        {nextFor && (
+          <NextStepChips
+            key={nextFor.id}
+            options={(nextFor.meta?.next ?? []).slice(0, 3)}
+            disabled={busy}
+            onPick={(option) => void sendNext(option, nextFor.needs_input && !nextFor.input_resolved_at ? nextFor.id : undefined)}
+            onHide={() => setHiddenNextFor(nextFor.id)}
+          />
+        )}
+      </AnimatePresence>
       <AgentComposer
         composerApiRef={composerApiRef}
+        answerTo={answerTo}
         agent={agent}
         agents={agents}
         meId={meId}

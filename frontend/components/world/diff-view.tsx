@@ -93,6 +93,9 @@ export type DiffViewProps = {
   pullRequest?: string | null;
 };
 
+const ADD_ROW = "bg-[color-mix(in_oklab,rgb(var(--w-ok))_9%,rgb(var(--w-field)))] dark:bg-[color-mix(in_oklab,rgb(var(--w-ok))_13%,rgb(var(--w-field)))]";
+const DEL_ROW = "bg-[color-mix(in_oklab,rgb(var(--w-danger))_8%,rgb(var(--w-field)))] dark:bg-[color-mix(in_oklab,rgb(var(--w-danger))_13%,rgb(var(--w-field)))]";
+
 export function DiffView({ path, patch, summary, side: givenSide, line, startLine, pullRequest }: DiffViewProps) {
   const side = givenSide === "LEFT" ? "LEFT" : "RIGHT";
   const rows = patch ? parseDiff(patch, side, line ?? null) : [];
@@ -107,7 +110,7 @@ export function DiffView({ path, patch, summary, side: givenSide, line, startLin
   const pullNumber = pullRequest?.match(/(?:#|\/pull\/)(\d+)(?:\/files)?$/)?.[1];
   const location = last ? (startLine ? `L${startLine}-${last}` : `L${last}`) : null;
   return (
-    <div className="overflow-hidden rounded-lg border-2 border-w-line2 bg-w-field shadow-[0_1px_0_rgb(var(--w-line))]">
+    <div className="overflow-hidden rounded-lg border border-w-line2 bg-w-field">
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-b border-w-line2 bg-w-sand/55 px-2.5 py-1.5 text-w-xs text-w-text2">
         <FileText size={13} weight="bold" className="shrink-0 text-w-muted" />
         <span className="min-w-0 truncate font-mono" title={path}>{filename}</span>
@@ -145,9 +148,17 @@ export function DiffView({ path, patch, summary, side: givenSide, line, startLin
                       <td colSpan={4} className="px-2.5 py-1 text-w-2xs">{value.text}</td>
                     </tr>
                   ) : (
-                    <tr className={cn(value.kind === "ctx" && "bg-w-field", value.kind === "add" && "bg-w-mint", value.kind === "del" && "bg-w-rose")}>
-                      <td className={cn("sticky left-0 z-2 w-10 min-w-10 select-none border-r border-w-line bg-inherit px-1.5 text-right tabular-nums text-w-muted", marked(value) && "shadow-[inset_3px_0_0_rgb(var(--w-gold))]")}>{value.old ?? ""}</td>
-                      <td className="sticky left-10 z-2 w-10 min-w-10 select-none border-r border-w-line bg-inherit px-1.5 text-right tabular-nums text-w-muted">{value.new ?? ""}</td>
+                    <tr className={cn(value.kind === "ctx" && "bg-w-field", value.kind === "add" && ADD_ROW, value.kind === "del" && DEL_ROW)}>
+                      <td
+                        className={cn(
+                          "sticky left-0 z-2 w-10 min-w-10 select-none bg-inherit px-1.5 text-right tabular-nums",
+                          value.kind === "add" ? "text-w-ok/80" : value.kind === "del" ? "text-w-danger/80" : "text-w-faint",
+                          marked(value) ? "shadow-[inset_3px_0_0_rgb(var(--w-gold))]" : value.kind === "add" ? "shadow-[inset_3px_0_0_rgb(var(--w-ok)/0.7)]" : value.kind === "del" && "shadow-[inset_3px_0_0_rgb(var(--w-danger)/0.7)]",
+                        )}
+                      >
+                        {value.old ?? ""}
+                      </td>
+                      <td className={cn("sticky left-10 z-2 w-10 min-w-10 select-none bg-inherit px-1.5 text-right tabular-nums", value.kind === "add" ? "text-w-ok/80" : value.kind === "del" ? "text-w-danger/80" : "text-w-faint")}>{value.new ?? ""}</td>
                       <td className={cn("sticky left-20 z-2 w-5 min-w-5 select-none bg-inherit text-center", value.kind === "add" ? "text-w-ok" : value.kind === "del" ? "text-w-danger" : "text-transparent")}>
                         {value.kind === "add" ? "+" : value.kind === "del" ? "-" : " "}
                       </td>

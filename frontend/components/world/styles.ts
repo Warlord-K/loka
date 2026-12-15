@@ -21,12 +21,6 @@ export const BTN_PRIMARY = `${BTN} ${BTN_MD} bg-w-action text-w-onaction hover:b
 export const BTN_SECONDARY = `${BTN} ${BTN_MD} bg-w-card text-w-text hover:bg-w-sand`;
 export const BTN_PRIMARY_SM = `${BTN} ${BTN_SM} bg-w-action text-w-onaction hover:bg-w-action-hover`;
 export const BTN_SECONDARY_SM = `${BTN} ${BTN_SM} bg-w-card text-w-text hover:bg-w-sand`;
-export const CHOICE = `${CHUNKY} inline-flex min-h-7 max-w-full items-center justify-center gap-1.5 px-2.5 py-1 text-left text-w-xs font-semibold whitespace-normal`;
-export const CHOICE_TONE = {
-  primary: "bg-w-action text-w-onaction hover:bg-w-action-hover",
-  secondary: "bg-w-card text-w-strong hover:bg-w-sand",
-  danger: "bg-w-card text-w-danger hover:bg-w-rose",
-} as const;
 export const BTN_DANGER = `${BTN} ${BTN_MD} bg-w-rose text-w-danger hover:bg-w-coral/30`;
 export const BTN_GHOST = `inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-w-sm text-w-text2 transition-[transform,opacity] ${EASE} active:scale-[0.98] motion-reduce:active:scale-100 hover:bg-w-sand hover:text-w-text disabled:pointer-events-none disabled:opacity-50 ${FOCUS}`;
 export const BTN_SECONDARY_DANGER = `${BTN} ${BTN_MD} bg-w-card text-w-danger hover:bg-w-rose`;
@@ -43,6 +37,7 @@ export const VIEW_TABS = `${TABS} group-data-tabs/app:bg-transparent`;
 export const TAB = `relative flex shrink-0 self-stretch items-center gap-1.5 whitespace-nowrap rounded-t-md px-2.5 py-0 touch:px-3.5 text-w-sm font-medium transition-colors after:absolute after:inset-x-2 after:bottom-0 after:h-[0.15625rem] after:rounded-t-sm after:transition-colors ${EASE} ${FOCUS} focus-visible:ring-inset focus-visible:ring-offset-0`;
 export const TAB_ON = "bg-w-paper/75 font-semibold text-w-strong after:bg-w-teal [&_svg]:text-w-link";
 export const TAB_OFF = "text-w-muted after:bg-transparent hover:bg-w-paper/40 hover:text-w-text hover:after:bg-w-line2";
+export const TAB_LABEL = "sr-only @xl:not-sr-only";
 export const TAB_COUNT = "grid h-4.5 min-w-4.5 place-items-center rounded-[0.3rem] bg-w-sand px-1.5 text-w-3xs font-semibold tabular-nums text-w-text2";
 
 export const SEGMENT = `inline-flex rounded-md bg-w-field p-0.5 ${LIFT}`;
@@ -81,8 +76,8 @@ export const MEDIA_FRAME_INTERACTIVE =
   `${MEDIA_FRAME} transition-shadow ${EASE} hover:shadow-[0_2px_4px_var(--w-media-shadow-near),0_10px_26px_-6px_var(--w-media-shadow-hover)] hover:after:shadow-[inset_0_0_0_1px_var(--w-media-edge-hover)]`;
 export const ITEM_CARD =
   "rounded-lg border-2 border-w-line2 bg-w-card shadow-[0_2px_0_rgb(var(--w-line2))] transition-[transform,translate,border-color,box-shadow,background-color] duration-200 ease-w-out hover:-translate-y-0.5 hover:border-w-ink hover:bg-w-paper hover:shadow-[0_4px_0_rgb(var(--w-ink)/0.85)] active:translate-y-0 active:shadow-[0_1px_0_rgb(var(--w-ink)/0.85)] motion-reduce:transition-colors motion-reduce:hover:translate-y-0";
-export const CHAT_CARD = "my-1.5 flex w-full max-w-[min(100%,32rem)] items-start gap-2.5 rounded-lg border border-w-line2 bg-w-card/95 px-3.5 py-3 text-left shadow-[0_1px_0_rgb(var(--w-line2)/0.75)]";
-export const CHAT_CARD_ICON = "grid h-7 w-7 shrink-0 place-items-center rounded-md border border-w-line bg-w-paper text-w-strong";
+export const CHAT_CARD = "@container/chatcard my-1.5 flex w-full max-w-[min(100%,32rem)] items-start gap-2.5 rounded-lg border border-w-line2 bg-w-card/95 px-3.5 py-3 text-left shadow-[0_1px_0_rgb(var(--w-line2)/0.75)]";
+export const CHAT_CARD_ICON = "grid h-7 w-7 shrink-0 @max-xs/chatcard:hidden place-items-center rounded-md border border-w-line bg-w-paper text-w-strong";
 export const CHAT_CARD_TITLE = "block text-w-sm font-semibold leading-snug text-w-strong";
 export const CHAT_CARD_TEXT = "mt-0.5 block text-w-xs leading-relaxed text-w-text2";
 export const CHAT_CARD_ACTIONS = "mt-2.5 flex flex-wrap items-center gap-1.5";

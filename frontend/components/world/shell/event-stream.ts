@@ -429,7 +429,7 @@ export function useWorldEvents(deps: WorldEventsDeps) {
       const names = new Map(agentsRef.current.map((a) => [a.id, a.name]));
       const text = describe(ev, names);
       const fromOthers = !!ev.agent_id && !ownsAgent(agentsRef.current.find((a) => a.id === ev.agent_id), meRef.current?.id);
-      if (text && (!fromOthers || everyoneNow()))
+      if (text && (!fromOthers || everyoneNow("agents")))
         setFeed((prev) => {
           const same = prev.find((f) => f.text === text);
           if (same) return [...prev.filter((f) => f !== same), { id: ev.seq, text, count: same.count + 1 }];

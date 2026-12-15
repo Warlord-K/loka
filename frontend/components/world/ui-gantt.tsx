@@ -78,7 +78,7 @@ export function GanttView({ title, rows }: { title: string; rows: GanttRow[] }) 
     : null;
   const total = range ? Math.max(1, range.last - range.first + 1) : 1;
   return (
-    <section className="@container/gantt min-w-0 max-w-full overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)]" aria-label={title}>
+    <section className="@container/gantt min-w-0 max-w-full overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)] in-data-ui-card:rounded-lg in-data-ui-card:border-transparent in-data-ui-card:bg-w-sand/45 in-data-ui-card:shadow-none" aria-label={title}>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-dashed border-w-line2 bg-w-paper/45 px-3 py-2">
         <div className="min-w-0">
           <h3 className="truncate text-w-sm font-semibold text-w-strong" title={title}>{title}</h3>

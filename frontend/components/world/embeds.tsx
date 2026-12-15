@@ -33,7 +33,7 @@ import { ExternalLink } from "./external-link";
 import { EMBED_ARROW_CLASS, EMBED_CARD_CLASS, plainReportExcerpt, ReportEmbedContent } from "./report-embed-content";
 import { milestoneProgress } from "./milestones-ui";
 import { companionSourceProps, companionWebSource, type CompanionSource } from "./companion-source";
-import { MEDIA_FRAME_INTERACTIVE, PILL_NEUTRAL } from "./styles";
+import { BTN_SECONDARY_SM, MEDIA_FRAME_INTERACTIVE, PILL_NEUTRAL } from "./styles";
 import { parseLinkSite, PlainSiteCard, PREVIEW_CARD_SURFACE, RichLinkCard, type LinkDetail } from "./link-preview-card";
 
 const REF_SOURCE = "ch\\d{1,18}|[0-9a-fA-F][0-9a-fA-F-]{5,35}";
@@ -485,11 +485,7 @@ function QuestBadge({ quest, progress }: { quest: TaskBrief; progress?: string |
           <span className="min-w-0 truncate font-mono text-w-2xs font-medium">{quest.repo}</span>
         </>
       )}
-      {progress && (
-        <span className="ml-auto shrink-0 rounded-[0.3125rem] border border-w-line bg-w-paper/85 px-1.5 py-0.5 font-mono text-w-2xs font-semibold tabular-nums text-w-text2">
-          {progress}
-        </span>
-      )}
+      {progress && <span className="ml-auto shrink-0 font-mono text-w-2xs font-semibold tabular-nums text-w-text2">{progress}</span>}
     </span>
   );
 }
@@ -501,12 +497,12 @@ function QuestEmbed({ refId, label, card }: { refId: string; label?: string; car
   const quest = quests.find((q) => matchesId(q.id, refId));
   if (!quest) return <Missing label={label || "a task you cannot open"} />;
   const lead = agents?.find((a) => a.id === quest.assigned_agent_id)?.name;
-  const summary = summaryText(quest.decisions, lead);
+  const stage = questStage(quest);
+  const summary = summaryText(stage === "needs_you" && quest.decisions ? { ...quest.decisions, passed_up: 0 } : quest.decisions, lead);
   const progress = milestoneProgress(quest.milestones);
   const counted = quest.milestones?.filter((m) => m.status !== "skipped") ?? [];
   const doneCount = counted.filter((m) => m.status === "done").length;
   const pct = counted.length > 0 ? Math.min(100, Math.round((doneCount / counted.length) * 100)) : null;
-  const stage = questStage(quest);
   const barColor = stage === "needs_you" ? "bg-w-alert" : stage === "done" ? "bg-w-ok" : stage === "stuck" ? "bg-w-danger" : stage === "in_review" ? "bg-w-gold" : "bg-w-teal";
   const active = quest.milestones?.find((milestone) => milestone.status === "active")?.title;
   return (
@@ -518,9 +514,7 @@ function QuestEmbed({ refId, label, card }: { refId: string; label?: string; car
       body={
         <>
           <span className="block font-semibold text-w-strong">{quest.title}</span>
-          {summary && (
-            <span className={cn("mt-0.5 block text-w-xs", quest.decisions?.passed_up ? "font-semibold text-w-alert" : "text-w-muted")}>{summary}</span>
-          )}
+          {summary && <span className="mt-0.5 block text-w-xs font-normal text-w-muted">{summary}</span>}
           {card && pct !== null && (
             <span className="mt-1.5 block h-1 w-full overflow-hidden rounded-full bg-w-sand" aria-hidden>
               <span style={{ width: `${pct}%` }} className={cn("block h-full rounded-full transition-[width] duration-300 ease-w-out", barColor)} />
@@ -1272,7 +1266,7 @@ function NotionEmbed({ url, title, workspace, page, published, label, card }: { 
                 e.stopPropagation();
                 setOpen((v) => !v);
               }}
-              className="rounded-md border border-w-line2 bg-w-card px-2 py-0.5 text-w-2xs font-semibold text-w-strong transition-colors hover:border-w-ink/60 hover:bg-w-paper"
+              className={BTN_SECONDARY_SM}
             >
               {open ? "Hide preview" : "Preview page"}
             </button>

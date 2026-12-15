@@ -190,10 +190,17 @@ export function useMessageJump(
         const host = target.tabKey ? document.querySelector(`[data-message-jump-tab="${CSS.escape(target.tabKey)}"]`) : document;
         const el = host?.querySelector(`[data-message-id="${CSS.escape(target.id)}"]`);
         if (!el) return;
-        scrollWithin(el, { block: "center", smooth: true });
-        setHighlight(target.id);
-        if (timer.current) window.clearTimeout(timer.current);
-        timer.current = window.setTimeout(() => setHighlight((h) => (h === target.id ? null : h)), 2800);
+        setHighlight(null);
+        scrollWithin(el, {
+          block: "reveal",
+          smooth: true,
+          onArrive: () => {
+            if (!target.current() || (pendingJump && pendingJump !== target)) return;
+            setHighlight(target.id);
+            if (timer.current) window.clearTimeout(timer.current);
+            timer.current = window.setTimeout(() => setHighlight((h) => (h === target.id ? null : h)), 2800);
+          },
+        });
       }, 60);
       return;
     }

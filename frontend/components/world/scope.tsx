@@ -8,30 +8,37 @@ import { SEGMENT_SPRING } from "./motion";
 import { SEGMENT, SEGMENT_OFF } from "./styles";
 import type { TaskBrief, WorldAgent, WorldItem } from "@/lib/world";
 
-const KEY = "world.everyone";
+export type ScopeView = "agents" | "tasks" | "lists" | "pages";
+
+const VIEWS: ScopeView[] = ["agents", "tasks", "lists", "pages"];
+const LEGACY_KEY = "world.everyone";
+const keyFor = (view: ScopeView) => `${LEGACY_KEY}.${view}`;
 const listeners = new Set<() => void>();
-let everyone: boolean | null = null;
+const cache = new Map<ScopeView, boolean>();
 
-function read(): boolean {
-  if (everyone === null) {
-    try {
-      everyone = window.localStorage.getItem(KEY) === "1";
-    } catch {
-      everyone = false;
-    }
-  }
-  return everyone;
-}
-
-export function everyoneNow(): boolean {
-  return typeof window === "undefined" ? false : read();
-}
-
-export function setEveryone(next: boolean) {
-  everyone = next;
+function read(view: ScopeView): boolean {
+  const hit = cache.get(view);
+  if (hit !== undefined) return hit;
+  let value = false;
   try {
-    window.localStorage.setItem(KEY, next ? "1" : "0");
+    const own = window.localStorage.getItem(keyFor(view));
+    value = own === null ? window.localStorage.getItem(LEGACY_KEY) === "1" : own === "1";
   } catch {}
+  cache.set(view, value);
+  return value;
+}
+
+export function everyoneNow(view: ScopeView): boolean {
+  return typeof window === "undefined" ? false : read(view);
+}
+
+export function setEveryone(view: ScopeView | "all", next: boolean) {
+  for (const v of view === "all" ? VIEWS : [view]) {
+    cache.set(v, next);
+    try {
+      window.localStorage.setItem(keyFor(v), next ? "1" : "0");
+    } catch {}
+  }
   listeners.forEach((l) => l());
 }
 
@@ -40,8 +47,12 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-export function useEveryone(): boolean {
-  return useSyncExternalStore(subscribe, read, () => false);
+export function useEveryone(view: ScopeView): boolean {
+  return useSyncExternalStore(subscribe, () => read(view), () => false);
+}
+
+export function useEveryoneEverywhere(): boolean {
+  return useSyncExternalStore(subscribe, () => VIEWS.every(read), () => false);
 }
 
 export function ownsAgent(agent: Pick<WorldAgent, "owner_user_id"> | undefined, meId: string | null | undefined): boolean {
@@ -67,14 +78,14 @@ const ENTER = {
   exit: { opacity: 0, transform: "scale(0.98)", transition: { duration: 0.1, ease: [0.23, 1, 0.32, 1] } },
 } as const;
 
-export function ScopeToggle({ others, className, labelClassName }: { others: number; className?: string; labelClassName?: string }) {
-  const all = useEveryone();
+export function ScopeToggle({ view, others, className, labelClassName }: { view: ScopeView; others: number; className?: string; labelClassName?: string }) {
+  const all = useEveryone(view);
   const id = useId();
   const [touched, setTouched] = useState(false);
-  const shown = others > 0 || all || touched;
+  const shown = others > 0 || touched;
   const choose = (next: boolean) => {
     setTouched(true);
-    if (next !== all) setEveryone(next);
+    if (next !== all) setEveryone(view, next);
   };
   const segment = (on: boolean) =>
     cn(

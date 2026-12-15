@@ -291,7 +291,7 @@ const TimelineEventRow = memo(function TimelineEventRow({
         <div className="mt-2 select-text text-w-sm leading-relaxed text-w-text">
           <RichText text={bodyText} handles={handles} onOpenAgent={onOpenAgent} />
         </div>
-        {suggestion && (
+        {suggestion && !choices.includes(suggestion) && (
           <p className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-w-line bg-w-paper/70 px-2.5 py-1 text-w-xs text-w-text2">
             <ArrowRight size={12} weight="bold" className="shrink-0 text-w-link" />
             <span className="truncate">
@@ -311,6 +311,7 @@ const TimelineEventRow = memo(function TimelineEventRow({
               choices={choices}
               answered={false}
               allowReply
+              recommended={suggestion}
               onAnswer={(text) => {
                 setSending(true);
                 setNote(null);

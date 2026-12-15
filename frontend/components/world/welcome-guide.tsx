@@ -38,11 +38,11 @@ type Resource = { slug: string; title: string; line: string; icon: Icon };
 const RESOURCES: Resource[] = [
   { slug: "quickstart", title: "Quickstart", line: "Your first task, start to finish.", icon: RocketLaunch },
   { slug: "agents", title: "Agents", line: "How agents remember, plan and hand off work.", icon: UsersThree },
-  { slug: "quests", title: "Tasks", line: "How work runs, gets reviewed and lands as a pull request.", icon: Scroll },
+  { slug: "quests", title: "Tasks", line: "How work runs and lands as a pull request.", icon: Scroll },
   { slug: "memory", title: "Pages and workspaces", line: "Pages like this one, notes and shared boards.", icon: BookOpenText },
   { slug: "automation", title: "Schedules", line: "Agents that check in on their own.", icon: CalendarDots },
   { slug: "integrations", title: "Integrations", line: "GitHub, Slack, Linear, Notion and more.", icon: Plugs },
-  { slug: "safety", title: "Safety", line: "What agents can and cannot do without asking you.", icon: ShieldCheck },
+  { slug: "safety", title: "Safety", line: "What agents can do without asking you.", icon: ShieldCheck },
   { slug: "shortcuts", title: "Keyboard shortcuts", line: "Move around Loka without the mouse.", icon: Keyboard },
 ];
 
@@ -90,18 +90,16 @@ function PlaceCard({ place }: { place: Place }) {
       <button
         type="button"
         onClick={place.open}
-        className={cn(CARD, "group/place flex h-full w-full items-start gap-3 p-3.5 text-left transition-colors duration-150 hover:border-w-ink hover:bg-w-paper", FOCUS, "focus-visible:ring-offset-0")}
+        className={cn(CARD, "group/place flex h-full w-full items-center gap-3 px-3.5 py-3 text-left transition-colors duration-150 hover:border-w-ink hover:bg-w-paper", FOCUS, "focus-visible:ring-offset-0")}
       >
         <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-lg bg-w-sand text-w-link">
           <place.icon size={17} weight="duotone" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5 text-w-sm font-semibold text-w-strong">
-            {place.title}
-            <ArrowRight size={12} weight="bold" className="text-w-faint transition-colors duration-150 group-hover/place:text-w-link" />
-          </span>
-          <span className="mt-0.5 block text-pretty text-w-xs leading-relaxed text-w-muted">{place.line}</span>
+          <span className="block truncate text-w-sm font-semibold text-w-strong">{place.title}</span>
+          <span className="mt-0.5 block truncate text-w-xs text-w-muted" title={place.line}>{place.line}</span>
         </span>
+        <ArrowRight size={14} weight="bold" className="shrink-0 text-w-faint transition-colors duration-150 group-hover/place:text-w-link" />
       </button>
     </li>
   );
@@ -122,7 +120,7 @@ function ResourceLink({ resource }: { resource: Resource }) {
             {resource.title}
             <ArrowSquareOut size={11} weight="bold" />
           </span>
-          <span className="mt-0.5 block text-pretty text-w-xs leading-relaxed text-w-muted">{resource.line}</span>
+          <span className="mt-0.5 block truncate text-w-xs text-w-muted" title={resource.line}>{resource.line}</span>
         </span>
       </a>
     </li>
@@ -136,14 +134,14 @@ export function WelcomeGuide({ agent, children }: { agent: WorldAgent | null; ch
   }, []);
   const name = agent?.name ?? "your main agent";
   const places: Place[] = [
-    ...(agent ? [{ key: "chat", title: `Chat with ${agent.name}`, line: "Ask for anything. Big jobs become tasks for the team.", icon: ChatCircleDots, open: () => openAgent(agent.id) }] : []),
-    { key: "quests", title: "Tasks", line: "See what agents are working on and hand off new work.", icon: Scroll, open: view("quests") },
-    { key: "agents", title: "Agents", line: "Meet your team, add agents and group them into teams.", icon: UsersThree, open: view("agents") },
-    { key: "pages", title: "Pages", line: "Write-ups from your agents and you, linked like a notebook.", icon: BookOpenText, open: view("pages") },
-    { key: "workspaces", title: "Workspaces", line: "Shared boards for notes, media and live work.", icon: SquaresFour, open: view("workspaces") },
-    { key: "schedules", title: "Schedules", line: "Have agents check in on their own, like every weekday at 9.", icon: CalendarDots, open: view("schedules") },
-    { key: "folders", title: "Folders", line: "Quick questions and edits in a folder on your Mac.", icon: FolderOpen, open: view("workshop") },
-    { key: "connect", title: "Connections", line: "Plug in GitHub, Slack, Linear, Notion and more.", icon: Plugs, open: () => requestSetup("connections") },
+    ...(agent ? [{ key: "chat", title: `Chat with ${agent.name}`, line: "Ask for anything, big or small.", icon: ChatCircleDots, open: () => openAgent(agent.id) }] : []),
+    { key: "quests", title: "Tasks", line: "What agents are working on.", icon: Scroll, open: view("quests") },
+    { key: "agents", title: "Agents", line: "Meet, add and group your agents.", icon: UsersThree, open: view("agents") },
+    { key: "pages", title: "Pages", line: "Write-ups linked like a notebook.", icon: BookOpenText, open: view("pages") },
+    { key: "workspaces", title: "Workspaces", line: "Shared boards for notes and media.", icon: SquaresFour, open: view("workspaces") },
+    { key: "schedules", title: "Schedules", line: "Agents that check in on their own.", icon: CalendarDots, open: view("schedules") },
+    { key: "folders", title: "Folders", line: "Quick edits in a folder on your Mac.", icon: FolderOpen, open: view("workshop") },
+    { key: "connect", title: "Connections", line: "GitHub, Slack, Linear, Notion and more.", icon: Plugs, open: () => requestSetup("connections") },
   ];
   return (
     <div className="pb-6">

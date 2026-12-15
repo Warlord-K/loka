@@ -9,7 +9,6 @@ pub const CAPABILITIES: &[&str] = &["quest", "rules", "schedules", "pages", "too
 
 pub const RULE_OFFER_MAX_CHARS: usize = 500;
 pub const RULE_REASON_MAX_CHARS: usize = 140;
-pub const RULE_OFFERS_OPEN_MAX: i64 = 2;
 
 pub const OUTCOME_KEY_MAX_CHARS: usize = 48;
 pub const OUTCOME_TITLE_MAX_CHARS: usize = 80;
@@ -458,19 +457,6 @@ impl WorldStore {
         let target = clean_rule_target(target)?;
         let reason = clean_rule_offer_reason(reason)?;
         let domain = crate::world::clean_rule_domain(domain)?;
-        let open: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM agent_messages
-             WHERE agent_id = $1
-               AND (meta->>'thread_user_id' IS NULL OR meta->>'thread_user_id' = $2::text)
-               AND meta ? 'rule_offer' AND NOT meta ? 'rule_offer_answered'",
-        )
-        .bind(agent.id)
-        .bind(owner)
-        .fetch_one(self.pool())
-        .await?;
-        if open >= RULE_OFFERS_OPEN_MAX {
-            bail!("There are already {open} open rule suggestions waiting for your person. Let them decide before offering another.");
-        }
         let duplicate: bool = sqlx::query_scalar(
             "SELECT EXISTS (
                SELECT 1 FROM agent_messages
@@ -954,7 +940,25 @@ mod tests {
             .offer_rule(&agent, "Keep answers under three bullets.", Some("talk"), Some("agent"), Some("From your reply"), Some("loka"))
             .await?;
         assert!(store.offer_rule(&agent, "Keep answers under three bullets.", Some("talk"), Some("agent"), None, None).await.is_err());
-
+        let second_offer = store
+            .offer_rule(&agent, "Prefer plain words.", Some("all"), Some("all"), None, None)
+            .await?;
+        let third_offer = store
+            .offer_rule(&agent, "Use emojis everywhere.", Some("talk"), Some("agent"), None, None)
+            .await?;
+        let fourth_offer = store
+            .offer_rule(&agent, "Show git diff stats before pushing.", Some("work"), Some("agent"), None, None)
+            .await?;
+        assert!(
+            store
+                .offer_rule(&agent, "show git diff stats before pushing.", Some("work"), Some("agent"), None, None)
+                .await
+                .is_err(),
+            "duplicate open rule suggestion is still rejected"
+        );
+        let listed = store.list_messages(agent.id, user, 20).await?;
+        let open_offers = listed.iter().filter(|m| m.meta.get("rule_offer").is_some() && m.meta.get("rule_offer_answered").is_none()).count();
+        assert_eq!(open_offers, 4);
         let saved = store
             .answer_rule_offer(
                 &agent,
@@ -981,19 +985,23 @@ mod tests {
         assert!(after_rule.tried.contains(&"rules".to_string()));
         assert!(!after_rule.untried.contains(&"rules".to_string()));
 
-        let broad_offer = store.offer_rule(&agent, "Prefer plain words.", Some("all"), Some("all"), None, None).await?;
         let broad_saved = store
-            .answer_rule_offer(&agent, user, Some(org), false, broad_offer.id, "save", None, Some("all"), Some("all"), None)
+            .answer_rule_offer(&agent, user, Some(org), false, second_offer.id, "save", None, Some("all"), Some("all"), None)
             .await?
             .expect("broad rule saved");
         assert!(broad_saved.rule.expect("broad rule").agent_ids.is_empty());
 
-        let dismissed_offer = store.offer_rule(&agent, "Use emojis everywhere.", Some("talk"), Some("agent"), None, None).await?;
         let dismissed = store
-            .answer_rule_offer(&agent, user, Some(org), false, dismissed_offer.id, "dismiss", None, None, None, None)
+            .answer_rule_offer(&agent, user, Some(org), false, third_offer.id, "dismiss", None, None, None, None)
             .await?
             .expect("dismissed");
         assert!(dismissed.rule.is_none());
+
+        let fourth_dismissed = store
+            .answer_rule_offer(&agent, user, Some(org), false, fourth_offer.id, "dismiss", None, None, None, None)
+            .await?
+            .expect("fourth dismissed");
+        assert!(fourth_dismissed.rule.is_none());
 
         let outcome = store
             .offer_outcome(

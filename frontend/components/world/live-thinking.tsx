@@ -476,6 +476,7 @@ function SettledTimelinePanel({
 export function LiveThinkingBlock({
   block,
   answerStarted = false,
+  since = null,
   agent,
   onOpenAgent,
   className,
@@ -484,6 +485,7 @@ export function LiveThinkingBlock({
 }: {
   block: LiveBlock;
   answerStarted?: boolean;
+  since?: number | null;
   agent?: WorldAgent | null;
   onOpenAgent?: (id: string) => void;
   className?: string;
@@ -497,7 +499,7 @@ export function LiveThinkingBlock({
   }, [prefExpanded]);
   const [copied, copy] = useCopy();
   const mountStartRef = useRef<number>(Date.now());
-  const originMs = block.startedAtMs > 0 ? block.startedAtMs : mountStartRef.current;
+  const originMs = since !== null && since > 0 ? since : block.startedAtMs > 0 ? block.startedAtMs : mountStartRef.current;
   const [liveSecs, setLiveSecs] = useState<number>(() => Math.max(0, Math.floor((Date.now() - originMs) / 1000)));
   const text = block.text.trim();
   const steps = useMemo(() => parseThoughtSteps(text), [text]);

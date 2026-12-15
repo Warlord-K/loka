@@ -1898,7 +1898,7 @@ export function QuestBoard({
     } catch {}
   };
   const canCreateTask = Boolean(viewer && (viewer.role === "write" || viewer.role === "admin"));
-  const everyone = useEveryone();
+  const everyone = useEveryone("tasks");
   const byId = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const others = useMemo(() => tasks.filter((t) => !ownsQuest(t, byId, viewer?.id)).length, [tasks, byId, viewer?.id]);
   const hasTasksInAll = useMemo(
@@ -2056,7 +2056,7 @@ export function QuestBoard({
               </button>
             )}
             {!hasTasksInAll && !everyone && others > 0 && (
-              <button type="button" onClick={() => setEveryone(true)} className={BTN_SECONDARY}>
+              <button type="button" onClick={() => setEveryone("tasks", true)} className={BTN_SECONDARY}>
                 Show everyone&apos;s
               </button>
             )}
@@ -2077,7 +2077,7 @@ export function QuestBoard({
                 New task
               </button>
             )}
-            <button type="button" onClick={() => setEveryone(true)} className={BTN_SECONDARY}>
+            <button type="button" onClick={() => setEveryone("tasks", true)} className={BTN_SECONDARY}>
               Show everyone&apos;s
             </button>
           </div>
@@ -2129,7 +2129,7 @@ export function QuestBoard({
               }))}
             />
           )}
-          {(who === "all" || who === "agents") && <ScopeToggle others={others} labelClassName={SOLO ? "sr-only @2xl/board:not-sr-only" : "sr-only @4xl/board:not-sr-only"} />}
+          {(who === "all" || who === "agents") && <ScopeToggle view="tasks" others={others} labelClassName={SOLO ? "sr-only @2xl/board:not-sr-only" : "sr-only @4xl/board:not-sr-only"} />}
           {canCreateTask && !hideCreateButton && !emptyHasCreate && (
             <button type="button" onClick={() => setCreating(true)} aria-label="New task" title="New task" className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @lg/board:w-auto @lg/board:px-3!", createInHeader && "hidden! group-data-tabs/app:inline-flex!")}>
               <Plus size={14} weight="bold" />

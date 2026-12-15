@@ -85,7 +85,7 @@ function safeHref(href: string): string | null {
 const { registry } = defineRegistry(uiCatalog, {
   components: {
     Card: ({ props, children }) => (
-      <div className="max-w-full overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)]">
+      <div data-ui-card className="@container/uicard max-w-full overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)]">
         {(props.title || props.subtitle) && (
           <div className="border-b border-w-line bg-w-paper/45 px-3.5 py-2.5">
             {props.title && <p className="text-w-sm font-semibold leading-snug text-w-strong">{props.title}</p>}
@@ -101,10 +101,10 @@ const { registry } = defineRegistry(uiCatalog, {
     Heading: ({ props }) => <p className="text-w-md font-semibold leading-snug text-w-strong">{props.text}</p>,
     Text: ({ props }) => <Md text={props.text} className={TONE[props.tone ?? "normal"]} />,
     Metric: ({ props }) => (
-      <div className="@container/metric flex min-w-30 flex-1 flex-col rounded-xl border border-w-line bg-w-paper/80 px-3.5 py-2.5">
-        <p className="truncate text-w-xs font-semibold text-w-text2">{props.label}</p>
-        <p className="mt-1.5 flex items-end gap-1.5">
-          <span className="text-w-xl font-bold leading-none tracking-tight tabular-nums text-w-strong @[12rem]/metric:text-w-2xl">{cell(props.value)}</span>
+      <div className="@container/metric flex min-w-30 flex-1 flex-col rounded-xl border border-w-line bg-w-paper/80 px-3.5 py-2.5 in-data-ui-card:rounded-lg in-data-ui-card:border-transparent in-data-ui-card:bg-w-sand/45 @max-sm/uicard:min-w-full @max-sm/uicard:flex-row @max-sm/uicard:items-baseline @max-sm/uicard:gap-x-2 @max-sm/uicard:py-2">
+        <p className="truncate text-w-xs font-semibold text-w-text2 @max-sm/uicard:min-w-0 @max-sm/uicard:max-w-1/2 @max-sm/uicard:shrink-0">{props.label}</p>
+        <p className="mt-1.5 flex items-end gap-1.5 @max-sm/uicard:order-3 @max-sm/uicard:mt-0 @max-sm/uicard:ml-auto @max-sm/uicard:shrink-0">
+          <span className="text-w-xl font-bold leading-none tracking-tight tabular-nums text-w-strong @[12rem]/metric:text-w-2xl @max-sm/uicard:text-w-lg!">{cell(props.value)}</span>
           {props.trend === "up" && (
             <span className={cn(PILL_OK, "mb-0.5")} aria-label="Up">
               <ArrowUpRight size={12} weight="bold" />
@@ -121,7 +121,7 @@ const { registry } = defineRegistry(uiCatalog, {
             </span>
           )}
         </p>
-        {props.hint && <p className="mt-auto pt-1 text-w-xs text-w-muted">{props.hint}</p>}
+        {props.hint && <p className="mt-auto pt-1 text-w-xs text-w-muted @max-sm/uicard:order-2 @max-sm/uicard:mt-0 @max-sm/uicard:min-w-0 @max-sm/uicard:flex-1 @max-sm/uicard:truncate @max-sm/uicard:pt-0" title={props.hint}>{props.hint}</p>}
       </div>
     ),
     Progress: ({ props }) => (
@@ -357,7 +357,7 @@ export function UiCard({
         <JSONUIProvider registry={registry} store={card.store} handlers={handlers}>
           <Renderer spec={spec} registry={registry} />
         </JSONUIProvider>
-        {(answered || card.sent) && <p className="text-w-xs font-semibold text-w-muted">{answeredLabel}</p>}
+        {(answered || card.sent) && answeredLabel && <p className="text-w-xs font-semibold text-w-muted">{answeredLabel}</p>}
       </div>
     </UiContext.Provider>
   );

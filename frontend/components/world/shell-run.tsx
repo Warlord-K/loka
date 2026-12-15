@@ -7,7 +7,7 @@ import { worldApi, type MessageMeta, type ShellRun } from "@/lib/world";
 import { BTN, BTN_SECONDARY_SM, BTN_SM } from "./styles";
 import { Shimmer } from "./work-ui";
 import { ThoughtMatrix } from "./thought-matrix";
-import { CornerCopy } from "./chat-kit";
+import { CodeCopy, CornerCopy } from "./chat-kit";
 
 function fmtDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
@@ -104,27 +104,28 @@ export function ShellRunCard({ meta, body, agentName, canRun }: { meta: MessageM
   const shown = active || !run ? "" : run.truncated || output ? output : body;
 
   return (
-    <div className="max-w-[min(92%,46rem)] rounded-lg border border-w-line2 bg-w-card/95 px-3.5 py-3 shadow-[0_1px_0_rgb(var(--w-line2)/0.75)]">
-      <div className="group/code flex items-center gap-2">
-        <Terminal size={13} weight="bold" className="shrink-0 text-w-muted" />
-        {meta.shell && <span className="shrink-0 font-mono text-w-xs text-w-muted">{meta.shell}</span>}
-        <p className="min-w-0 flex-1 truncate font-mono text-w-sm" title={meta.command ?? ""}>
-          $ {meta.command ?? ""}
-        </p>
-        {meta.command && <CornerCopy text={meta.command} label="Copy command" />}
+    <div className="group/code max-w-184 overflow-hidden rounded-lg border border-w-line2 bg-w-field">
+      <div className="flex h-8 min-w-0 items-center gap-2 border-b border-w-line2 bg-w-sand/55 pl-3 pr-1">
+        <Terminal size={12} weight="bold" className="shrink-0 text-w-muted" />
+        <span className="min-w-0 flex-1 truncate font-mono text-w-2xs text-w-muted">{meta.shell ?? "Command"}</span>
         <StatusBadge meta={meta} run={run} />
+        {meta.command && <CodeCopy text={() => meta.command ?? ""} label="Copy command" />}
       </div>
+      <p className="truncate px-3 py-2 font-mono text-w-sm text-w-strong" title={meta.command ?? ""}>
+        <span aria-hidden className="select-none text-w-faint">$ </span>
+        {meta.command ?? ""}
+      </p>
       {(active || shown) && (
-        <div className="group/code relative mt-2">
-          <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap wrap-break-word rounded-md border border-w-line2 bg-w-field p-2 pr-10 font-mono text-w-xs leading-relaxed">
+        <div className="relative border-t border-w-line2">
+          <pre className="max-h-64 overflow-auto whitespace-pre px-3 py-2 pr-10 font-mono text-w-xs leading-relaxed text-w-text2">
             {active ? output || " " : shown}
           </pre>
           {!active && <CornerCopy text={shown} label="Copy output" className="absolute right-1.5 top-1.5" />}
         </div>
       )}
-      {!active && run?.error && <p className="mt-1 text-w-sm text-w-danger">{run.error}</p>}
-      {err && <p className="mt-1 text-w-sm text-w-danger">{err}</p>}
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 empty:hidden">
+      {!active && run?.error && <p className="border-t border-w-line2 px-3 py-2 text-w-sm text-w-danger">{run.error}</p>}
+      {err && <p className="border-t border-w-line2 px-3 py-2 text-w-sm text-w-danger">{err}</p>}
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-w-line2 bg-w-card/60 px-2 py-1.5 empty:hidden">
         {active && meta.auto_share && <span className="text-w-xs text-w-muted">The output goes back to {agentName} when it finishes.</span>}
         {active && canRun && (
           <button type="button" onClick={cancel} disabled={busy} className={cn(BTN, BTN_SM, "bg-w-rose text-w-danger hover:bg-w-rose/80")}>

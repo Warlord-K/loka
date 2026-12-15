@@ -103,16 +103,12 @@ export const SurfaceHost = memo(function SurfaceHost() {
     terminalInPane,
     activeTerminalAttach,
     conversationForeground,
-    besideShown,
     callAboutWorkspace,
     openWebBeside,
     watchAgentBrowser,
     showWorkspaceRoom,
   } = useWorldSurfaceSlice();
   const {
-    toggleSideChat,
-    sideToggle,
-    railToggle,
     renderAgentDialog,
     benchView,
     renderHome,
@@ -333,7 +329,6 @@ export const SurfaceHost = memo(function SurfaceHost() {
                                   agents={agents.filter((a) => a.owner_user_id === me?.id)}
                                   visible={nav.windowKey === "browser" && !nav.paletteOpen && !nav.benchOver && !companionStore.dockMenu && !companionStore.newTabAt && !companionStore.draggingTab && !companionStore.sourceMenu && !companionStore.tabList}
                                   startUrl={nav.browserUrl}
-                                  sideToggle={sideToggle}
                                   onSplit={tabbed ? openWebBeside : undefined}
                                   onWatch={tabbed ? watchAgentBrowser : undefined}
                                   onClose={nav.closeBrowser}
@@ -560,7 +555,6 @@ export const SurfaceHost = memo(function SurfaceHost() {
                               onNavigate={(selection, request) => void nav.navigate({ kind: "report", ...selection }, request)}
                               onBeginNavigation={nav.cancelPendingNavigation}
                               onNotice={(text) => pushToast({ id: Date.now(), kind: "report.access", text })}
-                              sideToggle={nav.inWorkspace ? railToggle : sideToggle}
                               onClose={() => void nav.closeReports()}
                               onOpenAgent={nav.openAgent}
                             />,
@@ -585,8 +579,6 @@ export const SurfaceHost = memo(function SurfaceHost() {
             front={nav.terminalFront || terminalInPane}
             inPane={terminalInPane}
             command={nav.terminalCommand}
-            sideToggle={sideToggle}
-            chatSide={chatAgents.length ? { open: besideShown, onToggle: toggleSideChat } : undefined}
             readerRef={nav.terminalReader}
             closerRef={nav.terminalCloser}
             request={nav.terminalRequest}

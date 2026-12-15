@@ -222,7 +222,6 @@ function LoginConsent({ ask, agents, onAllow, onDismiss }: { ask: BrowserShow; a
 export function InAppBrowser({
   visible,
   onClose,
-  sideToggle,
   startUrl,
   agents = [],
   onSplit,
@@ -231,7 +230,6 @@ export function InAppBrowser({
 }: {
   visible: boolean;
   onClose: () => void;
-  sideToggle?: ReactNode;
   startUrl?: string | null;
   agents?: WorldAgent[];
   onSplit?: () => void;
@@ -308,7 +306,6 @@ export function InAppBrowser({
       >
         <UsersThree size={16} weight="bold" />
       </button>
-      {sideToggle}
       {!inTab && <CloseButton onClose={onClose} label="Close the browser" />}
     </>
   );

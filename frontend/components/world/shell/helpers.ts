@@ -3,7 +3,6 @@
 import { useEffect, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { takeEscape } from "@/lib/escape";
 export { OPEN_ACTIONS, type OpenAction } from "./types";
-import { ChatCircleDots, type Icon as PhosphorIcon } from "@phosphor-icons/react";
 import type { Beside, CompanionTab } from "@/lib/companion";
 import { escapeTaken } from "@/lib/escape";
 import type { MixSlot } from "@/lib/quest-board";
@@ -13,7 +12,7 @@ import { dedupeAgentJobs } from "@/lib/world-jobs";
 import { SHELL_TOP, STAGE_BOTTOM, STAGE_LEFT, STAGE_TOP } from "../app-rail";
 import type { Me } from "../hud";
 import type { SoundKind } from "../sounds";
-import { NO_KEEP_VIEWS, REPORT_WORTHY_CHARS, STEP_ICONS, TAB_POP_EASE, TAB_POP_MS } from "./types";
+import { NO_KEEP_VIEWS, REPORT_WORTHY_CHARS, TAB_POP_EASE, TAB_POP_MS } from "./types";
 
 export function approachOptions(approach: string, crew?: { size: number; variants: MixSlot[] }): QuestOptions {
   if (approach === "crew" && crew) return { asking: "crew", crew_size: crew.size, crew_variants: cleanVariants(crew.variants, crew.size) };
@@ -22,10 +21,6 @@ export function approachOptions(approach: string, crew?: { size: number; variant
   if (approach === "plan") return { plan_first: true };
   if (approach === "2" || approach === "3") return { attempts: Number(approach) };
   return {};
-}
-
-export function stepIcon(text: string): PhosphorIcon {
-  return STEP_ICONS.find(([test]) => test.test(text.trim()))?.[1] ?? ChatCircleDots;
 }
 
 export function elapsed(secs: number): string {

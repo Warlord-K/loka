@@ -254,7 +254,7 @@ export function FlameView({ title, uploadId, summary }: { title: string; uploadI
   };
 
   return (
-    <section className="overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)]" aria-label={title}>
+    <section className="overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)] in-data-ui-card:rounded-lg in-data-ui-card:border-transparent in-data-ui-card:bg-w-sand/45 in-data-ui-card:shadow-none" aria-label={title}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-w-line bg-w-paper/45 px-3.5 py-2.5">
         <div className="min-w-0">
           <h3 className="truncate text-w-sm font-semibold text-w-strong" title={title}>{title}</h3>

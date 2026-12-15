@@ -60,7 +60,7 @@ import type { LinkedMessage } from "../message-links";
 import { OPEN_PATCH, type PatchPresentation } from "../ui-patch";
 import { reportsApi, type ReportBrief } from "@/lib/reports";
 import { scrollInlineWithin } from "@/lib/scroll";
-import { matchShortcut, type ShortcutId } from "@/lib/shortcuts";
+import { isTabShortcut, matchShortcut, type TabShortcutId } from "@/lib/shortcuts";
 import { readViewTabs, viewTabsKey } from "@/lib/view-tabs";
 import type { WorldAgent, WorldEvent } from "@/lib/world";
 import type { ConfirmRequest } from "../confirm-dialog";
@@ -476,7 +476,7 @@ export function useCompanionStore(deps: CompanionStoreDeps) {
   const closedTabs = useRef<CompanionTab[]>([]);
   const dockHostRef = useRef(false);
   const newTabReady = useRef(false);
-  const tabShortcut = useRef<(action: ShortcutId, newTab: () => void) => void>(() => {});
+  const tabShortcut = useRef<(action: TabShortcutId, newTab: () => void) => void>(() => {});
   const showMainTabRef = useRef(false);
   const questRoomInMainRef = useRef(false);
   const companionHostRef = useRef(false);
@@ -496,7 +496,8 @@ export function useCompanionStore(deps: CompanionStoreDeps) {
       if (!(e.metaKey || e.ctrlKey) || e.defaultPrevented) return;
       const inside = e.target instanceof Element ? e.target : null;
       if (inside?.closest(".cm-editor, .xterm")) return;
-      const action = window.innerWidth >= 1024 && newTabReady.current ? matchShortcut(e, isMac()) : null;
+      const bound = window.innerWidth >= 1024 && newTabReady.current ? matchShortcut(e, isMac()) : null;
+      const action = isTabShortcut(bound) ? bound : null;
       if (action) {
         const typing = Boolean(inside?.closest("input, textarea, select, [contenteditable=true], .ProseMirror"));
         if (typing && !e.altKey && !e.shiftKey && action !== "newTab") return;

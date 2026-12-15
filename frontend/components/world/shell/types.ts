@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { BookOpenText, Check, MagnifyingGlass, PencilSimple, TerminalWindow, type Icon as PhosphorIcon } from "@phosphor-icons/react";
 import type { AcademyTarget } from "@/lib/loka";
 import type { ExactDestination, ExactWorldLink, NavigationRequest } from "@/lib/exact-world-navigation";
 export type { NavigationRequest } from "@/lib/exact-world-navigation";
@@ -134,13 +133,6 @@ export const QUEST_TIME_LIMITS = [
   { value: "1440", label: "24 hours" },
 ];
 
-export const STEP_ICONS: [RegExp, PhosphorIcon][] = [
-  [/got your message/i, Check],
-  [/^(read|open|look|view|check|inspect|scan)/i, BookOpenText],
-  [/^(run|test|build|install|execut|start|deploy)/i, TerminalWindow],
-  [/^(writ|edit|draft|updat|chang|fix|add|creat|mak)/i, PencilSimple],
-  [/^(search|find|grep|brows|fetch|look up)/i, MagnifyingGlass],
-];
 export const STEP_EASE = `cubic-bezier(${EASE_SMOOTH.join(", ")})`;
 
 export const TAB_DRAG = "application/x-loka-tab";

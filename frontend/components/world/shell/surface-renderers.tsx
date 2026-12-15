@@ -1,11 +1,10 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Browser as BrowserIcon,
   CalendarDots,
-  ChatCircleDots,
   ChatsCircle,
   ClockCounterClockwise,
   Coins,
@@ -81,7 +80,7 @@ import { PlaceSheetView } from "../places-ui";
 import { QuickChatWindow } from "../quick-chat";
 import type { MessageQuote } from "../quote";
 import { expectSpokenReply } from "../speech";
-import { BTN_SECONDARY, CHUNKY } from "../styles";
+import { BTN_SECONDARY } from "../styles";
 import { TabTitleContext } from "../tab-title";
 import { PatchViewer } from "../ui-patch";
 import { Shimmer } from "../work-ui";
@@ -130,11 +129,27 @@ const VIEW_ICON: Record<string, PhosphorIcon> = {
   changelog: MeaningIcon.whatsNew,
 };
 
-export function paneFromEvent(e?: React.MouseEvent<HTMLElement>): number | undefined {
-  const holder = e?.currentTarget.closest<HTMLElement>("[data-companion-pane]");
-  if (!holder) return undefined;
-  const value = Number(holder.dataset.companionPane);
-  return Number.isInteger(value) ? value : undefined;
+function TerminalAutoStart({ start }: { start: () => void }) {
+  const [stuck, setStuck] = useState(false);
+  const startRef = useRef(start);
+  startRef.current = start;
+  useEffect(() => {
+    startRef.current();
+    const timer = window.setTimeout(() => setStuck(true), 4000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return (
+    <div className="grid flex-1 place-items-center p-4">
+      {stuck ? (
+        <button type="button" onClick={() => start()} className={BTN_SECONDARY}>
+          <TerminalWindow size={14} weight="bold" />
+          Start the terminal
+        </button>
+      ) : (
+        <Shimmer className="text-w-sm motion-safe:animate-[w-fade_200ms_ease-out_220ms_both]">Starting the terminal</Shimmer>
+      )}
+    </div>
+  );
 }
 
 export function useSurfaceRenderers() {
@@ -152,10 +167,6 @@ export function useSurfaceRenderers() {
     showMainTab,
     activeTerminalAttach,
     conversationForeground,
-    besideChat,
-    besideShown,
-    roomTab,
-    roomShown,
     callAboutWorkspace,
     openTabHere,
     closeCompanionTab,
@@ -314,40 +325,6 @@ export function useSurfaceRenderers() {
       onConfirm: shut,
     });
   };
-
-  const toggleSideChat = (e?: React.MouseEvent<HTMLElement>) => {
-    if (besideShown && besideChat) closeCompanionTab(besideChat.key);
-    else openChatBeside(nav.sideId, paneFromEvent(e));
-  };
-
-  const sideToggle = chatAgents.length ? (
-    <button
-      type="button"
-      onClick={(e) => toggleSideChat(e)}
-      aria-pressed={besideShown}
-      aria-label={besideShown ? "Hide agent chat" : "Talk to an agent here"}
-      title={besideShown ? "Hide agent chat" : "Open a chat beside this"}
-      className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 px-0 text-w-sm font-semibold @lg:w-auto @lg:px-3 touch:h-10", besideShown ? "bg-w-lemon" : "bg-w-card hover:bg-w-sand")}
-    >
-      <ChatCircleDots size={14} weight="bold" /> <span className="sr-only @lg:not-sr-only">Chat</span>
-    </button>
-  ) : null;
-
-  const railToggle = tabbed ? (
-    <button
-      type="button"
-      onClick={(e) => {
-        if (roomShown && roomTab) closeCompanionTab(roomTab.key);
-        else showWorkspaceRoom(paneFromEvent(e));
-      }}
-      aria-pressed={roomShown}
-      aria-label={roomShown ? "Hide the chat" : "Show the chat"}
-      title={roomShown ? "Hide the chat" : "Open the room and your agents beside the board"}
-      className={cn(CHUNKY, "inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 px-0 text-w-sm font-semibold @lg:w-auto @lg:px-3 touch:h-10", roomShown ? "bg-w-lemon" : "bg-w-card hover:bg-w-sand")}
-    >
-      <ChatCircleDots size={14} weight="bold" /> <span className="sr-only @lg:not-sr-only">Chat</span>
-    </button>
-  ) : null;
 
   const viewer = useMemo(() => (me ? { id: me.id, role: me.role } : null), [me?.id, me?.role]);
   const agentRenderRef = useRef({
@@ -805,7 +782,6 @@ export function useSurfaceRenderers() {
             }}
             onBeginNavigation={nav.cancelPendingNavigation}
             onNotice={(text) => pushToast({ id: Date.now(), kind: "report.access", text })}
-            sideToggle={sideToggle}
             onClose={closeThis}
             onOpenAgent={nav.openAgent}
           />
@@ -846,7 +822,6 @@ export function useSurfaceRenderers() {
             }}
             onBeginNavigation={nav.cancelPendingNavigation}
             onNotice={(text) => pushToast({ id: Date.now(), kind: "report.access", text })}
-            sideToggle={nav.inWorkspace ? railToggle : sideToggle}
             onClose={closeThis}
             onOpenAgent={nav.openAgent}
           />
@@ -1106,15 +1081,7 @@ export function useSurfaceRenderers() {
         />
       );
     if (tab.kind === "terminal") {
-      if (nav.terminalPresence === "closed")
-        return (
-          <div className="grid flex-1 place-items-center p-4">
-            <button type="button" onClick={() => nav.startTerminalInTab()} className={BTN_SECONDARY}>
-              <TerminalWindow size={14} weight="bold" />
-              Start the terminal
-            </button>
-          </div>
-        );
+      if (nav.terminalPresence === "closed") return <TerminalAutoStart key={`companion:${tab.key}`} start={nav.startTerminalInTab} />;
       return <TerminalSlot node={nav.terminalNode} holder={nav.terminalHolder} />;
     }
     if (tab.kind === "browser")
@@ -1124,7 +1091,6 @@ export function useSurfaceRenderers() {
           agents={agents.filter((a) => a.owner_user_id === me?.id)}
           visible={tabShown(companion, "browser") && !nav.paletteOpen && !nav.benchOver && !companionStore.dockMenu && !companionStore.newTabAt && !companionStore.draggingTab && !companionStore.sourceMenu && !companionStore.tabList}
           startUrl={nav.browserUrl}
-          sideToggle={sideToggle}
           onSplit={openWebBeside}
           onWatch={watchAgentBrowser}
           onClose={() => closeCompanionTab(tab.key)}
@@ -1265,9 +1231,6 @@ export function useSurfaceRenderers() {
     companionKeys: blurOnEscape,
     setGroupCollapsed,
     closeGroup,
-    toggleSideChat,
-    sideToggle,
-    railToggle,
     renderAgentDialog,
     benchView,
     renderHome,

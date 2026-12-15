@@ -7,6 +7,7 @@ import { attachesByDefault } from "@/lib/terminal-context";
 import { OFFLINE_WAIT_MS, SLOW_SEND_MS, browserOnline, waitForOnline } from "@/lib/use-online";
 import { useLiveChatDraft } from "@/lib/live-stream";
 import type { AgentProgressStore } from "@/lib/agent-chat";
+import { INPUTS_CLEARED_EVENT, type InputsClearedDetail } from "@/lib/chat-input-anchors";
 import { cn } from "@/lib/utils";
 import { matchRetryConfirmedMessage, nextClientMutationId } from "@/lib/world-cache-guard";
 import { worldApi, type AgentMessage, type Attachment, type TurnOptions, type WorldAgent } from "@/lib/world";
@@ -29,7 +30,6 @@ import { CollapsibleContent } from "../controls";
 import { saveDraft, useDraft } from "../drafts";
 import { InlineError } from "../error-ui";
 import { LiveThinkingBlock } from "../live-thinking";
-import { ThoughtMatrix } from "../thought-matrix";
 import { LocalPathContext } from "../local-path";
 import { buildMentionCandidates, useMentionPicker } from "../mention-picker";
 import { MessageAuthor, MessageRow } from "../message-row";
@@ -37,8 +37,7 @@ import { openQuickChat } from "../quick-chat";
 import { QuotePreview, useQuote, type MessageQuote } from "../quote";
 import { FOCUS, PILL_INFO, PILL_NEUTRAL } from "../styles";
 import { VoiceField } from "../voice-ui";
-import { Shimmer } from "../work-ui";
-import { LiveProgressLine } from "./agent-dialog-parts";
+import { LiveProgressLine, LiveTurnStatus, useTurnStart } from "./agent-dialog-parts";
 
 export interface LiveDraftRowProps {
   agent: WorldAgent;
@@ -69,6 +68,8 @@ export const LiveDraftRow = memo(function LiveDraftRow({
     surface,
     persistedRunIds,
   });
+  const draftStart = liveDraft ? Date.parse(liveDraft.startedAt) : NaN;
+  const since = useTurnStart(agent.id, progress, Number.isFinite(draftStart) ? draftStart : null);
   if (!enabled || !liveDraft) return null;
   return (
     <Fragment key={`run:${liveDraft.runId}`}>
@@ -91,17 +92,14 @@ export const LiveDraftRow = memo(function LiveDraftRow({
         }
         header={<MessageAuthor name={agent.name} createdAt={liveDraft.startedAt} />}
       >
-        {liveDraft.thinking && <LiveThinkingBlock block={liveDraft.thinking} answerStarted={Boolean(liveDraft.text)} />}
+        {liveDraft.thinking && <LiveThinkingBlock block={liveDraft.thinking} answerStarted={Boolean(liveDraft.text)} since={since} />}
         {surface === "main" && liveDraft.thinking?.done && !liveDraft.text && <LiveProgressLine agentId={agent.id} progress={progress} />}
         {liveDraft.text ? (
           <LocalPathContext.Provider value={localPathAgent}>
             <RichText text={liveDraft.text} handles={handles} onOpenAgent={onOpenAgent} className="text-w-text" />
           </LocalPathContext.Provider>
         ) : !liveDraft.thinking ? (
-          <span className="inline-flex items-center gap-2">
-            <ThoughtMatrix mode="badge" badgeVariant="wave" className="size-3.5" />
-            <Shimmer>{liveText ?? "Thinking"}</Shimmer>
-          </span>
+          <LiveTurnStatus agentId={agent.id} progress={progress} fallback={liveText ?? "Thinking"} since={since} />
         ) : null}
       </MessageRow>
     </Fragment>
@@ -125,6 +123,7 @@ export interface AgentComposerHandle {
 
 export interface AgentComposerProps {
   composerApiRef: Ref<AgentComposerHandle>;
+  answerTo?: string | null;
   agent: WorldAgent;
   agents: WorldAgent[];
   meId: string | null;
@@ -157,6 +156,7 @@ export interface AgentComposerProps {
 
 export const AgentComposer = memo(function AgentComposer({
   composerApiRef,
+  answerTo = null,
   agent,
   agents,
   meId,
@@ -212,6 +212,7 @@ export const AgentComposer = memo(function AgentComposer({
   }, [quote, onEnsureTalkOrAside]);
 
   const sendStateRef = useRef({
+    answerTo,
     input,
     tab,
     files,
@@ -237,6 +238,7 @@ export const AgentComposer = memo(function AgentComposer({
     setQuote,
   });
   sendStateRef.current = {
+    answerTo,
     input,
     tab,
     files,
@@ -271,6 +273,7 @@ export const AgentComposer = memo(function AgentComposer({
     s.onErrorChange(null);
     s.onRetryableChange(false);
     const talking = s.tab === "talk";
+    const answers = talking && !preset ? s.answerTo ?? undefined : undefined;
     const pinned = preset ? null : s.quote;
     const quoted = pinned ?? (!preset && talking && s.attach && s.attachOn ? s.attach.read() : null);
     if (pinned) s.setQuote(null);
@@ -306,7 +309,7 @@ export const AgentComposer = memo(function AgentComposer({
         text,
         talking ? s.files.ready : [],
         s.turnEffective,
-        undefined,
+        answers,
         s.dictated || undefined,
         undefined,
         undefined,
@@ -350,6 +353,9 @@ export const AgentComposer = memo(function AgentComposer({
       if (!talking) s.setInput((cur) => (cur.trim() === text ? "" : cur));
       setDictated(false);
       if (talking) s.files.clear();
+      if (answers) {
+        window.dispatchEvent(new CustomEvent<InputsClearedDetail>(INPUTS_CLEARED_EVENT, { detail: { agentId: s.agent.id, messageIds: [answers] } }));
+      }
       s.onMessageSent(sent);
     } catch (err) {
       if (talking) {
@@ -467,7 +473,7 @@ export const AgentComposer = memo(function AgentComposer({
                   if (!v) setDictated(false);
                 }}
                 onDictated={() => setDictated(true)}
-                placeholder={tab === "aside" ? `Ask ${agent.name} on the side` : `Message ${agent.name}`}
+                placeholder={tab === "aside" ? `Ask ${agent.name} on the side` : answerTo ? "Or type your own answer" : `Message ${agent.name}`}
                 ariaLabel={tab === "aside" ? "Aside question" : "Message"}
                 inputRef={composerRef}
               />

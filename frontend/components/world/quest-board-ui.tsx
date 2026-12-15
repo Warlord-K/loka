@@ -267,7 +267,7 @@ export function NeedsYouStrip({
       <div {...quoteProps(`msg:${card.id}`, `Question for you in ${agent?.name ?? "the agent"}'s task`)} className="mt-2 max-h-28 select-text overflow-y-auto text-w-sm leading-relaxed text-w-text">
         <RichText text={thread?.question.body || card.body} handles={handles} onOpenAgent={onOpenAgent} />
       </div>
-      {suggestion && (
+      {suggestion && !choices.includes(suggestion) && (
         <p className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-w-line bg-w-paper/70 px-2.5 py-1 text-w-xs text-w-text2">
           <ArrowRight size={12} weight="bold" className="shrink-0 text-w-link" />
           <span className="truncate">
@@ -282,7 +282,7 @@ export function NeedsYouStrip({
               <Shimmer>Sending your answer</Shimmer>
             </p>
           )}
-          <AskChoices key={card.id} choices={choices} answered={false} allowReply onAnswer={(text) => void answer(text)} />
+          <AskChoices key={card.id} choices={choices} answered={false} allowReply recommended={suggestion} onAnswer={(text) => void answer(text)} />
         </div>
       ) : (
         <p className="mt-2 text-w-xs text-w-text2">Waiting for {agent?.name ?? "the agent"}&apos;s owner to answer.</p>

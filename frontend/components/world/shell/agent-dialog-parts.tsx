@@ -45,7 +45,7 @@ import { LocalPathContext } from "../local-path";
 import { LookFields } from "../look-fields";
 import { buildMentionCandidates } from "../mention-picker";
 import { HIGHLIGHT, LinkButton } from "../message-links";
-import { MSG_IN } from "../message-row";
+import { MessageAuthor, MessageRow } from "../message-row";
 import { draftsFrom, MilestoneDraftEditor, MilestoneList, milestoneProgress } from "../milestones-ui";
 import { OmpModelsSection } from "../omp-models";
 import { AssigneeBadge, assigneeName, paceLabel, SelectionBar, StatusIcon, statusLabel, useQuestControls, type QuestViewer } from "../quest-ui";
@@ -59,7 +59,7 @@ import type { Accessory, Trade } from "../types";
 import { VoiceField } from "../voice-ui";
 import { Shimmer } from "../work-ui";
 import { SelfAvatar } from "./board-view";
-import { approachOptions, elapsed, normalizeTag, stepIcon } from "./helpers";
+import { approachOptions, elapsed, normalizeTag } from "./helpers";
 import { ASKING_APPROACHES, NOOP, QUEST_APPROACHES, QUEST_TIME_LIMITS, type AgentMessageFocus } from "./types";
 
 const EMPTY_PROGRESS_STEPS: readonly AgentProgressStep[] = [];
@@ -86,87 +86,47 @@ export function TypingBubble({
   const stepsSnapshot = useCallback(() => progress?.getSteps(agent.id) ?? EMPTY_PROGRESS_STEPS, [agent.id, progress]);
   const text = useSyncExternalStore(subscribe, snapshot, () => null) || fallback;
   const steps = useSyncExternalStore(subscribe, stepsSnapshot, () => EMPTY_PROGRESS_STEPS);
-  const [open, setOpen] = useState(false);
-  const [secs, setSecs] = useState(0);
-  useEffect(() => {
-    const start = steps[0]?.startedAt ?? Date.now();
-    const sync = () => setSecs(Math.max(0, Math.floor((Date.now() - start) / 1000)));
-    sync();
-    const id = window.setInterval(sync, 1000);
-    return () => window.clearInterval(id);
-  }, [steps[0]?.startedAt]);
-  const Glyph = stepIcon(text);
-  const expandable = steps.length > 1;
+  const [shownAt] = useState(() => Date.now());
+  const since = steps[0]?.startedAt ?? shownAt;
+  const startedAt = new Date(since).toISOString();
   return (
-    <div className={cn("@container/typing mt-3 flex min-w-0 items-start gap-2.5 @sm/typing:gap-3", MSG_IN)} role="status" aria-live="polite">
-      <span className="w-8 shrink-0 pt-0.5 @sm/typing:w-9">
+    <MessageRow
+      first
+      createdAt={startedAt}
+      hover={false}
+      fresh="in"
+      className="-mx-4 @lg:-mx-5 @lg:px-5"
+      avatar={
         <AuthorProfilePopover subject={{ kind: "agent", agent, onOpen: onOpenAgent ? () => onOpenAgent(agent.id) : undefined }}>
           <button
             type="button"
             aria-label={`About ${agent.name}`}
             className="block rounded-md outline-hidden transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-w-teal"
           >
-            <AgentFace agent={agent} size={36} className="h-8 w-8 @sm/typing:h-9 @sm/typing:w-9" />
+            <AgentFace agent={agent} size={36} />
           </button>
         </AuthorProfilePopover>
-      </span>
-      <div className="min-w-0 max-w-[min(90%,36rem)] flex-1 overflow-hidden rounded-2xl rounded-bl-md border border-w-teal/40 bg-w-card px-2.5 py-2 text-w-sm shadow-[0_1px_2px_rgb(var(--w-teal)/0.18)] @sm/typing:px-3">
-        <div className="flex min-w-0 items-center gap-2 @sm/typing:gap-2.5">
-          <ThoughtMatrix mode="badge" badgeVariant="wave" className="size-3.5 shrink-0 @xs/typing:hidden" />
-          <ThoughtMatrix mode="live" seed={agent.id} className="hidden h-5 w-18 shrink-0 @xs/typing:block @md/typing:w-28" />
-          <span aria-hidden className="hidden size-5 shrink-0 place-items-center rounded-[0.375rem] border border-w-line bg-w-field text-w-text2 @md/typing:grid">
-            <Glyph size={11} weight="bold" />
-          </span>
-          <PhaseText text={text} live className="min-w-0 flex-1 text-w-xs font-medium text-w-strong" />
-          <span className={cn("shrink-0 rounded-[0.3125rem] border border-w-line bg-w-field px-1.5 py-0.5 font-mono text-w-2xs tabular-nums text-w-muted transition-opacity duration-300", secs >= 1 ? "opacity-100" : "opacity-0")}>
-            {elapsed(secs)}
-          </span>
-          {expandable && (
-            <button
-              type="button"
-              aria-expanded={open}
-              onClick={() => setOpen((was) => !was)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-[0.3125rem] border border-w-line bg-w-paper px-1.5 py-0.5 text-w-3xs font-semibold text-w-text2 transition-colors hover:border-w-line2 hover:bg-w-sand hover:text-w-strong"
-            >
-              <span className="tabular-nums">{steps.length}</span>
-              <span className="hidden @sm/typing:inline">steps</span>
-              <CaretRight size={10} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", open && "rotate-90")} />
-            </button>
-          )}
-        </div>
-        {expandable && (
-          <CollapsibleContent open={open}>
-            <ol className="mt-2 max-h-48 space-y-1 overflow-y-auto overflow-x-hidden border-t border-w-line/70 pt-2">
-              {steps.map((step, index) => {
-                const active = index === steps.length - 1;
-                const dur = formatStepDuration(step);
-                return (
-                  <li key={step.id} className="flex min-w-0 items-center gap-2 text-w-xs">
-                    <span
-                      className={cn(
-                        "grid size-4 shrink-0 place-items-center overflow-hidden rounded-[0.3125rem] border-[1.5px]",
-                        active ? "border-w-teal bg-w-aqua/75" : "border-w-ok bg-w-mint text-w-ok",
-                      )}
-                    >
-                      {active ? (
-                        <RaySpinner size={10} variant="scan" className="size-2.5" />
-                      ) : (
-                        <Check size={9} weight="bold" />
-                      )}
-                    </span>
-                    <span className={cn("min-w-0 flex-1 truncate", active ? "font-medium text-w-strong" : "text-w-muted")}>
-                      {active ? <Shimmer>{step.text}</Shimmer> : step.text}
-                    </span>
-                    {dur && <span className="shrink-0 font-mono text-w-3xs tabular-nums text-w-faint">{dur}</span>}
-                  </li>
-                );
-              })}
-            </ol>
-          </CollapsibleContent>
-        )}
-      </div>
-    </div>
+      }
+      header={<MessageAuthor name={agent.name} createdAt={startedAt} />}
+    >
+      <ProgressSteps text={text} steps={steps} since={since} />
+    </MessageRow>
   );
+}
+
+export function useTurnStart(agentId: string, progress: AgentProgressStore, fallback: number | null): number | null {
+  const subscribe = useCallback((listener: () => void) => progress.subscribe(agentId, listener), [agentId, progress]);
+  const first = useCallback(() => progress.getSteps(agentId)[0]?.startedAt ?? null, [agentId, progress]);
+  return useSyncExternalStore(subscribe, first, () => null) ?? fallback;
+}
+
+export function LiveTurnStatus({ agentId, progress, fallback, since }: { agentId: string; progress: AgentProgressStore; fallback: string; since: number | null }) {
+  const subscribe = useCallback((listener: () => void) => progress.subscribe(agentId, listener), [agentId, progress]);
+  const snapshot = useCallback(() => progress.get(agentId), [agentId, progress]);
+  const stepsSnapshot = useCallback(() => progress.getSteps(agentId), [agentId, progress]);
+  const text = useSyncExternalStore(subscribe, snapshot, () => null) || fallback;
+  const steps = useSyncExternalStore(subscribe, stepsSnapshot, () => EMPTY_PROGRESS_STEPS);
+  return <ProgressSteps text={text} steps={steps} since={since} />;
 }
 
 export function LiveProgressLine({ agentId, progress }: { agentId: string; progress: AgentProgressStore }) {
@@ -175,13 +135,51 @@ export function LiveProgressLine({ agentId, progress }: { agentId: string; progr
   const stepsSnapshot = useCallback(() => progress.getSteps(agentId), [agentId, progress]);
   const text = useSyncExternalStore(subscribe, snapshot, () => null);
   const steps = useSyncExternalStore(subscribe, stepsSnapshot, () => EMPTY_PROGRESS_STEPS);
-  const [open, setOpen] = useState(false);
   if (!text) return null;
-  if (steps.length <= 1) return <ActivityPhasePill text={text} className="mb-1.5" />;
+  return <ProgressSteps text={text} steps={steps} since={steps[0]?.startedAt ?? null} className="mb-1.5" />;
+}
+
+function useElapsedSince(since: number | null): string | null {
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    if (since === null) return;
+    const sync = () => setSecs(Math.max(0, Math.floor((Date.now() - since) / 1000)));
+    sync();
+    const id = window.setInterval(sync, 1000);
+    return () => window.clearInterval(id);
+  }, [since]);
+  return since !== null && secs >= 1 ? elapsed(secs) : null;
+}
+
+function ProgressSteps({
+  text,
+  steps,
+  since,
+  className,
+}: {
+  text: string;
+  steps: readonly AgentProgressStep[];
+  since: number | null;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const time = useElapsedSince(since);
+  if (steps.length === 0) {
+    return (
+      <span role="status" aria-live="polite" className={cn("inline-flex min-w-0 max-w-full items-center gap-2 overflow-hidden text-w-xs", className)}>
+        <span aria-hidden className="grid size-5 shrink-0 place-items-center">
+          <ThoughtMatrix mode="badge" badgeVariant="wave" className="size-3.5" />
+        </span>
+        <PhaseText text={text} live className="min-w-0 flex-1 font-medium text-w-strong" />
+        {time && <span className="shrink-0 font-mono text-w-2xs tabular-nums text-w-muted">{time}</span>}
+      </span>
+    );
+  }
+  if (steps.length === 1) return <ActivityPhasePill text={text} elapsed={time} className={className} />;
   return (
-    <div className="@container/progress mb-2 min-w-0 max-w-full overflow-hidden rounded-xl border border-w-line bg-w-card/85 px-2.5 py-1.5">
+    <div className={cn("@container/progress min-w-0 max-w-full overflow-hidden rounded-xl border border-w-line bg-w-card/85 px-2.5 py-1.5", className)}>
       <div className="flex min-w-0 items-center gap-2">
-        <ActivityPhasePill text={text} className="min-w-0 flex-1" />
+        <ActivityPhasePill text={text} elapsed={time} className="min-w-0 flex-1" />
         <button
           type="button"
           aria-expanded={open}
@@ -199,14 +197,16 @@ export function LiveProgressLine({ agentId, progress }: { agentId: string; progr
             const active = index === steps.length - 1;
             const dur = formatStepDuration(step);
             return (
-              <li key={step.id} className="flex items-center gap-2 text-w-xs">
-                <span
-                  className={cn(
-                    "grid size-4 shrink-0 place-items-center overflow-hidden rounded-[0.3125rem] border-[1.5px]",
-                    active ? "border-w-teal bg-w-aqua/75" : "border-w-ok bg-w-mint text-w-ok",
-                  )}
-                >
-                  {active ? <RaySpinner size={10} variant="scan" className="size-2.5" /> : <Check size={9} weight="bold" />}
+              <li key={step.id} className="flex min-w-0 items-center gap-2 text-w-xs">
+                <span className="grid size-5 shrink-0 place-items-center">
+                  <span
+                    className={cn(
+                      "grid size-4 place-items-center overflow-hidden rounded-[0.3125rem] border-[1.5px]",
+                      active ? "border-w-teal bg-w-aqua/75" : "border-w-ok bg-w-mint text-w-ok",
+                    )}
+                  >
+                    {active ? <RaySpinner size={10} variant="scan" className="size-2.5" /> : <Check size={9} weight="bold" />}
+                  </span>
                 </span>
                 <span className={cn("min-w-0 flex-1 truncate", active ? "font-medium text-w-strong" : "text-w-muted")}>
                   {active ? <Shimmer>{step.text}</Shimmer> : step.text}
@@ -240,46 +240,62 @@ export function AgentRelay({
   const who = other ? other.name : "another agent";
   const preview = message.body.replace(/\s+/g, " ").trim();
   return (
-    <div data-message-id={message.id} className={cn("group max-w-[min(92%,46rem)] rounded-md text-w-sm text-w-text2", highlighted && HIGHLIGHT)}>
-      <div className="flex w-full min-w-0 items-center gap-1.5 rounded-md pr-1.5 transition-colors hover:bg-w-sand/70">
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-          className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pl-1.5 text-left"
-        >
-          <CaretRight size={11} weight="bold" className={cn("shrink-0 transition-transform duration-200 ease-w-out motion-reduce:transition-none", open && "rotate-90")} />
-          {other && <AgentFace agent={other} size={16} rounded="rounded-[0.25rem]" />}
-          <span className="shrink-0 font-medium text-w-link">{direction === "from" ? `From ${who}` : `To ${who}`}</span>
-          <span className={cn("hidden min-w-0 flex-1 truncate transition-opacity duration-200 ease-w-out motion-reduce:transition-none @md:inline", open ? "pointer-events-none opacity-0" : "opacity-100")}>{preview}</span>
-          <span aria-hidden className="flex-1 @md:hidden" />
-        </button>
-        <CopyButton text={message.body} className="shrink-0" />
-        <LinkButton reference={message.id} className="shrink-0" />
-        <MessageStamp createdAt={message.created_at} className="shrink-0" />
-      </div>
-      <CollapsibleContent open={open}>
-        <div className="ml-4 mt-1 overflow-hidden rounded-xl border border-w-line2 bg-w-card/85 text-w-sm text-w-text shadow-[0_1px_0_rgb(var(--w-ink)/0.08)]">
-          <div className="px-3 py-2.5">
-            <RichText text={message.body} handles={handles} onOpenAgent={onOpenAgent} />
-          </div>
-          {other && (
-            <div className="flex items-center justify-end border-t border-w-line/70 bg-w-paper/60 px-3 py-1.5">
+    <div data-message-id={message.id} className={cn("@container/relay max-w-[min(92%,46rem)] rounded-lg", highlighted && HIGHLIGHT)}>
+      <div
+        className={cn(
+          "group/relay min-w-0 max-w-full overflow-hidden rounded-lg transition-[border-color,background-color] duration-200 ease-w-out",
+          open ? "border border-w-line2 bg-w-card/90" : "-ml-2.5 inline-block border border-transparent hover:border-w-line/80 hover:bg-w-sand/55",
+        )}
+      >
+        <div className="flex min-w-0 items-center gap-1.5 px-2.5 py-1.5">
+          {other && <AgentFace agent={other} size={18} rounded="rounded-[0.3125rem]" />}
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            className="group flex min-w-0 flex-1 items-center gap-2 text-left text-w-xs text-w-muted transition-colors hover:text-w-strong"
+          >
+            <span className="shrink-0 font-medium text-w-text2 group-hover:text-w-strong">{direction === "from" ? `From ${who}` : `To ${who}`}</span>
+            {!open && preview && (
+              <>
+                <span aria-hidden className="hidden shrink-0 text-w-faint @sm/relay:inline">·</span>
+                <span className="hidden min-w-0 truncate text-w-muted @sm/relay:inline">{preview}</span>
+              </>
+            )}
+            <CaretRight
+              aria-hidden
+              size={11}
+              weight="bold"
+              className={cn("shrink-0 text-w-faint transition-transform duration-200 ease-w-out group-hover:text-w-strong motion-reduce:transition-none", open && "ml-auto rotate-90 text-w-text2")}
+            />
+          </button>
+          <MessageStamp
+            createdAt={message.created_at}
+            className={cn("shrink-0 transition-opacity duration-150", open ? "opacity-100" : "opacity-0 group-hover/relay:opacity-100 [@media(hover:none)]:opacity-100")}
+          />
+        </div>
+        <CollapsibleContent open={open} contentClassName="px-3 pb-2.5">
+          <RichText text={message.body} handles={handles} onOpenAgent={onOpenAgent} className="text-w-sm text-w-text" />
+          <div className="mt-2 flex items-center gap-1">
+            <CopyButton text={message.body} className="shrink-0" />
+            <LinkButton reference={message.id} className="shrink-0" />
+            <span className="min-w-0 flex-1" />
+            {other && (
               <button
                 type="button"
                 onClick={() => onOpenAgent(other.id)}
                 className={cn(
-                  "group/open inline-flex h-7 items-center gap-1 rounded-[0.375rem] border border-w-line2 bg-w-card px-2 text-w-xs font-semibold text-w-strong transition-colors hover:border-w-ink/55 hover:bg-w-sand/70",
+                  "inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-w-xs font-medium text-w-text2 transition-colors duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong motion-reduce:transition-none",
                   FOCUS,
                 )}
               >
-                <span>Open {other.name}</span>
-                <ArrowUpRight size={11} weight="bold" aria-hidden className="shrink-0 transition-[transform,translate] duration-200 ease-w-out group-hover/open:translate-x-0.5 group-hover/open:-translate-y-0.5 motion-reduce:transition-none motion-reduce:translate-none" />
+                Open {other.name}
+                <ArrowUpRight size={11} weight="bold" aria-hidden className="shrink-0" />
               </button>
-            </div>
-          )}
-        </div>
-      </CollapsibleContent>
+            )}
+          </div>
+        </CollapsibleContent>
+      </div>
     </div>
   );
 }

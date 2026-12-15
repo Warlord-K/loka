@@ -53,11 +53,21 @@ export const OPEN_ADMIN = "world:open-admin";
 
 export type ProfileAction = "status" | "settings" | "progress" | "appearance" | "shortcuts" | "changelog";
 
-const PROFILE_ITEM = cn(
+export interface ProfileQuickItem {
+  id: string;
+  label: string;
+  icon: Icon;
+  iconClass?: string;
+  keys?: string;
+  onSelect: () => void;
+}
+
+export const PROFILE_ITEM = cn(
   "relative z-1 flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-w-sm font-medium text-w-text2 outline-hidden transition-colors duration-100 hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong",
 );
 
-export function ProfileMenuBody({ me, progress, onAction, onDone }: { me: Me | null; progress: Progress | null; onAction: (action: ProfileAction) => void; onDone: () => void }) {
+export function ProfileMenuBody({ me, progress, onAction, onDone, quick }: { me: Me | null; progress: Progress | null; onAction: (action: ProfileAction) => void; onDone: () => void; quick?: readonly ProfileQuickItem[] }) {
+  const [leaving, setLeaving] = useState(false);
   const portrait = usePortrait(PLAYER_LOOK, 4);
   const name = me?.name || me?.email?.split("@")[0] || "You";
   const status = Boolean(me?.status_emoji || me?.status_text);
@@ -94,6 +104,27 @@ export function ProfileMenuBody({ me, progress, onAction, onDone }: { me: Me | n
           <XpRow progress={progress} onClick={() => pick("progress")} />
         </div>
       )}
+      {quick && quick.length > 0 && (
+        <>
+          <div aria-hidden className="mx-1 my-1 h-px bg-w-line" />
+          {quick.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              data-glide-item
+              onClick={() => {
+                onDone();
+                item.onSelect();
+              }}
+              className={PROFILE_ITEM}
+            >
+              <item.icon size={16} weight="bold" className={cn("shrink-0", item.iconClass ?? "text-w-muted")} />
+              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              {item.keys && <Keycap size="sm">{item.keys}</Keycap>}
+            </button>
+          ))}
+        </>
+      )}
       <div aria-hidden className="mx-1 my-1 h-px bg-w-line" />
       {items.map((item) => (
         <button key={item.action} type="button" data-glide-item onClick={() => pick(item.action)} className={PROFILE_ITEM}>
@@ -106,7 +137,7 @@ export function ProfileMenuBody({ me, progress, onAction, onDone }: { me: Me | n
   );
 }
 
-export function ProfileMenu({ me, progress, onAction, popAvatar = false, side = "bottom", align = "end" }: { me: Me | null; progress: Progress | null; onAction: (action: ProfileAction) => void; popAvatar?: boolean; side?: "bottom" | "right"; align?: "start" | "end" }) {
+export function ProfileMenu({ me, progress, onAction, popAvatar = false, side = "bottom", align = "end", quick }: { me: Me | null; progress: Progress | null; onAction: (action: ProfileAction) => void; popAvatar?: boolean; side?: "bottom" | "right"; align?: "start" | "end"; quick?: readonly ProfileQuickItem[] }) {
   const [open, setOpen] = useState(false);
   const portrait = usePortrait(PLAYER_LOOK, 4);
   const name = me?.name || me?.email?.split("@")[0] || "You";
@@ -131,7 +162,7 @@ export function ProfileMenu({ me, progress, onAction, popAvatar = false, side = 
           }}
           className={cn(MENU, "w-72 p-1.5 outline-hidden")}
         >
-          <ProfileMenuBody me={me} progress={progress} onAction={onAction} onDone={() => setOpen(false)} />
+          <ProfileMenuBody me={me} progress={progress} onAction={onAction} onDone={() => setOpen(false)} quick={quick} />
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>
@@ -396,7 +427,7 @@ export function Toasts({
           "pointer-events-none fixed inset-x-0 z-98 flex justify-center px-3 sm:px-4",
           frontSleek && !avoidBottom
             ? "bottom-[calc(5rem+env(safe-area-inset-bottom))] md:bottom-5"
-            : "top-[max(0.625rem,env(safe-area-inset-top))]",
+            : "top-[calc(var(--shell-top,0px)+0.5rem)]",
         )}
       >
         <motion.div

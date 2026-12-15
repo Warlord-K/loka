@@ -1,11 +1,11 @@
 "use client";
 
 import { useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import { ArrowRight, Check, CheckCircle, Copy, Play, Prohibit, Terminal, Wrench } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowRight, Check, CheckCircle, Copy, Play, Prohibit, Terminal, Wrench } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { desktopApi, isDesktopApp } from "@/lib/desktop";
 import { worldApi, type FeatureKey, type FeatureReadiness, type Readiness, type SetupAction, type SetupFix } from "@/lib/world";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHAT_CARD, CHAT_CARD_ACTIONS, CHAT_CARD_ICON, CHAT_CARD_LINK, CHAT_CARD_TEXT, CHAT_CARD_TITLE, FOCUS } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHAT_CARD, CHAT_CARD_ACTIONS, CHAT_CARD_ICON, CHAT_CARD_TEXT, CHAT_CARD_TITLE, FOCUS } from "./styles";
 import { OPEN_TERMINAL_EVENT, RunCommandContext } from "./run-command";
 import { Loaded, SettingsCard } from "./settings-shell";
 import { Shimmer } from "./shimmer";
@@ -313,19 +313,12 @@ export function SetupCard({ featureKey }: { featureKey: string }) {
   }
   const off = feature.state === "unavailable";
   const Icon = off ? Prohibit : Wrench;
-  const extra = (
-    <>
-      {feature.action && (
-        <button type="button" onClick={() => requestSetup(feature.action as SetupAction)} className={feature.fix ? BTN_SECONDARY_SM : BTN_PRIMARY_SM}>
-          {ACTION_LABEL[feature.action]}
-          <ArrowRight size={12} weight="bold" />
-        </button>
-      )}
-      <button type="button" onClick={refreshReadiness} className={CHAT_CARD_LINK}>
-        Check again
-      </button>
-    </>
-  );
+  const extra = feature.action ? (
+    <button type="button" onClick={() => requestSetup(feature.action as SetupAction)} className={feature.fix ? BTN_SECONDARY_SM : BTN_PRIMARY_SM}>
+      {ACTION_LABEL[feature.action]}
+      <ArrowRight size={12} weight="bold" />
+    </button>
+  ) : null;
   return (
     <span role="group" aria-label={`Set up ${feature.label}`} className={CHAT_CARD}>
       <span aria-hidden className={cn(CHAT_CARD_ICON, off ? "text-w-muted" : "text-w-warn")}>
@@ -337,8 +330,19 @@ export function SetupCard({ featureKey }: { featureKey: string }) {
           {feature.reason}
           {feature.step && !feature.fix ? ` ${feature.step}` : ""}
         </span>
-        {!off && (feature.fix ? <SetupFixRow fix={feature.fix}>{extra}</SetupFixRow> : <span className={CHAT_CARD_ACTIONS}>{extra}</span>)}
+        {!off && (feature.fix ? <SetupFixRow fix={feature.fix}>{extra}</SetupFixRow> : extra && <span className={CHAT_CARD_ACTIONS}>{extra}</span>)}
       </span>
+      {!off && (
+        <button
+          type="button"
+          onClick={refreshReadiness}
+          aria-label="Check again"
+          title="Check again"
+          className={cn("-mr-1.5 -mt-1 grid size-7 shrink-0 place-items-center rounded-md text-w-muted transition-colors duration-150 hover:bg-w-sand hover:text-w-strong touch:size-9", FOCUS)}
+        >
+          <ArrowClockwise size={14} weight="bold" />
+        </button>
+      )}
     </span>
   );
 }

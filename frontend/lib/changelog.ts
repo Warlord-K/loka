@@ -7,6 +7,19 @@ export type ChangelogEntry = {
 export const CHANGELOG: ChangelogEntry[] = [
   {
     date: "2026-12-15",
+    title: "Questions above the message box and smoother jumps in chat",
+    items: [
+      "**Questions above the message box**: your agent's open questions wait in one card where you type. Step through them with Option Shift Up and Down, pick an option with 1 to 9 or type your own answer, and a picked option shows as You chose on the question instead of a separate reply.",
+      "Option buttons on agent cards, like a side by side comparison, wait in the same question card above the message box.",
+      "With several open questions, pick an answer for each and send them all at once with Send answers.",
+      "On shorter windows the left sidebar folds the views that do not fit into a More menu, so nothing needs scrolling. Terminal tabs start on their own when you open them, and the terminal chip in the message box only shows while a terminal is on screen.",
+      "Suggested next steps sit above the message box, jumping to a message glides there and lands with it in view, Jump to latest no longer stops short, and the thinking line keeps one running timer from your message to the answer.",
+      "Code in chat shows its language and syntax colors with Copy, Wrap and Run in one header, and long blocks fold. Drafted review comments sit in one card you can send together, and Cmd K results stay on one line and start at the top as you type.",
+      "Agents can propose as many standing rules in chat as needed without hitting an open-suggestion limit, and open Save as rule cards stack cleanly until you save or dismiss each one.",
+    ],
+  },
+  {
+    date: "2026-12-15",
     title: "Shared setups, a terminal font picker, Cmd W closes tabs, and a new welcome guide",
     items: [
       "**Shared agent and team setups**: share any agent or team as an unlisted link that opens on any device, open shared links straight in the Loka Mac app, or paste a link or import a setup file in Settings > Shared setups or Cmd K.",

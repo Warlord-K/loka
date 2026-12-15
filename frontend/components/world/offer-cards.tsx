@@ -102,7 +102,7 @@ export function RuleOfferCard({
           </div>
         )
       ) : (
-        <div className="@container/offer mt-1.5 min-w-0 max-w-full overflow-hidden rounded-xl border-2 border-dashed border-w-warn/65 bg-w-card/90 shadow-[0_2px_0_rgb(var(--w-warn)/0.14)]">
+        <div className="@container/offer mb-1 mt-1.5 min-w-0 max-w-full overflow-hidden rounded-xl border-2 border-dashed border-w-warn/65 bg-w-card/90 shadow-[0_2px_0_rgb(var(--w-warn)/0.14)]">
           <div className="flex items-center justify-between gap-2 border-b border-dashed border-w-line2 bg-w-lemon/40 px-3 py-1.5 text-w-3xs font-semibold text-w-warn">
             <span className="inline-flex min-w-0 items-center gap-1.5">
               <Scroll size={13} weight="duotone" className="shrink-0" />

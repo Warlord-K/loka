@@ -1,7 +1,7 @@
 "use client";
 
 import { memo } from "react";
-import { ArrowsIn, Bell, GearSix, House, MagnifyingGlass, MapPin, Scroll, X } from "@phosphor-icons/react";
+import { ArrowsIn, Bell, GearSix, House, MagnifyingGlass, MapPin, Microphone, Scroll, X } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { cn } from "@/lib/utils";
 import { AppHeader, AppRail, PHONE_HIDE, TalkButton } from "../app-rail";
@@ -66,10 +66,22 @@ export const ShellChrome = memo(function ShellChrome() {
   const railBottom =
     compact && !phone ? (
       <>
-        {talkSlot && <TalkButton slot={talkSlot} />}
+        {talkSlot?.tone === "live" && <TalkButton slot={talkSlot} />}
         {bellButton}
-        {settingsButton()}
-        <ProfileMenu me={me} progress={record} onAction={nav.profileAction} popAvatar={engine.onboardingRevealing} side="right" />
+        <ProfileMenu
+          me={me}
+          progress={record}
+          onAction={nav.profileAction}
+          popAvatar={engine.onboardingRevealing}
+          side="right"
+          align="end"
+          quick={[
+            ...(talkSlot
+              ? [{ id: "talk", label: talkSlot.label === "Call" ? "Call your agent" : "Voice chat", icon: Microphone, iconClass: "text-w-link", keys: talkSlot.key, onSelect: () => talkSlot.onClick?.() }]
+              : []),
+            { id: "settings", label: "Settings", icon: GearSix, iconClass: "text-w-violet", keys: "Y", onSelect: () => nav.profileAction("settings") },
+          ]}
+        />
       </>
     ) : null;
 

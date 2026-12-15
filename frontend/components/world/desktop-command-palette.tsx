@@ -3,7 +3,7 @@
 import { SOLO } from "@/lib/edition";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
 import { runningTerminals, terminalSummaries, watchTerminals, type TerminalDevice, type TerminalSummary } from "@/lib/terminal-layout";
@@ -15,7 +15,7 @@ import { GitHubMark, SlackMark } from "../brand-marks";
 import { DEFAULT_BINDINGS, comboKeys, type ShortcutId } from "@/lib/shortcuts";
 import { useShortcutBindings } from "./shortcuts";
 import { useChatThinkingPref } from "./live-thinking";
-import { setEveryone, useEveryone } from "./scope";
+import { setEveryone, useEveryoneEverywhere } from "./scope";
 import { openBrowser } from "./in-app-browser";
 import { openQuickChat } from "./quick-chat";
 import { cn } from "@/lib/utils";
@@ -159,11 +159,11 @@ function HitRow({ value, icon, title, detail, aside, onSelect }: { value: string
   return (
     <Command.Item value={value} onSelect={onSelect} className={ITEM}>
       {icon}
-      <span className="min-w-0 flex-1">
-        <span className="block truncate">{title}</span>
-        {detail && <span className="block truncate text-w-xs text-w-muted">{detail}</span>}
+      <span className="flex min-w-0 flex-1 items-baseline gap-2">
+        <span className="min-w-0 truncate">{title}</span>
+        {detail && <span className="min-w-0 flex-1 truncate text-w-xs text-w-muted">{detail}</span>}
       </span>
-      {aside && <span className="shrink-0 pt-0.5 text-w-2xs text-w-muted">{aside}</span>}
+      {aside && <span className="shrink-0 text-w-2xs text-w-muted">{aside}</span>}
     </Command.Item>
   );
 }
@@ -353,7 +353,33 @@ export function DesktopCommandPalette({
     };
   }, [open, needsPeople, people.length]);
   const [selected, setSelected] = useState("");
-  const listRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
+  const attachList = useCallback((node: HTMLDivElement | null) => {
+    listRef.current = node;
+    setListEl(node);
+  }, []);
+  const pinTop = useRef(false);
+  useEffect(() => {
+    const list = listEl;
+    if (!list) return;
+    const unpin = () => {
+      pinTop.current = false;
+    };
+    const hold = () => {
+      if (pinTop.current && list.scrollTop !== 0) list.scrollTop = 0;
+    };
+    list.addEventListener("wheel", unpin, { passive: true });
+    list.addEventListener("touchstart", unpin, { passive: true });
+    list.addEventListener("pointerdown", unpin);
+    list.addEventListener("scroll", hold, { passive: true });
+    return () => {
+      list.removeEventListener("wheel", unpin);
+      list.removeEventListener("touchstart", unpin);
+      list.removeEventListener("pointerdown", unpin);
+      list.removeEventListener("scroll", hold);
+    };
+  }, [listEl]);
   const shownSearch = useRef(search);
   const shownFor = useRef<string | null>(null);
   const openedFor = open ? `${context?.kind ?? ""}:${context?.id ?? ""}:${scoped}` : null;
@@ -369,6 +395,10 @@ export function DesktopCommandPalette({
       const first = list.querySelector(`[cmdk-item]:not([aria-disabled="true"]):not([data-value="${TELL}"])`) ?? list.querySelector('[cmdk-item]:not([aria-disabled="true"])');
       const value = first?.getAttribute("data-value");
       if (value) setSelected(value);
+      if (changed) {
+        pinTop.current = true;
+        list.scrollTop = 0;
+      }
       return true;
     };
     if (pick() || !changed) return;
@@ -389,7 +419,7 @@ export function DesktopCommandPalette({
   const [darkPalette, setDarkPalette] = useDarkPalette();
   const [sounds, setSounds] = useSoundPrefs();
   const [showChatThinking, setShowChatThinking] = useChatThinkingPref();
-  const everyone = useEveryone();
+  const everyone = useEveryoneEverywhere();
   const shortcutBindings = useShortcutBindings();
   const music = useMusic();
   const docs = useDocs(open);
@@ -689,14 +719,14 @@ export function DesktopCommandPalette({
     <Command.Item key={agent.id} value={`agent:${agent.id}`} onSelect={() => selectRecord(() => onOpenAgent(agent.id), `agent:${agent.id}`)} className={ITEM}>
       <AgentFace agent={agent} size={20} />
       <span className="min-w-0 flex-1 truncate font-medium">{agent.name}</span>
-      <span className="text-w-xs text-w-muted">@{agent.slug}</span>
+      <span className="max-w-2/5 shrink-0 truncate text-w-xs text-w-muted">@{agent.slug}</span>
     </Command.Item>
   );
   const actionItem = (action: PaletteAction) => (
     <Command.Item key={action.id} value={`action:${action.id}`} onSelect={() => select(action.run, `action:${action.id}`)} className={ITEM}>
       <action.icon size={17} weight="bold" className="text-w-link" />
-      <span className="flex-1">{action.label}</span>
-      {action.hint && <Keys keys={hintKeys(action.hint)} size="sm" className={COARSE_HIDE} />}
+      <span className="min-w-0 flex-1 truncate">{action.label}</span>
+      {action.hint && <Keys keys={hintKeys(action.hint)} size="sm" className={cn("shrink-0", COARSE_HIDE)} />}
     </Command.Item>
   );
   const conversationGroup = agentMatches.length > 0 ? (
@@ -734,6 +764,7 @@ export function DesktopCommandPalette({
       value={selected}
       onValueChange={setSelected}
       onKeyDown={(e) => {
+        if (/^(Arrow|Page|Home|End)/.test(e.key) || (e.ctrlKey && /^[jknp]$/.test(e.key))) pinTop.current = false;
         if (e.key === "Backspace" && scope && !search && !e.nativeEvent.isComposing) {
           e.preventDefault();
           setScoped(false);
@@ -746,7 +777,7 @@ export function DesktopCommandPalette({
         } else if (selected === TELL && pending) e.preventDefault();
       }}
       overlayClassName="fixed inset-0 z-80 bg-w-scrim/55 data-[state=open]:animate-w-fade-quick max-md:data-[state=closed]:animate-[w-fade_200ms_ease_reverse] motion-reduce:animate-none!"
-      contentClassName={cn("fixed inset-x-0 top-[12vh] z-81 mx-auto w-[calc(100%-1.5rem)] max-w-xl md:data-[state=open]:animate-w-fade-quick motion-reduce:animate-none! overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none", SHEET_ON_PHONE, "max-md:h-[calc(100svh-3rem)]")}
+      contentClassName={cn("fixed inset-x-0 top-[12vh] z-81 mx-auto w-[calc(100%-1.5rem)] max-w-xl md:data-[state=open]:animate-w-fade-quick motion-reduce:animate-none! overflow-clip rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none", SHEET_ON_PHONE, "max-md:h-[calc(100svh-3rem)]")}
     >
         <DragHandle onClose={() => onOpenChange(false)} panel="[cmdk-dialog]" className="-mb-1" />
         {scope && (
@@ -768,7 +799,7 @@ export function DesktopCommandPalette({
             <X size={14} weight="bold" />
           </button>
         </div>
-        <Command.List ref={listRef} className="max-h-[min(60vh,28rem)] overflow-y-auto overscroll-contain p-2 max-md:max-h-none max-md:min-h-0 max-md:flex-1 **:[[cmdk-list-sizer]]:relative">
+        <Command.List ref={attachList} className="max-h-[min(60vh,28rem)] overflow-y-auto overscroll-contain p-2 max-md:max-h-none max-md:min-h-0 max-md:flex-1 **:[[cmdk-list-sizer]]:relative">
           <Glide target={"[cmdk-item][data-selected=\"true\"]"} className="rounded-lg bg-w-sand" />
           <Command.Empty className={cn("px-3 py-8 text-center text-w-sm text-w-muted", pending && "hidden")}>Nothing matches.</Command.Empty>
           {search.trim() ? (
@@ -802,17 +833,14 @@ export function DesktopCommandPalette({
                     }
                     className={ITEM}
                   >
-                    <span aria-hidden="true" className="shrink-0 pt-0.5">
+                    <span aria-hidden="true" className="shrink-0">
                       {agent ? <AgentFace agent={agent} size={16} /> : <ChatCircleDots size={16} weight="duotone" className="text-w-warn" />}
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-baseline gap-1.5 text-w-xs">
-                        <span className="truncate font-semibold text-w-strong">{cleanAnchorLabel(anchor.input_label)}</span>
-                        <span className="shrink-0 text-w-muted">{agent?.name ?? anchor.agent_name}</span>
-                      </span>
-                      <span className="line-clamp-1 text-w-xs text-w-text2">{plainExcerpt(anchor.excerpt)}</span>
+                    <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                      <span className="min-w-0 truncate font-medium text-w-strong">{cleanAnchorLabel(anchor.input_label)}</span>
+                      <span className="min-w-0 flex-1 truncate text-w-xs text-w-muted">{[agent?.name ?? anchor.agent_name, plainExcerpt(anchor.excerpt)].filter(Boolean).join(" · ")}</span>
                     </span>
-                    <span className={cn("shrink-0 pt-0.5 font-mono text-w-2xs font-semibold", tone.text)}>
+                    <span className={cn("shrink-0 font-mono text-w-2xs font-semibold", tone.text)}>
                       {tag ? tag.label : "Needs you"}
                     </span>
                   </Command.Item>
@@ -830,16 +858,14 @@ export function DesktopCommandPalette({
                 <HitGroup heading="Pages and workspaces">
                   {results.reports?.map((report) => [
                     <Command.Item key={report.id} value={`hit:report:${report.id}`} onSelect={() => selectRecord(() => (report.practice ? openPractice(report.id) : openReport(report.id, null, true)))} className={ITEM}>
-                      {report.practice ? <Student size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-link" /> : report.kind === "canvas" ? <FlowArrow size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-link" /> : <FileText size={16} weight="duotone" className="mt-0.5 shrink-0 text-w-link" />}
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-baseline gap-1.5 text-w-xs text-w-muted">
-                          <span className="truncate font-medium text-w-text">{report.title}</span>
-                          {report.practice ? <span className="shrink-0">Practice · {subjectLabel(report.practice.subject)}</span> : report.kind === "canvas" && <span className="shrink-0">Workspace</span>}
-                          {report.folder && <span className="truncate">{report.folder}</span>}
+                      {report.practice ? <Student size={16} weight="duotone" className="shrink-0 text-w-link" /> : report.kind === "canvas" ? <FlowArrow size={16} weight="duotone" className="shrink-0 text-w-link" /> : <FileText size={16} weight="duotone" className="shrink-0 text-w-link" />}
+                      <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                        <span className="min-w-0 truncate">{report.title}</span>
+                        <span className="min-w-0 flex-1 truncate text-w-xs text-w-muted">
+                          {[report.practice ? `Practice · ${subjectLabel(report.practice.subject)}` : report.kind === "canvas" ? "Workspace" : null, report.folder, report.excerpt && !report.items?.length ? report.excerpt : null].filter(Boolean).join(" · ")}
                         </span>
-                        {report.excerpt && !report.items?.length && <span className="line-clamp-2 text-w-sm leading-snug">{report.excerpt}</span>}
                       </span>
-                      <span className="shrink-0 pt-0.5 text-w-2xs text-w-muted">{shortDate(report.updated_at)}</span>
+                      <span className="shrink-0 text-w-2xs text-w-muted">{shortDate(report.updated_at)}</span>
                     </Command.Item>,
                     ...(report.items ?? []).map((item) => (
                       <Command.Item
@@ -848,8 +874,8 @@ export function DesktopCommandPalette({
                         onSelect={() => selectRecord(() => openReport(report.id, item.id, true))}
                         className={cn(ITEM, "pl-9")}
                       >
-                        <span className="mt-0.5 w-12 shrink-0 text-w-2xs font-semibold text-w-muted">{CANVAS_KIND_LABEL[item.kind as CanvasKind] ?? "Item"}</span>
-                        <span className="line-clamp-2 min-w-0 flex-1 text-w-sm leading-snug">{item.label.replace(/[#*_`>]+/g, " ").replace(/\s+/g, " ").trim()}</span>
+                        <span className="w-12 shrink-0 text-w-2xs font-semibold text-w-muted">{CANVAS_KIND_LABEL[item.kind as CanvasKind] ?? "Item"}</span>
+                        <span className="min-w-0 flex-1 truncate text-w-sm">{item.label.replace(/[#*_`>]+/g, " ").replace(/\s+/g, " ").trim()}</span>
                       </Command.Item>
                     )),
                   ])}
@@ -864,15 +890,22 @@ export function DesktopCommandPalette({
                       onSelect={() => selectRecord(() => openMessage(hit))}
                       className={ITEM}
                     >
-                      <span aria-hidden="true" className="shrink-0 pt-0.5">{(() => {
+                      <span aria-hidden="true" className="shrink-0">{(() => {
                         const agent = hit.kind === "agent" ? agents.find((a) => a.id === hit.agent_id) : null;
                         if (agent) return <AgentFace agent={agent} size={16} />;
                         return hit.channel_kind === "dm" ? <ChatCircleDots size={16} weight="duotone" className="text-w-link" /> : <ChatsTeardrop size={16} weight="duotone" className="text-w-link" />;
                       })()}</span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-baseline gap-1.5 text-w-xs text-w-muted">
-                          <span className="truncate font-medium text-w-text">{hit.room_kind && hit.room_kind !== "chat" ? ROOM_HIT[hit.room_kind] : hit.kind === "agent" ? hit.agent_name : hit.channel_kind === "dm" ? "Direct message" : `#${hit.channel_name}`}</span>
-                          <span className="truncate">{hit.author}</span>
+                      <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                        <span className="flex max-w-1/2 shrink-0 items-baseline gap-1.5 text-w-xs text-w-muted">
+                          {(() => {
+                            const room = hit.room_kind && hit.room_kind !== "chat" ? ROOM_HIT[hit.room_kind] : hit.kind === "agent" ? hit.agent_name : hit.channel_kind === "dm" ? "Direct message" : `#${hit.channel_name}`;
+                            return (
+                              <>
+                                <span className="truncate font-medium text-w-text">{room}</span>
+                                {hit.author && hit.author !== room && <span className="truncate">{hit.author}</span>}
+                              </>
+                            );
+                          })()}
                           {hit.needs_input && !hit.input_resolved_at && (() => {
                             const tag = resolveInputTag(hit.input_tag, inputTags);
                             const tone = tag ? INPUT_TAG_TONE_STYLES[tag.tone] : INPUT_TAG_TONE_STYLES.amber;
@@ -883,9 +916,9 @@ export function DesktopCommandPalette({
                             );
                           })()}
                         </span>
-                        <span className="line-clamp-2 text-w-sm leading-snug">{plainExcerpt(hit.excerpt)}</span>
+                        <span className="min-w-0 flex-1 truncate text-w-sm">{plainExcerpt(hit.excerpt)}</span>
                       </span>
-                      <span className="shrink-0 pt-0.5 text-w-2xs text-w-muted">{shortDate(hit.created_at)}</span>
+                      <span className="shrink-0 text-w-2xs text-w-muted">{shortDate(hit.created_at)}</span>
                     </Command.Item>
                   ))}
                 </HitGroup>
@@ -908,9 +941,9 @@ export function DesktopCommandPalette({
                         className={ITEM}
                       >
                         <StatusIcon status={quest.status} />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate">{quest.title}</span>
-                          {summary && <span className="mt-0.5 block truncate text-w-xs text-w-muted">{summary}</span>}
+                        <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                          <span className="min-w-0 truncate">{quest.title}</span>
+                          {summary && <span className="min-w-0 flex-1 truncate text-w-xs text-w-muted">{summary}</span>}
                         </span>
                         {questNeedsYou(quest) && <span className="shrink-0 text-w-xs font-semibold text-w-warn">Needs you</span>}
                         {agent && <span className="flex shrink-0 items-center gap-1.5 text-w-xs text-w-muted"><AgentFace agent={agent} size={16} />{agent.name}</span>}
@@ -1173,14 +1206,17 @@ export function DesktopCommandPalette({
           {tellTarget && tellText && (
             <Command.Group heading={`Ask ${tellTarget.name}`} className={GROUP}>
               <Command.Item value={TELL} onSelect={() => void tell()} disabled={sending} className={ITEM}>
-                <PaperPlaneRight size={16} weight="bold" className="mt-0.5 shrink-0 text-w-link" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">
-                    <span className="font-medium text-w-strong">{tellAbout ? `Ask ${tellTarget.name} about this ${CONTEXT_NOUN[tellAbout.kind]}:` : `Tell ${tellTarget.name}:`}</span> {tellText}
-                  </span>
-                  {tellError ? <span className="block text-w-xs text-w-alert">{tellError}</span> : <span className="block text-w-xs text-w-muted">{sending ? <Shimmer>Sending</Shimmer> : "Sends this as a message and opens the chat"}</span>}
+                <PaperPlaneRight size={16} weight="bold" className="shrink-0 text-w-link" />
+                <span className="min-w-0 flex-1 truncate" title="Sends this as a message and opens the chat">
+                  <span className="font-medium text-w-strong">{tellAbout ? `Ask ${tellTarget.name} about this ${CONTEXT_NOUN[tellAbout.kind]}:` : `Tell ${tellTarget.name}:`}</span> {tellText}
                 </span>
-                <Keys keys={[mod, "↵"]} size="sm" className={cn("shrink-0", COARSE_HIDE)} />
+                {tellError ? (
+                  <span className="max-w-1/3 shrink-0 truncate text-w-xs text-w-alert" title={tellError}>{tellError}</span>
+                ) : sending ? (
+                  <span className="shrink-0 text-w-xs text-w-muted"><Shimmer>Sending</Shimmer></span>
+                ) : (
+                  <Keys keys={[mod, "↵"]} size="sm" className={cn("shrink-0", COARSE_HIDE)} />
+                )}
               </Command.Item>
             </Command.Group>
           )}

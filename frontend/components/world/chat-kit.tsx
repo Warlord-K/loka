@@ -7,18 +7,20 @@ import remarkGfm from "remark-gfm";
 import { AnimatePresence, motion } from "motion/react";
 import { chipMotion, EASE_SNAP, MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { createPortal } from "react-dom";
-import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, ArrowUpRight, ArrowsOut, CaretDown, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUDownLeft, ArrowUp, ArrowUpRight, ArrowsOut, CaretDown, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { Keycap } from "./keycap";
+import { codeLabel, codeLanguage, highlightCode, type CodeSegment } from "./code-highlight";
 import { cn, safeDecode } from "@/lib/utils";
 import { EMBED_ARROW_CLASS } from "./report-embed-content";
 import { useCopy } from "@/lib/copy";
-import { SCROLL_JUMP } from "@/lib/scroll";
+import { SCROLL_JUMP, glideScroll, isGliding } from "@/lib/scroll";
 import { useNow } from "@/lib/clock";
 import { formatElapsedCompact } from "@/lib/thought-steps";
 import { codeLocalPaths, LocalPathContext, parseLocalPath, PathLink } from "./local-path";
 import { causeLabel, dayLabel, draftDecision, formatDateTime, messageStamp, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type MessageMeta, type PersistentSummary, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
-import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHOICE, CHOICE_TONE, CHUNKY, FIELD, FIELD_FOCUS_WITHIN, FOCUS, MODAL, SCRIM, INPUT } from "./styles";
+import { ChoiceList, ChoiceRow } from "./choice-row";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FIELD, FIELD_FOCUS_WITHIN, FOCUS, MODAL, SCRIM, INPUT } from "./styles";
 import { CollapsibleSwap, MENU, ProgressBar, WSelect } from "./controls";
 import { CliPicker, EffortControl, FastToggle, ModelPicker, ResetOverridesButton, cliModelsFor, useAgentEfforts, useBackendCatalog, useOmpAgentModels } from "./runtime-controls";
 import { ExternalLink } from "./external-link";
@@ -131,6 +133,14 @@ function uiIndex(markdown: string, node: unknown): number {
 }
 
 export { RunCommandContext, type RunCommand } from "./run-command";
+
+export function fenceSource(node: unknown): { lang: string | null; text: string } | null {
+  const code = (node as HastNode | undefined)?.children?.find((c) => c.type === "element");
+  if (!code || code.tagName !== "code") return null;
+  const cls = code.properties?.className;
+  const lang = Array.isArray(cls) ? cls.map(String).find((c) => c.startsWith("language-"))?.slice(9) ?? null : null;
+  return { lang, text: hastText(code).replace(/\n$/, "") };
+}
 
 export function runnableCommand(node: unknown): RunnableCommand | null {
   const code = (node as HastNode | undefined)?.children?.find((c) => c.type === "element");
@@ -451,7 +461,10 @@ function RichTextInner({
   markdownRef.current = markdown;
   const components: Components = useMemo(
     () => ({
-      p: ({ children }) => <p className={cn("first:mt-0 last:mb-0", prose ? "my-1.5" : "my-1")}>{children}</p>,
+      p: ({ children, node }) => {
+        const Block = node?.children.some((child) => child.type === "element" && child.tagName === "img") ? "div" : "p";
+        return <Block className={cn("first:mt-0 last:mb-0", prose ? "my-1.5" : "my-1")}>{children}</Block>;
+      },
       a: ({ href, title, children }) => {
         const embed = embedFromHref(href);
         if (embed) {
@@ -577,7 +590,7 @@ function RichTextInner({
       },
       pre: ({ children, node }) => {
         const source = uiRef.current ? uiSource(node) : null;
-        return source !== null && uiRef.current ? uiRef.current(source, uiIndex(markdownRef.current, node)) : <CodeBlock runnable={runnableCommand(node)}>{children}</CodeBlock>;
+        return source !== null && uiRef.current ? uiRef.current(source, uiIndex(markdownRef.current, node)) : <CodeBlock runnable={runnableCommand(node)} source={fenceSource(node)}>{children}</CodeBlock>;
       },
       table: ({ children }) => <ResizableTable prose={prose}>{children}</ResizableTable>,
       th: ({ children }) => <th className="min-w-18 border-b-2 border-r border-w-line bg-w-sand/60 px-3 py-2 text-left text-w-sm font-semibold text-w-text2 wrap-break-word">{children}</th>,
@@ -647,8 +660,57 @@ function hostOf(src: string) {
 
 type RunState = "idle" | "run" | "open" | "sending" | "sent" | "opened";
 
-function CodeBlock({ children, runnable: spec = null }: { children: React.ReactNode; runnable?: RunnableCommand | null }) {
+const CODE_FOLD_LINES = 18;
+
+function useHighlighted(source: { lang: string | null; text: string } | null): CodeSegment[] | null {
+  const [segments, setSegments] = useState<{ key: string; value: CodeSegment[] | null } | null>(null);
+  const key = source ? `${source.lang ?? ""}\u0000${source.text}` : "";
+  useEffect(() => {
+    if (!source || !codeLanguage(source.lang)) return;
+    let live = true;
+    void highlightCode(source.text, source.lang).then((value) => {
+      if (live) setSegments({ key, value });
+    });
+    return () => {
+      live = false;
+    };
+  }, [key]);
+  return segments && segments.key === key ? segments.value : null;
+}
+
+const CODE_ICON = cn(
+  "grid size-6 shrink-0 place-items-center rounded-md text-w-muted transition-colors duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none",
+  FOCUS,
+  "focus-visible:ring-offset-0",
+);
+
+export function CodeCopy({ text, label = "Copy" }: { text: () => string; label?: string }) {
+  const [copied, copy] = useCopy();
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        void copy(text());
+      }}
+      aria-label={copied ? "Copied" : label}
+      title={copied ? "Copied" : label}
+      className={cn(CODE_ICON, copied && "text-w-ok hover:text-w-ok")}
+    >
+      {copied ? <Check size={13} weight="bold" /> : <Copy size={13} weight="bold" />}
+    </button>
+  );
+}
+
+function CodeBlock({ children, runnable: spec = null, source = null }: { children: React.ReactNode; runnable?: RunnableCommand | null; source?: { lang: string | null; text: string } | null }) {
   const ref = useRef<HTMLPreElement>(null);
+  const segments = useHighlighted(source);
+  const lineCount = source ? source.text.split("\n").length : 0;
+  const longest = source ? Math.max(0, ...source.text.split("\n").map((line) => line.length)) : 0;
+  const foldable = lineCount > CODE_FOLD_LINES + 4;
+  const [expanded, setExpanded] = useState(false);
+  const [wrap, setWrap] = useState(false);
+  const label = codeLabel(source?.lang) ?? (spec ? "Command" : "Code");
   const runner = useContext(RunCommandContext);
   const workshop = useContext(TerminalTargetContext);
   const [state, setState] = useState<RunState>("idle");
@@ -718,25 +780,20 @@ function CodeBlock({ children, runnable: spec = null }: { children: React.ReactN
   useEffect(() => {
     if (state === "open" && !loading && devices !== null && !picker) open();
   });
-  const done = state === "sent" || state === "opened";
-  const iconButton = (visible: boolean) =>
-    cn(
-      "grid h-7 w-7 place-items-center rounded-md border-2 border-w-ink transition-opacity focus-visible:opacity-100 group-hover/code:opacity-100! disabled:opacity-60 [@media(hover:none)]:opacity-100",
-      visible ? "opacity-100" : "opacity-0",
-    );
+  const folded = foldable && !expanded;
   return (
-    <div className="group/code relative my-2">
-      <pre ref={ref} className={cn("overflow-x-auto rounded-lg border border-w-line2 bg-w-sand/60 p-3 font-mono text-w-xs leading-relaxed text-w-strong", openable && runnable ? "pr-27" : openable || runnable ? "pr-19" : "pr-10")}>{children}</pre>
-      <div className="absolute right-1.5 top-1.5 flex items-center gap-1">
+    <div className="group/code my-2 overflow-hidden rounded-lg border border-w-line2 bg-w-field">
+      <div className="flex h-8 min-w-0 items-center gap-0.5 border-b border-w-line2 bg-w-sand/55 pl-3 pr-1">
+        <span className="min-w-0 flex-1 truncate font-mono text-w-2xs text-w-muted">{label}</span>
         {openable && !armed && (
           <button
             type="button"
             onClick={arm("open")}
             aria-label={state === "opened" ? "Typed in the terminal" : "Open in terminal"}
             title={state === "opened" ? "Typed in the terminal" : workshop ? `Type it in ${workshop.where}` : "Open in terminal"}
-            className={cn(iconButton(state !== "idle" && state !== "sent"), state === "opened" ? "bg-w-card text-w-ok" : "bg-w-card text-w-strong hover:bg-w-sand")}
+            className={cn(CODE_ICON, state === "opened" && "text-w-ok hover:text-w-ok")}
           >
-            {state === "opened" ? <Check size={14} weight="bold" /> : <TerminalWindow size={14} weight="bold" />}
+            {state === "opened" ? <Check size={13} weight="bold" /> : <TerminalWindow size={13} weight="bold" />}
           </button>
         )}
         {runnable && !armed && (
@@ -746,15 +803,64 @@ function CodeBlock({ children, runnable: spec = null }: { children: React.ReactN
             disabled={state === "sending"}
             aria-label={state === "sent" ? "Started" : "Run this command"}
             title={state === "sent" ? "Started" : `Run ${runner.where}`}
-            className={cn(iconButton(state !== "idle" && state !== "opened"), state === "sent" ? "bg-w-card text-w-ok" : "bg-w-teal text-w-strong hover:bg-w-teal2")}
+            className={cn(CODE_ICON, state === "sent" ? "text-w-ok hover:text-w-ok" : "text-w-ok/90")}
           >
-            {state === "sent" ? <Check size={14} weight="bold" /> : <Play size={13} weight="fill" />}
+            {state === "sent" ? <Check size={13} weight="bold" /> : <Play size={12} weight="fill" />}
           </button>
         )}
-        <CornerCopy text={() => (command ?? ref.current?.innerText ?? "")} label={command ? "Copy command" : "Copy code"} className={done ? "opacity-100" : undefined} />
+        {longest > 72 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setWrap((on) => !on);
+            }}
+            aria-pressed={wrap}
+            aria-label={wrap ? "Do not wrap lines" : "Wrap lines"}
+            title={wrap ? "Do not wrap lines" : "Wrap lines"}
+            className={cn(CODE_ICON, wrap && "bg-w-sand text-w-strong")}
+          >
+            <ArrowUDownLeft size={13} weight="bold" />
+          </button>
+        )}
+        <CodeCopy text={() => command ?? source?.text ?? ref.current?.innerText ?? ""} />
+      </div>
+      <div className="relative">
+        <pre
+          ref={ref}
+          className={cn(
+            "overflow-x-auto px-3 py-2.5 font-mono text-w-xs leading-relaxed text-w-strong",
+            wrap && "whitespace-pre-wrap wrap-break-word",
+            folded && "max-h-96 overflow-y-hidden",
+          )}
+        >
+          {segments ? (
+            <code>
+              {segments.map((segment, i) => (segment.cls ? <span key={i} className={segment.cls}>{segment.text}</span> : segment.text))}
+            </code>
+          ) : (
+            children
+          )}
+        </pre>
+        {foldable && (
+          <div className={cn("flex justify-center", folded ? "absolute inset-x-0 bottom-0 bg-linear-to-t from-w-field from-40% to-transparent pb-1.5 pt-8" : "border-t border-w-line2/70 py-1")}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setExpanded((on) => !on);
+              }}
+              aria-expanded={expanded}
+              className={cn("inline-flex h-6 items-center gap-1 rounded-md px-2 text-w-xs font-medium text-w-text2 transition-colors duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong motion-reduce:transition-none", FOCUS)}
+            >
+              <CaretDown size={12} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", expanded && "rotate-180")} />
+              {expanded ? "Show less" : `Show all ${lineCount} lines`}
+            </button>
+          </div>
+        )}
       </div>
       {armed && (
-        <div role="group" aria-label={state === "run" ? "Run this command" : "Open in terminal"} className="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-w-line2 bg-w-card/95 px-2.5 py-2 text-w-xs shadow-[0_1px_0_rgb(var(--w-line2)/0.75)]">
+        <div role="group" aria-label={state === "run" ? "Run this command" : "Open in terminal"} className="flex flex-wrap items-center gap-2 border-t border-w-line2 bg-w-card px-3 py-2 text-w-xs">
           <Terminal size={14} weight="bold" className="shrink-0 text-w-muted" />
           <span className="min-w-0 flex-1 text-w-text2">
             {loading ? (
@@ -790,7 +896,7 @@ function CodeBlock({ children, runnable: spec = null }: { children: React.ReactN
           </button>
         </div>
       )}
-      {problem && <p role="alert" className="mt-1 text-w-xs text-w-danger">{problem}</p>}
+      {problem && <p role="alert" className="border-t border-w-line2 px-3 py-1.5 text-w-xs text-w-danger">{problem}</p>}
     </div>
   );
 }
@@ -1018,7 +1124,7 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
       const gap = gapOf(box);
       const moved = box.scrollTop - lastTop;
       lastTop = box.scrollTop;
-      const meant = dragging || performance.now() - intentAt < INTENT_MS;
+      const meant = dragging || isGliding(box) || performance.now() - intentAt < INTENT_MS;
       if (gap <= PIN_GAP || (moved > 0 && gap <= STICK_GAP && !dragging)) pinned.current = true;
       else if (moved < -1 && (dragging || (meant && gap > STICK_GAP))) pinned.current = false;
       else if (pinned.current && !meant && !editingIn(box)) {
@@ -1035,6 +1141,10 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
       if (!scrollFrame) scrollFrame = requestAnimationFrame(flushScroll);
     };
     const settle = () => {
+      if (isGliding(box)) {
+        lastTop = box.scrollTop;
+        return;
+      }
       if (pinned.current) {
         if (!editingIn(box)) toBottom(box);
       } else if (anchor.current && box.contains(anchor.current.el)) {
@@ -1148,11 +1258,13 @@ export function useFollowBottom(endRef: RefObject<HTMLElement | null>, last: unk
     setUnseen(false);
     setAway(false);
     if (!box) return;
-    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const bottom = box.scrollHeight - box.clientHeight;
-    if (!calm && bottom - box.scrollTop > box.clientHeight * 3) box.scrollTop = bottom - box.clientHeight * 1.25;
-    box.scrollTo({ top: box.scrollHeight, behavior: calm ? "auto" : "smooth" });
-  }, [endRef]);
+    anchor.current = null;
+    glideScroll(box, () => box.scrollHeight - box.clientHeight, {
+      onDone: () => {
+        if (pinned.current && !editingIn(box)) toBottom(box);
+      },
+    });
+  }, [endRef, toBottom]);
   const stick = useCallback(() => {
     const box = scrollBox(endRef.current);
     pinned.current = true;
@@ -1195,9 +1307,13 @@ export function NewMessagesPill({ show, away = false, onClick }: { show: boolean
             <button
               type="button"
               onClick={onClick}
-              className={cn(BTN_PRIMARY_SM, "shadow-[0_2px_0_rgb(var(--w-ink)),0_10px_24px_-12px_rgb(var(--w-ink)/0.45)]")}
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-lg border border-w-line2 bg-w-card/95 px-3 text-w-xs font-semibold shadow-[0_10px_24px_-12px_rgb(var(--w-ink)/0.5)] backdrop-blur-sm transition-colors duration-150 ease-w-out hover:bg-w-sand motion-reduce:transition-none",
+                show ? "text-w-link" : "text-w-strong",
+                FOCUS,
+              )}
             >
-              <ArrowDown size={14} weight="bold" />
+              <ArrowDown size={13} weight="bold" />
               <span className="grid">
                 <span className={cn("[grid-area:1/1] transition-opacity duration-150", show ? "opacity-100" : "opacity-0")}>New messages</span>
                 <span aria-hidden={show} className={cn("[grid-area:1/1] transition-opacity duration-150", show ? "opacity-0" : "opacity-100")}>Jump to latest</span>
@@ -1583,6 +1699,7 @@ export function AskChoices({
   scopes,
   scoped = [],
   divided = true,
+  recommended,
   onAnswer,
 }: {
   choices: string[];
@@ -1591,6 +1708,7 @@ export function AskChoices({
   scopes?: string[];
   scoped?: string[];
   divided?: boolean;
+  recommended?: string | null;
   onAnswer: (choice: string) => void;
 }) {
   const [replying, setReplying] = useState(false);
@@ -1599,42 +1717,25 @@ export function AskChoices({
   if ((!choices.length && !allowReply) || answered) return null;
   const withScope = (choice: string) => (scoped.includes(choice) && scope && scope !== scopes?.[0] ? `${choice}, ${scope}` : choice);
   return (
-    <div className="mt-2 space-y-2">
+    <div className="mt-2 min-w-0 space-y-2">
       {scopes && scopes.length > 1 && (
         <div className="flex flex-wrap items-center gap-2 text-w-xs text-w-muted">
           <span>Always and similar apply</span>
-          <WSelect size="sm" className="w-52" ariaLabel="Who it applies to" value={scope} onChange={setScope} options={scopes.map((value) => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) }))} />
+          <WSelect size="sm" className="w-52 max-w-full" ariaLabel="Who it applies to" value={scope} onChange={setScope} options={scopes.map((value) => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) }))} />
         </div>
       )}
-      <div className={cn("flex flex-wrap items-center gap-1.5", divided && "border-t border-w-line/70 pt-2.5")}>
-        {choices.map((c, index) => {
-          const isDecline = /^(?:no\b|deny|reject|decline|cancel|skip|dismiss|not now|stop\b)/i.test(c.trim());
-          const isPrimary = index === 0 && !isDecline && choices.length > 1;
-          return (
-            <button
-              key={c}
-              type="button"
-              onClick={() => onAnswer(withScope(c))}
-              className={cn(CHOICE, CHOICE_TONE[isPrimary ? "primary" : isDecline ? "danger" : "secondary"])}
-            >
-              {c}
-            </button>
-          );
-        })}
-        {allowReply && !replying && choices.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setReplying(true)}
-            className={cn(
-              CHUNKY,
-              "inline-flex min-h-8 items-center gap-1.5 bg-w-card px-2.5 py-1 text-w-xs font-semibold text-w-text2 hover:bg-w-sand hover:text-w-strong",
-            )}
-          >
-            <PencilSimple size={12} weight="bold" aria-hidden />
-            Reply
-          </button>
-        )}
-      </div>
+      {(choices.length > 0 || (allowReply && !replying)) && (
+        <ChoiceList
+          choices={choices}
+          recommended={recommended}
+          onPick={(choice) => onAnswer(withScope(choice))}
+          className={cn(divided && "border-t border-w-line/70 pt-2")}
+        >
+          {allowReply && !replying && choices.length > 0 && (
+            <ChoiceRow icon={<PencilSimple size={12} weight="bold" />} label={<span className="text-w-text2">Write my own answer</span>} onPick={() => setReplying(true)} />
+          )}
+        </ChoiceList>
+      )}
       <AnimatePresence initial={false}>
         {allowReply && (replying || !choices.length) && (
           <motion.form
@@ -1657,7 +1758,7 @@ export function AskChoices({
               onChange={(event) => setReply(event.target.value)}
               placeholder="Write your reply..."
               aria-label="Your answer"
-              className={cn(INPUT, "resize-none")}
+              className={cn(INPUT, "min-w-0 resize-none")}
             />
             <button type="submit" disabled={!reply.trim()} className={BTN_PRIMARY_SM}>Send</button>
           </motion.form>
@@ -1667,14 +1768,21 @@ export function AskChoices({
   );
 }
 
+function draftLong(body: string): boolean {
+  return body.length > 420 || body.split("\n").length > 7;
+}
+
 export function DraftQueue({ drafts, answered, onAnswer }: { drafts: Draft[]; answered: boolean; onAnswer: (text: string) => Promise<boolean> }) {
   const [picks, setPicks] = useState(() => drafts.map((d) => ({ approved: true, body: d.body })));
   const [editing, setEditing] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [unfolded, setUnfolded] = useState<number[]>([]);
   if (!drafts.length) return null;
   const locked = answered || sent;
+  const review = drafts.some((d) => d.path);
+  const verb = review ? "Post" : "Send";
   const submit = async () => {
     setSending(true);
     setFailed(false);
@@ -1687,119 +1795,108 @@ export function DraftQueue({ drafts, answered, onAnswer }: { drafts: Draft[]; an
   const approvedCount = picks.filter((p) => p.approved).length;
   const set = (i: number, patch: Partial<{ approved: boolean; body: string }>) =>
     setPicks((all) => all.map((p, j) => (j === i ? { ...p, ...patch } : p)));
+  const ghost = cn(
+    "inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-w-xs font-medium transition-colors duration-150 ease-w-out disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none",
+    FOCUS,
+    "focus-visible:ring-offset-0",
+  );
   return (
-    <div className="mt-2.5 space-y-2.5">
-      {drafts.map((d, i) => (
-        <div
-          key={i}
-          className={cn(
-            "overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)] transition-opacity duration-150",
-            !picks[i].approved && "opacity-60",
-          )}
-        >
-          <div className="flex flex-wrap items-center gap-2 border-b border-w-line/80 bg-w-paper/65 px-3 py-2 text-w-xs text-w-muted">
-            <span className="min-w-0 flex-1 truncate">
-              <span className="font-semibold text-w-strong">{d.path ? `Review comment ${i + 1}` : `Draft ${i + 1}`}</span>
-              {d.to ? ` to ${d.to}` : ""}
-              {d.subject ? ` · ${d.subject}` : ""}
-            </span>
-            {picks[i].body.trim() !== d.body.trim() && (
-              <span className="shrink-0 rounded-[0.3125rem] border border-w-warn/40 bg-w-lemon/75 px-1.5 py-0.5 text-w-3xs font-semibold text-w-warn">
-                Edited
+    <div className="mt-2.5 overflow-hidden rounded-lg border border-w-line2 bg-w-field">
+      {drafts.map((d, i) => {
+        const edited = picks[i].body.trim() !== d.body.trim();
+        const skipped = !picks[i].approved;
+        return (
+          <section key={i} aria-label={d.path ? `Review comment ${i + 1}` : `Draft ${i + 1}`} className={cn(i > 0 && "border-t border-w-line2")}>
+            <div className="flex min-h-8 min-w-0 items-center gap-1 border-b border-w-line2/70 bg-w-sand/55 py-1 pl-3 pr-1 text-w-xs">
+              <span className={cn("min-w-0 flex-1 truncate text-w-muted transition-opacity duration-150", skipped && "opacity-60")}>
+                <span className="font-semibold text-w-text2">{d.path ? `Comment ${i + 1}` : `Draft ${i + 1}`}</span>
+                {d.to ? <> <span className="text-w-faint">to</span> {d.to}</> : null}
+                {d.subject ? <span className="hidden @md:inline"> · {d.subject}</span> : null}
               </span>
-            )}
-            {sent && (
-              <span className="shrink-0 rounded-[0.3125rem] border border-w-teal/40 bg-w-aqua/70 px-1.5 py-0.5 text-w-3xs font-semibold text-w-link">
-                {picks[i].approved ? "Approved" : "Skipped"}
-              </span>
-            )}
-            <div className="flex shrink-0 items-center gap-1">
-              <CopyButton
-                text={picks[i].body}
-                label={d.path ? "Copy comment" : "Copy draft"}
-                className="grid size-7 place-items-center rounded-[0.375rem] border border-w-line bg-w-card p-0 opacity-100 hover:border-w-line2 hover:bg-w-sand"
-              />
+              {edited && !sent && <span className="shrink-0 px-1 text-w-2xs font-semibold text-w-warn">Edited</span>}
+              {sent && <span className={cn("shrink-0 px-1 text-w-2xs font-semibold", skipped ? "text-w-muted" : "text-w-ok")}>{skipped ? "Skipped" : review ? "Posted" : "Sent"}</span>}
+              <CopyButton text={picks[i].body} label={d.path ? "Copy comment" : "Copy draft"} className={cn(CODE_ICON, "p-0! opacity-100!")} />
               {!locked && (
                 <>
                   <button
                     type="button"
                     aria-label={editing === i ? `Done editing draft ${i + 1}` : `Edit draft ${i + 1}`}
+                    aria-pressed={editing === i}
                     onClick={() => setEditing(editing === i ? null : i)}
-                    className={cn(
-                      "inline-flex h-7 items-center gap-1 rounded-[0.375rem] border px-2 text-w-xs font-semibold transition-colors",
-                      FOCUS,
-                      editing === i
-                        ? "border-w-teal bg-w-aqua/75 text-w-link"
-                        : "border-w-line bg-w-card text-w-text2 hover:border-w-line2 hover:bg-w-sand hover:text-w-strong",
-                    )}
+                    className={cn(ghost, editing === i ? "bg-w-sand text-w-strong" : "text-w-text2 hover:bg-w-sand hover:text-w-strong")}
                   >
                     {editing === i ? <Check size={12} weight="bold" /> : <PencilSimple size={12} weight="bold" />}
-                    <span>{editing === i ? "Done" : "Edit"}</span>
+                    {editing === i ? "Done" : "Edit"}
                   </button>
                   <button
                     type="button"
                     disabled={sending}
-                    aria-pressed={!picks[i].approved}
-                    onClick={() => set(i, { approved: !picks[i].approved })}
-                    className={cn(
-                      "inline-flex h-7 items-center rounded-[0.375rem] border px-2 text-w-xs font-semibold transition-colors",
-                      FOCUS,
-                      picks[i].approved
-                        ? "border-w-line bg-w-card text-w-text2 hover:border-w-line2 hover:bg-w-sand hover:text-w-strong"
-                        : "border-w-warn/50 bg-w-lemon/75 text-w-warn hover:bg-w-lemon",
-                    )}
+                    aria-pressed={skipped}
+                    onClick={() => set(i, { approved: skipped })}
+                    className={cn(ghost, "text-w-text2 hover:bg-w-sand hover:text-w-strong")}
                   >
-                    {picks[i].approved ? "Skip" : "Undo skip"}
+                    {skipped ? "Undo skip" : "Skip"}
                   </button>
                 </>
               )}
             </div>
-          </div>
-          <div className="space-y-2 p-3">
-            {d.path && <ReviewDiff draft={d} />}
-            <div className={cn(d.path && "rounded-lg border border-w-line bg-w-paper/60 px-3 py-2")}>
-              {d.path && <p className="mb-1 text-w-2xs font-semibold text-w-muted">Comment</p>}
-              <CollapsibleSwap activeKey={editing === i && !locked ? "edit" : "view"}>
-                {editing === i && !locked ? (
-                  <textarea
-                    className="min-h-24 w-full resize-y rounded-md border border-w-line2 bg-w-field p-2 text-w-sm leading-relaxed outline-hidden focus:border-w-teal focus:ring-2 focus:ring-w-teal/30"
-                    value={picks[i].body}
-                    onChange={(e) => set(i, { body: e.target.value })}
-                    aria-label={`Draft ${i + 1} text`}
-                  />
-                ) : (
-                  <LinkedText text={picks[i].body} className="text-w-sm leading-relaxed" />
-                )}
-              </CollapsibleSwap>
+            <div className={cn("space-y-2 px-3 py-2.5 transition-opacity duration-150", skipped && "opacity-50")}>
+              {d.path && <ReviewDiff draft={d} />}
+              <div>
+                {d.path && <p className="mb-1 text-w-2xs font-semibold text-w-muted">Comment</p>}
+                <CollapsibleSwap activeKey={editing === i && !locked ? "edit" : "view"}>
+                  {editing === i && !locked ? (
+                    <textarea
+                      className="min-h-24 w-full resize-y rounded-md border border-w-line2 bg-w-card p-2 text-w-sm leading-relaxed outline-hidden focus:border-w-teal focus:ring-2 focus:ring-w-teal/30"
+                      value={picks[i].body}
+                      onChange={(e) => set(i, { body: e.target.value })}
+                      aria-label={`Draft ${i + 1} text`}
+                    />
+                  ) : (
+                    <div>
+                      <LinkedText text={picks[i].body} className={cn("text-w-sm leading-relaxed", draftLong(picks[i].body) && !unfolded.includes(i) && "line-clamp-6")} />
+                      {draftLong(picks[i].body) && (
+                        <button
+                          type="button"
+                          aria-expanded={unfolded.includes(i)}
+                          onClick={() => setUnfolded((all) => (all.includes(i) ? all.filter((j) => j !== i) : [...all, i]))}
+                          className={cn(ghost, "-ml-2 mt-1 text-w-muted hover:bg-w-sand hover:text-w-strong")}
+                        >
+                          <CaretDown size={12} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", unfolded.includes(i) && "rotate-180")} />
+                          {unfolded.includes(i) ? "Show less" : "Show all"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </CollapsibleSwap>
+              </div>
             </div>
-          </div>
-        </div>
-      ))}
-      {!locked && (
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={sending}
-            onClick={() => void submit()}
-            className={BTN_PRIMARY_SM}
-          >
+          </section>
+        );
+      })}
+      {(!locked || failed) && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-w-line2 bg-w-card px-3 py-2">
+          <span className={cn("min-w-0 flex-1 text-w-2xs", failed ? "text-w-danger" : "text-w-muted")} role={failed ? "alert" : undefined}>
+            {failed
+              ? "That did not go through, so nothing was sent. Try again."
+              : drafts.length === 1
+                ? approvedCount
+                  ? "Ready to send"
+                  : "Skipped"
+                : `${approvedCount} of ${drafts.length} will be ${review ? "posted" : "sent"}`}
+          </span>
+          <button type="button" disabled={sending} onClick={() => void submit()} className={BTN_PRIMARY_SM}>
             {sending
-              ? "Sending..."
+              ? review ? "Posting..." : "Sending..."
               : approvedCount === 0
                 ? "Skip all"
                 : drafts.length === 1
-                  ? "Send"
+                  ? verb
                   : approvedCount === drafts.length
-                    ? `Send all ${drafts.length}`
-                    : `Send ${approvedCount} of ${drafts.length}`}
+                    ? `${verb} all ${drafts.length}`
+                    : `${verb} ${approvedCount}`}
           </button>
         </div>
-      )}
-      {sent && <p className="text-w-xs font-semibold text-w-link">Decisions sent.</p>}
-      {failed && !locked && (
-        <p role="alert" className="text-w-xs text-w-danger">
-          That did not go through, so nothing was sent. Try again.
-        </p>
       )}
     </div>
   );

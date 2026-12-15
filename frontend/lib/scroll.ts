@@ -1,8 +1,100 @@
 export const SCROLL_JUMP = "loka:scroll-jump";
 
-type Block = "start" | "center" | "nearest" | "end";
+type Block = "start" | "center" | "nearest" | "end" | "reveal";
 
 const GLIDE_SCREENS = 1.25;
+const GLIDE_STIFFNESS = 320;
+const GLIDE_DAMPING = 2 * Math.sqrt(GLIDE_STIFFNESS);
+const GLIDE_MAX_MS = 1600;
+const REVEAL_PAD = 16;
+const REVEAL_BIAS = 0.4;
+
+const glides = new WeakMap<HTMLElement, () => void>();
+
+function prefersCalm(): boolean {
+  return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+export function isGliding(area: HTMLElement | null | undefined): boolean {
+  return !!area && glides.has(area);
+}
+
+export function stopGlide(area: HTMLElement | null | undefined) {
+  if (area) glides.get(area)?.();
+}
+
+export function glideScroll(
+  area: HTMLElement,
+  target: () => number | null,
+  opts: { onDone?: (arrived: boolean) => void } = {},
+) {
+  stopGlide(area);
+  area.dispatchEvent(new Event(SCROLL_JUMP));
+  const clamp = (top: number) => Math.max(0, Math.min(top, area.scrollHeight - area.clientHeight));
+  const first = target();
+  if (first === null) {
+    opts.onDone?.(false);
+    return;
+  }
+  if (prefersCalm()) {
+    area.scrollTop = clamp(first);
+    opts.onDone?.(true);
+    return;
+  }
+  const view = area.clientHeight;
+  const lead = clamp(first) - area.scrollTop;
+  if (Math.abs(lead) > view * GLIDE_SCREENS) area.scrollTop = clamp(first) - Math.sign(lead) * view * GLIDE_SCREENS;
+  const behavior = area.style.scrollBehavior;
+  area.style.scrollBehavior = "auto";
+  area.dataset.gliding = "";
+  let pos = area.scrollTop;
+  let velocity = 0;
+  let settled = 0;
+  let frame = 0;
+  let last = performance.now();
+  const started = last;
+  let finished = false;
+  const finish = (arrived: boolean) => {
+    if (finished) return;
+    finished = true;
+    cancelAnimationFrame(frame);
+    for (const type of CANCEL_EVENTS) area.removeEventListener(type, cancel);
+    glides.delete(area);
+    delete area.dataset.gliding;
+    area.style.scrollBehavior = behavior;
+    opts.onDone?.(arrived);
+  };
+  const cancel = () => finish(false);
+  for (const type of CANCEL_EVENTS) area.addEventListener(type, cancel, { passive: true });
+  glides.set(area, cancel);
+  const tick = (now: number) => {
+    const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
+    last = now;
+    if (!area.isConnected) return finish(false);
+    if (Math.abs(area.scrollTop - pos) > 3) return finish(false);
+    const goal = target();
+    if (goal === null) return finish(false);
+    const to = clamp(goal);
+    velocity += (GLIDE_STIFFNESS * (to - pos) - GLIDE_DAMPING * velocity) * dt;
+    pos += velocity * dt;
+    if (Math.abs(to - pos) < 0.5 && Math.abs(velocity) < 12) {
+      pos = to;
+      settled += 1;
+    } else {
+      settled = 0;
+    }
+    area.scrollTop = pos;
+    pos = Math.abs(area.scrollTop - pos) <= 1 ? pos : area.scrollTop;
+    if (settled >= 2 || now - started > GLIDE_MAX_MS) {
+      area.scrollTop = clamp(target() ?? to);
+      return finish(true);
+    }
+    frame = requestAnimationFrame(tick);
+  };
+  frame = requestAnimationFrame(tick);
+}
+
+const CANCEL_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 
 function scrollArea(el: Element): HTMLElement | null {
   let node = el.parentElement;
@@ -14,30 +106,46 @@ function scrollArea(el: Element): HTMLElement | null {
   return null;
 }
 
-export function scrollWithin(el: Element | null | undefined, opts: { block?: Block; smooth?: boolean } = {}) {
-  if (!el) return;
-  const area = scrollArea(el);
-  if (!area) return;
+function blockTarget(area: HTMLElement, el: Element, block: Block): number | null {
   const box = area.getBoundingClientRect();
   const rect = el.getBoundingClientRect();
   const delta = rect.top - box.top - area.clientTop;
   const view = area.clientHeight;
-  const block = opts.block ?? "start";
-  let top: number;
   const margin = parseFloat(getComputedStyle(el).scrollMarginTop) || 0;
-  if (block === "start") top = area.scrollTop + delta - margin;
-  else if (block === "end") top = area.scrollTop + delta + rect.height - view;
-  else if (block === "center") top = area.scrollTop + delta - (view - rect.height) / 2;
-  else if (delta < 0) top = area.scrollTop + delta;
-  else if (delta + rect.height > view) top = area.scrollTop + delta + rect.height - view;
-  else return;
+  if (block === "start") return area.scrollTop + delta - margin;
+  if (block === "end") return area.scrollTop + delta + rect.height - view;
+  if (block === "center") return area.scrollTop + delta - (view - rect.height) / 2;
+  if (block === "reveal") {
+    const pad = REVEAL_PAD + margin;
+    const room = view - rect.height;
+    if (room <= pad * 2) return area.scrollTop + delta - pad;
+    return area.scrollTop + delta - Math.max(pad, room * REVEAL_BIAS);
+  }
+  if (delta < 0) return area.scrollTop + delta;
+  if (delta + rect.height > view) return area.scrollTop + delta + rect.height - view;
+  return null;
+}
+
+export function scrollWithin(
+  el: Element | null | undefined,
+  opts: { block?: Block; smooth?: boolean; onArrive?: (arrived: boolean) => void } = {},
+) {
+  if (!el) return opts.onArrive?.(false);
+  const area = scrollArea(el);
+  if (!area) return opts.onArrive?.(true);
+  const block = opts.block ?? "start";
+  const initial = blockTarget(area, el, block);
+  if (initial === null) return opts.onArrive?.(true);
+  if (opts.smooth) {
+    const side: Block = block === "nearest" ? (initial < area.scrollTop ? "start" : "end") : block;
+    glideScroll(area, () => (el.isConnected ? blockTarget(area, el, side) : null), { onDone: opts.onArrive });
+    return;
+  }
+  stopGlide(area);
   area.dispatchEvent(new Event(SCROLL_JUMP));
-  const calm = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const smooth = opts.smooth && !calm;
-  const target = Math.max(0, Math.min(top, area.scrollHeight - view));
-  const gap = target - area.scrollTop;
-  if (smooth && Math.abs(gap) > view * GLIDE_SCREENS) area.scrollTop = target - Math.sign(gap) * view * GLIDE_SCREENS;
-  area.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
+  const top = blockTarget(area, el, block) ?? area.scrollTop;
+  area.scrollTo({ top: Math.max(0, Math.min(top, area.scrollHeight - area.clientHeight)), behavior: "auto" });
+  opts.onArrive?.(true);
 }
 
 function inlineScrollArea(el: Element): HTMLElement | null {

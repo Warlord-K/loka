@@ -4,9 +4,17 @@ export const SHORTCUT_ACTIONS = [
   { id: "terminalTab", label: "New terminal tab", combo: "Mod+Alt+KeyN" },
   { id: "closeTab", label: "Close the tab in front", combo: "Mod+Alt+KeyW" },
   { id: "reopenTab", label: "Reopen the last closed tab", combo: "Mod+Shift+KeyT" },
+  { id: "prevNeedsYou", label: "Previous question waiting for you", combo: "Alt+Shift+ArrowUp" },
+  { id: "nextNeedsYou", label: "Next question waiting for you", combo: "Alt+Shift+ArrowDown" },
 ] as const;
 
 export type ShortcutId = (typeof SHORTCUT_ACTIONS)[number]["id"];
+
+export type TabShortcutId = Exclude<ShortcutId, "prevNeedsYou" | "nextNeedsYou">;
+
+export function isTabShortcut(id: ShortcutId | null): id is TabShortcutId {
+  return id !== null && id !== "prevNeedsYou" && id !== "nextNeedsYou";
+}
 
 export type ShortcutBindings = Record<ShortcutId, string>;
 

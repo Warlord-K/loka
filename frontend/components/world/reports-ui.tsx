@@ -475,7 +475,6 @@ export function ReportsPanel({
   meId,
   canWrite,
   selection,
-  sideToggle,
   onClose,
   onOpenAgent,
   leaveRequest,
@@ -491,7 +490,6 @@ export function ReportsPanel({
   canWrite: boolean;
   selection: ReportSelection;
   workspace?: WorkspaceKit;
-  sideToggle?: ReactNode;
   onClose: () => void;
   onOpenAgent: (id: string) => void;
   leaveRequest?: RefObject<((current: () => boolean) => Promise<boolean>) | null>;
@@ -505,7 +503,7 @@ export function ReportsPanel({
   const scopeTag = useWorldScopeTag();
   const prefetchers = useWorldPrefetchers();
   const handles = useAgentHandles(agents);
-  const everyone = useEveryone();
+  const everyone = useEveryone("pages");
   const collection = selection.collection ?? (selection.detail ? reportCollection(selection.detail.report) : "reports");
   const cachedInitialDetail = selection.id && !selection.draft
     ? queryClient.getQueryData<ReportDetail>(qk.scoped(scopeTag).reportDetail(selection.id)) ?? null
@@ -2077,107 +2075,110 @@ export function ReportsPanel({
   );
 
   const pageChrome = !pane && Boolean(report && detail && report.kind === "doc" && !report.practice && mode === "read" && collection === "reports" && selected);
+  const pageFolder = report?.folder ? (
+    <nav aria-label="Folder" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-w-sm text-w-muted">
+      <FolderSimple size={14} className="shrink-0" />
+      {folderParts(report.folder).map((part, i, parts) => (
+        <span key={i} className={cn("flex min-w-0 items-center gap-1", i === parts.length - 1 ? "truncate" : "shrink-0")}>
+          {i > 0 && <CaretRight size={10} weight="bold" className="shrink-0 text-w-faint" />}
+          <button type="button" onClick={() => pickFolder(parts.slice(0, i + 1).join("/"))} className="truncate rounded px-0.5 hover:text-w-text">
+            {part}
+          </button>
+        </span>
+      ))}
+    </nav>
+  ) : null;
+  const pageTools = report && detail ? (
+    <>
+      {htmlPage && !revision && (
+        <button type="button" onClick={() => setFullPage(true)} className={TOOL_BTN} title="Show the page on its own">
+          <ArrowsOut size={15} />
+          <span>Full screen</span>
+        </button>
+      )}
+      {detail.can_edit && !revision && report.kind !== "canvas" && !htmlPage && (
+        <button type="button" onClick={() => startEdit()} className={TOOL_BTN} title="Edit (E, or double-click the page)">
+          <PencilSimple size={15} />
+          <span>Edit</span>
+        </button>
+      )}
+      {(htmlPage && !revision || (detail.can_edit && !revision && report.kind !== "canvas" && !htmlPage)) && (
+        <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-w-line" />
+      )}
+      <button type="button" onClick={() => void copyMarkdown()} className={copiedText ? TOOL_BTN : TOOL_ICON} aria-label={htmlPage ? "Copy the HTML" : "Copy as Markdown"} title={htmlPage ? "Copy the page's HTML" : revision ? `Copy revision ${revision.revision} as Markdown` : "Copy the whole page as Markdown"}>
+        {copiedText ? <Check size={15} weight="bold" className="text-w-ok" /> : <Copy size={16} />}
+        {copiedText && <span>Copied</span>}
+      </button>
+      <button type="button" onClick={() => void copyLink()} className={copied ? TOOL_BTN : TOOL_ICON} aria-label="Copy a share link" title="Copy a link. Paste it in chat to share it as a card">
+        {copied ? <Check size={15} weight="bold" className="text-w-ok" /> : <LinkIcon size={16} />}
+        {copied && <span>Link copied</span>}
+      </button>
+      {ownReport && !revision && !htmlPage && (
+        <button type="button" onClick={practice.run} disabled={practice.busy} className={practice.busy ? TOOL_BTN : TOOL_ICON} aria-label="Practice this" title={practice.error ?? PRACTICE_THIS_HINT}>
+          <GraduationCap size={16} />
+          {practice.busy && <span>Making the lesson</span>}
+        </button>
+      )}
+      <button type="button" onClick={downloadMarkdown} title={htmlPage ? "Download as an HTML file" : "Download as a Markdown file"} aria-label={htmlPage ? "Download as an HTML file" : "Download as a Markdown file"} className={TOOL_ICON}>
+        <DownloadSimple size={16} />
+      </button>
+      <button
+        type="button"
+        onClick={() => setHistoryOpen(mode !== "history")}
+        aria-pressed={mode === "history"}
+        title="History"
+        aria-label="History"
+        className={cn(TOOL_ICON, mode === "history" && "bg-w-sand text-w-strong")}
+      >
+        <ClockCounterClockwise size={16} />
+      </button>
+      {detail.can_edit && (
+        <button
+          type="button"
+          onClick={() => void patch({ pinned: !report.pinned })}
+          aria-pressed={report.pinned}
+          title={report.pinned ? "Unpin" : "Pin"}
+          aria-label={report.pinned ? "Unpin" : "Pin"}
+          className={cn(TOOL_ICON, report.pinned && "text-w-strong")}
+        >
+          <PushPinSimple size={16} weight={report.pinned ? "fill" : "regular"} />
+        </button>
+      )}
+      {detail.can_edit && <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-w-line" />}
+      {detail.can_edit && (
+        <button type="button" onClick={() => void remove()} title="Delete" aria-label="Delete" className={cn(TOOL_ICON, "hover:bg-w-rose hover:text-w-danger")}>
+          <Trash size={16} />
+        </button>
+      )}
+    </>
+  ) : null;
+  const pageBar = pageChrome && report ? (
+    <div className={VIEW_BAR}>
+      <button type="button" onClick={openLibrary} aria-label="Back to all pages" className={TOOL_ICON}>
+        <ArrowLeft size={16} weight="bold" />
+      </button>
+      {pageFolder}
+      <div className="-mr-1 ml-auto flex min-w-0 items-center gap-0.5 overflow-x-auto py-0.5 pr-1 scrollbar-none">{pageTools}</div>
+    </div>
+  ) : null;
   const welcomeGuide = Boolean(report && detail && isWelcomePage(report) && !revision && !htmlPage && mode !== "history");
   const reader = report && (
-    <div key={`${report.id}:${revision?.revision ?? "live"}`} className={cn("mx-auto flex w-full max-w-6xl gap-12 px-5 pb-20 motion-safe:animate-w-rise @xl/reader:px-10 @4xl/reader:px-14", pageChrome ? "pt-1" : "pt-5 @xl/reader:pt-6")}>
+    <div key={`${report.id}:${revision?.revision ?? "live"}`} className={cn("mx-auto flex w-full max-w-6xl gap-12 px-5 pb-20 motion-safe:animate-w-rise @xl/reader:px-10 @4xl/reader:px-14 pt-5 @xl/reader:pt-6")}>
       <article className={cn("mx-auto min-w-0 flex-1", !htmlPage && (welcomeGuide ? "max-w-5xl" : "max-w-[72ch]"))}>
-        <header className="mb-8">
+        <header className={welcomeGuide ? undefined : "mb-8"}>
           {practice.error && (
             <p role="alert" className="mb-2 text-w-sm text-w-danger">
               {practice.error}
             </p>
           )}
-          <div className={cn("mb-6 flex flex-wrap items-center gap-x-2 gap-y-1.5", pageChrome && "sticky top-0 z-10 -mx-2 border-b border-w-line bg-w-paper px-2 py-2")}>
-            {(pageChrome || report.folder) && (
-              <div className="order-1 flex min-w-0 flex-1 items-center gap-1.5">
-                {pageChrome && (
-                  <button type="button" onClick={openLibrary} aria-label="Back to all pages" className={TOOL_ICON}>
-                    <ArrowLeft size={16} weight="bold" />
-                  </button>
-                )}
-                {report.folder && (
-                  <nav aria-label="Folder" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-w-sm text-w-muted">
-                    <FolderSimple size={14} className="shrink-0" />
-                    {folderParts(report.folder).map((part, i, parts) => (
-                      <span key={i} className={cn("flex min-w-0 items-center gap-1", i === parts.length - 1 ? "truncate" : "shrink-0")}>
-                        {i > 0 && <CaretRight size={10} weight="bold" className="shrink-0 text-w-faint" />}
-                        <button type="button" onClick={() => pickFolder(parts.slice(0, i + 1).join("/"))} className="truncate rounded px-0.5 hover:text-w-text">
-                          {part}
-                        </button>
-                      </span>
-                    ))}
-                  </nav>
-                )}
+          {!pageChrome && (
+            <div className="mb-6 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+              {report.folder && <div className="order-1 flex min-w-0 flex-1 items-center gap-1.5">{pageFolder}</div>}
+              <div className={cn("order-3 -mx-1 flex max-w-full basis-full items-center gap-0.5 overflow-x-auto px-1 py-0.5 scrollbar-none", report.folder ? "@2xl/reader:order-2 @2xl/reader:ml-auto @2xl/reader:basis-auto" : "@lg/reader:order-2 @lg/reader:ml-auto @lg/reader:basis-auto")}>
+                {pageTools}
               </div>
-            )}
-            {pageChrome && sideToggle && (
-              <span className={cn("order-2 shrink-0 [&>button]:h-8! [&>button]:px-2.5! [&>button]:text-w-xs! @sm/reader:[&>button]:px-3!", report.folder ? "@2xl/reader:order-3" : "@lg/reader:order-3")}>
-                {sideToggle}
-              </span>
-            )}
-            <div className={cn("order-3 -mx-1 flex max-w-full basis-full items-center gap-0.5 overflow-x-auto px-1 py-0.5 scrollbar-none", report.folder ? "@2xl/reader:order-2 @2xl/reader:ml-auto @2xl/reader:basis-auto" : "@lg/reader:order-2 @lg/reader:ml-auto @lg/reader:basis-auto")}>
-              {htmlPage && !revision && (
-                <button type="button" onClick={() => setFullPage(true)} className={TOOL_BTN} title="Show the page on its own">
-                  <ArrowsOut size={15} />
-                  <span>Full screen</span>
-                </button>
-              )}
-              {detail.can_edit && !revision && report.kind !== "canvas" && !htmlPage && (
-                <button type="button" onClick={() => startEdit()} className={TOOL_BTN} title="Edit (E, or double-click the page)">
-                  <PencilSimple size={15} />
-                  <span>Edit</span>
-                </button>
-              )}
-              {(htmlPage && !revision || (detail.can_edit && !revision && report.kind !== "canvas" && !htmlPage)) && (
-                <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-w-line" />
-              )}
-              <button type="button" onClick={() => void copyMarkdown()} className={copiedText ? TOOL_BTN : TOOL_ICON} aria-label={htmlPage ? "Copy the HTML" : "Copy as Markdown"} title={htmlPage ? "Copy the page's HTML" : revision ? `Copy revision ${revision.revision} as Markdown` : "Copy the whole page as Markdown"}>
-                {copiedText ? <Check size={15} weight="bold" className="text-w-ok" /> : <Copy size={16} />}
-                {copiedText && <span>Copied</span>}
-              </button>
-              <button type="button" onClick={() => void copyLink()} className={copied ? TOOL_BTN : TOOL_ICON} aria-label="Copy a share link" title="Copy a link. Paste it in chat to share it as a card">
-                {copied ? <Check size={15} weight="bold" className="text-w-ok" /> : <LinkIcon size={16} />}
-                {copied && <span>Link copied</span>}
-              </button>
-              {ownReport && !revision && !htmlPage && (
-                <button type="button" onClick={practice.run} disabled={practice.busy} className={practice.busy ? TOOL_BTN : TOOL_ICON} aria-label="Practice this" title={practice.error ?? PRACTICE_THIS_HINT}>
-                  <GraduationCap size={16} />
-                  {practice.busy && <span>Making the lesson</span>}
-                </button>
-              )}
-              <button type="button" onClick={downloadMarkdown} title={htmlPage ? "Download as an HTML file" : "Download as a Markdown file"} aria-label={htmlPage ? "Download as an HTML file" : "Download as a Markdown file"} className={TOOL_ICON}>
-                <DownloadSimple size={16} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setHistoryOpen(mode !== "history")}
-                aria-pressed={mode === "history"}
-                title="History"
-                aria-label="History"
-                className={cn(TOOL_ICON, mode === "history" && "bg-w-sand text-w-strong")}
-              >
-                <ClockCounterClockwise size={16} />
-              </button>
-              {detail.can_edit && (
-                <button
-                  type="button"
-                  onClick={() => void patch({ pinned: !report.pinned })}
-                  aria-pressed={report.pinned}
-                  title={report.pinned ? "Unpin" : "Pin"}
-                  aria-label={report.pinned ? "Unpin" : "Pin"}
-                  className={cn(TOOL_ICON, report.pinned && "text-w-strong")}
-                >
-                  <PushPinSimple size={16} weight={report.pinned ? "fill" : "regular"} />
-                </button>
-              )}
-              {detail.can_edit && <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-w-line" />}
-              {detail.can_edit && (
-                <button type="button" onClick={() => void remove()} title="Delete" aria-label="Delete" className={cn(TOOL_ICON, "hover:bg-w-rose hover:text-w-danger")}>
-                  <Trash size={16} />
-                </button>
-              )}
             </div>
-          </div>
+          )}
           {error && (
             <p role="alert" className="mb-4 rounded-lg border border-w-danger/40 bg-w-rose px-3 py-2 text-w-sm text-w-danger">
               {error}
@@ -2430,7 +2431,6 @@ export function ReportsPanel({
         <SquaresFour size={14} weight="bold" />
         <span className="sr-only @lg:not-sr-only">All workspaces</span>
       </button>
-      {sideToggle}
     </>
   ) : null;
   return (
@@ -2452,15 +2452,14 @@ export function ReportsPanel({
           readerOpen ? (
             backButton
           ) : (
-            <ScopeToggle others={othersCount} labelClassName="sr-only @lg:not-sr-only" />
+            <ScopeToggle view="pages" others={othersCount} labelClassName="sr-only @lg:not-sr-only" />
           )
         }
         onClose={onClose}
         actions={
           <>
-            {readerOpen && <ScopeToggle others={othersCount} labelClassName="sr-only @3xl:not-sr-only" />}
+            {readerOpen && <ScopeToggle view="pages" others={othersCount} labelClassName="sr-only @3xl:not-sr-only" />}
             {createAction}
-            {sideToggle}
           </>
         }
       />
@@ -2527,7 +2526,7 @@ export function ReportsPanel({
             )}
             {!pane && !canvasChrome && !pageChrome && (
               <div className="ml-auto hidden shrink-0 items-center gap-2 group-data-tabs/app:flex @2xl:hidden!">
-                <ScopeToggle others={othersCount} labelClassName="sr-only @xl/lib:not-sr-only" />
+                <ScopeToggle view="pages" others={othersCount} labelClassName="sr-only @xl/lib:not-sr-only" />
                 {createAction}
               </div>
             )}
@@ -2568,14 +2567,14 @@ export function ReportsPanel({
                 <>
                   {readerOpen && backButton}
                   <div className="ml-auto flex items-center gap-2">
-                    <ScopeToggle others={othersCount} labelClassName="sr-only @2xl/reader:not-sr-only" />
+                    <ScopeToggle view="pages" others={othersCount} labelClassName="sr-only @2xl/reader:not-sr-only" />
                     {createAction}
-                    {readerOpen && sideToggle}
                   </div>
                 </>
               )}
             </div>
           )}
+          {pageBar}
           <div ref={readerRef} data-report-reader className={cn("min-h-0 flex-1", report?.kind === "canvas" && mode === "read" ? "overflow-hidden" : "overflow-y-auto")}>
           {mode === "edit" ? (
             editor
@@ -2634,7 +2633,6 @@ export function ReportsPanel({
               backLabel="Back to all workspaces"
               onAllWorkspaces={canvasChrome && workspaceMode ? () => setWorkspaceList((open) => !open) : undefined}
               allWorkspacesOn={workspaceList}
-              chatToggle={canvasChrome ? sideToggle : undefined}
             />
           ) : reader ? (
             reader
@@ -2685,7 +2683,7 @@ export function ReportsPanel({
                   action={
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       {emptyCreateButton}
-                      <button type="button" onClick={() => setEveryone(true)} className={BTN_SECONDARY}>
+                      <button type="button" onClick={() => setEveryone("pages", true)} className={BTN_SECONDARY}>
                         Show everyone&apos;s
                       </button>
                     </div>

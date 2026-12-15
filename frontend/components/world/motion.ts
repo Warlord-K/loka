@@ -137,3 +137,11 @@ export const POPOVER_LAYOUT_MOTION = {
 export const SEGMENT_SPRING: Transition = { type: "spring", bounce: 0, visualDuration: 0.24 };
 
 export const CARD_LAYOUT: Transition = { layout: { type: "spring", bounce: 0, visualDuration: 0.3 } };
+
+export const STEP_SHIFT = 24;
+export const STEP_ENTER: Transition = { duration: 0.3, ease: [0.25, 0.1, 0.35, 1] };
+export const STEP_EXIT: Transition = { duration: 0.15, ease: [0, 0, 0.58, 1] };
+export const STEP_HEIGHT: Transition = { duration: 0.45, ease: [0.4, 0, 0.1, 1] };
+export const STEP_FADE: Transition = { duration: 0.2, ease: EASE_SNAP };
+export const COUNT_SPRING: Transition = { type: "spring", stiffness: 300, damping: 35 };
+export const PRESS_SPRING: Transition = { type: "spring", stiffness: 550, damping: 30 };

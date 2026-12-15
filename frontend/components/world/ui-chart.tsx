@@ -419,7 +419,7 @@ export function ChartView({ kind, title, labels, series, unit, stacked }: ChartP
   const u = box.unit;
   const caption = title?.trim() || (clean.length === 1 ? clean[0].name : "Chart");
   return (
-    <figure className="min-w-0 rounded-lg border border-w-line2 bg-w-card p-3">
+    <figure className="min-w-0 rounded-lg border border-w-line2 bg-w-card p-3 in-data-ui-card:rounded-none in-data-ui-card:border-0 in-data-ui-card:bg-transparent in-data-ui-card:p-0">
       <figcaption className="mb-2 flex flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1">
           <span className="block truncate text-w-sm font-semibold leading-tight text-w-strong">{caption}</span>
